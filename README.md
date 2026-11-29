@@ -97,6 +97,8 @@ message. `npm run dsh-plugin:remove` takes the row out (and deletes the file if 
 
 ## Status
 
+What changed in each version, and what is planned next, is in [CHANGELOG.md](CHANGELOG.md).
+
 - [x] Stage 1: Claude Code and Codex sessions, tokens and conversations in the workbench
 - [x] Stage 2a: approve, deny, answer questions and plans for Claude Code (approval hook)
 - [x] Stage 2b: reply into a Claude Code session (Claude Code plugin)
