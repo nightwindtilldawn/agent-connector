@@ -1,0 +1,302 @@
+// The workbench server: a JSON API, a stream that says when something changed,
+// and the built page. Listens on this computer only (127.0.0.1).
+//
+// Safety: requests must name this server as their host (so a web page cannot
+// reach it through a DNS trick), and anything that changes something needs
+// this run's key in the x-agent-connector header (so another site cannot
+// approve a tool call). The page fetches the key; the hook reads server.json.
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { extname, join, normalize, sep } from "node:path";
+import type { Db } from "./db.ts";
+import type { Engine } from "./engine.ts";
+import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
+import { conversation, listSessions, summary } from "./queries.ts";
+import type { Requests } from "./requests.ts";
+import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
+import { hookStatus, installHook, removeHook } from "./hooks-install.ts";
+import { TranscriptWatch } from "./agents/claude-settled.ts";
+import type { ClaudeChannel } from "./claude-channel.ts";
+import type { Quotas } from "./quotas.ts";
+import { grokBotDir } from "./agents/grok-bot.ts";
+import { appLink, openLink } from "./open-app.ts";
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".json": "application/json",
+};
+const MAX_BODY = 4 * 1024 * 1024;
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+function readBody(req: IncomingMessage): Promise<any> {
+  return new Promise((ok, fail) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        fail(new Error("body too large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        const text = Buffer.concat(chunks).toString("utf8");
+        ok(text ? JSON.parse(text) : {});
+      } catch (error) {
+        fail(error);
+      }
+    });
+    req.on("error", fail);
+  });
+}
+
+function startOfToday() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+export interface ServerOptions {
+  db: Db;
+  engine: Engine;
+  requests: Requests;
+  webDir: string;
+  dataDir: string;
+  port: number;
+  /** The folder shared with the Claude Code plugin; without it, replies are off. */
+  channel?: ClaudeChannel;
+  /** The folder shared with the DeepSeek Harness plugin (same layout). */
+  deepseekChannel?: ClaudeChannel;
+  /** Plan limits; without it the page shows none. */
+  quotas?: Quotas;
+}
+
+export function startServer({ db, engine, requests, webDir, dataDir, port, channel, deepseekChannel, quotas }: ServerOptions) {
+  // Each agent with a plugin to take replies, by the prefix of its sessions' keys.
+  const channels: Record<string, ClaudeChannel | undefined> = { claude: channel, deepseek: deepseekChannel };
+  const channelFor = (key: string) => {
+    const at = key.indexOf(":");
+    const ch = at > 0 ? channels[key.slice(0, at)] : undefined;
+    return ch ? { ch, id: key.slice(at + 1) } : undefined;
+  };
+  const reachableKeys = () => {
+    const out = new Set<string>();
+    for (const [agent, ch] of Object.entries(channels)) for (const id of ch?.reachable() ?? []) out.add(`${agent}:${id}`);
+    return out;
+  };
+  const token = randomBytes(24).toString("hex");
+  const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  let live: Map<string, ClaudeProcess> = claudeProcesses();
+  const streams = new Set<ServerResponse>();
+  const notify = () => {
+    for (const res of streams) res.write(`event: change\ndata: ${Date.now()}\n\n`);
+  };
+  engine.on("change", notify);
+  requests.on("change", notify);
+  quotas?.on("change", notify);
+  // Grok Bot's cache is read directly, not by the engine: say when it changes.
+  let botSig = "";
+  setInterval(() => {
+    let sig = "";
+    try {
+      const dir = grokBotDir();
+      for (const name of readdirSync(dir).sort()) {
+        const st = statSync(join(dir, name));
+        sig += `${name}:${st.size}:${st.mtimeMs};`;
+      }
+    } catch {}
+    if (sig !== botSig) {
+      if (botSig) notify();
+      botSig = sig;
+    }
+  }, 3000).unref();
+
+  // A request answered in Claude Code's terminal leaves its card here unless
+  // the transcript says so: Claude Code doesn't stop the hook.
+  const watch = new TranscriptWatch();
+  setInterval(() => {
+    for (const r of requests.waiting()) {
+      if (r.agent !== "claude" || !r.transcriptPath) continue;
+      if (watch.answered(r.id, r.transcriptPath, r.toolName, r.input, r.createdAt)) {
+        console.log(`[requests] answered in the terminal: ${r.toolName} "${r.summary.slice(0, 60)}"`);
+        watch.forget(r.id);
+        requests.settle(r.id);
+      }
+    }
+  }, 1500).unref();
+
+  // Live states change without a transcript changing (a session closes, waits).
+  // So does whether a session can take replies.
+  let liveSig = "";
+  let reachable = reachableKeys();
+  let ticks = 0;
+  setInterval(() => {
+    live = claudeProcesses();
+    reachable = reachableKeys();
+    if (ticks++ % 150 === 0) for (const ch of Object.values(channels)) ch?.tidy(); // every 5 minutes
+    const sig = JSON.stringify([[...live.values()].map((p) => [p.sessionId, p.status]).sort(), [...reachable].sort(), [...openGrokSessions()].sort()]);
+    if (sig !== liveSig) {
+      liveSig = sig;
+      notify();
+    }
+  }, 2000).unref();
+
+  const server = createServer(async (req, res) => {
+    if (!hosts.has(req.headers.host ?? "")) return json(res, 403, { error: "unknown host" });
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const path = url.pathname;
+    const method = req.method ?? "GET";
+    try {
+      if (path.startsWith("/api/") && method !== "GET" && req.headers["x-agent-connector"] !== token) {
+        return json(res, 403, { error: "missing or wrong key" });
+      }
+
+      // --- reading ---
+      if (method === "GET") {
+        if (path === "/api/token") return json(res, 200, { token });
+        if (path === "/api/sessions") {
+          return json(res, 200, listSessions(db, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable));
+        }
+        if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
+        if (path === "/api/requests") return json(res, 200, requests.list());
+        if (path === "/api/hooks") return json(res, 200, { claude: hookStatus() });
+        if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
+        const conv = /^\/api\/sessions\/(.+)\/conversation$/.exec(path);
+        if (conv) {
+          const items = conversation(db, engine, decodeURIComponent(conv[1]), Number(url.searchParams.get("limit") ?? 300));
+          return items ? json(res, 200, items) : json(res, 404, { error: "no such session" });
+        }
+        const replied = /^\/api\/sessions\/([^/]+)\/reply\/([\w-]+)$/.exec(path);
+        if (replied) {
+          const key = decodeURIComponent(replied[1]);
+          const to = channelFor(key);
+          const status = to?.ch.status(to.id, replied[2]);
+          return status ? json(res, 200, status) : json(res, 404, { error: "no such reply" });
+        }
+        if (path === "/api/stream") {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+          res.write("retry: 2000\n\n");
+          streams.add(res);
+          req.on("close", () => streams.delete(res));
+          return;
+        }
+      }
+
+      // --- the hook: held open until the user answers or the hook goes away ---
+      if (method === "POST" && path === "/api/hook/claude/permission") {
+        const parsed = parseClaudeRequest(await readBody(req));
+        if (!parsed) return json(res, 400, { error: "not a permission request" });
+        let done = false;
+        const at = Date.now();
+        const label = `${parsed.toolName} "${parsed.summary.slice(0, 60)}"`;
+        const id = requests.add("claude", parsed, (output) => {
+          done = true;
+          console.log(`[requests] answered ${label} after ${Date.now() - at} ms`);
+          if (output) json(res, 200, output);
+          else {
+            res.writeHead(204);
+            res.end();
+          }
+        });
+        console.log(`[requests] waiting: ${label} (session ${parsed.sessionId.slice(0, 8)})`);
+        res.on("close", () => {
+          if (done) return;
+          console.log(`[requests] withdrawn ${label} after ${Date.now() - at} ms: the hook stopped waiting`);
+          requests.withdraw(id);
+        });
+        return;
+      }
+
+      // --- the user's actions ---
+      if (method === "POST") {
+        const decide = /^\/api\/requests\/([\w-]+)\/decision$/.exec(path);
+        if (decide) {
+          const error = requests.decide(decide[1], (await readBody(req)) as Decision);
+          return error ? json(res, 409, { error }) : json(res, 200, { ok: true });
+        }
+        const open = /^\/api\/sessions\/([^/]+)\/open$/.exec(path);
+        if (open) {
+          const key = decodeURIComponent(open[1]);
+          const at = key.indexOf(":");
+          const link = at > 0 ? appLink(key.slice(0, at), key.slice(at + 1)) : null;
+          if (!link) return json(res, 400, { error: "This session's app can't be opened from here." });
+          openLink(link);
+          console.log(`[open] ${link.split("?")[0]} for ${key.slice(0, 24)}`);
+          return json(res, 200, { ok: true });
+        }
+        const reply = /^\/api\/sessions\/([^/]+)\/reply$/.exec(path);
+        if (reply) {
+          const key = decodeURIComponent(reply[1]);
+          const to = channelFor(key);
+          if (!to) return json(res, 400, { error: "Replies work for Claude Code and DeepSeek Harness sessions only." });
+          const { text } = await readBody(req);
+          const left = to.ch.leave(to.id, String(text ?? ""));
+          if ("error" in left) return json(res, 409, left);
+          console.log(`[reply] left ${String(text).length} characters for session ${key.slice(0, 20)}`);
+          return json(res, 200, left);
+        }
+        if (path === "/api/quotas/refresh") {
+          await quotas?.refresh(true);
+          return json(res, 200, quotas?.list() ?? []);
+        }
+        if (path === "/api/hooks/claude") {
+          const { enabled } = await readBody(req);
+          const status = enabled ? installHook() : removeHook();
+          console.log(`[hooks] approval hook turned ${enabled ? "on" : "off"} from the page (${status.settings})`);
+          return json(res, 200, { claude: status });
+        }
+      }
+
+      if (path.startsWith("/api/")) return json(res, 404, { error: "not found" });
+
+      // The page and its files; anything else falls back to the page.
+      const file = normalize(join(webDir, path === "/" ? "index.html" : decodeURIComponent(path)));
+      const inside = file.startsWith(webDir + sep);
+      const body = await readFile(inside ? file : join(webDir, "index.html")).catch(() => readFile(join(webDir, "index.html")));
+      res.writeHead(200, { "content-type": TYPES[extname(inside ? file : ".html")] ?? "application/octet-stream" });
+      res.end(body);
+    } catch (error) {
+      if ((error as any)?.code === "ENOENT") {
+        res.writeHead(503, { "content-type": "text/plain" });
+        return res.end("The page is not built yet. Run: npm run build:web");
+      }
+      console.error("[server]", error);
+      if (!res.headersSent) json(res, 500, { error: String(error) });
+    }
+  });
+  // A hook may wait for hours: no idle timeouts on held requests.
+  server.requestTimeout = 0;
+  server.headersTimeout = 60_000;
+  server.keepAliveTimeout = 5_000;
+
+  // Tell the hook where to find this server, and forget it on the way out.
+  const serverFile = join(dataDir, "server.json");
+  server.on("listening", () => {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(serverFile, JSON.stringify({ port, token, pid: process.pid }));
+  });
+  const cleanup = () => {
+    try {
+      rmSync(serverFile, { force: true });
+    } catch {}
+  };
+  process.on("exit", cleanup);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) {
+    process.on(signal, () => process.exit(0));
+  }
+
+  server.listen(port, "127.0.0.1");
+  return server;
+}

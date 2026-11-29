@@ -1,0 +1,84 @@
+// The shape every agent follows. An agent only describes its own files and
+// formats; the engine does the reading, storing and counting.
+
+export type AgentId = "claude" | "codex" | "deepseek" | "grok";
+
+export interface Tokens {
+  input: number; // uncached input
+  output: number; // includes reasoning
+  reasoning: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export interface UsageEvent extends Tokens {
+  key: string; // unique per model call
+  sessionId: string;
+  model: string;
+  at: number; // ms since epoch
+}
+
+export interface SessionUpdate {
+  sessionId: string;
+  file?: string;
+  cwd?: string;
+  client?: string;
+  at?: number; // a line's time: widens started_at / updated_at
+  /** A title candidate and its rank: 0 named by the user, 1 generated, 2 first prompt. */
+  title?: { text: string; rank: 0 | 1 | 2 };
+}
+
+/** Where a parser writes what a line says. */
+export interface Sink {
+  session(update: SessionUpdate): void;
+  /**
+   * A metered call. "max" keeps the largest value of each counter seen for
+   * the key (Claude Code repeats one call over several lines); "replace"
+   * stores it as given.
+   */
+  event(event: UsageEvent, merge: "max" | "replace"): void;
+}
+
+export interface Line {
+  path: string;
+  offset: number; // byte offset where the line starts
+  /** Per-file memory a parser keeps between reads; saved with the offset. */
+  state: Record<string, any>;
+}
+
+/** One message or tool step in a conversation view. */
+export interface ConversationItem {
+  id: string;
+  role: "user" | "assistant" | "tool";
+  at?: number;
+  text?: string;
+  tool?: { name: string; input?: string };
+}
+
+export interface Agent {
+  id: AgentId;
+  name: string;
+  /** Every transcript file this agent has on this computer. */
+  discover(): string[];
+  parseLine(value: any, line: Line, sink: Sink): void;
+  /** The rows a conversation view shows for one transcript line. */
+  items?(value: any, offset: number): ConversationItem[];
+}
+
+export function toMs(value: unknown): number | undefined {
+  if (typeof value === "number") return value < 1e12 ? value * 1000 : value;
+  if (typeof value !== "string") return undefined;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
+export function num(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** A short single-line title from a prompt's words. */
+export function titleFrom(text: string): string | undefined {
+  const line = text.replace(/\s+/g, " ").trim();
+  if (!line) return undefined;
+  return line.length > 80 ? line.slice(0, 79) + "…" : line;
+}

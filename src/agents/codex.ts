@@ -1,0 +1,220 @@
+// Codex: rollouts in ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl and
+// ~/.codex/archived_sessions. Rules follow agent-hud-open's
+// src/crates/agents/src/codex/{usage,transcript}.rs.
+import { basename, join } from "node:path";
+import { config } from "../config.ts";
+import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { findFiles, statOrNull } from "../files.ts";
+import { num, titleFrom, toMs, type Agent, type ConversationItem, type Tokens } from "./types.ts";
+
+const isRollout = (name: string) => name.startsWith("rollout-") && name.endsWith(".jsonl");
+
+/** How context blocks open in rollouts that do not label their parts. */
+const CONTEXT_OPENINGS = [
+  "<environment_context>",
+  "# AGENTS.md instructions",
+  "<user_instructions>",
+  "<turn_aborted>",
+  "<external_codex_apps_open_page>",
+  "<recommended_plugins>",
+  "<skill>",
+];
+
+/** Whether a user message item is the person's own words, not context. */
+function userWords(payload: any): boolean {
+  const kinds = payload?.internal_chat_message_metadata_passthrough?.content_item_kinds;
+  if (Array.isArray(kinds) && kinds.length) return kinds.some((k) => typeof k === "string" && k.startsWith("user."));
+  const text = (payload?.content ?? [])
+    .filter((p: any) => p?.type === "input_text")
+    .map((p: any) => String(p.text ?? ""))
+    .join("")
+    .trimStart();
+  return !CONTEXT_OPENINGS.some((o) => text.startsWith(o));
+}
+
+function readTotals(u: any): Tokens {
+  return {
+    input: num(u?.input_tokens),
+    output: num(u?.output_tokens),
+    reasoning: num(u?.reasoning_output_tokens),
+    cacheRead: num(u?.cached_input_tokens),
+    cacheWrite: num(u?.cache_write_input_tokens),
+  };
+}
+
+const clip = (text: string, max = 4000) =>
+  text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text;
+
+export const codex: Agent = {
+  id: "codex",
+  name: "Codex",
+
+  discover() {
+    return [
+      ...findFiles(join(config.codexHome, "sessions"), isRollout),
+      ...findFiles(join(config.codexHome, "archived_sessions"), isRollout),
+    ];
+  },
+
+  parseLine(v, line, sink) {
+    const s = line.state;
+    const payload = v.payload ?? {};
+    const at = toMs(v.timestamp);
+
+    // The first session_meta is the rollout's own; a fork repeats its parent's after it.
+    if (v.type === "session_meta" && !s.sessionId && typeof payload.id === "string") {
+      s.sessionId = payload.id;
+      s.startedAt = toMs(payload.timestamp) ?? at;
+      s.provider = payload.model_provider ?? "openai";
+      sink.session({
+        sessionId: payload.id,
+        file: line.path,
+        cwd: payload.cwd,
+        client: typeof payload.originator === "string" ? payload.originator : undefined,
+        at: s.startedAt,
+      });
+    }
+    if (!s.sessionId) return;
+    // Lines older than the session itself were copied from the session it forked.
+    const inherited = at !== undefined && s.startedAt !== undefined && at < s.startedAt;
+    if (!inherited && at !== undefined) sink.session({ sessionId: s.sessionId, at });
+
+    if (v.type === "turn_context" && typeof payload.model === "string") s.model = payload.model;
+
+    if (!inherited && v.type === "event_msg") {
+      let words: string | undefined;
+      if (payload.type === "user_message") words = payload.message;
+      else if (payload.type === "item_completed" && payload.item?.type === "UserMessage") {
+        words = (payload.item.content ?? []).find((p: any) => p?.type === "text")?.text;
+      }
+      const title = typeof words === "string" ? titleFrom(words) : undefined;
+      if (title) sink.session({ sessionId: s.sessionId, title: { text: title, rank: 2 } });
+    }
+
+    if (v.type !== "event_msg" || payload.type !== "token_count") return;
+    const info = payload.info;
+    const total = info?.total_token_usage;
+    if (typeof total?.input_tokens !== "number" || typeof total?.output_tokens !== "number") return;
+    const next = readTotals(total);
+    const prev: Tokens | undefined = s.prev;
+    s.prev = next;
+    const reset = prev && (next.input < prev.input || next.output < prev.output || next.cacheRead < prev.cacheRead);
+    const delta: Tokens =
+      prev && !reset
+        ? {
+            input: next.input - prev.input,
+            output: next.output - prev.output,
+            reasoning: Math.max(0, next.reasoning - prev.reasoning),
+            cacheRead: Math.max(0, next.cacheRead - prev.cacheRead),
+            cacheWrite: Math.max(0, next.cacheWrite - prev.cacheWrite),
+          }
+        : info?.last_token_usage
+          ? readTotals(info.last_token_usage)
+          : next;
+    if ((delta.input === 0 && delta.output === 0) || inherited || at === undefined) return;
+
+    const model = s.model ? (s.provider && s.provider !== "openai" ? `${s.model}#${s.provider}` : s.model) : "Unknown";
+    sink.event(
+      {
+        // The file name survives a move to archived_sessions, so the key does too.
+        key: `codex:${basename(line.path)}:${line.offset}`,
+        sessionId: s.sessionId,
+        model,
+        at,
+        // Codex's input includes the cached part; the ledger keeps them apart.
+        input: Math.max(0, delta.input - delta.cacheRead - delta.cacheWrite),
+        output: delta.output,
+        reasoning: Math.min(delta.reasoning, delta.output),
+        cacheRead: delta.cacheRead,
+        cacheWrite: delta.cacheWrite,
+      },
+      "replace",
+    );
+  },
+
+  items(v, offset) {
+    if (v.type !== "response_item") return [];
+    const p = v.payload ?? {};
+    const id = p.id ?? `o${offset}`;
+    const at = toMs(v.timestamp);
+    const rows: ConversationItem[] = [];
+    switch (p.type) {
+      case "message": {
+        if (p.role !== "user" && p.role !== "assistant") break;
+        if (p.role === "user" && !userWords(p)) break;
+        const text = (p.content ?? [])
+          .filter((c: any) => c?.type === "input_text" || c?.type === "output_text")
+          .map((c: any) => c.text)
+          .join("\n");
+        if (text.trim()) rows.push({ id, role: p.role, at, text: clip(text) });
+        break;
+      }
+      case "function_call":
+      case "custom_tool_call":
+        rows.push({ id, role: "assistant", at, tool: { name: String(p.name ?? "tool"), input: clip(String(p.arguments ?? p.input ?? ""), 1500) } });
+        break;
+      case "local_shell_call":
+        rows.push({ id, role: "assistant", at, tool: { name: "shell", input: clip(JSON.stringify(p.action ?? {}), 1500) } });
+        break;
+      case "function_call_output":
+      case "custom_tool_call_output": {
+        const out = typeof p.output === "string" ? p.output : JSON.stringify(p.output ?? "");
+        rows.push({ id, role: "tool", at, text: clip(out, 1500) });
+        break;
+      }
+    }
+    return rows;
+  },
+};
+
+/**
+ * Threads Codex Desktop copied in from other agents (its "import sessions"
+ * feature: Claude Code conversations rewritten as rollouts), by thread id.
+ * They carry no Codex calls of their own until the user continues them.
+ */
+let imports: { mtime: number; ids: Set<string> } | null = null;
+export function codexImportedThreads(home = config.codexHome): Set<string> {
+  const path = join(home, "external_agent_session_imports.json");
+  const mtime = statOrNull(path)?.mtimeMs ?? 0;
+  if (imports?.mtime === mtime) return imports.ids;
+  const ids = new Set<string>();
+  try {
+    for (const r of JSON.parse(readFileSync(path, "utf8"))?.records ?? []) {
+      if (typeof r?.imported_thread_id === "string") ids.add(r.imported_thread_id);
+    }
+  } catch {}
+  imports = { mtime, ids };
+  return ids;
+}
+
+/**
+ * Whether a rollout's last turn is still going: task_started with no
+ * task_complete or turn_aborted after it. Null when the end of the file names
+ * no turn at all (an old Codex). Read from the file's end, again only when it
+ * changed: by size as well as time, since Windows doesn't move the modified
+ * time of a file Codex keeps open while it appends.
+ */
+const turns = new Map<string, { stamp: string; open: boolean | null }>();
+export function codexTurnOpen(file: string): boolean | null {
+  const stat = statOrNull(file);
+  if (!stat) return null;
+  const stamp = `${stat.size}:${stat.mtimeMs}`;
+  const known = turns.get(file);
+  if (known?.stamp === stamp) return known.open;
+  let open: boolean | null = null;
+  try {
+    const length = Math.min(stat.size, 256 * 1024);
+    const fd = openSync(file, "r");
+    const buf = Buffer.alloc(length);
+    try {
+      readSync(fd, buf, 0, length, stat.size - length);
+    } finally {
+      closeSync(fd);
+    }
+    const kinds = [...buf.toString("utf8").matchAll(/"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/g)];
+    const last = kinds.at(-1)?.[1];
+    if (last) open = last === "task_started";
+  } catch {}
+  turns.set(file, { stamp, open });
+  return open;
+}

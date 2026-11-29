@@ -1,0 +1,45 @@
+// "Open in its app": the link that brings a session up in the agent's own
+// window, as agent-hud-open's platform/src/navigation.rs builds it. Grok Bot
+// opens on a bot (grokbot://app/v1/agent?id=<bot>); DeepSeek Harness switches
+// to a session (dsh://open?session=<id>). A link is offered only when its
+// scheme is registered on this PC, and opened by Windows' own URL handler,
+// with no shell between.
+import { spawn, spawnSync } from "node:child_process";
+
+const LINKS: Record<string, { scheme: string; build: (id: string) => string | null }> = {
+  "grok-bot": {
+    scheme: "grokbot",
+    build: (id) => (/^[A-Za-z0-9_-]{1,128}$/.test(id) ? `grokbot://app/v1/agent?id=${encodeURIComponent(id)}` : null),
+  },
+  deepseek: {
+    scheme: "dsh",
+    build: (id) => (/^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? `dsh://open?session=${encodeURIComponent(id)}` : null),
+  },
+};
+
+/** Whether a scheme has a handler, checked once a minute at most. */
+const known = new Map<string, { at: number; ok: boolean }>();
+export function schemeRegistered(scheme: string, now = Date.now()): boolean {
+  if (process.platform !== "win32") return false;
+  const seen = known.get(scheme);
+  if (seen && now - seen.at < 60_000) return seen.ok;
+  const run = spawnSync("reg", ["query", `HKCR\\${scheme}\\shell\\open\\command`], { encoding: "utf8", windowsHide: true });
+  const ok = run.status === 0;
+  known.set(scheme, { at: now, ok });
+  return ok;
+}
+
+/** The link for a session, when its agent has one and it is registered. */
+export function appLink(agent: string, sessionId: string): string | null {
+  const link = LINKS[agent];
+  if (!link || !schemeRegistered(link.scheme)) return null;
+  return link.build(sessionId);
+}
+
+/** Whether a session can be opened in its app (without building the link twice). */
+export const canOpen = (agent: string, sessionId: string) => appLink(agent, sessionId) !== null;
+
+/** Opens a link with Windows' URL handler. */
+export function openLink(url: string) {
+  spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+}

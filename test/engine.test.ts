@@ -1,0 +1,135 @@
+// Reads small hand-made transcripts and checks what lands in the ledger.
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "agent-connector-test-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
+process.env.CODEX_HOME = join(root, "codex");
+
+const { openDb } = await import("../src/db.ts");
+const { Engine } = await import("../src/engine.ts");
+const { claude } = await import("../src/agents/claude.ts");
+const { codex } = await import("../src/agents/codex.ts");
+
+const jsonl = (...lines: object[]) => lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
+
+function fresh() {
+  const db = openDb(":memory:");
+  return { db, engine: new Engine(db, [claude, codex]) };
+}
+
+const S = "11111111-1111-1111-1111-111111111111";
+const project = join(root, "claude", "projects", "C--work");
+mkdirSync(join(project, S, "subagents"), { recursive: true });
+const main = join(project, `${S}.jsonl`);
+
+const assistant = (id: string, at: string, usage: object, model = "claude-opus-5-5") => ({
+  type: "assistant",
+  sessionId: S,
+  cwd: "C:\\work",
+  timestamp: at,
+  message: { id, role: "assistant", model, content: [{ type: "text", text: "hi" }], usage },
+});
+
+writeFileSync(
+  main,
+  jsonl(
+    { type: "user", sessionId: S, cwd: "C:\\work", timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "fix the login bug please" } },
+    // One response over two lines: the second has the full output count.
+    assistant("msg_1", "2026-01-01T00:00:01Z", { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 50 }),
+    assistant("msg_1", "2026-01-01T00:00:02Z", { input_tokens: 10, output_tokens: 40, cache_read_input_tokens: 100, cache_creation_input_tokens: 50, output_tokens_details: { thinking_tokens: 15 } }),
+    { type: "ai-title", sessionId: S, aiTitle: "Fix login bug" },
+    // An API error line: no tokens, no model.
+    assistant("err", "2026-01-01T00:00:03Z", { input_tokens: 0, output_tokens: 0 }, "<synthetic>"),
+  ),
+);
+writeFileSync(
+  join(project, S, "subagents", "agent-a1.jsonl"),
+  jsonl({ ...assistant("msg_sub", "2026-01-01T00:00:04Z", { input_tokens: 1, output_tokens: 2 }), isSidechain: true }),
+);
+
+test("Claude: one call per message id, largest counts, subagents in the parent", () => {
+  const { db, engine } = fresh();
+  engine.discover();
+  engine.poll();
+  const events = db.prepare("SELECT key, session, output, reasoning, cache_read FROM events ORDER BY key").all() as any[];
+  assert.deepEqual(
+    events.map((e) => [e.key, e.session, e.output, e.reasoning, e.cache_read]),
+    [
+      ["claude:m:msg_1", `claude:${S}`, 40, 15, 100],
+      ["claude:m:msg_sub", `claude:${S}`, 2, 0, 0],
+    ],
+  );
+  const s = db.prepare("SELECT title, title_rank, cwd, file FROM sessions").get() as any;
+  assert.equal(s.title, "Fix login bug");
+  assert.equal(s.title_rank, 1);
+  assert.equal(s.cwd, "C:\\work");
+  assert.equal(s.file, main);
+});
+
+test("Claude: reading again or appending does not count twice", () => {
+  const { db, engine } = fresh();
+  engine.discover();
+  engine.poll();
+  engine.poll();
+  appendFileSync(main, jsonl(assistant("msg_2", "2026-01-01T00:01:00Z", { input_tokens: 3, output_tokens: 7 })));
+  engine.poll();
+  const row = db.prepare("SELECT COUNT(*) AS n, SUM(output) AS out FROM events").get() as any;
+  assert.equal(row.n, 3);
+  assert.equal(row.out, 40 + 2 + 7);
+});
+
+test("Claude: a half-written line waits for its end", () => {
+  const { db, engine } = fresh();
+  engine.discover();
+  engine.poll();
+  const line = JSON.stringify(assistant("msg_3", "2026-01-01T00:02:00Z", { input_tokens: 1, output_tokens: 1 }));
+  appendFileSync(main, line.slice(0, 30));
+  engine.poll();
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events WHERE key = 'claude:m:msg_3'").get() as any).n, 0);
+  appendFileSync(main, line.slice(30) + "\n");
+  engine.poll();
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events WHERE key = 'claude:m:msg_3'").get() as any).n, 1);
+});
+
+test("Codex: calls are the difference between running totals; forked history is skipped", () => {
+  const dir = join(root, "codex", "sessions", "2026", "01", "02");
+  mkdirSync(dir, { recursive: true });
+  const C = "22222222-2222-2222-2222-222222222222";
+  const count = (at: string, input: number, cached: number, output: number, reasoning: number) => ({
+    type: "event_msg",
+    timestamp: at,
+    payload: {
+      type: "token_count",
+      info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output, reasoning_output_tokens: reasoning } },
+    },
+  });
+  writeFileSync(
+    join(dir, `rollout-2026-01-02T00-00-00-${C}.jsonl`),
+    jsonl(
+      { type: "session_meta", timestamp: "2026-01-02T00:00:00Z", payload: { id: C, timestamp: "2026-01-02T00:00:00Z", cwd: "C:\\app", originator: "codex_cli_rs" } },
+      // Copied from the parent session (older than this one): counted there, not here.
+      count("2026-01-01T00:00:00Z", 1000, 800, 100, 20),
+      { type: "turn_context", timestamp: "2026-01-02T00:00:01Z", payload: { model: "gpt-5.5-codex" } },
+      { type: "event_msg", timestamp: "2026-01-02T00:00:01Z", payload: { type: "user_message", message: "add a settings page" } },
+      count("2026-01-02T00:00:02Z", 1500, 1100, 160, 30),
+      count("2026-01-02T00:00:03Z", 1500, 1100, 160, 30), // repeated total: no call
+    ),
+  );
+  const { db, engine } = fresh();
+  engine.discover();
+  engine.poll();
+  const events = db.prepare("SELECT * FROM events WHERE agent = 'codex'").all() as any[];
+  assert.equal(events.length, 1);
+  assert.deepEqual(
+    [events[0].model, events[0].input, events[0].cache_read, events[0].output, events[0].reasoning],
+    ["gpt-5.5-codex", 200, 300, 60, 10],
+  );
+  const s = db.prepare("SELECT title, cwd FROM sessions WHERE agent = 'codex'").get() as any;
+  assert.equal(s.title, "add a settings page");
+  assert.equal(s.cwd, "C:\\app");
+});

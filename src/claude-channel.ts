@@ -1,0 +1,110 @@
+// The folder Agent Connector shares with its Claude Code plugin
+// (claude-plugin/hooks/register.ts). Sessions running the plugin check in
+// under sessions/; words for a session are left under prompts/<session>/ and
+// the plugin submits them as the user's next message once the session is idle.
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** A session that has not checked in for this long is not running the plugin. */
+export const CHECK_IN_LIFETIME_MS = 20_000;
+/** Words nobody took within this time expire. */
+export const PROMPT_LIFETIME_MS = 60 * 60 * 1000;
+/** Settled prompt files are removed after this long. */
+const KEEP_SETTLED_MS = 10 * 60 * 1000;
+
+export type ReplyState = "waiting" | "taken" | "started" | "refused";
+
+export interface ReplyStatus {
+  id: string;
+  state: ReplyState;
+  reason?: string;
+}
+
+const validId = (s: string) => /^[\w-]{1,128}$/.test(s);
+
+export class ClaudeChannel {
+  readonly dir: string;
+
+  constructor(dir: string) {
+    this.dir = dir;
+  }
+
+  /** Session ids whose plugin checked in recently and has not said it ended. */
+  reachable(now = Date.now()): Set<string> {
+    const out = new Set<string>();
+    let names: string[];
+    try {
+      names = readdirSync(join(this.dir, "sessions"));
+    } catch {
+      return out;
+    }
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const v = JSON.parse(readFileSync(join(this.dir, "sessions", name), "utf8"));
+        if (typeof v.at === "number" && v.ended === undefined && now - v.at < CHECK_IN_LIFETIME_MS) out.add(name.slice(0, -5));
+      } catch {
+        // being rewritten: read it next time
+      }
+    }
+    return out;
+  }
+
+  /** Leaves words for a session. Returns the prompt id, or an error message. */
+  leave(sessionId: string, text: string): { id: string } | { error: string } {
+    const words = text.trim();
+    if (!validId(sessionId)) return { error: "Not a session id." };
+    if (!words) return { error: "Nothing to send." };
+    if (words.startsWith("/")) return { error: "Slash commands can't be sent from here; type them in the terminal." };
+    if (!this.reachable().has(sessionId)) {
+      return { error: "This session isn't reachable: it isn't running, or the Agent Connector plugin isn't loaded in it." };
+    }
+    const id = randomUUID();
+    const folder = join(this.dir, "prompts", sessionId);
+    mkdirSync(folder, { recursive: true });
+    const at = Date.now();
+    writeFileSync(join(folder, `${id}.json`), JSON.stringify({ id, text: words, at, expiresAt: at + PROMPT_LIFETIME_MS }));
+    return { id };
+  }
+
+  /** Where words left for a session stand, as the plugin wrote it. */
+  status(sessionId: string, id: string): ReplyStatus | undefined {
+    if (!validId(sessionId) || !validId(id)) return undefined;
+    try {
+      const v = JSON.parse(readFileSync(join(this.dir, "prompts", sessionId, `${id}.json`), "utf8"));
+      if (v.refused !== undefined) return { id, state: "refused", reason: String(v.refused) };
+      if (v.startedAt !== undefined) return { id, state: "started" };
+      if (v.takenAt !== undefined) return { id, state: "taken" };
+      return { id, state: "waiting" };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Removes settled prompt files and check-ins of sessions long gone. */
+  tidy(now = Date.now()) {
+    const remove = (path: string, age: number) => {
+      try {
+        if (now - statSync(path).mtimeMs > age) rmSync(path, { force: true });
+      } catch {}
+    };
+    try {
+      for (const session of readdirSync(join(this.dir, "prompts"))) {
+        const folder = join(this.dir, "prompts", session);
+        for (const name of readdirSync(folder)) {
+          const path = join(folder, name);
+          try {
+            const v = JSON.parse(readFileSync(path, "utf8"));
+            const settled = v.startedAt !== undefined || v.refused !== undefined;
+            if (settled) remove(path, KEEP_SETTLED_MS);
+            else if (typeof v.expiresAt === "number" && v.expiresAt + KEEP_SETTLED_MS < now) rmSync(path, { force: true });
+          } catch {}
+        }
+      }
+    } catch {}
+    try {
+      for (const name of readdirSync(join(this.dir, "sessions"))) remove(join(this.dir, "sessions", name), 24 * 60 * 60 * 1000);
+    } catch {}
+  }
+}

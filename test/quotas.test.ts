@@ -1,0 +1,242 @@
+// Plan limits: reading Claude's and Codex's windows, the stand-ins used when
+// an engine fails, and keeping the last numbers across a failed read. The
+// engines are fake scripts that answer as the real ones do; the real
+// ~/.claude.json and ~/.codex are never touched.
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "agent-connector-quota-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
+process.env.CODEX_HOME = join(root, "codex");
+process.env.AGENT_CONNECTOR_DATA = join(root, "data");
+mkdirSync(join(root, "claude"), { recursive: true });
+
+const { claudeWindows, claudePlan, claudeRecord, claudeQuota, claudeJsonPath } = await import("../src/agents/claude-quota.ts");
+const { codexWindows, codexFromSessions, codexQuota } = await import("../src/agents/codex-quota.ts");
+const { Quotas } = await import("../src/quotas.ts");
+
+const RATE_LIMITS = {
+  five_hour: { utilization: 5, resets_at: "2026-11-29T02:40:00.876250+00:00" },
+  seven_day: { utilization: 1, resets_at: "2026-12-05T09:00:00+00:00" },
+  seven_day_opus: null,
+  seven_day_sonnet: { utilization: 12.5, resets_at: "2026-12-05T09:00:00+00:00" },
+  limits: [{ kind: "weekly_scoped", scope: { model: { display_name: "Claude Fable 5" } }, percent: 40, resets_at: "2026-12-05T09:00:00+00:00" }],
+};
+
+/** A fake program: `node <script>`. */
+function fake(name: string, source: string): string[] {
+  const path = join(root, `${name}.mjs`);
+  writeFileSync(path, source);
+  return [process.execPath, path];
+}
+
+const fakeClaude = (payload: unknown) =>
+  fake(
+    "claude-" + Math.random().toString(36).slice(2),
+    `import { createInterface } from "node:readline";
+     createInterface({ input: process.stdin }).on("line", (line) => {
+       const m = JSON.parse(line);
+       if (m.request?.subtype !== "get_usage") return;
+       console.log(JSON.stringify({ type: "system", subtype: "init" }));
+       console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: ${JSON.stringify(payload)} } }));
+     });`,
+  );
+
+test("Claude's windows: session, week, then each family's week", () => {
+  const w = claudeWindows(RATE_LIMITS)!;
+  assert.deepEqual(w.map((x) => [x.id, x.short, x.usedPercent]), [
+    ["session", "5h", 5],
+    ["weekly", "Week", 1],
+    ["weekly-fable", "Fable", 40],
+    ["weekly-sonnet", "Sonnet", 12.5],
+  ]);
+  assert.equal(w[0].resetAt, Date.parse("2026-11-29T02:40:00.876Z"));
+  assert.equal(claudeWindows({ seven_day_opus: { utilization: 3 } }), null);
+});
+
+test("Claude's plan comes from the profile, with Max tiers", () => {
+  assert.equal(claudePlan({ organizationType: "claude_pro" }), "Pro");
+  assert.equal(claudePlan({ organizationType: "claude_max", userRateLimitTier: "default_claude_max_20x" }), "Max 20x");
+  assert.equal(claudePlan({}, "team"), "Team");
+  assert.equal(claudePlan({}), undefined);
+});
+
+test("Claude Code's own record counts only for the signed-in account", () => {
+  const now = Date.now();
+  const json = (accountUuid: string, fetchedAtMs = now - 5000) => ({ oauthAccount: { accountUuid: "me" }, cachedUsageUtilization: { accountUuid, fetchedAtMs, utilization: RATE_LIMITS } });
+  assert.equal(claudeRecord(json("me"))!.windows.length, 4);
+  assert.equal(claudeRecord(json("someone-else")), null);
+  assert.equal(claudeRecord(json("me", now + 60_000)), null); // from the future
+  assert.equal(claudeRecord(json("me", now - 31 * 86_400_000)), null);
+});
+
+test("the Claude engine is asked when the record is old, and its answer read", async () => {
+  writeFileSync(claudeJsonPath(), JSON.stringify({ oauthAccount: { accountUuid: "me", emailAddress: "me@example.com", organizationType: "claude_pro" } }));
+  const r = (await claudeQuota(fakeClaude({ subscription_type: "pro", rate_limits_available: true, rate_limits: RATE_LIMITS })).read())!;
+  assert.equal(r.source, "Claude Code engine");
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.account, { label: "me@example.com", plan: "Pro" });
+  assert.equal(r.windows[0].usedPercent, 5);
+});
+
+test("an API-key login has no plan limits", async () => {
+  const r = (await claudeQuota(fakeClaude({ rate_limits_available: false })).read())!;
+  assert.equal(r.windows.length, 0);
+  assert.match(r.notice!, /No plan limits/);
+});
+
+test("an API key in the engine's environment doesn't hide the claude.ai login", async () => {
+  const keyAware = fake(
+    "claude-key",
+    `import { createInterface } from "node:readline";
+     createInterface({ input: process.stdin }).on("line", (line) => {
+       const m = JSON.parse(line);
+       const key = !!process.env.ANTHROPIC_API_KEY;
+       console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: m.request_id,
+         response: key ? { rate_limits_available: false } : { rate_limits_available: true, rate_limits: ${JSON.stringify(RATE_LIMITS)} } } }));
+     });`,
+  );
+  writeFileSync(claudeJsonPath(), JSON.stringify({ oauthAccount: { accountUuid: "me" } }));
+  process.env.ANTHROPIC_API_KEY = "sk-test";
+  try {
+    const r = (await claudeQuota(keyAware).read())!;
+    assert.equal(r.notice, undefined);
+    assert.equal(r.windows[0].usedPercent, 5);
+  } finally {
+    delete process.env.ANTHROPIC_API_KEY;
+  }
+});
+
+test("a fresh record is used without starting the engine; a failed engine falls back to an old one", async () => {
+  const now = Date.now();
+  const write = (age: number) =>
+    writeFileSync(claudeJsonPath(), JSON.stringify({ oauthAccount: { accountUuid: "me" }, cachedUsageUtilization: { accountUuid: "me", fetchedAtMs: now - age, utilization: RATE_LIMITS } }));
+  const broken = fake("claude-broken", `process.stderr.write("boom"); process.exit(3);`);
+
+  write(10_000);
+  const fresh = (await claudeQuota(broken).read())!;
+  assert.equal(fresh.source, "Claude Code's own record");
+  assert.equal(fresh.error, undefined);
+
+  write(10 * 60_000);
+  const old = (await claudeQuota(broken).read())!;
+  assert.equal(old.source, "Claude Code's own record");
+  assert.match(old.error!, /boom/);
+  assert.equal(old.observedAt, now - 10 * 60_000);
+});
+
+test("Codex's app-server windows, the codex bucket first", () => {
+  const { windows, plan } = codexWindows({
+    rateLimitsByLimitId: {
+      spark: { limitName: "Spark", primary: { usedPercent: 50, windowDurationMins: 300 } },
+      codex: { planType: "plus", primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1800000000 }, secondary: { usedPercent: 7, windowDurationMins: 10080 } },
+    },
+  });
+  assert.equal(plan, "plus");
+  assert.deepEqual(windows.map((w) => [w.id, w.short, w.usedPercent]), [
+    ["codex:primary", "5h", 20],
+    ["codex:secondary", "Week", 7],
+    ["spark:primary", "Spark 5h", 50],
+  ]);
+  assert.equal(windows[0].resetAt, 1800000000 * 1000);
+});
+
+test("Codex's app-server is asked over JSON-RPC", async () => {
+  const server = fake(
+    "codex-server",
+    `import { createInterface } from "node:readline";
+     const say = (m) => console.log(JSON.stringify(m));
+     createInterface({ input: process.stdin }).on("line", (line) => {
+       const m = JSON.parse(line);
+       if (m.method === "initialize") say({ id: m.id, result: { userAgent: "fake" } });
+       if (m.method === "account/rateLimits/read") say({ id: m.id, result: { rateLimits: { limitId: "codex", planType: "pro", primary: { usedPercent: 33, windowDurationMins: 300 } } } });
+       if (m.method === "account/read") say({ id: m.id, result: { account: { type: "chatgpt", email: "me@example.com" } } });
+     });`,
+  );
+  const r = (await codexQuota(server).read())!;
+  assert.equal(r.source, "Codex app-server");
+  assert.deepEqual(r.account, { label: "me@example.com", plan: "pro" });
+  assert.equal(r.windows[0].usedPercent, 33);
+});
+
+test("without its app-server, Codex's last session stands in", async () => {
+  const day = join(root, "codex", "sessions", "2026", "11", "28");
+  mkdirSync(day, { recursive: true });
+  const lines = [
+    { timestamp: "2026-11-28T10:00:00Z", type: "session_meta", payload: {} },
+    { timestamp: "2026-11-28T10:01:00Z", type: "event_msg", payload: { type: "token_count", info: null, rate_limits: { primary: { used_percent: 10, window_minutes: 300, resets_at: 1800000000 }, secondary: { used_percent: 4, window_minutes: 10080 }, plan_type: "plus" } } },
+    { timestamp: "2026-11-28T10:05:00Z", type: "event_msg", payload: { type: "token_count", info: null, rate_limits: { primary: { used_percent: 12, window_minutes: 300 } } } },
+  ];
+  writeFileSync(join(day, "rollout-2026-11-28T10-00-00-abc.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  const s = codexFromSessions()!;
+  assert.equal(s.windows[0].usedPercent, 12); // the latest call
+  assert.equal(s.observedAt, Date.parse("2026-11-28T10:05:00Z"));
+
+  const broken = fake("codex-broken", `process.exit(1);`);
+  const r = (await codexQuota(broken).read())!;
+  assert.equal(r.source, "Codex's last session");
+  assert.ok(r.error);
+});
+
+test("a failed read keeps the last windows, and readings survive a restart", async () => {
+  const dataDir = join(root, "q");
+  let fail = false;
+  const reader = {
+    agent: "claude",
+    everyMs: 0,
+    read: async () =>
+      fail
+        ? { agent: "claude", windows: [], observedAt: null, source: "x", error: "offline" }
+        : { agent: "claude", windows: [{ id: "session", name: "s", short: "5h", usedPercent: 9, resetAt: null, windowSeconds: null }], observedAt: 1, source: "x" },
+  };
+  const quotas = new Quotas([reader], dataDir);
+  let changes = 0;
+  quotas.on("change", () => changes++);
+  await quotas.refresh();
+  assert.equal(quotas.list()[0].windows[0].usedPercent, 9);
+  fail = true;
+  await quotas.refresh(); // everyMs 0: reads again
+  assert.equal(quotas.list()[0].windows[0].usedPercent, 9);
+  assert.equal(quotas.list()[0].error, "offline");
+  assert.equal(changes, 2);
+  // Forced reads are still at most once a minute.
+  await quotas.refresh(true);
+  assert.equal(changes, 2);
+
+  const again = new Quotas([reader], dataDir);
+  assert.equal(again.list()[0].windows[0].usedPercent, 9);
+  assert.ok(JSON.parse(readFileSync(join(dataDir, "quotas.json"), "utf8")).length === 1);
+});
+
+test("threads Codex Desktop imported from other agents are recognised", async () => {
+  const { codexImportedThreads } = await import("../src/agents/codex.ts");
+  const home = join(root, "codex-imports");
+  mkdirSync(home, { recursive: true });
+  assert.equal(codexImportedThreads(home).size, 0);
+  writeFileSync(join(home, "external_agent_session_imports.json"), JSON.stringify({ records: [{ source_path: "x.jsonl", imported_thread_id: "t-1" }, { imported_thread_id: 5 }], detected_connector_records: [] }));
+  assert.deepEqual([...codexImportedThreads(home)], ["t-1"]);
+});
+
+test("a Codex session is running from task_started until task_complete or turn_aborted", async () => {
+  const { codexTurnOpen } = await import("../src/agents/codex.ts");
+  const file = join(root, "turns.jsonl");
+  const ev = (type: string) => JSON.stringify({ timestamp: new Date().toISOString(), type: "event_msg", payload: { type } });
+  writeFileSync(file, JSON.stringify({ type: "session_meta", payload: {} }) + "\n");
+  assert.equal(codexTurnOpen(file), null); // no turn yet: fall back to recency
+  const add = async (type: string) => {
+    writeFileSync(file, readFileSync(file, "utf8") + ev(type) + "\n");
+  };
+  await add("task_started");
+  assert.equal(codexTurnOpen(file), true);
+  await add("token_count");
+  assert.equal(codexTurnOpen(file), true);
+  await add("task_complete");
+  assert.equal(codexTurnOpen(file), false);
+  await add("task_started");
+  await add("turn_aborted");
+  assert.equal(codexTurnOpen(file), false);
+});

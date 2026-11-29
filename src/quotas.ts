@@ -1,0 +1,225 @@
+// Plan limits: how much of each agent's usage windows is spent, and when they
+// reset. One reader per agent answers with a QuotaReading; this file paces
+// them, keeps the last good windows when a read fails, and remembers them
+// across restarts in quotas.json.
+import { EventEmitter } from "node:events";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export interface QuotaWindow {
+  /** Stable within the agent: "session", "weekly", "weekly-opus", "codex:primary"… */
+  id: string;
+  name: string;
+  /** "5h", "Week", "Opus"… */
+  short: string;
+  usedPercent: number;
+  /** ms since epoch, when known */
+  resetAt: number | null;
+  windowSeconds: number | null;
+}
+
+export interface QuotaReading {
+  agent: string;
+  account?: { label?: string; plan?: string };
+  windows: QuotaWindow[];
+  /** When the numbers were fetched from the service (not when we read them). */
+  observedAt: number | null;
+  /** Where they came from, in words: "Claude Code engine", "Claude Code's own record"… */
+  source: string;
+  /** Something to tell the user that is not a failure ("No plan limits for an API key"). */
+  notice?: string;
+  /** Money left, for agents billed by balance rather than by usage windows. */
+  balances?: Array<{ id: string; label: string; amount: number; currency: string }>;
+  /** Why the last read failed; the windows shown are then older ones. */
+  error?: string;
+}
+
+export interface QuotaReader {
+  agent: string;
+  /** Least time between reads that reach the service. */
+  everyMs: number;
+  /** Null: the agent isn't on this computer, show nothing. */
+  read(): Promise<QuotaReading | null>;
+}
+
+/** A shown percentage stays within 0–100. */
+export const clampPercent = (n: number) => Math.max(0, Math.min(100, n));
+
+export class Quotas extends EventEmitter {
+  private readings = new Map<string, QuotaReading>();
+  private lastRead = new Map<string, number>();
+  private running = new Set<string>();
+  private readonly file: string;
+  private readonly readers: QuotaReader[];
+
+  constructor(readers: QuotaReader[], dataDir: string) {
+    super();
+    this.readers = readers;
+    this.file = join(dataDir, "quotas.json");
+    try {
+      for (const r of JSON.parse(readFileSync(this.file, "utf8")) as QuotaReading[]) {
+        if (r?.agent && Array.isArray(r.windows)) this.readings.set(r.agent, r);
+      }
+    } catch {}
+  }
+
+  list(): QuotaReading[] {
+    return this.readers.map((r) => this.readings.get(r.agent)).filter((r): r is QuotaReading => !!r);
+  }
+
+  /** Reads every agent whose pace allows it; `force` reads any not read in the last minute. */
+  async refresh(force = false) {
+    const now = Date.now();
+    await Promise.all(
+      this.readers.map(async (reader) => {
+        const since = now - (this.lastRead.get(reader.agent) ?? 0);
+        if (this.running.has(reader.agent) || since < (force ? 60_000 : reader.everyMs)) return;
+        this.running.add(reader.agent);
+        this.lastRead.set(reader.agent, now);
+        try {
+          this.store(reader.agent, await reader.read());
+        } catch (error) {
+          this.store(reader.agent, { agent: reader.agent, windows: [], observedAt: null, source: "", error: String((error as Error)?.message ?? error) });
+        } finally {
+          this.running.delete(reader.agent);
+        }
+      }),
+    );
+  }
+
+  private store(agent: string, reading: QuotaReading | null) {
+    const before = this.readings.get(agent);
+    if (!reading) {
+      if (!before) return;
+      this.readings.delete(agent);
+    } else if (reading.error && !reading.windows.length && !reading.balances?.length && (before?.windows.length || before?.balances?.length)) {
+      // A failed read keeps the windows last seen, saying why they are old.
+      this.readings.set(agent, { ...before, error: reading.error });
+    } else {
+      this.readings.set(agent, reading);
+    }
+    if (JSON.stringify(before) === JSON.stringify(this.readings.get(agent))) return;
+    try {
+      mkdirSync(join(this.file, ".."), { recursive: true });
+      writeFileSync(this.file, JSON.stringify([...this.readings.values()]));
+    } catch {}
+    this.emit("change");
+  }
+}
+
+// --- helpers the readers share ---
+
+const found = new Map<string, string | null>();
+
+/** The full path of a command on PATH (an .exe first), or null. */
+export function findExecutable(name: string): string | null {
+  if (found.has(name)) return found.get(name)!;
+  let path: string | null = null;
+  const run = spawnSync(process.platform === "win32" ? "where.exe" : "which", [name], { encoding: "utf8" });
+  if (run.status === 0) {
+    const all = run.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    path = all.find((p) => /\.exe$/i.test(p)) ?? all.find((p) => /\.(cmd|bat)$/i.test(p)) ?? all[0] ?? null;
+  }
+  found.set(name, path);
+  return path;
+}
+
+export interface JsonProcess {
+  send(message: unknown): void;
+  /** The next JSON line that passes `want`, or null at the deadline or when the process ends. */
+  next(want: (m: any) => boolean, deadline: number): Promise<any | null>;
+  stderr(): string;
+  close(): void;
+}
+
+/**
+ * Starts a program that talks in JSON lines on stdin/stdout. `command` is the
+ * executable and any leading arguments (tests pass [node, fake.mjs]).
+ * Arguments must not need quoting: a .cmd runs through the shell.
+ */
+export function startJsonProcess(
+  command: string[],
+  args: string[],
+  options: { env?: Record<string, string>; unset?: string[]; cwd?: string } = {},
+): JsonProcess {
+  const [exe, ...lead] = command;
+  const shell = /\.(cmd|bat)$/i.test(exe);
+  const env: NodeJS.ProcessEnv = { ...process.env, ...options.env };
+  for (const name of options.unset ?? []) delete env[name];
+  const child = spawn(shell ? `"${exe}"` : exe, [...lead, ...args], {
+    env,
+    cwd: options.cwd,
+    shell,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const queue: any[] = [];
+  let waiter: (() => void) | null = null;
+  let ended = false;
+  let buffer = "";
+  let errText = "";
+  const wake = () => {
+    const w = waiter;
+    waiter = null;
+    w?.();
+  };
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    buffer += chunk;
+    let i: number;
+    while ((i = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, i).trim();
+      buffer = buffer.slice(i + 1);
+      if (!line.startsWith("{")) continue;
+      try {
+        queue.push(JSON.parse(line));
+      } catch {}
+    }
+    wake();
+  });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (c: string) => {
+    if (errText.length < 4000) errText += c;
+  });
+  const end = () => {
+    ended = true;
+    wake();
+  };
+  child.on("exit", end);
+  child.on("error", (e) => {
+    errText += String(e.message);
+    end();
+  });
+  child.stdin.on("error", () => {});
+  return {
+    send(message) {
+      if (!ended) child.stdin.write(JSON.stringify(message) + "\n");
+    },
+    async next(want, deadline) {
+      for (;;) {
+        while (queue.length) {
+          const m = queue.shift();
+          if (want(m)) return m;
+        }
+        if (ended || Date.now() >= deadline) return null;
+        await new Promise<void>((ok) => {
+          waiter = ok;
+          setTimeout(ok, Math.max(0, deadline - Date.now()));
+        });
+      }
+    },
+    stderr: () => errText.trim(),
+    close() {
+      ended = true;
+      try {
+        child.stdin.end();
+      } catch {}
+      if (child.exitCode === null) {
+        // A .cmd's shell may not pass the signal on: end the whole tree.
+        if (process.platform === "win32" && child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+        else child.kill();
+      }
+    },
+  };
+}

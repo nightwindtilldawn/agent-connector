@@ -1,0 +1,228 @@
+// Grok Bot, the desktop app: its bots as sessions, their conversations and
+// the account's weekly quota, all from the cache the app keeps for itself
+// in %APPDATA%\Grok Bot\sand-client-persistence. Each cache entry is one file
+// named by its key in base32; the file holds the key as a JSON string on its
+// first line and {schemaVersion, value} after it. Authentication files are
+// never opened. Rules follow agent-hud-open's
+// src/crates/agents/src/grok/{cache,bot,account}.rs.
+//
+// The cache is rewritten whole, not appended, so it is read here directly
+// rather than through the engine's line reader. The bots' tokens are kept
+// only on Cursor's servers (the reference reads them with Cursor's sign-in),
+// so Grok Bot sessions show no token counts.
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { clampPercent, type QuotaReader, type QuotaReading } from "../quotas.ts";
+import type { ConversationItem } from "./types.ts";
+
+export const grokBotDir = () =>
+  process.env.GROK_BOT_DIR ?? join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "Grok Bot", "sand-client-persistence");
+
+const ACCOUNT_KEY = "sand.client.slice.client-meta.account-slot";
+const PREFIX = "sand.client.slice.account.";
+const LIMIT = 64 * 1024 * 1024;
+/** A bot's turn counts as working until it has been quiet this long. */
+const QUIET_MS = 30_000;
+const B32 = "abcdefghijklmnopqrstuvwxyz234567";
+
+export function base32(bytes: Uint8Array): string {
+  let bits = 0;
+  let buffer = 0;
+  let out = "";
+  for (const b of bytes) {
+    buffer = (buffer << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += B32[(buffer >> bits) & 31];
+    }
+    buffer &= (1 << bits) - 1;
+  }
+  if (bits > 0) out += B32[(buffer << (5 - bits)) & 31];
+  return out;
+}
+
+/** A key part as the app escapes it: unreserved characters kept, the rest %XX. */
+export function component(s: string): string {
+  let out = "";
+  for (const b of Buffer.from(s, "utf8")) {
+    const c = String.fromCharCode(b);
+    out += /[A-Za-z0-9\-_!~*'()]/.test(c) ? c : "%" + b.toString(16).toUpperCase().padStart(2, "0");
+  }
+  return out;
+}
+
+/** The file that holds a key's entry. */
+export function cachePath(dir: string, key: string): string {
+  const name = `${base32(Buffer.from(key, "utf8"))}.blob`;
+  return join(dir, name.length <= 240 ? name : `${base32(createHash("sha256").update(key).digest())}.kblob`);
+}
+
+/** A key's value, when its file names that key and holds one of `schemas`. */
+export function cacheValue(dir: string, key: string, schemas: number[]): any {
+  const path = cachePath(dir, key);
+  try {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink() || st.size > LIMIT) return undefined;
+    let text = readFileSync(path, "utf8");
+    if (text.startsWith('"')) {
+      const nl = text.indexOf("\n");
+      if (nl < 0 || JSON.parse(text.slice(0, nl)) !== key) return undefined;
+      text = text.slice(nl + 1);
+    }
+    const v = JSON.parse(text);
+    return schemas.includes(v?.schemaVersion) ? v.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The account the app is signed in to ("<provider>|<user>"), or undefined. */
+export function grokBotAccount(dir = grokBotDir()): string | undefined {
+  const v = cacheValue(dir, ACCOUNT_KEY, [1]);
+  return typeof v === "string" && v ? v : undefined;
+}
+
+const validBot = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+const keyOf = (account: string, rest: string) => `${PREFIX}${component(account)}.${rest}`;
+
+export interface BotSession {
+  key: string;
+  agent: "grok-bot";
+  sessionId: string;
+  title: string | null;
+  cwd: null;
+  client: string;
+  startedAt: number | null;
+  updatedAt: number | null;
+  state: "running" | "closed";
+  reachable: false;
+  model: null;
+  tokens: { input: 0; output: 0; reasoning: 0; cacheRead: 0; cacheWrite: 0; total: 0; calls: 0 };
+}
+
+function transcript(dir: string, account: string, bot: string): any[] {
+  const v = cacheValue(dir, keyOf(account, `transcript.replicas.${component(bot)}`), [1]);
+  return Array.isArray(v?.entries) ? v.entries : [];
+}
+
+/** Whether a bot's latest turn is still going: streaming, unanswered, or recent. */
+export function botTurnRunning(entries: any[], now = Date.now()): boolean {
+  let from = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i]?.kind === "message" && entries[i]?.role === "user") {
+      from = i;
+      break;
+    }
+  }
+  if (from < 0) return false;
+  const tail = entries.slice(from);
+  const at = Math.max(...tail.map((e) => (typeof e?.timestampMs === "number" ? e.timestampMs : 0)));
+  return tail.some((e) => e?.isStreaming === true) || tail.length === 1 || now - at < QUIET_MS;
+}
+
+/** The bots in the signed-in account's roster, as sessions. */
+export function grokBotSessions(dir = grokBotDir()): BotSession[] {
+  const account = grokBotAccount(dir);
+  if (!account) return [];
+  const roster = cacheValue(dir, keyOf(account, "roster.last-roster"), [4]);
+  const rows: any[] = Array.isArray(roster?.rows) ? roster.rows : [];
+  const out: BotSession[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!validBot(row?.id) || seen.has(row.id) || row.isRemovedFromSidebar === true) continue;
+    seen.add(row.id);
+    const at = [row.lastActivityAt, row.updatedAt, row.createdAt].find((x) => typeof x === "number") ?? null;
+    const name = typeof row.name === "string" && row.name.trim() ? row.name.trim() : null;
+    const title = typeof row.title === "string" && row.title.trim() ? row.title.trim() : null;
+    out.push({
+      key: `grok-bot:${row.id}`,
+      agent: "grok-bot",
+      sessionId: row.id,
+      title: name && title && title !== name ? `${name} · ${title}` : (name ?? title),
+      cwd: null,
+      client: "Grok Bot",
+      startedAt: typeof row.createdAt === "number" ? row.createdAt : null,
+      updatedAt: at,
+      state: botTurnRunning(transcript(dir, account, row.id)) ? "running" : "closed",
+      reachable: false,
+      model: null,
+      tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0, calls: 0 },
+    });
+  }
+  // The account may have changed while reading: then nothing is the old one's.
+  return grokBotAccount(dir) === account ? out : [];
+}
+
+/** One bot's conversation, from its transcript replica. */
+export function grokBotConversation(bot: string, dir = grokBotDir()): ConversationItem[] | null {
+  const account = grokBotAccount(dir);
+  if (!account || !validBot(bot)) return null;
+  const items: ConversationItem[] = [];
+  for (const e of transcript(dir, account, bot)) {
+    const id = String(e?.id ?? `seq${e?.seq}`);
+    const at = typeof e?.timestampMs === "number" ? e.timestampMs : undefined;
+    const m = e?.message;
+    if (e?.kind === "message" && typeof e.content === "string") {
+      items.push({ id, role: e.role === "user" ? "user" : "assistant", at, text: e.content });
+    } else if (e?.kind === "send-message" && m?.type === "text" && typeof m.content === "string") {
+      items.push({ id, role: "assistant", at, text: m.content });
+    } else if (e?.kind === "send-message" && m?.type === "widget") {
+      const w = m.widget ?? {};
+      const options = Array.isArray(w.options) ? w.options.map((o: any) => `• ${o?.label ?? o?.value ?? ""}`).join("\n") : "";
+      items.push({ id, role: "assistant", at, text: [w.prompt, options].filter(Boolean).join("\n") });
+    } else if (e?.kind === "send-message" && m?.type === "connector") {
+      items.push({ id, role: "assistant", at, tool: { name: `connect ${m.connector ?? "app"}` } });
+    } else if (e?.kind === "send-message" && m?.type === "attachment") {
+      items.push({ id, role: "assistant", at, tool: { name: "attachment", input: m.file_name } });
+    } else if (e?.kind === "user-attachment") {
+      items.push({ id, role: "user", at, text: `📎 ${e.file_name ?? "attachment"}` });
+    } else if (e?.kind === "event" && e.event?.type) {
+      items.push({ id, role: "assistant", at, tool: { name: String(e.event.type), input: e.event.automationName ?? e.event.action } });
+    }
+  }
+  return items;
+}
+
+/** Grok Bot's personal weekly quota, as the app last read it. */
+export const grokBotQuota = (dir?: string): QuotaReader => ({
+  agent: "grok-bot",
+  everyMs: 60_000, // a local file: cheap to look at
+  async read(): Promise<QuotaReading | null> {
+    const d = dir ?? grokBotDir();
+    const account = grokBotAccount(d);
+    if (!account) return null; // not installed or signed out: show nothing
+    const base = { agent: "grok-bot", source: "Grok Bot's cache" } as const;
+    // 1.1.0 and later write schema 3 (prepaid-balance fields added); earlier ones 2.
+    const v = cacheValue(d, keyOf(account, "weekly-usage.cache"), [3, 2]);
+    if (!v) return { ...base, windows: [], observedAt: null, error: "Grok Bot hasn't cached its quota yet; open Grok Bot to refresh it." };
+    if (v.kind !== "present" || v.selectedTeamId != null) return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };
+    const now = Date.now();
+    const observed = v.reading?.readAtMs;
+    const fresh = typeof observed === "number" && observed <= now && now - observed < 86_400_000 && typeof v.expiresAtMs === "number" && v.expiresAtMs > now;
+    const u = v.reading?.usage ?? {};
+    const trial = u.isSandTrial === true;
+    if (typeof u.isSandTrial !== "boolean" || u.isTeamSeat === true || (u.hasNonZeroIncludedLimit !== true && !trial)) {
+      return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };
+    }
+    const used = typeof u.percentUsed === "number" && Number.isFinite(u.percentUsed) ? clampPercent(u.percentUsed) : 0;
+    const reset = typeof u.nextResetMs === "number" ? u.nextResetMs : null;
+    const windows = [{ id: "weekly", name: trial ? "Trial usage" : "Weekly usage", short: trial ? "Trial" : "Week", usedPercent: used, resetAt: reset, windowSeconds: trial ? null : 7 * 86400 }];
+    const cap = u.onDemand?.limitCents;
+    const extra = u.onDemand?.usedCents;
+    if (typeof cap === "number" && cap > 0 && typeof extra === "number") {
+      windows.push({ id: "extra", name: `Extra usage · $${(extra / 100).toFixed(2)} of $${(cap / 100).toFixed(2)}`, short: "Extra", usedPercent: clampPercent((extra / cap) * 100), resetAt: reset, windowSeconds: null });
+    }
+    const plan = [u.unifiedPlanName, u.grokPlanLabel].find((p) => typeof p === "string" && p && p !== "No plan");
+    if (grokBotAccount(d) !== account) throw new Error("Grok Bot's account changed while reading its cache.");
+    return {
+      ...base,
+      account: { plan },
+      windows,
+      observedAt: typeof observed === "number" ? observed : null,
+      error: fresh ? undefined : "Grok Bot's cached quota is more than a day old; open Grok Bot to refresh it.",
+    };
+  },
+});

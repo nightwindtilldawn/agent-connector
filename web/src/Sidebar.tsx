@@ -1,0 +1,857 @@
+// The left column, and the app's only chrome: the name, the waiting button,
+// one bar per project (projectName(cwd)) holding its sessions, and a footer
+// the page fills (today's usage, settings). Bars and sessions can be renamed,
+// hidden and reordered; bars fold; the column can be resized or collapsed to a
+// rail with flyouts. All of it is this browser's own arrangement, kept in
+// localStorage: nothing on disk or in the engine changes. A bar's id stays the
+// engine's project name, and a session's its key.
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { AGENTS, formatTokens, projectName, timeAgo, type Session } from "./api.ts";
+import { sortGesture } from "./sortable.ts";
+import { AgentLogo } from "./AgentLogo.tsx";
+
+const STATE_LABEL: Record<Session["state"], string> = { running: "Running", waiting: "Waiting for you", idle: "Idle", closed: "Closed" };
+
+// ---- Remembered arrangement ----
+
+interface BarPref {
+  name?: string;
+  hidden?: boolean;
+  folded?: boolean;
+  /** Session keys in the order the user put them; sessions not listed (new ones) come first, newest first. */
+  order?: string[];
+}
+interface SessionPref {
+  name?: string;
+  hidden?: boolean;
+}
+interface Prefs {
+  width: number;
+  collapsed: boolean;
+  order: string[];
+  bars: Record<string, BarPref>;
+  sessions: Record<string, SessionPref>;
+}
+const STORE = "agent-connector.sidebar.v1";
+export const WIDTH = { min: 200, max: 480, reset: 300, rail: 48, step: 16 };
+const clampWidth = (w: number) => Math.round(Math.min(WIDTH.max, Math.max(WIDTH.min, w)));
+const isObject = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+
+function loadPrefs(): Prefs {
+  const base: Prefs = { width: WIDTH.reset, collapsed: false, order: [], bars: {}, sessions: {} };
+  try {
+    const v = JSON.parse(localStorage.getItem(STORE) ?? "null");
+    if (!isObject(v)) return base;
+    return {
+      width: typeof v.width === "number" ? clampWidth(v.width) : base.width,
+      collapsed: v.collapsed === true,
+      order: Array.isArray(v.order) ? v.order.filter((x: unknown) => typeof x === "string") : [],
+      bars: isObject(v.bars) ? v.bars : {},
+      sessions: isObject(v.sessions) ? v.sessions : {},
+    };
+  } catch {
+    return base;
+  }
+}
+
+function usePrefs() {
+  const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORE, JSON.stringify(prefs));
+    } catch {}
+  }, [prefs]);
+  const setBar = useCallback(
+    (id: string, change: Partial<BarPref>) => setPrefs((p) => ({ ...p, bars: { ...p.bars, [id]: { ...p.bars[id], ...change } } })),
+    [],
+  );
+  const setSession = useCallback(
+    (key: string, change: Partial<SessionPref>) =>
+      setPrefs((p) => ({ ...p, sessions: { ...p.sessions, [key]: { ...p.sessions[key], ...change } } })),
+    [],
+  );
+  return { prefs, setPrefs, setBar, setSession };
+}
+
+/** `id` moved next to `target` (before or after it) in `order`. */
+function moveIn(order: string[], id: string, target: string, before: boolean): string[] {
+  if (id === target) return order;
+  const rest = order.filter((x) => x !== id);
+  const at = rest.indexOf(target);
+  if (at < 0) return order;
+  rest.splice(before ? at : at + 1, 0, id);
+  return rest;
+}
+
+/** Sessions in the user's order: unlisted ones (new) first, as the engine sorts them (newest first). */
+function inOrder(list: Session[], order?: string[]): Session[] {
+  if (!order?.length) return list;
+  const at = new Map(order.map((k, i) => [k, i]));
+  return [...list.filter((s) => !at.has(s.key)), ...list.filter((s) => at.has(s.key)).sort((a, b) => at.get(a.key)! - at.get(b.key)!)];
+}
+
+const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+const sel = (key: string) => `[data-key="${CSS.escape(key)}"]`;
+
+// ---- The sliding selection box ----
+
+/** Where `el` sits inside `box`, through any positioned wrappers between them. */
+function offsetIn(el: HTMLElement, box: HTMLElement) {
+  let top = 0;
+  let left = 0;
+  let at: HTMLElement | null = el;
+  while (at && at !== box) {
+    top += at.offsetTop;
+    left += at.offsetLeft;
+    at = at.offsetParent as HTMLElement | null;
+  }
+  return { top, left };
+}
+
+/**
+ * Puts `box` (a rounded, inset highlight) behind the selected row inside
+ * `container`. It slides when the selection changes, and moves without
+ * sliding when the rows merely shift, or when the user prefers reduced
+ * motion. Measured from the layout after every render, so a refresh that
+ * moves rows keeps it in place; a render that moved nothing leaves a slide
+ * running.
+ */
+function useSelectionBox(container: RefObject<HTMLElement | null>, box: RefObject<HTMLElement | null>, selected: string | null) {
+  const shown = useRef<{ key: string; top: number; left: number; width: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const c = container.current;
+    const b = box.current;
+    if (!c || !b) return;
+    const row = selected ? c.querySelector<HTMLElement>(sel(selected)) : null;
+    if (!row || !row.offsetParent) {
+      b.style.opacity = "0";
+      shown.current = null;
+      return;
+    }
+    const { top, left } = offsetIn(row, c);
+    const next = { key: selected!, top, left, width: row.offsetWidth, height: row.offsetHeight };
+    const was = shown.current;
+    if (was && was.key === next.key && was.top === top && was.left === left && was.width === next.width && was.height === next.height) return;
+    const slide = was !== null && was.key !== selected && !reducedMotion();
+    b.style.transition = slide ? "transform 180ms ease-out, height 180ms ease-out" : "none";
+    b.style.transform = `translate(${left}px, ${top}px)`;
+    b.style.width = `${next.width}px`;
+    b.style.height = `${next.height}px`;
+    b.style.opacity = "1";
+    shown.current = next;
+  });
+}
+
+// ---- A small menu: Rename, Delete ----
+
+function ItemMenu({ label, onRename, onDelete }: { label: string; onRename: () => void; onDelete: () => void }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    const outside = (e: PointerEvent) => {
+      if (!menu.current?.contains(e.target as Node) && !button.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+  const keys = (e: ReactKeyboardEvent) => {
+    e.stopPropagation();
+    const items = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+      button.current?.focus();
+    } else if (e.key === "Tab") setOpen(false);
+  };
+  const pick = (action: () => void) => {
+    setOpen(false);
+    action();
+  };
+  return (
+    <span className={`item-menu ${open ? "open" : ""}`}>
+      <button
+        ref={button}
+        className="item-menu-button"
+        aria-label={`Actions for ${label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((o) => !o);
+        }}
+      >
+        ⋯
+      </button>
+      {open && (
+        <div ref={menu} className="item-menu-list" role="menu" aria-label={`Actions for ${label}`} onKeyDown={keys}>
+          <button role="menuitem" onClick={() => pick(onRename)}>
+            Rename
+          </button>
+          <button role="menuitem" className="danger" onClick={() => pick(onDelete)}>
+            Delete…
+          </button>
+        </div>
+      )}
+    </span>
+  );
+}
+
+// ---- The rename field ----
+
+function RenameField({ initial, label, onDone }: { initial: string; label: string; onDone: (name: string | null) => void }) {
+  const [value, setValue] = useState(initial);
+  const done = useRef(false);
+  const finish = (name: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(name);
+  };
+  return (
+    <input
+      className="rename"
+      aria-label={label}
+      autoFocus
+      value={value}
+      onChange={(e) => setValue(e.target.value)}
+      onFocus={(e) => e.target.select()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") finish(value.trim() || null); // empty: the old name stays
+        else if (e.key === "Escape") finish(null);
+      }}
+      onBlur={() => finish(value.trim() || null)}
+    />
+  );
+}
+
+// ---- Rows: one line each; when, which agent and how much are in the tooltip and the details panel ----
+
+interface RowProps {
+  s: Session;
+  name: string;
+  active: boolean;
+  onSelect: () => void;
+  onKeyDown?: (e: ReactKeyboardEvent<HTMLButtonElement>) => void;
+  /** Rename and delete, in the expanded column (not in flyouts). */
+  edit?: {
+    renaming: boolean;
+    onRename: () => void;
+    onRenamed: (name: string | null) => void;
+    onDelete: () => void;
+  };
+  /** A press that may become a drag within its bar. */
+  onPointerDown?: (e: ReactPointerEvent<HTMLDivElement>) => void;
+}
+
+function Row({ s, name, active, onSelect, onKeyDown, edit, onPointerDown }: RowProps) {
+  const renaming = !!edit?.renaming;
+  const original = s.title ?? "Untitled session";
+  const tip = [name !== original ? `${name} (${original})` : name, `${AGENTS[s.agent]?.name ?? s.agent} · ${STATE_LABEL[s.state]} · ${timeAgo(s.updatedAt)} · ${formatTokens(s.tokens.total)} tokens`].join("\n");
+  return (
+    <div data-key={s.key} data-sort-id={s.key} className={`row-wrap ${active ? "active" : ""}`} onPointerDown={renaming ? undefined : onPointerDown}>
+      {onPointerDown && !renaming && (
+        <span className="grip" aria-hidden="true">
+          ⠿
+        </span>
+      )}
+      {renaming ? (
+        <div className="row renaming">
+          <AgentLogo agent={s.agent} size={18} status={s.state} />
+          <RenameField initial={name} label="Session name" onDone={edit!.onRenamed} />
+        </div>
+      ) : (
+        <button
+          className={`row ${active ? "active" : ""}`}
+          aria-current={active ? "true" : undefined}
+          aria-keyshortcuts={onPointerDown ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+          title={tip}
+          onClick={onSelect}
+          onKeyDown={onKeyDown}
+        >
+          <AgentLogo agent={s.agent} size={18} status={s.state} />
+          <span className="row-title">{name}</span>
+          {/* Only what needs the user gets words; running and idle are the logo's dot. */}
+          {s.state === "waiting" && <span className="waiting-pill">waiting</span>}
+        </button>
+      )}
+      {edit && !renaming && <ItemMenu label={name} onRename={edit.onRename} onDelete={edit.onDelete} />}
+    </div>
+  );
+}
+
+// ---- The column ----
+
+interface Bar {
+  id: string;
+  name: string;
+  sessions: Session[];
+  agents: string[];
+  folded: boolean;
+}
+
+export function Sidebar({
+  sessions,
+  onlyOpen,
+  setOnlyOpen,
+  selected,
+  onSelect,
+  waiting,
+  onJumpToWaiting,
+  footer,
+}: {
+  sessions: Session[];
+  onlyOpen: boolean;
+  setOnlyOpen: (v: boolean) => void;
+  selected: string | null;
+  onSelect: (key: string | null) => void;
+  /** Sessions waiting for the user, and the jump to the first one (shown in the rail; the top bar has its own). */
+  waiting?: number;
+  onJumpToWaiting?: () => void;
+  /** An optional foot for the column. */
+  footer?: ReactNode;
+}) {
+  const { prefs, setPrefs, setBar, setSession } = usePrefs();
+  const nameOf = useCallback((s: Session) => prefs.sessions[s.key]?.name ?? s.title ?? "Untitled session", [prefs.sessions]);
+
+  // Said to screen readers: picking up, moving and dropping.
+  const [said, setSaid] = useState("");
+  const announce = useCallback((text: string) => setSaid(text), []);
+
+  // Every project the engine knows, newest first, whatever the filter, and each one's sessions.
+  const all = useMemo(() => {
+    const byBar = new Map<string, Session[]>();
+    for (const s of sessions) {
+      const id = projectName(s.cwd);
+      byBar.set(id, [...(byBar.get(id) ?? []), s]);
+    }
+    return byBar;
+  }, [sessions]);
+  const known = useMemo(() => [...all.keys()], [all]);
+
+  // New projects join at the end; the order of the others stays as it was.
+  useEffect(() => {
+    const missing = known.filter((id) => !prefs.order.includes(id));
+    if (missing.length) setPrefs((p) => ({ ...p, order: [...p.order, ...missing.filter((id) => !p.order.includes(id))] }));
+  }, [known, prefs.order, setPrefs]);
+
+  const visible = useCallback(
+    (s: Session) => !prefs.sessions[s.key]?.hidden && !prefs.bars[projectName(s.cwd)]?.hidden,
+    [prefs.sessions, prefs.bars],
+  );
+
+  const bars: Bar[] = useMemo(() => {
+    const order = [...prefs.order, ...known.filter((id) => !prefs.order.includes(id))];
+    return order
+      .filter((id) => all.has(id) && !prefs.bars[id]?.hidden)
+      .map((id) => {
+        const list = inOrder(all.get(id)!, prefs.bars[id]?.order).filter(
+          (s) => !prefs.sessions[s.key]?.hidden && (!onlyOpen || s.state !== "closed"),
+        );
+        return { id, name: prefs.bars[id]?.name ?? id, sessions: list, agents: [...new Set(list.map((s) => s.agent))], folded: !!prefs.bars[id]?.folded };
+      })
+      .filter((b) => b.sessions.length);
+  }, [all, onlyOpen, prefs, known]);
+
+  const barOf = useCallback((key: string | null) => (key ? projectName(sessions.find((s) => s.key === key)?.cwd ?? null) : null), [sessions]);
+
+  // The first session shown, once, when the page opens: the most recent one the user didn't hide.
+  const picked = useRef(false);
+  useEffect(() => {
+    if (picked.current || !sessions.length) return;
+    picked.current = true;
+    if (selected) return;
+    const first = sessions.find(visible);
+    if (first) onSelect(first.key);
+  }, [sessions, selected, visible, onSelect]);
+
+  // A selection made outside the column (the "waiting" jump) opens its bar.
+  const ownPick = useRef<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!selected || selected === ownPick.current) return;
+    ownPick.current = selected;
+    const id = barOf(selected);
+    if (id && prefs.bars[id]?.folded) setBar(id, { folded: false });
+    requestAnimationFrame(() => scroller.current?.querySelector(sel(selected))?.scrollIntoView({ block: "nearest" }));
+  }, [selected, barOf, prefs.bars, setBar]);
+  const choose = useCallback(
+    (key: string | null) => {
+      ownPick.current = key;
+      onSelect(key);
+    },
+    [onSelect],
+  );
+
+  // The grid's first column follows the column's width.
+  const width = prefs.collapsed ? WIDTH.rail : prefs.width;
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty("--side-w", `${width}px`);
+  }, [width]);
+
+  // ---- Focus that must survive a reorder or a rename ----
+  const refocus = useRef<string | null>(null); // a CSS selector
+  useLayoutEffect(() => {
+    if (!refocus.current) return;
+    scroller.current?.querySelector<HTMLElement>(refocus.current)?.focus();
+    refocus.current = null;
+  });
+  const headSel = (id: string) => `[data-bar="${CSS.escape(id)}"] .bar-toggle`;
+  const rowSel = (key: string) => `${sel(key)} .row`;
+
+  // ---- Reordering bars ----
+  const list = useRef<HTMLDivElement>(null);
+  const barOrder = () => [...prefs.order, ...known.filter((x) => !prefs.order.includes(x))];
+  const moveBar = (id: string, target: string, before: boolean) => setPrefs((p) => ({ ...p, order: moveIn(barOrder(), id, target, before) }));
+  const barName = (id: string) => bars.find((b) => b.id === id)?.name ?? id;
+  const headKeys = (bar: Bar) => (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const at = bars.findIndex((b) => b.id === bar.id);
+    const to = at + (e.key === "ArrowUp" ? -1 : 1);
+    const next = bars[to];
+    if (!next) return;
+    refocus.current = headSel(bar.id);
+    moveBar(bar.id, next.id, e.key === "ArrowUp");
+    announce(`${bar.name} moved to position ${to + 1} of ${bars.length}.`);
+  };
+
+  // ---- Reordering sessions within their bar ----
+  const moveSession = (barId: string, key: string, target: string, before: boolean) => {
+    // The bar's whole list, filtered or not, so the filter never loses a place.
+    const order = inOrder(all.get(barId) ?? [], prefs.bars[barId]?.order).map((s) => s.key);
+    setBar(barId, { order: moveIn(order, key, target, before) });
+  };
+  const rowKeys = (bar: Bar, s: Session) => (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const at = bar.sessions.findIndex((x) => x.key === s.key);
+    const to = at + (e.key === "ArrowUp" ? -1 : 1);
+    const next = bar.sessions[to];
+    if (!next) return;
+    refocus.current = rowSel(s.key);
+    moveSession(bar.id, s.key, next.key, e.key === "ArrowUp");
+    announce(`${nameOf(s)} moved to position ${to + 1} of ${bar.sessions.length}.`);
+  };
+
+  // ---- Rename and delete ----
+  const [renaming, setRenaming] = useState<string | null>(null); // "bar:<id>" or "session:<key>"
+  /** After hiding `gone`, the session to select instead: the next shown, else the one before, else none. */
+  const nextAfterHiding = (gone: (s: Session) => boolean) => {
+    if (!selected) return undefined;
+    const flat = bars.flatMap((b) => b.sessions);
+    const at = flat.findIndex((s) => s.key === selected);
+    if (at < 0 || !gone(flat[at])) return undefined;
+    return [...flat.slice(at + 1), ...flat.slice(0, at).reverse()].find((s) => !gone(s))?.key ?? null;
+  };
+  const hideBar = (bar: Bar) => {
+    const n = bar.sessions.length;
+    if (!confirm(`Hide "${bar.name}" from the sidebar?\n\nIts ${n} session${n === 1 ? "" : "s"} are not deleted. You can bring the bar back from "Show hidden" at the bottom of the sidebar.`)) return;
+    const next = nextAfterHiding((s) => projectName(s.cwd) === bar.id);
+    if (next !== undefined) choose(next);
+    setBar(bar.id, { hidden: true });
+  };
+  const hideSession = (s: Session) => {
+    if (!confirm(`Hide "${nameOf(s)}" from the sidebar?\n\nThe conversation is not deleted: its log and its tokens stay. You can bring it back from "Show hidden" at the bottom of the sidebar.`)) return;
+    const next = nextAfterHiding((x) => x.key === s.key);
+    if (next !== undefined) choose(next);
+    setSession(s.key, { hidden: true });
+  };
+  const hiddenBars = Object.entries(prefs.bars).filter(([, b]) => b.hidden);
+  const hiddenSessions = Object.entries(prefs.sessions)
+    .filter(([, p]) => p.hidden)
+    .map(([key, p]) => ({ key, name: p.name ?? sessions.find((s) => s.key === key)?.title ?? "Untitled session" }));
+  const hiddenCount = hiddenBars.length + hiddenSessions.length;
+
+  // ---- The sliding selection box (expanded column) ----
+  const box = useRef<HTMLSpanElement>(null);
+  useSelectionBox(list, box, selected);
+
+  const toggle = (
+    <button
+      className="side-toggle"
+      aria-label={prefs.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+      aria-expanded={!prefs.collapsed}
+      title={prefs.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+      onClick={() => setPrefs((p) => ({ ...p, collapsed: !p.collapsed }))}
+    >
+      {prefs.collapsed ? "»" : "«"}
+    </button>
+  );
+  const live = (
+    <div className="sr-only" aria-live="assertive" aria-atomic="true">
+      {said}
+    </div>
+  );
+
+  if (prefs.collapsed) {
+    return (
+      <nav className="sidebar rail" aria-label="Sessions">
+        <div className="side-head">{toggle}</div>
+        {!!waiting && onJumpToWaiting && (
+          <button className="waiting-dot" onClick={onJumpToWaiting} aria-label={`${waiting} waiting for you`} title={`${waiting} waiting for you`}>
+            {waiting}
+          </button>
+        )}
+        <Rail bars={bars} nameOf={nameOf} selected={selected} onSelect={choose} />
+        {live}
+      </nav>
+    );
+  }
+
+  return (
+    <nav className="sidebar" aria-label="Sessions">
+      <div className="side-head">
+        <label className="filter">
+          <input type="checkbox" checked={onlyOpen} onChange={(e) => setOnlyOpen(e.target.checked)} /> Open sessions only
+        </label>
+        {toggle}
+      </div>
+      <div className="side-scroll" ref={scroller}>
+        {bars.length === 0 && <p className="muted pad">No sessions found yet.</p>}
+        <div className="bars" ref={list}>
+          <span className="selection-box" ref={box} aria-hidden="true" />
+          {bars.map((bar) => (
+            <section key={bar.id} data-bar={bar.id} data-sort-id={bar.id} className="bar">
+              <div
+                className="bar-head"
+                onPointerDown={(e) =>
+                  renaming !== `bar:${bar.id}` &&
+                  sortGesture(e, bar.id, {
+                    container: list.current,
+                    items: ":scope > section.bar",
+                    scroller: scroller.current,
+                    label: barName,
+                    onMove: moveBar,
+                    announce,
+                  })
+                }
+              >
+                <span className="grip" aria-hidden="true">
+                  ⠿
+                </span>
+                {renaming === `bar:${bar.id}` ? (
+                  <RenameField
+                    initial={bar.name}
+                    label="Bar name"
+                    onDone={(name) => {
+                      setRenaming(null);
+                      if (name) setBar(bar.id, { name: name === bar.id ? undefined : name });
+                      refocus.current = headSel(bar.id);
+                    }}
+                  />
+                ) : (
+                  <button
+                    className="bar-toggle"
+                    aria-expanded={!bar.folded}
+                    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                    title={bar.name === bar.id ? bar.id : `${bar.name} (${bar.id})`}
+                    onClick={() => setBar(bar.id, { folded: !bar.folded })}
+                    onKeyDown={headKeys(bar)}
+                  >
+                    <span className="chev" aria-hidden="true">
+                      ▸
+                    </span>
+                    <span className="bar-name">{bar.name}</span>
+                    <span className="bar-count" aria-label={`${bar.sessions.length} sessions`}>
+                      {bar.sessions.length}
+                    </span>
+                  </button>
+                )}
+                {renaming !== `bar:${bar.id}` && <ItemMenu label={bar.name} onRename={() => setRenaming(`bar:${bar.id}`)} onDelete={() => hideBar(bar)} />}
+              </div>
+              {!bar.folded &&
+                bar.sessions.map((s) => (
+                  <Row
+                    key={s.key}
+                    s={s}
+                    name={nameOf(s)}
+                    active={s.key === selected}
+                    onSelect={() => choose(s.key)}
+                    onKeyDown={rowKeys(bar, s)}
+                    onPointerDown={(e) =>
+                      sortGesture(e, s.key, {
+                        container: e.currentTarget.parentElement,
+                        items: ":scope > .row-wrap",
+                        scroller: scroller.current,
+                        label: (key) => nameOf(bar.sessions.find((x) => x.key === key) ?? s),
+                        onMove: (key, target, before) => moveSession(bar.id, key, target, before),
+                        announce,
+                      })
+                    }
+                    edit={{
+                      renaming: renaming === `session:${s.key}`,
+                      onRename: () => setRenaming(`session:${s.key}`),
+                      onRenamed: (name) => {
+                        setRenaming(null);
+                        if (name) setSession(s.key, { name: name === (s.title ?? "Untitled session") ? undefined : name });
+                        refocus.current = rowSel(s.key);
+                      },
+                      onDelete: () => hideSession(s),
+                    }}
+                  />
+                ))}
+            </section>
+          ))}
+        </div>
+        {hiddenCount > 0 && (
+          <details className="hidden-items">
+            <summary>Show hidden ({hiddenCount})</summary>
+            {hiddenBars.length > 0 && <h4>Bars</h4>}
+            <ul>
+              {hiddenBars.map(([id, b]) => (
+                <li key={id}>
+                  <span className="bar-name" title={id}>
+                    {b.name ?? id}
+                  </span>
+                  <button className="link" onClick={() => setBar(id, { hidden: false })} aria-label={`Restore bar ${b.name ?? id}`}>
+                    Restore
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {hiddenSessions.length > 0 && <h4>Sessions</h4>}
+            <ul>
+              {hiddenSessions.map(({ key, name }) => (
+                <li key={key}>
+                  <span className="bar-name" title={key}>
+                    {name}
+                  </span>
+                  <button className="link" onClick={() => setSession(key, { hidden: false })} aria-label={`Restore session ${name}`}>
+                    Restore
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+      {footer && <div className="side-foot">{footer}</div>}
+      <ResizeHandle width={prefs.width} onWidth={(w) => setPrefs((p) => ({ ...p, width: clampWidth(w) }))} />
+      {live}
+    </nav>
+  );
+}
+
+// ---- The edge handle ----
+
+function ResizeHandle({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {
+  const start = useRef<{ x: number; w: number } | null>(null);
+  const stop = () => {
+    start.current = null;
+    document.documentElement.classList.remove("resizing");
+  };
+  return (
+    <div
+      className="side-resize"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize sidebar"
+      aria-valuemin={WIDTH.min}
+      aria-valuemax={WIDTH.max}
+      aria-valuenow={width}
+      tabIndex={0}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        start.current = { x: e.clientX, w: width };
+        document.documentElement.classList.add("resizing");
+      }}
+      onPointerMove={(e) => {
+        if (start.current) onWidth(start.current.w + e.clientX - start.current.x);
+      }}
+      onPointerUp={(e) => {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+        stop();
+      }}
+      onLostPointerCapture={stop}
+      onDoubleClick={() => onWidth(WIDTH.reset)}
+      onKeyDown={(e) => {
+        const to =
+          e.key === "ArrowLeft" ? width - WIDTH.step : e.key === "ArrowRight" ? width + WIDTH.step : e.key === "Home" ? WIDTH.min : e.key === "End" ? WIDTH.max : null;
+        if (to === null) return;
+        e.preventDefault();
+        onWidth(to);
+      }}
+    />
+  );
+}
+
+// ---- The rail and its flyouts ----
+
+function Rail({ bars, nameOf, selected, onSelect }: { bars: Bar[]; nameOf: (s: Session) => string; selected: string | null; onSelect: (key: string) => void }) {
+  const [open, setOpen] = useState<{ id: string; top: number; left: number } | null>(null);
+  const icons = useRef(new Map<string, HTMLButtonElement>());
+  const flyout = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<number | undefined>(undefined);
+  const focusInto = useRef(false);
+  /** The icon focus went back to on Escape: that focus doesn't reopen its flyout. */
+  const quiet = useRef<string | null>(null);
+
+  const show = (id: string) => {
+    clearTimeout(closeTimer.current);
+    const r = icons.current.get(id)?.getBoundingClientRect();
+    if (r) setOpen((o) => (o?.id === id ? o : { id, top: r.top, left: r.right + 4 }));
+  };
+  const closeSoon = () => {
+    clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setOpen(null), 150);
+  };
+  const close = (refocus: boolean) => {
+    clearTimeout(closeTimer.current);
+    const id = open?.id;
+    setOpen(null);
+    if (refocus && id) {
+      quiet.current = id;
+      icons.current.get(id)?.focus();
+    }
+  };
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  // Click outside closes; a bar that went away closes its flyout.
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (flyout.current?.contains(t) || icons.current.get(open.id)?.contains(t)) return;
+      setOpen(null);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+  const bar = open ? bars.find((b) => b.id === open.id) : undefined;
+  useEffect(() => {
+    if (open && !bar) setOpen(null);
+  }, [open, bar]);
+
+  // Enter or ArrowRight moves focus into the flyout: the selected row, else the first.
+  useLayoutEffect(() => {
+    if (!open || !focusInto.current) return;
+    focusInto.current = false;
+    const rows = [...(flyout.current?.querySelectorAll<HTMLElement>(".row") ?? [])];
+    (rows.find((r) => r.closest<HTMLElement>("[data-key]")?.dataset.key === selected) ?? rows[0])?.focus();
+  });
+
+  const leavesBoth = (e: ReactFocusEvent) => {
+    const to = e.relatedTarget as Node | null;
+    if (!to) return; // focus went nowhere focusable: the outside click handles it
+    if (flyout.current?.contains(to) || (open && icons.current.get(open.id)?.contains(to))) return;
+    if ([...icons.current.values()].some((icon) => icon.contains(to))) return; // the next icon opens its own
+    setOpen(null);
+  };
+
+  const rowKeys = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const rows = [...(flyout.current?.querySelectorAll<HTMLElement>(".row") ?? [])];
+    const at = rows.indexOf(e.currentTarget);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      rows[Math.min(rows.length - 1, Math.max(0, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
+    } else if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      rows[e.key === "Home" ? 0 : rows.length - 1]?.focus();
+    }
+  };
+
+  const list = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLSpanElement>(null);
+  useSelectionBox(list, box, selected);
+
+  return (
+    <div className="rail-icons" role="list">
+      {bars.map((b) => {
+        const hasSelected = b.sessions.some((s) => s.key === selected);
+        const single = b.agents.length === 1 ? AGENTS[b.agents[0]] : undefined;
+        return (
+          <div role="listitem" key={b.id}>
+            <button
+              ref={(el) => {
+                if (el) icons.current.set(b.id, el);
+                else icons.current.delete(b.id);
+              }}
+              className={`rail-icon ${hasSelected ? "current" : ""}`}
+              aria-label={`${b.name}, ${b.sessions.length} session${b.sessions.length === 1 ? "" : "s"}`}
+              aria-haspopup="true"
+              aria-expanded={open?.id === b.id}
+              aria-controls={open?.id === b.id ? "side-flyout" : undefined}
+              title={b.name}
+              onMouseEnter={() => show(b.id)}
+              onMouseLeave={closeSoon}
+              onFocus={() => {
+                if (quiet.current === b.id) quiet.current = null;
+                else show(b.id);
+              }}
+              onBlur={(e) => {
+                quiet.current = null;
+                leavesBoth(e);
+              }}
+              onClick={() => show(b.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === "ArrowRight" || e.key === " ") {
+                  e.preventDefault();
+                  focusInto.current = true;
+                  show(b.id);
+                  // Already open: the layout effect won't rerun without a render.
+                  if (open?.id === b.id) setOpen({ ...open });
+                } else if (e.key === "Escape" && open) {
+                  e.preventDefault();
+                  setOpen(null);
+                }
+              }}
+            >
+              {single ? <AgentLogo agent={b.agents[0]} size={20} /> : <span className="rail-letter">{b.name.trim().charAt(0).toUpperCase() || "?"}</span>}
+            </button>
+          </div>
+        );
+      })}
+      {open && bar && (
+        <div
+          id="side-flyout"
+          ref={flyout}
+          className="flyout"
+          role="dialog"
+          aria-label={bar.name}
+          style={{ top: open.top, left: open.left, maxHeight: `calc(100vh - ${Math.round(open.top)}px - 8px)` }}
+          onMouseEnter={() => clearTimeout(closeTimer.current)}
+          onMouseLeave={closeSoon}
+          onBlur={leavesBoth}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" || e.key === "ArrowLeft") {
+              e.preventDefault();
+              close(true);
+            }
+          }}
+        >
+          <div className="flyout-title">
+            <span className="bar-name">{bar.name}</span>
+            <span className="bar-count">{bar.sessions.length}</span>
+          </div>
+          <div className="flyout-rows" ref={list}>
+            <span className="selection-box" ref={box} aria-hidden="true" />
+            {bar.sessions.map((s) => (
+              <Row key={s.key} s={s} name={nameOf(s)} active={s.key === selected} onSelect={() => onSelect(s.key)} onKeyDown={rowKeys} />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

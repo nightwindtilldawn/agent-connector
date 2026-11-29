@@ -1,0 +1,182 @@
+// The engine: finds every agent's transcripts, reads what is new in each and
+// stores it. Files are read from where the last read stopped, whole lines
+// only, so a line being written is picked up on the next pass.
+import { EventEmitter } from "node:events";
+import { closeSync, openSync, readSync } from "node:fs";
+import type { Db } from "./db.ts";
+import { isArchive, readText, statOrNull } from "./files.ts";
+import type { Agent, Line, SessionUpdate, Sink, UsageEvent } from "./agents/types.ts";
+
+const CHUNK = 4 * 1024 * 1024;
+
+interface FileRow {
+  path: string;
+  agent: string;
+  offset: number;
+  size: number;
+  mtime: number;
+  state: string;
+}
+
+export class Engine extends EventEmitter {
+  private agents: Map<string, Agent>;
+  private db: Db;
+
+  constructor(db: Db, agents: Agent[]) {
+    super();
+    this.db = db;
+    this.agents = new Map(agents.map((a) => [a.id, a]));
+  }
+
+  agent(id: string) {
+    return this.agents.get(id);
+  }
+
+  /** Registers files that appeared since the last search. */
+  discover(): number {
+    const insert = this.db.prepare("INSERT OR IGNORE INTO files (path, agent) VALUES (?, ?)");
+    let added = 0;
+    for (const agent of this.agents.values()) {
+      for (const path of agent.discover()) added += Number(insert.run(path, agent.id).changes);
+    }
+    return added;
+  }
+
+  /** Reads every file that grew. Returns how many files changed. */
+  poll(): number {
+    const rows = this.db.prepare("SELECT * FROM files").all() as unknown as FileRow[];
+    let changed = 0;
+    for (const row of rows) {
+      const agent = this.agents.get(row.agent);
+      const st = statOrNull(row.path);
+      if (!agent || !st) continue;
+      if (st.size === row.size && st.mtimeMs === row.mtime) continue;
+      try {
+        if (this.read(agent, row, st.size, st.mtimeMs)) changed++;
+      } catch (error) {
+        console.error(`[engine] could not read ${row.path}:`, error);
+      }
+    }
+    if (changed) this.emit("change");
+    return changed;
+  }
+
+  private read(agent: Agent, row: FileRow, fileSize: number, mtime: number): boolean {
+    let offset = row.offset;
+    let state: Record<string, any> = JSON.parse(row.state || "{}");
+    // A compressed log (.jsonl.zstd) is read as its text: offsets count
+    // decoded bytes, so a log reads the same compressed or not.
+    const text = isArchive(row.path) ? readText(row.path) : undefined;
+    const size = text ? text.length : fileSize;
+    // A file that shrank was rewritten: read it again from the start. Keys are
+    // per call, so calls already stored are not counted twice.
+    if (size < offset) {
+      offset = 0;
+      state = {};
+    }
+    const sink = this.sink(agent.id);
+    const fd = text ? -1 : openSync(row.path, "r");
+    let any = false;
+    try {
+      this.db.exec("BEGIN");
+      while (offset < size) {
+        const length = Math.min(CHUNK, size - offset);
+        const buffer = Buffer.alloc(length);
+        const got = text ? text.copy(buffer, 0, offset, offset + length) : readSync(fd, buffer, 0, length, offset);
+        const end = got > 0 ? buffer.lastIndexOf(0x0a, got - 1) : -1;
+        if (end < 0) {
+          // No whole line in this chunk. A line longer than a chunk is skipped.
+          if (length === CHUNK) offset += got;
+          break;
+        }
+        let start = 0;
+        while (start <= end) {
+          const nl = buffer.indexOf(0x0a, start);
+          let text = buffer.toString("utf8", start, nl).trim();
+          if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+          if (text) {
+            let value: any;
+            try {
+              value = JSON.parse(text);
+            } catch {
+              value = undefined; // a broken line: skip it
+            }
+            if (value && typeof value === "object") {
+              const line: Line = { path: row.path, offset: offset + start, state };
+              agent.parseLine(value, line, sink);
+              any = true;
+            }
+          }
+          start = nl + 1;
+        }
+        offset += end + 1;
+      }
+      this.db
+        .prepare("UPDATE files SET offset = ?, size = ?, mtime = ?, state = ? WHERE path = ?")
+        .run(offset, fileSize, mtime, JSON.stringify(state), row.path);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    } finally {
+      if (fd >= 0) closeSync(fd);
+    }
+    return any;
+  }
+
+  private sink(agent: string): Sink {
+    const db = this.db;
+    const ensure = db.prepare("INSERT OR IGNORE INTO sessions (key, agent, session_id) VALUES (?, ?, ?)");
+    const fields = db.prepare(`
+      UPDATE sessions SET
+        file = COALESCE($file, file),
+        cwd = COALESCE($cwd, cwd),
+        client = COALESCE($client, client),
+        started_at = CASE WHEN $at IS NULL THEN started_at ELSE MIN(COALESCE(started_at, $at), $at) END,
+        updated_at = CASE WHEN $at IS NULL THEN updated_at ELSE MAX(COALESCE(updated_at, $at), $at) END
+      WHERE key = $key`);
+    // Names and generated titles follow their latest value; a first prompt never replaces a title.
+    const title = db.prepare(`
+      UPDATE sessions SET title = $text, title_rank = $rank
+      WHERE key = $key AND (title_rank > $rank OR (title_rank = $rank AND $rank < 2))`);
+    const maxEvent = db.prepare(`
+      INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        model = CASE WHEN excluded.model <> 'Unknown' THEN excluded.model ELSE model END,
+        at = MAX(at, excluded.at),
+        input = MAX(input, excluded.input),
+        output = MAX(output, excluded.output),
+        reasoning = MAX(reasoning, excluded.reasoning),
+        cache_read = MAX(cache_read, excluded.cache_read),
+        cache_write = MAX(cache_write, excluded.cache_write)`);
+    const replaceEvent = db.prepare(`
+      INSERT OR REPLACE INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const seen = new Set<string>();
+    const keyOf = (id: string) => {
+      const key = `${agent}:${id}`;
+      if (!seen.has(key)) {
+        ensure.run(key, agent, id);
+        seen.add(key);
+      }
+      return key;
+    };
+    const touch = (key: string, at: number | null, u?: SessionUpdate) =>
+      fields.run({ file: u?.file ?? null, cwd: u?.cwd ?? null, client: u?.client ?? null, at, key });
+    return {
+      session(u: SessionUpdate) {
+        const key = keyOf(u.sessionId);
+        touch(key, u.at ?? null, u);
+        if (u.title) title.run({ text: u.title.text, rank: u.title.rank, key });
+      },
+      event(e: UsageEvent, merge) {
+        const key = keyOf(e.sessionId);
+        touch(key, e.at);
+        (merge === "max" ? maxEvent : replaceEvent).run(
+          e.key, key, agent, e.model, e.at, e.input, e.output, e.reasoning, e.cacheRead, e.cacheWrite,
+        );
+      },
+    };
+  }
+}

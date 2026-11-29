@@ -1,0 +1,92 @@
+# Agent Connector
+
+One workbench for Claude Code, Codex, DeepSeek Harness and Grok on Windows.
+A rewrite inspired by [Agent HUD](https://github.com/jazzenchen/agent-hud-open) (Apache-2.0).
+
+## Run
+
+Needs Node.js 24 or later.
+
+```sh
+npm install
+npm start          # builds the page, starts the engine, serves http://127.0.0.1:4321
+```
+
+While developing: `npm run engine` in one terminal and `npm run dev:web` in another
+(page with hot reload at http://127.0.0.1:5173). `npm test` and `npm run typecheck` check the code.
+
+## Claude Code approvals
+
+`npm run hooks:install` (or the **Approvals** switch in the page) adds one `PermissionRequest` hook to
+`~/.claude/settings.json`; `npm run hooks:remove` takes it out. A copy of the file from before the first
+change is kept as `settings.json.agent-connector-backup`. While the engine is not running, the hook does
+nothing and Claude Code asks in its terminal as usual.
+
+## Replying into Claude Code
+
+`npm run plugin:install` installs the small Claude Code plugin in `claude-plugin/` for your user, so every
+Claude Code session loads it (`npm run plugin:remove` takes it out, `npm run plugin:status` checks).
+A session running it checks in with the engine, and the page shows a reply box under its conversation.
+What you send goes in as your next message once Claude is done with its current turn. Slash commands
+are typed in the terminal. Sessions that were already open before the install need `/reload-plugins`.
+
+## Plan limits
+
+The right-hand column and the top bar show how much of each plan window is used and when it resets.
+Claude: Claude Code's own record in `.claude.json` when it is under a minute old, otherwise Claude Code's
+engine is asked (`get_usage`, no model turn, no tokens), every 4 minutes or on **Refresh** (at most once a
+minute). Codex: `codex app-server`, or the limits its last session recorded. Grok CLI: its credits
+from xAI's billing endpoint, with the sign-in the CLI keeps (only while that token is fresh; the CLI
+renews it when it runs). Grok Bot: the weekly quota the app caches. A failed read keeps the
+last numbers and says why. Readings are kept in `quotas.json`.
+
+## Grok
+
+Grok CLI sessions are read from `~/.grok/sessions/…/updates.jsonl` (tokens per finished turn, the title
+from `summary.json`, open sessions from `active_sessions.json`). Grok Bot's bots and their
+conversations come from the app's own cache in `%APPDATA%Grok Botsand-client-persistence`; their
+tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
+
+## DeepSeek Harness
+
+Sessions are read from `~/.dsh/sessions/<workspace>/<session>/session.v4.jsonl`, or its compressed
+`.jsonl.zstd` copy once the session goes cold (both read as the same text, so nothing counts twice).
+A forked session leaves its parent's history out, and a retried call counts once. The balance is the
+DeepSeek Platform account's wallets, read with the sign-in the Harness keeps and sent only to
+platform.deepseek.com.
+
+Live sessions are written compressed too, one zstd frame per write; every frame is read.
+
+**Replying.** `npm run dsh-plugin:install` copies `deepseek-plugin/agent-connector.mjs` into the data folder
+and adds one marked row to `~/.dsh/cordis.patch.yml`, which loads it into every Harness host (the Desktop
+app's included). Open sessions then check in, and words typed on the page are queued as the session's next
+message. `npm run dsh-plugin:remove` takes the row out (and deletes the file if it held only that row).
+
+## Layout
+
+| Path | What it does |
+| --- | --- |
+| `src/agents/` | One file per agent: where its logs are and how a line is read (`types.ts` is the contract) |
+| `src/engine.ts` | Finds log files, reads only what is new, writes to the ledger |
+| `src/db.ts` | The SQLite ledger (Node's built-in `node:sqlite`) in `%LOCALAPPDATA%\agent-connector` |
+| `src/requests.ts`, `src/agents/claude-requests.ts` | Requests waiting for you, and Claude Code's request and reply formats |
+| `hooks/claude-hook.mjs`, `src/hooks-install.ts` | The hook Claude Code runs, and adding or removing it in its settings |
+| `claude-plugin/`, `src/claude-channel.ts`, `src/plugin-install.ts` | The Claude Code plugin, the folder it shares with the engine, and installing it |
+| `src/quotas.ts`, `src/agents/*-quota.ts` | Plan limits: pacing and keeping readings, and each agent's reader |
+| `src/agents/grok.ts`, `grok-quota.ts`, `grok-bot.ts` | Grok CLI sessions and credits; Grok Bot's cache |
+| `src/agents/deepseek.ts`, `deepseek-quota.ts` | DeepSeek Harness sessions; its Platform balance |
+| `deepseek-plugin/`, `src/dsh-plugin-install.ts` | The DeepSeek Harness plugin, and its row in `cordis.patch.yml` |
+| `src/live.ts` | Running / waiting / idle state (Claude Code's session registry) |
+| `src/queries.ts`, `src/server.ts` | The API the page uses and the local server (127.0.0.1 only) |
+| `web/` | The workbench page (React + Vite) |
+
+## Status
+
+- [x] Stage 1: Claude Code and Codex sessions, tokens and conversations in the workbench
+- [x] Stage 2a: approve, deny, answer questions and plans for Claude Code (approval hook)
+- [x] Stage 2b: reply into a Claude Code session (Claude Code plugin)
+- [x] Stage 3: plan limits for Claude Code and Codex (balances come with DeepSeek and Grok in stage 4)
+- [x] Stage 4: DeepSeek Harness and Grok CLI / Grok Bot
+- [ ] Stage 5: screen-edge HUD (Electron)
+- [ ] Stage 6: statistics
+- [ ] Stage 7: MCP messaging between agents

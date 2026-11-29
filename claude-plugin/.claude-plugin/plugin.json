@@ -1,0 +1,6 @@
+{
+  "name": "agent-connector",
+  "version": "0.1.0",
+  "description": "Lets the Agent Connector workbench send your replies into this Claude Code session.",
+  "license": "Apache-2.0"
+}

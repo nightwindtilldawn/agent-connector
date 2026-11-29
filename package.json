@@ -1,0 +1,40 @@
+{
+  "name": "agent-connector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "One workbench for Claude Code, Codex, DeepSeek Harness and Grok on Windows.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "npm run build:web && node src/main.ts",
+    "engine": "node src/main.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p web/tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "hooks:install": "node src/hooks-cli.ts install",
+    "hooks:remove": "node src/hooks-cli.ts remove",
+    "hooks:status": "node src/hooks-cli.ts status",
+    "plugin:install": "node src/plugin-install.ts install",
+    "plugin:remove": "node src/plugin-install.ts remove",
+    "plugin:status": "node src/plugin-install.ts status",
+    "dsh-plugin:install": "node src/dsh-plugin-install.ts install",
+    "dsh-plugin:remove": "node src/dsh-plugin-install.ts remove",
+    "dsh-plugin:status": "node src/dsh-plugin-install.ts status"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

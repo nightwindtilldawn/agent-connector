@@ -1,0 +1,202 @@
+// Approvals end to end: payload → card → decision → hook output, the
+// settings installer, and the server's safety checks. Uses temporary folders
+// only; the real ~/.claude is never touched.
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { get } from "node:http";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "agent-connector-req-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+const dataDir = join(root, "data");
+process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
+process.env.CODEX_HOME = join(root, "codex");
+process.env.AGENT_CONNECTOR_DATA = dataDir;
+process.env.GROK_BOT_DIR = join(root, "grok-bot-none"); // never the real Grok Bot cache
+process.env.GROK_HOME ??= join(root, "grok");
+process.env.DSH_HOME ??= join(root, "dsh");
+mkdirSync(join(root, "claude"), { recursive: true });
+
+const { parseClaudeRequest, claudeResponse } = await import("../src/agents/claude-requests.ts");
+const { installHook, removeHook, hookStatus, hookCommand, settingsPath } = await import("../src/hooks-install.ts");
+const { openDb } = await import("../src/db.ts");
+const { Engine } = await import("../src/engine.ts");
+const { Requests } = await import("../src/requests.ts");
+const { startServer } = await import("../src/server.ts");
+
+const bash = {
+  session_id: "s1",
+  hook_event_name: "PermissionRequest",
+  cwd: "C:\\work",
+  tool_name: "Bash",
+  tool_input: { command: "npm test", description: "Run the tests" },
+  permission_suggestions: [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "Bash", ruleContent: "npm test:*" }] }],
+};
+
+test("a Bash request reads as a permission card with an always-allow rule", () => {
+  const r = parseClaudeRequest(bash)!;
+  assert.equal(r.kind, "permission");
+  assert.equal(r.summary, "Run the tests");
+  assert.equal(r.detail, "npm test");
+  assert.equal(r.alwaysRule, "Bash(npm test:*)");
+  assert.deepEqual(claudeResponse(r, { kind: "allow" }), { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } });
+  assert.deepEqual((claudeResponse(r, { kind: "always" }) as any).hookSpecificOutput.decision.updatedPermissions, [bash.permission_suggestions[0]]);
+  assert.match((claudeResponse(r, { kind: "deny", message: "use pnpm" }) as any).hookSpecificOutput.decision.message, /Their reply: use pnpm/);
+});
+
+test("questions are answered through updatedInput", () => {
+  const r = parseClaudeRequest({
+    session_id: "s1",
+    tool_name: "AskUserQuestion",
+    tool_input: { questions: [{ question: "Which stack?", header: "Stack", multiSelect: false, options: [{ label: "Go" }, { label: "TypeScript" }] }] },
+  })!;
+  assert.equal(r.kind, "question");
+  const out = claudeResponse(r, { kind: "answer", answers: { "Which stack?": { selected: ["TypeScript"] } } }) as any;
+  assert.equal(out.hookSpecificOutput.decision.behavior, "allow");
+  assert.deepEqual(out.hookSpecificOutput.decision.updatedInput.answers, { "Which stack?": "TypeScript" });
+  assert.equal(claudeResponse(r, { kind: "always" }), undefined);
+});
+
+test("plans can be approved with accept-edits, or sent back", () => {
+  const r = parseClaudeRequest({ session_id: "s1", tool_name: "ExitPlanMode", tool_input: { plan: "# Add login\n1. form" } })!;
+  assert.equal(r.kind, "plan");
+  assert.equal(r.summary, "Add login");
+  const ok = claudeResponse(r, { kind: "approve_plan", acceptEdits: true }) as any;
+  assert.equal(ok.hookSpecificOutput.decision.updatedPermissions[0].mode, "acceptEdits");
+  const back = claudeResponse(r, { kind: "keep_planning", message: "smaller steps" }) as any;
+  assert.equal(back.hookSpecificOutput.decision.behavior, "deny");
+});
+
+test("installer adds one hook, keeps other settings, and removes cleanly", () => {
+  const original = { theme: "auto", hooks: { Stop: [{ matcher: "", hooks: [{ type: "command", command: "echo done" }] }] } };
+  writeFileSync(settingsPath(), JSON.stringify(original, null, 2));
+  installHook();
+  installHook(); // twice: still one entry
+  const saved = JSON.parse(readFileSync(settingsPath(), "utf8"));
+  assert.equal(saved.theme, "auto");
+  assert.deepEqual(saved.hooks.Stop, original.hooks.Stop);
+  assert.equal(saved.hooks.PermissionRequest.length, 1);
+  assert.equal(saved.hooks.PermissionRequest[0].hooks[0].command, hookCommand());
+  assert.equal(hookStatus().installed, true);
+  removeHook();
+  assert.deepEqual(JSON.parse(readFileSync(settingsPath(), "utf8")), original);
+  assert.deepEqual(JSON.parse(readFileSync(settingsPath() + ".agent-connector-backup", "utf8")), original);
+});
+
+test("installer refuses a settings file it cannot read", () => {
+  writeFileSync(settingsPath(), "{ not json");
+  assert.throws(() => installHook());
+  assert.equal(readFileSync(settingsPath(), "utf8"), "{ not json");
+  writeFileSync(settingsPath(), "{}");
+});
+
+test("hook → engine → decision → hook output, and the safety checks", async () => {
+  const port = 41000 + Math.floor(Math.random() * 2000);
+  const db = openDb(":memory:");
+  const requests = new Requests();
+  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port });
+  await new Promise((ok) => server.once("listening", ok));
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    // Changes need the key; a foreign host is refused outright.
+    assert.equal((await fetch(`${base}/api/hooks/claude`, { method: "POST", body: "{}" })).status, 403);
+    // (fetch will not send a custom Host header, so use http directly)
+    const foreign = await new Promise<number>((ok, fail) =>
+      get({ host: "127.0.0.1", port, path: "/api/token", headers: { host: "evil.example" } }, (r) => {
+        r.resume();
+        ok(r.statusCode ?? 0);
+      }).on("error", fail),
+    );
+    assert.equal(foreign, 403);
+    const { token } = await (await fetch(`${base}/api/token`)).json();
+
+    // Run the real hook script the way Claude Code would.
+    const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "claude"], {
+      env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
+    });
+    let stdout = "";
+    hook.stdout.on("data", (c) => (stdout += c));
+    const exited = new Promise<number>((ok) => hook.on("exit", (code) => ok(code ?? -1)));
+    hook.stdin.end(JSON.stringify(bash));
+
+    // The card appears…
+    let cards: any[] = [];
+    for (let i = 0; i < 50 && !cards.length; i++) {
+      await new Promise((ok) => setTimeout(ok, 50));
+      cards = await (await fetch(`${base}/api/requests`)).json();
+    }
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].summary, "Run the tests");
+
+    // …and the answer comes out of the hook.
+    const res = await fetch(`${base}/api/requests/${cards[0].id}/decision`, {
+      method: "POST",
+      headers: { "x-agent-connector": token, "content-type": "application/json" },
+      body: JSON.stringify({ kind: "allow" }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(await exited, 0);
+    assert.deepEqual(JSON.parse(stdout), { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } });
+    assert.equal((await (await fetch(`${base}/api/requests`)).json()).length, 0);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
+test("with the engine stopped, the hook prints nothing and lets Claude Code ask", async () => {
+  const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "claude"], {
+    env: { ...process.env, AGENT_CONNECTOR_DATA: join(root, "nowhere") },
+  });
+  let stdout = "";
+  hook.stdout.on("data", (c) => (stdout += c));
+  hook.stdin.end(JSON.stringify(bash));
+  const code = await new Promise((ok) => hook.on("exit", ok));
+  assert.equal(code, 0);
+  assert.equal(stdout, "");
+});
+
+test("a request answered in the terminal: its card goes and the hook ends without an answer", async () => {
+  const { answeredInTranscript } = await import("../src/agents/claude-settled.ts");
+  const transcript = join(root, "session.jsonl");
+  const now = Date.now();
+  const use = (id: string, input: object, at = now) =>
+    JSON.stringify({ type: "assistant", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_use", id, name: "Bash", input }] } });
+  const result = (id: string) => JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+  // An older identical call that was answered long ago must not count.
+  writeFileSync(transcript, [use("old", bash.tool_input, now - 10 * 60_000), result("old"), use("t1", bash.tool_input)].join("\n") + "\n");
+  assert.equal(answeredInTranscript(transcript, "Bash", bash.tool_input, now), false);
+
+  const port = 43000 + Math.floor(Math.random() * 2000);
+  const db = openDb(":memory:");
+  const requests = new Requests();
+  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port });
+  await new Promise((ok) => server.once("listening", ok));
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "claude"], { env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir } });
+    let stdout = "";
+    hook.stdout.on("data", (c) => (stdout += c));
+    const exited = new Promise<number>((ok) => hook.on("exit", (code) => ok(code ?? -1)));
+    hook.stdin.end(JSON.stringify({ ...bash, transcript_path: transcript }));
+    let cards: any[] = [];
+    for (let i = 0; i < 50 && !cards.length; i++) {
+      await new Promise((ok) => setTimeout(ok, 50));
+      cards = await (await fetch(`${base}/api/requests`)).json();
+    }
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].transcriptPath, undefined); // not shown to the page
+
+    // The user answers in the terminal: Claude Code writes the tool's result.
+    writeFileSync(transcript, readFileSync(transcript, "utf8") + result("t1") + "\n");
+    assert.equal(await exited, 0);
+    assert.equal(stdout, "");
+    assert.equal((await (await fetch(`${base}/api/requests`)).json()).length, 0);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
