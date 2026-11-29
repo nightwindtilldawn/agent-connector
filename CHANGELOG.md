@@ -11,6 +11,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **Checks for every change.** Lint and formatting with [Biome](https://biomejs.dev) (`biome.json`;
+  `npm run lint`, `npm run format`), and a GitHub Actions workflow that runs them with the type check, the
+  tests and the page build on Windows for each pull request and each push to main. `npm run check` runs
+  the same locally. Rules the code doesn't meet yet warn rather than fail, to be worked through later.
+- **`.gitattributes`:** LF line ends in every checkout (CRLF for `.cmd`), whatever git's `autocrlf` says.
+
+### Changed
+
+- **The code is formatted by the formatter** (lines up to 160 characters). No behaviour changes. The
+  DeepSeek Harness plugin file is left as it was, since its version comes from its contents.
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). After Codex question cards ship, start with an always-visible

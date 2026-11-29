@@ -15,6 +15,9 @@
     "build:web": "vite build --config web/vite.config.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p web/tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\"",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "check": "biome ci . && npm run typecheck && npm test",
     "hooks:install": "node src/hooks-cli.ts install",
     "hooks:remove": "node src/hooks-cli.ts remove",
     "hooks:status": "node src/hooks-cli.ts status",
@@ -30,6 +33,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.9",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

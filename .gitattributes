@@ -1,0 +1,10 @@
+# One line ending in the repository and in every checkout, whatever git's
+# autocrlf says: LF. (A CRLF checkout once changed the DeepSeek plugin's version.)
+* text=auto eol=lf
+
+# Windows command scripts need CRLF to run reliably.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.png binary
+*.ico binary
