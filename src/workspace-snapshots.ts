@@ -1,0 +1,186 @@
+// Snapshots of a workspace's files, to see what a turn really changed however
+// it changed them (edit tools, shell commands, scripts, git). Each workspace
+// gets a "shadow" git store of its own in Agent Connector's data folder
+// (snapshots/<hash>), with its own index: the project's own .git, index and
+// files are never touched. A snapshot is `git add -A` + `git write-tree`
+// into that store (only changed files are read again; ~80 ms on a small
+// project); two snapshots compare with git's own diff (renames, binaries,
+// deletions, exact line counts). Older snapshot data is dropped regularly:
+// only the latest state of each workspace is kept, as the next turn's start.
+//
+// Skipped: what the project's .gitignore ignores, plus dependency folders,
+// build output, secrets (.env*), logs and large binary types (below), and
+// whole workspaces that are a drive, a home folder or one of its top folders,
+// or too large (over MAX_FILES).
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, parse, resolve } from "node:path";
+
+const MAX_FILES = 20_000;
+/** Per file and in all, how much diff text a turn keeps for the page. */
+const PATCH_FILE_LIMIT = 30_000;
+const PATCH_TOTAL_LIMIT = 300_000;
+
+const EXCLUDE = [
+  "node_modules/", "bower_components/", "vendor/bundle/", ".venv/", "venv/", "__pycache__/", ".tox/", ".mypy_cache/", ".pytest_cache/",
+  "dist/", "build/", "out/", "target/", ".next/", ".nuxt/", ".svelte-kit/", ".turbo/", ".parcel-cache/", ".cache/", "coverage/", ".gradle/",
+  ".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "*.log",
+  "*.zip", "*.7z", "*.rar", "*.tar", "*.gz", "*.iso", "*.exe", "*.dll", "*.so", "*.dylib", "*.msi", "*.dmg",
+  "*.mp4", "*.mov", "*.mkv", "*.avi", "*.mp3", "*.wav", "*.psd", "*.sqlite", "*.sqlite-*", "*.db", "*.db-*", "*.parquet", "*.onnx", "*.safetensors", "*.bin", "*.pt", "*.ckpt",
+].join("\n");
+
+export interface FileChange {
+  path: string;
+  /** A rename's earlier path. */
+  old?: string;
+  /** Added, Modified, Deleted, Renamed (git's letters). */
+  status: "A" | "M" | "D" | "R";
+  /** Exact line counts; undefined for a binary file. */
+  added?: number;
+  removed?: number;
+  binary: boolean;
+  /** The file's diff, clipped to a size the page can show (and `clipped` says so). */
+  patch?: string;
+  clipped?: boolean;
+}
+
+/** Why a workspace isn't tracked, or undefined when it can be. */
+export function untrackable(cwd: string | null | undefined): string | undefined {
+  if (!cwd) return "no folder";
+  const dir = resolve(cwd);
+  try {
+    if (!statSync(dir).isDirectory()) return "not a folder";
+  } catch {
+    return "folder not found";
+  }
+  const lower = dir.toLowerCase().replace(/[\\/]+$/, "");
+  const home = homedir().toLowerCase();
+  if (parse(dir).root.toLowerCase().replace(/[\\/]+$/, "") === lower) return "a whole drive";
+  if (lower === home) return "the home folder";
+  if (["documents", "desktop", "downloads", "onedrive", "appdata", "pictures", "videos", "music"].some((f) => lower === join(home, f).toLowerCase())) return "a top-level folder of home";
+  return undefined;
+}
+
+function run(args: string[], env: Record<string, string>, maxBuffer = 50 * 1024 * 1024): Promise<string> {
+  return new Promise((ok, fail) =>
+    execFile("git", ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=off", ...args], { env: { ...process.env, ...env }, maxBuffer, timeout: 30_000, windowsHide: true }, (error, stdout) =>
+      error ? fail(error) : ok(stdout),
+    ),
+  );
+}
+
+export class WorkspaceSnapshots {
+  private root: string;
+  /** Per workspace: one git command at a time. */
+  private queues = new Map<string, Promise<unknown>>();
+  /** Workspaces found too large, with why: not tried again this run. */
+  private tooLarge = new Map<string, string>();
+  private lastGc = new Map<string, number>();
+
+  constructor(dataDir: string) {
+    this.root = join(dataDir, "snapshots");
+  }
+
+  private store(cwd: string) {
+    const id = createHash("sha1").update(resolve(cwd).toLowerCase()).digest("hex").slice(0, 16);
+    const gitDir = join(this.root, `${id}.git`);
+    return { gitDir, env: { GIT_DIR: gitDir, GIT_WORK_TREE: resolve(cwd), GIT_INDEX_FILE: join(this.root, `${id}.index`) } };
+  }
+
+  private serial<T>(cwd: string, work: () => Promise<T>): Promise<T> {
+    const key = resolve(cwd).toLowerCase();
+    const next = (this.queues.get(key) ?? Promise.resolve()).then(work, work);
+    this.queues.set(key, next.catch(() => {}));
+    return next;
+  }
+
+  /** Why this workspace isn't tracked, if it isn't. */
+  skipReason(cwd: string | null | undefined): string | undefined {
+    return untrackable(cwd) ?? (cwd ? this.tooLarge.get(resolve(cwd).toLowerCase()) : undefined);
+  }
+
+  /** The workspace's files now, as a tree id in its shadow store. */
+  snapshot(cwd: string): Promise<string> {
+    return this.serial(cwd, async () => {
+      const why = this.skipReason(cwd);
+      if (why) throw new Error(`not tracked: ${why}`);
+      const { gitDir, env } = this.store(cwd);
+      if (!existsSync(join(gitDir, "HEAD"))) {
+        mkdirSync(this.root, { recursive: true });
+        await run(["init", "--bare", "-q", gitDir], {});
+        mkdirSync(join(gitDir, "info"), { recursive: true });
+        writeFileSync(join(gitDir, "info", "exclude"), EXCLUDE + "\n");
+      }
+      await run(["add", "-A", "--ignore-errors"], env).catch(() => {});
+      const files = Number((await run(["ls-files", "--cached", "-z"], env)).split("\0").filter(Boolean).length);
+      if (files > MAX_FILES) {
+        this.tooLarge.set(resolve(cwd).toLowerCase(), `over ${MAX_FILES.toLocaleString()} files`);
+        throw new Error(`not tracked: over ${MAX_FILES} files`);
+      }
+      return (await run(["write-tree"], env)).trim();
+    });
+  }
+
+  /** What changed between two snapshots of a workspace. */
+  diff(cwd: string, from: string, to: string): Promise<FileChange[]> {
+    return this.serial(cwd, async () => {
+      if (from === to) return [];
+      const { env } = this.store(cwd);
+      // Status and counts, NUL-separated: "<added>\t<removed>\t<path>" or, for a rename, "\t\0<old>\0<new>".
+      const numstat = (await run(["diff-tree", "-r", "-M", "-z", "--numstat", from, to], env)).split("\0");
+      const status = (await run(["diff-tree", "-r", "-M", "-z", "--name-status", from, to], env)).split("\0");
+      const files: FileChange[] = [];
+      for (let i = 0; i < status.length - 1; ) {
+        const code = status[i++];
+        if (!code) continue;
+        const letter = code[0] as FileChange["status"] | "C" | "T";
+        if (letter === "R" || letter === "C") {
+          files.push({ status: "R", old: status[i++], path: status[i++], binary: false });
+        } else files.push({ status: letter === "T" ? "M" : (letter as FileChange["status"]), path: status[i++], binary: false });
+      }
+      // Counts come in the same order.
+      let f = 0;
+      for (let i = 0; i < numstat.length - 1 && f < files.length; ) {
+        const head = numstat[i++];
+        if (!head) continue;
+        const [a, r, path] = head.split("\t");
+        if (path === "") i += 2; // a rename: old and new follow
+        const file = files[f++];
+        if (a === "-" && r === "-") file.binary = true;
+        else {
+          file.added = Number(a);
+          file.removed = Number(r);
+        }
+      }
+      // The diffs themselves, split per file, clipped.
+      const patch = await run(["diff-tree", "-r", "-M", "-p", "--no-color", "--no-ext-diff", from, to], env, 200 * 1024 * 1024).catch(() => "");
+      let total = 0;
+      const chunks = patch.split(/^(?=diff --git )/m).filter((c) => c.startsWith("diff --git "));
+      for (const [k, chunk] of chunks.entries()) {
+        const file = files[k];
+        if (!file || file.binary) continue;
+        const room = Math.min(PATCH_FILE_LIMIT, PATCH_TOTAL_LIMIT - total);
+        if (room <= 0) {
+          file.clipped = true;
+          continue;
+        }
+        const body = chunk.slice(chunk.indexOf("\n@@") + 1 || 0);
+        file.patch = body.length > room ? body.slice(0, room) : body;
+        file.clipped = body.length > room;
+        total += file.patch.length;
+      }
+      return files;
+    });
+  }
+
+  /** Drops snapshot data older than the latest state (the index keeps it), at most every few hours. */
+  tidy(cwd: string) {
+    const key = resolve(cwd).toLowerCase();
+    if (Date.now() - (this.lastGc.get(key) ?? 0) < 3 * 60 * 60 * 1000) return;
+    this.lastGc.set(key, Date.now());
+    const { env } = this.store(cwd);
+    this.serial(cwd, () => run(["gc", "--prune=now", "--quiet"], env).catch(() => "")).catch(() => {});
+  }
+}

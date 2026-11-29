@@ -14,6 +14,7 @@ import { ClaudeChannel } from "./claude-channel.ts";
 import { channelDir } from "./plugin-install.ts";
 import { dshChannelDir } from "./dsh-plugin-install.ts";
 import { DeepSeekAsks } from "./deepseek-asks.ts";
+import { TurnChanges } from "./turn-changes.ts";
 import { Quotas } from "./quotas.ts";
 import { claudeQuota } from "./agents/claude-quota.ts";
 import { codexQuota } from "./agents/codex-quota.ts";
@@ -24,6 +25,10 @@ import { deepseekQuota } from "./agents/deepseek-quota.ts";
 logToFile(config.dataDir);
 const db = openDb(join(config.dataDir, "ledger.db"));
 const engine = new Engine(db, [claude, codex, grok, deepseek]);
+
+// What each live turn changes in its workspace (snapshots before and after).
+const turnChanges = new TurnChanges(db, engine, config.dataDir);
+engine.on("turn", (e) => turnChanges.onTurn(e));
 
 const t0 = Date.now();
 const found = engine.discover();

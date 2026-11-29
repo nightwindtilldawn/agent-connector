@@ -82,6 +82,8 @@ export const codex: Agent = {
     if (v.type === "turn_context" && typeof payload.model === "string") s.model = payload.model;
 
     if (!inherited && v.type === "event_msg") {
+      if (payload.type === "task_started") sink.turn?.({ sessionId: s.sessionId, phase: "start", at });
+      else if (payload.type === "task_complete" || payload.type === "turn_aborted") sink.turn?.({ sessionId: s.sessionId, phase: "end", at });
       let words: string | undefined;
       if (payload.type === "user_message") words = payload.message;
       else if (payload.type === "item_completed" && payload.item?.type === "UserMessage") {

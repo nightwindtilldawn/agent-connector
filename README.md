@@ -76,6 +76,17 @@ and adds one marked row to `~/.dsh/cordis.patch.yml`, which loads it into every 
 app's included). Open sessions then check in, and words typed on the page are queued as the session's next
 message. `npm run dsh-plugin:remove` takes the row out (and deletes the file if it held only that row).
 
+## File changes
+
+Each turn that starts while the engine runs is measured: a snapshot of its workspace when the agent's log
+marks the turn's start, another at its end, compared (`src/workspace-snapshots.ts`, `src/turn-changes.ts`).
+Snapshots go to a shadow git store in the data folder (`snapshots/`), never the project's own git, and skip
+git-ignored files, dependency folders, build output, `.env` files, logs and large binaries; home-level
+folders and trees over 20,000 files aren't tracked. A result is **complete**, **partial** (the turn was seen
+late) or **shared** (another session worked in the same folder; only files the turn's tool calls named are
+attributed to it). Your own edits during a turn can't be told apart from the agent's. Earlier turns show what
+their edit tool calls changed, labelled partial.
+
 ## Layout
 
 | Path | What it does |

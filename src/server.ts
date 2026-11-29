@@ -24,6 +24,7 @@ import type { Quotas } from "./quotas.ts";
 import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { CodexOutbox } from "./agents/codex-send.ts";
+import { turnChangesOf } from "./turn-changes.ts";
 import { codexIsReviewer } from "./agents/codex.ts";
 
 const TYPES: Record<string, string> = {
@@ -185,6 +186,8 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
           const items = conversation(db, engine, decodeURIComponent(conv[1]), Number(url.searchParams.get("limit") ?? 300));
           return items ? json(res, 200, items) : json(res, 404, { error: "no such session" });
         }
+        const changes = /^\/api\/sessions\/([^/]+)\/changes$/.exec(path);
+        if (changes) return json(res, 200, turnChangesOf(db, decodeURIComponent(changes[1])));
         const replied = /^\/api\/sessions\/([^/]+)\/reply\/([\w-]+)$/.exec(path);
         if (replied) {
           const key = decodeURIComponent(replied[1]);
