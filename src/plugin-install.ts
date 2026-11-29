@@ -4,7 +4,7 @@
 // to it reaches a session with /reload-plugins and no reinstall.
 //
 //   npm run plugin:install | plugin:remove | plugin:status
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { config } from "./config.ts";
@@ -26,12 +26,41 @@ function writeChannelFile() {
   writeFileSync(join(PLUGIN_DIR, "channel.json"), JSON.stringify({ channel: channelDir().replaceAll("\\", "/") }, null, 2) + "\n");
 }
 
-export function pluginInstalled(): boolean {
-  const list = claude("plugin", "list");
-  const at = list.out.indexOf(PLUGIN_ID);
+/** Whether `claude plugin list` shows the plugin, enabled. */
+function listed(out: string): boolean {
+  const at = out.indexOf(PLUGIN_ID);
   if (at < 0) return false;
-  const block = list.out.slice(at, at + 300).split(/\n\s*\n/)[0];
+  const block = out.slice(at, at + 300).split(/\n\s*\n/)[0];
   return !/disabled/i.test(block);
+}
+
+export function pluginInstalled(): boolean {
+  return listed(claude("plugin", "list").out);
+}
+
+/**
+ * The same check without holding up the engine (it serves held approval hooks
+ * meanwhile): null when Claude Code can't be asked, or takes over 20 seconds.
+ */
+export function pluginInstalledAsync(): Promise<boolean | null> {
+  return new Promise((done) => {
+    let out = "";
+    const child = spawn("claude plugin list", { shell: true, windowsHide: true });
+    const timer = setTimeout(() => {
+      child.kill();
+      done(null);
+    }, 20_000);
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    child.on("error", () => {
+      clearTimeout(timer);
+      done(null);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      done(code === 0 ? listed(out) : null);
+    });
+  });
 }
 
 export function installPlugin(): string[] {

@@ -16,7 +16,7 @@ import { LimitsPanel } from "./Limits.tsx";
 import { ConversationPane } from "./ConversationPane.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
-import { SettingsDialog, useTheme } from "./Settings.tsx";
+import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
   running: "Running",
@@ -43,6 +43,12 @@ export function App() {
   const [hooks, setHooks] = useState<Hooks | null>(null);
   const [quotas, setQuotas] = useState<QuotaReading[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The category Settings opens on: the last one used, or Agents from an integration warning.
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const openSettings = useCallback((section?: SettingsSection) => {
+    if (section) setSettingsSection(section);
+    setSettingsOpen(true);
+  }, []);
   const [theme, setTheme] = useTheme();
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [, tick] = useState(0);
@@ -118,8 +124,8 @@ export function App() {
 
   return (
     <div className="app">
-      <TopBar quotas={quotas} today={today} waiting={waiting} onJumpToWaiting={jumpToWaiting} hooks={hooks} onOpenSettings={() => setSettingsOpen(true)} />
-      <SettingsDialog open={settingsOpen} onClose={closeSettings} theme={theme} setTheme={setTheme} hooks={hooks} setHooks={setHooks} />
+      <TopBar quotas={quotas} today={today} waiting={waiting} onJumpToWaiting={jumpToWaiting} hooks={hooks} onOpenSettings={openSettings} />
+      <SettingsDialog open={settingsOpen} onClose={closeSettings} section={settingsSection} onSection={setSettingsSection} theme={theme} setTheme={setTheme} hooks={hooks} setHooks={setHooks} />
       {error && <div className="error">{error}</div>}
 
       <Sidebar
