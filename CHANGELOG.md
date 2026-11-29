@@ -11,6 +11,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Stage 5: screen-edge HUD** (Electron): the always-visible strip at the edge of the screen showing who is
+  working, who is waiting, and the limits.
+- **Stage 6: statistics**: token use over time, by agent and model.
+- **Stage 7: MCP messaging** between agents.
+- **Codex questions**: show Codex's yes/no questions (its `request_user_input` tool) as cards; needs a live
+  connection to the Codex app's own channel.
+
+## [0.2.1] - 2026-11-29
+
 ### Added
 
 - **Measured file changes per turn.** When an agent's log marks a turn's start and end, Agent Connector takes a
@@ -30,15 +41,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Turns that weren't measured (they ran before this, or in a folder that isn't tracked, like a home folder)
   show **Observed file changes · partial** from their edit tool calls, with no totals or per-file counts.
-
-### Planned
-
-- **Stage 5: screen-edge HUD** (Electron): the always-visible strip at the edge of the screen showing who is
-  working, who is waiting, and the limits.
-- **Stage 6: statistics**: token use over time, by agent and model.
-- **Stage 7: MCP messaging** between agents.
-- **Codex questions**: show Codex's yes/no questions (its `request_user_input` tool) as cards; needs a live
-  connection to the Codex app's own channel.
 
 ## [0.2.0] - 2026-11-29
 
@@ -108,6 +110,7 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/a6619e2...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/005d546...HEAD
+[0.2.1]: https://github.com/nightwindtilldawn/agent-connector/compare/a6619e2...005d546
 [0.2.0]: https://github.com/nightwindtilldawn/agent-connector/compare/3347e7b...a6619e2
 [0.1.0]: https://github.com/nightwindtilldawn/agent-connector/commit/3347e7be93df841245bef0780e0689c5023a126a
