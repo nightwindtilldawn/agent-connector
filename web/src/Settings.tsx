@@ -1,9 +1,18 @@
-// Settings, opened from the gear beside the app's name: appearance and Claude
-// Code approvals. A modal dialog: Escape or the backdrop closes it, focus
-// starts inside and goes back to the gear.
-import { useEffect, useRef, useState } from "react";
+// Settings, opened from the gear beside the app's name. A modal dialog with a
+// category list on the left (General, Conversations, Agents; a new category is
+// one entry in SECTIONS) and the chosen category on the right. Escape or the
+// backdrop closes it; focus starts inside, stays inside, and goes back to
+// where it came from.
+//
+// The switch shows each hook's own state (On, Off, Update, Can't read).
+// Agents: one card per agent, the same layout for each, showing only what
+// that agent supports: its state, read from the engine (hooks, trust, plugins),
+// "Receive approval requests" where a switch exists, what it can do here, and
+// its setup details behind a disclosure. Turning approvals on only routes an
+// agent's requests here too; nothing is approved on anyone's behalf.
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { api, type HookStatus, type Hooks } from "./api.ts";
+import { api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
 
 type Theme = "system" | "light" | "dark";
@@ -35,9 +44,18 @@ export function useTheme() {
   return [theme, setTheme] as const;
 }
 
+export type SettingsSection = "general" | "conversations" | "agents";
+const SECTIONS: Array<[SettingsSection, string]> = [
+  ["general", "General"],
+  ["conversations", "Conversations"],
+  ["agents", "Agents"],
+];
+
 export function SettingsDialog({
   open,
   onClose,
+  section,
+  onSection,
   theme,
   setTheme,
   hooks,
@@ -45,6 +63,8 @@ export function SettingsDialog({
 }: {
   open: boolean;
   onClose: () => void;
+  section: SettingsSection;
+  onSection: (s: SettingsSection) => void;
   theme: Theme;
   setTheme: (t: Theme) => void;
   hooks: Hooks | null;
@@ -55,14 +75,14 @@ export function SettingsDialog({
   useEffect(() => {
     if (!open) return;
     opener.current = document.activeElement;
-    dialog.current?.querySelector<HTMLElement>("button, input")?.focus();
+    dialog.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
     const keys = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
       } else if (e.key === "Tab" && dialog.current) {
         // Keep Tab inside the dialog.
-        const items = [...dialog.current.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), [tabindex='0']")];
+        const items = [...dialog.current.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), summary, [tabindex='0']")].filter((el) => el.offsetParent !== null);
         if (!items.length) return;
         const first = items[0];
         const last = items[items.length - 1];
@@ -82,85 +102,364 @@ export function SettingsDialog({
     };
   }, [open, onClose]);
   if (!open) return null;
+  // Up/Down (and Home/End) move between categories, as in a list of tabs.
+  const navKeys = (e: ReactKeyboardEvent) => {
+    const at = SECTIONS.findIndex(([s]) => s === section);
+    const to = e.key === "ArrowDown" ? (at + 1) % SECTIONS.length : e.key === "ArrowUp" ? (at + SECTIONS.length - 1) % SECTIONS.length : e.key === "Home" ? 0 : e.key === "End" ? SECTIONS.length - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    onSection(SECTIONS[to][0]);
+    requestAnimationFrame(() => dialog.current?.querySelector<HTMLElement>(`#settings-tab-${SECTIONS[to][0]}`)?.focus());
+  };
+  const title = SECTIONS.find(([s]) => s === section)?.[1] ?? "";
   return (
     <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
-        <div className="modal-head">
+      <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
+        <nav className="settings-nav" aria-label="Settings categories">
           <h2 id="settings-title">Settings</h2>
-          <button className="icon-button" onClick={onClose} aria-label="Close settings" title="Close">
-            ✕
-          </button>
-        </div>
-
-        <section className="setting">
-          <div className="setting-text">
-            <h3>Appearance</h3>
-            <p>System follows Windows. Remembered in this browser.</p>
-          </div>
-          <div className="theme" role="group" aria-label="Theme">
-            {THEMES.map(([value, label]) => (
-              <button key={value} className={theme === value ? "on" : ""} onClick={() => setTheme(value)} aria-pressed={theme === value}>
+          <div role="tablist" aria-orientation="vertical" onKeyDown={navKeys}>
+            {SECTIONS.map(([value, label]) => (
+              <button
+                key={value}
+                id={`settings-tab-${value}`}
+                role="tab"
+                aria-selected={section === value}
+                aria-controls="settings-panel"
+                tabIndex={section === value ? 0 : -1}
+                className={section === value ? "on" : ""}
+                onClick={() => onSection(value)}
+              >
                 {label}
               </button>
             ))}
           </div>
-        </section>
-
-        <ConversationDisplay />
-
-        <section className="setting">
-          <div className="setting-text">
-            <h3>
-              <AgentLogo agent="claude" size={14} /> Claude Code approvals
-            </h3>
-            <p>
-              Claude Code's permission requests and questions also show here, and whichever side answers first wins. Off, Claude Code asks in its terminal only.
-              {hooks?.claude?.settings && (
-                <>
-                  {" "}
-                  The hook lives in <code>{hooks.claude.settings}</code>.
-                </>
-              )}
-            </p>
+        </nav>
+        <div className="settings-main">
+          <div className="settings-head">
+            <h3>{title}</h3>
+            <button className="icon-button" onClick={onClose} aria-label="Close settings" title="Close">
+              ✕
+            </button>
           </div>
-          <HookSwitch agent="claude" name="Claude Code" status={hooks?.claude ?? null} onChange={setHooks} />
-        </section>
-
-        <section className="setting">
-          <div className="setting-text">
-            <h3>
-              <AgentLogo agent="codex" size={14} /> Codex approvals
-            </h3>
-            <p>
-              Codex's permission requests (the app's and the CLI's) also show here; answer on either side. Codex runs the hook only after you trust it: in Codex, click <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>. It asks again if the hook changes.
-              {hooks?.codex?.settings && (
-                <>
-                  {" "}
-                  The hook lives in <code>{hooks.codex.settings}</code>.
-                </>
-              )}
-            </p>
+          <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`}>
+            {section === "general" && <General theme={theme} setTheme={setTheme} />}
+            {section === "conversations" && <Conversations />}
+            {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} />}
           </div>
-          <HookSwitch agent="codex" name="Codex" status={hooks?.codex ?? null} onChange={setHooks} />
-        </section>
-        {hooks?.codex?.installed && (hooks.codex.trust === "untrusted" || hooks.codex.trust === "modified") && (
-          <p className="setting-warning" role="status">
-            {hooks.codex.trust === "modified" ? "The hook changed since you trusted it, so Codex skips it." : "Codex hasn't been told to trust the hook yet, so it skips it and its requests don't show here."}{" "}
-            In Codex, open a chat and click <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong> (or find Hooks in Codex's settings).
-          </p>
-        )}
-        <section className="setting">
-          <div className="setting-text">
-            <h3>
-              <AgentLogo agent="deepseek" size={14} /> DeepSeek Harness approvals
-            </h3>
-            <p>
-              Come through Agent Connector's DeepSeek Harness plugin, with replies: run <code>npm run dsh-plugin:install</code> once. Answer here or in the Harness; the first answer wins.
-            </p>
-          </div>
-        </section>
+        </div>
       </div>
     </div>
+  );
+}
+
+/** One labeled setting: its name and what it does on the left, its control on the right (or below, `stack`). */
+function Row({ label, help, children, stack, id }: { label: ReactNode; help?: ReactNode; children?: ReactNode; stack?: boolean; id?: string }) {
+  return (
+    <div className={`set-row ${stack ? "stack" : ""}`}>
+      <div className="set-text">
+        <div className="set-label" id={id}>
+          {label}
+        </div>
+        {help && <div className="set-help">{help}</div>}
+      </div>
+      {children && <div className="set-control">{children}</div>}
+    </div>
+  );
+}
+
+/** A segmented choice: one of a few options, the chosen one marked. */
+function Segmented<T extends string>({ value, options, onChange, labelledBy }: { value: T; options: Array<[T, string]>; onChange: (v: T) => void; labelledBy: string }) {
+  return (
+    <div className="segmented" role="radiogroup" aria-labelledby={labelledBy}>
+      {options.map(([v, label]) => (
+        <button key={v} role="radio" aria-checked={value === v} className={value === v ? "on" : ""} onClick={() => onChange(v)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function General({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) => void }) {
+  return (
+    <>
+      <Row id="set-appearance" label="Appearance" help="System follows Windows' light or dark setting. Changes apply at once.">
+        <Segmented value={theme} options={THEMES} onChange={setTheme} labelledBy="set-appearance" />
+      </Row>
+      <p className="set-foot">Appearance and conversation settings are saved in this browser.</p>
+    </>
+  );
+}
+
+const MODES: Array<[DisplayMode, string, string]> = [
+  ["default", "Default", "Readable summaries; a finished stretch of work folds into one line you can open."],
+  ["compact", "Compact", "The same as Default with tighter spacing, for long coding sessions."],
+  ["raw", "Raw logs", "Every tool call on its own, open, with its own name, input and output."],
+];
+const WIDTHS: Array<[Width, string]> = [
+  ["default", "Default"],
+  ["wide", "Wide"],
+];
+
+/** How conversations are shown (the same data in every mode), and how wide their column is. */
+function Conversations() {
+  const { mode, width } = useViewPrefs();
+  return (
+    <>
+      <Row id="set-activity" label="Activity display" help="How much of each turn's work the conversation shows." stack>
+        <div className="choice-list" role="radiogroup" aria-labelledby="set-activity">
+          {MODES.map(([value, label, help]) => (
+            <button key={value} role="radio" aria-checked={mode === value} className={`choice ${mode === value ? "on" : ""}`} onClick={() => setViewPrefs({ mode: value })}>
+              <span className="choice-mark" aria-hidden="true" />
+              <span className="choice-text">
+                <span className="choice-label">{label}</span>
+                <span className="choice-help">{help}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row
+        id="set-width"
+        label="Conversation width"
+        help={width === "wide" ? "The middle column grows to 1120px on a wide window." : "The middle column stays at most 820px wide, for easy reading."}
+      >
+        <Segmented value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
+      </Row>
+    </>
+  );
+}
+
+/** A copyable value (a path or a command) with its copy button. */
+function Copyable({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = window.setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(t);
+  }, [copied]);
+  return (
+    <div className="copyable">
+      <span className="copyable-label">{label}</span>
+      <code title={value}>{value}</code>
+      <button
+        className="copyable-button"
+        aria-label={`Copy ${label.toLowerCase()}`}
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            setCopied(true);
+          } catch {}
+        }}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+type Tone = "ok" | "off" | "warn" | "neutral";
+/** One state line on a card: a dot, the thing, and its state. */
+function State({ tone, what, state }: { tone: Tone; what: string; state: string }) {
+  return (
+    <li className="state">
+      <span className={`dot ${tone}`} aria-hidden="true" />
+      <span className="state-what">{what}</span>
+      <span className="state-value">{state}</span>
+    </li>
+  );
+}
+
+const hookState = (h: HookStatus | undefined | null): [Tone, string] =>
+  !h ? ["neutral", "Checking…"] : h.error ? ["warn", "Settings can't be read"] : h.installed && h.outdated ? ["warn", "Needs an update"] : h.installed ? ["ok", "On"] : ["off", "Off"];
+
+const TRUST: Record<NonNullable<HookStatus["trust"]>, [Tone, string]> = {
+  trusted: ["ok", "Trusted"],
+  untrusted: ["warn", "Waiting for you to trust it in Codex"],
+  modified: ["warn", "Changed since you trusted it"],
+  unknown: ["neutral", "Unknown"],
+};
+
+const PLUGIN: Record<Integrations["deepseekPlugin"]["state"], [Tone, string]> = {
+  installed: ["ok", "Installed"],
+  outdated: ["warn", "Older version: reinstall"],
+  off: ["off", "Not installed"],
+  "no-harness": ["off", "DeepSeek Harness isn't on this PC"],
+};
+
+/** Every agent, one card each, the same layout; only what each supports. */
+function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks) => void }) {
+  const [integrations, setIntegrations] = useState<Integrations | null>(null);
+  const [checking, setChecking] = useState(false);
+  const check = useCallback(async () => {
+    setChecking(true);
+    try {
+      const [h, i] = await Promise.all([api.hooks(), api.integrations()]);
+      setHooks(h);
+      setIntegrations(i);
+    } catch {
+    } finally {
+      setChecking(false);
+    }
+  }, [setHooks]);
+  useEffect(() => {
+    check();
+  }, [check]);
+
+  const claude = hooks?.claude;
+  const codex = hooks?.codex;
+  const codexTrust = codex?.installed && codex.trust ? TRUST[codex.trust] : null;
+  const claudePlugin: [Tone, string] = !integrations ? ["neutral", "Checking…"] : integrations.claudePlugin.installed === null ? ["neutral", "Claude Code couldn't be asked"] : integrations.claudePlugin.installed ? ["ok", "Installed"] : ["off", "Not installed"];
+  const dsh = integrations ? PLUGIN[integrations.deepseekPlugin.state] : (["neutral", "Checking…"] as [Tone, string]);
+
+  return (
+    <>
+      <p className="set-intro">
+        Approval requests from an agent can show here as well as in the agent. Answer on either side; the first answer counts. Agent Connector never approves anything by
+        itself, and each agent's own permission rules stay as they are.
+      </p>
+
+      <AgentCard
+        agent="claude"
+        name="Claude Code"
+        warn={hookState(claude)[0] === "warn"}
+        states={
+          <>
+            <State tone={claudePlugin[0]} what="Reply plugin" state={claudePlugin[1]} />
+          </>
+        }
+        approvals={<HookSwitch agent="claude" name="Claude Code" status={claude ?? null} onChange={setHooks} />}
+        can={["Sessions and usage", "Permission requests, questions and plans", "Replies (with the reply plugin)"]}
+        details={
+          <>
+            <p>Approval requests come through a hook in Claude Code's settings. Off, Claude Code asks only in its terminal.</p>
+            {claude?.settings && <Copyable label="Settings file" value={claude.settings} />}
+            <p>
+              Replies need Agent Connector's plugin in Claude Code. Sessions that were already open load it after <code>/reload-plugins</code>.
+            </p>
+            {integrations && <Copyable label="Install command" value={integrations.claudePlugin.install} />}
+          </>
+        }
+      />
+
+      <AgentCard
+        agent="codex"
+        name="Codex"
+        warn={hookState(codex)[0] === "warn" || codexTrust?.[0] === "warn"}
+        states={
+          <>
+            {codexTrust && <State tone={codexTrust[0]} what="Hook trust in Codex" state={codexTrust[1]} />}
+            <State tone="ok" what="Questions and replies" state="Always on" />
+          </>
+        }
+        notice={
+          codexTrust?.[0] === "warn"
+            ? `${codex?.trust === "modified" ? "The hook changed since you trusted it" : "Codex hasn't been told to trust the hook"}, so Codex skips it and its requests don't show here. In Codex, open a chat, click Review hooks above the message box, then Allow all.`
+            : undefined
+        }
+        approvals={<HookSwitch agent="codex" name="Codex" status={codex ?? null} onChange={setHooks} />}
+        can={["Sessions and usage", "Permission requests (app and CLI)", "Questions", "Replies"]}
+        details={
+          <>
+            <p>
+              Approval requests come through a hook in Codex's hooks file. Codex runs a hook only once you trust it: in Codex, click <strong>Review hooks</strong> above the
+              message box, then <strong>Allow all</strong>. It asks again whenever the hook changes. A turn whose approvals go to another reviewer is never held here.
+            </p>
+            {codex?.settings && <Copyable label="Hooks file" value={codex.settings} />}
+            <p>Questions and replies need no setup: questions are read from Codex's session logs, and replies are queued through Codex itself.</p>
+          </>
+        }
+      />
+
+      <AgentCard
+        agent="deepseek"
+        name="DeepSeek Harness"
+        warn={dsh[0] === "warn"}
+        states={<State tone={dsh[0]} what="Agent Connector plugin" state={dsh[1]} />}
+        approvalsNote={
+          integrations?.deepseekPlugin.state === "installed" || integrations?.deepseekPlugin.state === "outdated"
+            ? "Permission requests and questions show here while the plugin is installed."
+            : "Permission requests and questions show here once the plugin is installed (see Integration details)."
+        }
+        can={["Sessions and balance", "Permission requests and questions (plugin)", "Replies (plugin)"]}
+        details={
+          <>
+            <p>
+              One plugin brings permission requests, questions and replies. Installing adds one marked row to the Harness's patch file, which loads the plugin in every Harness
+              window. Run the command once, and again after updating Agent Connector if this says to reinstall.
+            </p>
+            {integrations && (
+              <>
+                <Copyable label="Install command" value={integrations.deepseekPlugin.install} />
+                <Copyable label="Patch file" value={integrations.deepseekPlugin.file} />
+              </>
+            )}
+          </>
+        }
+      />
+
+      <AgentCard agent="grok" name="Grok CLI and Grok Bot" states={<State tone="ok" what="Sessions and usage" state="Read automatically" />} can={["Sessions and usage (read-only)"]} />
+
+      <div className="set-actions">
+        <button className="set-button" onClick={check} disabled={checking}>
+          {checking ? "Checking…" : "Check again"}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/** One agent: its name, its states, approvals where it has a switch, what it can do here, and details on request. */
+function AgentCard({
+  agent,
+  name,
+  states,
+  warn,
+  notice,
+  approvals,
+  approvalsNote,
+  can,
+  details,
+}: {
+  agent: string;
+  name: string;
+  states: ReactNode;
+  warn?: boolean;
+  notice?: string;
+  approvals?: ReactNode;
+  approvalsNote?: string;
+  can: string[];
+  details?: ReactNode;
+}) {
+  const labelId = `agent-${agent}-approvals`;
+  return (
+    <section className={`agent-card ${warn ? "warn" : ""}`} aria-label={name}>
+      <div className="agent-head">
+        <AgentLogo agent={agent} size={18} />
+        <h4>{name}</h4>
+      </div>
+      <ul className="states">{states}</ul>
+      {notice && (
+        <p className="agent-notice" role="status">
+          {notice}
+        </p>
+      )}
+      {approvals && (
+        <Row id={labelId} label="Receive approval requests" help="Respond to this agent's permission requests in Agent Connector.">
+          {approvals}
+        </Row>
+      )}
+      {approvalsNote && <p className="set-help agent-note">{approvalsNote}</p>}
+      <p className="agent-can">
+        <span className="agent-can-label">Here:</span> {can.join(" · ")}
+      </p>
+      {details && (
+        <details className="agent-details">
+          <summary>Integration details</summary>
+          <div className="agent-details-body">{details}</div>
+        </details>
+      )}
+    </section>
   );
 }
 
@@ -182,61 +481,22 @@ function HookSwitch({ agent, name, status, onChange }: { agent: "claude" | "code
       setBusy(false);
     }
   };
-  const label = status.error ? "Settings unreadable" : status.outdated ? "Update" : on ? "On" : "Off";
+  const label = status.error ? "Can't read" : status.outdated ? "Update" : on ? "On" : "Off";
   return (
     <span className="switch-wrap">
+      <span className="small muted">{label}</span>
       <button
         className={`switch ${on ? "on" : ""}`}
         role="switch"
         aria-checked={on}
-        aria-label={`${name} approvals`}
+        aria-labelledby={`agent-${agent}-approvals`}
         disabled={busy || !!status.error}
         onClick={flip}
-        title={status.error ?? undefined}
+        title={status.error ?? (status.outdated ? "Turn on to update the hook" : undefined)}
       >
         <span className="knob" />
       </button>
-      <span className="small">{label}</span>
       {error && <span className="limits-error small">{error}</span>}
     </span>
-  );
-}
-
-const MODES: Array<[DisplayMode, string, string]> = [
-  ["default", "Default", "Readable summaries; finished work folded into one line."],
-  ["compact", "Compact", "Tighter spacing, for long coding sessions."],
-  ["raw", "Raw logs", "Every tool call on its own, with its own name, input and output, open."],
-];
-const WIDTHS: Array<[Width, string]> = [
-  ["default", "Default"],
-  ["wide", "Wide"],
-];
-
-/** How conversations are shown (same data in every mode), and how wide the column is. */
-function ConversationDisplay() {
-  const { mode, width } = useViewPrefs();
-  return (
-    <section className="setting setting-stack">
-      <div className="setting-text">
-        <h3>Conversations</h3>
-        <p>{MODES.find(([m]) => m === mode)?.[2]} Remembered in this browser.</p>
-      </div>
-      <div className="setting-controls">
-        <div className="theme" role="group" aria-label="Display mode">
-          {MODES.map(([value, label]) => (
-            <button key={value} className={mode === value ? "on" : ""} onClick={() => setViewPrefs({ mode: value })} aria-pressed={mode === value}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="theme" role="group" aria-label="Column width">
-          {WIDTHS.map(([value, label]) => (
-            <button key={value} className={width === value ? "on" : ""} onClick={() => setViewPrefs({ width: value })} aria-pressed={width === value}>
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-    </section>
   );
 }

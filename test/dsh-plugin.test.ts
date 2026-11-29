@@ -88,7 +88,8 @@ test("install and remove against a Harness folder", () => {
   const text = readFileSync(join(root, "dsh", "cordis.patch.yml"), "utf8");
   const file = JSON.parse(/name: (".*")/.exec(text)![1]);
   assert.ok(existsSync(file));
-  assert.equal(readFileSync(file, "utf8"), readFileSync(DSH_PLUGIN_SOURCE, "utf8"));
+  // The copy has LF line ends whatever the checkout has, so its version names the code.
+  assert.equal(readFileSync(file, "utf8"), readFileSync(DSH_PLUGIN_SOURCE, "utf8").replace(/\r\n/g, "\n"));
   removeDshPlugin();
   assert.ok(!existsSync(join(root, "dsh", "cordis.patch.yml")));
   assert.ok(!existsSync(file));

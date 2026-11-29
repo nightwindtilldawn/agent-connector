@@ -19,6 +19,26 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Stage 6: statistics**: token use over time, by agent and model.
 - **Stage 7: MCP messaging** between agents.
 
+## [0.2.3] - 2026-11-29
+
+### Changed
+
+- **Settings, in categories.** A list on the left (General, Conversations, Agents) and the chosen category on the
+  right; a new category is one entry. General has Appearance. Conversations names its two settings, **Activity
+  display** (Default, Compact, Raw logs, each described) and **Conversation width** (Default or Wide), instead of
+  two unlabeled rows that both started with "Default". Agents has one card per agent in the same layout, showing
+  only what that agent supports: its state read from the engine (Codex's hook trust; the Claude Code reply plugin
+  and the DeepSeek Harness plugin, installed or not), **Receive approval requests** where there's a switch, what
+  it can do here, and **Integration details** on request, with copy buttons for each file path and install
+  command, and **Check again**. The page says plainly that receiving requests here approves nothing by itself.
+  An integration warning in the top bar opens Settings on Agents.
+
+### Fixed
+
+- **DeepSeek Harness's plugin could look out of date when it wasn't.** Its version came from the plugin file's
+  bytes, so git turning its line ends to CRLF on checkout changed the version with no code change. The version
+  now ignores line ends; an installed plugin no longer needs reinstalling because of it.
+
 ## [0.2.2] - 2026-11-29
 
 ### Added
@@ -148,7 +168,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/nightwindtilldawn/agent-connector/compare/ea9b3e0...v0.2.2
 [0.2.1]: https://github.com/nightwindtilldawn/agent-connector/compare/a6619e2...005d546
 [0.2.0]: https://github.com/nightwindtilldawn/agent-connector/compare/3347e7b...a6619e2

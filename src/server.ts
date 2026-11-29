@@ -9,7 +9,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize, sep } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
+import { pluginInstalledAsync } from "./plugin-install.ts";
+import { dshPatchPath, dshPluginState } from "./dsh-plugin-install.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
@@ -181,6 +183,16 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         if (path === "/api/requests") return json(res, 200, requests.list());
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
         if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
+        // The plugins' states, for Settings: read when asked (Claude Code's
+        // takes a second or two, without holding the engine up).
+        if (path === "/api/integrations") {
+          const project = resolve(import.meta.dirname, "..");
+          const npm = (script: string) => `npm --prefix "${project}" run ${script}`;
+          return json(res, 200, {
+            claudePlugin: { installed: await pluginInstalledAsync(), install: npm("plugin:install") },
+            deepseekPlugin: { state: dshPluginState(), file: dshPatchPath(), install: npm("dsh-plugin:install") },
+          });
+        }
         const conv = /^\/api\/sessions\/(.+)\/conversation$/.exec(path);
         if (conv) {
           const items = conversation(db, engine, decodeURIComponent(conv[1]), Number(url.searchParams.get("limit") ?? 300));

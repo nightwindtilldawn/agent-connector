@@ -126,6 +126,14 @@ export interface QuotaReading {
 /** Each agent's approval hook, by agent. */
 export type Hooks = Partial<Record<"claude" | "codex", HookStatus>>;
 
+/** The plugins' states, read when Settings asks. */
+export interface Integrations {
+  /** Claude Code's reply plugin; null when Claude Code couldn't be asked. */
+  claudePlugin: { installed: boolean | null; install: string };
+  /** DeepSeek Harness's plugin: this version loaded, an older one, none, or no Harness on this PC. */
+  deepseekPlugin: { state: "installed" | "outdated" | "off" | "no-harness"; file: string; install: string };
+}
+
 export interface HookStatus {
   /** Codex only: whether Codex will run the hook (it skips one the user hasn't trusted). */
   trust?: "trusted" | "untrusted" | "modified" | "unknown";
@@ -175,6 +183,7 @@ export const api = {
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),
   hooks: () => get<Hooks>("/api/hooks"),
+  integrations: () => get<Integrations>("/api/integrations"),
   quotas: () => get<QuotaReading[]>("/api/quotas"),
   refreshQuotas: () => post<QuotaReading[]>("/api/quotas/refresh", {}),
   setHook: (agent: "claude" | "codex", enabled: boolean) => post<Hooks>(`/api/hooks/${agent}`, { enabled }),

@@ -25,7 +25,9 @@ const START = "# >>> agent-connector-plugin (added by Agent Connector; npm run d
 const END = "# <<< agent-connector-plugin";
 const ROW = "agent-connector-plugin";
 
-const script = () => readFileSync(DSH_PLUGIN_SOURCE, "utf8");
+// With LF line ends whatever the checkout has (git's autocrlf turns them to
+// CRLF on Windows), so the version below names the code, not its line ends.
+const script = () => readFileSync(DSH_PLUGIN_SOURCE, "utf8").replace(/\r\n/g, "\n");
 const hash = (s: string, n: number) => createHash("sha256").update(s).digest("hex").slice(0, n);
 export const pluginVersion = () => hash(script(), 12);
 const pluginFile = () => join(pluginDir(), `agent-connector-${pluginVersion()}.mjs`);
@@ -87,6 +89,23 @@ function writePatch(text: string | null) {
   const temp = `${patchFile()}.agent-connector.tmp`;
   writeFileSync(temp, text);
   renameSync(temp, patchFile());
+}
+
+/** Where the row that loads the plugin goes, for Settings to show. */
+export const dshPatchPath = () => patchFile();
+
+/**
+ * The plugin's state, for Settings: this version loaded (installed), an older
+ * one (outdated: reinstall), none (off), or no Harness on this PC.
+ */
+export function dshPluginState(): "installed" | "outdated" | "off" | "no-harness" {
+  if (!existsSync(config.dshHome)) return "no-harness";
+  let text: string | null = null;
+  try {
+    text = readPatch();
+  } catch {}
+  if (text?.includes(block())) return "installed";
+  return text?.includes(START) ? "outdated" : "off";
 }
 
 export function dshPluginInstalled(): boolean {
