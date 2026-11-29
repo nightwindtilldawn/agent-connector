@@ -248,4 +248,17 @@ export class WorkspaceSnapshots {
     const { env } = this.store(cwd);
     this.serial(cwd, () => run(["gc", "--prune=now", "--quiet"], env).catch(() => "")).catch(() => {});
   }
+
+  /**
+   * Resolves once every git command queued so far, in every workspace, has
+   * finished (including a tidy nobody waits for), and any queued meanwhile.
+   */
+  async settled(): Promise<void> {
+    let queues = [...this.queues.values()];
+    while (queues.length) {
+      await Promise.all(queues);
+      const now = [...this.queues.values()];
+      queues = now.filter((q) => !queues.includes(q));
+    }
+  }
 }

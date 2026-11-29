@@ -23,6 +23,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **The code is formatted by the formatter** (lines up to 160 characters). No behaviour changes. The
   DeepSeek Harness plugin file is left as it was, since its version comes from its contents.
+- **Turn-change tracking can be waited for.** A finished turn tidies its snapshots with `git gc` in the
+  background; `TurnChanges.settled()` now resolves once that and every other queued git command has ended.
+  The tests wait for it before deleting their folder, which CI on Windows found could fail mid-`gc`.
 
 ### Planned
 

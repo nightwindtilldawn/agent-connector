@@ -51,6 +51,7 @@ export class TurnChanges {
   private shots: WorkspaceSnapshots;
   private since: number;
   private open = new Map<string, Open>();
+  private finishing = new Set<Promise<void>>();
 
   constructor(db: Db, engine: Engine, dataDir: string, since = Date.now()) {
     this.db = db;
@@ -70,7 +71,7 @@ export class TurnChanges {
         if (at - prev.turnAt < 2000) return; // the same turn's prompt in several parts
         // A new turn with no end mark for the last: the last ended here.
         this.open.delete(key);
-        this.finish(key, prev, at).catch((error) => console.log(`[changes] ${key.slice(0, 20)}: ${(error as Error).message}`));
+        this.track(key, this.finish(key, prev, at));
       }
       const row = this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(key) as { cwd?: string } | undefined;
       const cwd = row?.cwd;
@@ -83,7 +84,23 @@ export class TurnChanges {
     const turn = this.open.get(key);
     if (!turn) return;
     this.open.delete(key);
-    this.finish(key, turn, at).catch((error) => console.log(`[changes] ${key.slice(0, 20)}: ${(error as Error).message}`));
+    this.track(key, this.finish(key, turn, at));
+  }
+
+  /** A turn being finished in the background: logged if it fails, and waited for by settled(). */
+  private track(key: string, work: Promise<void>) {
+    const done = work.catch((error) => console.log(`[changes] ${key.slice(0, 20)}: ${(error as Error).message}`)).finally(() => this.finishing.delete(done));
+    this.finishing.add(done);
+  }
+
+  /**
+   * Resolves once nothing started so far is still running: turns being
+   * finished, and the git work they queued (a tidy included). Open turns
+   * aren't waited for; they finish when their end mark comes.
+   */
+  async settled(): Promise<void> {
+    while (this.finishing.size) await Promise.all(this.finishing);
+    await this.shots.settled();
   }
 
   private async finish(key: string, turn: Open, endAt: number) {

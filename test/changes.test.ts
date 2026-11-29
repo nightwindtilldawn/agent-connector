@@ -8,8 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-changes-"));
-// Windows can hold a just-closed file for a moment: retry rather than fail the run.
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+// A finished turn tidies its snapshots with git in the background: wait for
+// that before deleting the folder git is still writing in.
+const trackers: Array<{ settled(): Promise<void> }> = [];
+after(async () => {
+  await Promise.all(trackers.map((t) => t.settled()));
+  rmSync(root, { recursive: true, force: true });
+});
 process.env.AGENT_CONNECTOR_DATA = join(root, "data");
 process.env.GROK_BOT_DIR = join(root, "grok-bot-none");
 process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
@@ -100,6 +105,7 @@ test("a live turn: snapshot at its start and end, stored as complete with every 
   const ws = workspace("ws-b");
   const db = ledger(ws);
   const tracker = new TurnChanges(db, new Engine(db, []), join(root, "data"));
+  trackers.push(tracker);
   const t = Date.now();
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: t });
   await sleep(300);
@@ -118,6 +124,7 @@ test("history being read is not tracked; a late baseline makes a turn partial", 
   const ws = workspace("ws-c");
   const db = ledger(ws);
   const tracker = new TurnChanges(db, new Engine(db, []), join(root, "data"));
+  trackers.push(tracker);
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: Date.now() - 10 * 60_000 }); // an old turn in the log
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() - 9 * 60_000 });
   await sleep(200);
@@ -138,6 +145,7 @@ test("another session active in the same folder: shared, and files no tool call 
   const ws = workspace("ws-d");
   const db = ledger(ws, true);
   const tracker = new TurnChanges(db, new Engine(db, []), join(root, "data"));
+  trackers.push(tracker);
   const t = Date.now();
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: t });
   await sleep(300);
