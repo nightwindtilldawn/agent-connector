@@ -13,7 +13,9 @@ npm start          # builds the page, starts the engine, serves http://127.0.0.1
 ```
 
 While developing: `npm run engine` in one terminal and `npm run dev:web` in another
-(page with hot reload at http://127.0.0.1:5173). `npm test` and `npm run typecheck` check the code.
+(page with hot reload at http://127.0.0.1:5173). `npm run check` runs what CI runs on every pull request: lint and formatting
+([Biome](https://biomejs.dev), settings in `biome.json`), the type check and the tests. `npm run format`
+formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each.
 
 ## Approvals
 

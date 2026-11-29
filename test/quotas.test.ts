@@ -48,12 +48,15 @@ const fakeClaude = (payload: unknown) =>
 
 test("Claude's windows: session, week, then each family's week", () => {
   const w = claudeWindows(RATE_LIMITS)!;
-  assert.deepEqual(w.map((x) => [x.id, x.short, x.usedPercent]), [
-    ["session", "5h", 5],
-    ["weekly", "Week", 1],
-    ["weekly-fable", "Fable", 40],
-    ["weekly-sonnet", "Sonnet", 12.5],
-  ]);
+  assert.deepEqual(
+    w.map((x) => [x.id, x.short, x.usedPercent]),
+    [
+      ["session", "5h", 5],
+      ["weekly", "Week", 1],
+      ["weekly-fable", "Fable", 40],
+      ["weekly-sonnet", "Sonnet", 12.5],
+    ],
+  );
   assert.equal(w[0].resetAt, Date.parse("2026-11-29T02:40:00.876Z"));
   assert.equal(claudeWindows({ seven_day_opus: { utilization: 3 } }), null);
 });
@@ -67,7 +70,10 @@ test("Claude's plan comes from the profile, with Max tiers", () => {
 
 test("Claude Code's own record counts only for the signed-in account", () => {
   const now = Date.now();
-  const json = (accountUuid: string, fetchedAtMs = now - 5000) => ({ oauthAccount: { accountUuid: "me" }, cachedUsageUtilization: { accountUuid, fetchedAtMs, utilization: RATE_LIMITS } });
+  const json = (accountUuid: string, fetchedAtMs = now - 5000) => ({
+    oauthAccount: { accountUuid: "me" },
+    cachedUsageUtilization: { accountUuid, fetchedAtMs, utilization: RATE_LIMITS },
+  });
   assert.equal(claudeRecord(json("me"))!.windows.length, 4);
   assert.equal(claudeRecord(json("someone-else")), null);
   assert.equal(claudeRecord(json("me", now + 60_000)), null); // from the future
@@ -114,7 +120,10 @@ test("an API key in the engine's environment doesn't hide the claude.ai login", 
 test("a fresh record is used without starting the engine; a failed engine falls back to an old one", async () => {
   const now = Date.now();
   const write = (age: number) =>
-    writeFileSync(claudeJsonPath(), JSON.stringify({ oauthAccount: { accountUuid: "me" }, cachedUsageUtilization: { accountUuid: "me", fetchedAtMs: now - age, utilization: RATE_LIMITS } }));
+    writeFileSync(
+      claudeJsonPath(),
+      JSON.stringify({ oauthAccount: { accountUuid: "me" }, cachedUsageUtilization: { accountUuid: "me", fetchedAtMs: now - age, utilization: RATE_LIMITS } }),
+    );
   const broken = fake("claude-broken", `process.stderr.write("boom"); process.exit(3);`);
 
   write(10_000);
@@ -133,15 +142,22 @@ test("Codex's app-server windows, the codex bucket first", () => {
   const { windows, plan } = codexWindows({
     rateLimitsByLimitId: {
       spark: { limitName: "Spark", primary: { usedPercent: 50, windowDurationMins: 300 } },
-      codex: { planType: "plus", primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1800000000 }, secondary: { usedPercent: 7, windowDurationMins: 10080 } },
+      codex: {
+        planType: "plus",
+        primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1800000000 },
+        secondary: { usedPercent: 7, windowDurationMins: 10080 },
+      },
     },
   });
   assert.equal(plan, "plus");
-  assert.deepEqual(windows.map((w) => [w.id, w.short, w.usedPercent]), [
-    ["codex:primary", "5h", 20],
-    ["codex:secondary", "Week", 7],
-    ["spark:primary", "Spark 5h", 50],
-  ]);
+  assert.deepEqual(
+    windows.map((w) => [w.id, w.short, w.usedPercent]),
+    [
+      ["codex:primary", "5h", 20],
+      ["codex:secondary", "Week", 7],
+      ["spark:primary", "Spark 5h", 50],
+    ],
+  );
   assert.equal(windows[0].resetAt, 1800000000 * 1000);
 });
 
@@ -168,8 +184,24 @@ test("without its app-server, Codex's last session stands in", async () => {
   mkdirSync(day, { recursive: true });
   const lines = [
     { timestamp: "2026-11-28T10:00:00Z", type: "session_meta", payload: {} },
-    { timestamp: "2026-11-28T10:01:00Z", type: "event_msg", payload: { type: "token_count", info: null, rate_limits: { primary: { used_percent: 10, window_minutes: 300, resets_at: 1800000000 }, secondary: { used_percent: 4, window_minutes: 10080 }, plan_type: "plus" } } },
-    { timestamp: "2026-11-28T10:05:00Z", type: "event_msg", payload: { type: "token_count", info: null, rate_limits: { primary: { used_percent: 12, window_minutes: 300 } } } },
+    {
+      timestamp: "2026-11-28T10:01:00Z",
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: null,
+        rate_limits: {
+          primary: { used_percent: 10, window_minutes: 300, resets_at: 1800000000 },
+          secondary: { used_percent: 4, window_minutes: 10080 },
+          plan_type: "plus",
+        },
+      },
+    },
+    {
+      timestamp: "2026-11-28T10:05:00Z",
+      type: "event_msg",
+      payload: { type: "token_count", info: null, rate_limits: { primary: { used_percent: 12, window_minutes: 300 } } },
+    },
   ];
   writeFileSync(join(day, "rollout-2026-11-28T10-00-00-abc.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
   const s = codexFromSessions()!;
@@ -191,7 +223,12 @@ test("a failed read keeps the last windows, and readings survive a restart", asy
     read: async () =>
       fail
         ? { agent: "claude", windows: [], observedAt: null, source: "x", error: "offline" }
-        : { agent: "claude", windows: [{ id: "session", name: "s", short: "5h", usedPercent: 9, resetAt: null, windowSeconds: null }], observedAt: 1, source: "x" },
+        : {
+            agent: "claude",
+            windows: [{ id: "session", name: "s", short: "5h", usedPercent: 9, resetAt: null, windowSeconds: null }],
+            observedAt: 1,
+            source: "x",
+          },
   };
   const quotas = new Quotas([reader], dataDir);
   let changes = 0;
@@ -217,7 +254,10 @@ test("threads Codex Desktop imported from other agents are recognised", async ()
   const home = join(root, "codex-imports");
   mkdirSync(home, { recursive: true });
   assert.equal(codexImportedThreads(home).size, 0);
-  writeFileSync(join(home, "external_agent_session_imports.json"), JSON.stringify({ records: [{ source_path: "x.jsonl", imported_thread_id: "t-1" }, { imported_thread_id: 5 }], detected_connector_records: [] }));
+  writeFileSync(
+    join(home, "external_agent_session_imports.json"),
+    JSON.stringify({ records: [{ source_path: "x.jsonl", imported_thread_id: "t-1" }, { imported_thread_id: 5 }], detected_connector_records: [] }),
+  );
   assert.deepEqual([...codexImportedThreads(home)], ["t-1"]);
 });
 

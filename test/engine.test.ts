@@ -41,7 +41,13 @@ writeFileSync(
     { type: "user", sessionId: S, cwd: "C:\\work", timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "fix the login bug please" } },
     // One response over two lines: the second has the full output count.
     assistant("msg_1", "2026-01-01T00:00:01Z", { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 50 }),
-    assistant("msg_1", "2026-01-01T00:00:02Z", { input_tokens: 10, output_tokens: 40, cache_read_input_tokens: 100, cache_creation_input_tokens: 50, output_tokens_details: { thinking_tokens: 15 } }),
+    assistant("msg_1", "2026-01-01T00:00:02Z", {
+      input_tokens: 10,
+      output_tokens: 40,
+      cache_read_input_tokens: 100,
+      cache_creation_input_tokens: 50,
+      output_tokens_details: { thinking_tokens: 15 },
+    }),
     { type: "ai-title", sessionId: S, aiTitle: "Fix login bug" },
     // An API error line: no tokens, no model.
     assistant("err", "2026-01-01T00:00:03Z", { input_tokens: 0, output_tokens: 0 }, "<synthetic>"),
@@ -111,7 +117,11 @@ test("Codex: calls are the difference between running totals; forked history is 
   writeFileSync(
     join(dir, `rollout-2026-01-02T00-00-00-${C}.jsonl`),
     jsonl(
-      { type: "session_meta", timestamp: "2026-01-02T00:00:00Z", payload: { id: C, timestamp: "2026-01-02T00:00:00Z", cwd: "C:\\app", originator: "codex_cli_rs" } },
+      {
+        type: "session_meta",
+        timestamp: "2026-01-02T00:00:00Z",
+        payload: { id: C, timestamp: "2026-01-02T00:00:00Z", cwd: "C:\\app", originator: "codex_cli_rs" },
+      },
       // Copied from the parent session (older than this one): counted there, not here.
       count("2026-01-01T00:00:00Z", 1000, 800, 100, 20),
       { type: "turn_context", timestamp: "2026-01-02T00:00:01Z", payload: { model: "gpt-5.5-codex" } },
@@ -125,10 +135,7 @@ test("Codex: calls are the difference between running totals; forked history is 
   engine.poll();
   const events = db.prepare("SELECT * FROM events WHERE agent = 'codex'").all() as any[];
   assert.equal(events.length, 1);
-  assert.deepEqual(
-    [events[0].model, events[0].input, events[0].cache_read, events[0].output, events[0].reasoning],
-    ["gpt-5.5-codex", 200, 300, 60, 10],
-  );
+  assert.deepEqual([events[0].model, events[0].input, events[0].cache_read, events[0].output, events[0].reasoning], ["gpt-5.5-codex", 200, 300, 60, 10]);
   const s = db.prepare("SELECT title, cwd FROM sessions WHERE agent = 'codex'").get() as any;
   assert.equal(s.title, "add a settings page");
   assert.equal(s.cwd, "C:\\app");

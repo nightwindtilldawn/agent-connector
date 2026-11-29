@@ -46,7 +46,10 @@ export function codexWindows(limits: any): { windows: QuotaWindow[]; plan?: stri
       const w = bucket?.[slot];
       const used = Number(w?.usedPercent);
       if (!w || !Number.isFinite(used)) continue;
-      const p = period(w.windowDurationMins) ?? { short: slot === "primary" ? "Usage" : "Secondary", name: slot === "primary" ? "Usage limit" : "Secondary limit" };
+      const p = period(w.windowDurationMins) ?? {
+        short: slot === "primary" ? "Usage" : "Secondary",
+        name: slot === "primary" ? "Usage limit" : "Secondary limit",
+      };
       const resets = Number(w.resetsAt);
       windows.push({
         id: `${id}:${slot}`,
@@ -64,7 +67,15 @@ export function codexWindows(limits: any): { windows: QuotaWindow[]; plan?: stri
 /** A rollout's `rate_limits` (snake_case) as the app-server's bucket. */
 export function rolloutBucket(limits: any) {
   const w = (x: any) => (x && typeof x === "object" ? { usedPercent: x.used_percent, windowDurationMins: x.window_minutes, resetsAt: x.resets_at } : undefined);
-  return { rateLimits: { limitId: limits?.limit_id ?? "codex", limitName: limits?.limit_name, primary: w(limits?.primary), secondary: w(limits?.secondary), planType: limits?.plan_type } };
+  return {
+    rateLimits: {
+      limitId: limits?.limit_id ?? "codex",
+      limitName: limits?.limit_name,
+      primary: w(limits?.primary),
+      secondary: w(limits?.secondary),
+      planType: limits?.plan_type,
+    },
+  };
 }
 
 /** The end of a file, as text (the latest call is there). */

@@ -12,7 +12,7 @@ test("links for Grok Bot and DeepSeek Harness, nothing for odd ids or other agen
   }
   if (known("dsh")) {
     assert.equal(appLink("deepseek", "session-c907a20e-9785-4770-80e4-1696fab35228"), "dsh://open?session=session-c907a20e-9785-4770-80e4-1696fab35228");
-    assert.equal(appLink("deepseek", "session-x\" & calc"), null);
+    assert.equal(appLink("deepseek", 'session-x" & calc'), null);
   }
   assert.equal(appLink("grok", "anything"), null);
   assert.equal(appLink("claude", "0b6a1c1e-0000-0000-0000-000000000000"), null);

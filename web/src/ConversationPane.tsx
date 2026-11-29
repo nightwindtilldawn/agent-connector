@@ -168,7 +168,12 @@ export function ConversationPane({ session, items, cards }: { session: Session; 
           </button>
         ) : (
           away && (
-            <button type="button" className={`float-chip ${items.length > seenCount.current ? "fresh" : ""}`} onClick={jumpToLatest} aria-label="Jump to latest">
+            <button
+              type="button"
+              className={`float-chip ${items.length > seenCount.current ? "fresh" : ""}`}
+              onClick={jumpToLatest}
+              aria-label="Jump to latest"
+            >
               {items.length > seenCount.current ? "↓ New activity" : "↓ Jump to latest"}
             </button>
           )

@@ -94,7 +94,15 @@ test("the reply endpoint needs the key, checks the session, and reports status",
   const channel = new ClaudeChannel(dir);
   const port = 43000 + Math.floor(Math.random() * 2000);
   const db = openDb(":memory:");
-  const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: join(root, "web"), dataDir: join(root, "data"), port, channel });
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests: new Requests(),
+    webDir: join(root, "web"),
+    dataDir: join(root, "data"),
+    port,
+    channel,
+  });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   const key = encodeURIComponent(`claude:${SESSION}`);

@@ -43,18 +43,14 @@ function readTotals(u: any): Tokens {
   };
 }
 
-const clip = (text: string, max = 4000) =>
-  text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text;
+const clip = (text: string, max = 4000) => (text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text);
 
 export const codex: Agent = {
   id: "codex",
   name: "Codex",
 
   discover() {
-    return [
-      ...findFiles(join(config.codexHome, "sessions"), isRollout),
-      ...findFiles(join(config.codexHome, "archived_sessions"), isRollout),
-    ];
+    return [...findFiles(join(config.codexHome, "sessions"), isRollout), ...findFiles(join(config.codexHome, "archived_sessions"), isRollout)];
   },
 
   parseLine(v, line, sink) {

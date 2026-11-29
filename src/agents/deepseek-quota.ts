@@ -71,13 +71,17 @@ export function platformBalances(body: any) {
   if (body?.code !== 0 || body?.data?.biz_code !== 0) throw new Error("DeepSeek Platform balance could not be read.");
   const summary = body.data.biz_data ?? {};
   const out: NonNullable<QuotaReading["balances"]> = [];
-  for (const [kind, field, label] of [["normal", "normal_wallets", "Topped-up balance"], ["bonus", "bonus_wallets", "Granted balance"]] as const) {
+  for (const [kind, field, label] of [
+    ["normal", "normal_wallets", "Topped-up balance"],
+    ["bonus", "bonus_wallets", "Granted balance"],
+  ] as const) {
     const wallets = summary[field];
     if (!Array.isArray(wallets)) throw new Error("DeepSeek Platform balance has an unsupported format.");
     for (const w of wallets) {
       const currency = w?.currency;
       const value = amount(w?.balance);
-      if ((currency !== "CNY" && currency !== "USD") || value === undefined) throw new Error("DeepSeek Platform balance has an unsupported amount or currency.");
+      if ((currency !== "CNY" && currency !== "USD") || value === undefined)
+        throw new Error("DeepSeek Platform balance has an unsupported amount or currency.");
       if (kind === "bonus" && value <= 0) continue;
       out.push({ id: `${kind}:${currency}`, label, amount: value, currency });
     }
@@ -104,11 +108,26 @@ export const deepseekQuota = (fetchImpl: typeof fetch = fetch): QuotaReader => (
     const record = creds?.records?.[RECORD];
     if (!record) return null;
     const token = record.payload?.token;
-    if (record.kind !== "grant" || record.payload?.version !== 1 || record.payload?.issuer !== PLATFORM_ORIGIN || typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) {
-      return { agent: "deepseek", windows: [], observedAt: null, source: "DeepSeek Platform", error: "DeepSeek Platform sign-in has an unsupported format or issuer." };
+    if (
+      record.kind !== "grant" ||
+      record.payload?.version !== 1 ||
+      record.payload?.issuer !== PLATFORM_ORIGIN ||
+      typeof token !== "string" ||
+      !/^[\x21-\x7e]+$/.test(token)
+    ) {
+      return {
+        agent: "deepseek",
+        windows: [],
+        observedAt: null,
+        source: "DeepSeek Platform",
+        error: "DeepSeek Platform sign-in has an unsupported format or issuer.",
+      };
     }
     const res = await fetchImpl(PLATFORM_BALANCE, {
-      headers: { "x-dsh-auth-token": token, "x-client-platform": process.platform === "darwin" ? "desktop-mac" : process.platform === "win32" ? "desktop-win" : "web" },
+      headers: {
+        "x-dsh-auth-token": token,
+        "x-client-platform": process.platform === "darwin" ? "desktop-mac" : process.platform === "win32" ? "desktop-win" : "web",
+      },
       signal: AbortSignal.timeout(15_000),
     });
     if (res.status === 401) throw new Error("DeepSeek Harness's sign-in is no longer accepted; sign in again in the Harness.");

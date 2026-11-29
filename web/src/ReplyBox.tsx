@@ -20,7 +20,17 @@ const NOTE: Record<ReplyStatus["state"], string> = {
 
 function ArrowUp() {
   return (
-    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       <path d="M10 16V4M5 9l5-5 5 5" />
     </svg>
   );
@@ -187,7 +197,14 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
             }
           }}
         />
-        <button type="button" className="send" disabled={!ready} onClick={send} aria-label={busy ? "Sending" : queues ? "Queue message" : "Send message"} title={queues ? "Queue (Enter)" : "Send (Enter)"}>
+        <button
+          type="button"
+          className="send"
+          disabled={!ready}
+          onClick={send}
+          aria-label={busy ? "Sending" : queues ? "Queue message" : "Send message"}
+          title={queues ? "Queue (Enter)" : "Send (Enter)"}
+        >
           {busy ? <span className="send-spinner" aria-hidden="true" /> : <ArrowUp />}
         </button>
       </div>
@@ -206,7 +223,19 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
 const psQuote = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
 /** A one-line state bar: a mark, what it is, and its actions; `detail` opens under it when asked. */
-function StateBar({ tone, title, children, detail, detailLabel }: { tone: "ended" | "offline" | "readonly"; title: string; children?: ReactNode; detail?: ReactNode; detailLabel?: string }) {
+function StateBar({
+  tone,
+  title,
+  children,
+  detail,
+  detailLabel,
+}: {
+  tone: "ended" | "offline" | "readonly";
+  title: string;
+  children?: ReactNode;
+  detail?: ReactNode;
+  detailLabel?: string;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div className={`state-bar ${tone}`} role="status">
@@ -217,7 +246,7 @@ function StateBar({ tone, title, children, detail, detailLabel }: { tone: "ended
           {children}
           {detail && (
             <button className="bar-action quiet" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-              {open ? "Hide" : detailLabel ?? "Details"}
+              {open ? "Hide" : (detailLabel ?? "Details")}
             </button>
           )}
         </span>
@@ -278,23 +307,33 @@ export function SessionFooter({ session, working }: { session: Session; working?
           }
         />
       );
-    return (
-      <ReplyBox key={session.key} session={session} working={working} />
-    );
+    return <ReplyBox key={session.key} session={session} working={working} />;
   }
   // DeepSeek Harness (plugin) and Codex (its queue): the composer while reachable.
   if ((session.agent === "deepseek" || session.agent === "codex") && session.reachable) {
-    return (
-      <ReplyBox key={session.key} session={session} working={working} />
-    );
+    return <ReplyBox key={session.key} session={session} working={working} />;
   }
-  if (session.agent === "deepseek") return <StateBar tone="offline" title="Not open in DeepSeek Harness · open it there to reply from here">{open}</StateBar>;
+  if (session.agent === "deepseek")
+    return (
+      <StateBar tone="offline" title="Not open in DeepSeek Harness · open it there to reply from here">
+        {open}
+      </StateBar>
+    );
   if (session.agent === "codex")
     return (
       <StateBar tone="readonly" title="Read-only session · Codex isn't installed where Agent Connector can find it">
         {open}
       </StateBar>
     );
-  if (session.agent === "grok" && closed) return open ? <StateBar tone="ended" title="Session ended · Grok CLI">{open}</StateBar> : null;
-  return <StateBar tone="readonly" title={`Read-only session · ${name}`}>{open}</StateBar>;
+  if (session.agent === "grok" && closed)
+    return open ? (
+      <StateBar tone="ended" title="Session ended · Grok CLI">
+        {open}
+      </StateBar>
+    ) : null;
+  return (
+    <StateBar tone="readonly" title={`Read-only session · ${name}`}>
+      {open}
+    </StateBar>
+  );
 }

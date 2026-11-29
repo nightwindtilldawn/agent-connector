@@ -63,13 +63,7 @@ function totals(row: any): TokenTotals {
 const openIfReachable = (state: SessionView["state"], reachable: boolean) => (state === "closed" && reachable ? "idle" : state);
 
 /** `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. */
-export function listSessions(
-  db: Db,
-  claude: Map<string, ClaudeProcess>,
-  waiting: Set<string>,
-  limit = 300,
-  reachable: Set<string> = new Set(),
-): SessionView[] {
+export function listSessions(db: Db, claude: Map<string, ClaudeProcess>, waiting: Set<string>, limit = 300, reachable: Set<string> = new Set()): SessionView[] {
   const rows = db
     .prepare(
       `SELECT s.*, ${TOTALS} FROM sessions s LEFT JOIN events e ON e.session = s.key
@@ -80,9 +74,7 @@ export function listSessions(
   // A session's model is the one that wrote most of its output.
   const models = new Map<string, string>();
   const best = new Map<string, number>();
-  for (const m of db
-    .prepare("SELECT session, model, SUM(output) AS output FROM events WHERE model <> 'Unknown' GROUP BY session, model")
-    .all() as any[]) {
+  for (const m of db.prepare("SELECT session, model, SUM(output) AS output FROM events WHERE model <> 'Unknown' GROUP BY session, model").all() as any[]) {
     if ((best.get(m.session) ?? -1) < m.output) {
       best.set(m.session, m.output);
       models.set(m.session, m.model);
@@ -95,24 +87,24 @@ export function listSessions(
     // Codex's approval reviewer threads are its own, not conversations: their tokens count, their rows don't show.
     .filter((r) => !(r.agent === "codex" && codexIsReviewer(r.file)))
     .map((r) => {
-    return {
-      key: r.key,
-      agent: r.agent,
-      sessionId: r.session_id,
-      title: r.title ?? claude.get(r.session_id)?.name ?? null,
-      cwd: r.cwd,
-      client: r.client,
-      startedAt: r.started_at,
-      updatedAt: r.updated_at,
-      // A card waiting for the user beats whatever the agent reports; a session
-      // whose plugin checks in is open even when idle.
-      state: waiting.has(r.key) ? "waiting" : openIfReachable(stateFor(r.agent, r.session_id, r.updated_at, claude, r.file), reachable.has(r.key)),
-      // Codex threads take words through Codex's own queue whenever the codex program is here.
-      reachable: reachable.has(r.key) || (r.agent === "codex" && codexCanReceive()),
-      model: models.get(r.key) ?? null,
-      tokens: totals(r),
-    };
-  });
+      return {
+        key: r.key,
+        agent: r.agent,
+        sessionId: r.session_id,
+        title: r.title ?? claude.get(r.session_id)?.name ?? null,
+        cwd: r.cwd,
+        client: r.client,
+        startedAt: r.started_at,
+        updatedAt: r.updated_at,
+        // A card waiting for the user beats whatever the agent reports; a session
+        // whose plugin checks in is open even when idle.
+        state: waiting.has(r.key) ? "waiting" : openIfReachable(stateFor(r.agent, r.session_id, r.updated_at, claude, r.file), reachable.has(r.key)),
+        // Codex threads take words through Codex's own queue whenever the codex program is here.
+        reachable: reachable.has(r.key) || (r.agent === "codex" && codexCanReceive()),
+        model: models.get(r.key) ?? null,
+        tokens: totals(r),
+      };
+    });
   // Grok Bot's bots come from its own cache, not the ledger.
   return [...fromLedger, ...grokBotSessions()]
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
@@ -129,12 +121,11 @@ export interface Summary {
 
 export function summary(db: Db, since: number): Summary {
   const total = totals(db.prepare(`SELECT ${TOTALS} FROM events WHERE at >= ?`).get(since));
-  const byAgent = (db.prepare(`SELECT agent, ${TOTALS} FROM events WHERE at >= ? GROUP BY agent`).all(since) as any[]).map(
-    (r) => ({ agent: r.agent, ...totals(r) }),
-  );
-  const byModel = (
-    db.prepare(`SELECT agent, model, ${TOTALS} FROM events WHERE at >= ? GROUP BY agent, model`).all(since) as any[]
-  )
+  const byAgent = (db.prepare(`SELECT agent, ${TOTALS} FROM events WHERE at >= ? GROUP BY agent`).all(since) as any[]).map((r) => ({
+    agent: r.agent,
+    ...totals(r),
+  }));
+  const byModel = (db.prepare(`SELECT agent, model, ${TOTALS} FROM events WHERE at >= ? GROUP BY agent, model`).all(since) as any[])
     .map((r) => ({ agent: r.agent, model: r.model, ...totals(r) }))
     .sort((a, b) => b.total - a.total);
   return { since, total, byAgent: byAgent.sort((a, b) => b.total - a.total), byModel };

@@ -70,8 +70,7 @@ export const claude: Agent = {
     if (requestCopy(v)) return;
     const sub = isSubagentFile(line.path) || v.isSidechain === true;
     // A subagent's lines carry its parent's session id, so its calls count there.
-    const sessionId: string | undefined =
-      v.sessionId ?? line.state.sessionId ?? (sub ? undefined : basename(line.path, ".jsonl"));
+    const sessionId: string | undefined = v.sessionId ?? line.state.sessionId ?? (sub ? undefined : basename(line.path, ".jsonl"));
     if (!sessionId) return;
     line.state.sessionId = sessionId;
     const at = toMs(v.timestamp);

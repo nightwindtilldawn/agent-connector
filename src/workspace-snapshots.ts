@@ -24,11 +24,64 @@ const PATCH_FILE_LIMIT = 30_000;
 const PATCH_TOTAL_LIMIT = 300_000;
 
 const EXCLUDE = [
-  "node_modules/", "bower_components/", "vendor/bundle/", ".venv/", "venv/", "__pycache__/", ".tox/", ".mypy_cache/", ".pytest_cache/",
-  "dist/", "build/", "out/", "target/", ".next/", ".nuxt/", ".svelte-kit/", ".turbo/", ".parcel-cache/", ".cache/", "coverage/", ".gradle/",
-  ".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "*.log",
-  "*.zip", "*.7z", "*.rar", "*.tar", "*.gz", "*.iso", "*.exe", "*.dll", "*.so", "*.dylib", "*.msi", "*.dmg",
-  "*.mp4", "*.mov", "*.mkv", "*.avi", "*.mp3", "*.wav", "*.psd", "*.sqlite", "*.sqlite-*", "*.db", "*.db-*", "*.parquet", "*.onnx", "*.safetensors", "*.bin", "*.pt", "*.ckpt",
+  "node_modules/",
+  "bower_components/",
+  "vendor/bundle/",
+  ".venv/",
+  "venv/",
+  "__pycache__/",
+  ".tox/",
+  ".mypy_cache/",
+  ".pytest_cache/",
+  "dist/",
+  "build/",
+  "out/",
+  "target/",
+  ".next/",
+  ".nuxt/",
+  ".svelte-kit/",
+  ".turbo/",
+  ".parcel-cache/",
+  ".cache/",
+  "coverage/",
+  ".gradle/",
+  ".env",
+  ".env.*",
+  "*.pem",
+  "*.key",
+  "*.pfx",
+  "*.p12",
+  "id_rsa*",
+  "*.log",
+  "*.zip",
+  "*.7z",
+  "*.rar",
+  "*.tar",
+  "*.gz",
+  "*.iso",
+  "*.exe",
+  "*.dll",
+  "*.so",
+  "*.dylib",
+  "*.msi",
+  "*.dmg",
+  "*.mp4",
+  "*.mov",
+  "*.mkv",
+  "*.avi",
+  "*.mp3",
+  "*.wav",
+  "*.psd",
+  "*.sqlite",
+  "*.sqlite-*",
+  "*.db",
+  "*.db-*",
+  "*.parquet",
+  "*.onnx",
+  "*.safetensors",
+  "*.bin",
+  "*.pt",
+  "*.ckpt",
 ].join("\n");
 
 export interface FileChange {
@@ -57,16 +110,25 @@ export function untrackable(cwd: string | null | undefined): string | undefined 
   }
   const lower = dir.toLowerCase().replace(/[\\/]+$/, "");
   const home = homedir().toLowerCase();
-  if (parse(dir).root.toLowerCase().replace(/[\\/]+$/, "") === lower) return "a whole drive";
+  if (
+    parse(dir)
+      .root.toLowerCase()
+      .replace(/[\\/]+$/, "") === lower
+  )
+    return "a whole drive";
   if (lower === home) return "the home folder";
-  if (["documents", "desktop", "downloads", "onedrive", "appdata", "pictures", "videos", "music"].some((f) => lower === join(home, f).toLowerCase())) return "a top-level folder of home";
+  if (["documents", "desktop", "downloads", "onedrive", "appdata", "pictures", "videos", "music"].some((f) => lower === join(home, f).toLowerCase()))
+    return "a top-level folder of home";
   return undefined;
 }
 
 function run(args: string[], env: Record<string, string>, maxBuffer = 50 * 1024 * 1024): Promise<string> {
   return new Promise((ok, fail) =>
-    execFile("git", ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=off", ...args], { env: { ...process.env, ...env }, maxBuffer, timeout: 30_000, windowsHide: true }, (error, stdout) =>
-      error ? fail(error) : ok(stdout),
+    execFile(
+      "git",
+      ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=off", ...args],
+      { env: { ...process.env, ...env }, maxBuffer, timeout: 30_000, windowsHide: true },
+      (error, stdout) => (error ? fail(error) : ok(stdout)),
     ),
   );
 }
@@ -92,7 +154,10 @@ export class WorkspaceSnapshots {
   private serial<T>(cwd: string, work: () => Promise<T>): Promise<T> {
     const key = resolve(cwd).toLowerCase();
     const next = (this.queues.get(key) ?? Promise.resolve()).then(work, work);
-    this.queues.set(key, next.catch(() => {}));
+    this.queues.set(
+      key,
+      next.catch(() => {}),
+    );
     return next;
   }
 
@@ -182,5 +247,18 @@ export class WorkspaceSnapshots {
     this.lastGc.set(key, Date.now());
     const { env } = this.store(cwd);
     this.serial(cwd, () => run(["gc", "--prune=now", "--quiet"], env).catch(() => "")).catch(() => {});
+  }
+
+  /**
+   * Resolves once every git command queued so far, in every workspace, has
+   * finished (including a tidy nobody waits for), and any queued meanwhile.
+   */
+  async settled(): Promise<void> {
+    let queues = [...this.queues.values()];
+    while (queues.length) {
+      await Promise.all(queues);
+      const now = [...this.queues.values()];
+      queues = now.filter((q) => !queues.includes(q));
+    }
   }
 }

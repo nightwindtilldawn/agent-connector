@@ -60,13 +60,7 @@ export function claudeProcesses(): Map<string, ClaudeProcess> {
 /** Transcript activity this recent counts as running, for agents without a registry. */
 export const RECENT_MS = 2 * 60 * 1000;
 
-export function stateFor(
-  agent: string,
-  sessionId: string,
-  updatedAt: number | null,
-  claude: Map<string, ClaudeProcess>,
-  file?: string | null,
-): LiveState {
+export function stateFor(agent: string, sessionId: string, updatedAt: number | null, claude: Map<string, ClaudeProcess>, file?: string | null): LiveState {
   if (agent === "claude") return claude.get(sessionId)?.status ?? "closed";
   // Grok CLI lists its open sessions; a turn runs from the prompt to turn_completed.
   if (agent === "grok") {

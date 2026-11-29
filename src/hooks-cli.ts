@@ -14,7 +14,8 @@ try {
   if (status.error) console.log(`Problem: ${status.error}`);
   console.log(`Approval hook: ${status.installed ? (status.outdated ? "installed, but for another copy" : "installed") : "not installed"}`);
   if (action === "install") console.log(`Command: ${hookCommand(agent)}`);
-  if (action === "install" && agent === "codex") console.log('Codex runs it once you trust it: in Codex, click "Review hooks" above the message box, then "Allow all".');
+  if (action === "install" && agent === "codex")
+    console.log('Codex runs it once you trust it: in Codex, click "Review hooks" above the message box, then "Allow all".');
 } catch (error) {
   console.error(`Could not ${action} the hook: ${(error as Error).message}`);
   process.exit(1);

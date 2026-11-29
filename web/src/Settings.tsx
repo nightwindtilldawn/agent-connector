@@ -82,7 +82,9 @@ export function SettingsDialog({
         onClose();
       } else if (e.key === "Tab" && dialog.current) {
         // Keep Tab inside the dialog.
-        const items = [...dialog.current.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), summary, [tabindex='0']")].filter((el) => el.offsetParent !== null);
+        const items = [...dialog.current.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), summary, [tabindex='0']")].filter(
+          (el) => el.offsetParent !== null,
+        );
         if (!items.length) return;
         const first = items[0];
         const last = items[items.length - 1];
@@ -105,7 +107,16 @@ export function SettingsDialog({
   // Up/Down (and Home/End) move between categories, as in a list of tabs.
   const navKeys = (e: ReactKeyboardEvent) => {
     const at = SECTIONS.findIndex(([s]) => s === section);
-    const to = e.key === "ArrowDown" ? (at + 1) % SECTIONS.length : e.key === "ArrowUp" ? (at + SECTIONS.length - 1) % SECTIONS.length : e.key === "Home" ? 0 : e.key === "End" ? SECTIONS.length - 1 : -1;
+    const to =
+      e.key === "ArrowDown"
+        ? (at + 1) % SECTIONS.length
+        : e.key === "ArrowUp"
+          ? (at + SECTIONS.length - 1) % SECTIONS.length
+          : e.key === "Home"
+            ? 0
+            : e.key === "End"
+              ? SECTIONS.length - 1
+              : -1;
     if (to < 0) return;
     e.preventDefault();
     onSection(SECTIONS[to][0]);
@@ -168,7 +179,17 @@ function Row({ label, help, children, stack, id }: { label: ReactNode; help?: Re
 }
 
 /** A segmented choice: one of a few options, the chosen one marked. */
-function Segmented<T extends string>({ value, options, onChange, labelledBy }: { value: T; options: Array<[T, string]>; onChange: (v: T) => void; labelledBy: string }) {
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  labelledBy,
+}: {
+  value: T;
+  options: Array<[T, string]>;
+  onChange: (v: T) => void;
+  labelledBy: string;
+}) {
   return (
     <div className="segmented" role="radiogroup" aria-labelledby={labelledBy}>
       {options.map(([v, label]) => (
@@ -209,7 +230,13 @@ function Conversations() {
       <Row id="set-activity" label="Activity display" help="How much of each turn's work the conversation shows." stack>
         <div className="choice-list" role="radiogroup" aria-labelledby="set-activity">
           {MODES.map(([value, label, help]) => (
-            <button key={value} role="radio" aria-checked={mode === value} className={`choice ${mode === value ? "on" : ""}`} onClick={() => setViewPrefs({ mode: value })}>
+            <button
+              key={value}
+              role="radio"
+              aria-checked={mode === value}
+              className={`choice ${mode === value ? "on" : ""}`}
+              onClick={() => setViewPrefs({ mode: value })}
+            >
               <span className="choice-mark" aria-hidden="true" />
               <span className="choice-text">
                 <span className="choice-label">{label}</span>
@@ -271,7 +298,15 @@ function State({ tone, what, state }: { tone: Tone; what: string; state: string 
 }
 
 const hookState = (h: HookStatus | undefined | null): [Tone, string] =>
-  !h ? ["neutral", "Checking…"] : h.error ? ["warn", "Settings can't be read"] : h.installed && h.outdated ? ["warn", "Needs an update"] : h.installed ? ["ok", "On"] : ["off", "Off"];
+  !h
+    ? ["neutral", "Checking…"]
+    : h.error
+      ? ["warn", "Settings can't be read"]
+      : h.installed && h.outdated
+        ? ["warn", "Needs an update"]
+        : h.installed
+          ? ["ok", "On"]
+          : ["off", "Off"];
 
 const TRUST: Record<NonNullable<HookStatus["trust"]>, [Tone, string]> = {
   trusted: ["ok", "Trusted"],
@@ -309,25 +344,27 @@ function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks)
   const claude = hooks?.claude;
   const codex = hooks?.codex;
   const codexTrust = codex?.installed && codex.trust ? TRUST[codex.trust] : null;
-  const claudePlugin: [Tone, string] = !integrations ? ["neutral", "Checking…"] : integrations.claudePlugin.installed === null ? ["neutral", "Claude Code couldn't be asked"] : integrations.claudePlugin.installed ? ["ok", "Installed"] : ["off", "Not installed"];
+  const claudePlugin: [Tone, string] = !integrations
+    ? ["neutral", "Checking…"]
+    : integrations.claudePlugin.installed === null
+      ? ["neutral", "Claude Code couldn't be asked"]
+      : integrations.claudePlugin.installed
+        ? ["ok", "Installed"]
+        : ["off", "Not installed"];
   const dsh = integrations ? PLUGIN[integrations.deepseekPlugin.state] : (["neutral", "Checking…"] as [Tone, string]);
 
   return (
     <>
       <p className="set-intro">
-        Approval requests from an agent can show here as well as in the agent. Answer on either side; the first answer counts. Agent Connector never approves anything by
-        itself, and each agent's own permission rules stay as they are.
+        Approval requests from an agent can show here as well as in the agent. Answer on either side; the first answer counts. Agent Connector never approves
+        anything by itself, and each agent's own permission rules stay as they are.
       </p>
 
       <AgentCard
         agent="claude"
         name="Claude Code"
         warn={hookState(claude)[0] === "warn"}
-        states={
-          <>
-            <State tone={claudePlugin[0]} what="Reply plugin" state={claudePlugin[1]} />
-          </>
-        }
+        states={<State tone={claudePlugin[0]} what="Reply plugin" state={claudePlugin[1]} />}
         approvals={<HookSwitch agent="claude" name="Claude Code" status={claude ?? null} onChange={setHooks} />}
         can={["Sessions and usage", "Permission requests, questions and plans", "Replies (with the reply plugin)"]}
         details={
@@ -362,8 +399,9 @@ function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks)
         details={
           <>
             <p>
-              Approval requests come through a hook in Codex's hooks file. Codex runs a hook only once you trust it: in Codex, click <strong>Review hooks</strong> above the
-              message box, then <strong>Allow all</strong>. It asks again whenever the hook changes. A turn whose approvals go to another reviewer is never held here.
+              Approval requests come through a hook in Codex's hooks file. Codex runs a hook only once you trust it: in Codex, click{" "}
+              <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>. It asks again whenever the hook changes. A turn whose
+              approvals go to another reviewer is never held here.
             </p>
             {codex?.settings && <Copyable label="Hooks file" value={codex.settings} />}
             <p>Questions and replies need no setup: questions are read from Codex's session logs, and replies are queued through Codex itself.</p>
@@ -385,8 +423,8 @@ function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks)
         details={
           <>
             <p>
-              One plugin brings permission requests, questions and replies. Installing adds one marked row to the Harness's patch file, which loads the plugin in every Harness
-              window. Run the command once, and again after updating Agent Connector if this says to reinstall.
+              One plugin brings permission requests, questions and replies. Installing adds one marked row to the Harness's patch file, which loads the plugin
+              in every Harness window. Run the command once, and again after updating Agent Connector if this says to reinstall.
             </p>
             {integrations && (
               <>
@@ -398,7 +436,12 @@ function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks)
         }
       />
 
-      <AgentCard agent="grok" name="Grok CLI and Grok Bot" states={<State tone="ok" what="Sessions and usage" state="Read automatically" />} can={["Sessions and usage (read-only)"]} />
+      <AgentCard
+        agent="grok"
+        name="Grok CLI and Grok Bot"
+        states={<State tone="ok" what="Sessions and usage" state="Read automatically" />}
+        can={["Sessions and usage (read-only)"]}
+      />
 
       <div className="set-actions">
         <button className="set-button" onClick={check} disabled={checking}>

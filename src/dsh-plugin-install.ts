@@ -119,7 +119,8 @@ export function installDshPlugin(): string[] {
   mkdirSync(dshChannelDir(), { recursive: true });
   writeFileSync(pluginFile(), script());
   for (const name of readdirSync(pluginDir())) {
-    if (name.startsWith("agent-connector-") && name.endsWith(".mjs") && join(pluginDir(), name) !== pluginFile()) rmSync(join(pluginDir(), name), { force: true });
+    if (name.startsWith("agent-connector-") && name.endsWith(".mjs") && join(pluginDir(), name) !== pluginFile())
+      rmSync(join(pluginDir(), name), { force: true });
   }
   const before = readPatch();
   const after = editPatch(before, block());
@@ -132,7 +133,14 @@ export function removeDshPlugin(): string[] {
   const after = editPatch(before, null);
   if (after !== before) writePatch(after);
   rmSync(pluginDir(), { recursive: true, force: true });
-  return [before === after ? "cordis.patch.yml had no Agent Connector row." : after === null ? `Removed ${patchFile()} (it held only Agent Connector's row).` : `Took Agent Connector's row out of ${patchFile()}.`, "Plugin file removed."];
+  return [
+    before === after
+      ? "cordis.patch.yml had no Agent Connector row."
+      : after === null
+        ? `Removed ${patchFile()} (it held only Agent Connector's row).`
+        : `Took Agent Connector's row out of ${patchFile()}.`,
+    "Plugin file removed.",
+  ];
 }
 
 if (import.meta.main) {
@@ -141,7 +149,8 @@ if (import.meta.main) {
     if (action === "install") installDshPlugin().forEach((s) => console.log(s));
     else if (action === "remove") removeDshPlugin().forEach((s) => console.log(s));
     else console.log(`DeepSeek Harness plugin: ${dshPluginInstalled() ? "installed (this version)" : "not installed, or an older version"}`);
-    if (action === "install") console.log("Running Harness windows reload it on their own; if a session still can't be reached in ~10 s, restart DeepSeek Harness.");
+    if (action === "install")
+      console.log("Running Harness windows reload it on their own; if a session still can't be reached in ~10 s, restart DeepSeek Harness.");
   } catch (error) {
     console.error((error as Error).message);
     process.exit(1);

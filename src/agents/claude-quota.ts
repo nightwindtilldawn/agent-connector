@@ -109,13 +109,17 @@ function quietSettings(): string {
 /** Asks Claude Code's engine for the usage. `command` is overridable for tests. */
 export async function claudeFromEngine(command: string[]): Promise<QuotaReading> {
   const base = { agent: "claude", source: "Claude Code engine" } as const;
-  const engine = startJsonProcess(command, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--settings", quietSettings()], {
-    env: { CLAUDE_CODE_ENTRYPOINT: "agent-connector" },
-    // Plan limits are the claude.ai login's. An API key in the engine's own
-    // environment (a terminal that set it) would hide that login.
-    unset: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
-    cwd: config.dataDir,
-  });
+  const engine = startJsonProcess(
+    command,
+    ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--settings", quietSettings()],
+    {
+      env: { CLAUDE_CODE_ENTRYPOINT: "agent-connector" },
+      // Plan limits are the claude.ai login's. An API key in the engine's own
+      // environment (a terminal that set it) would hide that login.
+      unset: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
+      cwd: config.dataDir,
+    },
+  );
   try {
     const before = readClaudeJson().oauthAccount?.accountUuid;
     engine.send({ type: "control_request", request_id: "agent-connector-usage", request: { subtype: "get_usage", skip_behaviors: true } });
@@ -149,7 +153,14 @@ export const claudeQuota = (command?: string[]): QuotaReader => ({
     const exe = command ?? (findExecutable("claude") ? [findExecutable("claude")!] : null);
     if (!exe) {
       return record
-        ? { agent: "claude", account: account(json), windows: record.windows, observedAt: record.fetchedAt, source: "Claude Code's own record", error: "Claude Code (the claude command) isn't on PATH." }
+        ? {
+            agent: "claude",
+            account: account(json),
+            windows: record.windows,
+            observedAt: record.fetchedAt,
+            source: "Claude Code's own record",
+            error: "Claude Code (the claude command) isn't on PATH.",
+          }
         : null;
     }
     try {

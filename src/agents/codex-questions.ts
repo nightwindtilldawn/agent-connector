@@ -56,7 +56,12 @@ function askOf(v: any): CodexAsk | undefined {
   for (const q of item.questions) {
     const title = str(q?.title);
     if (!title) return undefined;
-    const options = q.options == null ? [] : Array.isArray(q.options) && q.options.every((o: unknown) => typeof o === "string") ? q.options.map((o: string) => o.trim()).filter(Boolean) : undefined;
+    const options =
+      q.options == null
+        ? []
+        : Array.isArray(q.options) && q.options.every((o: unknown) => typeof o === "string")
+          ? q.options.map((o: string) => o.trim()).filter(Boolean)
+          : undefined;
     if (!options) return undefined;
     questions.push({ title, options });
   }

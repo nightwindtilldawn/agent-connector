@@ -180,9 +180,7 @@ export class Engine extends EventEmitter {
       event(e: UsageEvent, merge) {
         const key = keyOf(e.sessionId);
         touch(key, e.at);
-        (merge === "max" ? maxEvent : replaceEvent).run(
-          e.key, key, agent, e.model, e.at, e.input, e.output, e.reasoning, e.cacheRead, e.cacheWrite,
-        );
+        (merge === "max" ? maxEvent : replaceEvent).run(e.key, key, agent, e.model, e.at, e.input, e.output, e.reasoning, e.cacheRead, e.cacheWrite);
       },
     };
   }

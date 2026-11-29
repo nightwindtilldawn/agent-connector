@@ -118,7 +118,10 @@ export function findExecutable(name: string): string | null {
   let path: string | null = null;
   const run = spawnSync(process.platform === "win32" ? "where.exe" : "which", [name], { encoding: "utf8" });
   if (run.status === 0) {
-    const all = run.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const all = run.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     path = all.find((p) => /\.exe$/i.test(p)) ?? all.find((p) => /\.(cmd|bat)$/i.test(p)) ?? all[0] ?? null;
   }
   found.set(name, path);

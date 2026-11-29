@@ -66,7 +66,7 @@ export const deepseek: Agent = {
       return;
     }
     if (s.seed === Infinity && s.seedMarker !== undefined && time >= (s.createdAt ?? Infinity)) s.seed = s.seedMarker;
-    if (seq < (s.seed === Infinity ? Number.MAX_SAFE_INTEGER : s.seed ?? 0)) return; // the parent's history
+    if (seq < (s.seed === Infinity ? Number.MAX_SAFE_INTEGER : (s.seed ?? 0))) return; // the parent's history
 
     if (kind !== "session/title") sink.session({ sessionId: s.id, at: time });
     if (kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time });
@@ -88,7 +88,7 @@ export const deepseek: Agent = {
     if (kind !== "assistant/chunk" && kind !== "assistant/message" && kind !== "assistant/attempt") return;
 
     const fromStream = Array.isArray(d.stream) ? [...d.stream].reverse().find((x: any) => x?.chunk?.type === "usage")?.chunk?.usage : undefined;
-    const u = d.usage && typeof d.usage === "object" ? d.usage : fromStream ?? (d.chunk?.type === "usage" ? d.chunk.usage : undefined);
+    const u = d.usage && typeof d.usage === "object" ? d.usage : (fromStream ?? (d.chunk?.type === "usage" ? d.chunk.usage : undefined));
     if (!u || typeof u.inputTokens !== "number" || typeof u.outputTokens !== "number" || d.turn == null || d.step == null) return;
     // The same turn and step again (a chunk, then its message) is the same call.
     const same = kind !== "assistant/attempt" && s.lastAttempt?.turn === d.turn && s.lastAttempt?.step === d.step;

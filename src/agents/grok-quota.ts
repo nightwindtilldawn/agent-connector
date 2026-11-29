@@ -73,7 +73,12 @@ export function grokCreditWindows(body: any): QuotaWindow[] | null {
   if (used === undefined) return null;
   const seconds = Math.round((end - start) / 1000);
   const days = seconds / 86400;
-  const [name, short] = Math.abs(days - 7) < 0.5 ? ["Weekly credits · all products", "Week"] : days >= 28 && days <= 31.5 ? ["Monthly credits · all products", "Month"] : ["Credits · all products", `${Math.round(days)}d`];
+  const [name, short] =
+    Math.abs(days - 7) < 0.5
+      ? ["Weekly credits · all products", "Week"]
+      : days >= 28 && days <= 31.5
+        ? ["Monthly credits · all products", "Month"]
+        : ["Credits · all products", `${Math.round(days)}d`];
   const windows: QuotaWindow[] = [{ id: "credits", name, short, usedPercent: clampPercent(used), resetAt: end, windowSeconds: seconds }];
   // The same credits by product: grok.com chat (GrokChat), Grok CLI (GrokBuild)…
   // A product with no usagePercent has used none (proto JSON leaves zeros out).
@@ -81,12 +86,26 @@ export function grokCreditWindows(body: any): QuotaWindow[] | null {
     const product = text(p?.product);
     if (!product) continue;
     const label = PRODUCTS[product] ?? product;
-    windows.push({ id: `product:${product}`, name: `of which ${label}`, short: label, usedPercent: clampPercent(number(p.usagePercent) ?? 0), resetAt: end, windowSeconds: seconds });
+    windows.push({
+      id: `product:${product}`,
+      name: `of which ${label}`,
+      short: label,
+      usedPercent: clampPercent(number(p.usagePercent) ?? 0),
+      resetAt: end,
+      windowSeconds: seconds,
+    });
   }
   const cap = wrapped(c.onDemandCap);
   const spent = wrapped(c.onDemandUsed);
   if (cap !== undefined && cap > 0 && spent !== undefined) {
-    windows.push({ id: "on-demand", name: `On-demand · ${Math.max(0, spent)} of ${cap} credits`, short: "On-demand", usedPercent: clampPercent((Math.max(0, spent) / cap) * 100), resetAt: end, windowSeconds: seconds });
+    windows.push({
+      id: "on-demand",
+      name: `On-demand · ${Math.max(0, spent)} of ${cap} credits`,
+      short: "On-demand",
+      usedPercent: clampPercent((Math.max(0, spent) / cap) * 100),
+      resetAt: end,
+      windowSeconds: seconds,
+    });
   }
   return windows;
 }
@@ -107,13 +126,22 @@ export const grokQuota = (fetchImpl: typeof fetch = fetch): QuotaReader => ({
     if (!signIns.length) return null; // Grok CLI isn't signed in here: show nothing
     const fresh = signIns.find((s) => s.expires === undefined || s.expires > Date.now() + 60_000);
     if (!fresh) {
-      return { agent: "grok", windows: [], observedAt: null, source: "Grok CLI billing", error: "Grok CLI renews its sign-in the next time it runs; the credits update then." };
+      return {
+        agent: "grok",
+        windows: [],
+        observedAt: null,
+        source: "Grok CLI billing",
+        error: "Grok CLI renews its sign-in the next time it runs; the credits update then.",
+      };
     }
     const body = await get(GROK_BILLING, fresh.key, fetchImpl);
     const windows = grokCreditWindows(body);
     if (!windows) throw new Error("Grok CLI's credits have an unsupported format.");
     // The plan's name is worth a second request, not a failed reading.
-    const plan = await get(GROK_SETTINGS, fresh.key, fetchImpl).then((s) => text(s?.subscription_tier_display), () => undefined);
+    const plan = await get(GROK_SETTINGS, fresh.key, fetchImpl).then(
+      (s) => text(s?.subscription_tier_display),
+      () => undefined,
+    );
     return { agent: "grok", account: { label: fresh.email, plan }, windows, observedAt: Date.now(), source: "Grok CLI billing" };
   },
 });

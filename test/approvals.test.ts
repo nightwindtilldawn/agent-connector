@@ -43,7 +43,11 @@ function rollout(name: string, reviewer: string, extra: string[] = []) {
     path,
     [
       JSON.stringify({ timestamp: iso(T0 - 5000), type: "session_meta", payload: { id: "thread-1" } }),
-      JSON.stringify({ timestamp: iso(T0 - 4000), type: "turn_context", payload: { turn_id: "turn-1", approval_policy: "on-request", approvals_reviewer: reviewer } }),
+      JSON.stringify({
+        timestamp: iso(T0 - 4000),
+        type: "turn_context",
+        payload: { turn_id: "turn-1", approval_policy: "on-request", approvals_reviewer: reviewer },
+      }),
       ...extra,
     ].join("\n") + "\n",
   );
@@ -71,7 +75,11 @@ test("Codex: requests read as permission cards with Allow and Deny only", () => 
   const patch = parseCodexRequest({ session_id: "t", tool_name: "apply_patch", tool_input: { command: "*** Begin Patch\n*** Update File: a.ts" } })!;
   assert.equal(patch.summary, "Apply file changes");
   assert.match(patch.detail!, /Update File: a.ts/);
-  const perms = parseCodexRequest({ session_id: "t", tool_name: "request_permissions", tool_input: { reason: "Needs the network", permissions: { network: { enabled: true }, file_system: { write: ["C:\\out"] } } } })!;
+  const perms = parseCodexRequest({
+    session_id: "t",
+    tool_name: "request_permissions",
+    tool_input: { reason: "Needs the network", permissions: { network: { enabled: true }, file_system: { write: ["C:\\out"] } } },
+  })!;
   assert.equal(perms.summary, "Needs the network");
   assert.equal(perms.detail, "network: on\nwrite: C:\\out");
 });
@@ -82,7 +90,6 @@ test("Codex: a card is held only when the turn's reviewer is the user", () => {
   assert.equal(codexReviewerIsUser({ ...codexPayload(rollout("other", "user")), turn_id: "turn-2" }), false); // another turn
   assert.equal(codexReviewerIsUser({ ...codexPayload("C:\\nowhere.jsonl") }), false);
 });
-
 
 test("Codex: the hook goes into ~/.codex/hooks.json and comes out, leaving a valid file", () => {
   writeFileSync(settingsPath("codex"), JSON.stringify({ hooks: {} }));
@@ -104,7 +111,9 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   const runHook = (payload: object) => {
-    const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "codex"], { env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir } });
+    const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "codex"], {
+      env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
+    });
     let stdout = "";
     hook.stdout.on("data", (c) => (stdout += c));
     const exited = new Promise<number>((ok) => hook.on("exit", (code) => ok(code ?? -1)));
@@ -128,9 +137,17 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
     assert.equal(cards.length, 1);
     assert.equal(cards[0].agent, "codex");
     assert.equal(cards[0].summary, "Run the tests");
-    const always = await fetch(`${base}/api/requests/${cards[0].id}/decision`, { method: "POST", headers: { "x-agent-connector": token }, body: JSON.stringify({ kind: "always" }) });
+    const always = await fetch(`${base}/api/requests/${cards[0].id}/decision`, {
+      method: "POST",
+      headers: { "x-agent-connector": token },
+      body: JSON.stringify({ kind: "always" }),
+    });
     assert.equal(always.status, 409); // Codex has no rules to add
-    await fetch(`${base}/api/requests/${cards[0].id}/decision`, { method: "POST", headers: { "x-agent-connector": token }, body: JSON.stringify({ kind: "deny", message: "not now" }) });
+    await fetch(`${base}/api/requests/${cards[0].id}/decision`, {
+      method: "POST",
+      headers: { "x-agent-connector": token },
+      body: JSON.stringify({ kind: "deny", message: "not now" }),
+    });
     assert.equal(await hook.exited, 0);
     const out = JSON.parse(hook.out());
     assert.equal(out.hookSpecificOutput.decision.behavior, "deny");
@@ -176,7 +193,10 @@ test("DeepSeek: an approval shows here, the page answers first, the Harness's ca
   assert.ok(existsSync(join(dir, "app.json")));
 
   // The model wants to run a command: the plugin remembers the call, then the approval comes.
-  h.handlers.get("tools/pre-execute")!({ callId: "c1", name: "pwsh", arguments: { command: "Get-ChildItem", description: "List folder contents" } }, () => undefined);
+  h.handlers.get("tools/pre-execute")!(
+    { callId: "c1", name: "pwsh", arguments: { command: "Get-ChildItem", description: "List folder contents" } },
+    () => undefined,
+  );
   const request: any = { agent: { id: "session-1" }, toolName: "pwsh", callId: "c1", displayReason: { en: "Run a shell command", zh: "运行命令" } };
   const result = h.handlers.get("approval/request")!(request, h.own(request));
   await sleep(20);
@@ -230,7 +250,10 @@ test("DeepSeek: questions are answered by id, every question at once", async () 
   asks.tick();
   const [card] = requests.waiting();
   assert.equal(card.kind, "question");
-  assert.deepEqual(card.questions.map((q) => q.question), ["Which stack?", "Tests?"]);
+  assert.deepEqual(
+    card.questions.map((q) => q.question),
+    ["Which stack?", "Tests?"],
+  );
   requests.decide(card.id, { kind: "answer", answers: { "Which stack?": { selected: ["TypeScript"] }, "Tests?": { selected: ["Yes"], custom: "unit only" } } });
   p.tick();
   assert.deepEqual(await result, {
@@ -302,7 +325,8 @@ process.stdin.on("data", (d) => {
 
 test("Codex: approval reviewer threads are recognised from their header", async () => {
   const { codexIsReviewer } = await import("../src/agents/codex.ts");
-  const meta = (extra: object) => JSON.stringify({ timestamp: iso(T0), type: "session_meta", payload: { id: "t", cwd: "C:\work", originator: "Codex Desktop", ...extra } }) + "\n";
+  const meta = (extra: object) =>
+    JSON.stringify({ timestamp: iso(T0), type: "session_meta", payload: { id: "t", cwd: "C:\\work", originator: "Codex Desktop", ...extra } }) + "\n";
   const reviewer = join(root, "guardian.jsonl");
   writeFileSync(reviewer, meta({ thread_source: "guardian_review", source: { subagent: { other: "guardian" } }, parent_thread_id: "p" }));
   const normal = join(root, "normal.jsonl");

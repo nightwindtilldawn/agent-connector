@@ -94,7 +94,11 @@ function detail(tool: string, input: any): string | undefined {
   if (subject) {
     // Show what an edit changes under its path.
     if (tool === "Edit" && typeof input.new_string === "string") {
-      return cap(`${subject}\n\n- ${String(input.old_string ?? "").split("\n").join("\n- ")}\n+ ${input.new_string.split("\n").join("\n+ ")}`);
+      return cap(
+        `${subject}\n\n- ${String(input.old_string ?? "")
+          .split("\n")
+          .join("\n- ")}\n+ ${input.new_string.split("\n").join("\n+ ")}`,
+      );
     }
     if (tool === "Write" && typeof input.content === "string") return cap(`${subject}\n\n${input.content}`);
     return cap(subject);
