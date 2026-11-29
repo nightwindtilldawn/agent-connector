@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-cq-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+// Windows can hold a just-closed file for a moment: retry rather than fail the run.
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
 process.env.CODEX_HOME = join(root, "codex");
 process.env.GROK_HOME = join(root, "grok");

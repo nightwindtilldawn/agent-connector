@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-dshplugin-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+// Windows can hold a just-closed file for a moment: retry rather than fail the run.
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 process.env.DSH_HOME = join(root, "dsh");
 process.env.AGENT_CONNECTOR_DATA = join(root, "data");
 process.env.GROK_BOT_DIR = join(root, "grok-bot-none");

@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-dsh-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+// Windows can hold a just-closed file for a moment: retry rather than fail the run.
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 process.env.DSH_HOME = join(root, "dsh");
 process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
 process.env.CODEX_HOME = join(root, "codex");
