@@ -1,0 +1,151 @@
+// What each turn changed in its workspace, measured rather than inferred: a
+// snapshot when the agent's log marks a turn's start, another at its end,
+// compared (workspace-snapshots.ts). Works the same for every agent whose log
+// the engine reads. Only turns that start while the engine runs can be
+// measured; earlier ones keep the page's tool-call reconstruction.
+//
+// How sure a result is:
+// - complete: the baseline was taken before the agent's first model call of
+//   the turn, and no other session in the same folder was active meanwhile;
+// - partial: the baseline came late (the engine reads logs every 2 s; a turn
+//   whose first call finished before it may have changed files already), so
+//   files may be missing and per-file counts may be short;
+// - shared: another session in the same folder was active during the turn.
+//   Files this turn's own tool calls named are attributed to it; the rest
+//   are listed as changed during the turn, not attributed.
+// Edits a person makes in the folder during a turn can't be told apart from
+// the agent's; the page words a complete result as changes "during this turn".
+import type { Db } from "./db.ts";
+import type { Engine, TurnEvent } from "./engine.ts";
+import { conversation } from "./queries.ts";
+import { WorkspaceSnapshots, type FileChange } from "./workspace-snapshots.ts";
+
+export type TurnStatus = "complete" | "partial" | "shared";
+export interface StoredFile extends FileChange {
+  /** Named by this turn's own tool calls (always true unless the turn is shared). */
+  attributed: boolean;
+}
+export interface TurnChangesView {
+  turnAt: number;
+  endAt: number;
+  status: TurnStatus;
+  note?: string;
+  files: StoredFile[];
+}
+
+interface Open {
+  cwd: string;
+  turnAt: number;
+  baselineAt: number;
+  base: Promise<string>;
+}
+
+/** Marks older than this before the engine started are history being read, not live turns. */
+const LIVE_SLACK_MS = 30_000;
+
+const slash = (p: string) => p.replaceAll("\\", "/").toLowerCase();
+
+export class TurnChanges {
+  private db: Db;
+  private engine: Engine;
+  private shots: WorkspaceSnapshots;
+  private since: number;
+  private open = new Map<string, Open>();
+
+  constructor(db: Db, engine: Engine, dataDir: string, since = Date.now()) {
+    this.db = db;
+    this.engine = engine;
+    this.shots = new WorkspaceSnapshots(dataDir);
+    this.since = since;
+  }
+
+  /** Called with each turn mark the engine reads. */
+  onTurn(e: TurnEvent) {
+    const at = e.at ?? Date.now();
+    if (at < this.since - LIVE_SLACK_MS) return; // reading history
+    const key = `${e.agent}:${e.sessionId}`;
+    if (e.phase === "start") {
+      const prev = this.open.get(key);
+      if (prev) {
+        if (at - prev.turnAt < 2000) return; // the same turn's prompt in several parts
+        // A new turn with no end mark for the last: the last ended here.
+        this.open.delete(key);
+        this.finish(key, prev, at).catch((error) => console.log(`[changes] ${key.slice(0, 20)}: ${(error as Error).message}`));
+      }
+      const row = this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(key) as { cwd?: string } | undefined;
+      const cwd = row?.cwd;
+      if (!cwd || this.shots.skipReason(cwd)) return;
+      const base = this.shots.snapshot(cwd);
+      base.catch((error) => console.log(`[changes] ${key.slice(0, 20)}: no baseline (${(error as Error).message})`));
+      this.open.set(key, { cwd, turnAt: at, baselineAt: Date.now(), base });
+      return;
+    }
+    const turn = this.open.get(key);
+    if (!turn) return;
+    this.open.delete(key);
+    this.finish(key, turn, at).catch((error) => console.log(`[changes] ${key.slice(0, 20)}: ${(error as Error).message}`));
+  }
+
+  private async finish(key: string, turn: Open, endAt: number) {
+    const from = await turn.base;
+    const to = await this.shots.snapshot(turn.cwd);
+    const changed = await this.shots.diff(turn.cwd, from, to);
+
+    // Late baseline: a model call of this turn finished before it was taken.
+    const early = this.db.prepare("SELECT COUNT(*) AS n FROM events WHERE session = ? AND at >= ? AND at < ?").get(key, turn.turnAt - 1000, turn.baselineAt) as { n: number };
+    // Other sessions in the same folder that did something during the turn.
+    const others = (
+      this.db
+        .prepare(
+          `SELECT DISTINCT s.key FROM sessions s JOIN events e ON e.session = s.key
+           WHERE s.key <> ? AND lower(s.cwd) = lower(?) AND e.at BETWEEN ? AND ?`,
+        )
+        .all(key, turn.cwd, turn.turnAt, endAt + 2000) as Array<{ key: string }>
+    ).map((r) => r.key);
+    const othersOpen = [...this.open.entries()].filter(([k, t]) => k !== key && slash(t.cwd) === slash(turn.cwd)).map(([k]) => k);
+    const shared = others.length > 0 || othersOpen.length > 0;
+
+    // What this turn's own tool calls named, for attribution when the folder was shared.
+    let named = "";
+    if (shared) {
+      const items = conversation(this.db, this.engine, key, 2000) ?? [];
+      named = slash(
+        items
+          .filter((i) => i.tool && (i.at === undefined || (i.at >= turn.turnAt - 1000 && i.at <= endAt + 2000)))
+          .map((i) => i.tool!.input ?? "")
+          .join("\n"),
+      );
+    }
+    const files: StoredFile[] = changed.map((f) => {
+      const base = f.path.split("/").pop()!.toLowerCase();
+      const attributed = !shared || named.includes(slash(f.path)) || (base.length > 3 && named.includes(base)) || (!!f.old && named.includes(slash(f.old)));
+      return { ...f, attributed };
+    });
+
+    const status: TurnStatus = early.n > 0 ? "partial" : shared ? "shared" : "complete";
+    const note =
+      status === "partial"
+        ? "The workspace was first read after this turn had already started working; files changed before that may be missing."
+        : status === "shared"
+          ? `Another session in this folder was active during this turn (${[...new Set([...others, ...othersOpen])].length}); only files this turn's own tool calls named are attributed to it.`
+          : undefined;
+    this.db
+      .prepare("INSERT INTO turn_changes (session, turn_at, end_at, status, note, files) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(key, turn.turnAt, endAt, status, note ?? null, JSON.stringify(files));
+    if (files.length) console.log(`[changes] ${key.slice(0, 20)}: ${files.length} file(s) changed (${status})`);
+    this.engine.emit("change");
+    // Older snapshot data can go once no turn in this folder still needs it.
+    if (![...this.open.values()].some((t) => slash(t.cwd) === slash(turn.cwd))) this.shots.tidy(turn.cwd);
+  }
+}
+
+/** A session's measured turns, oldest first, for the page. */
+export function turnChangesOf(db: Db, key: string): TurnChangesView[] {
+  return (db.prepare("SELECT turn_at, end_at, status, note, files FROM turn_changes WHERE session = ? ORDER BY turn_at").all(key) as any[]).map((r) => ({
+    turnAt: r.turn_at,
+    endAt: r.end_at,
+    status: r.status,
+    note: r.note ?? undefined,
+    files: JSON.parse(r.files),
+  }));
+}

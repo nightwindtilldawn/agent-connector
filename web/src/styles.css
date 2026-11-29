@@ -562,3 +562,13 @@ span.attention-chip { cursor: default; }
 }
 @keyframes shimmer { to { background-position: -200% 0; } }
 .float-chip.fresh { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+
+/* File changes: measured (status, counts) or partial (files only) */
+.t-badge { font-size: 10.5px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; color: #c27c00; background: #f5a5241f; padding: 1px 6px; border-radius: 999px; }
+.t-status { flex: none; width: 16px; text-align: center; font-family: ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 700; }
+.t-status.s-A { color: #30a46c; }
+.t-status.s-M { color: var(--muted); }
+.t-status.s-D { color: #e5484d; }
+.t-status.s-R { color: var(--accent); }
+.t-note { margin: 0; font-size: 12px; color: var(--faint); padding: 0 8px 4px; }
+.t-changes-sub { font-size: 12px; color: var(--faint); padding: 8px 8px 2px; border-top: 1px solid var(--line); margin-top: 4px; }

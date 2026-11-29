@@ -36,6 +36,29 @@ export interface Summary {
   byModel: Array<{ agent: string; model: string } & TokenTotals>;
 }
 
+/** One file a measured turn changed (workspace snapshots before and after it). */
+export interface MeasuredFile {
+  path: string;
+  old?: string;
+  status: "A" | "M" | "D" | "R";
+  added?: number;
+  removed?: number;
+  binary: boolean;
+  patch?: string;
+  clipped?: boolean;
+  /** Named by this turn's own tool calls (always true unless the folder was shared). */
+  attributed: boolean;
+}
+
+/** What one turn changed, measured: complete, partial (late first look), or shared (another session in the folder). */
+export interface TurnChanges {
+  turnAt: number;
+  endAt: number;
+  status: "complete" | "partial" | "shared";
+  note?: string;
+  files: MeasuredFile[];
+}
+
 export interface ConversationItem {
   id: string;
   role: "user" | "assistant" | "tool";
@@ -144,6 +167,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 export const api = {
   sessions: () => get<Session[]>("/api/sessions"),
   summary: (since?: number) => get<Summary>(since === undefined ? "/api/summary" : `/api/summary?since=${since}`),
+  changes: (key: string) => get<TurnChanges[]>(`/api/sessions/${encodeURIComponent(key)}/changes`),
   conversation: (key: string) => get<ConversationItem[]>(`/api/sessions/${encodeURIComponent(key)}/conversation`),
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),

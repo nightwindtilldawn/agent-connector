@@ -5,7 +5,12 @@ import { EventEmitter } from "node:events";
 import { closeSync, openSync, readSync } from "node:fs";
 import type { Db } from "./db.ts";
 import { isArchive, readText, statOrNull } from "./files.ts";
-import type { Agent, Line, SessionUpdate, Sink, UsageEvent } from "./agents/types.ts";
+import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
+
+/** A turn's start or end, with the agent it belongs to ("turn" event). */
+export interface TurnEvent extends TurnMark {
+  agent: string;
+}
 
 const CHUNK = 4 * 1024 * 1024;
 
@@ -164,7 +169,9 @@ export class Engine extends EventEmitter {
     };
     const touch = (key: string, at: number | null, u?: SessionUpdate) =>
       fields.run({ file: u?.file ?? null, cwd: u?.cwd ?? null, client: u?.client ?? null, at, key });
+    const emitTurn = (mark: TurnMark) => this.emit("turn", { agent, ...mark } satisfies TurnEvent);
     return {
+      turn: emitTurn,
       session(u: SessionUpdate) {
         const key = keyOf(u.sessionId);
         touch(key, u.at ?? null, u);

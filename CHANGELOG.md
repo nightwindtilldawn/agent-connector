@@ -11,6 +11,26 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **Measured file changes per turn.** When an agent's log marks a turn's start and end, Agent Connector takes a
+  snapshot of the workspace before and after and compares them, so a turn's changes are real however they were
+  made (edit tools, shell commands, scripts, git): added, modified, deleted and renamed files, binary files,
+  exact net +/− counts, and each file's diff. A file changed and put back shows no change. Works the same for
+  Claude Code, Codex, DeepSeek Harness and Grok CLI. Snapshots live in a separate store in Agent Connector's
+  data folder (the project's own git, index and files are never touched), skip git-ignored files, dependency
+  folders, build output, `.env` files, logs and large binaries, and only the latest state of each workspace is
+  kept; each turn keeps just its result.
+- **How sure a result is**, shown in the conversation: complete (totals and per-file counts); partial (the
+  engine saw the turn after the agent had started working: files only, no counts); shared (another session
+  was active in the same folder: files the turn's own tool calls named are attributed to it, the rest are
+  listed separately as not attributed).
+
+### Changed
+
+- Turns that weren't measured (they ran before this, or in a folder that isn't tracked, like a home folder)
+  show **Observed file changes · partial** from their edit tool calls, with no totals or per-file counts.
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron): the always-visible strip at the edge of the screen showing who is
@@ -19,8 +39,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Stage 7: MCP messaging** between agents.
 - **Codex questions**: show Codex's yes/no questions (its `request_user_input` tool) as cards; needs a live
   connection to the Codex app's own channel.
-- **File changes summary**: mark files written whole ("written") and say how many files the totals cover, so a
-  lone count isn't read as a total.
 
 ## [0.2.0] - 2026-11-29
 

@@ -89,10 +89,13 @@ export const claude: Agent = {
     if (v.type === "custom-title" && v.customTitle) sink.session({ sessionId, title: { text: v.customTitle, rank: 0 } });
     else if (v.type === "ai-title" && v.aiTitle) sink.session({ sessionId, title: { text: v.aiTitle, rank: 1 } });
     else if (!sub && claudePrompt(v) && !interrupted(v)) {
+      sink.turn?.({ sessionId, phase: "start", at });
       const words = promptWords(v);
       const title = words && titleFrom(words);
       if (title) sink.session({ sessionId, title: { text: title, rank: 2 } });
     }
+
+    if (!sub && v.type === "system" && v.subtype === "turn_duration") sink.turn?.({ sessionId, phase: "end", at });
 
     if (v.type !== "assistant") return;
     const message = v.message ?? {};

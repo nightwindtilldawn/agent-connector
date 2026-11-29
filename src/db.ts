@@ -45,6 +45,17 @@ export function openDb(file: string): Db {
     );
     CREATE INDEX IF NOT EXISTS events_session ON events(session);
     CREATE INDEX IF NOT EXISTS events_at ON events(at);
+    -- What each tracked turn changed in its workspace: snapshots before and after, compared.
+    CREATE TABLE IF NOT EXISTS turn_changes (
+      id        INTEGER PRIMARY KEY AUTOINCREMENT,
+      session   TEXT NOT NULL,              -- agent:sessionId
+      turn_at   INTEGER NOT NULL,           -- the turn's start, from the log
+      end_at    INTEGER NOT NULL,
+      status    TEXT NOT NULL,              -- complete | partial | shared
+      note      TEXT,
+      files     TEXT NOT NULL               -- JSON: [{ path, old, status, added, removed, binary, attributed, patch }]
+    );
+    CREATE INDEX IF NOT EXISTS turn_changes_session ON turn_changes(session);
   `);
   return db;
 }

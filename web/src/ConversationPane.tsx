@@ -4,7 +4,7 @@
 // switching starts fresh, except the scroll position: a session you'd scrolled
 // up in opens where you left it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ConversationItem, PendingRequest, Session } from "./api.ts";
+import { api, type ConversationItem, type PendingRequest, type Session, type TurnChanges } from "./api.ts";
 import { RequestCard } from "./RequestCard.tsx";
 import { SessionFooter } from "./ReplyBox.tsx";
 import { Transcript, type Disclosure } from "./Transcript.tsx";
@@ -52,6 +52,18 @@ export function ConversationPane({ session, items, cards }: { session: Session; 
   const stick = useRef(saved === undefined || saved === "bottom");
   const restored = useRef(saved === undefined || saved === "bottom");
   const [away, setAway] = useState(false);
+  // What each measured turn changed; fetched again as the conversation grows.
+  const [measured, setMeasured] = useState<TurnChanges[]>([]);
+  useEffect(() => {
+    let gone = false;
+    api
+      .changes(session.key)
+      .then((m) => !gone && setMeasured(m))
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [session.key, items]);
   /** How many rows there were when the reader left the bottom: more since means new activity. */
   const seenCount = useRef(items.length);
   const [cardBelow, setCardBelow] = useState(false);
@@ -130,7 +142,7 @@ export function ConversationPane({ session, items, cards }: { session: Session; 
             <p className="muted pad">No messages to show.</p>
           ) : (
             <div className="transcript">
-              <Transcript items={items} live={live} mode={mode} d={d} />
+              <Transcript items={items} live={live} mode={mode} d={d} measured={measured} />
               {status && (
                 <div className={`t-live ${session.state}`} role="status" aria-live="polite">
                   <span className="t-live-dot" aria-hidden="true" />

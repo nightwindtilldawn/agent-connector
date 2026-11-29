@@ -70,11 +70,13 @@ export const grok: Agent = {
     if (typeof model === "string") s.model = model;
 
     if (kind === "user_message_chunk") {
+      sink.turn?.({ sessionId, phase: "start", at });
       const title = titleFrom(chunkText(u));
       if (title) sink.session({ sessionId, title: { text: title, rank: 2 } });
       return;
     }
     if (kind !== "turn_completed") return;
+    sink.turn?.({ sessionId, phase: "end", at });
 
     // A finished turn: Grok has usually renamed the session by now.
     const sum = summary(line.path);

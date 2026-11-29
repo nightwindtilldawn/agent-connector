@@ -69,6 +69,8 @@ export const deepseek: Agent = {
     if (seq < (s.seed === Infinity ? Number.MAX_SAFE_INTEGER : s.seed ?? 0)) return; // the parent's history
 
     if (kind !== "session/title") sink.session({ sessionId: s.id, at: time });
+    if (kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time });
+    else if (kind === "turn/end") sink.turn?.({ sessionId: s.id, phase: "end", at: time });
     if (kind === "session/title" && typeof d.title === "string") {
       const title = titleFrom(d.title);
       if (title) sink.session({ sessionId: s.id, title: { text: title, rank: 1 } });

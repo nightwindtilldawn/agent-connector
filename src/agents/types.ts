@@ -28,8 +28,18 @@ export interface SessionUpdate {
   title?: { text: string; rank: 0 | 1 | 2 };
 }
 
+/** A turn's start or end, as the agent's own log marks it. */
+export interface TurnMark {
+  sessionId: string;
+  phase: "start" | "end";
+  /** When the log says it happened. */
+  at?: number;
+}
+
 /** Where a parser writes what a line says. */
 export interface Sink {
+  /** A turn began or ended (for tracking what the workspace looked like around it). */
+  turn?(mark: TurnMark): void;
   session(update: SessionUpdate): void;
   /**
    * A metered call. "max" keeps the largest value of each counter seen for
