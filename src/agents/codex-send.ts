@@ -31,7 +31,12 @@ export function codexThreadOpen(thread: string): boolean {
 }
 
 /** Queues `text` as the thread's next message. `command` is overridable for tests. */
-export async function codexEnqueue(thread: string, text: string, command?: string[], wake: (url: string) => void = openLink): Promise<{ messageId: string; woke: boolean } | { error: string }> {
+export async function codexEnqueue(
+  thread: string,
+  text: string,
+  command?: string[],
+  wake: (url: string) => void = openLink,
+): Promise<{ messageId: string; woke: boolean } | { error: string }> {
   if (!UUID.test(thread)) return { error: "Not a Codex thread." };
   const exe = command ?? (codexExecutable() ? [codexExecutable()!] : null);
   if (!exe) return { error: "Codex isn't installed where Agent Connector can find it." };
@@ -40,14 +45,23 @@ export async function codexEnqueue(thread: string, text: string, command?: strin
   try {
     const deadline = Date.now() + 20_000;
     // thread/queue/add is one of Codex's experimental methods: the client says it takes them.
-    server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" }, capabilities: { experimentalApi: true } } });
+    server.send({
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" }, capabilities: { experimentalApi: true } },
+    });
     if (!(await server.next((m) => m?.id === 1, deadline))) return { error: "Codex didn't answer." };
     server.send({ method: "initialized" });
-    server.send({ id: 2, method: "thread/queue/add", params: { threadId: thread, clientUserMessageId: messageId, input: [{ type: "text", text, text_elements: [] }] } });
+    server.send({
+      id: 2,
+      method: "thread/queue/add",
+      params: { threadId: thread, clientUserMessageId: messageId, input: [{ type: "text", text, text_elements: [] }] },
+    });
     const reply = await server.next((m) => m?.id === 2, deadline);
     if (!reply) return { error: "Codex didn't answer." };
     if (reply.error) return { error: `Codex refused it: ${reply.error.message ?? JSON.stringify(reply.error)}` };
-    if (!reply.result?.queuedSubmission || typeof reply.result.queuedSubmission !== "object") return { error: "Codex's answer was unclear; check the thread in Codex." };
+    if (!reply.result?.queuedSubmission || typeof reply.result.queuedSubmission !== "object")
+      return { error: "Codex's answer was unclear; check the thread in Codex." };
   } catch (error) {
     return { error: `Codex couldn't be reached: ${(error as Error).message}` };
   } finally {

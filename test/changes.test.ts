@@ -58,7 +58,10 @@ test("a snapshot pair gives the real net change: added, edited, deleted, renamed
   assert.deepEqual([by["src/edit.ts"].status, by["src/edit.ts"].added, by["src/edit.ts"].removed], ["M", 3, 1]); // net: one line changed, two added
   assert.deepEqual([by["src/new.ts"].status, by["src/new.ts"].added, by["src/new.ts"].removed], ["A", 4, 0]);
   assert.deepEqual([by["src/gone.ts"].status, by["src/gone.ts"].removed], ["D", 5]);
-  assert.deepEqual([by["src/new-name.ts"].status, by["src/new-name.ts"].old, by["src/new-name.ts"].added, by["src/new-name.ts"].removed], ["R", "src/old-name.ts", 0, 0]);
+  assert.deepEqual(
+    [by["src/new-name.ts"].status, by["src/new-name.ts"].old, by["src/new-name.ts"].added, by["src/new-name.ts"].removed],
+    ["R", "src/old-name.ts", 0, 0],
+  );
   assert.equal(by["logo.png"].binary, true);
   assert.equal(by["logo.png"].added, undefined);
   assert.match(by["src/edit.ts"].patch!, /^@@/);
@@ -80,7 +83,9 @@ function ledger(ws: string, neighbour = false) {
   return db;
 }
 const event = (db: any, session: string, at: number) =>
-  db.prepare("INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write) VALUES (?, ?, ?, 'm', ?, 1, 1, 0, 0, 0)").run(`${session}:${at}`, session, session.split(":")[0], at);
+  db
+    .prepare("INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write) VALUES (?, ?, ?, 'm', ?, 1, 1, 0, 0, 0)")
+    .run(`${session}:${at}`, session, session.split(":")[0], at);
 async function stored(db: any, key: string) {
   for (let i = 0; i < 100; i++) {
     const rows = turnChangesOf(db, key);
@@ -102,7 +107,10 @@ test("a live turn: snapshot at its start and end, stored as complete with every 
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() });
   const [turn] = await stored(db, "claude:s1");
   assert.equal(turn.status, "complete");
-  assert.deepEqual(turn.files.map((f) => [f.path, f.added, f.removed, f.attributed]), [["src/edit.ts", 2, 0, true]]);
+  assert.deepEqual(
+    turn.files.map((f) => [f.path, f.added, f.removed, f.attributed]),
+    [["src/edit.ts", 2, 0, true]],
+  );
 });
 
 test("history being read is not tracked; a late baseline makes a turn partial", async () => {

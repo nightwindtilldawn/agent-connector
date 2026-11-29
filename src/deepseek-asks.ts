@@ -23,7 +23,14 @@ interface Ask {
   reason?: string;
   displayReason?: { en?: string; zh?: string };
   arguments?: string;
-  questions?: Array<{ id: string; question: string; header?: string; detail?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean }>;
+  questions?: Array<{
+    id: string;
+    question: string;
+    header?: string;
+    detail?: string;
+    options: Array<{ label: string; description?: string }>;
+    multiSelect?: boolean;
+  }>;
 }
 
 /** A tool call's arguments, one per line, as a card shows them. */

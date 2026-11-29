@@ -29,10 +29,7 @@ export function AgentLogo({ agent, size = 18, status, label }: { agent: string; 
       {!mark ? (
         <span className="agent-logo-fallback" style={{ ...box, background: AGENTS[agent]?.color ?? "var(--muted)" }} />
       ) : mark.tint ? (
-        <span
-          className="agent-logo-mask"
-          style={{ ...box, background: mark.tint, WebkitMaskImage: `url(${mark.src})`, maskImage: `url(${mark.src})` }}
-        />
+        <span className="agent-logo-mask" style={{ ...box, background: mark.tint, WebkitMaskImage: `url(${mark.src})`, maskImage: `url(${mark.src})` }} />
       ) : (
         <img src={mark.src} alt="" width={size} height={size} draggable={false} />
       )}

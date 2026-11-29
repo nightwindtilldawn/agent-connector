@@ -31,12 +31,17 @@ mkdirSync(folder, { recursive: true });
 const T0 = 1795914728104;
 const update = (sessionUpdate: string, extra: object, meta: object = {}, method = "session/update") =>
   JSON.stringify({ method, params: { sessionId: ID, update: { sessionUpdate, ...extra }, _meta: { agentTimestampMs: T0, ...meta } } });
-const userMsg = (text: string, turn: string) => update("user_message_chunk", { content: { type: "text", text }, _meta: { modelId: "grok-4.7" } }, { promptId: turn });
+const userMsg = (text: string, turn: string) =>
+  update("user_message_chunk", { content: { type: "text", text }, _meta: { modelId: "grok-4.7" } }, { promptId: turn });
 const agentMsg = (text: string, turn: string) => update("agent_message_chunk", { content: { type: "text", text } }, { promptId: turn });
 const done = (turn: string, eventId: string, usage: object) =>
   update("turn_completed", { prompt_id: turn, stop_reason: "end_turn", usage }, { eventId, agentTimestampMs: T0 + 8000 }, "_x.ai/session/update");
 const USAGE = {
-  inputTokens: 64640, outputTokens: 500, cachedReadTokens: 42496, cacheCreationTokens: 0, reasoningTokens: 98,
+  inputTokens: 64640,
+  outputTokens: 500,
+  cachedReadTokens: 42496,
+  cacheCreationTokens: 0,
+  reasoningTokens: 98,
   modelUsage: { "grok-4.7-build": { inputTokens: 64640, outputTokens: 500, cachedReadTokens: 42496, cacheCreationTokens: 0, reasoningTokens: 98 } },
 };
 
@@ -48,7 +53,11 @@ writeFileSync(
     update("agent_thought_chunk", { content: { type: "text", text: "thinking…" } }, { promptId: "p1" }),
     agentMsg("I'll look at ", "p1"),
     agentMsg("the folder.", "p1"),
-    update("tool_call", { toolCallId: "call-1", title: "list_dir", rawInput: { target_directory: CWD }, _meta: { "x.ai/tool": { name: "list_dir" } } }, { promptId: "p1" }),
+    update(
+      "tool_call",
+      { toolCallId: "call-1", title: "list_dir", rawInput: { target_directory: CWD }, _meta: { "x.ai/tool": { name: "list_dir" } } },
+      { promptId: "p1" },
+    ),
     agentMsg("It holds the project.", "p1"),
     done("p1", "e-345", USAGE),
   ].join("\n") + "\n",
@@ -92,14 +101,23 @@ test("the conversation joins streamed chunks and keeps tool calls between them",
     ],
   );
   assert.equal(new Set(items.map((i) => i.id)).size, items.length); // ids stay unique
-  assert.deepEqual(joinChunks([{ id: "a", role: "user", text: "x" }, { id: "a", role: "user", text: "y" }]), [{ id: "a", role: "user", text: "xy" }]);
+  assert.deepEqual(
+    joinChunks([
+      { id: "a", role: "user", text: "x" },
+      { id: "a", role: "user", text: "y" },
+    ]),
+    [{ id: "a", role: "user", text: "xy" }],
+  );
 });
 
 test("open sessions come from active_sessions.json, the turn from the updates", () => {
-  writeFileSync(join(root, "grok", "active_sessions.json"), JSON.stringify([
-    { session_id: ID, pid: process.pid },
-    { session_id: "gone", pid: 2 ** 22 + 12345 },
-  ]));
+  writeFileSync(
+    join(root, "grok", "active_sessions.json"),
+    JSON.stringify([
+      { session_id: ID, pid: process.pid },
+      { session_id: "gone", pid: 2 ** 22 + 12345 },
+    ]),
+  );
   assert.deepEqual([...grokOpenSessions()], [ID]);
   assert.equal(grokTurnOpen(updates), false);
   appendFileSync(updates, userMsg("one more", "p3") + "\n");
@@ -109,8 +127,20 @@ test("open sessions come from active_sessions.json, the turn from the updates", 
 test("Grok CLI's credits: its own sign-in, the billing period and on-demand use", async () => {
   const { grokQuota, grokSignIns, grokCreditWindows, GROK_BILLING, GROK_SETTINGS } = await import("../src/agents/grok-quota.ts");
   const jwt = (hours: number) => `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + hours * 3600 })).toString("base64url")}.s`;
-  const auth = (key: string) => writeFileSync(join(root, "grok", "auth.json"), JSON.stringify({ "https://auth.x.ai::u1": { key, refresh_token: "never-sent", email: "dev@example.com", user_id: "u1" } }));
-  const billing = { config: { creditUsagePercent: 37.5, currentPeriod: { start: "2026-11-01T00:00:00Z", end: "2026-11-08T00:00:00.000Z" }, onDemandCap: { val: "2500" }, onDemandUsed: { val: 500 }, productUsage: [{ product: "GrokChat", usagePercent: 37.5 }, { product: "GrokBuild" }] } };
+  const auth = (key: string) =>
+    writeFileSync(
+      join(root, "grok", "auth.json"),
+      JSON.stringify({ "https://auth.x.ai::u1": { key, refresh_token: "never-sent", email: "dev@example.com", user_id: "u1" } }),
+    );
+  const billing = {
+    config: {
+      creditUsagePercent: 37.5,
+      currentPeriod: { start: "2026-11-01T00:00:00Z", end: "2026-11-08T00:00:00.000Z" },
+      onDemandCap: { val: "2500" },
+      onDemandUsed: { val: 500 },
+      productUsage: [{ product: "GrokChat", usagePercent: 37.5 }, { product: "GrokBuild" }],
+    },
+  };
   const sent: Array<{ url: string; headers: any }> = [];
   const fake = (async (url: string, init: any) => {
     sent.push({ url, headers: init.headers });
@@ -121,7 +151,15 @@ test("Grok CLI's credits: its own sign-in, the billing period and on-demand use"
   assert.equal(grokSignIns()[0].email, "dev@example.com");
   const r = (await grokQuota(fake).read())!;
   assert.deepEqual(r.account, { label: "dev@example.com", plan: "SuperGrok" });
-  assert.deepEqual(r.windows.map((w) => [w.id, w.short, w.usedPercent]), [["credits", "Week", 37.5], ["product:GrokChat", "Grok chat", 37.5], ["product:GrokBuild", "Grok CLI", 0], ["on-demand", "On-demand", 20]]);
+  assert.deepEqual(
+    r.windows.map((w) => [w.id, w.short, w.usedPercent]),
+    [
+      ["credits", "Week", 37.5],
+      ["product:GrokChat", "Grok chat", 37.5],
+      ["product:GrokBuild", "Grok CLI", 0],
+      ["on-demand", "On-demand", 20],
+    ],
+  );
   assert.equal(r.windows[0].resetAt, Date.parse("2026-11-08T00:00:00Z"));
   assert.equal(sent[0].url, GROK_BILLING);
   assert.equal(sent[0].headers["x-xai-token-auth"], "xai-grok-cli");
@@ -144,7 +182,8 @@ test("Grok Bot: bots, their conversations and the weekly quota, from the app's c
   const { cachePath, component, grokBotSessions, grokBotConversation, grokBotQuota, botTurnRunning, base32 } = await import("../src/agents/grok-bot.ts");
   const dir = join(root, "grok-bot");
   mkdirSync(dir, { recursive: true });
-  const put = (key: string, schema: number, value: unknown) => writeFileSync(cachePath(dir, key), `${JSON.stringify(key)}\n${JSON.stringify({ schemaVersion: schema, value })}`);
+  const put = (key: string, schema: number, value: unknown) =>
+    writeFileSync(cachePath(dir, key), `${JSON.stringify(key)}\n${JSON.stringify({ schemaVersion: schema, value })}`);
   const slot = "auth0|user_123";
   const acct = `sand.client.slice.account.${component(slot)}.`;
   assert.equal(component(slot), "auth0%7Cuser_123");
@@ -153,49 +192,96 @@ test("Grok Bot: bots, their conversations and the weekly quota, from the app's c
   assert.deepEqual(grokBotSessions(dir), []); // not signed in
   put("sand.client.slice.client-meta.account-slot", 1, slot);
   const now = Date.now();
-  put(`${acct}roster.last-roster`, 4, { rows: [
-    { id: "bot-1", name: "Portfolio Manager", title: "Portfolio Manager", createdAt: now - 9e6, lastActivityAt: now - 5000 },
-    { id: "bot-2", name: "Helper", title: "Weekly report", createdAt: now - 9e6, updatedAt: now - 9e5 },
-    { id: "../bad", name: "x" },
-    { id: "bot-3", name: "Gone", isRemovedFromSidebar: true },
-  ] });
-  put(`${acct}transcript.replicas.bot-1`, 1, { entries: [
-    { kind: "message", id: "u1", role: "user", content: "rebalance please", timestampMs: now - 6000 },
-    { kind: "send-message", id: "s1", message: { type: "text", content: "On it." }, timestampMs: now - 5000 },
-    { kind: "send-message", id: "s2", message: { type: "widget", widget: { prompt: "Which account?", options: [{ label: "IRA" }, { label: "Brokerage" }] } }, timestampMs: now - 5000 },
-    { kind: "send-message", id: "s3", message: { type: "connector", connector: "Robinhood" }, timestampMs: now - 5000 },
-    { kind: "feedback", id: "f1", timestampMs: now - 5000 },
-  ] });
+  put(`${acct}roster.last-roster`, 4, {
+    rows: [
+      { id: "bot-1", name: "Portfolio Manager", title: "Portfolio Manager", createdAt: now - 9e6, lastActivityAt: now - 5000 },
+      { id: "bot-2", name: "Helper", title: "Weekly report", createdAt: now - 9e6, updatedAt: now - 9e5 },
+      { id: "../bad", name: "x" },
+      { id: "bot-3", name: "Gone", isRemovedFromSidebar: true },
+    ],
+  });
+  put(`${acct}transcript.replicas.bot-1`, 1, {
+    entries: [
+      { kind: "message", id: "u1", role: "user", content: "rebalance please", timestampMs: now - 6000 },
+      { kind: "send-message", id: "s1", message: { type: "text", content: "On it." }, timestampMs: now - 5000 },
+      {
+        kind: "send-message",
+        id: "s2",
+        message: { type: "widget", widget: { prompt: "Which account?", options: [{ label: "IRA" }, { label: "Brokerage" }] } },
+        timestampMs: now - 5000,
+      },
+      { kind: "send-message", id: "s3", message: { type: "connector", connector: "Robinhood" }, timestampMs: now - 5000 },
+      { kind: "feedback", id: "f1", timestampMs: now - 5000 },
+    ],
+  });
 
   const sessions = grokBotSessions(dir);
-  assert.deepEqual(sessions.map((s) => [s.key, s.title, s.state]), [
-    ["grok-bot:bot-1", "Portfolio Manager", "running"], // replied 5 s ago: still within the quiet time
-    ["grok-bot:bot-2", "Helper · Weekly report", "closed"],
-  ]);
+  assert.deepEqual(
+    sessions.map((s) => [s.key, s.title, s.state]),
+    [
+      ["grok-bot:bot-1", "Portfolio Manager", "running"], // replied 5 s ago: still within the quiet time
+      ["grok-bot:bot-2", "Helper · Weekly report", "closed"],
+    ],
+  );
   assert.equal(sessions[0].tokens.total, 0); // the bots' tokens are only on Cursor's servers
-  assert.deepEqual(grokBotConversation("bot-1", dir)!.map((i) => [i.role, i.tool?.name ?? i.text]), [
-    ["user", "rebalance please"],
-    ["assistant", "On it."],
-    ["assistant", "Which account?\n• IRA\n• Brokerage"],
-    ["assistant", "connect Robinhood"],
-  ]);
+  assert.deepEqual(
+    grokBotConversation("bot-1", dir)!.map((i) => [i.role, i.tool?.name ?? i.text]),
+    [
+      ["user", "rebalance please"],
+      ["assistant", "On it."],
+      ["assistant", "Which account?\n• IRA\n• Brokerage"],
+      ["assistant", "connect Robinhood"],
+    ],
+  );
   assert.equal(grokBotConversation("../bad", dir), null);
-  assert.equal(botTurnRunning([{ kind: "message", role: "user", timestampMs: 0 }, { kind: "send-message", timestampMs: 1 }], 60_000), false);
+  assert.equal(
+    botTurnRunning(
+      [
+        { kind: "message", role: "user", timestampMs: 0 },
+        { kind: "send-message", timestampMs: 1 },
+      ],
+      60_000,
+    ),
+    false,
+  );
 
   // The quota, as Grok Bot 1.3 caches it (schema 3).
   const reading = (extra: object = {}, readAt = now - 60_000) => ({
-    kind: "present", selectedTeamId: null, expiresAtMs: now + 3600_000,
-    reading: { readAtMs: readAt, usage: { percentUsed: 6.46, nextResetMs: now + 86400_000, isSandTrial: false, hasNonZeroIncludedLimit: true, isTeamSeat: false, onDemand: null, grokPlanLabel: "SuperGrok", ...extra } },
+    kind: "present",
+    selectedTeamId: null,
+    expiresAtMs: now + 3600_000,
+    reading: {
+      readAtMs: readAt,
+      usage: {
+        percentUsed: 6.46,
+        nextResetMs: now + 86400_000,
+        isSandTrial: false,
+        hasNonZeroIncludedLimit: true,
+        isTeamSeat: false,
+        onDemand: null,
+        grokPlanLabel: "SuperGrok",
+        ...extra,
+      },
+    },
   });
   put(`${acct}weekly-usage.cache`, 3, reading());
   const q = (await grokBotQuota(dir).read())!;
   assert.deepEqual(q.account, { plan: "SuperGrok" });
-  assert.deepEqual(q.windows.map((w) => [w.short, w.usedPercent]), [["Week", 6.46]]);
+  assert.deepEqual(
+    q.windows.map((w) => [w.short, w.usedPercent]),
+    [["Week", 6.46]],
+  );
   assert.equal(q.error, undefined);
 
   put(`${acct}weekly-usage.cache`, 3, reading({ onDemand: { limitCents: 2000, usedCents: 500 } }, now - 2 * 86400_000));
   const old = (await grokBotQuota(dir).read())!;
-  assert.deepEqual(old.windows.map((w) => [w.short, w.usedPercent]), [["Week", 6.46], ["Extra", 25]]);
+  assert.deepEqual(
+    old.windows.map((w) => [w.short, w.usedPercent]),
+    [
+      ["Week", 6.46],
+      ["Extra", 25],
+    ],
+  );
   assert.match(old.error!, /more than a day old/);
 
   put(`${acct}weekly-usage.cache`, 3, reading({ isTeamSeat: true }));

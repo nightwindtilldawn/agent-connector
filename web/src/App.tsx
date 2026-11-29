@@ -62,7 +62,7 @@ export function App() {
       setRequests(r);
       setHooks(h);
       setError(null);
-    } catch (e) {
+    } catch {
       setError("Cannot reach the engine. Is it running?");
     }
   }, []);
@@ -125,19 +125,26 @@ export function App() {
   return (
     <div className="app">
       <TopBar quotas={quotas} today={today} waiting={waiting} onJumpToWaiting={jumpToWaiting} hooks={hooks} onOpenSettings={openSettings} />
-      <SettingsDialog open={settingsOpen} onClose={closeSettings} section={settingsSection} onSection={setSettingsSection} theme={theme} setTheme={setTheme} hooks={hooks} setHooks={setHooks} />
+      <SettingsDialog
+        open={settingsOpen}
+        onClose={closeSettings}
+        section={settingsSection}
+        onSection={setSettingsSection}
+        theme={theme}
+        setTheme={setTheme}
+        hooks={hooks}
+        setHooks={setHooks}
+      />
       {error && <div className="error">{error}</div>}
 
-      <Sidebar
-        sessions={sessions}
-        onlyOpen={onlyOpen}
-        setOnlyOpen={setOnlyOpen}
-        selected={selected}
-        onSelect={setSelected}
-      />
+      <Sidebar sessions={sessions} onlyOpen={onlyOpen} setOnlyOpen={setOnlyOpen} selected={selected} onSelect={setSelected} />
 
       <main className="conversation">
-        {current ? <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} /> : <p className="muted pad">Pick a session.</p>}
+        {current ? (
+          <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />
+        ) : (
+          <p className="muted pad">Pick a session.</p>
+        )}
       </main>
 
       <aside className="details">
@@ -177,7 +184,9 @@ function Details({ s }: { s: Session }) {
           </div>
         ))}
       </dl>
-      <h3 className="group">Tokens · {formatTokens(t.total)} in {t.calls} calls</h3>
+      <h3 className="group">
+        Tokens · {formatTokens(t.total)} in {t.calls} calls
+      </h3>
       <dl>
         {tokens.map(([k, v]) => (
           <div key={k} className="kv">

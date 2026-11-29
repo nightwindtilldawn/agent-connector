@@ -4,7 +4,7 @@
 // ~/.dsh is never touched.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -32,12 +32,53 @@ const sessionLines = (id: string, extra: object = {}) => [
   L({ type: "session", version: 4, id, createdAt: T, cwd: "C:\\work", isSeeded: false, delegationDepth: 0, ...extra }),
   L({ type: "request/header", seq: 1, time: T + 1, data: { header: { config: { model: "deepseek-flash", provider: "deepseek-account" } } } }),
   L({ type: "turn/start", seq: 2, time: T + 10, data: { turn: 1 } }),
-  L({ type: "user/message", seq: 3, time: T + 11, data: { content: [{ type: "text", text: "Which model are you?" }], source: { kind: "user" }, role: "user" } }),
-  L({ type: "user/message", seq: 4, time: T + 11, data: { content: [{ type: "text", text: "Time sampled while preparing turn 1" }], source: { kind: "time-context" } } }),
+  L({
+    type: "user/message",
+    seq: 3,
+    time: T + 11,
+    data: { content: [{ type: "text", text: "Which model are you?" }], source: { kind: "user" }, role: "user" },
+  }),
+  L({
+    type: "user/message",
+    seq: 4,
+    time: T + 11,
+    data: { content: [{ type: "text", text: "Time sampled while preparing turn 1" }], source: { kind: "time-context" } },
+  }),
   // A tool step, then its retry: one call.
   L({ type: "assistant/chunk", seq: 5, time: T + 20, data: { turn: 1, step: 1, chunk: { type: "usage", usage: { inputTokens: 1000, outputTokens: 10 } } } }),
-  L({ type: "assistant/message", seq: 6, time: T + 21, data: { turn: 1, step: 1, message: { content: [{ type: "reasoning", text: "" }, { type: "tool-call", id: "c0", name: "read_file", arguments: '{"path":"a.txt"}' }] }, usage: { inputTokens: 1000, outputTokens: 12 } } }),
-  L({ type: "assistant/message", seq: 7, time: T + 30, data: { turn: 1, step: 2, message: { content: [{ type: "reasoning", text: "The user wants one sentence." }, { type: "text", text: "我是 deepseek-flash 模型。" }], source: { kind: "model", model: "deepseek-flash" } }, usage: { inputTokens: 6841, outputTokens: 134, reasoningTokens: 30, cacheReadTokens: 6000 } } }),
+  L({
+    type: "assistant/message",
+    seq: 6,
+    time: T + 21,
+    data: {
+      turn: 1,
+      step: 1,
+      message: {
+        content: [
+          { type: "reasoning", text: "" },
+          { type: "tool-call", id: "c0", name: "read_file", arguments: '{"path":"a.txt"}' },
+        ],
+      },
+      usage: { inputTokens: 1000, outputTokens: 12 },
+    },
+  }),
+  L({
+    type: "assistant/message",
+    seq: 7,
+    time: T + 30,
+    data: {
+      turn: 1,
+      step: 2,
+      message: {
+        content: [
+          { type: "reasoning", text: "The user wants one sentence." },
+          { type: "text", text: "我是 deepseek-flash 模型。" },
+        ],
+        source: { kind: "model", model: "deepseek-flash" },
+      },
+      usage: { inputTokens: 6841, outputTokens: 134, reasoningTokens: 30, cacheReadTokens: 6000 },
+    },
+  }),
   L({ type: "session/title", seq: 8, time: T + 31, data: { title: "Model check" } }),
   L({ type: "turn/end", seq: 9, time: T + 32, data: { turn: 1, reason: { kind: "completed" } } }),
 ];
@@ -66,13 +107,22 @@ test("a session: title, model, one count per call, and the conversation without 
   assert.equal(s.tokens.cacheRead, 6000);
 
   const items = conversation(db, engine, s.key)!;
-  assert.deepEqual(items.map((i) => [i.role, i.tool?.name ?? i.text]), [
-    ["user", "Which model are you?"], // the Harness's time context is left out
-    ["assistant", "read_file"],
-    ["assistant", "我是 deepseek-flash 模型。"], // the reasoning is not shown
-  ]);
+  assert.deepEqual(
+    items.map((i) => [i.role, i.tool?.name ?? i.text]),
+    [
+      ["user", "Which model are you?"], // the Harness's time context is left out
+      ["assistant", "read_file"],
+      ["assistant", "我是 deepseek-flash 模型。"], // the reasoning is not shown
+    ],
+  );
   assert.match(items[1].tool!.input!, /"path": "a.txt"/);
-  assert.equal(words([{ type: "reasoning", text: "x" }, { type: "text", text: "y" }]), "y");
+  assert.equal(
+    words([
+      { type: "reasoning", text: "x" },
+      { type: "text", text: "y" },
+    ]),
+    "y",
+  );
 });
 
 test("a compressed session reads the same, and compressing a read one counts nothing twice", () => {
@@ -129,9 +179,19 @@ test("a forked session leaves its parent's history out", () => {
   const lines = [
     L({ type: "session", version: 4, id: "session-c", createdAt: T + 100, isSeeded: true }),
     // The parent's call, copied in before the seed's end.
-    L({ type: "assistant/message", seq: 1, time: T + 30, data: { turn: 1, step: 1, message: { content: [{ type: "text", text: "old" }] }, usage: { inputTokens: 500, outputTokens: 50 } } }),
+    L({
+      type: "assistant/message",
+      seq: 1,
+      time: T + 30,
+      data: { turn: 1, step: 1, message: { content: [{ type: "text", text: "old" }] }, usage: { inputTokens: 500, outputTokens: 50 } },
+    }),
     L({ type: "session/end-seed", seq: 2, time: T + 100, data: { inherited: true } }),
-    L({ type: "assistant/message", seq: 3, time: T + 200, data: { turn: 2, step: 1, message: { content: [{ type: "text", text: "new" }] }, usage: { inputTokens: 700, outputTokens: 7 } } }),
+    L({
+      type: "assistant/message",
+      seq: 3,
+      time: T + 200,
+      data: { turn: 2, step: 1, message: { content: [{ type: "text", text: "new" }] }, usage: { inputTokens: 700, outputTokens: 7 } },
+    }),
   ];
   writeFileSync(join(dir, "session.v4.jsonl"), lines.join("\n") + "\n");
   const db = openDb(":memory:");
@@ -163,17 +223,59 @@ test("the Platform balance: the Harness's sign-in, its wallets, granted ones onl
   assert.equal(creds.records["deepseek-account-platform/default"].payload.token, "tok-123");
   assert.equal(creds.records["deepseek-account-platform/default"].payload.issuer, "https://platform.deepseek.com");
 
-  const body = { code: 0, data: { biz_code: 0, biz_data: { normal_wallets: [{ currency: "CNY", balance: "12.50" }], bonus_wallets: [{ currency: "CNY", balance: "0" }, { currency: "USD", balance: "1e1" }] } } };
+  const body = {
+    code: 0,
+    data: {
+      biz_code: 0,
+      biz_data: {
+        normal_wallets: [{ currency: "CNY", balance: "12.50" }],
+        bonus_wallets: [
+          { currency: "CNY", balance: "0" },
+          { currency: "USD", balance: "1e1" },
+        ],
+      },
+    },
+  };
   assert.deepEqual(platformBalances(body), [
     { id: "normal:CNY", label: "Topped-up balance", amount: 12.5, currency: "CNY" },
     { id: "bonus:USD", label: "Granted balance", amount: 10, currency: "USD" },
   ]);
   assert.throws(() => platformBalances({ code: 40003 }), /no longer accepted/);
   // A CNY account: the Platform also lists an empty USD wallet, first.
-  const cny = { code: 0, data: { biz_code: 0, biz_data: { normal_wallets: [{ currency: "USD", balance: "0" }, { currency: "CNY", balance: "83.4993169" }], bonus_wallets: [{ currency: "CNY", balance: "0.98089824" }] } } };
-  assert.deepEqual(platformBalances(cny).map((b) => b.id), ["normal:CNY", "bonus:CNY"]);
-  const empty = { code: 0, data: { biz_code: 0, biz_data: { normal_wallets: [{ currency: "USD", balance: "0" }, { currency: "CNY", balance: "0" }], bonus_wallets: [] } } };
-  assert.deepEqual(platformBalances(empty).map((b) => b.id), ["normal:USD"]);
+  const cny = {
+    code: 0,
+    data: {
+      biz_code: 0,
+      biz_data: {
+        normal_wallets: [
+          { currency: "USD", balance: "0" },
+          { currency: "CNY", balance: "83.4993169" },
+        ],
+        bonus_wallets: [{ currency: "CNY", balance: "0.98089824" }],
+      },
+    },
+  };
+  assert.deepEqual(
+    platformBalances(cny).map((b) => b.id),
+    ["normal:CNY", "bonus:CNY"],
+  );
+  const empty = {
+    code: 0,
+    data: {
+      biz_code: 0,
+      biz_data: {
+        normal_wallets: [
+          { currency: "USD", balance: "0" },
+          { currency: "CNY", balance: "0" },
+        ],
+        bonus_wallets: [],
+      },
+    },
+  };
+  assert.deepEqual(
+    platformBalances(empty).map((b) => b.id),
+    ["normal:USD"],
+  );
 
   mkdirSync(join(root, "dsh"), { recursive: true });
   writeFileSync(join(root, "dsh", ".credentials.yaml"), yaml);

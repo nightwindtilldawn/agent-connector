@@ -198,7 +198,8 @@ export const grokBotQuota = (dir?: string): QuotaReader => ({
     // 1.1.0 and later write schema 3 (prepaid-balance fields added); earlier ones 2.
     const v = cacheValue(d, keyOf(account, "weekly-usage.cache"), [3, 2]);
     if (!v) return { ...base, windows: [], observedAt: null, error: "Grok Bot hasn't cached its quota yet; open Grok Bot to refresh it." };
-    if (v.kind !== "present" || v.selectedTeamId != null) return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };
+    if (v.kind !== "present" || v.selectedTeamId != null)
+      return { ...base, windows: [], observedAt: null, notice: "Grok Bot has no personal weekly limit for this account or team." };
     const now = Date.now();
     const observed = v.reading?.readAtMs;
     const fresh = typeof observed === "number" && observed <= now && now - observed < 86_400_000 && typeof v.expiresAtMs === "number" && v.expiresAtMs > now;
@@ -209,11 +210,27 @@ export const grokBotQuota = (dir?: string): QuotaReader => ({
     }
     const used = typeof u.percentUsed === "number" && Number.isFinite(u.percentUsed) ? clampPercent(u.percentUsed) : 0;
     const reset = typeof u.nextResetMs === "number" ? u.nextResetMs : null;
-    const windows = [{ id: "weekly", name: trial ? "Trial usage" : "Weekly usage", short: trial ? "Trial" : "Week", usedPercent: used, resetAt: reset, windowSeconds: trial ? null : 7 * 86400 }];
+    const windows = [
+      {
+        id: "weekly",
+        name: trial ? "Trial usage" : "Weekly usage",
+        short: trial ? "Trial" : "Week",
+        usedPercent: used,
+        resetAt: reset,
+        windowSeconds: trial ? null : 7 * 86400,
+      },
+    ];
     const cap = u.onDemand?.limitCents;
     const extra = u.onDemand?.usedCents;
     if (typeof cap === "number" && cap > 0 && typeof extra === "number") {
-      windows.push({ id: "extra", name: `Extra usage · $${(extra / 100).toFixed(2)} of $${(cap / 100).toFixed(2)}`, short: "Extra", usedPercent: clampPercent((extra / cap) * 100), resetAt: reset, windowSeconds: null });
+      windows.push({
+        id: "extra",
+        name: `Extra usage · $${(extra / 100).toFixed(2)} of $${(cap / 100).toFixed(2)}`,
+        short: "Extra",
+        usedPercent: clampPercent((extra / cap) * 100),
+        resetAt: reset,
+        windowSeconds: null,
+      });
     }
     const plan = [u.unifiedPlanName, u.grokPlanLabel].find((p) => typeof p === "string" && p && p !== "No plan");
     if (grokBotAccount(d) !== account) throw new Error("Grok Bot's account changed while reading its cache.");

@@ -166,7 +166,8 @@ test("a request answered in the terminal: its card goes and the hook ends withou
   const now = Date.now();
   const use = (id: string, input: object, at = now) =>
     JSON.stringify({ type: "assistant", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_use", id, name: "Bash", input }] } });
-  const result = (id: string) => JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+  const result = (id: string) =>
+    JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
   // An older identical call that was answered long ago must not count.
   writeFileSync(transcript, [use("old", bash.tool_input, now - 10 * 60_000), result("old"), use("t1", bash.tool_input)].join("\n") + "\n");
   assert.equal(answeredInTranscript(transcript, "Bash", bash.tool_input, now), false);
@@ -178,7 +179,9 @@ test("a request answered in the terminal: its card goes and the hook ends withou
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   try {
-    const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "claude"], { env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir } });
+    const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "claude"], {
+      env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
+    });
     let stdout = "";
     hook.stdout.on("data", (c) => (stdout += c));
     const exited = new Promise<number>((ok) => hook.on("exit", (code) => ok(code ?? -1)));
@@ -206,7 +209,7 @@ test("the same call made and settled moments before the request doesn't count as
   const { answeredInTranscript } = await import("../src/agents/claude-settled.ts");
   const transcript = join(root, "rewrite.jsonl");
   const now = Date.now();
-  const input = { file_path: "C:\work\hi.txt", content: "hi" };
+  const input = { file_path: "C:\\work\\hi.txt", content: "hi" };
   const use = (id: string, at: number) =>
     JSON.stringify({ type: "assistant", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_use", id, name: "Write", input }] } });
   const result = (id: string, at: number) =>

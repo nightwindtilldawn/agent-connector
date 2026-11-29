@@ -21,7 +21,11 @@ export function RequestCard({ request }: { request: PendingRequest }) {
     }
   };
   return (
-    <section className="card" role="group" aria-label={`${AGENTS[request.agent]?.name ?? request.agent} waits for you: ${request.kind === "question" ? "question" : request.kind === "plan" ? "plan" : request.toolName}, ${request.summary}`}>
+    <section
+      className="card"
+      role="group"
+      aria-label={`${AGENTS[request.agent]?.name ?? request.agent} waits for you: ${request.kind === "question" ? "question" : request.kind === "plan" ? "plan" : request.toolName}, ${request.summary}`}
+    >
       <div className="card-head">
         <AgentLogo agent={request.agent} size={16} />
         <span className="card-kind">{request.kind === "question" ? "Question" : request.kind === "plan" ? "Plan" : request.toolName}</span>
@@ -57,22 +61,40 @@ function Permission({ request, busy, send }: Props) {
       {request.detail && <pre className="card-detail">{request.detail}</pre>}
       {replying ? (
         <div className="card-reply">
-          <input autoFocus aria-label="Reason for denying" placeholder={`Tell ${AGENTS[request.agent]?.short ?? "the agent"} why, or what to do instead (optional)`} value={message} onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && send({ kind: "deny", message })} />
-          <button disabled={busy} className="danger" onClick={() => send({ kind: "deny", message })}>Deny</button>
-          <button disabled={busy} onClick={() => setReplying(false)}>Back</button>
+          <input
+            autoFocus
+            aria-label="Reason for denying"
+            placeholder={`Tell ${AGENTS[request.agent]?.short ?? "the agent"} why, or what to do instead (optional)`}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && send({ kind: "deny", message })}
+          />
+          <button disabled={busy} className="danger" onClick={() => send({ kind: "deny", message })}>
+            Deny
+          </button>
+          <button disabled={busy} onClick={() => setReplying(false)}>
+            Back
+          </button>
         </div>
       ) : (
         <div className="card-actions">
-          <button disabled={busy} className="deny" onClick={() => send({ kind: "deny" })}>Deny</button>
-          {DENY_WITH_WORDS.has(request.agent) && <button disabled={busy} onClick={() => setReplying(true)}>Deny with reply…</button>}
+          <button disabled={busy} className="deny" onClick={() => send({ kind: "deny" })}>
+            Deny
+          </button>
+          {DENY_WITH_WORDS.has(request.agent) && (
+            <button disabled={busy} onClick={() => setReplying(true)}>
+              Deny with reply…
+            </button>
+          )}
           <span className="spacer" />
           {request.alwaysRule && (
             <button disabled={busy} onClick={() => send({ kind: "always" })} title={`Adds the rule ${request.alwaysRule}`}>
               Always allow <code>{request.alwaysRule}</code>
             </button>
           )}
-          <button disabled={busy} className="primary" onClick={() => send({ kind: "allow" })}>Allow once</button>
+          <button disabled={busy} className="primary" onClick={() => send({ kind: "allow" })}>
+            Allow once
+          </button>
         </div>
       )}
     </>
@@ -97,26 +119,42 @@ function Questions({ request, busy, send }: Props) {
           </legend>
           {q.options.map((o) => (
             <label key={o.label} className="option">
-              <input type={q.multiSelect ? "checkbox" : "radio"} name={q.question} checked={picked[q.question]?.includes(o.label) ?? false}
-                onChange={() => toggle(q.question, o.label, q.multiSelect)} />
+              <input
+                type={q.multiSelect ? "checkbox" : "radio"}
+                name={q.question}
+                checked={picked[q.question]?.includes(o.label) ?? false}
+                onChange={() => toggle(q.question, o.label, q.multiSelect)}
+              />
               <span>
                 <strong>{o.label}</strong>
                 {o.description && <span className="muted"> — {o.description}</span>}
               </span>
             </label>
           ))}
-          <input className="other" aria-label={`Other answer to: ${q.question}`} placeholder={q.options.length ? "Other answer (optional)" : "Your answer"} value={custom[q.question] ?? ""}
-            onChange={(e) => setCustom((c) => ({ ...c, [q.question]: e.target.value }))} />
+          <input
+            className="other"
+            aria-label={`Other answer to: ${q.question}`}
+            placeholder={q.options.length ? "Other answer (optional)" : "Your answer"}
+            value={custom[q.question] ?? ""}
+            onChange={(e) => setCustom((c) => ({ ...c, [q.question]: e.target.value }))}
+          />
         </fieldset>
       ))}
       <div className="card-actions">
-        <button disabled={busy} onClick={() => send({ kind: "deny", message: "The user chose not to answer." })}>Skip</button>
+        <button disabled={busy} onClick={() => send({ kind: "deny", message: "The user chose not to answer." })}>
+          Skip
+        </button>
         <span className="spacer" />
-        <button disabled={busy || !complete} className="primary"
-          onClick={() => send({
-            kind: "answer",
-            answers: Object.fromEntries(request.questions.map((q) => [q.question, { selected: picked[q.question] ?? [], custom: custom[q.question] }])),
-          })}>
+        <button
+          disabled={busy || !complete}
+          className="primary"
+          onClick={() =>
+            send({
+              kind: "answer",
+              answers: Object.fromEntries(request.questions.map((q) => [q.question, { selected: picked[q.question] ?? [], custom: custom[q.question] }])),
+            })
+          }
+        >
           Send answers
         </button>
       </div>
@@ -130,13 +168,24 @@ function Plan({ request, busy, send }: Props) {
     <>
       <pre className="card-detail plan">{request.plan}</pre>
       <div className="card-reply">
-        <input aria-label="Feedback for the plan" placeholder="Feedback to keep planning (optional)" value={feedback} onChange={(e) => setFeedback(e.target.value)} />
-        <button disabled={busy} onClick={() => send({ kind: "keep_planning", message: feedback })}>Keep planning</button>
+        <input
+          aria-label="Feedback for the plan"
+          placeholder="Feedback to keep planning (optional)"
+          value={feedback}
+          onChange={(e) => setFeedback(e.target.value)}
+        />
+        <button disabled={busy} onClick={() => send({ kind: "keep_planning", message: feedback })}>
+          Keep planning
+        </button>
       </div>
       <div className="card-actions">
         <span className="spacer" />
-        <button disabled={busy} onClick={() => send({ kind: "approve_plan", acceptEdits: true })}>Approve and auto-accept edits</button>
-        <button disabled={busy} className="primary" onClick={() => send({ kind: "approve_plan" })}>Approve</button>
+        <button disabled={busy} onClick={() => send({ kind: "approve_plan", acceptEdits: true })}>
+          Approve and auto-accept edits
+        </button>
+        <button disabled={busy} className="primary" onClick={() => send({ kind: "approve_plan" })}>
+          Approve
+        </button>
       </div>
     </>
   );

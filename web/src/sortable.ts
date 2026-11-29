@@ -105,7 +105,8 @@ export function sortGesture(e: ReactPointerEvent, id: string, o: SortOptions) {
     if (!active) return;
     if (scroller) {
       const r = scroller.getBoundingClientRect();
-      const speed = lastY < r.top + EDGE_PX ? -Math.ceil((r.top + EDGE_PX - lastY) / 4) : lastY > r.bottom - EDGE_PX ? Math.ceil((lastY - (r.bottom - EDGE_PX)) / 4) : 0;
+      const speed =
+        lastY < r.top + EDGE_PX ? -Math.ceil((r.top + EDGE_PX - lastY) / 4) : lastY > r.bottom - EDGE_PX ? Math.ceil((lastY - (r.bottom - EDGE_PX)) / 4) : 0;
       if (speed) scroller.scrollTop += speed;
     }
     layout();

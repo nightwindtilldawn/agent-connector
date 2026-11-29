@@ -27,7 +27,12 @@ export function codexExecutable(): string | null {
   appCodex = null;
   const run = spawnSync(
     "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", "(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation"],
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation",
+    ],
     { encoding: "utf8", windowsHide: true, timeout: 15_000 },
   );
   const folder = run.status === 0 ? run.stdout.trim() : "";

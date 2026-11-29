@@ -65,15 +65,17 @@ function patchText(input: string): string | undefined {
 }
 
 function patchDiff(patch: string, exact: boolean): EditDiff {
-  const lines: DiffLine[] = patch.split("\n").map((l) =>
-    l.startsWith("***") || l.startsWith("@@") || l.startsWith("+++") || l.startsWith("---")
-      ? { kind: "head", text: l }
-      : l.startsWith("+")
-        ? { kind: "add", text: l.slice(1) }
-        : l.startsWith("-")
-          ? { kind: "del", text: l.slice(1) }
-          : { kind: "ctx", text: l.startsWith(" ") ? l.slice(1) : l },
-  );
+  const lines: DiffLine[] = patch
+    .split("\n")
+    .map((l) =>
+      l.startsWith("***") || l.startsWith("@@") || l.startsWith("+++") || l.startsWith("---")
+        ? { kind: "head", text: l }
+        : l.startsWith("+")
+          ? { kind: "add", text: l.slice(1) }
+          : l.startsWith("-")
+            ? { kind: "del", text: l.slice(1) }
+            : { kind: "ctx", text: l.startsWith(" ") ? l.slice(1) : l },
+    );
   return exact ? { lines, ...count(lines) } : { lines };
 }
 

@@ -190,7 +190,18 @@ const ERROR = (
 );
 function Icon({ category, error }: { category: Category; error?: boolean }) {
   return (
-    <svg className={`t-icon ${error ? "error" : ""}`} width="14" height="14" viewBox="0 0 22 22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      className={`t-icon ${error ? "error" : ""}`}
+      width="14"
+      height="14"
+      viewBox="0 0 22 22"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       {error ? ERROR : PATHS[category]}
     </svg>
   );
@@ -249,7 +260,13 @@ function StepRow({ step, mode, d }: { step: Step; mode: DisplayMode; d: Disclosu
   const target = mode === "raw" ? (tool.input ?? "").split("\n")[0].slice(0, 200) : step.view.target;
   return (
     <div className={`t-step ${open ? "open" : ""} ${step.failed ? "failed" : ""}`}>
-      <button type="button" className={`t-row ${step.pending ? "pending" : ""}`} aria-expanded={open} onClick={() => d.toggle(id, byDefault)} title={step.view.detail ?? step.view.path}>
+      <button
+        type="button"
+        className={`t-row ${step.pending ? "pending" : ""}`}
+        aria-expanded={open}
+        onClick={() => d.toggle(id, byDefault)}
+        title={step.view.detail ?? step.view.path}
+      >
         <Icon category={step.view.category} error={step.failed} />
         <span className="t-label">{label}</span>
         {target && <span className="t-target">{target}</span>}
@@ -298,7 +315,10 @@ function Changes({ node, d }: { node: Extract<Node, { kind: "changes" }>; d: Dis
   const n = node.files.length;
   return (
     <section className="t-changes partial" aria-label={`Observed file changes, partial: ${n} file${n === 1 ? "" : "s"}`}>
-      <div className="t-changes-head" title="From this turn's edit tool calls. Files changed by commands or scripts aren't included, so this list may be incomplete.">
+      <div
+        className="t-changes-head"
+        title="From this turn's edit tool calls. Files changed by commands or scripts aren't included, so this list may be incomplete."
+      >
         <Icon category="edit" />
         <span>Observed file changes</span>
         <span className="t-badge">partial</span>
@@ -317,7 +337,15 @@ function Changes({ node, d }: { node: Extract<Node, { kind: "changes" }>; d: Dis
             </button>
             {open && (
               <div className="t-panel">
-                {lines.length ? <DiffView lines={lines} /> : f.steps.map((s) => <pre key={s.item.id} className="t-pre">{s.item.tool!.input}</pre>)}
+                {lines.length ? (
+                  <DiffView lines={lines} />
+                ) : (
+                  f.steps.map((s) => (
+                    <pre key={s.item.id} className="t-pre">
+                      {s.item.tool!.input}
+                    </pre>
+                  ))
+                )}
                 <div className="t-meta">{f.path}</div>
               </div>
             )}
@@ -334,9 +362,17 @@ const STATUS: Record<MeasuredFile["status"], string> = { A: "Added", M: "Modifie
 function PatchView({ file }: { file: MeasuredFile }) {
   if (file.binary) return <p className="t-note">Binary file: no line diff.</p>;
   if (!file.patch) return <p className="t-note">{file.clipped ? "Diff too large to keep." : "No text changes (e.g. permissions only)."}</p>;
-  const lines: DiffLine[] = file.patch.split("\n").map((l) =>
-    l.startsWith("@@") || l.startsWith("\\") ? { kind: "head", text: l } : l.startsWith("+") ? { kind: "add", text: l.slice(1) } : l.startsWith("-") ? { kind: "del", text: l.slice(1) } : { kind: "ctx", text: l.slice(1) },
-  );
+  const lines: DiffLine[] = file.patch
+    .split("\n")
+    .map((l) =>
+      l.startsWith("@@") || l.startsWith("\\")
+        ? { kind: "head", text: l }
+        : l.startsWith("+")
+          ? { kind: "add", text: l.slice(1) }
+          : l.startsWith("-")
+            ? { kind: "del", text: l.slice(1) }
+            : { kind: "ctx", text: l.slice(1) },
+    );
   return (
     <>
       <DiffView lines={lines} />
@@ -349,7 +385,13 @@ function MeasuredRow({ id, file, showCounts, d }: { id: string; file: MeasuredFi
   const open = d.isOpen(id, false);
   return (
     <div className={`t-step ${open ? "open" : ""}`}>
-      <button type="button" className="t-row" aria-expanded={open} onClick={() => d.toggle(id, false)} title={file.old ? `${file.old} → ${file.path}` : file.path}>
+      <button
+        type="button"
+        className="t-row"
+        aria-expanded={open}
+        onClick={() => d.toggle(id, false)}
+        title={file.old ? `${file.old} → ${file.path}` : file.path}
+      >
         <span className={`t-status s-${file.status}`} title={STATUS[file.status]} aria-label={STATUS[file.status]}>
           {file.status}
         </span>
@@ -432,7 +474,19 @@ function Counts({ text }: { text: string }) {
   );
 }
 
-export function Transcript({ items, live, mode, d, measured }: { items: ConversationItem[]; live: boolean; mode: DisplayMode; d: Disclosure; measured?: TurnChanges[] }) {
+export function Transcript({
+  items,
+  live,
+  mode,
+  d,
+  measured,
+}: {
+  items: ConversationItem[];
+  live: boolean;
+  mode: DisplayMode;
+  d: Disclosure;
+  measured?: TurnChanges[];
+}) {
   return (
     <>
       {nodesOf(items, live, mode, measured).map((n) => {

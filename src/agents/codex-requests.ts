@@ -27,15 +27,15 @@ const TOOL_KINDS: Record<string, string> = {
 };
 
 /** A command Codex may send as an argument list. */
-const commandOf = (input: any): string | undefined =>
-  Array.isArray(input?.command) ? input.command.map(String).join(" ") : str(input?.command);
+const commandOf = (input: any): string | undefined => (Array.isArray(input?.command) ? input.command.map(String).join(" ") : str(input?.command));
 
 /** What `request_permissions` asks for, a line each: network, and each folder with its access. */
 function requestedPermissions(p: any): string | undefined {
   const lines: string[] = [];
   if (p?.network?.enabled === true) lines.push("network: on");
   const files = p?.file_system ?? {};
-  for (const access of ["read", "write"]) for (const path of Array.isArray(files[access]) ? files[access] : []) if (typeof path === "string") lines.push(`${access}: ${path}`);
+  for (const access of ["read", "write"])
+    for (const path of Array.isArray(files[access]) ? files[access] : []) if (typeof path === "string") lines.push(`${access}: ${path}`);
   for (const e of Array.isArray(files.entries) ? files.entries : []) {
     const path = typeof e?.path === "string" ? e.path : typeof e?.path?.path === "string" ? e.path.path : JSON.stringify(e?.path);
     lines.push(`${e?.access ?? "access"}: ${path}`);
@@ -49,11 +49,16 @@ export function parseCodexRequest(payload: any): ParsedRequest | undefined {
   const input = payload?.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
   const command = commandOf(input);
   // Read as Claude Code's, with the tool's common name and a text command.
-  const parsed = parseClaudeRequest({ ...payload, tool_name: tool || "Tool", tool_input: command && tool === "Bash" ? { ...input, command } : input, permission_suggestions: [] });
+  const parsed = parseClaudeRequest({
+    ...payload,
+    tool_name: tool || "Tool",
+    tool_input: command && tool === "Bash" ? { ...input, command } : input,
+    permission_suggestions: [],
+  });
   if (!parsed) return undefined;
   if (tool === "apply_patch") {
     parsed.summary = str(input.description) ?? "Apply file changes";
-    parsed.detail = command ?? str(input.patch) ?? str(input.input) ? cap(command ?? str(input.patch) ?? str(input.input)!) : parsed.detail;
+    parsed.detail = (command ?? str(input.patch) ?? str(input.input)) ? cap(command ?? str(input.patch) ?? str(input.input)!) : parsed.detail;
   } else if (tool === "request_permissions") {
     parsed.summary = str(input.reason) ?? "Extra permissions";
     parsed.detail = requestedPermissions(input.permissions) ?? parsed.detail;

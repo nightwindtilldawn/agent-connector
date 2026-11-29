@@ -78,8 +78,7 @@ function usePrefs() {
     [],
   );
   const setSession = useCallback(
-    (key: string, change: Partial<SessionPref>) =>
-      setPrefs((p) => ({ ...p, sessions: { ...p.sessions, [key]: { ...p.sessions[key], ...change } } })),
+    (key: string, change: Partial<SessionPref>) => setPrefs((p) => ({ ...p, sessions: { ...p.sessions, [key]: { ...p.sessions[key], ...change } } })),
     [],
   );
   return { prefs, setPrefs, setBar, setSession };
@@ -235,7 +234,8 @@ function RenameField({ initial, label, onDone }: { initial: string; label: strin
       onFocus={(e) => e.target.select()}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "Enter") finish(value.trim() || null); // empty: the old name stays
+        if (e.key === "Enter")
+          finish(value.trim() || null); // empty: the old name stays
         else if (e.key === "Escape") finish(null);
       }}
       onBlur={() => finish(value.trim() || null)}
@@ -265,7 +265,10 @@ interface RowProps {
 function Row({ s, name, active, onSelect, onKeyDown, edit, onPointerDown }: RowProps) {
   const renaming = !!edit?.renaming;
   const original = s.title ?? "Untitled session";
-  const tip = [name !== original ? `${name} (${original})` : name, `${AGENTS[s.agent]?.name ?? s.agent} · ${STATE_LABEL[s.state]} · ${timeAgo(s.updatedAt)} · ${formatTokens(s.tokens.total)} tokens`].join("\n");
+  const tip = [
+    name !== original ? `${name} (${original})` : name,
+    `${AGENTS[s.agent]?.name ?? s.agent} · ${STATE_LABEL[s.state]} · ${timeAgo(s.updatedAt)} · ${formatTokens(s.tokens.total)} tokens`,
+  ].join("\n");
   return (
     <div data-key={s.key} data-sort-id={s.key} className={`row-wrap ${active ? "active" : ""}`} onPointerDown={renaming ? undefined : onPointerDown}>
       {onPointerDown && !renaming && (
@@ -353,19 +356,14 @@ export function Sidebar({
     if (missing.length) setPrefs((p) => ({ ...p, order: [...p.order, ...missing.filter((id) => !p.order.includes(id))] }));
   }, [known, prefs.order, setPrefs]);
 
-  const visible = useCallback(
-    (s: Session) => !prefs.sessions[s.key]?.hidden && !prefs.bars[projectName(s.cwd)]?.hidden,
-    [prefs.sessions, prefs.bars],
-  );
+  const visible = useCallback((s: Session) => !prefs.sessions[s.key]?.hidden && !prefs.bars[projectName(s.cwd)]?.hidden, [prefs.sessions, prefs.bars]);
 
   const bars: Bar[] = useMemo(() => {
     const order = [...prefs.order, ...known.filter((id) => !prefs.order.includes(id))];
     return order
       .filter((id) => all.has(id) && !prefs.bars[id]?.hidden)
       .map((id) => {
-        const list = inOrder(all.get(id)!, prefs.bars[id]?.order).filter(
-          (s) => !prefs.sessions[s.key]?.hidden && (!onlyOpen || s.state !== "closed"),
-        );
+        const list = inOrder(all.get(id)!, prefs.bars[id]?.order).filter((s) => !prefs.sessions[s.key]?.hidden && (!onlyOpen || s.state !== "closed"));
         return { id, name: prefs.bars[id]?.name ?? id, sessions: list, agents: [...new Set(list.map((s) => s.agent))], folded: !!prefs.bars[id]?.folded };
       })
       .filter((b) => b.sessions.length);
@@ -760,7 +758,15 @@ function ResizeHandle({ width, onWidth }: { width: number; onWidth: (w: number) 
       onDoubleClick={() => onWidth(WIDTH.reset)}
       onKeyDown={(e) => {
         const to =
-          e.key === "ArrowLeft" ? width - WIDTH.step : e.key === "ArrowRight" ? width + WIDTH.step : e.key === "Home" ? WIDTH.min : e.key === "End" ? WIDTH.max : null;
+          e.key === "ArrowLeft"
+            ? width - WIDTH.step
+            : e.key === "ArrowRight"
+              ? width + WIDTH.step
+              : e.key === "Home"
+                ? WIDTH.min
+                : e.key === "End"
+                  ? WIDTH.max
+                  : null;
         if (to === null) return;
         e.preventDefault();
         onWidth(to);

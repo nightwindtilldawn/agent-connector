@@ -27,13 +27,36 @@ const L = (o: object) => JSON.stringify(o);
 const THREAD = "01a224c0-6004-76d0-a065-9820961364b9";
 const iso = (ms: number) => new Date(ms).toISOString();
 
-const meta = (at: number) => L({ timestamp: iso(at), type: "session_meta", payload: { id: THREAD, timestamp: iso(at), cwd: "C:\\work", originator: "Codex Desktop" } });
+const meta = (at: number) =>
+  L({ timestamp: iso(at), type: "session_meta", payload: { id: THREAD, timestamp: iso(at), cwd: "C:\\work", originator: "Codex Desktop" } });
 const ask = (at: number, call: string, questions: object[], turn = "turn-1") =>
-  L({ timestamp: iso(at), type: "event_msg", payload: { type: "item_completed", thread_id: THREAD, turn_id: turn, item: { type: "AgentMessage", id: call, content: [], phase: "final_answer", delivery: "async", questions } } });
+  L({
+    timestamp: iso(at),
+    type: "event_msg",
+    payload: {
+      type: "item_completed",
+      thread_id: THREAD,
+      turn_id: turn,
+      item: { type: "AgentMessage", id: call, content: [], phase: "final_answer", delivery: "async", questions },
+    },
+  });
 const said = (at: number, text: string) =>
-  L({ timestamp: iso(at), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }], internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] } } });
+  L({
+    timestamp: iso(at),
+    type: "response_item",
+    payload: {
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text }],
+      internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] },
+    },
+  });
 const context = (at: number) =>
-  L({ timestamp: iso(at), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>…</environment_context>" }] } });
+  L({
+    timestamp: iso(at),
+    type: "response_item",
+    payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>…</environment_context>" }] },
+  });
 
 test("a question is open until the person's next message, and context doesn't close it", () => {
   const t = 1795935900000;
@@ -41,11 +64,17 @@ test("a question is open until the person's next message, and context doesn't cl
     meta(t),
     ask(t + 1, "call_a", [{ title: "May I create hi.txt?", options: ["Yes", "No"] }]),
     said(t + 2, "create hi.txt"),
-    ask(t + 3, "call_b", [{ title: "Create hi.txt?", options: ["Yes, create it", "No"] }, { title: "Anything to put in it?", options: null }]),
+    ask(t + 3, "call_b", [
+      { title: "Create hi.txt?", options: ["Yes, create it", "No"] },
+      { title: "Anything to put in it?", options: null },
+    ]),
     context(t + 4),
   ].join("\n");
   const open = openQuestions(text);
-  assert.deepEqual(open.map((a) => a.callId), ["call_b"]);
+  assert.deepEqual(
+    open.map((a) => a.callId),
+    ["call_b"],
+  );
   assert.deepEqual(open[0].questions, [
     { title: "Create hi.txt?", options: ["Yes, create it", "No"] },
     { title: "Anything to put in it?", options: [] },
@@ -151,7 +180,8 @@ test("cards follow the log: shown, answered here, answered in Codex, skipped, fa
 });
 
 test("the conversation shows a question reply as the questions and answers", () => {
-  const text = '<send_user_message_question_reply>\n[{"questionItemId":"[\\"request_user_input_async\\",\\"c\\",0]","question":"Push it?","answer":"Yes"}]\n</send_user_message_question_reply>\n';
+  const text =
+    '<send_user_message_question_reply>\n[{"questionItemId":"[\\"request_user_input_async\\",\\"c\\",0]","question":"Push it?","answer":"Yes"}]\n</send_user_message_question_reply>\n';
   const rows = codex.items!(JSON.parse(said(0, text)), 0);
   assert.equal(rows[0].text, "Push it?\n→ Yes");
 });

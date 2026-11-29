@@ -15,8 +15,7 @@ const quotaName = (agent: string) => QUOTA_NAMES[agent]?.name ?? AGENTS[agent]?.
 const quotaShort = (agent: string) => QUOTA_NAMES[agent]?.short ?? AGENTS[agent]?.short ?? agent;
 
 /** "¥12.34", "$5.00". */
-export const money = (amount: number, currency: string) =>
-  (currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `) + amount.toFixed(2);
+export const money = (amount: number, currency: string) => (currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `) + amount.toFixed(2);
 
 const level = (p: number) => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
 
@@ -64,17 +63,22 @@ export function LimitChips({ quotas }: { quotas: QuotaReading[] }) {
           >
             <span className="limit-agent">{quotaShort(q.agent)}</span>
             {/* The first funded balance (an empty wallet in another currency can come first). */}
-            {[q.balances?.find((b) => b.amount > 0) ?? q.balances?.[0]].filter((b) => b !== undefined).map((b) => (
-              <span key={b.id} className="limit-mini balance">
-                {money(b.amount, b.currency)}
-              </span>
-            ))}
+            {[q.balances?.find((b) => b.amount > 0) ?? q.balances?.[0]]
+              .filter((b) => b !== undefined)
+              .map((b) => (
+                <span key={b.id} className="limit-mini balance">
+                  {money(b.amount, b.currency)}
+                </span>
+              ))}
             {/* A product's share of a total stays in the panel; the chip shows totals. */}
-            {q.windows.filter((w) => !w.id.startsWith("product:")).slice(0, 2).map((w) => (
-              <span key={w.id} className={`limit-mini ${level(w.usedPercent)}`}>
-                {w.short} {Math.round(w.usedPercent)}%
-              </span>
-            ))}
+            {q.windows
+              .filter((w) => !w.id.startsWith("product:"))
+              .slice(0, 2)
+              .map((w) => (
+                <span key={w.id} className={`limit-mini ${level(w.usedPercent)}`}>
+                  {w.short} {Math.round(w.usedPercent)}%
+                </span>
+              ))}
           </span>
         ))}
     </>

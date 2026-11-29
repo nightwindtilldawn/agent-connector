@@ -58,9 +58,34 @@ const human = (name: string) => {
 };
 
 /** Commands that run a test suite or a check (so they read as tests, not just commands). */
-const TEST = /(^|[\s;&|])(npm|pnpm|yarn|bun)( run)? (test|typecheck|lint)\b|\b(pytest|vitest|jest|mocha|playwright test|cargo test|go test|dotnet test|node --test|tsc( |$)|tsc -p)/i;
-const COMMAND = new Set(["bash", "shell", "local_shell", "exec_command", "powershell", "pwsh", "run_command", "run_shell_command", "execute", "killshell", "bashoutput"]);
-const EDIT = new Set(["edit", "write", "multiedit", "notebookedit", "apply_patch", "str_replace", "write_file", "create", "replace", "edit_file", "search_replace"]);
+const TEST =
+  /(^|[\s;&|])(npm|pnpm|yarn|bun)( run)? (test|typecheck|lint)\b|\b(pytest|vitest|jest|mocha|playwright test|cargo test|go test|dotnet test|node --test|tsc( |$)|tsc -p)/i;
+const COMMAND = new Set([
+  "bash",
+  "shell",
+  "local_shell",
+  "exec_command",
+  "powershell",
+  "pwsh",
+  "run_command",
+  "run_shell_command",
+  "execute",
+  "killshell",
+  "bashoutput",
+]);
+const EDIT = new Set([
+  "edit",
+  "write",
+  "multiedit",
+  "notebookedit",
+  "apply_patch",
+  "str_replace",
+  "write_file",
+  "create",
+  "replace",
+  "edit_file",
+  "search_replace",
+]);
 const READ = new Set(["read", "read_file", "view", "cat", "notebookread"]);
 const SEARCH = new Set(["grep", "glob", "search", "codebase_search", "file_search", "list_dir", "ls", "find", "grep_search", "search_file_content"]);
 const WEB = new Set(["webfetch", "web_fetch", "websearch", "web_search", "fetch", "fetchurl"]);
@@ -93,7 +118,9 @@ function browserTool(tool: string, input: any): ToolView {
   const host = hostOf(str(input?.url));
   switch (tool) {
     case "navigate":
-      return str(input?.url) === "back" || str(input?.url) === "forward" ? { category: "browser", label: `Go ${input.url}` } : { category: "browser", label: "Navigate to page", target: host };
+      return str(input?.url) === "back" || str(input?.url) === "forward"
+        ? { category: "browser", label: `Go ${input.url}` }
+        : { category: "browser", label: "Navigate to page", target: host };
     case "tabs_context_mcp":
       return { category: "browser", label: "Get browser tabs" };
     case "tabs_create_mcp":
@@ -104,7 +131,19 @@ function browserTool(tool: string, input: any): ToolView {
       return { category: "browser", label: "Execute JavaScript" };
     case "computer": {
       const action = str(input?.action);
-      const what: Record<string, string> = { screenshot: "Take a screenshot", zoom: "Zoom into the page", left_click: "Click", double_click: "Double-click", right_click: "Right-click", type: "Type text", key: "Press a key", scroll: "Scroll", hover: "Hover", left_click_drag: "Drag", wait: "Wait" };
+      const what: Record<string, string> = {
+        screenshot: "Take a screenshot",
+        zoom: "Zoom into the page",
+        left_click: "Click",
+        double_click: "Double-click",
+        right_click: "Right-click",
+        type: "Type text",
+        key: "Press a key",
+        scroll: "Scroll",
+        hover: "Hover",
+        left_click_drag: "Drag",
+        wait: "Wait",
+      };
       return { category: "browser", label: "Browser interaction", target: action ? (what[action] ?? human(action)) : undefined };
     }
     case "read_page":
@@ -149,12 +188,17 @@ export function viewTool(name: string, input?: string): ToolView {
   }
   const t = tool.toLowerCase();
   const path = str(value?.file_path) ?? str(value?.notebook_path) ?? str(value?.path) ?? str(value?.target_file) ?? str(value?.file);
-  const command = Array.isArray(value?.command) ? value.command.join(" ") : str(value?.command) ?? str(value?.cmd);
+  const command = Array.isArray(value?.command) ? value.command.join(" ") : (str(value?.command) ?? str(value?.cmd));
 
   if (COMMAND.has(t)) {
     const line = command ? firstLine(command) : undefined;
     const test = !!line && TEST.test(line);
-    return { category: test ? "test" : "command", label: test ? "Ran tests" : "Ran", target: line ?? (str(value?.description) ? undefined : "a command"), detail: str(value?.description) };
+    return {
+      category: test ? "test" : "command",
+      label: test ? "Ran tests" : "Ran",
+      target: line ?? (str(value?.description) ? undefined : "a command"),
+      detail: str(value?.description),
+    };
   }
   if (EDIT.has(t)) {
     // Codex's patches name their files inside.
@@ -176,8 +220,14 @@ export function viewTool(name: string, input?: string): ToolView {
     if (t.includes("search")) return { category: "web", label: "Searched the web for", target: str(value?.query) };
     return { category: "web", label: "Fetched", target: hostOf(str(value?.url)) ?? "a page" };
   }
-  if (ASK.has(t)) return { category: "question", label: "Asked you a question", target: str(value?.questions?.[0]?.question) ?? str(value?.questions?.[0]?.title) };
-  if (AGENT.has(t)) return { category: "agent", label: t === "skill" ? `Use skill${str(value?.skill) ? ` ${value.skill}` : ""}` : "Run a subagent", target: str(value?.description) };
+  if (ASK.has(t))
+    return { category: "question", label: "Asked you a question", target: str(value?.questions?.[0]?.question) ?? str(value?.questions?.[0]?.title) };
+  if (AGENT.has(t))
+    return {
+      category: "agent",
+      label: t === "skill" ? `Use skill${str(value?.skill) ? ` ${value.skill}` : ""}` : "Run a subagent",
+      target: str(value?.description),
+    };
   if (WAIT.has(t)) return { category: "wait", label: t === "sleep" ? "Wait" : "Wait for output" };
   if (t === "toolsearch") return { category: "other", label: "Load tools" };
   if (t === "todowrite" || t === "update_plan") return { category: "other", label: "Update the plan" };
@@ -218,7 +268,17 @@ export function summarize(views: ToolView[]): string {
     const n = c === "edit" || c === "read" ? files.get(c)?.size || counts.get(c)! : counts.get(c)!;
     const [verb, one, many] = NOUN[c];
     const words =
-      c === "browser" ? `Browser verification · ${n} ${n === 1 ? one : many}` : c === "web" ? `${verb} · ${n} ${n === 1 ? one : many}` : c === "search" ? (n > 1 ? `Searched ${n} times` : "Searched project") : c === "wait" ? `${verb}${n > 1 ? ` ${n} ${many}` : ""}` : `${verb} ${n} ${n === 1 ? one : many}`;
+      c === "browser"
+        ? `Browser verification · ${n} ${n === 1 ? one : many}`
+        : c === "web"
+          ? `${verb} · ${n} ${n === 1 ? one : many}`
+          : c === "search"
+            ? n > 1
+              ? `Searched ${n} times`
+              : "Searched project"
+            : c === "wait"
+              ? `${verb}${n > 1 ? ` ${n} ${many}` : ""}`
+              : `${verb} ${n} ${n === 1 ? one : many}`;
     return i === 0 ? words : words[0].toLowerCase() + words.slice(1);
   });
   return parts.join(", ");
@@ -231,5 +291,13 @@ export function summarize(views: ToolView[]): string {
 export function failed(result?: string): boolean {
   if (!result) return false;
   const head = result.trimStart().slice(0, 200).toLowerCase();
-  return head.startsWith("<tool_use_error>") || head.startsWith("error:") || head.startsWith("error ") || head.includes("aborted by user") || head.startsWith("the user doesn't want to proceed") || head.includes("permission denied") || /exit code [1-9]/.test(head);
+  return (
+    head.startsWith("<tool_use_error>") ||
+    head.startsWith("error:") ||
+    head.startsWith("error ") ||
+    head.includes("aborted by user") ||
+    head.startsWith("the user doesn't want to proceed") ||
+    head.includes("permission denied") ||
+    /exit code [1-9]/.test(head)
+  );
 }
