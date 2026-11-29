@@ -13,12 +13,50 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
-- **Stage 5: screen-edge HUD** (Electron): the always-visible strip at the edge of the screen showing who is
-  working, who is waiting, and the limits.
+- **Stage 5: screen-edge HUD** (Electron). After Codex question cards ship, start with an always-visible
+  strip that shows which agents are waiting for your input while you work in other apps. Select a waiting
+  session to open its conversation in the workbench. Add running status and usage limits in a later pass.
 - **Stage 6: statistics**: token use over time, by agent and model.
 - **Stage 7: MCP messaging** between agents.
-- **Codex questions**: show Codex's yes/no questions (its `request_user_input` tool) as cards; needs a live
-  connection to the Codex app's own channel.
+
+## [0.2.2] - 2026-11-29
+
+### Added
+
+- **Codex questions as cards.** When Codex asks you something (the Codex app's `request_user_input_async` tool),
+  the question and its choices show as a card, with a box for your own answer. The answer goes back the way
+  the Codex app sends one, queued as the thread's next message, so Codex reads it as that question's answer; a
+  turn still running takes it once it ends. The card goes away when Codex's log shows the answer, or any other
+  message from you. **Skip** just dismisses the card. If the answer can't be sent, the card comes back. Read from
+  Codex's session logs, so no connection to the Codex app is needed (this build of the app opens no
+  `codex-ipc` pipe). Questions over a day old aren't shown.
+- In the conversation, a Codex question reply reads as each question and its answer, not the raw reply.
+
+### Changed
+
+- **A cleaner reply box.** One surface, 52px tall for a line, with a single quiet border that darkens on focus; the
+  blue ring inside the field, and the glow around it, are gone. The field grows to 240px for longer messages,
+  with the send button at the bottom right. The send button is muted until there is something to send, then
+  high-contrast. While the agent works, the field says "Queue a follow-up…", and a quiet line under it says
+  the message waits for the turn to end (only for agents that hold it). How the last reply stands shows on
+  that same line, which keeps its height, so nothing jumps.
+- **"Open in {app}"** is the same small, muted action with an external-link icon everywhere it appears, under
+  the reply box and in the ended, offline and read-only bars. The app's name now comes from the engine with
+  each session (`openIn`, from `src/open-app.ts`), so adding an app is one entry there, not a change to the page.
+
+### Fixed
+
+- **The reply box's caret could sit above its placeholder.** The field's height was measured only when its text
+  changed, so after the field got narrower (a window resize, the sidebar, the column width) it could stay
+  shorter than its text, and Chrome counts a wrapped placeholder too. The field then scrolled inside itself,
+  moving the caret away from the placeholder. Now the height is measured again whenever the width, the window's
+  height or the font changes; an empty field is always one line (the placeholder stays on one line and is never
+  measured); and the field can only scroll once its text is taller than the cap.
+- **A click on the reply box outside its text didn't reach the field.** Clicking its padding, the space by the
+  send button, or the disabled send button left focus on the page, with the page's caret on the box itself (drawn
+  above the text line when Chrome's caret browsing, F7, is on), and typing went nowhere. Now a click anywhere on
+  the box focuses the field, and only the field and the status text can hold a caret or a selection.
+  **Open in {app}** no longer takes focus from the field when clicked, so the field still has it on coming back.
 
 ## [0.2.1] - 2026-11-29
 
@@ -110,7 +148,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/005d546...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/nightwindtilldawn/agent-connector/compare/ea9b3e0...v0.2.2
 [0.2.1]: https://github.com/nightwindtilldawn/agent-connector/compare/a6619e2...005d546
 [0.2.0]: https://github.com/nightwindtilldawn/agent-connector/compare/3347e7b...a6619e2
 [0.1.0]: https://github.com/nightwindtilldawn/agent-connector/commit/3347e7be93df841245bef0780e0689c5023a126a

@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { config } from "../config.ts";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { findFiles, statOrNull } from "../files.ts";
+import { questionReplyText } from "./codex-questions.ts";
 import { num, titleFrom, toMs, type Agent, type ConversationItem, type Tokens } from "./types.ts";
 
 const isRollout = (name: string) => name.startsWith("rollout-") && name.endsWith(".jsonl");
@@ -21,7 +22,7 @@ const CONTEXT_OPENINGS = [
 ];
 
 /** Whether a user message item is the person's own words, not context. */
-function userWords(payload: any): boolean {
+export function userWords(payload: any): boolean {
   const kinds = payload?.internal_chat_message_metadata_passthrough?.content_item_kinds;
   if (Array.isArray(kinds) && kinds.length) return kinds.some((k) => typeof k === "string" && k.startsWith("user."));
   const text = (payload?.content ?? [])
@@ -148,7 +149,9 @@ export const codex: Agent = {
           .filter((c: any) => c?.type === "input_text" || c?.type === "output_text")
           .map((c: any) => c.text)
           .join("\n");
-        if (text.trim()) rows.push({ id, role: p.role, at, text: clip(text) });
+        // A question reply reads as the questions and their answers.
+        const reply = p.role === "user" ? questionReplyText(text) : undefined;
+        if (text.trim()) rows.push({ id, role: p.role, at, text: clip(reply ?? text) });
         break;
       }
       case "function_call":

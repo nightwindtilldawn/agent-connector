@@ -1,0 +1,157 @@
+// Codex's questions (request_user_input_async): finding the open ones in a
+// rollout, the reply Codex reads, cards that come and go with the log, and
+// what Skip and a failed send do. Lines follow real Codex Desktop rollouts.
+// Temporary folders only; the real ~/.codex is never touched.
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "agent-connector-cq-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
+process.env.CODEX_HOME = join(root, "codex");
+process.env.GROK_HOME = join(root, "grok");
+process.env.DSH_HOME = join(root, "dsh");
+process.env.AGENT_CONNECTOR_DATA = join(root, "data");
+process.env.GROK_BOT_DIR = join(root, "grok-bot-none");
+
+const { openQuestions, questionCard, codexQuestionResponse, questionReplyText, CodexQuestions } = await import("../src/agents/codex-questions.ts");
+const { codex } = await import("../src/agents/codex.ts");
+const { openDb } = await import("../src/db.ts");
+const { Engine } = await import("../src/engine.ts");
+const { Requests } = await import("../src/requests.ts");
+
+const L = (o: object) => JSON.stringify(o);
+const THREAD = "01a224c0-6004-76d0-a065-9820961364b9";
+const iso = (ms: number) => new Date(ms).toISOString();
+
+const meta = (at: number) => L({ timestamp: iso(at), type: "session_meta", payload: { id: THREAD, timestamp: iso(at), cwd: "C:\\work", originator: "Codex Desktop" } });
+const ask = (at: number, call: string, questions: object[], turn = "turn-1") =>
+  L({ timestamp: iso(at), type: "event_msg", payload: { type: "item_completed", thread_id: THREAD, turn_id: turn, item: { type: "AgentMessage", id: call, content: [], phase: "final_answer", delivery: "async", questions } } });
+const said = (at: number, text: string) =>
+  L({ timestamp: iso(at), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }], internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] } } });
+const context = (at: number) =>
+  L({ timestamp: iso(at), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>…</environment_context>" }] } });
+
+test("a question is open until the person's next message, and context doesn't close it", () => {
+  const t = 1795935900000;
+  const text = [
+    meta(t),
+    ask(t + 1, "call_a", [{ title: "May I create hi.txt?", options: ["Yes", "No"] }]),
+    said(t + 2, "create hi.txt"),
+    ask(t + 3, "call_b", [{ title: "Create hi.txt?", options: ["Yes, create it", "No"] }, { title: "Anything to put in it?", options: null }]),
+    context(t + 4),
+  ].join("\n");
+  const open = openQuestions(text);
+  assert.deepEqual(open.map((a) => a.callId), ["call_b"]);
+  assert.deepEqual(open[0].questions, [
+    { title: "Create hi.txt?", options: ["Yes, create it", "No"] },
+    { title: "Anything to put in it?", options: [] },
+  ]);
+  // A malformed question set (options that aren't words) is no card.
+  assert.deepEqual(openQuestions(ask(t, "call_c", [{ title: "x", options: [1, 2] }])), []);
+});
+
+test("the reply is worded as the Codex app words it, and reads back as the answers", () => {
+  const card = questionCard(THREAD, "C:\\work", {
+    callId: "call_b",
+    at: 0,
+    questions: [
+      { title: "Create hi.txt?", options: ["Yes, create it", "No"] },
+      { title: "Anything to put in it?", options: [] },
+    ],
+  });
+  assert.equal(card.kind, "question");
+  assert.equal(card.summary, "Codex has a question");
+  const out = codexQuestionResponse(card, {
+    kind: "answer",
+    answers: { "Create hi.txt?": { selected: ["Yes, create it", "Not an option"] }, "Anything to put in it?": { custom: " hi " } },
+  });
+  assert.deepEqual(out, {
+    text:
+      "<send_user_message_question_reply>\n" +
+      '[{"questionItemId":"[\\"request_user_input_async\\",\\"call_b\\",0]","question":"Create hi.txt?","answer":"Yes, create it"},' +
+      '{"questionItemId":"[\\"request_user_input_async\\",\\"call_b\\",1]","question":"Anything to put in it?","answer":"hi"}]\n' +
+      "</send_user_message_question_reply>",
+  });
+  assert.equal(questionReplyText((out as { text: string }).text), "Create hi.txt?\n→ Yes, create it\n\nAnything to put in it?\n→ hi");
+  assert.equal(codexQuestionResponse(card, { kind: "answer", answers: {} }), undefined);
+  assert.deepEqual(codexQuestionResponse(card, { kind: "deny" }), { skip: true });
+  assert.equal(codexQuestionResponse(card, { kind: "allow" }), undefined);
+});
+
+test("cards follow the log: shown, answered here, answered in Codex, skipped, failed sends shown again", async () => {
+  const now = Date.now();
+  const dir = join(root, "codex", "sessions", "2026", "11", "29");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `rollout-2026-11-29T07-00-00-${THREAD}.jsonl`);
+  writeFileSync(file, [meta(now - 5000), ask(now - 4000, "call_a", [{ title: "Create hi.txt?", options: ["Yes", "No"] }])].join("\n") + "\n");
+
+  const db = openDb(":memory:");
+  const engine = new Engine(db, [codex]);
+  engine.discover();
+  engine.poll();
+  const requests = new Requests();
+  const sent: Array<{ thread: string; text: string }> = [];
+  let fail = false;
+  const questions = new CodexQuestions(db, requests, async (thread, text) => {
+    sent.push({ thread, text });
+    return fail ? { error: "Codex didn't answer." } : { messageId: "m" };
+  });
+
+  questions.tick(now);
+  let cards = requests.list();
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].agent, "codex");
+  assert.equal(cards[0].sessionId, THREAD);
+  assert.ok(requests.waitingSessions().has(`codex:${THREAD}`));
+
+  // Answered here: sent once, and not shown again while the log hasn't caught up.
+  assert.equal(requests.decide(cards[0].id, { kind: "answer", answers: { "Create hi.txt?": { selected: ["Yes"] } } }), undefined);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].thread, THREAD);
+  assert.match(sent[0].text, /"answer":"Yes"/);
+  questions.tick(now);
+  assert.equal(requests.list().length, 0);
+
+  // The log shows the reply: nothing open. A new question then comes, and is answered in Codex.
+  appendFileSync(file, said(now - 3000, sent[0].text) + "\n" + ask(now - 2000, "call_b", [{ title: "Push it?", options: ["Yes", "No"] }]) + "\n");
+  engine.poll();
+  questions.tick(now);
+  cards = requests.list();
+  assert.equal(cards.length, 1);
+  appendFileSync(file, said(now - 1000, "yes push") + "\n");
+  questions.tick(now);
+  assert.equal(requests.list().length, 0);
+
+  // Skip: nothing sent, the card stays away.
+  appendFileSync(file, ask(now - 900, "call_c", [{ title: "Tag it?", options: ["Yes", "No"] }]) + "\n");
+  questions.tick(now);
+  assert.equal(requests.decide(requests.list()[0].id, { kind: "deny", message: "The user chose not to answer." }), undefined);
+  questions.tick(now);
+  assert.equal(requests.list().length, 0);
+  assert.equal(sent.length, 1);
+
+  // A send that fails puts the question back.
+  appendFileSync(file, said(now - 800, "go on") + "\n" + ask(now - 700, "call_d", [{ title: "Release it?", options: ["Yes", "No"] }]) + "\n");
+  questions.tick(now);
+  fail = true;
+  requests.decide(requests.list()[0].id, { kind: "answer", answers: { "Release it?": { selected: ["No"] } } });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sent.length, 2);
+  questions.tick(now);
+  assert.equal(requests.list().length, 1);
+
+  // A day later it's no longer shown.
+  questions.tick(now + 25 * 60 * 60 * 1000);
+  assert.equal(requests.list().length, 0);
+});
+
+test("the conversation shows a question reply as the questions and answers", () => {
+  const text = '<send_user_message_question_reply>\n[{"questionItemId":"[\\"request_user_input_async\\",\\"c\\",0]","question":"Push it?","answer":"Yes"}]\n</send_user_message_question_reply>\n';
+  const rows = codex.items!(JSON.parse(said(0, text)), 0);
+  assert.equal(rows[0].text, "Push it?\n→ Yes");
+});

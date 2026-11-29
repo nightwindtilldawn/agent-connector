@@ -1,6 +1,6 @@
 // What the workbench asks of the ledger.
 import { readText } from "./files.ts";
-import { canOpen } from "./open-app.ts";
+import { openIn } from "./open-app.ts";
 import { codexExecutable } from "./agents/codex-hook-review.ts";
 
 /** Whether words can be queued for Codex threads (the codex program was found; tests turn it off). */
@@ -34,8 +34,8 @@ export interface SessionView {
   state: LiveState;
   /** Words can be sent into it (its agent's Agent Connector plugin checks in). */
   reachable: boolean;
-  /** Its agent's app can be asked to show it (Grok Bot, DeepSeek Harness). */
-  openable?: boolean;
+  /** The app that can be asked to show it, by name ("Codex"); null when none can. */
+  openIn?: string | null;
   model: string | null;
   tokens: TokenTotals;
 }
@@ -117,7 +117,7 @@ export function listSessions(
   return [...fromLedger, ...grokBotSessions()]
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     .slice(0, limit)
-    .map((s) => ({ ...s, openable: canOpen(s.agent, s.sessionId) }));
+    .map((s) => ({ ...s, openIn: openIn(s.agent, s.sessionId) }));
 }
 
 export interface Summary {

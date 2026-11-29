@@ -24,6 +24,7 @@ other side's card goes away. Each agent's way in, switched on in **Settings** (t
 | --- | --- | --- |
 | Claude Code | `PermissionRequest` hook in `~/.claude/settings.json` (permissions, questions, plans) | Settings, or `npm run hooks:install` |
 | Codex (app and CLI) | The same hook in `~/.codex/hooks.json` (permissions) | Settings, or `npm run hooks:install -- codex`; then in Codex: **Review hooks** → **Allow all** |
+| Codex questions | Read from its session logs (`request_user_input_async`); answers are queued as the thread's next message | Nothing to turn on |
 | DeepSeek Harness | The plugin's `asks/` folder (approvals and questions) | `npm run dsh-plugin:install` (also gives replies) |
 
 `hooks:remove` (with `-- codex` for Codex) takes a hook out; a copy of each file from before the first
@@ -31,6 +32,10 @@ change is kept as `*.agent-connector-backup`. While the engine is not running, t
 the agent asks on its own as usual. A Codex turn whose approvals go to another reviewer
 (`approvals_reviewer` other than `user` in its session log) is never held. An answer given in Codex shows
 up in its session log (the call's result, or the turn's end) and takes the card away.
+
+A Codex question stays open after its turn ends, as in the Codex app, until its answer or any other message
+from you shows up in the log (`src/agents/codex-questions.ts`). A turn still running reads the answer once it
+ends: only the Codex app's own app-server can add it to a turn mid-way.
 
 Adding an agent: a hook in the same layout needs a parser (`src/agents/<agent>-requests.ts`) and its name
 in `HOOK_AGENTS` (`src/hooks-install.ts`) and the hook route; a plugin-style agent writes asks like
@@ -115,6 +120,6 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
 - [x] Stage 2b: reply into a Claude Code session (Claude Code plugin)
 - [x] Stage 3: plan limits for Claude Code and Codex (balances come with DeepSeek and Grok in stage 4)
 - [x] Stage 4: DeepSeek Harness and Grok CLI / Grok Bot
-- [ ] Stage 5: screen-edge HUD (Electron)
+- [ ] Stage 5: screen-edge HUD (Electron), starting with agents waiting for your input and a shortcut to their conversation
 - [ ] Stage 6: statistics
 - [ ] Stage 7: MCP messaging between agents
