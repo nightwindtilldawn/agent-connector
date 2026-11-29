@@ -15,6 +15,7 @@ const dataDir = join(root, "data");
 process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
 process.env.CODEX_HOME = join(root, "codex");
 process.env.AGENT_CONNECTOR_DATA = dataDir;
+process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1"; // never start the real Codex
 process.env.GROK_BOT_DIR = join(root, "grok-bot-none"); // never the real Grok Bot cache
 process.env.GROK_HOME ??= join(root, "grok");
 process.env.DSH_HOME ??= join(root, "dsh");
@@ -199,4 +200,24 @@ test("a request answered in the terminal: its card goes and the hook ends withou
     server.close();
     server.closeAllConnections();
   }
+});
+
+test("the same call made and settled moments before the request doesn't count as its answer", async () => {
+  const { answeredInTranscript } = await import("../src/agents/claude-settled.ts");
+  const transcript = join(root, "rewrite.jsonl");
+  const now = Date.now();
+  const input = { file_path: "C:\work\hi.txt", content: "hi" };
+  const use = (id: string, at: number) =>
+    JSON.stringify({ type: "assistant", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_use", id, name: "Write", input }] } });
+  const result = (id: string, at: number) =>
+    JSON.stringify({ type: "user", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+  // hi.txt was written 20 s ago (and then deleted); now Claude asks to write it again.
+  writeFileSync(transcript, [use("first", now - 20_000), result("first", now - 19_000)].join("\n") + "\n");
+  assert.equal(answeredInTranscript(transcript, "Write", input, now), false);
+  // The new call appears, still waiting…
+  writeFileSync(transcript, readFileSync(transcript, "utf8") + use("second", now + 50) + "\n");
+  assert.equal(answeredInTranscript(transcript, "Write", input, now), false);
+  // …and is answered in the terminal.
+  writeFileSync(transcript, readFileSync(transcript, "utf8") + result("second", now + 4000) + "\n");
+  assert.equal(answeredInTranscript(transcript, "Write", input, now), true);
 });

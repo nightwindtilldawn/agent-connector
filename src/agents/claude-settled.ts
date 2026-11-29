@@ -11,6 +11,8 @@ const TAIL_BYTES = 1024 * 1024;
 /** The tool_use is written shortly before the hook runs; allow for a slow disk or clock. */
 const BEFORE_MS = 60_000;
 const AFTER_MS = 5_000;
+/** Clocks and writes may be a little apart: a result this much before the request still counts as after. */
+const SKEW_MS = 250;
 
 function tail(path: string): string {
   const size = statSync(path).size;
@@ -44,13 +46,17 @@ function stable(v: unknown): string {
 /**
  * True when the transcript holds a result for the tool call this request was
  * made for: a tool_use of `toolName` written around `requestedAt`, with the
- * same input when one matches exactly.
+ * same input when one matches exactly, whose result came after the request.
+ * A call that already had its result before the request can't be the one it
+ * waits on (the same call made and settled moments earlier, as when a file is
+ * written, deleted, and asked to be written again).
  */
 export function answeredInTranscript(path: string, toolName: string, input: unknown, requestedAt: number): boolean {
   const want = stable(input);
   const near: string[] = [];
   const exact: string[] = [];
-  const results = new Set<string>();
+  /** tool_use id → when its result was written. */
+  const results = new Map<string, number>();
   for (const line of tail(path).split("\n")) {
     if (!line.includes('"tool_use') && !line.includes('"tool_result')) continue;
     let v: any;
@@ -67,12 +73,15 @@ export function answeredInTranscript(path: string, toolName: string, input: unkn
         near.push(block.id);
         if (stable(block.input) === want) exact.push(block.id);
       } else if (block?.type === "tool_result" && typeof block.tool_use_id === "string") {
-        results.add(block.tool_use_id);
+        results.set(block.tool_use_id, Number.isFinite(at) ? at : Infinity);
       }
     }
   }
+  // Settled before the request was made: another, earlier call.
+  const earlier = (id: string) => (results.get(id) ?? Infinity) < requestedAt - SKEW_MS;
+  const open = (ids: string[]) => ids.filter((id) => !earlier(id));
   // An exact match names the call; else the latest call of that tool near the request.
-  const call = exact.at(-1) ?? near.at(-1);
+  const call = open(exact).at(-1) ?? open(near).at(-1);
   return call !== undefined && results.has(call);
 }
 

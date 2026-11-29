@@ -462,19 +462,52 @@ export function Sidebar({
     if (at < 0 || !gone(flat[at])) return undefined;
     return [...flat.slice(at + 1), ...flat.slice(0, at).reverse()].find((s) => !gone(s))?.key ?? null;
   };
+  // Hiding is undoable, so it happens at once and offers Undo (no confirm box).
+  const [toast, setToast] = useState<{ id: number; text: string; detail: string; undo: () => void } | null>(null);
+  const closeToast = useCallback(() => setToast(null), []);
   const hideBar = (bar: Bar) => {
-    const n = bar.sessions.length;
-    if (!confirm(`Hide "${bar.name}" from the sidebar?\n\nIts ${n} session${n === 1 ? "" : "s"} are not deleted. You can bring the bar back from "Show hidden" at the bottom of the sidebar.`)) return;
+    const was = selected;
     const next = nextAfterHiding((s) => projectName(s.cwd) === bar.id);
     if (next !== undefined) choose(next);
     setBar(bar.id, { hidden: true });
+    const n = bar.sessions.length;
+    setToast({
+      id: Date.now(),
+      text: `Hidden "${bar.name}"`,
+      detail: `Its ${n} session${n === 1 ? "" : "s"} aren't deleted.`,
+      undo: () => {
+        setBar(bar.id, { hidden: false });
+        if (next !== undefined) choose(was);
+      },
+    });
   };
   const hideSession = (s: Session) => {
-    if (!confirm(`Hide "${nameOf(s)}" from the sidebar?\n\nThe conversation is not deleted: its log and its tokens stay. You can bring it back from "Show hidden" at the bottom of the sidebar.`)) return;
+    const was = selected;
     const next = nextAfterHiding((x) => x.key === s.key);
     if (next !== undefined) choose(next);
     setSession(s.key, { hidden: true });
+    setToast({
+      id: Date.now(),
+      text: `Hidden "${nameOf(s)}"`,
+      detail: "The conversation isn't deleted.",
+      undo: () => {
+        setSession(s.key, { hidden: false });
+        if (next !== undefined) choose(was);
+      },
+    });
   };
+  const undoToast = toast && (
+    <UndoToast
+      key={toast.id}
+      text={toast.text}
+      detail={toast.detail}
+      onUndo={() => {
+        toast.undo();
+        setToast(null);
+      }}
+      onClose={closeToast}
+    />
+  );
   const hiddenBars = Object.entries(prefs.bars).filter(([, b]) => b.hidden);
   const hiddenSessions = Object.entries(prefs.sessions)
     .filter(([, p]) => p.hidden)
@@ -513,6 +546,7 @@ export function Sidebar({
         )}
         <Rail bars={bars} nameOf={nameOf} selected={selected} onSelect={choose} />
         {live}
+        {undoToast}
       </nav>
     );
   }
@@ -647,7 +681,46 @@ export function Sidebar({
       {footer && <div className="side-foot">{footer}</div>}
       <ResizeHandle width={prefs.width} onWidth={(w) => setPrefs((p) => ({ ...p, width: clampWidth(w) }))} />
       {live}
+      {undoToast}
     </nav>
+  );
+}
+
+// ---- "Hidden … Undo" ----
+
+/**
+ * A short notice after a hide, with Undo. It goes after 8 seconds, waits while
+ * the pointer or focus is on it, and is announced politely to screen readers.
+ */
+function UndoToast({ text, detail, onUndo, onClose }: { text: string; detail: string; onUndo: () => void; onClose: () => void }) {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (held) return;
+    const t = window.setTimeout(onClose, 8000);
+    return () => clearTimeout(t);
+  }, [held, onClose]);
+  return (
+    <div
+      className="undo-toast"
+      role="status"
+      aria-live="polite"
+      onMouseEnter={() => setHeld(true)}
+      onMouseLeave={() => setHeld(false)}
+      onFocus={() => setHeld(true)}
+      onBlur={() => setHeld(false)}
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+    >
+      <span className="undo-text">
+        <strong>{text}</strong>
+        <span>{detail}</span>
+      </span>
+      <button className="undo-button" onClick={onUndo}>
+        Undo
+      </button>
+      <button className="undo-close" onClick={onClose} aria-label="Dismiss">
+        ✕
+      </button>
+    </div>
   );
 }
 

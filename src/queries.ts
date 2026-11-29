@@ -1,11 +1,15 @@
 // What the workbench asks of the ledger.
 import { readText } from "./files.ts";
 import { canOpen } from "./open-app.ts";
+import { codexExecutable } from "./agents/codex-hook-review.ts";
+
+/** Whether words can be queued for Codex threads (the codex program was found; tests turn it off). */
+const codexCanReceive = () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && codexExecutable() !== null;
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { stateFor, type ClaudeProcess, type LiveState } from "./live.ts";
 import type { ConversationItem } from "./agents/types.ts";
-import { codexImportedThreads } from "./agents/codex.ts";
+import { codexImportedThreads, codexIsReviewer } from "./agents/codex.ts";
 import { grokBotConversation, grokBotSessions } from "./agents/grok-bot.ts";
 
 export interface TokenTotals {
@@ -88,6 +92,8 @@ export function listSessions(
   const imported = codexImportedThreads();
   const fromLedger: SessionView[] = rows
     .filter((r) => !(r.agent === "codex" && imported.has(r.session_id) && totals(r).total === 0))
+    // Codex's approval reviewer threads are its own, not conversations: their tokens count, their rows don't show.
+    .filter((r) => !(r.agent === "codex" && codexIsReviewer(r.file)))
     .map((r) => {
     return {
       key: r.key,
@@ -101,7 +107,8 @@ export function listSessions(
       // A card waiting for the user beats whatever the agent reports; a session
       // whose plugin checks in is open even when idle.
       state: waiting.has(r.key) ? "waiting" : openIfReachable(stateFor(r.agent, r.session_id, r.updated_at, claude, r.file), reachable.has(r.key)),
-      reachable: reachable.has(r.key),
+      // Codex threads take words through Codex's own queue whenever the codex program is here.
+      reachable: reachable.has(r.key) || (r.agent === "codex" && codexCanReceive()),
       model: models.get(r.key) ?? null,
       tokens: totals(r),
     };
