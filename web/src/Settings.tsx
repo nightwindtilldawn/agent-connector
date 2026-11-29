@@ -3,7 +3,8 @@
 // starts inside and goes back to the gear.
 import { useEffect, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { api, type HookStatus } from "./api.ts";
+import { api, type HookStatus, type Hooks } from "./api.ts";
+import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
 
 type Theme = "system" | "light" | "dark";
 const THEMES: Array<[Theme, string]> = [
@@ -39,15 +40,15 @@ export function SettingsDialog({
   onClose,
   theme,
   setTheme,
-  hook,
-  setHook,
+  hooks,
+  setHooks,
 }: {
   open: boolean;
   onClose: () => void;
   theme: Theme;
   setTheme: (t: Theme) => void;
-  hook: HookStatus | null;
-  setHook: (h: HookStatus) => void;
+  hooks: Hooks | null;
+  setHooks: (h: Hooks) => void;
 }) {
   const dialog = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
@@ -105,43 +106,78 @@ export function SettingsDialog({
           </div>
         </section>
 
+        <ConversationDisplay />
+
         <section className="setting">
           <div className="setting-text">
             <h3>
               <AgentLogo agent="claude" size={14} /> Claude Code approvals
             </h3>
             <p>
-              When on, Claude Code's permission requests also show here, and whichever side answers first wins. Off, Claude Code asks in its terminal only.
-              {hook?.settings && (
+              Claude Code's permission requests and questions also show here, and whichever side answers first wins. Off, Claude Code asks in its terminal only.
+              {hooks?.claude?.settings && (
                 <>
                   {" "}
-                  The hook lives in <code>{hook.settings}</code>.
+                  The hook lives in <code>{hooks.claude.settings}</code>.
                 </>
               )}
             </p>
           </div>
-          <HookSwitch status={hook} onChange={setHook} />
+          <HookSwitch agent="claude" name="Claude Code" status={hooks?.claude ?? null} onChange={setHooks} />
+        </section>
+
+        <section className="setting">
+          <div className="setting-text">
+            <h3>
+              <AgentLogo agent="codex" size={14} /> Codex approvals
+            </h3>
+            <p>
+              Codex's permission requests (the app's and the CLI's) also show here; answer on either side. Codex runs the hook only after you trust it: in Codex, click <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>. It asks again if the hook changes.
+              {hooks?.codex?.settings && (
+                <>
+                  {" "}
+                  The hook lives in <code>{hooks.codex.settings}</code>.
+                </>
+              )}
+            </p>
+          </div>
+          <HookSwitch agent="codex" name="Codex" status={hooks?.codex ?? null} onChange={setHooks} />
+        </section>
+        {hooks?.codex?.installed && (hooks.codex.trust === "untrusted" || hooks.codex.trust === "modified") && (
+          <p className="setting-warning" role="status">
+            {hooks.codex.trust === "modified" ? "The hook changed since you trusted it, so Codex skips it." : "Codex hasn't been told to trust the hook yet, so it skips it and its requests don't show here."}{" "}
+            In Codex, open a chat and click <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong> (or find Hooks in Codex's settings).
+          </p>
+        )}
+        <section className="setting">
+          <div className="setting-text">
+            <h3>
+              <AgentLogo agent="deepseek" size={14} /> DeepSeek Harness approvals
+            </h3>
+            <p>
+              Come through Agent Connector's DeepSeek Harness plugin, with replies: run <code>npm run dsh-plugin:install</code> once. Answer here or in the Harness; the first answer wins.
+            </p>
+          </div>
         </section>
       </div>
     </div>
   );
 }
 
-/** Turns Claude Code's approval hook on or off (it lives in ~/.claude/settings.json). */
-function HookSwitch({ status, onChange }: { status: HookStatus | null; onChange: (s: HookStatus) => void }) {
+/** Turns an agent's approval hook on or off (Claude Code's settings.json, Codex's hooks.json). */
+function HookSwitch({ agent, name, status, onChange }: { agent: "claude" | "codex"; name: string; status: HookStatus | null; onChange: (h: Hooks) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!status) return <span className="muted small">Reading…</span>;
   const on = status.installed && !status.outdated;
   const flip = async () => {
     const enable = !on;
-    if (!enable && !confirm("Turn off approvals in Agent Connector? Claude Code will ask in its terminal only.")) return;
     setBusy(true);
     setError(null);
     try {
-      onChange((await api.setClaudeHook(enable)).claude);
+      onChange(await api.setHook(agent, enable));
     } catch (e) {
-      setError(`Could not change Claude Code's settings: ${(e as Error).message}`);
+      setError(`Could not change ${name}'s settings: ${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -153,7 +189,7 @@ function HookSwitch({ status, onChange }: { status: HookStatus | null; onChange:
         className={`switch ${on ? "on" : ""}`}
         role="switch"
         aria-checked={on}
-        aria-label="Claude Code approvals"
+        aria-label={`${name} approvals`}
         disabled={busy || !!status.error}
         onClick={flip}
         title={status.error ?? undefined}
@@ -163,5 +199,44 @@ function HookSwitch({ status, onChange }: { status: HookStatus | null; onChange:
       <span className="small">{label}</span>
       {error && <span className="limits-error small">{error}</span>}
     </span>
+  );
+}
+
+const MODES: Array<[DisplayMode, string, string]> = [
+  ["default", "Default", "Readable summaries; finished work folded into one line."],
+  ["compact", "Compact", "Tighter spacing, for long coding sessions."],
+  ["raw", "Raw logs", "Every tool call on its own, with its own name, input and output, open."],
+];
+const WIDTHS: Array<[Width, string]> = [
+  ["default", "Default"],
+  ["wide", "Wide"],
+];
+
+/** How conversations are shown (same data in every mode), and how wide the column is. */
+function ConversationDisplay() {
+  const { mode, width } = useViewPrefs();
+  return (
+    <section className="setting setting-stack">
+      <div className="setting-text">
+        <h3>Conversations</h3>
+        <p>{MODES.find(([m]) => m === mode)?.[2]} Remembered in this browser.</p>
+      </div>
+      <div className="setting-controls">
+        <div className="theme" role="group" aria-label="Display mode">
+          {MODES.map(([value, label]) => (
+            <button key={value} className={mode === value ? "on" : ""} onClick={() => setViewPrefs({ mode: value })} aria-pressed={mode === value}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="theme" role="group" aria-label="Column width">
+          {WIDTHS.map(([value, label]) => (
+            <button key={value} className={width === value ? "on" : ""} onClick={() => setViewPrefs({ width: value })} aria-pressed={width === value}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </section>
   );
 }

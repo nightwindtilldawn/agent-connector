@@ -5,7 +5,7 @@
 // no text cursor or selection; only its real buttons act.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { AGENTS, formatTokens, timeAgo, type HookStatus, type QuotaReading, type QuotaWindow, type Summary } from "./api.ts";
+import { AGENTS, formatTokens, timeAgo, type Hooks, type QuotaReading, type QuotaWindow, type Summary } from "./api.ts";
 import { money, resetsIn } from "./Limits.tsx";
 
 /** What a reading is called, and whose mark it wears. */
@@ -176,14 +176,14 @@ export function TopBar({
   today,
   waiting,
   onJumpToWaiting,
-  hook,
+  hooks,
   onOpenSettings,
 }: {
   quotas: QuotaReading[];
   today: Summary | null;
   waiting: number;
   onJumpToWaiting: () => void;
-  hook: HookStatus | null;
+  hooks: Hooks | null;
   onOpenSettings: () => void;
 }) {
   const shown = quotas
@@ -191,7 +191,14 @@ export function TopBar({
     .sort((a, b) => (ORDER.indexOf(a.agent) + 1 || 99) - (ORDER.indexOf(b.agent) + 1 || 99));
   // Limits nearly spent: worth a look before work stops.
   const nearly = shown.filter((q) => (fullest(q)?.usedPercent ?? 0) >= 90);
-  const hookTrouble = hook && (hook.error ? "Approvals: Claude Code's settings can't be read" : hook.installed && hook.outdated ? "Approvals need an update" : null);
+  const HOOK_NAMES = { claude: "Claude Code", codex: "Codex" } as const;
+  const hookTrouble = (Object.keys(HOOK_NAMES) as Array<keyof typeof HOOK_NAMES>)
+    .map((a) => {
+      const h = hooks?.[a];
+      return h?.error ? `${HOOK_NAMES[a]} approvals: settings can't be read` : h?.installed && h.outdated ? `${HOOK_NAMES[a]} approvals need an update` : null;
+    })
+    .find(Boolean) ??
+    (hooks?.codex?.installed && (hooks.codex.trust === "untrusted" || hooks.codex.trust === "modified") ? "Codex isn't running the approval hook: trust it in Codex" : null);
   return (
     <header className="topbar">
       <div className="topbar-left">

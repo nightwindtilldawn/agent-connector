@@ -218,3 +218,38 @@ export function codexTurnOpen(file: string): boolean | null {
   turns.set(file, { stamp, open });
   return open;
 }
+
+/**
+ * Whether a rollout is Codex's approval reviewer ("guardian"): a thread Codex
+ * starts on its own to judge a planned action in another thread, not a
+ * conversation the user has. Its header says so (thread_source
+ * "guardian_review", source.subagent.other "guardian"). Read once per file.
+ */
+const reviewers = new Map<string, boolean>();
+export function codexIsReviewer(file: string | null | undefined): boolean {
+  if (!file) return false;
+  const known = reviewers.get(file);
+  if (known !== undefined) return known;
+  let reviewer = false;
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, "r");
+    const buf = Buffer.alloc(64 * 1024);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    const text = buf.subarray(0, n).toString("utf8");
+    const first = text.slice(0, text.indexOf("\n") >= 0 ? text.indexOf("\n") : text.length);
+    // The header can be long (base instructions): look at its own fields when it's whole, else by name.
+    try {
+      const meta = JSON.parse(first)?.payload ?? {};
+      reviewer = meta.thread_source === "guardian_review" || meta.source?.subagent?.other === "guardian";
+    } catch {
+      reviewer = /"thread_source":"guardian_review"/.test(text) || /"subagent":\{"other":"guardian"\}/.test(text);
+    }
+  } catch {
+    return false; // unreadable now: ask again next time
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  reviewers.set(file, reviewer);
+  return reviewer;
+}

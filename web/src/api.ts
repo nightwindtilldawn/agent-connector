@@ -100,7 +100,12 @@ export interface QuotaReading {
   balances?: Array<{ id: string; label: string; amount: number; currency: string }>;
 }
 
+/** Each agent's approval hook, by agent. */
+export type Hooks = Partial<Record<"claude" | "codex", HookStatus>>;
+
 export interface HookStatus {
+  /** Codex only: whether Codex will run the hook (it skips one the user hasn't trusted). */
+  trust?: "trusted" | "untrusted" | "modified" | "unknown";
   installed: boolean;
   outdated: boolean;
   settings: string;
@@ -145,10 +150,10 @@ export const api = {
   reply: (key: string, text: string) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, { text }),
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),
-  hooks: () => get<{ claude: HookStatus }>("/api/hooks"),
+  hooks: () => get<Hooks>("/api/hooks"),
   quotas: () => get<QuotaReading[]>("/api/quotas"),
   refreshQuotas: () => post<QuotaReading[]>("/api/quotas/refresh", {}),
-  setClaudeHook: (enabled: boolean) => post<{ claude: HookStatus }>("/api/hooks/claude", { enabled }),
+  setHook: (agent: "claude" | "codex", enabled: boolean) => post<Hooks>(`/api/hooks/${agent}`, { enabled }),
 };
 
 /** Calls `onChange` whenever the engine says something changed. */

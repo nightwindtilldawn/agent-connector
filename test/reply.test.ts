@@ -108,7 +108,8 @@ test("the reply endpoint needs the key, checks the session, and reports status",
       });
 
     assert.equal((await post(`/api/sessions/${key}/reply`, { text: "hi" }, false)).status, 403);
-    assert.equal((await post(`/api/sessions/${encodeURIComponent("codex:abc")}/reply`, { text: "hi" })).status, 400);
+    assert.equal((await post(`/api/sessions/${encodeURIComponent("grok:abc")}/reply`, { text: "hi" })).status, 400); // no way in
+    assert.equal((await post(`/api/sessions/${encodeURIComponent("codex:abc")}/reply`, { text: "hi" })).status, 409); // not a thread
     const unreachable = await post(`/api/sessions/${key}/reply`, { text: "hi" });
     assert.equal(unreachable.status, 409);
     assert.match((await unreachable.json()).error, /isn't reachable/);

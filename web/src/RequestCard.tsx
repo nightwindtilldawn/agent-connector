@@ -1,7 +1,11 @@
-// A request waiting for the user: a tool call to allow or deny, Claude's
-// questions to answer, or a plan to approve.
+// A request waiting for the user, from any agent: a tool call to allow or
+// deny, questions to answer, or a plan to approve. The card names the agent.
 import { useState } from "react";
-import { api, type Decision, type PendingRequest } from "./api.ts";
+import { AgentLogo } from "./AgentLogo.tsx";
+import { AGENTS, api, type Decision, type PendingRequest } from "./api.ts";
+
+/** Agents whose answer can carry the user's words back with a denial. */
+const DENY_WITH_WORDS = new Set(["claude", "codex"]);
 
 export function RequestCard({ request }: { request: PendingRequest }) {
   const [busy, setBusy] = useState(false);
@@ -17,8 +21,9 @@ export function RequestCard({ request }: { request: PendingRequest }) {
     }
   };
   return (
-    <div className="card">
+    <section className="card" role="group" aria-label={`${AGENTS[request.agent]?.name ?? request.agent} waits for you: ${request.kind === "question" ? "question" : request.kind === "plan" ? "plan" : request.toolName}, ${request.summary}`}>
       <div className="card-head">
+        <AgentLogo agent={request.agent} size={16} />
         <span className="card-kind">{request.kind === "question" ? "Question" : request.kind === "plan" ? "Plan" : request.toolName}</span>
         <span className="card-title">{request.summary}</span>
       </div>
@@ -29,8 +34,12 @@ export function RequestCard({ request }: { request: PendingRequest }) {
       ) : (
         <Permission request={request} busy={busy} send={send} />
       )}
-      {error && <div className="card-error">{error}</div>}
-    </div>
+      {error && (
+        <div className="card-error" role="alert">
+          {error}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -48,15 +57,15 @@ function Permission({ request, busy, send }: Props) {
       {request.detail && <pre className="card-detail">{request.detail}</pre>}
       {replying ? (
         <div className="card-reply">
-          <input autoFocus placeholder="Tell Claude why, or what to do instead (optional)" value={message} onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && send({ kind: "deny", message })} />
+          <input autoFocus aria-label="Reason for denying" placeholder={`Tell ${AGENTS[request.agent]?.short ?? "the agent"} why, or what to do instead (optional)`} value={message} onChange={(e) => setMessage(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && send({ kind: "deny", message })} />
           <button disabled={busy} className="danger" onClick={() => send({ kind: "deny", message })}>Deny</button>
           <button disabled={busy} onClick={() => setReplying(false)}>Back</button>
         </div>
       ) : (
         <div className="card-actions">
-          <button disabled={busy} onClick={() => send({ kind: "deny" })}>Deny</button>
-          <button disabled={busy} onClick={() => setReplying(true)}>Deny with reply…</button>
+          <button disabled={busy} className="deny" onClick={() => send({ kind: "deny" })}>Deny</button>
+          {DENY_WITH_WORDS.has(request.agent) && <button disabled={busy} onClick={() => setReplying(true)}>Deny with reply…</button>}
           <span className="spacer" />
           {request.alwaysRule && (
             <button disabled={busy} onClick={() => send({ kind: "always" })} title={`Adds the rule ${request.alwaysRule}`}>
@@ -96,7 +105,7 @@ function Questions({ request, busy, send }: Props) {
               </span>
             </label>
           ))}
-          <input className="other" placeholder="Other answer (optional)" value={custom[q.question] ?? ""}
+          <input className="other" aria-label={`Other answer to: ${q.question}`} placeholder="Other answer (optional)" value={custom[q.question] ?? ""}
             onChange={(e) => setCustom((c) => ({ ...c, [q.question]: e.target.value }))} />
         </fieldset>
       ))}
@@ -121,7 +130,7 @@ function Plan({ request, busy, send }: Props) {
     <>
       <pre className="card-detail plan">{request.plan}</pre>
       <div className="card-reply">
-        <input placeholder="Feedback to keep planning (optional)" value={feedback} onChange={(e) => setFeedback(e.target.value)} />
+        <input aria-label="Feedback for the plan" placeholder="Feedback to keep planning (optional)" value={feedback} onChange={(e) => setFeedback(e.target.value)} />
         <button disabled={busy} onClick={() => send({ kind: "keep_planning", message: feedback })}>Keep planning</button>
       </div>
       <div className="card-actions">

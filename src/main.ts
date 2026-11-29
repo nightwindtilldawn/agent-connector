@@ -13,6 +13,7 @@ import { deepseek } from "./agents/deepseek.ts";
 import { ClaudeChannel } from "./claude-channel.ts";
 import { channelDir } from "./plugin-install.ts";
 import { dshChannelDir } from "./dsh-plugin-install.ts";
+import { DeepSeekAsks } from "./deepseek-asks.ts";
 import { Quotas } from "./quotas.ts";
 import { claudeQuota } from "./agents/claude-quota.ts";
 import { codexQuota } from "./agents/codex-quota.ts";
@@ -38,6 +39,9 @@ const webDir = resolve(import.meta.dirname, "..", "dist", "web");
 const requests = new Requests();
 const channel = new ClaudeChannel(channelDir());
 const deepseekChannel = new ClaudeChannel(dshChannelDir());
+// DeepSeek Harness's approvals and questions, through its plugin's asks/ folder.
+const deepseekAsks = new DeepSeekAsks(dshChannelDir(), requests);
+setInterval(() => deepseekAsks.tick(), 500).unref();
 // Each reader keeps its own pace; this only says when to look.
 const quotas = new Quotas([claudeQuota(), codexQuota(), grokQuota(), grokBotQuota(), deepseekQuota()], config.dataDir);
 const readQuotas = () => quotas.refresh().catch((error) => console.error("[quotas]", error));

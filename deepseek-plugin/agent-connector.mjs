@@ -4,11 +4,14 @@
 // app's included) and reloads when it changes. Taking the row out unloads it.
 // Modeled on agent-hud-open's deepseek_plugin/agent-hud.mjs.
 //
-// It shares one folder with the engine, `config.channel`, in the same layout
-// as the Claude Code plugin's (src/claude-channel.ts reads both):
+// It shares one folder with the engine, `config.channel`:
 // - sessions/<session>.json: every open session checks in every 5 seconds;
 // - prompts/<session>/<id>.json: words the page leaves for a session, which
-//   this plugin queues as the session's next message.
+//   this plugin queues as the session's next message;
+// - asks/<id>.json: an approval or a question a session waits on. The page
+//   may answer it first, in asks/<id>.answer; whichever answer comes first
+//   wins, and the other side's card goes away;
+// - app.json: the engine writes it while it watches asks.
 //
 // It uses only ctx and Node's own modules. A throw that escapes a timer or a
 // promise stops the whole Harness host, the Desktop app's too, so every
@@ -22,6 +25,11 @@ export const inject = ["agents"];
 
 const CHECK_IN_MS = 5_000;
 const PROMPT_POLL_MS = 1_000;
+const ANSWER_POLL_MS = 250;
+/** The engine writes app.json while it watches asks; older than this, it is gone. */
+const APP_LIFETIME_MS = 10_000;
+/** How much of a tool call's arguments an approval card carries. */
+const ARGUMENTS_LIMIT = 8_000;
 const NAME = /^[A-Za-z0-9_-]{1,128}$/;
 
 export function apply(ctx, config) {
@@ -39,6 +47,9 @@ export function start(ctx, channel, options = {}) {
   const timers = new Set();
   const checkedIn = new Set();
   const queues = new Map();
+  const asks = new Map();
+  const calls = new Map();
+  let answerTimer = null;
   let stopped = false;
 
   const quietly = (work) => {
@@ -51,6 +62,7 @@ export function start(ctx, channel, options = {}) {
     const timer = setInterval(() => quietly(work), ms);
     timer.unref?.();
     timers.add(timer);
+    return timer;
   };
   const service = (key) => {
     try {
@@ -80,6 +92,11 @@ export function start(ctx, channel, options = {}) {
     } catch {
       return undefined;
     }
+  };
+  const remove = (file) => {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {}
   };
 
   // ---- Sessions ----
@@ -161,6 +178,162 @@ export function start(ctx, channel, options = {}) {
     }
   };
 
+  // ---- Approvals and questions: the page asked alongside the Harness's own card ----
+  /** The call an approval is about, so its card can show what it does. */
+  const remember = (exec) => {
+    const callId = exec?.callId;
+    if (typeof callId !== "string" || typeof exec?.name !== "string") return;
+    let text = "";
+    try {
+      text = JSON.stringify(exec.arguments ?? {});
+    } catch {}
+    calls.set(callId, { name: exec.name, arguments: text.length > ARGUMENTS_LIMIT ? text.slice(0, ARGUMENTS_LIMIT) : text });
+    while (calls.size > 200) calls.delete(calls.keys().next().value);
+  };
+  const appWatching = () => {
+    const app = read(folder("app.json"));
+    return typeof app?.at === "number" && now() - app.at < APP_LIFETIME_MS;
+  };
+  /** The page's answer, checked against what the ask allows. */
+  const answer = (ask, value) => {
+    if (ask.kind === "approval") return value === "allowed-once" || value === "rejected" ? value : undefined;
+    const items = value?.answers;
+    if (!Array.isArray(items) || items.length !== ask.questions.length) return undefined;
+    const ids = new Set(ask.questions);
+    for (const item of items) {
+      if (!ids.delete(item?.id)) return undefined;
+      if (!Array.isArray(item.selected) || item.selected.some((s) => typeof s !== "string")) return undefined;
+      if (item.custom !== undefined && typeof item.custom !== "string") return undefined;
+    }
+    return { answers: items.map(({ id, selected, custom }) => ({ id, selected, ...(custom === undefined ? {} : { custom }) })) };
+  };
+  const pollAnswers = () => {
+    for (const [id, ask] of asks) {
+      const file = folder("asks", `${id}.answer`);
+      if (!fs.existsSync(file)) continue;
+      const value = answer(ask, read(file));
+      remove(file);
+      if (value !== undefined) ask.settle(value);
+    }
+    if (asks.size === 0 && answerTimer) {
+      clearInterval(answerTimer);
+      timers.delete(answerTimer);
+      answerTimer = null;
+    }
+  };
+  /** Asks the page alongside the Harness's own card; the first answer wins. */
+  const race = async (kind, request, next, body) => {
+    const original = request?.signal;
+    const sessionId = request?.agent?.id;
+    if (stopped || original?.aborted || !root(request?.agent) || !NAME.test(sessionId)) return next();
+    const ours = new AbortController();
+    try {
+      // The Harness's card listens to this signal: aborting ours takes it away when the page answers first.
+      request.signal = original ? AbortSignal.any([original, ours.signal]) : ours.signal;
+    } catch {}
+    if (request.signal === original) return next();
+    const id = crypto.randomUUID();
+    const file = folder("asks", `${id}.json`);
+    let settle;
+    const fromPage = new Promise((resolve) => {
+      settle = resolve;
+    });
+    try {
+      write(file, { id, kind, sessionId, host, at: now(), ...body });
+    } catch {
+      return next();
+    }
+    asks.set(id, { kind, sessionId, questions: (body.questions ?? []).map((q) => q.id), settle });
+    if (!answerTimer) answerTimer = every(ANSWER_POLL_MS, pollAnswers);
+    const onAbort = () => settle(undefined);
+    original?.addEventListener?.("abort", onAbort, { once: true });
+    try {
+      const fromHarness = Promise.resolve().then(next);
+      const first = await Promise.race([
+        fromHarness.then(
+          (value) => ({ value }),
+          (error) => ({ error }),
+        ),
+        fromPage.then((value) => (value === undefined ? new Promise(() => {}) : { value, page: true })),
+      ]);
+      if (first.page) {
+        ours.abort(new Error("Answered in Agent Connector"));
+        return first.value;
+      }
+      if (first.error === undefined) return first.value;
+      // No card in this host (a host without a window): the page still can, while the engine watches.
+      const nobody = first.error?.code === "NO_PROVIDER";
+      if (!nobody || original?.aborted || !appWatching()) throw first.error;
+      const value = await fromPage;
+      if (value === undefined) throw first.error;
+      return value;
+    } finally {
+      original?.removeEventListener?.("abort", onAbort);
+      asks.delete(id);
+      remove(file);
+      remove(folder("asks", `${id}.answer`));
+    }
+  };
+  const questionBody = (request) => ({
+    questions: (Array.isArray(request?.questions) ? request.questions : []).map((q) => ({
+      id: String(q?.id ?? ""),
+      question: String(q?.question ?? ""),
+      ...(typeof q?.header === "string" ? { header: q.header } : {}),
+      ...(typeof q?.detail === "string" ? { detail: q.detail } : {}),
+      options: (Array.isArray(q?.options) ? q.options : []).map((o) => ({
+        label: String(o?.label ?? ""),
+        ...(typeof o?.description === "string" ? { description: o.description } : {}),
+      })),
+      multiSelect: q?.multiSelect === true,
+    })),
+  });
+  const approvalBody = (request) => {
+    const call = typeof request?.callId === "string" ? calls.get(request.callId) : undefined;
+    const reason = request?.displayReason;
+    return {
+      toolName: String(request?.toolName ?? ""),
+      ...(typeof request?.callId === "string" ? { callId: request.callId } : {}),
+      ...(typeof request?.reason === "string" ? { reason: request.reason } : {}),
+      ...(reason && typeof reason === "object" ? { displayReason: { en: String(reason.en ?? ""), zh: String(reason.zh ?? "") } } : {}),
+      ...(call ? { arguments: call.arguments } : {}),
+    };
+  };
+
+  // ---- Wiring ----
+  const first = { prepend: true };
+  ctx.on?.(
+    "user-questions/request",
+    (request, next) => {
+      let body;
+      try {
+        body = questionBody(request);
+      } catch {
+        return next();
+      }
+      return race("question", request, next, body);
+    },
+    first,
+  );
+  ctx.on?.(
+    "approval/request",
+    (request, next) => {
+      let body;
+      try {
+        body = approvalBody(request);
+      } catch {
+        return next();
+      }
+      return race("approval", request, next, body);
+    },
+    first,
+  );
+  ctx.on?.("tools/pre-execute", (exec, next) => {
+    quietly(() => remember(exec));
+    return next();
+  });
+  ctx.on?.("tools/result", (exec) => {
+    if (typeof exec?.callId === "string") calls.delete(exec.callId);
+  });
   ctx.on?.("agent/created", (event) => {
     quietly(() => {
       if (root(event?.agent)) checkIn(event.agent.id);
@@ -181,12 +354,14 @@ export function start(ctx, channel, options = {}) {
       stopped = true;
       for (const timer of timers) clearInterval(timer);
       timers.clear();
+      for (const ask of asks.values()) ask.settle(undefined);
       for (const id of [...checkedIn]) end(id);
     },
     /** One round of each timer, for tests. */
     tick() {
       quietly(checkIns);
       quietly(prompts);
+      quietly(pollAnswers);
     },
   };
 }

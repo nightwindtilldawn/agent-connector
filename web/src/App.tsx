@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AGENTS,
   api,
@@ -8,13 +8,12 @@ import {
   type ConversationItem,
   type Session,
   type Summary,
-  type HookStatus,
+  type Hooks,
   type PendingRequest,
   type QuotaReading,
 } from "./api.ts";
 import { LimitsPanel } from "./Limits.tsx";
-import { RequestCard } from "./RequestCard.tsx";
-import { SessionFooter } from "./ReplyBox.tsx";
+import { ConversationPane } from "./ConversationPane.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme } from "./Settings.tsx";
@@ -36,11 +35,12 @@ export function App() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [today, setToday] = useState<Summary | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [items, setItems] = useState<ConversationItem[]>([]);
+  /** The loaded conversation, with the session it belongs to (never shown for another). */
+  const [conv, setConv] = useState<{ key: string | null; items: ConversationItem[] }>({ key: null, items: [] });
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [requests, setRequests] = useState<PendingRequest[]>([]);
-  const [hook, setHook] = useState<HookStatus | null>(null);
+  const [hooks, setHooks] = useState<Hooks | null>(null);
   const [quotas, setQuotas] = useState<QuotaReading[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setTheme] = useTheme();
@@ -54,7 +54,7 @@ export function App() {
       setSessions(s);
       setToday(t);
       setRequests(r);
-      setHook(h.claude);
+      setHooks(h);
       setError(null);
     } catch (e) {
       setError("Cannot reach the engine. Is it running?");
@@ -62,11 +62,12 @@ export function App() {
   }, []);
 
   const loadConversation = useCallback(async (key: string | null) => {
-    if (!key) return setItems([]);
+    if (!key) return setConv({ key: null, items: [] });
     try {
-      setItems(await api.conversation(key));
+      const items = await api.conversation(key);
+      setConv({ key, items });
     } catch {
-      setItems([]);
+      setConv((c) => (c.key === key ? c : { key, items: [] }));
     }
   }, []);
 
@@ -117,8 +118,8 @@ export function App() {
 
   return (
     <div className="app">
-      <TopBar quotas={quotas} today={today} waiting={waiting} onJumpToWaiting={jumpToWaiting} hook={hook} onOpenSettings={() => setSettingsOpen(true)} />
-      <SettingsDialog open={settingsOpen} onClose={closeSettings} theme={theme} setTheme={setTheme} hook={hook} setHook={setHook} />
+      <TopBar quotas={quotas} today={today} waiting={waiting} onJumpToWaiting={jumpToWaiting} hooks={hooks} onOpenSettings={() => setSettingsOpen(true)} />
+      <SettingsDialog open={settingsOpen} onClose={closeSettings} theme={theme} setTheme={setTheme} hooks={hooks} setHooks={setHooks} />
       {error && <div className="error">{error}</div>}
 
       <Sidebar
@@ -130,62 +131,13 @@ export function App() {
       />
 
       <main className="conversation">
-        {current ? <Conversation items={items} sessionKey={current.key} /> : <p className="muted pad">Pick a session.</p>}
-        {cards.length > 0 && (
-          <div className="cards">
-            {cards.map((r) => (
-              <RequestCard key={r.id} request={r} />
-            ))}
-          </div>
-        )}
-        {current && <SessionFooter key={current.key} session={current} />}
+        {current ? <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} /> : <p className="muted pad">Pick a session.</p>}
       </main>
 
       <aside className="details">
         <LimitsPanel quotas={quotas} onChange={setQuotas} />
         {current && <Details s={current} />}
       </aside>
-    </div>
-  );
-}
-
-function Conversation({ items, sessionKey }: { items: ConversationItem[]; sessionKey: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
-  // Follow new messages only while scrolled to the bottom; jump there on a new session.
-  useEffect(() => {
-    stick.current = true;
-  }, [sessionKey]);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items]);
-  const onScroll = () => {
-    const el = ref.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  };
-  if (!items.length) return <p className="muted pad">No messages to show.</p>;
-  return (
-    <div className="messages" ref={ref} onScroll={onScroll}>
-      {items.map((m) =>
-        m.tool ? (
-          <details key={m.id} className="tool">
-            <summary>
-              <span className="tool-name">{m.tool.name}</span>
-            </summary>
-            <pre>{m.tool.input}</pre>
-          </details>
-        ) : m.role === "tool" ? (
-          <details key={m.id} className="tool result">
-            <summary>result</summary>
-            <pre>{m.text}</pre>
-          </details>
-        ) : (
-          <div key={m.id} className={`bubble ${m.role}`}>
-            {m.text}
-          </div>
-        ),
-      )}
     </div>
   );
 }

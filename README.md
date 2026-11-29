@@ -15,12 +15,26 @@ npm start          # builds the page, starts the engine, serves http://127.0.0.1
 While developing: `npm run engine` in one terminal and `npm run dev:web` in another
 (page with hot reload at http://127.0.0.1:5173). `npm test` and `npm run typecheck` check the code.
 
-## Claude Code approvals
+## Approvals
 
-`npm run hooks:install` (or the **Approvals** switch in the page) adds one `PermissionRequest` hook to
-`~/.claude/settings.json`; `npm run hooks:remove` takes it out. A copy of the file from before the first
-change is kept as `settings.json.agent-connector-backup`. While the engine is not running, the hook does
-nothing and Claude Code asks in its terminal as usual.
+Requests an agent waits on show as cards in the page; whichever side answers first wins, and the
+other side's card goes away. Each agent's way in, switched on in **Settings** (the gear by the name):
+
+| Agent | How | Turn on |
+| --- | --- | --- |
+| Claude Code | `PermissionRequest` hook in `~/.claude/settings.json` (permissions, questions, plans) | Settings, or `npm run hooks:install` |
+| Codex (app and CLI) | The same hook in `~/.codex/hooks.json` (permissions) | Settings, or `npm run hooks:install -- codex`; then in Codex: **Review hooks** → **Allow all** |
+| DeepSeek Harness | The plugin's `asks/` folder (approvals and questions) | `npm run dsh-plugin:install` (also gives replies) |
+
+`hooks:remove` (with `-- codex` for Codex) takes a hook out; a copy of each file from before the first
+change is kept as `*.agent-connector-backup`. While the engine is not running, the hook does nothing and
+the agent asks on its own as usual. A Codex turn whose approvals go to another reviewer
+(`approvals_reviewer` other than `user` in its session log) is never held. An answer given in Codex shows
+up in its session log (the call's result, or the turn's end) and takes the card away.
+
+Adding an agent: a hook in the same layout needs a parser (`src/agents/<agent>-requests.ts`) and its name
+in `HOOK_AGENTS` (`src/hooks-install.ts`) and the hook route; a plugin-style agent writes asks like
+DeepSeek's (`src/deepseek-asks.ts`). `Requests.add` takes each agent's own `respond`.
 
 ## Replying into Claude Code
 
@@ -70,7 +84,8 @@ message. `npm run dsh-plugin:remove` takes the row out (and deletes the file if 
 | `src/engine.ts` | Finds log files, reads only what is new, writes to the ledger |
 | `src/db.ts` | The SQLite ledger (Node's built-in `node:sqlite`) in `%LOCALAPPDATA%\agent-connector` |
 | `src/requests.ts`, `src/agents/claude-requests.ts` | Requests waiting for you, and Claude Code's request and reply formats |
-| `hooks/claude-hook.mjs`, `src/hooks-install.ts` | The hook Claude Code runs, and adding or removing it in its settings |
+| `hooks/claude-hook.mjs`, `src/hooks-install.ts` | The permission hook Claude Code and Codex run, and adding or removing it in their settings |
+| `src/agents/codex-requests.ts`, `src/deepseek-asks.ts` | Codex's requests (reviewer gate, answered in Codex); DeepSeek Harness's asks |
 | `claude-plugin/`, `src/claude-channel.ts`, `src/plugin-install.ts` | The Claude Code plugin, the folder it shares with the engine, and installing it |
 | `src/quotas.ts`, `src/agents/*-quota.ts` | Plan limits: pacing and keeping readings, and each agent's reader |
 | `src/agents/grok.ts`, `grok-quota.ts`, `grok-bot.ts` | Grok CLI sessions and credits; Grok Bot's cache |

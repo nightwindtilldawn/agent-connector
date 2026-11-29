@@ -17,12 +17,14 @@ import { conversation, listSessions, summary } from "./queries.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
 import { HOOK_AGENTS, hookStatus, installHook, removeHook, type HookAgent } from "./hooks-install.ts";
-import { codexReviewerIsUser, codexSettled, parseCodexRequest } from "./agents/codex-requests.ts";
+import { codexReviewerIsUser, parseCodexRequest } from "./agents/codex-requests.ts";
 import { TranscriptWatch } from "./agents/claude-settled.ts";
 import type { ClaudeChannel } from "./claude-channel.ts";
 import type { Quotas } from "./quotas.ts";
 import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
+import { CodexOutbox } from "./agents/codex-send.ts";
+import { codexIsReviewer } from "./agents/codex.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -98,6 +100,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
     return out;
   };
   const token = randomBytes(24).toString("hex");
+  const codexOutbox = new CodexOutbox();
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   let live: Map<string, ClaudeProcess> = claudeProcesses();
   const streams = new Set<ServerResponse>();
@@ -129,14 +132,9 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
   const watch = new TranscriptWatch();
   setInterval(() => {
     for (const r of requests.waiting()) {
-      // Answered in the Codex app: its session log has the call's result, or the turn ended.
-      if (r.agent === "codex") {
-        if (codexSettled(r)) {
-          console.log(`[requests] answered in Codex: ${r.toolName} "${r.summary.slice(0, 60)}"`);
-          requests.settle(r.id);
-        }
-        continue;
-      }
+      // Codex is not read this way: its log may show a call's interim output, or
+      // the turn ending, while its approval still waits (a script that yields
+      // after 30 s). An answer given in Codex ends the hook, which takes the card.
       if (r.agent !== "claude" || !r.transcriptPath) continue;
       if (watch.answered(r.id, r.transcriptPath, r.toolName, r.input, r.createdAt)) {
         console.log(`[requests] answered in the terminal: ${r.toolName} "${r.summary.slice(0, 60)}"`);
@@ -191,7 +189,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         if (replied) {
           const key = decodeURIComponent(replied[1]);
           const to = channelFor(key);
-          const status = to?.ch.status(to.id, replied[2]);
+          const status = key.startsWith("codex:") ? codexOutbox.status(key.slice("codex:".length), replied[2]) : to?.ch.status(to.id, replied[2]);
           return status ? json(res, 200, status) : json(res, 404, { error: "no such reply" });
         }
         if (path === "/api/stream") {
@@ -259,8 +257,19 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         const reply = /^\/api\/sessions\/([^/]+)\/reply$/.exec(path);
         if (reply) {
           const key = decodeURIComponent(reply[1]);
+          // Codex: through Codex's own queue (the thread's next message).
+          if (key.startsWith("codex:")) {
+            const { text } = await readBody(req);
+            const thread = key.slice("codex:".length);
+            const row = db.prepare("SELECT file FROM sessions WHERE key = ?").get(key) as { file?: string } | undefined;
+            if (codexIsReviewer(row?.file)) return json(res, 409, { error: "This is Codex's approval reviewer, not a conversation: it takes no messages." });
+            const sent = await codexOutbox.send(thread, String(text ?? ""), row?.file);
+            if ("error" in sent) return json(res, 409, sent);
+            console.log(`[reply] queued ${String(text).length} characters for Codex thread ${thread.slice(0, 8)}`);
+            return json(res, 200, sent);
+          }
           const to = channelFor(key);
-          if (!to) return json(res, 400, { error: "Replies work for Claude Code and DeepSeek Harness sessions only." });
+          if (!to) return json(res, 400, { error: "Replies work for Claude Code, Codex and DeepSeek Harness sessions only." });
           const { text } = await readBody(req);
           const left = to.ch.leave(to.id, String(text ?? ""));
           if ("error" in left) return json(res, 409, left);

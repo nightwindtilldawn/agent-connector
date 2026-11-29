@@ -1,12 +1,19 @@
 // "Open in its app": the link that brings a session up in the agent's own
 // window, as agent-hud-open's platform/src/navigation.rs builds it. Grok Bot
 // opens on a bot (grokbot://app/v1/agent?id=<bot>); DeepSeek Harness switches
-// to a session (dsh://open?session=<id>). A link is offered only when its
-// scheme is registered on this PC, and opened by Windows' own URL handler,
-// with no shell between.
+// to a session (dsh://open?session=<id>); the Codex app opens a thread
+// (codex://threads/<id>). A link is offered only when its scheme is
+// registered on this PC, and opened by Windows' own URL handler, with no
+// shell between.
 import { spawn, spawnSync } from "node:child_process";
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const LINKS: Record<string, { scheme: string; build: (id: string) => string | null }> = {
+  codex: {
+    scheme: "codex",
+    build: (id) => (UUID.test(id) ? `codex://threads/${id}` : null),
+  },
   "grok-bot": {
     scheme: "grokbot",
     build: (id) => (/^[A-Za-z0-9_-]{1,128}$/.test(id) ? `grokbot://app/v1/agent?id=${encodeURIComponent(id)}` : null),
@@ -23,8 +30,10 @@ export function schemeRegistered(scheme: string, now = Date.now()): boolean {
   if (process.platform !== "win32") return false;
   const seen = known.get(scheme);
   if (seen && now - seen.at < 60_000) return seen.ok;
-  const run = spawnSync("reg", ["query", `HKCR\\${scheme}\\shell\\open\\command`], { encoding: "utf8", windowsHide: true });
-  const ok = run.status === 0;
+  // A classic app registers an open command; a Store app (Codex) marks the
+  // scheme with "URL Protocol" and its package handles it.
+  const query = (...args: string[]) => spawnSync("reg", ["query", ...args], { encoding: "utf8", windowsHide: true }).status === 0;
+  const ok = query(`HKCR\\${scheme}\\shell\\open\\command`) || query(`HKCR\\${scheme}`, "/v", "URL Protocol");
   known.set(scheme, { at: now, ok });
   return ok;
 }

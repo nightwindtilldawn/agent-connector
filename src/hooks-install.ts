@@ -11,6 +11,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { config } from "./config.ts";
+import { codexHookTrustCached, forgetCodexHookTrust, type HookTrust } from "./agents/codex-hook-review.ts";
 
 const HOOK_SCRIPT = resolve(import.meta.dirname, "..", "hooks", "claude-hook.mjs");
 const EVENT = "PermissionRequest";
@@ -83,6 +84,8 @@ export interface HookStatus {
   outdated: boolean;
   settings: string;
   error?: string;
+  /** Codex only: whether Codex will run it (it skips a hook the user hasn't trusted, without a word). */
+  trust?: HookTrust;
 }
 
 export function hookStatus(agent: HookAgent = "claude"): HookStatus {
@@ -92,13 +95,20 @@ export function hookStatus(agent: HookAgent = "claude"): HookStatus {
       .flatMap((g: any) => (Array.isArray(g?.hooks) ? g.hooks : []))
       .map((h: any) => h?.command)
       .filter(ours(agent));
-    return { installed: commands.length > 0, outdated: commands.length > 0 && !commands.includes(hookCommand(agent)), settings: settingsPath(agent) };
+    const installed = commands.length > 0;
+    return {
+      installed,
+      outdated: installed && !commands.includes(hookCommand(agent)),
+      settings: settingsPath(agent),
+      ...(agent === "codex" && installed && !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST ? { trust: codexHookTrustCached(ours("codex")) } : {}),
+    };
   } catch (error) {
     return { installed: false, outdated: false, settings: settingsPath(agent), error: String((error as Error).message ?? error) };
   }
 }
 
 export function installHook(agent: HookAgent = "claude"): HookStatus {
+  if (agent === "codex") forgetCodexHookTrust();
   const settings = readSettings(agent);
   const hooks = settings.hooks && typeof settings.hooks === "object" ? { ...settings.hooks } : {};
   hooks[EVENT] = [...without(agent, hooks[EVENT]), { matcher: "", hooks: [{ type: "command", command: hookCommand(agent), timeout: TIMEOUT }] }];
@@ -107,6 +117,7 @@ export function installHook(agent: HookAgent = "claude"): HookStatus {
 }
 
 export function removeHook(agent: HookAgent = "claude"): HookStatus {
+  if (agent === "codex") forgetCodexHookTrust();
   const settings = readSettings(agent);
   if (!settings.hooks || typeof settings.hooks !== "object") return hookStatus(agent);
   const hooks = { ...settings.hooks };
