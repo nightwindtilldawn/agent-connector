@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-// Agent Connector's Claude Code hook. Claude Code runs it for a
-// PermissionRequest and passes the request on stdin; it hands the request to
-// the Agent Connector engine and prints the user's answer from the workbench.
+// Agent Connector's permission hook, for Claude Code and Codex (one layout,
+// one reply). The agent runs it for a PermissionRequest and passes the request
+// on stdin; it hands the request to the Agent Connector engine and prints the
+// user's answer from the workbench. The last argument names the agent.
 //
 // It never blocks Claude Code: if the engine is not running, or anything goes
 // wrong, it prints nothing and exits 0, and Claude Code asks in its terminal
 // as usual. Plain JavaScript with no imports from the project, so it starts fast.
 // Each run leaves one line in hook.log (in the data folder) saying how it ended.
 //
-// Usage (as written into ~/.claude/settings.json):
-//   node "<path>/hooks/claude-hook.mjs" --permission-hook claude
+// Usage (as written into ~/.claude/settings.json or ~/.codex/hooks.json):
+//   node "<path>/hooks/claude-hook.mjs" --permission-hook claude|codex
 import { appendFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
@@ -19,12 +20,14 @@ const started = Date.now();
 const dataDir = process.env.AGENT_CONNECTOR_DATA ?? join(process.env.LOCALAPPDATA ?? homedir(), "agent-connector");
 const logFile = join(dataDir, "hook.log");
 let tool = "?";
+const flagAt = process.argv.indexOf("--permission-hook");
+const agent = /^(claude|codex)$/.test(process.argv[flagAt + 1] ?? "") ? process.argv[flagAt + 1] : "claude";
 
 function log(outcome) {
   try {
     // Keep the log small: start over past 256 KB.
     if (statSync(logFile, { throwIfNoEntry: false })?.size > 256 * 1024) writeFileSync(logFile, "");
-    const line = `${new Date().toISOString()} pid=${process.pid} ppid=${process.ppid} tool=${tool} ${outcome} after ${Date.now() - started}ms\n`;
+    const line = `${new Date().toISOString()} ${agent} pid=${process.pid} ppid=${process.ppid} tool=${tool} ${outcome} after ${Date.now() - started}ms\n`;
     appendFileSync(logFile, line);
   } catch {}
 }
@@ -55,7 +58,7 @@ process.stdin.on("end", () => {
     {
       host: "127.0.0.1",
       port: server.port,
-      path: "/api/hook/claude/permission",
+      path: `/api/hook/${agent}/permission`,
       method: "POST",
       headers: { "content-type": "application/json", "x-agent-connector": server.token, "content-length": body.length },
     },

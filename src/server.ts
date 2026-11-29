@@ -16,7 +16,8 @@ import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts
 import { conversation, listSessions, summary } from "./queries.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
-import { hookStatus, installHook, removeHook } from "./hooks-install.ts";
+import { HOOK_AGENTS, hookStatus, installHook, removeHook, type HookAgent } from "./hooks-install.ts";
+import { codexReviewerIsUser, codexSettled, parseCodexRequest } from "./agents/codex-requests.ts";
 import { TranscriptWatch } from "./agents/claude-settled.ts";
 import type { ClaudeChannel } from "./claude-channel.ts";
 import type { Quotas } from "./quotas.ts";
@@ -128,6 +129,14 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
   const watch = new TranscriptWatch();
   setInterval(() => {
     for (const r of requests.waiting()) {
+      // Answered in the Codex app: its session log has the call's result, or the turn ended.
+      if (r.agent === "codex") {
+        if (codexSettled(r)) {
+          console.log(`[requests] answered in Codex: ${r.toolName} "${r.summary.slice(0, 60)}"`);
+          requests.settle(r.id);
+        }
+        continue;
+      }
       if (r.agent !== "claude" || !r.transcriptPath) continue;
       if (watch.answered(r.id, r.transcriptPath, r.toolName, r.input, r.createdAt)) {
         console.log(`[requests] answered in the terminal: ${r.toolName} "${r.summary.slice(0, 60)}"`);
@@ -171,7 +180,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         }
         if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
         if (path === "/api/requests") return json(res, 200, requests.list());
-        if (path === "/api/hooks") return json(res, 200, { claude: hookStatus() });
+        if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
         if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
         const conv = /^\/api\/sessions\/(.+)\/conversation$/.exec(path);
         if (conv) {
@@ -195,13 +204,24 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
       }
 
       // --- the hook: held open until the user answers or the hook goes away ---
-      if (method === "POST" && path === "/api/hook/claude/permission") {
-        const parsed = parseClaudeRequest(await readBody(req));
+      const hooked = /^\/api\/hook\/(claude|codex)\/permission$/.exec(path);
+      if (method === "POST" && hooked) {
+        const agent = hooked[1] as HookAgent;
+        const payload = await readBody(req);
+        const parsed = agent === "codex" ? parseCodexRequest(payload) : parseClaudeRequest(payload);
         if (!parsed) return json(res, 400, { error: "not a permission request" });
+        // Codex runs the hook even when another reviewer decides: hold it only
+        // when this turn's approvals go to the user; otherwise no answer, and
+        // Codex goes on as it would without the hook.
+        if (agent === "codex" && !codexReviewerIsUser(payload)) {
+          console.log(`[requests] codex ${parsed.toolName}: this turn's reviewer isn't the user; not held`);
+          res.writeHead(204);
+          return res.end();
+        }
         let done = false;
         const at = Date.now();
         const label = `${parsed.toolName} "${parsed.summary.slice(0, 60)}"`;
-        const id = requests.add("claude", parsed, (output) => {
+        const id = requests.add(agent, parsed, (output) => {
           done = true;
           console.log(`[requests] answered ${label} after ${Date.now() - at} ms`);
           if (output) json(res, 200, output);
@@ -210,7 +230,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
             res.end();
           }
         });
-        console.log(`[requests] waiting: ${label} (session ${parsed.sessionId.slice(0, 8)})`);
+        console.log(`[requests] waiting: ${agent} ${label} (session ${parsed.sessionId.slice(0, 8)})`);
         res.on("close", () => {
           if (done) return;
           console.log(`[requests] withdrawn ${label} after ${Date.now() - at} ms: the hook stopped waiting`);
@@ -251,11 +271,13 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
           await quotas?.refresh(true);
           return json(res, 200, quotas?.list() ?? []);
         }
-        if (path === "/api/hooks/claude") {
+        const hookSwitch = /^\/api\/hooks\/(claude|codex)$/.exec(path);
+        if (hookSwitch) {
+          const agent = hookSwitch[1] as HookAgent;
           const { enabled } = await readBody(req);
-          const status = enabled ? installHook() : removeHook();
-          console.log(`[hooks] approval hook turned ${enabled ? "on" : "off"} from the page (${status.settings})`);
-          return json(res, 200, { claude: status });
+          const status = enabled ? installHook(agent) : removeHook(agent);
+          console.log(`[hooks] ${agent} approval hook turned ${enabled ? "on" : "off"} from the page (${status.settings})`);
+          return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
         }
       }
 

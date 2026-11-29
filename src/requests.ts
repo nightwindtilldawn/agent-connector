@@ -1,7 +1,8 @@
-// Requests waiting for the user: one owner for every card. A hook's
-// connection stays open while its card waits; an answer goes back on it, and
-// a connection that closes (Claude Code was answered in its terminal, or gave
-// up) takes the card away.
+// Requests waiting for the user, from every agent: one owner for every card.
+// Each request brings its own way to turn a decision into the agent's answer
+// (`respond`) and to deliver it (`answer`): a hook's held connection for
+// Claude Code and Codex, a file the DeepSeek Harness plugin reads. A request
+// answered elsewhere, or whose hook went away, takes its card away.
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { claudeResponse, type Decision, type ParsedRequest } from "./agents/claude-requests.ts";
@@ -15,18 +16,26 @@ export interface PendingRequest extends ParsedRequest {
 /** What the page sees of a request. */
 export type RequestView = Omit<PendingRequest, "input" | "suggestions" | "transcriptPath">;
 
+/** Turns the user's decision into what the agent reads; undefined when it doesn't fit the request. */
+export type Respond = (request: ParsedRequest, decision: Decision) => object | undefined;
+
 interface Entry {
   request: PendingRequest;
   answer: (output: object | undefined) => void;
+  respond: Respond;
 }
 
 export class Requests extends EventEmitter {
   private pending = new Map<string, Entry>();
 
-  /** Adds a card; `answer` is called once, with the hook's reply or undefined if it is withdrawn. */
-  add(agent: string, parsed: ParsedRequest, answer: (output: object | undefined) => void): string {
+  /**
+   * Adds a card; `answer` is called once, with the reply or undefined if the
+   * request is settled elsewhere. `respond` defaults to the hook reply Claude
+   * Code and Codex read.
+   */
+  add(agent: string, parsed: ParsedRequest, answer: (output: object | undefined) => void, respond: Respond = claudeResponse): string {
     const id = randomUUID();
-    this.pending.set(id, { request: { ...parsed, id, agent, createdAt: Date.now() }, answer });
+    this.pending.set(id, { request: { ...parsed, id, agent, createdAt: Date.now() }, answer, respond });
     this.emit("change");
     return id;
   }
@@ -40,7 +49,7 @@ export class Requests extends EventEmitter {
   decide(id: string, decision: Decision): string | undefined {
     const entry = this.pending.get(id);
     if (!entry) return "This request is no longer waiting.";
-    const output = entry.request.agent === "claude" ? claudeResponse(entry.request, decision) : undefined;
+    const output = entry.respond(entry.request, decision);
     if (!output) return "That answer does not fit this request.";
     this.pending.delete(id);
     entry.answer(output);
@@ -63,6 +72,11 @@ export class Requests extends EventEmitter {
   /** The waiting requests in full, for the engine's own checks. */
   waiting(): PendingRequest[] {
     return [...this.pending.values()].map((e) => e.request);
+  }
+
+  /** A waiting request by id. */
+  get(id: string): PendingRequest | undefined {
+    return this.pending.get(id)?.request;
   }
 
   list(): RequestView[] {

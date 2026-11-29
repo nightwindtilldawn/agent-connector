@@ -26,6 +26,9 @@ export interface ParsedRequest {
   suggestions: any[];
   /** The session's transcript, where an answer given in the terminal shows up. */
   transcriptPath?: string;
+  /** Codex: the turn, and the tool call when the hook names it, for noticing an answer given in Codex. */
+  turnId?: string;
+  callId?: string;
 }
 
 export type Decision =
