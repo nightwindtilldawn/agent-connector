@@ -9,6 +9,15 @@
   --user: #eef3ff;
   --code: #f2f2ef;
   --faint: #76766f;
+  /* The composer: one neutral surface; the send button goes high-contrast when there is something to send. */
+  --composer-bg: #ffffff;
+  --composer-line: #dcdcd7;
+  --composer-focus: #a3a39c;
+  --composer-placeholder: #8a8a83;
+  --send-off: #ececea;
+  --send-off-fg: #a3a39c;
+  --send-on: #1d1d1b;
+  --send-on-fg: #ffffff;
   font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   font-size: 14px;
 }
@@ -25,6 +34,14 @@
   --accent: #6b9bff;
   --user: #243049;
   --code: #262624;
+  --composer-bg: #212121;
+  --composer-line: #353535;
+  --composer-focus: #606060;
+  --composer-placeholder: #909090;
+  --send-off: #303030;
+  --send-off-fg: #6e6e6e;
+  --send-on: #e5e5e5;
+  --send-on-fg: #171717;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -37,6 +54,14 @@
     --accent: #6b9bff;
     --user: #243049;
     --code: #262624;
+    --composer-bg: #212121;
+    --composer-line: #353535;
+    --composer-focus: #606060;
+    --composer-placeholder: #909090;
+    --send-off: #303030;
+    --send-off-fg: #6e6e6e;
+    --send-on: #e5e5e5;
+    --send-on-fg: #171717;
   }
 }
 .theme { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -478,19 +503,44 @@ span.attention-chip { cursor: default; }
 .dock { flex: none; padding: 4px 24px 16px; display: flex; flex-direction: column; gap: 6px; }
 .dock > * { width: 100%; max-width: var(--col); margin-left: auto; margin-right: auto; }
 
-.composer-wrap { display: flex; flex-direction: column; gap: 6px; }
-.composer { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 16px; border-radius: 22px; border: 1px solid var(--line); background: var(--panel); transition: border-color 120ms; }
-.composer:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
-.composer textarea { flex: 1; min-width: 0; resize: none; min-height: 28px; max-height: 40vh; overflow-y: auto; border: 0; outline: none; background: none; color: var(--text); font: inherit; font-size: 15px; line-height: 1.5; padding: 5px 0; }
-.composer textarea::placeholder { color: var(--faint); }
-.composer .send { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--accent); color: white; cursor: pointer; transition: opacity 120ms; }
-.composer .send:disabled { background: var(--line); color: var(--faint); cursor: default; }
-.composer .send:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.send-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #ffffff55; border-top-color: white; }
+.composer-wrap { display: flex; flex-direction: column; gap: 4px; }
+/* Only the field and the status text hold a caret or a selection; the surface, button and action never do. */
+.composer-wrap { user-select: none; }
+.composer textarea, .composer-note { user-select: text; }
+.composer { cursor: text; }
+.composer .send, .external-action { cursor: pointer; }
+/* Chrome sends no mouse events from a disabled button: let a press on it reach the surface, which focuses the field. */
+.composer .send:disabled { pointer-events: none; }
+/* One input surface: the field has no box of its own; focus shows on the surface. */
+.composer { display: flex; align-items: flex-end; gap: 8px; min-height: 52px; padding: 8px 8px 8px 18px; border-radius: 20px; border: 1px solid var(--composer-line); background: var(--composer-bg); transition: border-color 150ms; }
+.composer:focus-within { border-color: var(--composer-focus); }
+/* Its height is set by fitField (ReplyBox.tsx): one line, its text's height, or the cap with scrolling inside. */
+.composer textarea { flex: 1; min-width: 0; resize: none; height: 34px; min-height: 34px; max-height: min(240px, 40vh); overflow-x: hidden; overflow-y: hidden; border: 0; outline: none; box-shadow: none; background: transparent; color: var(--text); font: inherit; font-size: 15px; line-height: 24px; padding: 5px 0; margin: 0; appearance: none; }
+.composer textarea:focus, .composer textarea:focus-visible { outline: none; box-shadow: none; }
+.composer textarea::placeholder { color: var(--composer-placeholder); opacity: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer .send { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0; padding: 0; display: grid; place-items: center; background: var(--send-off); color: var(--send-off-fg); cursor: default; transition: background-color 150ms, color 150ms, opacity 150ms, transform 150ms; }
+.composer.ready .send { background: var(--send-on); color: var(--send-on-fg); cursor: pointer; }
+.composer.ready .send:hover { opacity: 0.86; }
+.composer.ready .send:active { opacity: 0.75; transform: scale(0.94); }
+.composer .send:focus-visible { outline: 2px solid var(--composer-focus); outline-offset: 2px; }
+.composer.sending .send { background: var(--send-off); color: var(--text); }
+.send-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; }
 @media (prefers-reduced-motion: no-preference) { .send-spinner { animation: spin 0.8s linear infinite; } }
-.composer-note { font-size: 12px; color: var(--faint); padding: 0 8px; }
-.composer-note.error { color: #e5484d; }
-.composer-links { display: flex; justify-content: flex-end; padding: 0 8px; }
+@media (prefers-reduced-motion: reduce) { .composer, .composer .send { transition: none; } }
+/* Under the surface: one quiet line, always there so nothing shifts: status left, Open in … right. */
+.composer-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 20px; padding: 0 6px 0 18px; min-width: 0; }
+.composer-note { font-size: 12px; color: var(--faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-note.error { color: #e5484d; white-space: normal; }
+
+/* "Open in {app}": the same quiet action for every provider, in the composer line and the state bars. */
+.external-action-wrap { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 60%; flex: 0 1 auto; margin-left: auto; }
+.state-actions .external-action-wrap { max-width: none; }
+.external-action { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; border: 0; background: none; color: var(--faint); font: inherit; font-size: 12px; line-height: 16px; padding: 2px 4px; border-radius: 6px; cursor: pointer; transition: color 150ms; }
+.external-action:hover { color: var(--text); }
+.external-action:focus-visible { outline: 2px solid var(--composer-focus); outline-offset: 1px; color: var(--text); }
+.external-action svg { flex: none; }
+.external-action-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.external-action-error { font-size: 12px; color: #e5484d; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* One line of state (ended, not connected, read-only): 32px, no panel */
 .state-bar { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 12px; padding: 0 6px 0 14px; }
@@ -504,7 +554,6 @@ span.attention-chip { cursor: default; }
 .bar-action:hover { background: var(--code); }
 .bar-action.quiet { color: var(--muted); }
 .bar-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.bar-error { font-size: 12px; color: #e5484d; }
 .state-detail { padding: 0 8px 10px 18px; font-size: 12px; color: var(--muted); line-height: 1.6; }
 .state-detail code, .state-code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--code); padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; user-select: all; }
 

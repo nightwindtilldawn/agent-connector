@@ -23,8 +23,8 @@ export interface Session {
   state: LiveState;
   /** Words can be sent into it (a Claude Code session running the plugin). */
   reachable: boolean;
-  /** Its agent's app can be asked to show it. */
-  openable?: boolean;
+  /** The app that can be asked to show it, by name, as the engine words it; null when none can. */
+  openIn?: string | null;
   model: string | null;
   tokens: TokenTotals;
 }
@@ -187,10 +187,14 @@ export function subscribe(onChange: () => void): () => void {
   return () => source.close();
 }
 
-export const AGENTS: Record<string, { name: string; short: string; color: string }> = {
-  claude: { name: "Claude Code", short: "Claude", color: "#d97757" },
-  codex: { name: "Codex", short: "Codex", color: "#10a37f" },
-  deepseek: { name: "DeepSeek Harness", short: "DeepSeek", color: "#4d6bfe" },
+/**
+ * Each agent as the page shows it. `queuesWhileWorking`: words sent while it
+ * works wait for the current turn to end (its plugin or queue holds them).
+ */
+export const AGENTS: Record<string, { name: string; short: string; color: string; queuesWhileWorking?: boolean }> = {
+  claude: { name: "Claude Code", short: "Claude", color: "#d97757", queuesWhileWorking: true },
+  codex: { name: "Codex", short: "Codex", color: "#10a37f", queuesWhileWorking: true },
+  deepseek: { name: "DeepSeek Harness", short: "DeepSeek", color: "#4d6bfe", queuesWhileWorking: true },
   grok: { name: "Grok CLI", short: "Grok", color: "#9ca3af" },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280" },
 };

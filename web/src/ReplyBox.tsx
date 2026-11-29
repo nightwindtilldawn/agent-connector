@@ -9,10 +9,11 @@
 // Which state applies is decided exactly as before; only how it looks changed.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AGENTS, api, type ReplyStatus, type Session } from "./api.ts";
+import { OpenInApp } from "./OpenInApp.tsx";
 
 const NOTE: Record<ReplyStatus["state"], string> = {
   waiting: "Sent. Waiting for the session to pick it up…",
-  taken: "Queued in the session. It goes in when the current turn is done.",
+  taken: "Queued · it goes in when the current turn ends",
   started: "Delivered.",
   refused: "The session didn't take it",
 };
@@ -28,7 +29,40 @@ function ArrowUp() {
 /** Unsent words per session, so switching away and back keeps them (for as long as the page is open). */
 const drafts = new Map<string, string>();
 
-/** The composer: the field and its send button in one rounded box; Enter sends, Shift+Enter adds a line. */
+/** The field's tallest, before it scrolls inside (also capped at 40% of the window). */
+const MAX_FIELD = 240;
+
+/**
+ * Sizes the field to its text. Empty, it keeps the stylesheet's one-line
+ * height: the placeholder is never measured, as Chrome counts a wrapped
+ * placeholder in scrollHeight. Below the cap the field can't scroll at all
+ * (overflow hidden, scrolled to the top), so its caret, text and placeholder
+ * always sit where the padding puts them; past the cap it scrolls inside.
+ * Measured with no scrollbar, which would narrow the field and rewrap it.
+ */
+function fitField(el: HTMLTextAreaElement) {
+  const cap = Math.min(MAX_FIELD, window.innerHeight * 0.4);
+  el.style.overflowY = "hidden";
+  el.style.height = "";
+  if (el.value) {
+    const line = el.offsetHeight;
+    el.style.height = "auto";
+    const needed = Math.max(line, el.scrollHeight);
+    el.style.height = `${Math.min(needed, Math.max(cap, line))}px`;
+    if (needed > cap) {
+      el.style.overflowY = "auto";
+      return;
+    }
+  }
+  el.scrollTop = 0;
+}
+
+/**
+ * The composer: one surface holding the field and its send button; Enter
+ * sends, Shift+Enter adds a line. Under it, one quiet line: how the last reply
+ * stands, or that words wait for the current turn, and the session's
+ * "Open in …" action. That line keeps its height, so nothing jumps.
+ */
 export function ReplyBox({ session, working }: { session: Session; working?: boolean }) {
   const [text, setTextState] = useState(() => drafts.get(session.key) ?? "");
   const setText = (t: string) => {
@@ -40,13 +74,43 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState<ReplyStatus | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  // The field grows with its text up to 40% of the window, then scrolls inside.
+  // The field grows with its text, then scrolls inside: measured again when the
+  // text changes, and when what it depends on does: the field's width (window,
+  // sidebar, column width), the window's height (the cap) and the font.
   useLayoutEffect(() => {
+    if (field.current) fitField(field.current);
+  }, [text]);
+  useEffect(() => {
     const el = field.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, window.innerHeight * 0.4)}px`;
-  }, [text]);
+    // The surface's width, not the field's: the field's own scrollbar (past the cap)
+    // changes the field's width and would set this off again.
+    const surface = el.parentElement ?? el;
+    let width = surface.clientWidth;
+    const refit = () => fitField(el);
+    // Only a new width needs a new height; height changes (the field's own) are ignored.
+    const observer = new ResizeObserver(() => {
+      if (surface.clientWidth === width) return;
+      width = surface.clientWidth;
+      refit();
+    });
+    observer.observe(surface);
+    window.addEventListener("resize", refit);
+    let live = true;
+    document.fonts?.ready.then(() => live && refit());
+    return () => {
+      live = false;
+      observer.disconnect();
+      window.removeEventListener("resize", refit);
+    };
+  }, []);
+
+  // "Delivered" says so briefly, then the line goes back to the session's state.
+  useEffect(() => {
+    if (sent?.state !== "started") return;
+    const t = window.setTimeout(() => setSent(null), 3000);
+    return () => clearTimeout(t);
+  }, [sent]);
 
   // Follow the last reply until it settles.
   useEffect(() => {
@@ -75,17 +139,46 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
     }
   };
 
-  const short = AGENTS[session.agent]?.short ?? session.agent;
+  const agent = AGENTS[session.agent];
+  const short = agent?.short ?? session.agent;
+  // Words wait for the turn only where the agent really holds them.
+  const queues = Boolean(working && agent?.queuesWhileWorking);
+  const ready = Boolean(text.trim()) && !busy;
+  const status = error ? (
+    <span className="composer-note error" role="alert">
+      {error}
+    </span>
+  ) : sent ? (
+    <span className={`composer-note ${sent.state === "refused" ? "error" : ""}`} role="status">
+      {NOTE[sent.state]}
+      {sent.state === "refused" && sent.reason ? `: ${sent.reason}` : sent.state === "refused" ? "." : ""}
+    </span>
+  ) : queues ? (
+    <span className="composer-note" role="status">
+      {short} is working · a message waits for this turn to end
+    </span>
+  ) : null;
   return (
     <div className="composer-wrap">
-      <div className={`composer ${busy ? "sending" : ""}`}>
+      <div
+        className={`composer ${busy ? "sending" : ""} ${ready ? "ready" : ""}`}
+        // The whole surface is the field: a click on its padding focuses the field
+        // instead of leaving focus on the page with the caret on the box itself.
+        onMouseDown={(e) => {
+          const target = e.target as Element;
+          // An enabled button keeps its own click; a disabled one is just more surface.
+          if (e.button !== 0 || target === field.current || target.closest("button:not(:disabled)")) return;
+          e.preventDefault();
+          field.current?.focus();
+        }}
+      >
         <textarea
           ref={field}
           rows={1}
           value={text}
-          aria-label={`Reply to ${AGENTS[session.agent]?.name ?? session.agent}`}
+          aria-label={`Reply to ${agent?.name ?? session.agent}`}
           aria-describedby={`reply-hint-${session.key}`}
-          placeholder={working ? `Reply to ${short}… (goes in after the current turn)` : `Reply to ${short}…`}
+          placeholder={queues ? "Queue a follow-up…" : `Reply to ${short}…`}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -94,53 +187,23 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
             }
           }}
         />
-        <button className="send" disabled={busy || !text.trim()} onClick={send} aria-label={busy ? "Sending" : "Send"} title="Send (Enter)">
+        <button type="button" className="send" disabled={!ready} onClick={send} aria-label={busy ? "Sending" : queues ? "Queue message" : "Send message"} title={queues ? "Queue (Enter)" : "Send (Enter)"}>
           {busy ? <span className="send-spinner" aria-hidden="true" /> : <ArrowUp />}
         </button>
       </div>
       <span id={`reply-hint-${session.key}`} className="sr-only">
         Enter sends. Shift+Enter starts a new line.
       </span>
-      {error ? (
-        <span className="composer-note error" role="alert">
-          {error}
-        </span>
-      ) : sent ? (
-        <span className={`composer-note ${sent.state === "refused" ? "error" : ""}`} role="status">
-          {NOTE[sent.state]}
-          {sent.state === "refused" && sent.reason ? `: ${sent.reason}` : sent.state === "refused" ? "." : ""}
-        </span>
-      ) : null}
+      <div className="composer-meta">
+        {status ?? <span />}
+        <OpenInApp session={session} />
+      </div>
     </div>
   );
 }
 
-const APP_NAME: Record<string, string> = { "grok-bot": "Grok Bot", deepseek: "DeepSeek Harness", codex: "Codex" };
-
 /** PowerShell quoting: single quotes, doubled inside. */
 const psQuote = (s: string) => `'${s.replaceAll("'", "''")}'`;
-
-function OpenInApp({ session }: { session: Session }) {
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <>
-      <button
-        className="bar-action"
-        onClick={async () => {
-          setError(null);
-          try {
-            await api.openInApp(session.key);
-          } catch (e) {
-            setError((e as Error).message);
-          }
-        }}
-      >
-        Open in {APP_NAME[session.agent] ?? "its app"} ↗
-      </button>
-      {error && <span className="bar-error">{error}</span>}
-    </>
-  );
-}
 
 /** A one-line state bar: a mark, what it is, and its actions; `detail` opens under it when asked. */
 function StateBar({ tone, title, children, detail, detailLabel }: { tone: "ended" | "offline" | "readonly"; title: string; children?: ReactNode; detail?: ReactNode; detailLabel?: string }) {
@@ -190,7 +253,7 @@ function CopyAction({ text, label }: { text: string; label: string }) {
 export function SessionFooter({ session, working }: { session: Session; working?: boolean }) {
   const closed = session.state === "closed";
   const name = AGENTS[session.agent]?.name ?? session.agent;
-  const open = session.openable ? <OpenInApp session={session} /> : null;
+  const open = session.openIn ? <OpenInApp session={session} /> : null;
 
   // Claude Code: running sessions take words through the plugin; an ended one can be resumed.
   if (session.agent === "claude") {
@@ -216,19 +279,13 @@ export function SessionFooter({ session, working }: { session: Session; working?
         />
       );
     return (
-      <>
-        <ReplyBox key={session.key} session={session} working={working} />
-        {open && <div className="composer-links">{open}</div>}
-      </>
+      <ReplyBox key={session.key} session={session} working={working} />
     );
   }
   // DeepSeek Harness (plugin) and Codex (its queue): the composer while reachable.
   if ((session.agent === "deepseek" || session.agent === "codex") && session.reachable) {
     return (
-      <>
-        <ReplyBox key={session.key} session={session} working={working} />
-        {open && <div className="composer-links">{open}</div>}
-      </>
+      <ReplyBox key={session.key} session={session} working={working} />
     );
   }
   if (session.agent === "deepseek") return <StateBar tone="offline" title="Not open in DeepSeek Harness · open it there to reply from here">{open}</StateBar>;

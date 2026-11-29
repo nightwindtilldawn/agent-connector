@@ -105,7 +105,7 @@ function Questions({ request, busy, send }: Props) {
               </span>
             </label>
           ))}
-          <input className="other" aria-label={`Other answer to: ${q.question}`} placeholder="Other answer (optional)" value={custom[q.question] ?? ""}
+          <input className="other" aria-label={`Other answer to: ${q.question}`} placeholder={q.options.length ? "Other answer (optional)" : "Your answer"} value={custom[q.question] ?? ""}
             onChange={(e) => setCustom((c) => ({ ...c, [q.question]: e.target.value }))} />
         </fieldset>
       ))}
