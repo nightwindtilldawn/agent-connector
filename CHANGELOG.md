@@ -11,6 +11,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
+  waiting for your input while you work in other apps. Select a waiting session to open its conversation in
+  the workbench. Add running status and usage limits in a later pass.
+- **Stage 6: statistics**: token use over time, by agent and model.
+- **Stage 7: MCP messaging** between agents.
+
+## [0.2.6] - 2026-11-29
+
 ### Added
 
 - **Conversation links**, the first part of Stage 5. Selecting a session updates the workbench URL.
@@ -20,14 +30,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Fixed
 
 - Switching conversations discards late transcript responses from the previous selection.
-
-### Planned
-
-- **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
-  waiting for your input while you work in other apps. Select a waiting session to open its conversation in
-  the workbench. Add running status and usage limits in a later pass.
-- **Stage 6: statistics**: token use over time, by agent and model.
-- **Stage 7: MCP messaging** between agents.
 
 ## [0.2.5] - 2026-11-29
 
@@ -230,7 +232,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.6...HEAD
+[0.2.6]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.2...v0.2.3
