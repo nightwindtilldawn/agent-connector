@@ -7,7 +7,8 @@
 // approve a tool call). The page fetches the key; the hook reads server.json.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
+import { publishServerFile, removeServerFile } from "./server-file.ts";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { pluginInstalledAsync } from "./plugin-install.ts";
@@ -394,18 +395,17 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
   server.headersTimeout = 60_000;
   server.keepAliveTimeout = 5_000;
 
-  // Tell the hook where to find this server, and forget it on the way out.
-  const serverFile = join(dataDir, "server.json");
+  // Tell the hook where to find this server once the port is ours, and forget
+  // it on the way out. An engine that never bound the port (another one has
+  // it) registers no cleanup, and the pid check keeps a newer engine's file.
   server.on("listening", () => {
-    mkdirSync(dataDir, { recursive: true });
-    writeFileSync(serverFile, JSON.stringify({ port, token, pid: process.pid }));
+    publishServerFile(dataDir, { port, token, pid: process.pid });
+    process.on("exit", () => {
+      try {
+        removeServerFile(dataDir);
+      } catch {} // on the way out there is nowhere left to say so
+    });
   });
-  const cleanup = () => {
-    try {
-      rmSync(serverFile, { force: true });
-    } catch {}
-  };
-  process.on("exit", cleanup);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) {
     process.on(signal, () => process.exit(0));
   }

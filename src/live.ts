@@ -26,7 +26,8 @@ export interface ClaudeProcess {
   cwd?: string;
 }
 
-function alive(pid: number): boolean {
+/** Whether a process with this id is running. */
+export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

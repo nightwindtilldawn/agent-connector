@@ -11,6 +11,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Starting Agent Connector a second time no longer turns off approvals.** The second engine couldn't have the
+  port, but on its way out it deleted the running engine's `server.json`, so the hooks took the engine as
+  stopped and every agent asked in its own window again until a restart. Now `server.json` is written only once
+  the port is bound, and removed only by the engine that wrote it. A second engine also stops before it reads
+  any log, polls the ledger, or tells the DeepSeek plugin it is watching, and says that Agent Connector is
+  already running (or that another program has the port). Tests start real engines: twice on one port, after a
+  stale `server.json`, on a port another program holds, and through a clean exit that removes the file only
+  while that engine still owns it.
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
