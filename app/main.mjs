@@ -11,7 +11,7 @@
 //
 //   npm run app           (builds the page first)
 //   start.cmd             (installs what's missing, builds, opens the app)
-import { app, BrowserWindow, dialog, Menu, nativeImage, session, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from "electron";
 import { join, resolve } from "node:path";
 import { dataDirOf, findNode, runningEngine, startEngine, stopEngine } from "./engine.mjs";
 
@@ -19,8 +19,10 @@ const projectDir = resolve(import.meta.dirname, "..");
 const dataDir = dataDirOf();
 const NAME = "Agent Connector";
 
-// Its own name, so its own folder (%APPDATA%\Agent Connector) and not the "Electron" one every unnamed app shares.
+// Its own name, and its browser data (cache, storage) in the data folder beside the engine's, not in the
+// "Electron" folder every unnamed app shares. One app per data folder, like one engine per data folder.
 app.setName(NAME);
+app.setPath("userData", join(dataDir, "app"));
 if (!app.requestSingleInstanceLock()) app.quit();
 else main();
 
@@ -35,6 +37,8 @@ function main() {
   let win = null;
   let tray = null;
   let quitting = false;
+  /** The screen-edge strip's window. */
+  let strip = null;
 
   const show = () => {
     if (!win) return;
@@ -42,7 +46,37 @@ function main() {
     win.show();
     win.focus();
   };
-  app.on("second-instance", show);
+  app.on("second-instance", () => {
+    show();
+    refreshStrip();
+  });
+
+  /**
+   * Opening the app again (start.cmd rebuilds the page first) reaches this
+   * one, which may still show a strip built before. The strip only reads, so
+   * it's reloaded when the build it shows isn't the one the engine serves now.
+   * The workbench isn't: its unsent drafts live in the page.
+   */
+  async function refreshStrip() {
+    if (!strip || strip.isDestroyed() || !origin) return;
+    try {
+      // Its scripts and stylesheets, by their hashed file names: a change to either is a new build.
+      const loaded = await strip.webContents.executeJavaScript(
+        `[...document.querySelectorAll("script[src], link[href]")].map((e) => e.getAttribute("src") ?? e.getAttribute("href")).sort().join(" ")`,
+      );
+      const html = await (await fetch(`${origin}/strip.html`)).text();
+      const served = [...html.matchAll(/<(?:script|link)\b[^>]*\b(?:src|href)="([^"]+)"/g)]
+        .map((m) => m[1])
+        .sort()
+        .join(" ");
+      if (served && served !== loaded) {
+        console.log(`[app] strip reloaded: its build changed (${loaded || "none"} → ${served})`);
+        strip.reload();
+      }
+    } catch (error) {
+      console.error(`[app] couldn't check the strip's build: ${error.message}`);
+    }
+  }
 
   const isWeb = (url) => /^https?:\/\//i.test(url);
   const sameOrigin = (url) => {
@@ -52,6 +86,20 @@ function main() {
       return false;
     }
   };
+
+  /** Keeps a window on the engine's page: other http(s) links open in the browser, anything else goes nowhere. */
+  function lockDown(web) {
+    web.on("will-navigate", (event, url) => {
+      if (sameOrigin(url)) return;
+      event.preventDefault();
+      if (isWeb(url)) shell.openExternal(url);
+    });
+    web.setWindowOpenHandler(({ url }) => {
+      if (isWeb(url)) shell.openExternal(url);
+      return { action: "deny" };
+    });
+    web.on("did-fail-load", (_event, code, description, url) => console.error(`[app] couldn't load ${url}: ${description} (${code})`));
+  }
 
   function createWindow() {
     win = new BrowserWindow({
@@ -66,19 +114,10 @@ function main() {
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true },
     });
     win.setMenuBarVisibility(false);
-    const web = win.webContents;
-    // Stay on the engine's page: anything else opens in the browser.
-    web.on("will-navigate", (event, url) => {
-      if (sameOrigin(url)) return;
-      event.preventDefault();
-      if (isWeb(url)) shell.openExternal(url);
-    });
-    web.setWindowOpenHandler(({ url }) => {
-      if (isWeb(url)) shell.openExternal(url);
-      return { action: "deny" };
-    });
+    lockDown(win.webContents);
     win.once("ready-to-show", show);
-    web.on("did-fail-load", (_event, code, description, url) => console.error(`[app] couldn't load ${url}: ${description} (${code})`));
+    // The strip steps aside while the workbench is in front, and comes back when it isn't.
+    for (const event of ["focus", "blur", "show", "hide", "minimize", "restore"]) win.on(event, updateStrip);
     // Closing hides to the tray: the app keeps watching for what's waiting.
     win.on("close", (event) => {
       if (quitting) return;
@@ -86,6 +125,125 @@ function main() {
       win.hide();
     });
     win.loadURL(`${origin}/`);
+  }
+
+  // ---- The screen-edge strip: what's waiting, while you work in other apps ----
+  // The strip's page decides what to draw and says how big it is and how it
+  // should be shown and placed (its preferences live with the page, in
+  // stripPrefs.ts); this side checks those values, sizes and places the
+  // window, and shows or hides it. The window never takes focus.
+
+  const STRIP_MARGIN = 12;
+  /** The most of the screen's height the strip may use. */
+  const STRIP_ROOM = 0.4;
+  const POSITIONS = new Set(["top-right", "top-left", "bottom-right", "bottom-left"]);
+  /** What the strip's page last reported (see strip:layout). */
+  let stripLayout = { width: 340, height: 0, count: 0, enabled: true, showWhen: "background", position: "top-right" };
+
+  function createStrip() {
+    strip = new BrowserWindow({
+      width: stripLayout.width,
+      height: 48,
+      show: false,
+      frame: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      // Never takes focus: appearing, changing or being clicked leaves you where you were.
+      focusable: false,
+      backgroundColor: nativeTheme.shouldUseDarkColors ? "#202020" : "#fafafa",
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: join(import.meta.dirname, "strip-preload.cjs") },
+    });
+    strip.setAlwaysOnTop(true, "floating");
+    lockDown(strip.webContents);
+    strip.webContents.on("did-finish-load", sendRoom);
+    strip.on("close", (event) => {
+      if (!quitting) event.preventDefault();
+    });
+    strip.loadURL(`${origin}/strip.html`);
+  }
+
+  const stripArea = () => screen.getPrimaryDisplay().workArea;
+
+  /** Tells the page how much height it may use: about 40% of the work area, so it shows fewer rows on a short screen. */
+  function sendRoom() {
+    if (!strip || strip.isDestroyed()) return;
+    strip.webContents.send("strip:room", Math.floor(stripArea().height * STRIP_ROOM));
+  }
+
+  /**
+   * The chosen corner of the main screen's work area (inside the taskbar),
+   * anchored there whatever the size, never past the screen's edges. Only
+   * moved or resized when that changes something.
+   */
+  function placeStrip() {
+    if (!strip || strip.isDestroyed()) return;
+    const area = stripArea();
+    const width = Math.min(stripLayout.width, area.width - 2 * STRIP_MARGIN);
+    const height = Math.max(1, Math.min(Math.round(stripLayout.height), area.height - 2 * STRIP_MARGIN));
+    const [vertical, horizontal] = stripLayout.position.split("-");
+    const x = horizontal === "left" ? area.x + STRIP_MARGIN : area.x + area.width - width - STRIP_MARGIN;
+    const y = vertical === "bottom" ? area.y + area.height - height - STRIP_MARGIN : area.y + STRIP_MARGIN;
+    const now = strip.getBounds();
+    if (now.x === x && now.y === y && now.width === width && now.height === height) return;
+    strip.setBounds({ x, y, width, height });
+    if (process.env.AGENT_CONNECTOR_DEBUG_STRIP) console.log(`[app] strip placed: ${width}x${height} at ${x},${y}`);
+  }
+
+  /** Shown while it's on, something waits, and (unless set to "always") the workbench isn't the window in front. */
+  function updateStrip() {
+    if (!strip || strip.isDestroyed()) return;
+    const workbenchInFront = !!win && win.isVisible() && !win.isMinimized() && win.isFocused();
+    const wanted = stripLayout.enabled && stripLayout.count > 0 && stripLayout.height > 0 && (stripLayout.showWhen === "always" || !workbenchInFront);
+    if (wanted) {
+      placeStrip();
+      if (!strip.isVisible()) {
+        strip.showInactive();
+        console.log(`[app] strip shown: ${stripLayout.count} waiting`);
+      }
+    } else if (strip.isVisible()) {
+      strip.hide();
+      const why = !stripLayout.enabled ? "turned off" : !stripLayout.count ? "nothing waiting" : "the workbench is in front";
+      console.log(`[app] strip hidden: ${why}`);
+    }
+  }
+
+  const fromStrip = (event) => !!strip && event.sender === strip.webContents && event.senderFrame === strip.webContents.mainFrame;
+  /** A session key as the engine makes them: agent:id. */
+  const SESSION_KEY = /^[a-z][a-z-]{0,30}:[^\s"'\\<>]{1,300}$/;
+
+  ipcMain.on("strip:layout", (event, value) => {
+    if (!fromStrip(event)) return;
+    const width = Number(value?.width);
+    const height = Number(value?.height);
+    const count = Number(value?.count);
+    if (![width, height, count].every(Number.isFinite)) return;
+    stripLayout = {
+      width: Math.round(Math.min(400, Math.max(200, width))),
+      height: Math.max(0, height),
+      count: Math.max(0, Math.floor(count)),
+      enabled: value?.enabled !== false,
+      showWhen: value?.showWhen === "always" ? "always" : "background",
+      position: POSITIONS.has(value?.position) ? value.position : "top-right",
+    };
+    updateStrip();
+  });
+
+  ipcMain.on("strip:open", (event, key) => {
+    if (!fromStrip(event) || typeof key !== "string" || !SESSION_KEY.test(key)) return;
+    openSession(key);
+  });
+
+  /** Brings the workbench forward on this conversation, the way Back and Forward move it: no reload, drafts kept. */
+  function openSession(key) {
+    if (!win) return;
+    show();
+    const script = `(() => { const u = new URL(location.href); u.searchParams.set("session", ${JSON.stringify(key)}); history.pushState(null, "", u); dispatchEvent(new PopStateEvent("popstate")); })()`;
+    win.webContents.executeJavaScript(script).catch(() => win.loadURL(`${origin}/?session=${encodeURIComponent(key)}`));
   }
 
   function updateTray() {
@@ -130,6 +288,7 @@ function main() {
       origin = `http://127.0.0.1:${info.port}`;
       updateTray();
       win?.loadURL(`${origin}/`);
+      strip?.loadURL(`${origin}/strip.html`);
       show();
     } catch (error) {
       dialog.showErrorBox(NAME, error.message);
@@ -154,6 +313,12 @@ function main() {
     tray.on("click", show);
     updateTray();
     createWindow();
+    createStrip();
+    for (const event of ["display-added", "display-removed", "display-metrics-changed"])
+      screen.on(event, () => {
+        sendRoom();
+        placeStrip();
+      });
   });
 
   // Quit: stop the engine only if this app started it, then leave.
