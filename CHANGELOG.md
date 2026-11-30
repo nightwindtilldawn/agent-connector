@@ -16,6 +16,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - How the conversation is grouped (calls paired with their outputs, activity groups, each turn's file changes,
   what stays open while the agent works) now lives in `web/src/transcriptModel.ts`, apart from how it's drawn.
   Nine new tests run it with plain Node. Nothing on the page changes.
+- Lint: the four React dependency lists that list a value on purpose, to rerun an effect or to read a value only
+  once, now carry a `biome-ignore` comment saying why, instead of a warning (and a leftover `eslint-disable` that
+  Biome ignored). `forEach` callbacks that returned a value are plain loops, and the two `switch`es that draw
+  every kind of row now fail to compile if a kind is added and not drawn. `useIterableCallbackReturn` is now an
+  error. Biome warnings: 83 → 72.
 
 ### Planned
 

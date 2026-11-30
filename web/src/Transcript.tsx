@@ -404,9 +404,17 @@ export function Transcript({
             return <Changes key={n.id} node={n} d={d} />;
           case "measured":
             return <Measured key={n.id} node={n} d={d} />;
+          default:
+            return unreachable(n);
         }
       })}
     </>
   );
 }
 export type { Disclosure };
+
+/** Every kind is handled above; a new one fails to compile here instead of drawing nothing. */
+function unreachable(n: never): null {
+  void n;
+  return null;
+}

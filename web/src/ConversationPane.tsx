@@ -54,6 +54,7 @@ export function ConversationPane({ session, items, cards }: { session: Session; 
   const [away, setAway] = useState(false);
   // What each measured turn changed; fetched again as the conversation grows.
   const [measured, setMeasured] = useState<TurnChanges[]>([]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: items isn't read here; a new row is the cue to fetch the changes again
   useEffect(() => {
     let gone = false;
     api
@@ -99,6 +100,7 @@ export function ConversationPane({ session, items, cards }: { session: Session; 
 
   // New rows: follow them only while at the bottom; a refresh never pulls a reader who moved up.
   // A session left scrolled up opens where it was, once its rows are in.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: items and cards.length are cues to follow new rows and remeasure; saved is read once on purpose, so a later scroll save doesn't restore again
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -107,7 +109,6 @@ export function ConversationPane({ session, items, cards }: { session: Session; 
       restored.current = true;
     } else if (stick.current) el.scrollTop = el.scrollHeight;
     measure();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, cards.length, measure]);
   // The scroller's own size changes (a growing composer) keep the reader at the bottom if they were.
   useEffect(() => {

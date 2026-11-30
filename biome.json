@@ -21,7 +21,7 @@
         "noArrayIndexKey": "warn",
         "noAssignInExpressions": "warn",
         "noImplicitAnyLet": "warn",
-        "useIterableCallbackReturn": "warn"
+        "useIterableCallbackReturn": "error"
       },
       "style": {
         "noNonNullAssertion": "off",

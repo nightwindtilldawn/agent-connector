@@ -146,8 +146,8 @@ export function removeDshPlugin(): string[] {
 if (import.meta.main) {
   const action = process.argv[2] ?? "status";
   try {
-    if (action === "install") installDshPlugin().forEach((s) => console.log(s));
-    else if (action === "remove") removeDshPlugin().forEach((s) => console.log(s));
+    if (action === "install") for (const s of installDshPlugin()) console.log(s);
+    else if (action === "remove") for (const s of removeDshPlugin()) console.log(s);
     else console.log(`DeepSeek Harness plugin: ${dshPluginInstalled() ? "installed (this version)" : "not installed, or an older version"}`);
     if (action === "install")
       console.log("Running Harness windows reload it on their own; if a session still can't be reached in ~10 s, restart DeepSeek Harness.");

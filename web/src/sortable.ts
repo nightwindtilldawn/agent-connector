@@ -145,7 +145,9 @@ export function sortGesture(e: ReactPointerEvent, id: string, o: SortOptions) {
     document.documentElement.classList.remove("sorting");
     o.container?.classList.remove("sorting-list");
     // Let later transitions (hover, theme) work again next frame.
-    requestAnimationFrame(() => list.forEach((x) => (x.style.transition = "")));
+    requestAnimationFrame(() => {
+      for (const x of list) x.style.transition = "";
+    });
   };
 
   /** Settles the item into `to`'s slot (or back home), then keeps the order. */
@@ -162,7 +164,7 @@ export function sortGesture(e: ReactPointerEvent, id: string, o: SortOptions) {
     if (reduced()) return done();
     el.style.transition = `transform ${SETTLE_MS}ms ease`;
     el.style.transform = `translateY(${offset}px)`;
-    if (to === from) list.forEach((x) => x !== el && (x.style.transform = ""));
+    if (to === from) for (const x of list) if (x !== el) x.style.transform = "";
     window.setTimeout(done, SETTLE_MS);
   };
 
