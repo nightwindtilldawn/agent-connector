@@ -375,7 +375,8 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
       const file = normalize(join(webDir, path === "/" ? "index.html" : decodeURIComponent(path)));
       const inside = file.startsWith(webDir + sep);
       const body = await readFile(inside ? file : join(webDir, "index.html")).catch(() => readFile(join(webDir, "index.html")));
-      res.writeHead(200, { "content-type": TYPES[extname(inside ? file : ".html")] ?? "application/octet-stream" });
+      // Served from this machine, so a browser's copy saves nothing; and each build's new file names would pile up.
+      res.writeHead(200, { "content-type": TYPES[extname(inside ? file : ".html")] ?? "application/octet-stream", "cache-control": "no-store" });
       res.end(body);
     } catch (error) {
       if (error instanceof RequestBodyError) {

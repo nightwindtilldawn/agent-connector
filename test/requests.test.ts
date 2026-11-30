@@ -312,3 +312,26 @@ test("the same call made and settled moments before the request doesn't count as
   writeFileSync(transcript, readFileSync(transcript, "utf8") + result("second", now + 4000) + "\n");
   assert.equal(answeredInTranscript(transcript, "Write", input, now), true);
 });
+
+test("the page and its files are served 'don't store': each build's new file names would pile up in a cache", async () => {
+  const web = join(root, "web-cache");
+  mkdirSync(join(web, "assets"), { recursive: true });
+  writeFileSync(join(web, "index.html"), "<!doctype html><title>t</title>");
+  writeFileSync(join(web, "assets", "main-abc123.js"), "console.log(1)");
+  const db = openDb(":memory:");
+  const port = 48000 + Math.floor(Math.random() * 1000);
+  const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: web, dataDir: join(root, "cache-links"), port });
+  await new Promise((ok) => server.once("listening", ok));
+  try {
+    for (const path of ["/", "/assets/main-abc123.js", "/some/route"]) {
+      const res = await fetch(`http://127.0.0.1:${port}${path}`);
+      assert.equal(res.status, 200, path);
+      assert.equal(res.headers.get("cache-control"), "no-store", path);
+      await res.arrayBuffer();
+    }
+  } finally {
+    server.close();
+    server.closeAllConnections();
+    db.close();
+  }
+});
