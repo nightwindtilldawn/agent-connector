@@ -57,6 +57,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **The app's web cache no longer grows with every build.** The engine served the page's files without caching
+  rules, so Electron kept copies of each build's newly named scripts (about five builds' worth, 1.6 MB, in 7.7 MB
+  of cache files), and Chromium's own ceiling for that cache is 320 MB. The page and its files are now served
+  `no-store` (the browser version gets this too; copies Chrome or Edge already hold stay until they expire), the
+  app caps the cache at 8 MB as a safety net, and it empties the old cache once, on its first start with this
+  change: the `Cache` folder only, with a marker so it happens once. Settings beside it (Local Storage,
+  `shortcut.json`) and the graphics caches are left as they are. An empty cache is still about 0.5 MB.
 - **The tab title and the top bar now count the same thing.** The title counted cards and the top bar counted
   sessions, so two questions from one session showed (2) in the tab and "1 waiting for you" in the top bar, and
   a session Claude Code reported as waiting without a card left the title plain. Both now count sessions waiting

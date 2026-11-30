@@ -12,7 +12,7 @@
 //   npm run app           (builds the page first)
 //   start.cmd             (installs what's missing, builds, opens the app)
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from "electron";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { dataDirOf, findNode, runningEngine, startEngine, stopEngine } from "./engine.mjs";
 import { Shortcut } from "./shortcut.mjs";
@@ -25,8 +25,31 @@ const NAME = "Agent Connector";
 // "Electron" folder every unnamed app shares. One app per data folder, like one engine per data folder.
 app.setName(NAME);
 app.setPath("userData", join(dataDir, "app"));
+// The web cache: the engine marks the page's files "don't store", so this is only a ceiling (Chromium's own is 320 MB).
+app.commandLine.appendSwitch("disk-cache-size", String(8 * 1024 * 1024));
 if (!app.requestSingleInstanceLock()) app.quit();
-else main();
+else {
+  clearOldWebCache();
+  main();
+}
+
+/**
+ * Once: empties the web cache that earlier builds filled with copies of the page
+ * (each build's files have new names). Only the Cache folder: the settings beside
+ * it (Local Storage, shortcut.json) stay. Runs as the only app, before Chromium
+ * opens the folder; a marker keeps it to once. If it can't, it's tried next start.
+ */
+function clearOldWebCache() {
+  const marker = join(app.getPath("userData"), "web-cache-cleared");
+  if (existsSync(marker)) return;
+  try {
+    rmSync(join(app.getPath("userData"), "Cache"), { recursive: true, force: true });
+    writeFileSync(marker, `${new Date().toISOString()}\n`);
+    console.log("[app] cleared the old web cache (once)");
+  } catch (error) {
+    console.error(`[app] couldn't clear the old web cache: ${error?.message ?? error}`);
+  }
+}
 
 function main() {
   app.setAppUserModelId(NAME);
