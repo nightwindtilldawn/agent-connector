@@ -4,6 +4,10 @@
 // (waiting.ts); a click opens that conversation in the workbench. It only
 // reads: answering happens in the workbench, never here.
 //
+// Below them, unless turned off in Settings (activity.ts): the sessions at
+// work now, a quiet line each, and each plan's fullest limit. Working
+// sessions show the strip even with nothing waiting; limits never do.
+//
 // Presentation (waiting.ts → stripView): nothing waiting, nothing shown; one
 // session, a lone row; more, a list under a header, at most five rows (fewer
 // on a short screen), the rest counted with a link to the next; collapsed, a
@@ -16,14 +20,16 @@
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { AGENTS, api, subscribe, type PendingRequest, type Session } from "./api.ts";
+import { activityHeight, limitItems, MAX_WORKING_ROWS, workingRows, type LimitItem, type WorkingRow } from "./activity.ts";
+import { AGENTS, api, subscribe, type PendingRequest, type QuotaReading, type Session } from "./api.ts";
+import { resetsIn } from "./Limits.tsx";
 import { setStripPrefs, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
 import { fitRows, keepOrder, shortAge, stripView, waitingRows, waitingSummary, type WaitingRow } from "./waiting.ts";
 import "./styles.css";
 
 interface StripBridge {
   open: (key: string) => void;
-  layout: (l: { width: number; height: number; count: number } & Pick<StripPrefs, "enabled" | "showWhen" | "position">) => void;
+  layout: (l: { width: number; height: number; count: number; working: number } & Pick<StripPrefs, "enabled" | "showWhen" | "position">) => void;
   onRoom: (listener: (height: number) => void) => void;
 }
 declare global {
@@ -103,9 +109,61 @@ function Row({ row, now }: { row: WaitingRow; now: number }) {
   );
 }
 
+/** A session at work: one quiet line; it opens the conversation like a waiting row. */
+function WorkingLine({ row }: { row: WorkingRow }) {
+  return (
+    <button
+      type="button"
+      className="strip-work"
+      onClick={() => open(row.key)}
+      title={row.folder ? `${row.title} · ${row.folder}` : row.title}
+      aria-label={`${providerName(row.agent)}: ${row.title}${row.folder ? `, in ${row.folder}` : ""}. Working. Open in the workbench.`}
+    >
+      <AgentLogo agent={row.agent} size={16} status="running" />
+      <span className="strip-work-title">{row.title}</span>
+      {row.folder && <span className="strip-work-folder">{row.folder}</span>}
+    </button>
+  );
+}
+
+function WorkingSection({ rows, first }: { rows: WorkingRow[]; first: boolean }) {
+  const more = rows.length - MAX_WORKING_ROWS;
+  return (
+    <section className={`strip-working${first ? " first" : ""}`} aria-label={`${rows.length} working`}>
+      <div className="strip-section-head">
+        <span>Working</span>
+        <span className="strip-head-count">{more > 0 ? `${rows.length} · ${more} not shown` : rows.length}</span>
+      </div>
+      {rows.slice(0, MAX_WORKING_ROWS).map((row) => (
+        <WorkingLine key={row.key} row={row} />
+      ))}
+    </section>
+  );
+}
+
+/** Each plan's fullest limit, one item per agent; the tooltip says which window and when it resets. */
+function LimitsLine({ items }: { items: LimitItem[] }) {
+  return (
+    <div className="strip-limits" role="group" aria-label="Plan limits">
+      {items.map((l) => {
+        const reset = l.resetAt ? `, resets ${resetsIn(l.resetAt)}` : "";
+        return (
+          <span key={l.agent} className={`strip-limit ${l.level}`} title={`${providerName(l.agent)} · ${l.name}: ${l.percent}% used${reset}`}>
+            <AgentLogo agent={l.agent} size={14} />
+            <span className="strip-limit-text">
+              {l.short} {l.percent}%
+            </span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 function Strip() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [requests, setRequests] = useState<PendingRequest[]>([]);
+  const [quotas, setQuotas] = useState<QuotaReading[]>([]);
   const [now, setNow] = useState(Date.now);
   // How much height the app allows (about 40% of the screen's work area).
   const [room, setRoom] = useState(432);
@@ -120,10 +178,12 @@ function Strip() {
     let stale = false;
     const load = async () => {
       try {
-        const [s, r] = await Promise.all([api.sessions(), api.requests()]);
+        // Limits are optional: a failed read leaves the rest drawn.
+        const [s, r, q] = await Promise.all([api.sessions(), api.requests(), api.quotas().catch(() => null)]);
         if (stale) return;
         setSessions(s);
         setRequests(r);
+        if (q) setQuotas(q);
       } catch {
         // the engine isn't answering: show nothing rather than an old list
         setSessions([]);
@@ -153,10 +213,19 @@ function Strip() {
   const all = keepOrder(drawn.current, waitingRows(sessions, requests), hovered);
   // The app's global shortcut opens the first one here, so the strip and the shortcut always agree.
   (window as { stripFirst?: string | null }).stripFirst = all[0]?.key ?? null;
-  const view = stripView(all.length, prefs.mode, prefs.manual, fitRows(room));
+  const working = prefs.showWorking
+    ? workingRows(
+        sessions,
+        all.map((r) => r.key),
+      )
+    : [];
+  const limits = prefs.showLimits ? limitItems(quotas) : [];
+  const taken = activityHeight(working.length, limits.length > 0);
+  const view = stripView(all.length, prefs.mode, prefs.manual, fitRows(room, undefined, taken), working.length);
   const shown = view.kind === "list" ? all.slice(0, view.rows) : view.kind === "single" ? all.slice(0, 1) : [];
   const summary = waitingSummary(all);
   const sessionsWord = `${all.length} ${all.length === 1 ? "session" : "sessions"}`;
+  const counter = [all.length && `${all.length} waiting`, working.length && `${working.length} working`].filter(Boolean).join(" · ");
   useEffect(() => {
     drawn.current = all.map((r) => r.key);
   });
@@ -166,7 +235,8 @@ function Strip() {
   useLayoutEffect(() => {
     const height = view.kind === "hidden" || !box.current ? 0 : Math.ceil(box.current.getBoundingClientRect().height);
     const width = view.kind === "compact" ? COMPACT_WIDTH : LIST_WIDTH;
-    window.strip?.layout({ width, height, count: view.kind === "hidden" ? 0 : all.length, enabled, showWhen, position });
+    const hidden = view.kind === "hidden";
+    window.strip?.layout({ width, height, count: hidden ? 0 : all.length, working: hidden ? 0 : working.length, enabled, showWhen, position });
   });
 
   if (view.kind === "hidden") return null;
@@ -178,15 +248,39 @@ function Strip() {
           type="button"
           className="strip-counter"
           onClick={() => setStripPrefs({ manual: "expanded" })}
-          aria-label={`${all.length} waiting for you${summary ? `: ${summary}` : ""}. Show the list.`}
+          aria-label={`${counter}${summary ? `: ${summary}` : ""}. Show the list.`}
           title={summary ?? undefined}
         >
-          <Bell />
+          {all.length ? <Bell /> : <AgentLogo agent={working[0].agent} size={16} status="running" />}
           <span className="strip-counter-text">
-            {all.length} waiting{summary && <span className="strip-counter-detail"> · {summary.split(" · ")[0]}</span>}
+            {counter}
+            {summary && !working.length && <span className="strip-counter-detail"> · {summary.split(" · ")[0]}</span>}
           </span>
           <Chevron dir="down" />
         </button>
+      </div>
+    );
+  }
+
+  if (view.kind === "working") {
+    return (
+      <div className="strip working-only" ref={box} role="region" aria-label={`${working.length} working`}>
+        <div className="strip-head">
+          <div className="strip-head-text">
+            <span className="strip-head-title">Nothing waiting for you</span>
+          </div>
+          <button
+            type="button"
+            className="strip-collapse"
+            onClick={() => setStripPrefs({ manual: "collapsed" })}
+            aria-label="Collapse to a counter"
+            title="Collapse"
+          >
+            <Chevron dir="up" />
+          </button>
+        </div>
+        <WorkingSection rows={working} first />
+        {limits.length > 0 && <LimitsLine items={limits} />}
       </div>
     );
   }
@@ -234,6 +328,8 @@ function Strip() {
           <Chevron dir="right" />
         </button>
       )}
+      {working.length > 0 && <WorkingSection rows={working} first={false} />}
+      {limits.length > 0 && <LimitsLine items={limits} />}
     </div>
   );
 }

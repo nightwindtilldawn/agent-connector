@@ -146,28 +146,37 @@ export function waitingSummary(rows: Waiting[]): string | null {
 export type StripMode = "adaptive" | "compact" | "expanded";
 /** A collapse or expand the user chose on the strip itself; it holds until they change it or the mode. */
 export type StripManual = "collapsed" | "expanded" | null;
-export type StripView = { kind: "hidden" } | { kind: "compact" } | { kind: "single" } | { kind: "list"; rows: number; overflow: number };
+export type StripView =
+  | { kind: "hidden" }
+  | { kind: "compact" }
+  | { kind: "single" }
+  | { kind: "list"; rows: number; overflow: number }
+  /** Nothing waits, but sessions shown as working do. */
+  | { kind: "working" };
 
 /** Rows shown at most; the rest are counted, and the footer opens the next one. */
 export const MAX_STRIP_ROWS = 5;
 
 /**
- * Which presentation: nothing waiting hides it; a manual choice wins over the
- * mode; adaptive shows one session as a lone row; a list shows up to
- * `fitRows` (at most five) and counts the rest.
+ * Which presentation: nothing waiting or working hides it; a manual choice
+ * wins over the mode; only working sessions are their own section; adaptive
+ * shows one waiting session as a lone row; a list shows up to `fitRows` (at
+ * most five) and counts the rest. `working` is how many working sessions the
+ * strip shows (0 when that's turned off).
  */
-export function stripView(count: number, mode: StripMode, manual: StripManual, fitRows = MAX_STRIP_ROWS): StripView {
-  if (count <= 0) return { kind: "hidden" };
+export function stripView(count: number, mode: StripMode, manual: StripManual, fitRows = MAX_STRIP_ROWS, working = 0): StripView {
+  if (count <= 0 && working <= 0) return { kind: "hidden" };
   const collapsed = manual ? manual === "collapsed" : mode === "compact";
   if (collapsed) return { kind: "compact" };
+  if (count <= 0) return { kind: "working" };
   if (mode === "adaptive" && count === 1) return { kind: "single" };
   const rows = Math.max(1, Math.min(count, MAX_STRIP_ROWS, fitRows));
   return { kind: "list", rows, overflow: count - rows };
 }
 
-/** How many rows fit in `height` px with a header and a footer: at least one, at most five. */
-export function fitRows(height: number, sizes = { row: 52, header: 52, footer: 34, padding: 8 }): number {
-  const room = height - sizes.header - sizes.footer - sizes.padding;
+/** How many rows fit in `height` px with a header and a footer, less `taken` for other sections: at least one, at most five. */
+export function fitRows(height: number, sizes = { row: 52, header: 52, footer: 34, padding: 8 }, taken = 0): number {
+  const room = height - taken - sizes.header - sizes.footer - sizes.padding;
   return Math.max(1, Math.min(MAX_STRIP_ROWS, Math.floor(room / sizes.row)));
 }
 

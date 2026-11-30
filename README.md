@@ -28,6 +28,11 @@ default steps aside while the workbench is in front. It only reads: you answer i
 choose when it shows, its corner and its display mode in **Settings → Notifications**. It's the same list as the
 top bar's count (`web/src/waiting.ts`; page `web/strip.html`; preferences `web/src/stripPrefs.ts`).
 
+Below what's waiting, the strip lists the sessions **working** now (title and folder, three at most) and, at its
+foot, each plan's fullest **limit** ("Week 52%", amber from 70%, red from 90%). Working sessions show the strip
+even with nothing waiting; limits never do. Either can be turned off in **Settings → Notifications**
+(`web/src/activity.ts`).
+
 **The global shortcut.** **Ctrl+Alt+A**, from any app, opens the first session in the strip (the same order, so
 the two always agree), or, with nothing waiting, brings the workbench forward on the conversation and draft you
 left. Change it or turn it off in **Settings → Notifications**; if another app holds the key you pick, the old one
@@ -187,7 +192,7 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
 - [x] Stage 4: DeepSeek Harness and Grok CLI / Grok Bot
 - [ ] Stage 5: screen-edge HUD (Electron). In place: conversation links (0.2.6), one engine per data folder
   (0.2.7), one definition of what's waiting, the app (its own window and tray, starting or finding the engine) and
-  the waiting strip at the screen edge with its settings, and a global shortcut (0.3.0). Next: running status and
-  usage limits in the strip, then finished turns.
+  the waiting strip at the screen edge with its settings, and a global shortcut (0.3.0), then
+  working sessions and plan limits in the strip. Next: finished turns.
 - [ ] Stage 6: statistics
 - [ ] Stage 7: MCP messaging between agents

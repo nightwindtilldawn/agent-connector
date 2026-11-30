@@ -11,12 +11,26 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **Working sessions and plan limits in the strip** (Stage 5). Below what's waiting, the strip lists the sessions
+  at work now: one quiet line each with the agent's mark (green dot), the title and the folder's name; a click
+  opens it in the workbench, like a waiting row. Three show, the rest are counted. With nothing waiting, working
+  sessions show the strip on their own, headed "Nothing waiting for you", and collapsing it gives a "2 working"
+  counter. At the foot, one line with each plan's fullest limit (Claude, Codex, SuperGrok, Bot: "Week 52%"),
+  amber from 70% and red from 90%, with the window's name and reset time on hover; limits never show the strip
+  on their own. The waiting list gives up rows to make room, never below one. Both can be turned off in
+  **Settings → Notifications** (**Working sessions**, **Plan limits**); they're on by default, including for
+  strip settings saved before. Like the rest of the strip, only titles and folder names show, never what an
+  agent is doing. Logic in `web/src/activity.ts`, tested with plain Node (`test/activity.test.ts`); checked in
+  Chrome against live data with a working session, a waiting one added to it, and the collapsed counter.
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
   (0.2.7), and in 0.3.0 one definition of what's waiting, the app (window, tray, the engine started or found), the
-  waiting strip at the screen edge with its settings, and a global shortcut. Next: running status and usage limits
-  in the strip, then finished turns.
+  waiting strip at the screen edge with its settings, and a global shortcut; since then, working sessions and plan
+  limits in the strip. Next: finished turns.
 - **Stage 6: statistics**: token use over time, by agent and model.
 - **Stage 7: MCP messaging** between agents.
 

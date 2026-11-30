@@ -22,9 +22,21 @@ export interface StripPrefs {
   position: StripPosition;
   mode: StripMode;
   manual: StripManual;
+  /** Also list the sessions at work now, and show the strip while any are, even with nothing waiting. */
+  showWorking: boolean;
+  /** A line of each plan's fullest limit at the strip's foot. */
+  showLimits: boolean;
 }
 
-export const STRIP_DEFAULTS: StripPrefs = { enabled: true, showWhen: "background", position: "top-right", mode: "adaptive", manual: null };
+export const STRIP_DEFAULTS: StripPrefs = {
+  enabled: true,
+  showWhen: "background",
+  position: "top-right",
+  mode: "adaptive",
+  manual: null,
+  showWorking: true,
+  showLimits: true,
+};
 const KEY = "agent-connector.strip";
 
 const oneOf = <T extends string>(value: unknown, options: readonly T[], fallback: T): T => (options.includes(value as T) ? (value as T) : fallback);
@@ -41,6 +53,8 @@ export function readStripPrefs(text: string | null): StripPrefs {
     position: oneOf(v?.position, ["top-right", "top-left", "bottom-right", "bottom-left"] as const, STRIP_DEFAULTS.position),
     mode: oneOf(v?.mode, ["adaptive", "compact", "expanded"] as const, STRIP_DEFAULTS.mode),
     manual: v?.manual === "collapsed" || v?.manual === "expanded" ? v.manual : null,
+    showWorking: typeof v?.showWorking === "boolean" ? v.showWorking : STRIP_DEFAULTS.showWorking,
+    showLimits: typeof v?.showLimits === "boolean" ? v.showLimits : STRIP_DEFAULTS.showLimits,
   };
 }
 
