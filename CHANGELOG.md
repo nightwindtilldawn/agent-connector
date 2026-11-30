@@ -24,13 +24,31 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   strip settings saved before. Like the rest of the strip, only titles and folder names show, never what an
   agent is doing. Logic in `web/src/activity.ts`, tested with plain Node (`test/activity.test.ts`); checked in
   Chrome against live data with a working session, a waiting one added to it, and the collapsed counter.
+- **Finished turns in the strip** (Stage 5). When a session the strip saw working stops without waiting on you
+  (Claude Code goes idle, a Codex or DeepSeek turn closes, Grok goes idle), it's listed under **Finished**, newest
+  first, with how long ago, until you look at it: open it in the workbench (the conversation in front, the window
+  focused), click its row, dismiss it with ×, or **Clear** them all. Working again takes it off, and so does a day
+  passing. Finished sessions show the strip on their own, and collapsed it reads "1 finished". Only noticed while
+  the app runs, and starting the app never lists old sessions. Turn it off in **Settings → Notifications**
+  (**Finished turns**). Kept in this browser's storage, shared by the strip and the workbench (`web/src/finished.ts`,
+  tested with plain Node in `test/finished.test.ts`); checked in Chrome: a session going from running to idle
+  listed as finished, running again taking it off, × dismissing it, and opening its conversation clearing it.
 
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
   (0.2.7), and in 0.3.0 one definition of what's waiting, the app (window, tray, the engine started or found), the
-  waiting strip at the screen edge with its settings, and a global shortcut; since then, working sessions and plan
-  limits in the strip. Next: finished turns.
+  waiting strip at the screen edge with its settings, and a global shortcut; since then, working sessions, plan
+  limits and finished turns in the strip.
+  - **Later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
+    the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
+    (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
+    distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
+    Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
+    back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
+    wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
+    otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
+    cross a 100% → 150% display while a row arrives, unplug the strip's display.
 - **Stage 6: statistics**: token use over time, by agent and model.
 - **Stage 7: MCP messaging** between agents.
 
