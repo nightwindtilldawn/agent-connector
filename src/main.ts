@@ -53,6 +53,24 @@ server.on("listening", () => {
   begin();
 });
 
+// Started by the Agent Connector app (app/engine.mjs), the engine has a channel
+// to it, and stops when told to or when the app is gone. Every connection is
+// dropped first: server.close() alone would wait for the hooks held open, for
+// hours. A dropped hook ends with no answer, never an allow or a deny, and
+// its agent asks in its own window. The exit handler then removes server.json,
+// only while it's still this process's. Run on its own (npm start), there is
+// no channel and none of this happens.
+function stop(why: string) {
+  console.log(`[engine] stopping: ${why}`);
+  server.closeAllConnections();
+  server.close();
+  process.exit(0);
+}
+process.on("message", (message: any) => {
+  if (message?.type === "shutdown") stop("the app asked");
+});
+process.on("disconnect", () => stop("the app that started it is gone"));
+
 function begin() {
   // What each live turn changes in its workspace (snapshots before and after).
   const turnChanges = new TurnChanges(db, engine, config.dataDir);

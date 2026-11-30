@@ -11,6 +11,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **Agent Connector as an app** (the start of Stage 5). `start.cmd` or `npm run app` opens the workbench in its own
+  window (Electron 45.5.0) with a tray icon; closing the window hides it, **Quit** is in the tray menu, and opening
+  it again brings the window forward. It uses the engine if one is running and leaves it running on Quit, or starts
+  one (Node 24+ from PATH), waits until it answers with its own key, and stops it on Quit: the engine drops every
+  connection and exits, so a hook waiting on a card ends with no answer and its agent asks on its own. An engine
+  that won't stop is ended after 5 s, and its `server.json` removed only if it's still its own. If the app itself
+  goes away, the engine it started stops too. If the engine can't start (no Node 24, the port taken), the app
+  says why. The page runs sandboxed with no Node and can't navigate away; links open in the browser; permission
+  requests are refused. `npm start` still opens the page in the browser. Tests start real engines.
+- `start.cmd` opens the app and its window closes, instead of waiting 4 s and opening the browser.
+
 ### Fixed
 
 - **The tab title and the top bar now count the same thing.** The title counted cards and the top bar counted
@@ -22,6 +35,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **Electron can start inside a folder Codex has worked in.** Codex's Windows sandbox gives the folder a
+  low-integrity label that every new file inherits, and Electron stops at once from a file with it. Before each
+  start, `app/prepare.mjs` sets Electron's own files back to medium; the folder and Codex's sandbox are left as
+  they are.
 - The README matches the code again. It now covers replies to Codex and **Open in {app}**, `start.cmd` and the
   one-engine rule, and how an answer given in Codex takes its card away. The Grok Bot cache path is fixed, the
   Layout table lists the files added since 0.2.0, and the Stage 5 line says what's done and what's next.
@@ -29,9 +46,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
-  (0.2.7) and one definition of what's waiting. Next: an Electron app that starts or finds the engine and waits
-  for it to be ready before opening the workbench; the waiting strip at the screen edge; a global shortcut and
-  the strip's settings. Later: running status and usage limits in the strip, then finished turns.
+  (0.2.7), one definition of what's waiting, and the app (window, tray, the engine started or found). Next: the
+  waiting strip at the screen edge; a global shortcut and the strip's settings. Later: running status and usage
+  limits in the strip, then finished turns.
 - **Stage 6: statistics**: token use over time, by agent and model.
 - **Stage 7: MCP messaging** between agents.
 

@@ -12,8 +12,18 @@ npm install
 npm start          # builds the page, starts the engine, serves http://127.0.0.1:4321
 ```
 
-Or double-click `start.cmd`: it installs what's missing, starts the engine and opens the page. Only one engine
-runs at a time; starting another says Agent Connector is already running and leaves the first one alone.
+**As an app:** double-click `start.cmd` (or `npm run app`). Agent Connector opens in its own window with a tray icon
+by the clock; Windows may tuck the icon into the overflow (^). Closing the window hides it to the tray; **Quit** is
+in the tray icon's menu. Opening it again brings the window forward. The app uses the engine if one is running
+(and leaves it running when you quit), or starts one and stops it on Quit. Any agent waiting on a card then asks
+in its own window. Links open in your browser. `npm start` still serves the page in the browser.
+
+Only one engine runs at a time; starting another says Agent Connector is already running and leaves the first
+one alone.
+
+If Codex has worked in this folder, its Windows sandbox has given it a low-integrity label that every file inside
+inherits, and Electron can't start from a file with that label. `start.cmd` and `npm run app` set Electron's own
+files back to medium first (`app/prepare.mjs`); the folder keeps its label, so Codex's sandbox keeps working.
 
 While developing: `npm run engine` in one terminal and `npm run dev:web` in another
 (page with hot reload at http://127.0.0.1:5173). `npm run check` runs what CI runs on every pull request: lint and formatting
@@ -144,6 +154,7 @@ labelled partial, with no counts; commands and scripts may have changed more.
 | `src/queries.ts`, `src/server.ts` | The API the page uses and the local server (127.0.0.1 only) |
 | `src/server-file.ts` | `server.json`: how hooks and plugins find the engine; only the engine that wrote it removes it |
 | `src/log-once.ts`, `src/log-file.ts` | Logging a repeating failure once; copying the engine's output to `engine.log` |
+| `app/` | The Electron app: window, tray, and finding, starting and stopping the engine (`engine.mjs`) |
 | `web/` | The workbench page (React + Vite) |
 | `web/src/transcriptModel.ts`, `web/src/waiting.ts` | How a conversation is grouped, and what's waiting: no JSX, tested with plain Node |
 
@@ -157,8 +168,7 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
 - [x] Stage 3: plan limits for Claude Code and Codex (balances come with DeepSeek and Grok in stage 4)
 - [x] Stage 4: DeepSeek Harness and Grok CLI / Grok Bot
 - [ ] Stage 5: screen-edge HUD (Electron). In place: conversation links (0.2.6), one engine per data folder
-  (0.2.7) and one definition of what's waiting. Next: an Electron app that starts or finds the engine and
-  waits for it to be ready before opening the workbench; the waiting strip at the screen edge; a global
-  shortcut and the strip's settings. Later: running status and usage limits in the strip, then finished turns.
+  (0.2.7), one definition of what's waiting, and the app: its own window and tray, starting or finding the engine.
+  Next: the waiting strip at the screen edge; a global shortcut and the strip's settings. Later: running status and usage limits in the strip, then finished turns.
 - [ ] Stage 6: statistics
 - [ ] Stage 7: MCP messaging between agents

@@ -1,0 +1,167 @@
+// The Agent Connector app's side of the engine: use one that's running, or
+// start one and wait until it's ready, and stop only one it started. No
+// Electron here, so tests run it with plain Node.
+//
+// - Use: server.json names a live process, and GET /api/token on its port
+//   gives the same key, so it's this data folder's engine and it answers.
+//   Quitting the app leaves it running.
+// - Start: Node 24 or later from PATH (inside Electron, process.execPath is
+//   electron.exe, so the engine would be Electron: never fork). Ready once
+//   server.json names that process and the key check passes. If it exits
+//   first (another program has the port), its own message is the error, and
+//   nothing is deleted.
+// - Stop: "shutdown" over the channel it was started with; the engine drops
+//   its connections and exits, which removes its server.json. Still running
+//   after the deadline: killed, and once it has exited, server.json is removed
+//   only if it names that process (a kill on Windows skips the engine's own
+//   exit handler).
+import { spawn, execFileSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { request } from "node:http";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+
+export const MIN_NODE = 24;
+
+/** The data folder, as the engine works it out (src/config.ts). */
+export const dataDirOf = (env = process.env) => env.AGENT_CONNECTOR_DATA ?? join(env.LOCALAPPDATA ?? homedir(), "agent-connector");
+
+/** server.json's contents, or null when it's missing, unreadable or not one. */
+export function readServerFile(dataDir) {
+  try {
+    const v = JSON.parse(readFileSync(join(dataDir, "server.json"), "utf8"));
+    return typeof v?.port === "number" && typeof v?.token === "string" && typeof v?.pid === "number" ? v : null;
+  } catch {
+    return null; // not there, or being written
+  }
+}
+
+/** Removes server.json only if it names `pid` (the same rule as src/server-file.ts). */
+export function removeServerFile(dataDir, pid) {
+  if (readServerFile(dataDir)?.pid !== pid) return false;
+  rmSync(join(dataDir, "server.json"), { force: true });
+  return true;
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM"; // there, and someone else's
+  }
+}
+
+/** Node from PATH, version 24 or later; throws a message a person can act on. */
+export function findNode(env = process.env) {
+  const names = process.platform === "win32" ? ["node.exe"] : ["node"];
+  for (const dir of (env.PATH ?? env.Path ?? "").split(delimiter)) {
+    if (!dir) continue;
+    for (const name of names) {
+      const file = join(dir.replace(/^"|"$/g, ""), name);
+      if (!existsSync(file)) continue;
+      let version = "";
+      try {
+        version = execFileSync(file, ["--version"], { encoding: "utf8", timeout: 10_000, windowsHide: true }).trim();
+      } catch {
+        continue; // not runnable: try the next one on PATH
+      }
+      const major = Number(/^v(\d+)\./.exec(version)?.[1]);
+      if (major >= MIN_NODE) return { file, version };
+      throw new Error(`Agent Connector needs Node.js ${MIN_NODE} or later; the node on PATH (${file}) is ${version}. Install a newer one from nodejs.org.`);
+    }
+  }
+  throw new Error(`Agent Connector needs Node.js ${MIN_NODE} or later, and no node was found on PATH. Install it from nodejs.org.`);
+}
+
+/** Whether the engine on `info.port` answers with `info.token`, so it's the one server.json names. */
+export function answers(info, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    const req = request({ host: "127.0.0.1", port: info.port, path: "/api/token", headers: { host: `127.0.0.1:${info.port}` }, timeout: timeoutMs }, (res) => {
+      let body = "";
+      res.on("data", (c) => (body += c));
+      res.on("end", () => {
+        try {
+          resolve(res.statusCode === 200 && JSON.parse(body).token === info.token);
+        } catch {
+          resolve(false);
+        }
+      });
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(false));
+    req.end();
+  });
+}
+
+/** The engine already running for this data folder, or null. */
+export async function runningEngine(dataDir) {
+  const info = readServerFile(dataDir);
+  if (!info || !alive(info.pid)) return null;
+  return (await answers(info)) ? info : null;
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Starts the engine: `node src/main.ts` in `projectDir`, with a channel for
+ * "shutdown". Resolves once it's ready: { child, info }. Rejects with the
+ * engine's own words if it exits first, or after `timeoutMs`.
+ */
+export async function startEngine({ projectDir, node, env = process.env, timeoutMs = 30_000 }) {
+  const dataDir = dataDirOf(env);
+  const child = spawn(node, [join(projectDir, "src", "main.ts")], {
+    cwd: projectDir,
+    env,
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+    windowsHide: true,
+  });
+  // Always read its output (a full pipe would stall it); keep the last lines for an error.
+  const lines = [];
+  const keep = (chunk) => {
+    for (const line of String(chunk).split(/\r?\n/)) if (line.trim()) lines.push(line.trim());
+    lines.splice(0, Math.max(0, lines.length - 20));
+  };
+  child.stdout.on("data", keep);
+  child.stderr.on("data", keep);
+  let exited = null;
+  const exit = new Promise((resolve) =>
+    child.on("exit", (code) => {
+      exited = code;
+      resolve(code);
+    }),
+  );
+  child.on("error", (error) => lines.push(String(error.message)));
+  const end = Date.now() + timeoutMs;
+  while (exited === null) {
+    const info = readServerFile(dataDir);
+    if (info?.pid === child.pid && (await answers(info))) return { child, info, exit, output: () => lines.slice() };
+    if (Date.now() > end) {
+      await stopEngine({ child, dataDir, exit });
+      throw new Error(`The engine didn't start within ${Math.round(timeoutMs / 1000)} s.${lines.length ? `\n\n${lines.slice(-5).join("\n")}` : ""}`);
+    }
+    await Promise.race([wait(100), exit]);
+  }
+  // It ended before it was ready: say what it said (the port, a missing file).
+  const said = lines.filter((l) => !l.startsWith("[engine] started")).slice(-5);
+  throw new Error(said.length ? said.join("\n") : `The engine stopped before it was ready (exit code ${exited}).`);
+}
+
+/**
+ * Stops an engine this app started. Resolves to "clean" (it exited on its
+ * own after "shutdown"), "killed" or "gone" (it had already exited).
+ */
+export async function stopEngine({ child, dataDir, exit, deadlineMs = 5000 }) {
+  if (child.exitCode !== null || child.signalCode !== null) return "gone";
+  try {
+    child.send({ type: "shutdown" });
+  } catch {
+    // its channel is closed: it's ending anyway
+  }
+  const done = await Promise.race([exit.then(() => true), wait(deadlineMs).then(() => false)]);
+  if (done) return "clean";
+  child.kill();
+  await exit; // gone before its file goes
+  removeServerFile(dataDir, child.pid);
+  return "killed";
+}
