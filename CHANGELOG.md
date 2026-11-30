@@ -11,6 +11,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Changed
+
+- How the conversation is grouped (calls paired with their outputs, activity groups, each turn's file changes,
+  what stays open while the agent works) now lives in `web/src/transcriptModel.ts`, apart from how it's drawn.
+  Nine new tests run it with plain Node. Nothing on the page changes.
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
