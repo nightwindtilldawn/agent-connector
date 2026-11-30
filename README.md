@@ -28,6 +28,11 @@ default steps aside while the workbench is in front. It only reads: you answer i
 choose when it shows, its corner and its display mode in **Settings → Notifications**. It's the same list as the
 top bar's count (`web/src/waiting.ts`; page `web/strip.html`; preferences `web/src/stripPrefs.ts`).
 
+**The global shortcut.** **Ctrl+Alt+A**, from any app, opens the first session in the strip (the same order, so
+the two always agree), or, with nothing waiting, brings the workbench forward on the conversation and draft you
+left. Change it or turn it off in **Settings → Notifications**; if another app holds the key you pick, the old one
+keeps working and Settings says so (`app/shortcut.mjs`).
+
 Only one engine runs at a time; starting another says Agent Connector is already running and leaves the first
 one alone.
 
@@ -164,7 +169,7 @@ labelled partial, with no counts; commands and scripts may have changed more.
 | `src/queries.ts`, `src/server.ts` | The API the page uses and the local server (127.0.0.1 only) |
 | `src/server-file.ts` | `server.json`: how hooks and plugins find the engine; only the engine that wrote it removes it |
 | `src/log-once.ts`, `src/log-file.ts` | Logging a repeating failure once; copying the engine's output to `engine.log` |
-| `app/` | The Electron app: window, tray, the waiting strip, and finding, starting and stopping the engine (`engine.mjs`) |
+| `app/` | The Electron app: window, tray, the waiting strip, the global shortcut (`shortcut.mjs`), and finding, starting and stopping the engine (`engine.mjs`) |
 | `web/` | The workbench page (React + Vite) |
 | `web/src/transcriptModel.ts`, `web/src/waiting.ts` | How a conversation is grouped, and what's waiting: no JSX, tested with plain Node |
 
@@ -179,6 +184,7 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
 - [x] Stage 4: DeepSeek Harness and Grok CLI / Grok Bot
 - [ ] Stage 5: screen-edge HUD (Electron). In place: conversation links (0.2.6), one engine per data folder
   (0.2.7), one definition of what's waiting, the app (its own window and tray, starting or finding the engine) and
-  the waiting strip at the screen edge. Next: a global shortcut and the strip's settings. Later: running status and usage limits in the strip, then finished turns.
+  the waiting strip at the screen edge with its settings, and a global shortcut (0.3.0). Next: running status and
+  usage limits in the strip, then finished turns.
 - [ ] Stage 6: statistics
 - [ ] Stage 7: MCP messaging between agents
