@@ -11,9 +11,11 @@
 //
 //   npm run app           (builds the page first)
 //   start.cmd             (installs what's missing, builds, opens the app)
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from "electron";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { dataDirOf, findNode, runningEngine, startEngine, stopEngine } from "./engine.mjs";
+import { Shortcut } from "./shortcut.mjs";
 
 const projectDir = resolve(import.meta.dirname, "..");
 const dataDir = dataDirOf();
@@ -111,7 +113,13 @@ function main() {
       show: false,
       autoHideMenuBar: true,
       icon: join(import.meta.dirname, "tray@2x.png"),
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true },
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        spellcheck: true,
+        preload: join(import.meta.dirname, "workbench-preload.cjs"),
+      },
     });
     win.setMenuBarVisibility(false);
     lockDown(win.webContents);
@@ -211,6 +219,58 @@ function main() {
       console.log(`[app] strip hidden: ${why}`);
     }
   }
+
+  // ---- The global shortcut (app/shortcut.mjs), chosen in Settings → Notifications ----
+
+  /** Saved beside the app's browser data: { accelerator } (a string, or null for none). */
+  const shortcutFile = () => join(app.getPath("userData"), "shortcut.json");
+  let shortcut = null;
+
+  /**
+   * The shortcut's press: the first session in the strip's order (approvals
+   * first, oldest first), as the strip itself would open it; with nothing
+   * waiting, the workbench as it was, its conversation and draft untouched.
+   */
+  async function pressShortcut() {
+    let key = null;
+    try {
+      if (strip && !strip.isDestroyed()) key = await strip.webContents.executeJavaScript("window.stripFirst ?? null");
+    } catch {} // the strip's page isn't loaded: nothing to open but the workbench
+    if (typeof key === "string" && SESSION_KEY.test(key)) openSession(key);
+    else show();
+  }
+
+  function startShortcut() {
+    shortcut = new Shortcut({
+      registrar: globalShortcut,
+      onPress: () => {
+        pressShortcut();
+      },
+      load: () => {
+        let saved;
+        try {
+          saved = JSON.parse(readFileSync(shortcutFile(), "utf8"));
+        } catch {
+          return undefined; // never chosen, or unreadable: the default
+        }
+        return saved?.accelerator === null ? null : typeof saved?.accelerator === "string" ? saved.accelerator : undefined;
+      },
+      save: (accelerator) => writeFileSync(shortcutFile(), JSON.stringify({ accelerator })),
+    });
+    const status = shortcut.start();
+    console.log(status.accelerator ? `[app] shortcut: ${status.accelerator}` : `[app] no shortcut${status.error ? ` (${status.tried}: ${status.error})` : ""}`);
+  }
+
+  const fromWorkbench = (event) => !!win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame;
+  ipcMain.handle("shortcut:get", (event) => (fromWorkbench(event) && shortcut ? shortcut.status() : null));
+  ipcMain.handle("shortcut:set", (event, accelerator) => {
+    if (!fromWorkbench(event) || !shortcut) return null;
+    if (accelerator !== null && typeof accelerator !== "string") return shortcut.status();
+    const status = shortcut.set(accelerator);
+    console.log(`[app] shortcut ${status.error ? `not changed (${status.tried}: ${status.error})` : `now ${status.accelerator ?? "none"}`}`);
+    return status;
+  });
+  app.on("will-quit", () => shortcut?.stop());
 
   const fromStrip = (event) => !!strip && event.sender === strip.webContents && event.senderFrame === strip.webContents.mainFrame;
   /** A session key as the engine makes them: agent:id. */
@@ -314,6 +374,7 @@ function main() {
     updateTray();
     createWindow();
     createStrip();
+    startShortcut();
     for (const event of ["display-added", "display-removed", "display-metrics-changed"])
       screen.on(event, () => {
         sendRoom();
