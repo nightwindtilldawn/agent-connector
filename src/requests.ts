@@ -3,18 +3,13 @@
 // (`respond`) and to deliver it (`answer`): a hook's held connection for
 // Claude Code and Codex, a file the DeepSeek Harness plugin reads. A request
 // answered elsewhere, or whose hook went away, takes its card away.
+import type { RequestView } from "./api-types.ts";
+export type { RequestView } from "./api-types.ts";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { claudeResponse, type Decision, type ParsedRequest } from "./agents/claude-requests.ts";
 
-export interface PendingRequest extends ParsedRequest {
-  id: string;
-  agent: string;
-  createdAt: number;
-}
-
-/** What the page sees of a request. */
-export type RequestView = Omit<PendingRequest, "input" | "suggestions" | "transcriptPath">;
+export type PendingRequest = ParsedRequest & RequestView;
 
 /** Turns the user's decision into what the agent reads; undefined when it doesn't fit the request. */
 export type Respond = (request: ParsedRequest, decision: Decision) => object | undefined;

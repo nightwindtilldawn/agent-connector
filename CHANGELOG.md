@@ -11,6 +11,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Changed
+
+- **One set of API types.** The engine and the page share the TypeScript definitions for sessions, live
+  states, token totals, request cards, question options and decisions (`src/api-types.ts`), so the HUD can
+  use the same API. The page's request type now includes Codex's `turnId` and `callId`, which it lacked.
+
+### Added
+
+- **Tests for what the page shows.** Permission, question and plan cards (labels and available actions),
+  tool output under the right call in grouped and raw modes, and a long reply rendered through its last
+  paragraph; they load the real components through Vite and run under `npm test`. An API test checks that a
+  request can arrive before its session is indexed and marks that session waiting once it is.
+
 ### Fixed
 
 - **One column for the whole conversation.** Code blocks no longer run 60px past the column in Default mode

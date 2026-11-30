@@ -7,38 +7,12 @@ import { codexExecutable } from "./agents/codex-hook-review.ts";
 const codexCanReceive = () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && codexExecutable() !== null;
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
-import { stateFor, type ClaudeProcess, type LiveState } from "./live.ts";
+import type { SessionView, TokenTotals } from "./api-types.ts";
+export type { SessionView, TokenTotals } from "./api-types.ts";
+import { stateFor, type ClaudeProcess } from "./live.ts";
 import type { ConversationItem } from "./agents/types.ts";
 import { codexImportedThreads, codexIsReviewer } from "./agents/codex.ts";
 import { grokBotConversation, grokBotSessions } from "./agents/grok-bot.ts";
-
-export interface TokenTotals {
-  input: number;
-  output: number;
-  reasoning: number;
-  cacheRead: number;
-  cacheWrite: number;
-  total: number;
-  calls: number;
-}
-
-export interface SessionView {
-  key: string;
-  agent: string;
-  sessionId: string;
-  title: string | null;
-  cwd: string | null;
-  client: string | null;
-  startedAt: number | null;
-  updatedAt: number | null;
-  state: LiveState;
-  /** Words can be sent into it (its agent's Agent Connector plugin checks in). */
-  reachable: boolean;
-  /** The app that can be asked to show it, by name ("Codex"); null when none can. */
-  openIn?: string | null;
-  model: string | null;
-  tokens: TokenTotals;
-}
 
 const TOTALS = `
   COALESCE(SUM(input), 0) AS input,

@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { RequestView } from "../src/api-types.ts";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-appr-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -129,13 +130,15 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
     assert.equal((await (await fetch(`${base}/api/requests`)).json()).length, 0);
 
     const hook = runHook(codexPayload(rollout("user2", "user")));
-    let cards: any[] = [];
+    let cards: RequestView[] = [];
     for (let i = 0; i < 50 && !cards.length; i++) {
       await sleep(50);
       cards = await (await fetch(`${base}/api/requests`)).json();
     }
     assert.equal(cards.length, 1);
     assert.equal(cards[0].agent, "codex");
+    assert.equal(cards[0].turnId, "turn-1");
+    assert.equal(cards[0].callId, "call-7");
     assert.equal(cards[0].summary, "Run the tests");
     const always = await fetch(`${base}/api/requests/${cards[0].id}/decision`, {
       method: "POST",

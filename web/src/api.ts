@@ -1,33 +1,5 @@
-// The engine's API, as the page sees it. Shapes mirror src/queries.ts.
-export type LiveState = "running" | "waiting" | "idle" | "closed";
-
-export interface TokenTotals {
-  input: number;
-  output: number;
-  reasoning: number;
-  cacheRead: number;
-  cacheWrite: number;
-  total: number;
-  calls: number;
-}
-
-export interface Session {
-  key: string;
-  agent: string;
-  sessionId: string;
-  title: string | null;
-  cwd: string | null;
-  client: string | null;
-  startedAt: number | null;
-  updatedAt: number | null;
-  state: LiveState;
-  /** Words can be sent into it (a Claude Code session running the plugin). */
-  reachable: boolean;
-  /** The app that can be asked to show it, by name, as the engine words it; null when none can. */
-  openIn?: string | null;
-  model: string | null;
-  tokens: TokenTotals;
-}
+import type { Decision, RequestView as PendingRequest, SessionView as Session, TokenTotals } from "../../src/api-types.ts";
+export type { Decision, LiveState, Question, RequestView as PendingRequest, SessionView as Session, TokenTotals } from "../../src/api-types.ts";
 
 export interface Summary {
   since: number;
@@ -66,36 +38,6 @@ export interface ConversationItem {
   text?: string;
   tool?: { name: string; input?: string };
 }
-
-export interface Question {
-  question: string;
-  header?: string;
-  options: Array<{ label: string; description?: string }>;
-  multiSelect: boolean;
-}
-
-export interface PendingRequest {
-  id: string;
-  agent: string;
-  sessionId: string;
-  kind: "permission" | "question" | "plan";
-  cwd?: string;
-  toolName: string;
-  summary: string;
-  detail?: string;
-  questions: Question[];
-  plan?: string;
-  alwaysRule?: string;
-  createdAt: number;
-}
-
-export type Decision =
-  | { kind: "allow" }
-  | { kind: "deny"; message?: string }
-  | { kind: "always" }
-  | { kind: "approve_plan"; acceptEdits?: boolean }
-  | { kind: "keep_planning"; message?: string }
-  | { kind: "answer"; answers: Record<string, { selected?: string[]; custom?: string }> };
 
 export interface ReplyStatus {
   id: string;

@@ -1,0 +1,66 @@
+// Public session and request types for clients of the local API.
+export type LiveState = "running" | "waiting" | "idle" | "closed";
+
+export interface TokenTotals {
+  input: number;
+  output: number;
+  reasoning: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+  calls: number;
+}
+
+export interface SessionView {
+  key: string;
+  agent: string;
+  sessionId: string;
+  title: string | null;
+  cwd: string | null;
+  client: string | null;
+  startedAt: number | null;
+  updatedAt: number | null;
+  state: LiveState;
+  /** The workbench can send a reply into this session. */
+  reachable: boolean;
+  /** The app that can be asked to show it, by name ("Codex"); null when none can. */
+  openIn?: string | null;
+  model: string | null;
+  tokens: TokenTotals;
+}
+
+export type RequestKind = "permission" | "question" | "plan";
+
+export interface Question {
+  question: string;
+  header?: string;
+  options: Array<{ label: string; description?: string }>;
+  multiSelect: boolean;
+}
+
+export interface RequestView {
+  id: string;
+  agent: string;
+  createdAt: number;
+  kind: RequestKind;
+  sessionId: string;
+  cwd?: string;
+  toolName: string;
+  summary: string;
+  detail?: string;
+  questions: Question[];
+  plan?: string;
+  /** The rule "Always allow" would add, as Claude Code writes it, e.g. Bash(npm test:*). */
+  alwaysRule?: string;
+  /** Codex: the turn, and the tool call when the hook names it, for noticing an answer given in Codex. */
+  turnId?: string;
+  callId?: string;
+}
+
+export type Decision =
+  | { kind: "allow" }
+  | { kind: "deny"; message?: string }
+  | { kind: "always" }
+  | { kind: "approve_plan"; acceptEdits?: boolean }
+  | { kind: "keep_planning"; message?: string }
+  | { kind: "answer"; answers: Record<string, { selected?: string[]; custom?: string }> };
