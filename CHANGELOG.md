@@ -11,6 +11,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
+  (0.2.7), and in 0.3.0 one definition of what's waiting, the app (window, tray, the engine started or found), the
+  waiting strip at the screen edge with its settings, and a global shortcut. Next: running status and usage limits
+  in the strip, then finished turns.
+- **Stage 6: statistics**: token use over time, by agent and model.
+- **Stage 7: MCP messaging** between agents.
+
+## [0.3.1] - 2026-11-30
+
 ### Added
 
 - **"A new version is ready" in the workbench.** After an update (`start.cmd` rebuilds the page), the open
@@ -29,15 +40,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (`ledger.db-wal`, which sat at 2 to 4 MB) is written into the database and emptied then. In between, SQLite now
   checkpoints it at about 1 MB instead of about 4 MB and cuts it back to 1 MB, so it stays near 1 MB. Freed space is reused by new rows; the file doesn't
   shrink. Tested with plain Node (`test/ledger-tidy.test.ts`).
-
-### Planned
-
-- **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
-  (0.2.7), and in 0.3.0 one definition of what's waiting, the app (window, tray, the engine started or found), the
-  waiting strip at the screen edge with its settings, and a global shortcut. Next: running status and usage limits
-  in the strip, then finished turns.
-- **Stage 6: statistics**: token use over time, by agent and model.
-- **Stage 7: MCP messaging** between agents.
 
 ## [0.3.0] - 2026-11-30
 
@@ -374,7 +376,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.6...v0.2.7

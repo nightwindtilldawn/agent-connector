@@ -144,7 +144,9 @@ folders and trees over 20,000 files aren't tracked. A result is **complete**, **
 late) or **shared** (another session worked in the same folder; only files the turn's tool calls named are
 attributed to it). Your own edits during a turn can't be told apart from the agent's. A turn that wasn't measured
 (it ran while the engine was off, or in a folder that isn't tracked) shows what its edit tool calls changed,
-labelled partial, with no counts; commands and scripts may have changed more.
+labelled partial, with no counts; commands and scripts may have changed more. What each turn changed is kept for
+30 days, then dropped (when the engine starts and once a day); an older turn shows what its edit tool calls
+changed, the same way.
 
 ## Layout
 
@@ -172,6 +174,7 @@ labelled partial, with no counts; commands and scripts may have changed more.
 | `app/` | The Electron app: window, tray, the waiting strip, the global shortcut (`shortcut.mjs`), and finding, starting and stopping the engine (`engine.mjs`) |
 | `web/` | The workbench page (React + Vite) |
 | `web/src/transcriptModel.ts`, `web/src/waiting.ts` | How a conversation is grouped, and what's waiting: no JSX, tested with plain Node |
+| `web/src/update.ts`, `web/src/UpdateNotice.tsx` | "A new version is ready": noticing a newer build and reloading with drafts kept |
 
 ## Status
 
