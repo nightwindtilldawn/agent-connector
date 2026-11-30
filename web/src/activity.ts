@@ -64,8 +64,8 @@ export function limitItems(quotas: QuotaReading[]): LimitItem[] {
   return out.sort((a, b) => rank(a.agent) - rank(b.agent) || (a.agent < b.agent ? -1 : 1));
 }
 
-/** The strip's extra height for these sections, so the waiting list knows how much room it has left. */
-export function activityHeight(working: number, limits: boolean, sizes = { head: 26, row: 32, limits: 30 }): number {
-  const rows = Math.min(working, MAX_WORKING_ROWS);
-  return (rows ? sizes.head + rows * sizes.row : 0) + (limits ? sizes.limits : 0);
+/** The strip's extra height for these sections (working, finished, limits), so the waiting list knows how much room it has left. */
+export function activityHeight(working: number, limits: boolean, finished = 0, sizes = { head: 26, row: 32, limits: 30 }): number {
+  const section = (n: number) => (n > 0 ? sizes.head + Math.min(n, MAX_WORKING_ROWS) * sizes.row : 0);
+  return section(working) + section(finished) + (limits ? sizes.limits : 0);
 }

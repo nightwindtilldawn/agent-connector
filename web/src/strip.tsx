@@ -6,7 +6,9 @@
 //
 // Below them, unless turned off in Settings (activity.ts): the sessions at
 // work now, a quiet line each, and each plan's fullest limit. Working
-// sessions show the strip even with nothing waiting; limits never do.
+// sessions show the strip even with nothing waiting; limits never do. Then
+// the sessions that finished a turn you haven't looked at yet (finished.ts),
+// which show the strip on their own too.
 //
 // Presentation (waiting.ts → stripView): nothing waiting, nothing shown; one
 // session, a lone row; more, a list under a header, at most five rows (fewer
@@ -21,6 +23,7 @@ import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { activityHeight, limitItems, MAX_WORKING_ROWS, workingRows, type LimitItem, type WorkingRow } from "./activity.ts";
+import { clearFinished, finishedRows, getFinished, noteFinished, setFinished, useFinished, type FinishedRow } from "./finished.ts";
 import { AGENTS, api, subscribe, type PendingRequest, type QuotaReading, type Session } from "./api.ts";
 import { resetsIn } from "./Limits.tsx";
 import { setStripPrefs, useStripPrefs, type StripPrefs } from "./stripPrefs.ts";
@@ -29,7 +32,9 @@ import "./styles.css";
 
 interface StripBridge {
   open: (key: string) => void;
-  layout: (l: { width: number; height: number; count: number; working: number } & Pick<StripPrefs, "enabled" | "showWhen" | "position">) => void;
+  layout: (
+    l: { width: number; height: number; count: number; working: number; finished: number } & Pick<StripPrefs, "enabled" | "showWhen" | "position">,
+  ) => void;
   onRoom: (listener: (height: number) => void) => void;
 }
 declare global {
@@ -141,6 +146,61 @@ function WorkingSection({ rows, first }: { rows: WorkingRow[]; first: boolean })
   );
 }
 
+function Check() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** A finished session: opens it like any row (and so is seen), or is dismissed with ×. */
+function FinishedLine({ row, now }: { row: FinishedRow; now: number }) {
+  const age = shortAge(row.at, now);
+  return (
+    <div className="strip-done">
+      <button
+        type="button"
+        className="strip-work"
+        onClick={() => {
+          clearFinished([row.key]);
+          open(row.key);
+        }}
+        title={row.folder ? `${row.title} · ${row.folder}` : row.title}
+        aria-label={`${providerName(row.agent)}: ${row.title}${row.folder ? `, in ${row.folder}` : ""}. Finished${age ? ` ${age === "now" ? "just now" : `${age} ago`}` : ""}. Open in the workbench.`}
+      >
+        <AgentLogo agent={row.agent} size={16} />
+        <span className="strip-work-title">{row.title}</span>
+        {row.folder && <span className="strip-work-folder">{row.folder}</span>}
+        <span className="strip-age">{age}</span>
+      </button>
+      <button type="button" className="strip-dismiss" onClick={() => clearFinished([row.key])} aria-label={`Dismiss ${row.title}`} title="Dismiss">
+        ×
+      </button>
+    </div>
+  );
+}
+
+function FinishedSection({ rows, now, first }: { rows: FinishedRow[]; now: number; first: boolean }) {
+  const more = rows.length - MAX_WORKING_ROWS;
+  return (
+    <section className={`strip-working${first ? " first" : ""}`} aria-label={`${rows.length} finished`}>
+      <div className="strip-section-head">
+        <span>Finished</span>
+        <span className="strip-section-tools">
+          <span className="strip-head-count">{more > 0 ? `${rows.length} · ${more} not shown` : rows.length}</span>
+          <button type="button" className="strip-clear" onClick={() => clearFinished(rows.map((r) => r.key))} aria-label="Clear all finished">
+            Clear
+          </button>
+        </span>
+      </div>
+      {rows.slice(0, MAX_WORKING_ROWS).map((row) => (
+        <FinishedLine key={row.key} row={row} now={now} />
+      ))}
+    </section>
+  );
+}
+
 /** Each plan's fullest limit, one item per agent; the tooltip says which window and when it resets. */
 function LimitsLine({ items }: { items: LimitItem[] }) {
   return (
@@ -172,6 +232,9 @@ function Strip() {
   // While the pointer is on the strip, rows keep the order they were drawn in.
   const [hovered, setHovered] = useState(false);
   const drawn = useRef<string[]>([]);
+  // Each session's state at the last successful look (null before the first), to notice finished turns.
+  const seen = useRef<Map<string, Session["state"]> | null>(null);
+  const finishedAt = useFinished();
 
   useEffect(() => {
     let timer: number | undefined;
@@ -181,6 +244,9 @@ function Strip() {
         // Limits are optional: a failed read leaves the rest drawn.
         const [s, r, q] = await Promise.all([api.sessions(), api.requests(), api.quotas().catch(() => null)]);
         if (stale) return;
+        // Finished: a session seen running last time that stopped. The first look only records.
+        if (seen.current) setFinished(noteFinished(seen.current, s, getFinished()));
+        seen.current = new Map(s.map((x) => [x.key, x.state]));
         setSessions(s);
         setRequests(r);
         if (q) setQuotas(q);
@@ -219,13 +285,22 @@ function Strip() {
         all.map((r) => r.key),
       )
     : [];
+  const finished = prefs.showFinished
+    ? finishedRows(
+        sessions,
+        finishedAt,
+        all.map((r) => r.key),
+      )
+    : [];
   const limits = prefs.showLimits ? limitItems(quotas) : [];
-  const taken = activityHeight(working.length, limits.length > 0);
-  const view = stripView(all.length, prefs.mode, prefs.manual, fitRows(room, undefined, taken), working.length);
+  const taken = activityHeight(working.length, limits.length > 0, finished.length);
+  const view = stripView(all.length, prefs.mode, prefs.manual, fitRows(room, undefined, taken), working.length + finished.length);
   const shown = view.kind === "list" ? all.slice(0, view.rows) : view.kind === "single" ? all.slice(0, 1) : [];
   const summary = waitingSummary(all);
   const sessionsWord = `${all.length} ${all.length === 1 ? "session" : "sessions"}`;
-  const counter = [all.length && `${all.length} waiting`, working.length && `${working.length} working`].filter(Boolean).join(" · ");
+  const counter = [all.length && `${all.length} waiting`, working.length && `${working.length} working`, finished.length && `${finished.length} finished`]
+    .filter(Boolean)
+    .join(" · ");
   useEffect(() => {
     drawn.current = all.map((r) => r.key);
   });
@@ -236,7 +311,16 @@ function Strip() {
     const height = view.kind === "hidden" || !box.current ? 0 : Math.ceil(box.current.getBoundingClientRect().height);
     const width = view.kind === "compact" ? COMPACT_WIDTH : LIST_WIDTH;
     const hidden = view.kind === "hidden";
-    window.strip?.layout({ width, height, count: hidden ? 0 : all.length, working: hidden ? 0 : working.length, enabled, showWhen, position });
+    window.strip?.layout({
+      width,
+      height,
+      count: hidden ? 0 : all.length,
+      working: hidden ? 0 : working.length,
+      finished: hidden ? 0 : finished.length,
+      enabled,
+      showWhen,
+      position,
+    });
   });
 
   if (view.kind === "hidden") return null;
@@ -251,10 +335,10 @@ function Strip() {
           aria-label={`${counter}${summary ? `: ${summary}` : ""}. Show the list.`}
           title={summary ?? undefined}
         >
-          {all.length ? <Bell /> : <AgentLogo agent={working[0].agent} size={16} status="running" />}
+          {all.length ? <Bell /> : working.length ? <AgentLogo agent={working[0].agent} size={16} status="running" /> : <Check />}
           <span className="strip-counter-text">
             {counter}
-            {summary && !working.length && <span className="strip-counter-detail"> · {summary.split(" · ")[0]}</span>}
+            {summary && !working.length && !finished.length && <span className="strip-counter-detail"> · {summary.split(" · ")[0]}</span>}
           </span>
           <Chevron dir="down" />
         </button>
@@ -264,7 +348,7 @@ function Strip() {
 
   if (view.kind === "working") {
     return (
-      <div className="strip working-only" ref={box} role="region" aria-label={`${working.length} working`}>
+      <div className="strip working-only" ref={box} role="region" aria-label={counter}>
         <div className="strip-head">
           <div className="strip-head-text">
             <span className="strip-head-title">Nothing waiting for you</span>
@@ -279,7 +363,8 @@ function Strip() {
             <Chevron dir="up" />
           </button>
         </div>
-        <WorkingSection rows={working} first />
+        {working.length > 0 && <WorkingSection rows={working} first />}
+        {finished.length > 0 && <FinishedSection rows={finished} now={now} first={!working.length} />}
         {limits.length > 0 && <LimitsLine items={limits} />}
       </div>
     );
@@ -329,6 +414,7 @@ function Strip() {
         </button>
       )}
       {working.length > 0 && <WorkingSection rows={working} first={false} />}
+      {finished.length > 0 && <FinishedSection rows={finished} now={now} first={false} />}
       {limits.length > 0 && <LimitsLine items={limits} />}
     </div>
   );

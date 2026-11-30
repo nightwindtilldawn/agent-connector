@@ -26,6 +26,8 @@ export interface StripPrefs {
   showWorking: boolean;
   /** A line of each plan's fullest limit at the strip's foot. */
   showLimits: boolean;
+  /** List sessions that finished a turn you haven't looked at, and show the strip for them. */
+  showFinished: boolean;
 }
 
 export const STRIP_DEFAULTS: StripPrefs = {
@@ -36,6 +38,7 @@ export const STRIP_DEFAULTS: StripPrefs = {
   manual: null,
   showWorking: true,
   showLimits: true,
+  showFinished: true,
 };
 const KEY = "agent-connector.strip";
 
@@ -55,6 +58,7 @@ export function readStripPrefs(text: string | null): StripPrefs {
     manual: v?.manual === "collapsed" || v?.manual === "expanded" ? v.manual : null,
     showWorking: typeof v?.showWorking === "boolean" ? v.showWorking : STRIP_DEFAULTS.showWorking,
     showLimits: typeof v?.showLimits === "boolean" ? v.showLimits : STRIP_DEFAULTS.showLimits,
+    showFinished: typeof v?.showFinished === "boolean" ? v.showFinished : STRIP_DEFAULTS.showFinished,
   };
 }
 

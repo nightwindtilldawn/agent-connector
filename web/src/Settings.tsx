@@ -356,14 +356,21 @@ function Notifications() {
         >
           <Toggle on={prefs.showWorking} labelledBy="set-strip-working" onChange={() => setStripPrefs({ showWorking: !prefs.showWorking })} />
         </Row>
+        <Row
+          id="set-strip-finished"
+          label="Finished turns"
+          help="List sessions that finished a turn while you were elsewhere, until you open them or dismiss them. Only noticed while the app runs."
+        >
+          <Toggle on={prefs.showFinished} labelledBy="set-strip-finished" onChange={() => setStripPrefs({ showFinished: !prefs.showFinished })} />
+        </Row>
         <Row id="set-strip-limits" label="Plan limits" help="A line at the strip's foot with each plan's fullest limit. It never shows the strip on its own.">
           <Toggle on={prefs.showLimits} labelledBy="set-strip-limits" onChange={() => setStripPrefs({ showLimits: !prefs.showLimits })} />
         </Row>
       </fieldset>
       <ShortcutRow />
       <p className="set-foot">
-        The strip and the shortcut are part of the Agent Connector app (start.cmd). It only shows what's waiting and working; you answer in the workbench. Saved
-        in this browser, which the app shares.
+        The strip and the shortcut are part of the Agent Connector app (start.cmd). It only shows what's waiting, working and finished; you answer in the
+        workbench. Saved in this browser, which the app shares.
       </p>
     </>
   );

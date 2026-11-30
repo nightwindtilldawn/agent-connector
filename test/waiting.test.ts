@@ -219,9 +219,11 @@ test("strip preferences: safe defaults for missing, old or damaged values, and a
     manual: "expanded",
     showWorking: true,
     showLimits: true,
+    showFinished: true,
   });
   assert.equal(readStripPrefs(JSON.stringify({ showWorking: false })).showWorking, false);
   assert.equal(readStripPrefs(JSON.stringify({ showLimits: false })).showLimits, false);
+  assert.equal(readStripPrefs(JSON.stringify({ showFinished: false })).showFinished, false);
   const collapsed = changeStripPrefs(STRIP_DEFAULTS, { manual: "collapsed" });
   assert.equal(changeStripPrefs(collapsed, { position: "top-left" }).manual, "collapsed"); // other changes keep it
   assert.equal(changeStripPrefs(collapsed, { mode: "expanded" }).manual, null); // a new mode starts over

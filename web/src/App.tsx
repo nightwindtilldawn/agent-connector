@@ -21,6 +21,7 @@ import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 import { UpdateNotice } from "./UpdateNotice.tsx";
+import { clearFinished, useFinished } from "./finished.ts";
 
 const STATE_LABEL: Record<Session["state"], string> = {
   running: "Running",
@@ -58,6 +59,22 @@ export function App() {
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+  // A finished turn is seen once its conversation is open here with the window in front (finished.ts).
+  const finishedAt = useFinished();
+  const unseen = !!selected && selected in finishedAt;
+  useEffect(() => {
+    if (!unseen || !selected) return;
+    const look = () => {
+      if (document.visibilityState === "visible" && document.hasFocus()) clearFinished([selected]);
+    };
+    look();
+    window.addEventListener("focus", look);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      window.removeEventListener("focus", look);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, [selected, unseen]);
   /** The loaded conversation, with the session it belongs to (never shown for another). */
   const [conv, setConv] = useState<{ key: string | null; items: ConversationItem[] }>({ key: null, items: [] });
   const [onlyOpen, setOnlyOpen] = useState(false);
