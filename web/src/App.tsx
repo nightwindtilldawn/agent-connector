@@ -16,6 +16,7 @@ import { LimitsPanel } from "./Limits.tsx";
 import { ConversationPane } from "./ConversationPane.tsx";
 import { RequestCard } from "./RequestCard.tsx";
 import { watchQuery } from "./watchQuery.ts";
+import { pageTitle, waitingList } from "./waiting.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
@@ -137,18 +138,16 @@ export function App() {
   }, [currentKey, changes]);
 
   const cards = requests.filter((r) => `${r.agent}:${r.sessionId}` === selected);
-  const waiting = new Set([...requests.map((r) => `${r.agent}:${r.sessionId}`), ...sessions.filter((s) => s.state === "waiting").map((s) => s.key)]).size;
+  // One list of what's waiting: the tab title, the top bar's count and its jump all read it.
+  const waitingNow = waitingList(sessions, requests);
+  const waiting = waitingNow.length;
   const jumpToWaiting = () => {
-    const r = requests[0];
-    if (r) select(`${r.agent}:${r.sessionId}`);
-    else {
-      const s = sessions.find((x) => x.state === "waiting");
-      if (s) select(s.key);
-    }
+    if (waitingNow[0]) select(waitingNow[0].key);
   };
+  const title = pageTitle(waitingNow);
   useEffect(() => {
-    document.title = requests.length ? `(${requests.length}) Agent Connector` : "Agent Connector";
-  }, [requests.length]);
+    document.title = title;
+  }, [title]);
 
   return (
     <div className="app">

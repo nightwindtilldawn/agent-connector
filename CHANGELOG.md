@@ -11,6 +11,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The tab title and the top bar now count the same thing.** The title counted cards and the top bar counted
+  sessions, so two questions from one session showed (2) in the tab and "1 waiting for you" in the top bar, and
+  a session Claude Code reported as waiting without a card left the title plain. Both now count sessions waiting
+  (with a card, or reported by the agent), from one list in `web/src/waiting.ts`. The top bar's button now
+  opens the session with the oldest card, where it used to open whichever card the engine listed first; with no
+  cards, the session reported waiting with the oldest activity. Tested with plain Node.
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
