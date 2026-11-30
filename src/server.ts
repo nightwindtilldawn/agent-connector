@@ -172,7 +172,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         const st = statSync(join(dir, name));
         sig += `${name}:${st.size}:${st.mtimeMs};`;
       }
-    } catch {}
+    } catch {} // no Grok Bot here, or a file being rewritten
     if (sig !== botSig) {
       if (botSig) notify();
       botSig = sig;

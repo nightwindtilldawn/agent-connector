@@ -58,7 +58,7 @@ function patchText(input: string): string | undefined {
   if (literal) {
     try {
       return JSON.parse(literal[1]);
-    } catch {}
+    } catch {} // not a JSON string: try the next form
   }
   const value = parse(input);
   return typeof value?.patch === "string" ? value.patch : typeof value?.input === "string" && value.input.includes("*** Begin Patch") ? value.input : undefined;

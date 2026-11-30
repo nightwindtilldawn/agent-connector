@@ -22,7 +22,7 @@ export function CopyButton({ text, label = "Copy", className = "copy-button" }: 
         try {
           await navigator.clipboard.writeText(text);
           setCopied(true);
-        } catch {}
+        } catch {} // no clipboard access: the button stays as it was
       }}
     >
       {copied ? "Copied" : label}

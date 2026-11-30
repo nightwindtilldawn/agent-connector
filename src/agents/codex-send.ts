@@ -115,7 +115,7 @@ function inLog(file: string, text: string, since: number): boolean {
         if (Date.parse(r?.timestamp) < since - 1000) continue;
         const p = r?.payload ?? {};
         if ((r.type === "response_item" && p.type === "message" && p.role === "user") || (r.type === "event_msg" && p.type === "user_message")) return true;
-      } catch {}
+      } catch {} // a line cut mid-write
     }
   } catch {
   } finally {

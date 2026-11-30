@@ -14,7 +14,7 @@ export function logToFile(dataDir: string) {
     try {
       if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > 1024 * 1024) writeFileSync(file, "");
       appendFileSync(file, `${new Date().toISOString()} ${level} ${format(...args)}\n`);
-    } catch {}
+    } catch {} // the log itself failed: nowhere left to say so
   };
   for (const level of ["log", "warn", "error"] as const) {
     const original = console[level].bind(console);

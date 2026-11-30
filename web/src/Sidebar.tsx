@@ -71,7 +71,7 @@ function usePrefs() {
   useEffect(() => {
     try {
       localStorage.setItem(STORE, JSON.stringify(prefs));
-    } catch {}
+    } catch {} // storage off: changes last this visit
   }, [prefs]);
   const setBar = useCallback(
     (id: string, change: Partial<BarPref>) => setPrefs((p) => ({ ...p, bars: { ...p.bars, [id]: { ...p.bars[id], ...change } } })),

@@ -21,6 +21,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   already running (or that another program has the port). Tests start real engines: twice on one port, after a
   stale `server.json`, on a port another program holds, and through a clean exit that removes the file only
   while that engine still owns it.
+- **Failures that left things stuck now say so.** Three failures that used to be silent now go to `engine.log`.
+  Each is logged once, logged again only for a different reason, and noted when it works again:
+  - Agent Connector couldn't tell the DeepSeek Harness plugin it's watching, so asks stayed in the Harness.
+  - A Codex log couldn't be read for questions. That read is now tried again on the next check, instead of being
+    remembered as "no questions" until the log changed.
+  - A Codex log couldn't be read to see who reviews a turn's approvals. The approval still isn't held, as before.
+- In the reply box, if checking on a sent reply fails five times in a row, the line under the box says
+  "Can't check on this reply: the engine isn't answering" instead of staying on "waiting". It keeps checking,
+  and the line clears once a check gets through.
+- The failures that are meant to stay quiet now each carry a comment saying why: a line cut mid-write, a folder
+  not created yet, the clipboard or browser storage turned off.
 
 ### Planned
 

@@ -17,6 +17,8 @@ const NOTE: Record<ReplyStatus["state"], string> = {
   started: "Delivered.",
   refused: "The session didn't take it",
 };
+/** Failed status checks in a row (one a second) before the line says it can't tell. */
+const LOST_AFTER = 5;
 
 function ArrowUp() {
   return (
@@ -122,13 +124,22 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
     return () => clearTimeout(t);
   }, [sent]);
 
-  // Follow the last reply until it settles.
+  // Follow the last reply until it settles. One missed check is a blip; several
+  // in a row (the engine stopped, or restarted and no longer knows the reply)
+  // say so instead of leaving "waiting" up. Checking goes on, and clears it.
+  const misses = useRef(0);
+  const [lost, setLost] = useState(false);
   useEffect(() => {
     if (!sent || sent.state === "started" || sent.state === "refused") return;
     const timer = window.setInterval(async () => {
       try {
-        setSent(await api.replyStatus(session.key, sent.id));
-      } catch {}
+        const status = await api.replyStatus(session.key, sent.id);
+        misses.current = 0;
+        setLost(false);
+        setSent(status);
+      } catch {
+        if (++misses.current >= LOST_AFTER) setLost(true);
+      }
     }, 1000);
     return () => clearInterval(timer);
   }, [sent, session.key]);
@@ -139,6 +150,8 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
     setError(null);
     try {
       const { id } = await api.reply(session.key, text);
+      misses.current = 0;
+      setLost(false);
       setSent({ id, state: "waiting" });
       setText("");
       field.current?.focus();
@@ -157,6 +170,10 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   const status = error ? (
     <span className="composer-note error" role="alert">
       {error}
+    </span>
+  ) : sent && lost ? (
+    <span className="composer-note error" role="status">
+      Can't check on this reply: the engine isn't answering.
     </span>
   ) : sent ? (
     <span className={`composer-note ${sent.state === "refused" ? "error" : ""}`} role="status">
@@ -270,7 +287,7 @@ function CopyAction({ text, label }: { text: string; label: string }) {
         try {
           await navigator.clipboard.writeText(text);
           setCopied(true);
-        } catch {}
+        } catch {} // no clipboard access: the button stays as it was
       }}
     >
       {copied ? "Copied" : label}

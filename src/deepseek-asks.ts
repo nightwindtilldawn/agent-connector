@@ -10,6 +10,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { join } from "node:path";
 import type { Decision, ParsedRequest } from "./agents/claude-requests.ts";
 import type { Requests } from "./requests.ts";
+import { logOnce, recovered } from "./log-once.ts";
 
 const NAME = /^[A-Za-z0-9_-]{1,128}$/;
 const cap = (s: string, n = 2048) => (s.length > n ? s.slice(0, n) + "…" : s);
@@ -43,7 +44,7 @@ function argumentsText(raw?: string): string | undefined {
       if (!keys.length) return undefined;
       return cap(keys.map((k) => `${k}: ${typeof value[k] === "string" ? value[k] : JSON.stringify(value[k])}`).join("\n"));
     }
-  } catch {}
+  } catch {} // not JSON: shown as written
   return cap(raw);
 }
 
@@ -55,7 +56,7 @@ export function parseAsk(ask: Ask): ParsedRequest | undefined {
     let input: Record<string, any> = {};
     try {
       input = ask.arguments ? JSON.parse(ask.arguments) : {};
-    } catch {}
+    } catch {} // not JSON: the card shows no arguments
     const command = str(input?.command);
     return {
       kind: "permission",
@@ -135,14 +136,19 @@ export class DeepSeekAsks {
 
   /** One round: say the engine is watching, show new asks, drop the ones answered in the Harness. */
   tick(now = Date.now()) {
+    // Without a fresh app.json the plugin takes it that nothing is watching and
+    // asks in the Harness only, so a failed write is worth a line in the log.
     try {
       mkdirSync(this.dir, { recursive: true });
       this.write(join(this.dir, "app.json"), { at: now, pid: process.pid });
-    } catch {}
+      recovered("deepseek:app.json", "[requests] DeepSeek Harness: telling the plugin the engine is watching again");
+    } catch (error) {
+      logOnce("deepseek:app.json", "[requests] DeepSeek Harness: could not tell the plugin the engine is watching (its asks stay in the Harness)", error);
+    }
     let names: string[] = [];
     try {
       names = readdirSync(join(this.dir, "asks")).filter((n) => n.endsWith(".json"));
-    } catch {}
+    } catch {} // no asks/ folder until the plugin's first ask
     const present = new Set(names.map((n) => n.slice(0, -5)));
     for (const id of present) {
       if (this.shown.has(id) || this.skipped.has(id)) continue;

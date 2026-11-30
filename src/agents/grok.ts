@@ -176,7 +176,7 @@ export function grokTurnOpen(file: string): boolean {
     const started = text.lastIndexOf('"sessionUpdate":"user_message_chunk"');
     const ended = text.lastIndexOf('"sessionUpdate":"turn_completed"');
     open = started > ended;
-  } catch {}
+  } catch {} // unreadable for now: not open
   turns.set(file, { stamp, open });
   return open;
 }
