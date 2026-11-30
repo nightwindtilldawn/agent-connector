@@ -41,6 +41,25 @@ function ArrowUp() {
 /** Unsent words per session, so switching away and back keeps them (for as long as the page is open). */
 const drafts = new Map<string, string>();
 
+/** Where drafts wait across a reload for a new version: this window's sessionStorage, read once and removed. */
+const RELOAD_DRAFTS = "agent-connector.reload-drafts";
+try {
+  const kept = JSON.parse(sessionStorage.getItem(RELOAD_DRAFTS) ?? "null");
+  sessionStorage.removeItem(RELOAD_DRAFTS);
+  if (kept && typeof kept === "object") for (const [key, text] of Object.entries(kept)) if (typeof text === "string" && text) drafts.set(key, text);
+} catch {} // no storage, or not ours: start with none
+
+/** Before reloading for a new version: keeps every unsent draft for the reloaded page. False if they couldn't be kept. */
+export function keepDraftsForReload(): boolean {
+  if (!drafts.size) return true;
+  try {
+    sessionStorage.setItem(RELOAD_DRAFTS, JSON.stringify(Object.fromEntries(drafts)));
+    return true;
+  } catch {
+    return false; // storage full or turned off
+  }
+}
+
 /** The field's tallest, before it scrolls inside (also capped at 40% of the window). */
 const MAX_FIELD = 240;
 

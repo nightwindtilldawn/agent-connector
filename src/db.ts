@@ -6,11 +6,22 @@ import { dirname } from "node:path";
 
 export type Db = DatabaseSync;
 
+/** The write-ahead log's size: checkpointed once it holds this much, then cut back to it. */
+const JOURNAL_LIMIT = 1024 * 1024;
+/** SQLite's page size (its default); the automatic checkpoint counts pages. */
+const PAGE_SIZE = 4096;
+/** What each turn changed is kept this long; its conversation and tokens stay. */
+export const TURN_CHANGES_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+
 export function openDb(file: string): Db {
   if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    -- Checkpoint at about 1 MB instead of SQLite's 1,000 pages (about 4 MB), and cut the log back to
+    -- 1 MB when it restarts. Both are needed: the size limit alone leaves the log at 2-4 MB.
+    PRAGMA wal_autocheckpoint = ${JOURNAL_LIMIT / PAGE_SIZE};
+    PRAGMA journal_size_limit = ${JOURNAL_LIMIT};
     CREATE TABLE IF NOT EXISTS files (
       path    TEXT PRIMARY KEY,
       agent   TEXT NOT NULL,
@@ -58,4 +69,17 @@ export function openDb(file: string): Db {
     CREATE INDEX IF NOT EXISTS turn_changes_session ON turn_changes(session);
   `);
   return db;
+}
+
+/**
+ * The ledger's upkeep, at start and once a day: drops what turns changed
+ * longer ago than TURN_CHANGES_KEEP_MS (only Agent Connector's own record: the
+ * conversation is the agent's, and the tokens are kept), then writes the
+ * write-ahead log into the database and empties it. Freed pages are reused by
+ * new rows; the file itself doesn't shrink.
+ */
+export function tidyLedger(db: Db, now = Date.now()): { removed: number; logPages: number } {
+  const removed = Number(db.prepare("DELETE FROM turn_changes WHERE end_at < ?").run(now - TURN_CHANGES_KEEP_MS).changes);
+  const r = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number; log: number } | undefined;
+  return { removed, logPages: r?.busy ? -1 : (r?.log ?? 0) };
 }

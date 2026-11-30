@@ -11,6 +11,25 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **"A new version is ready" in the workbench.** After an update (`start.cmd` rebuilds the page), the open
+  workbench says so at the bottom left, with **Reload**, instead of running the old page until you quit. It checks
+  every minute and when the window comes back into view, comparing the page's own `/assets/` files with the ones
+  the engine serves now, so a browser extension's scripts never count. Reloading keeps the open conversation (it's
+  in the address) and every unsent draft (carried across in this window's session storage, then removed); if
+  they can't be kept, it says so and doesn't reload. **Later** hides it until the page is next opened. Nothing
+  reloads on its own. Tested with plain Node (`test/update.test.ts`) and in a browser.
+
+### Changed
+
+- **The ledger tidies itself**, when the engine starts and once a day. What each turn changed in its workspace is
+  kept for 30 days, then dropped: only Agent Connector's own record, so the conversation stays (an old turn shows
+  the file changes its edit calls made, marked partial) and so do the tokens. The write-ahead log
+  (`ledger.db-wal`, which sat at 2 to 4 MB) is written into the database and emptied then. In between, SQLite now
+  checkpoints it at about 1 MB instead of about 4 MB and cuts it back to 1 MB, so it stays near 1 MB. Freed space is reused by new rows; the file doesn't
+  shrink. Tested with plain Node (`test/ledger-tidy.test.ts`).
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder

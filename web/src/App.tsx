@@ -20,6 +20,7 @@ import { pageTitle, waitingList } from "./waiting.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
+import { UpdateNotice } from "./UpdateNotice.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
   running: "Running",
@@ -163,6 +164,7 @@ export function App() {
         setHooks={setHooks}
       />
       {error && <div className="error">{error}</div>}
+      <UpdateNotice />
 
       <Sidebar
         sessions={!listed && current ? [...sessions, current] : sessions}
