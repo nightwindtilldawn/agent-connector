@@ -12,6 +12,9 @@ npm install
 npm start          # builds the page, starts the engine, serves http://127.0.0.1:4321
 ```
 
+Or double-click `start.cmd`: it installs what's missing, starts the engine and opens the page. Only one engine
+runs at a time; starting another says Agent Connector is already running and leaves the first one alone.
+
 While developing: `npm run engine` in one terminal and `npm run dev:web` in another
 (page with hot reload at http://127.0.0.1:5173). `npm run check` runs what CI runs on every pull request: lint and formatting
 ([Biome](https://biomejs.dev), settings in `biome.json`), the type check and the tests. `npm run format`
@@ -36,8 +39,13 @@ other side's card goes away. Each agent's way in, switched on in **Settings** (t
 `hooks:remove` (with `-- codex` for Codex) takes a hook out; a copy of each file from before the first
 change is kept as `*.agent-connector-backup`. While the engine is not running, the hook does nothing and
 the agent asks on its own as usual. A Codex turn whose approvals go to another reviewer
-(`approvals_reviewer` other than `user` in its session log) is never held. An answer given in Codex shows
-up in its session log (the call's result, or the turn's end) and takes the card away.
+(`approvals_reviewer` other than `user` in its session log) is never held. An answer given in Codex ends the
+hook, which takes the card away; one given in Claude Code's terminal shows up in its transcript and does the
+same.
+
+**What's waiting** is counted once per session (`web/src/waiting.ts`): a session with a card, or one Claude
+Code reports as waiting without one. The tab title and the top bar show the same number, and the top bar's
+button opens the session waiting longest, sessions with cards first.
 
 A Codex question stays open after its turn ends, as in the Codex app, until its answer or any other message
 from you shows up in the log (`src/agents/codex-questions.ts`). A turn still running reads the answer once it
@@ -47,13 +55,27 @@ Adding an agent: a hook in the same layout needs a parser (`src/agents/<agent>-r
 in `HOOK_AGENTS` (`src/hooks-install.ts`) and the hook route; a plugin-style agent writes asks like
 DeepSeek's (`src/deepseek-asks.ts`). `Requests.add` takes each agent's own `respond`.
 
-## Replying into Claude Code
+## Replying
 
+The reply box under a conversation sends your words as the session's next message, for the agents that can
+take one. While the agent works, the line under the box says the message waits for the turn to end.
+
+**Claude Code.** 
 `npm run plugin:install` installs the small Claude Code plugin in `claude-plugin/` for your user, so every
 Claude Code session loads it (`npm run plugin:remove` takes it out, `npm run plugin:status` checks).
 A session running it checks in with the engine, and the page shows a reply box under its conversation.
 What you send goes in as your next message once Claude is done with its current turn. Slash commands
 are typed in the terminal. Sessions that were already open before the install need `/reload-plugins`.
+
+**Codex.** Nothing to install: the reply goes into Codex's own queue (`thread/queue/add`, the one the Codex app
+fills when you type while it works), through a short-lived `codex app-server` (`src/agents/codex-send.ts`).
+If no app has the thread open, the Codex app is asked to wake it. Codex's approval-reviewer threads take no
+messages.
+
+**DeepSeek Harness**: through its plugin (below). Grok sessions can't be replied to.
+
+**Open in {app}** under the box, and in the bar of a session that ended, opens the session in the agent's own
+app where it has one: Codex, DeepSeek Harness and Grok Bot (`src/open-app.ts`).
 
 ## Plan limits
 
@@ -69,7 +91,7 @@ last numbers and says why. Readings are kept in `quotas.json`.
 
 Grok CLI sessions are read from `~/.grok/sessions/…/updates.jsonl` (tokens per finished turn, the title
 from `summary.json`, open sessions from `active_sessions.json`). Grok Bot's bots and their
-conversations come from the app's own cache in `%APPDATA%Grok Botsand-client-persistence`; their
+conversations come from the app's own cache in `%APPDATA%\Grok Bot\sand-client-persistence`; their
 tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
 
 ## DeepSeek Harness
@@ -95,8 +117,9 @@ Snapshots go to a shadow git store in the data folder (`snapshots/`), never the 
 git-ignored files, dependency folders, build output, `.env` files, logs and large binaries; home-level
 folders and trees over 20,000 files aren't tracked. A result is **complete**, **partial** (the turn was seen
 late) or **shared** (another session worked in the same folder; only files the turn's tool calls named are
-attributed to it). Your own edits during a turn can't be told apart from the agent's. Earlier turns show what
-their edit tool calls changed, labelled partial.
+attributed to it). Your own edits during a turn can't be told apart from the agent's. A turn that wasn't measured
+(it ran while the engine was off, or in a folder that isn't tracked) shows what its edit tool calls changed,
+labelled partial, with no counts; commands and scripts may have changed more.
 
 ## Layout
 
@@ -106,16 +129,23 @@ their edit tool calls changed, labelled partial.
 | `src/engine.ts` | Finds log files, reads only what is new, writes to the ledger |
 | `src/db.ts` | The SQLite ledger (Node's built-in `node:sqlite`) in `%LOCALAPPDATA%\agent-connector` |
 | `src/requests.ts`, `src/agents/claude-requests.ts` | Requests waiting for you, and Claude Code's request and reply formats |
+| `src/api-types.ts` | The shapes the API sends, shared by the engine and the page |
 | `hooks/claude-hook.mjs`, `src/hooks-install.ts` | The permission hook Claude Code and Codex run, and adding or removing it in their settings |
 | `src/agents/codex-requests.ts`, `src/deepseek-asks.ts` | Codex's requests (reviewer gate, answered in Codex); DeepSeek Harness's asks |
+| `src/agents/codex-questions.ts`, `src/agents/codex-send.ts` | Codex's questions from its logs; replies through Codex's queue |
 | `claude-plugin/`, `src/claude-channel.ts`, `src/plugin-install.ts` | The Claude Code plugin, the folder it shares with the engine, and installing it |
 | `src/quotas.ts`, `src/agents/*-quota.ts` | Plan limits: pacing and keeping readings, and each agent's reader |
 | `src/agents/grok.ts`, `grok-quota.ts`, `grok-bot.ts` | Grok CLI sessions and credits; Grok Bot's cache |
 | `src/agents/deepseek.ts`, `deepseek-quota.ts` | DeepSeek Harness sessions; its Platform balance |
 | `deepseek-plugin/`, `src/dsh-plugin-install.ts` | The DeepSeek Harness plugin, and its row in `cordis.patch.yml` |
 | `src/live.ts` | Running / waiting / idle state (Claude Code's session registry) |
+| `src/turn-changes.ts`, `src/workspace-snapshots.ts` | What each turn changed, measured from workspace snapshots |
+| `src/open-app.ts` | Opening a session in the agent's own app |
 | `src/queries.ts`, `src/server.ts` | The API the page uses and the local server (127.0.0.1 only) |
+| `src/server-file.ts` | `server.json`: how hooks and plugins find the engine; only the engine that wrote it removes it |
+| `src/log-once.ts`, `src/log-file.ts` | Logging a repeating failure once; copying the engine's output to `engine.log` |
 | `web/` | The workbench page (React + Vite) |
+| `web/src/transcriptModel.ts`, `web/src/waiting.ts` | How a conversation is grouped, and what's waiting: no JSX, tested with plain Node |
 
 ## Status
 
@@ -126,6 +156,9 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
 - [x] Stage 2b: reply into a Claude Code session (Claude Code plugin)
 - [x] Stage 3: plan limits for Claude Code and Codex (balances come with DeepSeek and Grok in stage 4)
 - [x] Stage 4: DeepSeek Harness and Grok CLI / Grok Bot
-- [ ] Stage 5: screen-edge HUD (Electron). Workbench conversation links are in place. Next are engine startup and shutdown, the Electron workbench, the waiting strip, finished-turn tracking, and the global shortcut and settings.
+- [ ] Stage 5: screen-edge HUD (Electron). In place: conversation links (0.2.6), one engine per data folder
+  (0.2.7) and one definition of what's waiting. Next: an Electron app that starts or finds the engine and
+  waits for it to be ready before opening the workbench; the waiting strip at the screen edge; a global
+  shortcut and the strip's settings. Later: running status and usage limits in the strip, then finished turns.
 - [ ] Stage 6: statistics
 - [ ] Stage 7: MCP messaging between agents
