@@ -1,5 +1,5 @@
 // Settings, opened from the gear beside the app's name. A modal dialog with a
-// category list on the left (General, Conversations, Agents; a new category is
+// category list on the left (General, Conversations, Notifications, Agents; a new category is
 // one entry in SECTIONS) and the chosen category on the right. Escape or the
 // backdrop closes it; focus starts inside, stays inside, and goes back to
 // where it came from.
@@ -13,7 +13,9 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
+import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
+import type { StripMode } from "./waiting.ts";
 
 type Theme = "system" | "light" | "dark";
 const THEMES: Array<[Theme, string]> = [
@@ -44,10 +46,11 @@ export function useTheme() {
   return [theme, setTheme] as const;
 }
 
-export type SettingsSection = "general" | "conversations" | "agents";
+export type SettingsSection = "general" | "conversations" | "notifications" | "agents";
 const SECTIONS: Array<[SettingsSection, string]> = [
   ["general", "General"],
   ["conversations", "Conversations"],
+  ["notifications", "Notifications"],
   ["agents", "Agents"],
 ];
 
@@ -155,6 +158,7 @@ export function SettingsDialog({
           <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`}>
             {section === "general" && <General theme={theme} setTheme={setTheme} />}
             {section === "conversations" && <Conversations />}
+            {section === "notifications" && <Notifications />}
             {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} />}
           </div>
         </div>
@@ -253,6 +257,90 @@ function Conversations() {
       >
         <Segmented value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
       </Row>
+    </>
+  );
+}
+
+const SHOW_WHEN: Array<[StripShowWhen, string]> = [
+  ["background", "Workbench in the background"],
+  ["always", "Always"],
+];
+const POSITIONS: Array<[StripPosition, string]> = [
+  ["top-left", "Top left"],
+  ["top-right", "Top right"],
+  ["bottom-left", "Bottom left"],
+  ["bottom-right", "Bottom right"],
+];
+const STRIP_MODES: Array<[StripMode, string, string]> = [
+  ["adaptive", "Adaptive", "One waiting session as a single row; more as a list of up to five, the rest counted."],
+  ["compact", "Compact counter", "A small counter of sessions waiting; open it into the list when you want."],
+  ["expanded", "Expanded list", "Always the list with its header, even for one session; still at most five rows."],
+];
+
+/**
+ * The app's waiting strip (stripPrefs.ts): on or off, when it shows, which
+ * corner, and how. Saved like the other display settings and applied at once.
+ * Collapsing or expanding the strip by hand holds until you pick a display
+ * mode here again.
+ */
+function Notifications() {
+  const prefs = useStripPrefs();
+  return (
+    <>
+      <Row
+        id="set-strip"
+        label="Desktop waiting strip"
+        help="Show sessions that need you outside Agent Connector, above your other windows. Turning it off hides the strip only: nothing waiting is answered or dismissed."
+      >
+        <span className="switch-wrap">
+          <span className="small muted">{prefs.enabled ? "On" : "Off"}</span>
+          <button
+            className={`switch ${prefs.enabled ? "on" : ""}`}
+            role="switch"
+            aria-checked={prefs.enabled}
+            aria-labelledby="set-strip"
+            onClick={() => setStripPrefs({ enabled: !prefs.enabled })}
+          >
+            <span className="knob" />
+          </button>
+        </span>
+      </Row>
+      <fieldset className="set-group" disabled={!prefs.enabled}>
+        <Row id="set-strip-when" label="Show when" help="While the workbench is in front, its own top bar already shows what's waiting.">
+          <Segmented value={prefs.showWhen} options={SHOW_WHEN} onChange={(v) => setStripPrefs({ showWhen: v })} labelledBy="set-strip-when" />
+        </Row>
+        <Row id="set-strip-position" label="Screen position" help="A corner of the main screen, inside the taskbar." stack>
+          <Segmented value={prefs.position} options={POSITIONS} onChange={(v) => setStripPrefs({ position: v })} labelledBy="set-strip-position" />
+        </Row>
+        <Row
+          id="set-strip-mode"
+          label="Display mode"
+          help={`How the strip opens.${prefs.manual ? ` You ${prefs.manual} it by hand; picking a mode starts over from that mode.` : ""}`}
+          stack
+        >
+          <div className="choice-list" role="radiogroup" aria-labelledby="set-strip-mode">
+            {STRIP_MODES.map(([value, label, help]) => (
+              <button
+                key={value}
+                role="radio"
+                aria-checked={prefs.mode === value}
+                className={`choice ${prefs.mode === value ? "on" : ""}`}
+                onClick={() => setStripPrefs({ mode: value })}
+              >
+                <span className="choice-mark" aria-hidden="true" />
+                <span className="choice-text">
+                  <span className="choice-label">{label}</span>
+                  <span className="choice-help">{help}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </Row>
+      </fieldset>
+      <p className="set-foot">
+        The strip is part of the Agent Connector app (start.cmd). It only shows what's waiting; you answer in the workbench. Saved in this browser, which the
+        app shares.
+      </p>
     </>
   );
 }

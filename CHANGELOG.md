@@ -23,6 +23,30 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   says why. The page runs sandboxed with no Node and can't navigate away; links open in the browser; permission
   requests are refused. `npm start` still opens the page in the browser. Tests start real engines.
 - `start.cmd` opens the app and its window closes, instead of waiting 4 s and opening the browser.
+- **The waiting strip.** While the app runs, a small window in a corner of the main screen lists the sessions
+  waiting for you, from the same list as the top bar's count. One row per session: the agent's logo, the title
+  (one line, cut with an ellipsis, full title on hover), what it waits on (Approval: Bash, Question, Plan
+  confirmation, 3 approvals, 1 approval · 2 questions, or Waiting for you), and how long (now, 4m, 2h). Approvals
+  come first, in amber next to the word "Approval"; then questions, plans, other requests, and sessions only their
+  agent says are waiting; oldest first within each. One session is a lone row; two or more get a header with the
+  count and a collapse button, and past five, a summary of every waiting request and **View N more** for the next
+  one. Fewer rows show on a short screen (it uses at most about 40% of the screen's height). Collapsed, it's a
+  small counter (12 waiting · 6 approvals) that stays collapsed as more arrive, until you open it. Clicking a row
+  brings the workbench forward on that conversation without reloading it, so drafts and scroll stay; while the
+  pointer is on the strip, rows don't move under it. A burst of sessions is one redraw, and the window is only
+  moved or resized when its size or place changes (20 sessions in a second: one resize). It never takes focus,
+  has no taskbar button, stays above other windows, and only reads: its page (`web/strip.html`) reaches the app
+  through three checked calls (open a session, its layout, and how much room it has). Logic tested with plain
+  Node (`waiting.ts`).
+- Opening the app again (`start.cmd`, which rebuilds the page first) reloads the strip in the app already running
+  if its page is from an older build, so a rebuild can't leave an old strip on screen. The workbench isn't
+  reloaded: its unsent drafts live in the page; Quit and reopen to update it.
+- **Settings → Notifications**: the strip on or off (off hides it; nothing waiting is answered or dismissed), Show
+  when (the workbench in the background, or always), Screen position (any corner, inside the taskbar) and Display
+  mode (Adaptive, Compact counter, Expanded list). Picking a mode clears a collapse or expand made on the strip.
+  Saved with the page's other display settings, shared by the workbench and the strip, applied at once.
+- The app keeps its browser data (cache, storage) in the data folder (`%LOCALAPPDATA%\agent-connector\app`), and
+  allows one app per data folder, like one engine per data folder.
 
 ### Fixed
 
@@ -30,8 +54,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   sessions, so two questions from one session showed (2) in the tab and "1 waiting for you" in the top bar, and
   a session Claude Code reported as waiting without a card left the title plain. Both now count sessions waiting
   (with a card, or reported by the agent), from one list in `web/src/waiting.ts`. The top bar's button now
-  opens the session with the oldest card, where it used to open whichever card the engine listed first; with no
-  cards, the session reported waiting with the oldest activity. Tested with plain Node.
+  opens the most urgent session (an approval first, then a question, a plan), oldest first, where it used to
+  open whichever card the engine listed first. A request reported twice counts once. Tested with plain Node.
 
 ### Changed
 
@@ -46,8 +70,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
-  (0.2.7), one definition of what's waiting, and the app (window, tray, the engine started or found). Next: the
-  waiting strip at the screen edge; a global shortcut and the strip's settings. Later: running status and usage
+  (0.2.7), one definition of what's waiting, the app (window, tray, the engine started or found) and the waiting
+  strip at the screen edge. Next: a global shortcut and the strip's settings. Later: running status and usage
   limits in the strip, then finished turns.
 - **Stage 6: statistics**: token use over time, by agent and model.
 - **Stage 7: MCP messaging** between agents.

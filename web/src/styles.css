@@ -355,6 +355,9 @@ span.attention-chip { cursor: default; }
 .set-help { font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 3px; }
 .set-control { flex: none; }
 .set-foot, .set-intro { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 14px 0 0; }
+/* A group of settings that only applies while the one above it is on. */
+.set-group { border: 0; margin: 0; padding: 0; min-width: 0; }
+.set-group:disabled { opacity: 0.5; }
 .set-intro { margin: 8px 0 4px; }
 .segmented { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--code); }
 .segmented button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: 6px; cursor: pointer; transition: background-color 150ms, color 150ms; }
@@ -683,3 +686,89 @@ span.attention-chip { cursor: default; }
 .t-status.s-R { color: var(--accent); }
 .t-note { margin: 0; font-size: 12px; color: var(--faint); padding: 0 8px 4px; }
 .t-changes-sub { font-size: 12px; color: var(--faint); padding: 8px 8px 2px; border-top: 1px solid var(--line); margin-top: 4px; }
+
+/* ---- The screen-edge strip (strip.html): what's waiting, in its own small always-on-top window ----
+   A quiet native utility: one surface (Windows 11 rounds the frameless window's corners and draws its edge),
+   rows aligned left, no cards or gradients. Amber marks an approval, next to the word "Approval": never colour alone. */
+:root {
+  --strip-bg: #fafafa;
+  --strip-hover: #f0f0f0;
+  --strip-press: #e8e8e8;
+  --strip-line: #dddddd;
+  --strip-text: #222222;
+  --strip-text-2: #666666;
+  --strip-muted: #737373; /* #888 is under 4.5:1 on #fafafa at 11px */
+  --strip-amber: #99651c;
+}
+:root[data-theme="dark"] {
+  --strip-bg: #202020;
+  --strip-hover: #2b2b2b;
+  --strip-press: #333333;
+  --strip-line: #383838;
+  --strip-text: #e5e5e5;
+  --strip-text-2: #a3a3a3;
+  --strip-muted: #858585;
+  --strip-amber: #d6a34a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --strip-bg: #202020;
+    --strip-hover: #2b2b2b;
+    --strip-press: #333333;
+    --strip-line: #383838;
+    --strip-text: #e5e5e5;
+    --strip-text-2: #a3a3a3;
+    --strip-muted: #858585;
+    --strip-amber: #d6a34a;
+  }
+}
+html:has(.strip-body), .strip-body { background: var(--strip-bg); }
+.strip-body { margin: 0; overflow: hidden; user-select: none; color: var(--strip-text); }
+.strip { display: flex; flex-direction: column; padding: 4px; }
+.strip.single { padding: 2px; } /* one row: the window is 56px, the row itself */
+.strip-rows { display: flex; flex-direction: column; }
+
+/* A row: [logo] title / what ........ age > ; the whole row is the button. */
+.strip-row, .strip-more, .strip-counter, .strip-collapse {
+  border: 0; background: none; color: inherit; font: inherit; cursor: pointer; transition: background-color 140ms ease;
+}
+.strip-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; height: 52px; padding: 0 8px 0 12px;
+  border-radius: 6px; text-align: left;
+}
+.strip-row:hover, .strip-more:hover, .strip-counter:hover, .strip-collapse:hover { background: var(--strip-hover); }
+.strip-row:active, .strip-more:active, .strip-counter:active, .strip-collapse:active { background: var(--strip-press); }
+.strip-row:focus-visible, .strip-more:focus-visible, .strip-counter:focus-visible, .strip-collapse:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.strip-row .agent-logo { flex: none; }
+.strip-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.strip-title, .strip-what { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; word-break: normal; }
+.strip-title { font-size: 13px; font-weight: 500; line-height: 17px; }
+.strip-what { font-size: 12px; line-height: 15px; color: var(--strip-text-2); }
+.strip-row.p0 .strip-what { color: var(--strip-amber); }
+.strip-row.p4 .strip-what { color: var(--strip-muted); }
+.strip-age { flex: none; min-width: 28px; text-align: right; font-size: 11px; color: var(--strip-muted); font-variant-numeric: tabular-nums; }
+.strip-chevron { flex: none; color: var(--strip-muted); opacity: 0.7; }
+
+/* The list's header: what it is, how many, and collapse. */
+.strip-head { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 2px 2px 2px 12px; box-sizing: border-box; border-bottom: 1px solid var(--strip-line); margin-bottom: 2px; }
+.strip-head-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.strip-head-title { font-size: 12px; font-weight: 600; }
+.strip-head-summary { font-size: 11px; color: var(--strip-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strip-head-count { flex: none; font-size: 11px; color: var(--strip-muted); font-variant-numeric: tabular-nums; }
+.strip-collapse { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--strip-text-2); }
+
+/* More than fit: the next one, counted. */
+.strip-more {
+  display: flex; align-items: center; justify-content: space-between; height: 32px; margin-top: 2px; padding: 0 8px 0 12px;
+  border-top: 1px solid var(--strip-line); border-radius: 0 0 6px 6px; font-size: 12px; color: var(--strip-text-2); text-align: left;
+}
+
+/* Collapsed: a small counter, about 36px tall. */
+.strip.compact { padding: 2px; }
+.strip-counter { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 8px 0 10px; border-radius: 6px; text-align: left; }
+.strip-counter-text { flex: 1; min-width: 0; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strip-counter-detail { font-weight: 400; color: var(--strip-text-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .strip-row, .strip-more, .strip-counter, .strip-collapse { transition: none; }
+}
