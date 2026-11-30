@@ -27,6 +27,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   background; `TurnChanges.settled()` now resolves once that and every other queued git command has ended.
   The tests wait for it before deleting their folder, which CI on Windows found could fail mid-`gc`.
 
+### Fixed
+
+- The local API rejects malformed approval decisions, replies, and hook settings before applying them.
+- Claude Code and Codex conversations show full user and assistant messages, including messages already in their logs.
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). After Codex question cards ship, start with an always-visible

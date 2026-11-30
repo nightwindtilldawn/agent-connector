@@ -3,7 +3,7 @@
 // test (it writes the check-in and settles prompt files as the plugin does).
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -123,6 +123,13 @@ test("the reply endpoint needs the key, checks the session, and reports status",
     assert.match((await unreachable.json()).error, /isn't reachable/);
 
     checkIn(dir, SESSION);
+    for (const body of [{}, { text: null }, { text: 7 }, { text: { message: "carry on" } }, { text: "  " }]) {
+      const invalid = await post(`/api/sessions/${key}/reply`, body);
+      assert.equal(invalid.status, 400, JSON.stringify(body));
+      assert.equal(typeof (await invalid.json()).error, "string");
+    }
+    assert.equal(existsSync(join(dir, "prompts", SESSION)), false);
+
     const ok = await post(`/api/sessions/${key}/reply`, { text: "carry on" });
     assert.equal(ok.status, 200);
     const { id } = await ok.json();

@@ -113,6 +113,29 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
     );
     assert.equal(foreign, 403);
     const { token } = await (await fetch(`${base}/api/token`)).json();
+    const post = (path: string, body: string) =>
+      fetch(`${base}${path}`, { method: "POST", headers: { "x-agent-connector": token, "content-type": "application/json" }, body });
+
+    const originalSettings = readFileSync(settingsPath(), "utf8");
+    for (const body of ["", "{", "null", "[]", "{}", JSON.stringify({ enabled: "false" })]) {
+      const invalid = await post("/api/hooks/claude", body);
+      assert.equal(invalid.status, 400, body);
+      assert.equal(typeof (await invalid.json()).error, "string");
+    }
+    const oversized = await post("/api/hooks/claude", JSON.stringify({ enabled: true, padding: "x".repeat(4 * 1024 * 1024) }));
+    assert.equal(oversized.status, 413);
+    assert.match((await oversized.json()).error, /too large/);
+    assert.equal(readFileSync(settingsPath(), "utf8"), originalSettings);
+
+    const enabled = await post("/api/hooks/claude", JSON.stringify({ enabled: true }));
+    assert.equal(enabled.status, 200);
+    assert.equal((await enabled.json()).claude.installed, true);
+    const missing = await post("/api/hooks/claude", "{}");
+    assert.equal(missing.status, 400);
+    assert.equal(hookStatus().installed, true);
+    const disabled = await post("/api/hooks/claude", JSON.stringify({ enabled: false }));
+    assert.equal(disabled.status, 200);
+    assert.equal((await disabled.json()).claude.installed, false);
 
     // Run the real hook script the way Claude Code would.
     const hook = spawn(process.execPath, [resolve("hooks/claude-hook.mjs"), "--permission-hook", "claude"], {
@@ -132,12 +155,27 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
     assert.equal(cards.length, 1);
     assert.equal(cards[0].summary, "Run the tests");
 
+    const decisionPath = `/api/requests/${cards[0].id}/decision`;
+    for (const decision of [
+      null,
+      { kind: "unknown" },
+      { kind: "deny", message: 7 },
+      { kind: "approve_plan", acceptEdits: "false" },
+      { kind: "answer", answers: [] },
+      { kind: "answer", answers: { Question: { selected: "TypeScript" } } },
+      { kind: "answer", answers: { Question: { selected: [7] } } },
+      { kind: "answer", answers: { Question: { custom: 7 } } },
+    ]) {
+      const invalid = await post(decisionPath, JSON.stringify(decision));
+      assert.equal(invalid.status, 400, JSON.stringify(decision));
+      assert.equal(typeof (await invalid.json()).error, "string");
+    }
+    const conflict = await post(decisionPath, JSON.stringify({ kind: "approve_plan", acceptEdits: false }));
+    assert.equal(conflict.status, 409);
+    assert.equal(requests.list()[0]?.id, cards[0].id);
+
     // …and the answer comes out of the hook.
-    const res = await fetch(`${base}/api/requests/${cards[0].id}/decision`, {
-      method: "POST",
-      headers: { "x-agent-connector": token, "content-type": "application/json" },
-      body: JSON.stringify({ kind: "allow" }),
-    });
+    const res = await post(decisionPath, JSON.stringify({ kind: "allow" }));
     assert.equal(res.status, 200);
     assert.equal(await exited, 0);
     assert.deepEqual(JSON.parse(stdout), { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } });

@@ -43,7 +43,7 @@ function readTotals(u: any): Tokens {
   };
 }
 
-const clip = (text: string, max = 4000) => (text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text);
+const clip = (text: string, max = 1500) => (text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text);
 
 export const codex: Agent = {
   id: "codex",
@@ -147,20 +147,20 @@ export const codex: Agent = {
           .join("\n");
         // A question reply reads as the questions and their answers.
         const reply = p.role === "user" ? questionReplyText(text) : undefined;
-        if (text.trim()) rows.push({ id, role: p.role, at, text: clip(reply ?? text) });
+        if (text.trim()) rows.push({ id, role: p.role, at, text: reply ?? text });
         break;
       }
       case "function_call":
       case "custom_tool_call":
-        rows.push({ id, role: "assistant", at, tool: { name: String(p.name ?? "tool"), input: clip(String(p.arguments ?? p.input ?? ""), 1500) } });
+        rows.push({ id, role: "assistant", at, tool: { name: String(p.name ?? "tool"), input: clip(String(p.arguments ?? p.input ?? "")) } });
         break;
       case "local_shell_call":
-        rows.push({ id, role: "assistant", at, tool: { name: "shell", input: clip(JSON.stringify(p.action ?? {}), 1500) } });
+        rows.push({ id, role: "assistant", at, tool: { name: "shell", input: clip(JSON.stringify(p.action ?? {})) } });
         break;
       case "function_call_output":
       case "custom_tool_call_output": {
         const out = typeof p.output === "string" ? p.output : JSON.stringify(p.output ?? "");
-        rows.push({ id, role: "tool", at, text: clip(out, 1500) });
+        rows.push({ id, role: "tool", at, text: clip(out) });
         break;
       }
     }

@@ -45,27 +45,75 @@ function json(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-function readBody(req: IncomingMessage): Promise<any> {
-  return new Promise((ok, fail) => {
+class RequestBodyError extends Error {
+  readonly status: 400 | 413;
+
+  constructor(status: 400 | 413, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    req.on("data", (c: Buffer) => {
-      size += c.length;
+    req.on("data", (chunk: Buffer) => {
+      if (size > MAX_BODY) return;
+      size += chunk.length;
       if (size > MAX_BODY) {
-        fail(new Error("body too large"));
-        req.destroy();
-      } else chunks.push(c);
+        chunks.length = 0;
+        reject(new RequestBodyError(413, "Request body is too large."));
+        return;
+      }
+      chunks.push(chunk);
     });
     req.on("end", () => {
+      if (size > MAX_BODY) return;
+      let body: unknown;
       try {
-        const text = Buffer.concat(chunks).toString("utf8");
-        ok(text ? JSON.parse(text) : {});
-      } catch (error) {
-        fail(error);
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        reject(new RequestBodyError(400, "Request body must be valid JSON."));
+        return;
       }
+      if (!isObject(body)) {
+        reject(new RequestBodyError(400, "Request body must be a JSON object."));
+        return;
+      }
+      resolve(body);
     });
-    req.on("error", fail);
+    req.on("error", reject);
   });
+}
+
+function isDecision(body: Record<string, unknown>): body is Record<string, unknown> & Decision {
+  switch (body.kind) {
+    case "allow":
+    case "always":
+      return true;
+    case "deny":
+    case "keep_planning":
+      return body.message === undefined || typeof body.message === "string";
+    case "approve_plan":
+      return body.acceptEdits === undefined || typeof body.acceptEdits === "boolean";
+    case "answer":
+      return (
+        isObject(body.answers) &&
+        Object.values(body.answers).every(
+          (answer) =>
+            isObject(answer) &&
+            (answer.selected === undefined || (Array.isArray(answer.selected) && answer.selected.every((option) => typeof option === "string"))) &&
+            (answer.custom === undefined || typeof answer.custom === "string"),
+        )
+      );
+    default:
+      return false;
+  }
 }
 
 function startOfToday() {
@@ -256,7 +304,9 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
       if (method === "POST") {
         const decide = /^\/api\/requests\/([\w-]+)\/decision$/.exec(path);
         if (decide) {
-          const error = requests.decide(decide[1], (await readBody(req)) as Decision);
+          const body = await readBody(req);
+          if (!isDecision(body)) return json(res, 400, { error: "Invalid request decision." });
+          const error = requests.decide(decide[1], body);
           return error ? json(res, 409, { error }) : json(res, 200, { ok: true });
         }
         const open = /^\/api\/sessions\/([^/]+)\/open$/.exec(path);
@@ -272,23 +322,24 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         const reply = /^\/api\/sessions\/([^/]+)\/reply$/.exec(path);
         if (reply) {
           const key = decodeURIComponent(reply[1]);
+          const { text } = await readBody(req);
+          if (typeof text !== "string") return json(res, 400, { error: "Reply text must be a string." });
+          if (!text.trim()) return json(res, 400, { error: "Nothing to send." });
           // Codex: through Codex's own queue (the thread's next message).
           if (key.startsWith("codex:")) {
-            const { text } = await readBody(req);
             const thread = key.slice("codex:".length);
             const row = db.prepare("SELECT file FROM sessions WHERE key = ?").get(key) as { file?: string } | undefined;
             if (codexIsReviewer(row?.file)) return json(res, 409, { error: "This is Codex's approval reviewer, not a conversation: it takes no messages." });
-            const sent = await codexOutbox.send(thread, String(text ?? ""), row?.file);
+            const sent = await codexOutbox.send(thread, text, row?.file);
             if ("error" in sent) return json(res, 409, sent);
-            console.log(`[reply] queued ${String(text).length} characters for Codex thread ${thread.slice(0, 8)}`);
+            console.log(`[reply] queued ${text.length} characters for Codex thread ${thread.slice(0, 8)}`);
             return json(res, 200, sent);
           }
           const to = channelFor(key);
           if (!to) return json(res, 400, { error: "Replies work for Claude Code, Codex and DeepSeek Harness sessions only." });
-          const { text } = await readBody(req);
-          const left = to.ch.leave(to.id, String(text ?? ""));
+          const left = to.ch.leave(to.id, text);
           if ("error" in left) return json(res, 409, left);
-          console.log(`[reply] left ${String(text).length} characters for session ${key.slice(0, 20)}`);
+          console.log(`[reply] left ${text.length} characters for session ${key.slice(0, 20)}`);
           return json(res, 200, left);
         }
         if (path === "/api/quotas/refresh") {
@@ -299,6 +350,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         if (hookSwitch) {
           const agent = hookSwitch[1] as HookAgent;
           const { enabled } = await readBody(req);
+          if (typeof enabled !== "boolean") return json(res, 400, { error: "Hook enabled setting must be a boolean." });
           const status = enabled ? installHook(agent) : removeHook(agent);
           console.log(`[hooks] ${agent} approval hook turned ${enabled ? "on" : "off"} from the page (${status.settings})`);
           return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
@@ -314,6 +366,10 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
       res.writeHead(200, { "content-type": TYPES[extname(inside ? file : ".html")] ?? "application/octet-stream" });
       res.end(body);
     } catch (error) {
+      if (error instanceof RequestBodyError) {
+        if (error.status === 413) res.setHeader("connection", "close");
+        return json(res, error.status, { error: error.message });
+      }
       if ((error as any)?.code === "ENOENT") {
         res.writeHead(503, { "content-type": "text/plain" });
         return res.end("The page is not built yet. Run: npm run build:web");
