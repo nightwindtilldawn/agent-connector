@@ -153,6 +153,12 @@ export function blocks(text: string): Block[] {
   return out;
 }
 
+/** Every block kind is handled; a new one fails to compile here instead of drawing nothing. */
+function unreachable(b: never): null {
+  void b;
+  return null;
+}
+
 export function Markdown({ text }: { text: string }) {
   return (
     <>
@@ -178,6 +184,8 @@ export function Markdown({ text }: { text: string }) {
                 </pre>
               </div>
             );
+          default:
+            return unreachable(b);
         }
       })}
     </>

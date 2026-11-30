@@ -96,8 +96,8 @@ export function channelConfigured(): boolean {
 if (import.meta.main) {
   const action = process.argv[2] ?? "status";
   try {
-    if (action === "install") installPlugin().forEach((s) => console.log(s));
-    else if (action === "remove") removePlugin().forEach((s) => console.log(s));
+    if (action === "install") for (const s of installPlugin()) console.log(s);
+    else if (action === "remove") for (const s of removePlugin()) console.log(s);
     else console.log(`Claude Code plugin: ${pluginInstalled() ? "installed" : "not installed"}; shared folder ${channelConfigured() ? "set" : "not set"}`);
     if (action === "install") console.log("Sessions started from now on load it. In a running session, type /reload-plugins.");
   } catch (error) {

@@ -89,6 +89,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   // The field grows with its text, then scrolls inside: measured again when the
   // text changes, and when what it depends on does: the field's width (window,
   // sidebar, column width), the window's height (the cap) and the font.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: text isn't read here; a new draft is the cue to measure the field again
   useLayoutEffect(() => {
     if (field.current) fitField(field.current);
   }, [text]);
