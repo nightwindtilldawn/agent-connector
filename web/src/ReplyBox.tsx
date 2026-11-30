@@ -302,16 +302,19 @@ export function SessionFooter({ session, working }: { session: Session; working?
   const name = AGENTS[session.agent]?.name ?? session.agent;
   const open = session.openIn ? <OpenInApp session={session} /> : null;
 
+  // An ended Claude Code or Grok CLI session can be resumed from a terminal.
+  const ended = (title: string, cli: string) => {
+    const resume = `${session.cwd ? `cd ${psQuote(session.cwd)}; ` : ""}${cli} --resume ${session.sessionId}`;
+    return (
+      <StateBar tone="ended" title={title} detailLabel="Show command" detail={<code className="state-code">{resume}</code>}>
+        <CopyAction text={resume} label="Copy resume command" />
+      </StateBar>
+    );
+  };
+
   // Claude Code: running sessions take words through the plugin; an ended one can be resumed.
   if (session.agent === "claude") {
-    if (closed) {
-      const resume = `${session.cwd ? `cd ${psQuote(session.cwd)}; ` : ""}claude --resume ${session.sessionId}`;
-      return (
-        <StateBar tone="ended" title="Session ended" detailLabel="Show command" detail={<code className="state-code">{resume}</code>}>
-          <CopyAction text={resume} label="Copy resume command" />
-        </StateBar>
-      );
-    }
+    if (closed) return ended("Session ended", "claude");
     if (!session.reachable)
       return (
         <StateBar
@@ -343,12 +346,7 @@ export function SessionFooter({ session, working }: { session: Session; working?
         {open}
       </StateBar>
     );
-  if (session.agent === "grok" && closed)
-    return open ? (
-      <StateBar tone="ended" title="Session ended · Grok CLI">
-        {open}
-      </StateBar>
-    ) : null;
+  if (session.agent === "grok" && closed) return ended("Session ended · Grok CLI", "grok");
   return (
     <StateBar tone="readonly" title={`Read-only session · ${name}`}>
       {open}

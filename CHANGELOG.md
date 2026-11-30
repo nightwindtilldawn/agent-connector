@@ -63,6 +63,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (with a card, or reported by the agent), from one list in `web/src/waiting.ts`. The top bar's button now
   opens the most urgent session (an approval first, then a question, a plan), oldest first, where it used to
   open whichever card the engine listed first. A request reported twice counts once. Tested with plain Node.
+- **A Claude Code session that ended uncleanly no longer shows as running.** Claude Code can leave its
+  `~/.claude/sessions/<pid>.json` behind, and Windows reuses process ids, so the session looked alive whenever
+  some other program got that pid (seen: a session ended at 3:40 AM, its pid taken by `svchost.exe`). It then
+  said "Not connected" instead of "Session ended" with its resume command. The registry's recorded start time
+  (`procStart`) must now match the running process's; each pid is looked up once (one PowerShell call) and
+  forgotten when it exits. Tested with plain Node.
+- **Conversations archived in Codex stay gone.** Codex moves an archived thread's rollout to
+  `~/.codex/archived_sessions`, and Agent Connector kept listing it there, so archiving brought it straight back.
+  Archived threads now leave the sidebar, the waiting count and the strip. Their tokens still count in the totals
+  (the move neither drops nor doubles them), and Codex's files are left as they are. Tested with plain Node.
+- **An ended Grok CLI session keeps its bar.** Its footer used to vanish when the session closed (Grok CLI has
+  no app link to offer). It now reads "Session ended · Grok CLI" with a copyable `grok --resume <id>` command,
+  as an ended Claude Code session does.
 
 ### Changed
 

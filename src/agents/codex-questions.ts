@@ -10,11 +10,10 @@
 // from that message. A reply is queued as the thread's next message
 // (`thread/queue/add`), so a turn still running takes it once it ends.
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { sep } from "node:path";
 import type { Db } from "../db.ts";
 import type { Requests } from "../requests.ts";
 import type { Decision, ParsedRequest } from "./claude-requests.ts";
-import { codexIsReviewer, userWords } from "./codex.ts";
+import { codexIsArchived, codexIsReviewer, userWords } from "./codex.ts";
 import { codexEnqueue } from "./codex-send.ts";
 import { logOnce, recovered } from "../log-once.ts";
 
@@ -188,7 +187,7 @@ export class CodexQuestions {
     const open = new Map<string, { row: (typeof rows)[number]; ask: CodexAsk }>();
     for (const row of rows) {
       // An archived thread is out of the person's list; a reviewer thread isn't a conversation.
-      if (row.file.includes(`${sep}archived_sessions${sep}`) || row.file.includes("/archived_sessions/") || codexIsReviewer(row.file)) continue;
+      if (codexIsArchived(row.file) || codexIsReviewer(row.file)) continue;
       for (const ask of this.asks(row.file)) {
         if (now - ask.at > MAX_AGE) continue;
         open.set(`${row.session_id}:${ask.callId}`, { row, ask });
