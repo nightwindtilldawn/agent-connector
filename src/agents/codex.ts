@@ -227,6 +227,12 @@ export function codexTurnOpen(file: string): boolean | null {
  * "guardian_review", source.subagent.other "guardian"). Read once per file.
  */
 const reviewers = new Map<string, boolean>();
+
+/** Whether a rollout is one the person archived in Codex (Codex moves it to archived_sessions). */
+export function codexIsArchived(file: string | null | undefined): boolean {
+  return !!file && /[\\/]archived_sessions[\\/]/.test(file);
+}
+
 export function codexIsReviewer(file: string | null | undefined): boolean {
   if (!file) return false;
   const known = reviewers.get(file);

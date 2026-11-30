@@ -45,6 +45,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   when (the workbench in the background, or always), Screen position (any corner, inside the taskbar) and Display
   mode (Adaptive, Compact counter, Expanded list). Picking a mode clears a collapse or expand made on the strip.
   Saved with the page's other display settings, shared by the workbench and the strip, applied at once.
+- **A global shortcut** (Ctrl+Alt+A by default). From any app, it opens the first session in the strip, in the
+  strip's own order, so the two always agree; with nothing waiting, it brings the workbench forward on the
+  conversation and draft you left. Change it or turn it off in **Settings → Notifications** (press the new keys
+  to record them). A change registers the new shortcut first and lets the old one go only once Windows gives it,
+  so a key another app holds leaves the old one working, and Settings says which key was taken. Saved in the
+  app's data folder (`shortcut.json`), so it's registered before any page loads; the workbench reaches it
+  through two checked calls. Rules tested with plain Node (`test/shortcut.test.ts`).
 - The app keeps its browser data (cache, storage) in the data folder (`%LOCALAPPDATA%\agent-connector\app`), and
   allows one app per data folder, like one engine per data folder.
 
@@ -56,6 +63,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (with a card, or reported by the agent), from one list in `web/src/waiting.ts`. The top bar's button now
   opens the most urgent session (an approval first, then a question, a plan), oldest first, where it used to
   open whichever card the engine listed first. A request reported twice counts once. Tested with plain Node.
+- **A Claude Code session that ended uncleanly no longer shows as running.** Claude Code can leave its
+  `~/.claude/sessions/<pid>.json` behind, and Windows reuses process ids, so the session looked alive whenever
+  some other program got that pid (seen: a session ended at 3:40 AM, its pid taken by `svchost.exe`). It then
+  said "Not connected" instead of "Session ended" with its resume command. The registry's recorded start time
+  (`procStart`) must now match the running process's; each pid is looked up once (one PowerShell call) and
+  forgotten when it exits. Tested with plain Node.
+- **Conversations archived in Codex stay gone.** Codex moves an archived thread's rollout to
+  `~/.codex/archived_sessions`, and Agent Connector kept listing it there, so archiving brought it straight back.
+  Archived threads now leave the sidebar, the waiting count and the strip. Their tokens still count in the totals
+  (the move neither drops nor doubles them), and Codex's files are left as they are. Tested with plain Node.
+- **An ended Grok CLI session keeps its bar.** Its footer used to vanish when the session closed (Grok CLI has
+  no app link to offer). It now reads "Session ended · Grok CLI" with a copyable `grok --resume <id>` command,
+  as an ended Claude Code session does.
 
 ### Changed
 
@@ -71,7 +91,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
   (0.2.7), one definition of what's waiting, the app (window, tray, the engine started or found) and the waiting
-  strip at the screen edge. Next: a global shortcut and the strip's settings. Later: running status and usage
+  strip at the screen edge with its settings, and a global shortcut. Next: release 0.3.0. Later: running status and usage
   limits in the strip, then finished turns.
 - **Stage 6: statistics**: token use over time, by agent and model.
 - **Stage 7: MCP messaging** between agents.

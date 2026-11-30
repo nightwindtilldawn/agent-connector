@@ -358,6 +358,11 @@ span.attention-chip { cursor: default; }
 /* A group of settings that only applies while the one above it is on. */
 .set-group { border: 0; margin: 0; padding: 0; min-width: 0; }
 .set-group:disabled { opacity: 0.5; }
+/* The global shortcut: the keys that work now, with Change / Turn off. */
+.shortcut-control { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.shortcut-keys { min-width: 110px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); font: inherit; font-size: 13px; font-weight: 500; }
+.shortcut-keys.recording { border-color: var(--accent); color: var(--muted); font-weight: 400; }
+.set-warn { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--strip-amber); }
 .set-intro { margin: 8px 0 4px; }
 .segmented { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--code); }
 .segmented button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: 6px; cursor: pointer; transition: background-color 150ms, color 150ms; }

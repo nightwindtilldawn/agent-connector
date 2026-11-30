@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
+import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
 import type { StripMode } from "./waiting.ts";
@@ -337,11 +338,137 @@ function Notifications() {
           </div>
         </Row>
       </fieldset>
+      <ShortcutRow />
       <p className="set-foot">
-        The strip is part of the Agent Connector app (start.cmd). It only shows what's waiting; you answer in the workbench. Saved in this browser, which the
-        app shares.
+        The strip and the shortcut are part of the Agent Connector app (start.cmd). It only shows what's waiting; you answer in the workbench. Saved in this
+        browser, which the app shares.
       </p>
     </>
+  );
+}
+
+/** What went wrong with a shortcut, in words, and what still works. */
+function shortcutProblem(status: ShortcutStatus): string | null {
+  if (!status.error) return null;
+  const still = status.accelerator ? ` ${prettyShortcut(status.accelerator)} still works.` : " There's no shortcut now.";
+  if (status.error === "taken") return `Windows didn't give Agent Connector ${prettyShortcut(status.tried)}: another app is probably using it.${still}`;
+  return `${prettyShortcut(status.tried)} isn't a shortcut Agent Connector can use.${still}`;
+}
+
+/**
+ * The app's global shortcut: shows the one that works, records a new one, or
+ * turns it off. The app keeps the current one until the new one is
+ * registered, and says so when Windows refuses it (app/shortcut.mjs).
+ */
+function ShortcutRow() {
+  const bridge = typeof window !== "undefined" ? window.agentConnector?.shortcut : undefined;
+  const [status, setStatus] = useState<ShortcutStatus | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [hint, setHint] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    bridge
+      ?.get()
+      .then((s) => live && setStatus(s))
+      .catch(() => {}); // the app didn't answer: shown as unknown
+    return () => {
+      live = false;
+    };
+  }, [bridge]);
+
+  const apply = async (accelerator: string | null) => {
+    if (!bridge) return;
+    setBusy(true);
+    try {
+      setStatus(await bridge.set(accelerator));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // While recording, the next full combination is the new shortcut; Escape cancels.
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape" && !e.ctrlKey && !e.altKey) {
+        setRecording(false);
+        setHint(null);
+        return;
+      }
+      const got = shortcutFromKey(e);
+      if (got === "modifiers") return;
+      if (got === "needs-ctrl-or-alt") return setHint("Use Ctrl or Alt with it, so it never takes a key you type.");
+      if (got === "unsupported") return setHint("That key can't be used. Try a letter, a number or an F-key.");
+      setRecording(false);
+      setHint(null);
+      apply(got);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [recording]);
+
+  if (!bridge) {
+    return <Row id="set-shortcut" label="Keyboard shortcut" help="Opens the most urgent waiting session from any app. Available in the Agent Connector app." />;
+  }
+  const problem = status && shortcutProblem(status);
+  return (
+    <Row
+      id="set-shortcut"
+      label="Keyboard shortcut"
+      help="From any app: opens the most urgent waiting session, the same one the strip lists first. With nothing waiting, it brings the workbench forward as you left it."
+      stack
+    >
+      <div className="shortcut-control">
+        <kbd className={`shortcut-keys ${recording ? "recording" : ""}`} aria-live="polite">
+          {recording ? "Press the new shortcut…" : status ? prettyShortcut(status.accelerator) : "…"}
+        </kbd>
+        {recording ? (
+          <button
+            type="button"
+            className="set-button"
+            onClick={() => {
+              setRecording(false);
+              setHint(null);
+            }}
+          >
+            Cancel
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="set-button"
+              disabled={busy}
+              onClick={() => {
+                setRecording(true);
+                setHint(null);
+              }}
+            >
+              Change
+            </button>
+            {status?.accelerator && (
+              <button type="button" className="set-button" disabled={busy} onClick={() => apply(null)}>
+                Turn off
+              </button>
+            )}
+            {!status?.accelerator && (
+              <button type="button" className="set-button" disabled={busy} onClick={() => apply("Control+Alt+A")}>
+                Use Ctrl+Alt+A
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      {(hint || problem) && (
+        <p className="set-warn" role="status">
+          {hint ?? problem}
+        </p>
+      )}
+    </Row>
   );
 }
 

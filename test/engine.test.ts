@@ -155,3 +155,45 @@ test("Claude and Codex keep the full text of long conversation messages", () => 
     assert.equal(codex.items?.(codexMessage, 0)[0]?.text, text);
   }
 });
+
+test("Codex: a thread archived in Codex leaves the list, and its tokens still count", async () => {
+  const { listSessions, summary } = await import("../src/queries.ts");
+  const { renameSync } = await import("node:fs");
+  const live = join(root, "codex", "sessions", "2026", "01", "03");
+  const archived = join(root, "codex", "archived_sessions");
+  mkdirSync(live, { recursive: true });
+  mkdirSync(archived, { recursive: true });
+  const A = "33333333-3333-3333-3333-333333333333";
+  const name = `rollout-2026-01-03T00-00-00-${A}.jsonl`;
+  writeFileSync(
+    join(live, name),
+    jsonl(
+      { type: "session_meta", timestamp: "2026-01-03T00:00:00Z", payload: { id: A, timestamp: "2026-01-03T00:00:00Z", cwd: "C:\app" } },
+      { type: "turn_context", timestamp: "2026-01-03T00:00:01Z", payload: { model: "gpt-5.5-codex" } },
+      { type: "event_msg", timestamp: "2026-01-03T00:00:01Z", payload: { type: "user_message", message: "tidy the readme" } },
+      {
+        type: "event_msg",
+        timestamp: "2026-01-03T00:00:02Z",
+        payload: {
+          type: "token_count",
+          info: { total_token_usage: { input_tokens: 500, cached_input_tokens: 0, output_tokens: 70, reasoning_output_tokens: 0 } },
+        },
+      },
+    ),
+  );
+  const { db, engine } = fresh();
+  engine.discover();
+  engine.poll();
+  const shown = () => listSessions(db, new Map(), new Set()).some((s) => s.sessionId === A);
+  const counted = () => summary(db, 0).byAgent.find((a) => a.agent === "codex")?.total ?? 0;
+  assert.equal(shown(), true);
+  const before = counted();
+  assert.ok(before >= 570);
+
+  // Archiving in Codex moves the rollout, name unchanged.
+  renameSync(join(live, name), join(archived, name));
+  engine.discover();
+  engine.poll();
+  assert.equal(shown(), false);
+  assert.equal(counted(), before, "the move neither drops nor doubles its tokens");
+});

@@ -151,6 +151,8 @@ function Strip() {
   }, []);
 
   const all = keepOrder(drawn.current, waitingRows(sessions, requests), hovered);
+  // The app's global shortcut opens the first one here, so the strip and the shortcut always agree.
+  (window as { stripFirst?: string | null }).stripFirst = all[0]?.key ?? null;
   const view = stripView(all.length, prefs.mode, prefs.manual, fitRows(room));
   const shown = view.kind === "list" ? all.slice(0, view.rows) : view.kind === "single" ? all.slice(0, 1) : [];
   const summary = waitingSummary(all);

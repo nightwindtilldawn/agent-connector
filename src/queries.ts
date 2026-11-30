@@ -11,7 +11,7 @@ import type { SessionView, TokenTotals } from "./api-types.ts";
 export type { SessionView, TokenTotals } from "./api-types.ts";
 import { stateFor, type ClaudeProcess } from "./live.ts";
 import type { ConversationItem } from "./agents/types.ts";
-import { codexImportedThreads, codexIsReviewer } from "./agents/codex.ts";
+import { codexImportedThreads, codexIsArchived, codexIsReviewer } from "./agents/codex.ts";
 import { grokBotConversation, grokBotSessions } from "./agents/grok-bot.ts";
 
 const TOTALS = `
@@ -71,6 +71,8 @@ export function listSessions(
     .filter((r) => !(r.agent === "codex" && imported.has(r.session_id) && totals(r).total === 0))
     // Codex's approval reviewer threads are its own, not conversations: their tokens count, their rows don't show.
     .filter((r) => !(r.agent === "codex" && codexIsReviewer(r.file)))
+    // Threads archived in Codex leave the list (and the count and the strip); their tokens still count.
+    .filter((r) => !(r.agent === "codex" && codexIsArchived(r.file)))
     .map((r) => {
       return {
         key: r.key,
