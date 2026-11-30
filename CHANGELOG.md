@@ -11,6 +11,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
+  waiting for your input while you work in other apps. Select a waiting session to open its conversation in
+  the workbench. Add running status and usage limits in a later pass.
+- **Stage 6: statistics**: token use over time, by agent and model.
+- **Stage 7: MCP messaging** between agents.
+
+## [0.2.8] - 2026-11-30
+
 ### Changed
 
 - How the conversation is grouped (calls paired with their outputs, activity groups, each turn's file changes,
@@ -21,14 +31,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   Biome ignored). `forEach` callbacks that returned a value are plain loops, and the two `switch`es that draw
   every kind of row now fail to compile if a kind is added and not drawn. `useIterableCallbackReturn` is now an
   error. Biome warnings: 83 → 72.
-
-### Planned
-
-- **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
-  waiting for your input while you work in other apps. Select a waiting session to open its conversation in
-  the workbench. Add running status and usage limits in a later pass.
-- **Stage 6: statistics**: token use over time, by agent and model.
-- **Stage 7: MCP messaging** between agents.
 
 ## [0.2.7] - 2026-11-30
 
@@ -267,7 +269,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.4...v0.2.5
