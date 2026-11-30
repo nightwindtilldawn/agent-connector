@@ -48,7 +48,7 @@ function isSubagentFile(path: string) {
   return path.includes(`${sep}subagents${sep}`) || path.includes("/subagents/");
 }
 
-function clip(text: string, max = 4000) {
+function clip(text: string, max = 1500) {
   return text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text;
 }
 
@@ -135,13 +135,13 @@ export const claude: Agent = {
       if (text.startsWith("<local-command-")) return [];
       if (claudePrompt(v)) {
         const words = interrupted(v) ? "(interrupted)" : promptWords(v);
-        if (words) rows.push({ id, role: "user", at, text: clip(words) });
+        if (words) rows.push({ id, role: "user", at, text: words });
         return rows;
       }
       if (Array.isArray(content)) {
         content.forEach((part, i) => {
           if (part?.type === "tool_result") {
-            rows.push({ id: `${id}:${i}`, role: "tool", at, text: clip(stringify(part.content), 1500) });
+            rows.push({ id: `${id}:${i}`, role: "tool", at, text: clip(stringify(part.content)) });
           }
         });
       }
@@ -149,17 +149,17 @@ export const claude: Agent = {
     }
 
     if (!Array.isArray(content)) {
-      return typeof content === "string" && content ? [{ id, role: "assistant", at, text: clip(content) }] : [];
+      return typeof content === "string" && content ? [{ id, role: "assistant", at, text: content }] : [];
     }
     content.forEach((part, i) => {
       if (part?.type === "text" && part.text?.trim()) {
-        rows.push({ id: `${id}:${i}`, role: "assistant", at, text: clip(part.text) });
+        rows.push({ id: `${id}:${i}`, role: "assistant", at, text: part.text });
       } else if (part?.type === "tool_use") {
         rows.push({
           id: `${id}:${i}`,
           role: "assistant",
           at,
-          tool: { name: String(part.name ?? "tool"), input: clip(JSON.stringify(part.input ?? {}), 1500) },
+          tool: { name: String(part.name ?? "tool"), input: clip(JSON.stringify(part.input ?? {})) },
         });
       }
     });

@@ -140,3 +140,18 @@ test("Codex: calls are the difference between running totals; forked history is 
   assert.equal(s.title, "add a settings page");
   assert.equal(s.cwd, "C:\\app");
 });
+
+test("Claude and Codex keep the full text of long conversation messages", () => {
+  const text = `${"A long review.\n".repeat(350)}Final recommendation.`;
+  for (const role of ["user", "assistant"] as const) {
+    const claudeParts = { type: role, message: { role, content: [{ type: "text", text }] } };
+    const claudeString = { type: role, message: { role, content: text } };
+    const codexMessage = {
+      type: "response_item",
+      payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] },
+    };
+    assert.equal(claude.items?.(claudeParts, 0)[0]?.text, text);
+    assert.equal(claude.items?.(claudeString, 0)[0]?.text, text);
+    assert.equal(codex.items?.(codexMessage, 0)[0]?.text, text);
+  }
+});
