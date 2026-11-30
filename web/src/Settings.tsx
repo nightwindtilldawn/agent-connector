@@ -284,6 +284,18 @@ const STRIP_MODES: Array<[StripMode, string, string]> = [
  * Collapsing or expanding the strip by hand holds until you pick a display
  * mode here again.
  */
+/** An on/off switch with its state in words, as the strip's own switch. */
+function Toggle({ on, labelledBy, onChange }: { on: boolean; labelledBy: string; onChange: () => void }) {
+  return (
+    <span className="switch-wrap">
+      <span className="small muted">{on ? "On" : "Off"}</span>
+      <button className={`switch ${on ? "on" : ""}`} role="switch" aria-checked={on} aria-labelledby={labelledBy} onClick={onChange}>
+        <span className="knob" />
+      </button>
+    </span>
+  );
+}
+
 function Notifications() {
   const prefs = useStripPrefs();
   return (
@@ -337,11 +349,21 @@ function Notifications() {
             ))}
           </div>
         </Row>
+        <Row
+          id="set-strip-working"
+          label="Working sessions"
+          help="Also list the sessions at work now, below what's waiting, and show the strip while any are, even with nothing waiting."
+        >
+          <Toggle on={prefs.showWorking} labelledBy="set-strip-working" onChange={() => setStripPrefs({ showWorking: !prefs.showWorking })} />
+        </Row>
+        <Row id="set-strip-limits" label="Plan limits" help="A line at the strip's foot with each plan's fullest limit. It never shows the strip on its own.">
+          <Toggle on={prefs.showLimits} labelledBy="set-strip-limits" onChange={() => setStripPrefs({ showLimits: !prefs.showLimits })} />
+        </Row>
       </fieldset>
       <ShortcutRow />
       <p className="set-foot">
-        The strip and the shortcut are part of the Agent Connector app (start.cmd). It only shows what's waiting; you answer in the workbench. Saved in this
-        browser, which the app shares.
+        The strip and the shortcut are part of the Agent Connector app (start.cmd). It only shows what's waiting and working; you answer in the workbench. Saved
+        in this browser, which the app shares.
       </p>
     </>
   );

@@ -169,7 +169,7 @@ function main() {
   const STRIP_ROOM = 0.4;
   const POSITIONS = new Set(["top-right", "top-left", "bottom-right", "bottom-left"]);
   /** What the strip's page last reported (see strip:layout). */
-  let stripLayout = { width: 340, height: 0, count: 0, enabled: true, showWhen: "background", position: "top-right" };
+  let stripLayout = { width: 340, height: 0, count: 0, working: 0, enabled: true, showWhen: "background", position: "top-right" };
 
   function createStrip() {
     strip = new BrowserWindow({
@@ -225,20 +225,21 @@ function main() {
     if (process.env.AGENT_CONNECTOR_DEBUG_STRIP) console.log(`[app] strip placed: ${width}x${height} at ${x},${y}`);
   }
 
-  /** Shown while it's on, something waits, and (unless set to "always") the workbench isn't the window in front. */
+  /** Shown while it's on, something waits or works, and (unless set to "always") the workbench isn't the window in front. */
   function updateStrip() {
     if (!strip || strip.isDestroyed()) return;
     const workbenchInFront = !!win && win.isVisible() && !win.isMinimized() && win.isFocused();
-    const wanted = stripLayout.enabled && stripLayout.count > 0 && stripLayout.height > 0 && (stripLayout.showWhen === "always" || !workbenchInFront);
+    const shown = stripLayout.count + stripLayout.working;
+    const wanted = stripLayout.enabled && shown > 0 && stripLayout.height > 0 && (stripLayout.showWhen === "always" || !workbenchInFront);
     if (wanted) {
       placeStrip();
       if (!strip.isVisible()) {
         strip.showInactive();
-        console.log(`[app] strip shown: ${stripLayout.count} waiting`);
+        console.log(`[app] strip shown: ${stripLayout.count} waiting, ${stripLayout.working} working`);
       }
     } else if (strip.isVisible()) {
       strip.hide();
-      const why = !stripLayout.enabled ? "turned off" : !stripLayout.count ? "nothing waiting" : "the workbench is in front";
+      const why = !stripLayout.enabled ? "turned off" : !shown ? "nothing waiting or working" : "the workbench is in front";
       console.log(`[app] strip hidden: ${why}`);
     }
   }
@@ -304,11 +305,13 @@ function main() {
     const width = Number(value?.width);
     const height = Number(value?.height);
     const count = Number(value?.count);
-    if (![width, height, count].every(Number.isFinite)) return;
+    const working = Number(value?.working ?? 0);
+    if (![width, height, count, working].every(Number.isFinite)) return;
     stripLayout = {
       width: Math.round(Math.min(400, Math.max(200, width))),
       height: Math.max(0, height),
       count: Math.max(0, Math.floor(count)),
+      working: Math.max(0, Math.floor(working)),
       enabled: value?.enabled !== false,
       showWhen: value?.showWhen === "always" ? "always" : "background",
       position: POSITIONS.has(value?.position) ? value.position : "top-right",

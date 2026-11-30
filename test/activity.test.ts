@@ -1,0 +1,68 @@
+// What the strip shows besides what's waiting: working sessions and plan limits (web/src/activity.ts),
+// and how the strip's presentation takes working sessions into account (waiting.ts stripView, fitRows).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { QuotaReading, Session } from "../web/src/api.ts";
+import { activityHeight, limitItems, workingRows } from "../web/src/activity.ts";
+import { fitRows, stripView } from "../web/src/waiting.ts";
+
+const session = (key: string, state: Session["state"], updatedAt: number | null, extra: Partial<Session> = {}) =>
+  ({ key, agent: key.split(":")[0], state, updatedAt, title: null, cwd: null, ...extra }) as Session;
+
+test("working: running sessions not already waiting, newest activity first, named by title or folder", () => {
+  const rows = workingRows(
+    [
+      session("claude:a", "running", 100, { title: "Fix the build", cwd: "C:/code/shop" }),
+      session("codex:b", "running", 300, { cwd: "C:/code/blog" }),
+      session("claude:c", "running", 200, { title: "Waits too" }),
+      session("grok:d", "idle", 400, { title: "Idle" }),
+      session("deepseek:e", "running", null),
+    ],
+    ["claude:c"],
+  );
+  assert.deepEqual(rows, [
+    { key: "codex:b", agent: "codex", title: "blog", folder: null }, // the folder is the title: not twice
+    { key: "claude:a", agent: "claude", title: "Fix the build", folder: "shop" },
+    { key: "deepseek:e", agent: "deepseek", title: "New session", folder: null },
+  ]);
+});
+
+test("limits: each agent's fullest window, in the top bar's order; balances and empty readings left out", () => {
+  const w = (id: string, short: string, usedPercent: number, resetAt: number | null = null) => ({
+    id,
+    name: `${short} window`,
+    short,
+    usedPercent,
+    resetAt,
+    windowSeconds: null,
+  });
+  const quotas = [
+    { agent: "codex", windows: [w("p", "5h", 12), w("s", "Week", 71.6, 999)], observedAt: 1, source: "" },
+    { agent: "deepseek", windows: [], balances: [{ id: "x", label: "", amount: 5, currency: "CNY" }], observedAt: 1, source: "" },
+    { agent: "claude", windows: [w("session", "5h", 93), w("product:opus", "Opus", 99)], observedAt: 1, source: "" },
+    { agent: "grok", windows: [w("g", "Week", 140)], observedAt: 1, source: "" },
+  ] as QuotaReading[];
+  assert.deepEqual(limitItems(quotas), [
+    { agent: "claude", short: "5h", name: "5h window", percent: 93, level: "high", resetAt: null }, // a product's share doesn't count
+    { agent: "codex", short: "Week", name: "Week window", percent: 72, level: "mid", resetAt: 999 },
+    { agent: "grok", short: "Week", name: "Week window", percent: 100, level: "high", resetAt: null }, // over 100 shows as 100
+  ]);
+});
+
+test("the strip's presentation with working sessions", () => {
+  assert.deepEqual(stripView(0, "adaptive", null, 5, 0), { kind: "hidden" });
+  assert.deepEqual(stripView(0, "adaptive", null, 5, 2), { kind: "working" });
+  assert.deepEqual(stripView(0, "adaptive", "collapsed", 5, 2), { kind: "compact" });
+  assert.deepEqual(stripView(0, "compact", null, 5, 2), { kind: "compact" });
+  assert.deepEqual(stripView(1, "adaptive", null, 5, 2), { kind: "single" }); // waiting comes first; working sits below
+  assert.deepEqual(stripView(3, "adaptive", null, 5, 2), { kind: "list", rows: 3, overflow: 0 });
+});
+
+test("working rows and limits take room from the waiting list, never below one row", () => {
+  assert.equal(activityHeight(0, false), 0);
+  assert.equal(activityHeight(2, true), 26 + 2 * 32 + 30);
+  assert.equal(activityHeight(9, false), 26 + 3 * 32); // at most three working rows
+  assert.equal(fitRows(432), 5);
+  assert.equal(fitRows(432, undefined, activityHeight(3, true)), 3);
+  assert.equal(fitRows(200, undefined, activityHeight(3, true)), 1);
+});

@@ -7,12 +7,13 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("strip", {
   /** Opens this session's conversation in the workbench. */
   open: (key) => ipcRenderer.send("strip:open", String(key)),
-  /** What the strip drew (width, height, sessions waiting) and the preferences that show and place it. */
+  /** What the strip drew (width, height, sessions waiting and working) and the preferences that show and place it. */
   layout: (l) =>
     ipcRenderer.send("strip:layout", {
       width: Number(l?.width) || 0,
       height: Number(l?.height) || 0,
       count: Number(l?.count) || 0,
+      working: Number(l?.working) || 0,
       enabled: l?.enabled !== false,
       showWhen: String(l?.showWhen ?? ""),
       position: String(l?.position ?? ""),

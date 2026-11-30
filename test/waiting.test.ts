@@ -206,14 +206,22 @@ test("strip preferences: safe defaults for missing, old or damaged values, and a
   const { readStripPrefs, changeStripPrefs, STRIP_DEFAULTS } = await import("../web/src/stripPrefs.ts");
   assert.deepEqual(readStripPrefs(null), STRIP_DEFAULTS);
   assert.deepEqual(readStripPrefs("{not json"), STRIP_DEFAULTS);
-  assert.deepEqual(readStripPrefs(JSON.stringify({ position: "middle", mode: "loud", enabled: "yes", manual: "half" })), STRIP_DEFAULTS);
+  assert.deepEqual(
+    readStripPrefs(JSON.stringify({ position: "middle", mode: "loud", enabled: "yes", manual: "half", showWorking: "no", showLimits: 1 })),
+    STRIP_DEFAULTS,
+  );
+  // Saved before working sessions and limits existed: both on.
   assert.deepEqual(readStripPrefs(JSON.stringify({ enabled: false, showWhen: "always", position: "bottom-left", mode: "compact", manual: "expanded" })), {
     enabled: false,
     showWhen: "always",
     position: "bottom-left",
     mode: "compact",
     manual: "expanded",
+    showWorking: true,
+    showLimits: true,
   });
+  assert.equal(readStripPrefs(JSON.stringify({ showWorking: false })).showWorking, false);
+  assert.equal(readStripPrefs(JSON.stringify({ showLimits: false })).showLimits, false);
   const collapsed = changeStripPrefs(STRIP_DEFAULTS, { manual: "collapsed" });
   assert.equal(changeStripPrefs(collapsed, { position: "top-left" }).manual, "collapsed"); // other changes keep it
   assert.equal(changeStripPrefs(collapsed, { mode: "expanded" }).manual, null); // a new mode starts over

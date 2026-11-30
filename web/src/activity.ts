@@ -1,0 +1,71 @@
+// What the strip shows besides what's waiting (Stage 5): the sessions at work
+// now, and how much of each plan's limits is spent. Plain functions of the
+// data, tested with plain Node; strip.tsx draws them.
+//
+// Working: a session the engine calls running (Claude Code's registry says
+// busy; other agents, a turn open in their log), and not already waiting,
+// since waiting outranks it. Newest activity first. Only the title and the
+// folder's name are shown, never what the agent is doing: the strip sits
+// above other apps, even while screen sharing.
+//
+// Limits: one per agent, its fullest window (a product's share of a total
+// doesn't count), in the top bar's agent order. Agents with only a balance
+// (DeepSeek) or no reading are left out: they have no limit to run into.
+import { projectName, type QuotaReading, type Session } from "./api.ts";
+
+export interface WorkingRow {
+  key: string;
+  agent: string;
+  title: string;
+  /** The folder's name, when the title isn't already it. */
+  folder: string | null;
+}
+
+export function workingRows(sessions: Session[], waitingKeys: Iterable<string>): WorkingRow[] {
+  const waiting = new Set(waitingKeys);
+  return sessions
+    .filter((s) => s.state === "running" && !waiting.has(s.key))
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((s) => {
+      const folder = s.cwd ? projectName(s.cwd) : null;
+      const title = s.title?.trim() || folder || "New session";
+      return { key: s.key, agent: s.agent, title, folder: folder && folder !== title ? folder : null };
+    });
+}
+
+/** Working rows shown at most; the rest are counted in the section's heading. */
+export const MAX_WORKING_ROWS = 3;
+
+export type LimitLevel = "low" | "mid" | "high";
+export const limitLevel = (p: number): LimitLevel => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
+
+export interface LimitItem {
+  agent: string;
+  /** The window's short name: "5h", "Week". */
+  short: string;
+  /** Its full name, for the tooltip. */
+  name: string;
+  percent: number;
+  level: LimitLevel;
+  resetAt: number | null;
+}
+
+const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek"];
+const rank = (agent: string) => (ORDER.includes(agent) ? ORDER.indexOf(agent) : ORDER.length);
+
+export function limitItems(quotas: QuotaReading[]): LimitItem[] {
+  const out: LimitItem[] = [];
+  for (const q of quotas) {
+    const w = q.windows.filter((x) => !x.id.startsWith("product:")).sort((a, b) => b.usedPercent - a.usedPercent)[0];
+    if (!w) continue;
+    const percent = Math.round(Math.min(100, Math.max(0, w.usedPercent)));
+    out.push({ agent: q.agent, short: w.short, name: w.name, percent, level: limitLevel(percent), resetAt: w.resetAt });
+  }
+  return out.sort((a, b) => rank(a.agent) - rank(b.agent) || (a.agent < b.agent ? -1 : 1));
+}
+
+/** The strip's extra height for these sections, so the waiting list knows how much room it has left. */
+export function activityHeight(working: number, limits: boolean, sizes = { head: 26, row: 32, limits: 30 }): number {
+  const rows = Math.min(working, MAX_WORKING_ROWS);
+  return (rows ? sizes.head + rows * sizes.row : 0) + (limits ? sizes.limits : 0);
+}
