@@ -465,6 +465,18 @@ span.attention-chip { cursor: default; }
 .undo-button:hover, .undo-close:hover { background: color-mix(in srgb, var(--panel) 15%, transparent); }
 .undo-close { border: 0; background: none; color: inherit; opacity: 0.7; font: inherit; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; }
 .undo-toast :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* "A new version is ready · Reload": the undo toast's look, bottom left, clear of the composer and the undo toast */
+.update-toast {
+  position: fixed; left: 16px; bottom: 20px; z-index: 89;
+  display: flex; align-items: center; gap: 14px; max-width: min(420px, calc(100vw - 32px));
+  padding: 10px 10px 10px 16px; border-radius: 10px;
+  background: var(--text); color: var(--panel); box-shadow: 0 10px 30px #0000004d;
+  font-size: 13px;
+}
+.update-toast .undo-text strong { white-space: normal; }
+.update-toast :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (prefers-reduced-motion: no-preference) { .update-toast { animation: update-in 160ms ease-out; } }
+@keyframes update-in { from { opacity: 0; transform: translateY(8px); } }
 
 
 

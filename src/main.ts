@@ -1,7 +1,7 @@
 // Starts the engine and the workbench server.
 import { join, resolve } from "node:path";
 import { config } from "./config.ts";
-import { openDb } from "./db.ts";
+import { openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
 import { startServer } from "./server.ts";
 import { runningEngine } from "./server-file.ts";
@@ -72,6 +72,18 @@ process.on("message", (message: any) => {
 process.on("disconnect", () => stop("the app that started it is gone"));
 
 function begin() {
+  // The ledger's upkeep: old file-change records out, the write-ahead log emptied. At start, then daily.
+  const tidy = () => {
+    try {
+      const { removed, logPages } = tidyLedger(db);
+      console.log(`[ledger] tidied: ${removed} old file-change record(s) dropped, ${logPages < 0 ? "log busy, emptied next time" : "log emptied"}`);
+    } catch (error: any) {
+      console.error(`[ledger] couldn't tidy: ${error?.message ?? error}`);
+    }
+  };
+  tidy();
+  setInterval(tidy, 24 * 60 * 60 * 1000).unref();
+
   // What each live turn changes in its workspace (snapshots before and after).
   const turnChanges = new TurnChanges(db, engine, config.dataDir);
   engine.on("turn", (e) => turnChanges.onTurn(e));
