@@ -1,6 +1,6 @@
 {
   "name": "agent-connector",
-  "version": "0.2.8",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "One workbench for Claude Code, Codex, DeepSeek Harness and Grok on Windows.",

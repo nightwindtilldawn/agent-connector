@@ -11,6 +11,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
+  (0.2.7), and in 0.3.0 one definition of what's waiting, the app (window, tray, the engine started or found), the
+  waiting strip at the screen edge with its settings, and a global shortcut. Next: running status and usage limits
+  in the strip, then finished turns.
+- **Stage 6: statistics**: token use over time, by agent and model.
+- **Stage 7: MCP messaging** between agents.
+
+## [0.3.0] - 2026-11-30
+
 ### Added
 
 - **Agent Connector as an app** (the start of Stage 5). `start.cmd` or `npm run app` opens the workbench in its own
@@ -93,15 +104,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - The README matches the code again. It now covers replies to Codex and **Open in {app}**, `start.cmd` and the
   one-engine rule, and how an answer given in Codex takes its card away. The Grok Bot cache path is fixed, the
   Layout table lists the files added since 0.2.0, and the Stage 5 line says what's done and what's next.
-
-### Planned
-
-- **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
-  (0.2.7), one definition of what's waiting, the app (window, tray, the engine started or found) and the waiting
-  strip at the screen edge with its settings, and a global shortcut. Next: release 0.3.0. Later: running status and usage
-  limits in the strip, then finished turns.
-- **Stage 6: statistics**: token use over time, by agent and model.
-- **Stage 7: MCP messaging** between agents.
 
 ## [0.2.8] - 2026-11-30
 
@@ -353,7 +355,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.8...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.5...v0.2.6
