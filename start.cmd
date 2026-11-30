@@ -1,7 +1,15 @@
 @echo off
-rem Starts Agent Connector and opens the workbench. Double-click, or run from any terminal.
+rem Starts the Agent Connector app. Double-click, or run from any terminal.
+rem The app is its own window (tray icon by the clock); this window closes once it starts.
 cd /d "%~dp0"
-if not exist node_modules call npm.cmd install
-rem Open the page once the server has had a few seconds to start.
-start "" /b cmd /c "timeout /t 4 /nobreak >nul & start "" http://127.0.0.1:4321"
-call npm.cmd start
+if not exist node_modules\electron\dist\electron.exe call npm.cmd install || goto failed
+call npm.cmd run build:web || goto failed
+rem Codex's sandbox label on this folder would make Electron start at low integrity and stop: clear it on electron.exe.
+node "%~dp0app\prepare.mjs" || goto failed
+start "" "%~dp0node_modules\electron\dist\electron.exe" "%~dp0app\main.mjs"
+exit /b 0
+:failed
+echo.
+echo Agent Connector could not be set up. See the messages above.
+pause
+exit /b 1

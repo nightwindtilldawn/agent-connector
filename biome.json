@@ -2,7 +2,18 @@
   "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": {
-    "includes": ["src/**", "test/**", "web/src/**", "web/vite.config.ts", "hooks/**", "claude-plugin/**", "deepseek-plugin/**", "!**/*.css", "!**/*.json"]
+    "includes": [
+      "src/**",
+      "test/**",
+      "web/src/**",
+      "web/vite.config.ts",
+      "hooks/**",
+      "app/**",
+      "claude-plugin/**",
+      "deepseek-plugin/**",
+      "!**/*.css",
+      "!**/*.json"
+    ]
   },
   "formatter": {
     "indentStyle": "space",
