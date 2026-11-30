@@ -2,42 +2,15 @@
 // and how a decision becomes the hook's reply. Rules follow agent-hud-open's
 // src/crates/agents/src/hooks/request.rs and request/decision.rs.
 
-export type RequestKind = "permission" | "question" | "plan";
+import type { Decision, Question, RequestView } from "../api-types.ts";
+export type { Decision, Question, RequestKind } from "../api-types.ts";
 
-export interface Question {
-  question: string;
-  header?: string;
-  options: Array<{ label: string; description?: string }>;
-  multiSelect: boolean;
-}
-
-export interface ParsedRequest {
-  kind: RequestKind;
-  sessionId: string;
-  cwd?: string;
-  toolName: string;
-  summary: string;
-  detail?: string;
-  questions: Question[];
-  plan?: string;
-  /** The rule "Always allow" would add, as Claude Code writes it, e.g. Bash(npm test:*). */
-  alwaysRule?: string;
+export interface ParsedRequest extends Omit<RequestView, "id" | "agent" | "createdAt"> {
   input: Record<string, any>;
   suggestions: any[];
   /** The session's transcript, where an answer given in the terminal shows up. */
   transcriptPath?: string;
-  /** Codex: the turn, and the tool call when the hook names it, for noticing an answer given in Codex. */
-  turnId?: string;
-  callId?: string;
 }
-
-export type Decision =
-  | { kind: "allow" }
-  | { kind: "deny"; message?: string }
-  | { kind: "always" }
-  | { kind: "approve_plan"; acceptEdits?: boolean }
-  | { kind: "keep_planning"; message?: string }
-  | { kind: "answer"; answers: Record<string, { selected?: string[]; custom?: string }> };
 
 const DENIED = "The user denied this tool call in Agent Connector.";
 

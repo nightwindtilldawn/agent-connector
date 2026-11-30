@@ -8,6 +8,7 @@ import { get } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { RequestView, SessionView } from "../src/api-types.ts";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-req-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -147,13 +148,24 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
     hook.stdin.end(JSON.stringify(bash));
 
     // The card appears…
-    let cards: any[] = [];
+    let cards: RequestView[] = [];
     for (let i = 0; i < 50 && !cards.length; i++) {
       await new Promise((ok) => setTimeout(ok, 50));
       cards = await (await fetch(`${base}/api/requests`)).json();
     }
     assert.equal(cards.length, 1);
     assert.equal(cards[0].summary, "Run the tests");
+    for (const field of ["input", "suggestions", "transcriptPath"]) assert.equal(Object.hasOwn(cards[0], field), false);
+
+    // The hook can arrive before discovery indexes its session.
+    const sessionKey = `${cards[0].agent}:${cards[0].sessionId}`;
+    const findSession = async () => {
+      const sessions: SessionView[] = await (await fetch(`${base}/api/sessions`)).json();
+      return sessions.find((s) => s.key === sessionKey);
+    };
+    assert.equal(await findSession(), undefined);
+    db.prepare("INSERT INTO sessions (key, agent, session_id, updated_at) VALUES (?, ?, ?, ?)").run("claude:s1", "claude", "s1", Date.now());
+    assert.equal((await findSession())?.state, "waiting");
 
     const decisionPath = `/api/requests/${cards[0].id}/decision`;
     for (const decision of [
@@ -180,6 +192,7 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
     assert.equal(await exited, 0);
     assert.deepEqual(JSON.parse(stdout), { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } });
     assert.equal((await (await fetch(`${base}/api/requests`)).json()).length, 0);
+    assert.equal((await findSession())?.state, "closed");
   } finally {
     server.close();
     server.closeAllConnections();

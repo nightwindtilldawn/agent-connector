@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { SessionView, TokenTotals } from "../api-types.ts";
 import { clampPercent, type QuotaReader, type QuotaReading } from "../quotas.ts";
 import type { ConversationItem } from "./types.ts";
 
@@ -88,19 +89,14 @@ export function grokBotAccount(dir = grokBotDir()): string | undefined {
 const validBot = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 const keyOf = (account: string, rest: string) => `${PREFIX}${component(account)}.${rest}`;
 
-export interface BotSession {
-  key: string;
+export interface BotSession extends SessionView {
   agent: "grok-bot";
-  sessionId: string;
-  title: string | null;
   cwd: null;
   client: string;
-  startedAt: number | null;
-  updatedAt: number | null;
   state: "running" | "closed";
   reachable: false;
   model: null;
-  tokens: { input: 0; output: 0; reasoning: 0; cacheRead: 0; cacheWrite: 0; total: 0; calls: 0 };
+  tokens: Record<keyof TokenTotals, 0>;
 }
 
 function transcript(dir: string, account: string, bot: string): any[] {

@@ -5,6 +5,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.ts";
+import type { LiveState } from "./api-types.ts";
+export type { LiveState } from "./api-types.ts";
 import { codexTurnOpen } from "./agents/codex.ts";
 import { grokOpenSessions, grokTurnOpen } from "./agents/grok.ts";
 import { deepseekTurnOpen } from "./agents/deepseek.ts";
@@ -15,8 +17,6 @@ export function openGrokSessions(): Set<string> {
   if (Date.now() - grokOpen.at > 1000) grokOpen = { at: Date.now(), ids: grokOpenSessions() };
   return grokOpen.ids;
 }
-
-export type LiveState = "running" | "waiting" | "idle" | "closed";
 
 export interface ClaudeProcess {
   pid: number;
