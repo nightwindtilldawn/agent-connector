@@ -11,6 +11,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
+  waiting for your input while you work in other apps. Select a waiting session to open its conversation in
+  the workbench. Add running status and usage limits in a later pass.
+- **Stage 6: statistics**: token use over time, by agent and model.
+- **Stage 7: MCP messaging** between agents.
+
+## [0.2.4] - 2026-11-29
+
 ### Added
 
 - **Checks for every change.** Lint and formatting with [Biome](https://biomejs.dev) (`biome.json`;
@@ -29,16 +39,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
-- The local API rejects malformed approval decisions, replies, and hook settings before applying them.
-- Claude Code and Codex conversations show full user and assistant messages, including messages already in their logs.
-
-### Planned
-
-- **Stage 5: screen-edge HUD** (Electron). After Codex question cards ship, start with an always-visible
-  strip that shows which agents are waiting for your input while you work in other apps. Select a waiting
-  session to open its conversation in the workbench. Add running status and usage limits in a later pass.
-- **Stage 6: statistics**: token use over time, by agent and model.
-- **Stage 7: MCP messaging** between agents.
+- **The local API checks what it's sent before acting on it.** Approval decisions, replies and the hook
+  switch are rejected with a message when malformed (400), and bodies over 4 MB with 413, instead of a
+  server error or being applied. A reply must be non-empty text.
+- **Long messages show in full.** Claude Code and Codex conversations no longer cut user and assistant
+  messages at 4,000 characters, including messages already in their logs. Tool inputs and outputs are
+  still shortened, at 1,500 characters for both agents.
 
 ## [0.2.3] - 2026-11-29
 
@@ -189,7 +195,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/nightwindtilldawn/agent-connector/compare/ea9b3e0...v0.2.2
 [0.2.1]: https://github.com/nightwindtilldawn/agent-connector/compare/a6619e2...005d546
