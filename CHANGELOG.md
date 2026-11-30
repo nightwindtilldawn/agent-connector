@@ -11,11 +11,27 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The tab title and the top bar now count the same thing.** The title counted cards and the top bar counted
+  sessions, so two questions from one session showed (2) in the tab and "1 waiting for you" in the top bar, and
+  a session Claude Code reported as waiting without a card left the title plain. Both now count sessions waiting
+  (with a card, or reported by the agent), from one list in `web/src/waiting.ts`. The top bar's button now
+  opens the session with the oldest card, where it used to open whichever card the engine listed first; with no
+  cards, the session reported waiting with the oldest activity. Tested with plain Node.
+
+### Changed
+
+- The README matches the code again. It now covers replies to Codex and **Open in {app}**, `start.cmd` and the
+  one-engine rule, and how an answer given in Codex takes its card away. The Grok Bot cache path is fixed, the
+  Layout table lists the files added since 0.2.0, and the Stage 5 line says what's done and what's next.
+
 ### Planned
 
-- **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
-  waiting for your input while you work in other apps. Select a waiting session to open its conversation in
-  the workbench. Add running status and usage limits in a later pass.
+- **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
+  (0.2.7) and one definition of what's waiting. Next: an Electron app that starts or finds the engine and waits
+  for it to be ready before opening the workbench; the waiting strip at the screen edge; a global shortcut and
+  the strip's settings. Later: running status and usage limits in the strip, then finished turns.
 - **Stage 6: statistics**: token use over time, by agent and model.
 - **Stage 7: MCP messaging** between agents.
 
