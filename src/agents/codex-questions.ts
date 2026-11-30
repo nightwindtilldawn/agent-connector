@@ -16,6 +16,7 @@ import type { Requests } from "../requests.ts";
 import type { Decision, ParsedRequest } from "./claude-requests.ts";
 import { codexIsReviewer, userWords } from "./codex.ts";
 import { codexEnqueue } from "./codex-send.ts";
+import { logOnce, recovered } from "../log-once.ts";
 
 const TOOL = "request_user_input_async";
 const OPEN = "<send_user_message_question_reply>";
@@ -170,11 +171,14 @@ export class CodexQuestions {
   private db: Db;
   private requests: Requests;
   private send: Send;
+  private readLog: (file: string) => CodexAsk[];
 
-  constructor(db: Db, requests: Requests, send: Send = (thread, text) => codexEnqueue(thread, text)) {
+  /** `send` and `readLog` are Codex's queue and the log's tail; tests pass their own. */
+  constructor(db: Db, requests: Requests, send: Send = (thread, text) => codexEnqueue(thread, text), readLog = (file: string) => openQuestions(tail(file))) {
     this.db = db;
     this.requests = requests;
     this.send = send;
+    this.readLog = readLog;
   }
 
   tick(now = Date.now()) {
@@ -238,16 +242,21 @@ export class CodexQuestions {
       // By size as well as time: Windows doesn't move the time of a file Codex keeps open.
       stamp = `${st.size}:${st.mtimeMs}`;
     } catch {
-      return [];
+      return []; // the log was moved or archived between the listing and this read
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
     const known = this.read.get(file);
     if (known?.stamp === stamp) return known.asks;
-    let asks: CodexAsk[] = [];
+    let asks: CodexAsk[];
     try {
-      asks = openQuestions(tail(file));
-    } catch {}
+      asks = this.readLog(file);
+      recovered(`codex-questions:${file}`, `[requests] Codex questions: reading ${file} again`);
+    } catch (error) {
+      // Not remembered for this stamp, so the next tick tries again.
+      logOnce(`codex-questions:${file}`, `[requests] Codex questions: could not read ${file}`, error);
+      return [];
+    }
     this.read.set(file, { stamp, asks });
     return asks;
   }

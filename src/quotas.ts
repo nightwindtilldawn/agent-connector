@@ -61,7 +61,7 @@ export class Quotas extends EventEmitter {
       for (const r of JSON.parse(readFileSync(this.file, "utf8")) as QuotaReading[]) {
         if (r?.agent && Array.isArray(r.windows)) this.readings.set(r.agent, r);
       }
-    } catch {}
+    } catch {} // no saved readings yet, or a bad file: start empty
   }
 
   list(): QuotaReading[] {
@@ -103,7 +103,7 @@ export class Quotas extends EventEmitter {
     try {
       mkdirSync(join(this.file, ".."), { recursive: true });
       writeFileSync(this.file, JSON.stringify([...this.readings.values()]));
-    } catch {}
+    } catch {} // only the copy for the next start is lost; readings stay in memory
     this.emit("change");
   }
 }
@@ -177,7 +177,7 @@ export function startJsonProcess(
       if (!line.startsWith("{")) continue;
       try {
         queue.push(JSON.parse(line));
-      } catch {}
+      } catch {} // not a message: app-server's own output
     }
     wake();
   });
@@ -217,7 +217,7 @@ export function startJsonProcess(
       ended = true;
       try {
         child.stdin.end();
-      } catch {}
+      } catch {} // already closed
       if (child.exitCode === null) {
         // A .cmd's shell may not pass the signal on: end the whole tree.
         if (process.platform === "win32" && child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });

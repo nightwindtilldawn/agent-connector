@@ -136,7 +136,7 @@ export const deepseek: Agent = {
       let input = typeof b.arguments === "string" ? b.arguments : JSON.stringify(b.arguments ?? b.input ?? {});
       try {
         input = JSON.stringify(JSON.parse(input), null, 2);
-      } catch {}
+      } catch {} // not JSON: shown as written
       rows.push({ id: `o${offset}:t${i}`, role: "assistant", at: time, tool: { name: String(b.name ?? "tool"), input } });
     }
     return rows;
@@ -158,7 +158,7 @@ export function deepseekTurnOpen(file: string): boolean {
   try {
     const text = readText(file).toString("utf8");
     open = text.lastIndexOf('"type":"turn/start"') > text.lastIndexOf('"type":"turn/end"');
-  } catch {}
+  } catch {} // unreadable for now: not open
   turns.set(file, { stamp, open });
   return open;
 }

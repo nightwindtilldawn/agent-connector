@@ -39,7 +39,7 @@ export function useTheme() {
     else document.documentElement.dataset.theme = theme;
     try {
       localStorage.setItem(THEME_KEY, theme);
-    } catch {}
+    } catch {} // storage off: the theme lasts this visit
   }, [theme]);
   return [theme, setTheme] as const;
 }
@@ -276,7 +276,7 @@ function Copyable({ label, value }: { label: string; value: string }) {
           try {
             await navigator.clipboard.writeText(value);
             setCopied(true);
-          } catch {}
+          } catch {} // no clipboard access: the button stays as it was
         }}
       >
         {copied ? "Copied" : "Copy"}

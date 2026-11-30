@@ -19,6 +19,30 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Stage 6: statistics**: token use over time, by agent and model.
 - **Stage 7: MCP messaging** between agents.
 
+## [0.2.7] - 2026-11-30
+
+### Fixed
+
+- **Starting Agent Connector a second time no longer turns off approvals.** The second engine couldn't have the
+  port, but on its way out it deleted the running engine's `server.json`, so the hooks took the engine as
+  stopped and every agent asked in its own window again until a restart. Now `server.json` is written only once
+  the port is bound, and removed only by the engine that wrote it. A second engine also stops before it reads
+  any log, polls the ledger, or tells the DeepSeek plugin it is watching, and says that Agent Connector is
+  already running (or that another program has the port). Tests start real engines: twice on one port, after a
+  stale `server.json`, on a port another program holds, and through a clean exit that removes the file only
+  while that engine still owns it.
+- **Failures that left things stuck now say so.** Three failures that used to be silent now go to `engine.log`.
+  Each is logged once, logged again only for a different reason, and noted when it works again:
+  - Agent Connector couldn't tell the DeepSeek Harness plugin it's watching, so asks stayed in the Harness.
+  - A Codex log couldn't be read for questions. That read is now tried again on the next check, instead of being
+    remembered as "no questions" until the log changed.
+  - A Codex log couldn't be read to see who reviews a turn's approvals. The approval still isn't held, as before.
+- In the reply box, if checking on a sent reply fails five times in a row, the line under the box says
+  "Can't check on this reply: the engine isn't answering" instead of staying on "waiting". It keeps checking,
+  and the line clears once a check gets through.
+- The failures that are meant to stay quiet now each carry a comment saying why: a line cut mid-write, a folder
+  not created yet, the clipboard or browser storage turned off.
+
 ## [0.2.6] - 2026-11-29
 
 ### Added
@@ -232,7 +256,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.3...v0.2.4

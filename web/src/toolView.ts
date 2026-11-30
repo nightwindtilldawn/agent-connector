@@ -31,7 +31,7 @@ const parse = (input?: string): any => {
     for (const m of input.matchAll(/"(file_path|notebook_path|path|target_file|command|cmd|description|pattern|query|url)"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
       try {
         out[m[1]] ??= JSON.parse(m[2]);
-      } catch {}
+      } catch {} // a cut-off value: left out
     }
     return Object.keys(out).length ? out : undefined;
   }

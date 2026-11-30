@@ -6,6 +6,7 @@
 // platform/src/hooks/reviewer.rs.
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { parseClaudeRequest, type ParsedRequest } from "./claude-requests.ts";
+import { logOnce } from "../log-once.ts";
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const cap = (s: string, n = 2048) => (s.length > n ? s.slice(0, n) + "…" : s);
@@ -102,7 +103,7 @@ export function codexReviewerIsUser(payload: any): boolean {
         try {
           const record = JSON.parse(line);
           if (record?.type === "turn_context" && record?.payload?.turn_id === turn) return record.payload.approvals_reviewer === "user";
-        } catch {}
+        } catch {} // a line cut by the block edge or mid-write: the scan goes on
       }
       end = start;
     }
@@ -110,9 +111,11 @@ export function codexReviewerIsUser(payload: any): boolean {
       try {
         const record = JSON.parse(carry);
         if (record?.type === "turn_context" && record?.payload?.turn_id === turn) return record.payload.approvals_reviewer === "user";
-      } catch {}
+      } catch {} // the file's first line, cut mid-write
     }
-  } catch {
+  } catch (error) {
+    // Fails open on purpose: an unreadable log means not held, and Codex asks as it would without the hook.
+    logOnce(`codex-reviewer:${path}`, `[requests] Codex: could not read ${path} to see who reviews this turn's approvals (not held)`, error);
   } finally {
     if (fd !== undefined) closeSync(fd);
   }

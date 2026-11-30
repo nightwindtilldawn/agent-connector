@@ -1,0 +1,226 @@
+// Who owns server.json, and what a second engine does: the file rules on
+// their own, then real engines started against a temporary data folder (and
+// empty agent folders, so no real log, plugin or plan limit is touched).
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { publishServerFile, readServerFile, removeServerFile, runningEngine, serverFilePath } from "../src/server-file.ts";
+
+const root = mkdtempSync(join(tmpdir(), "agent-connector-start-"));
+const children = new Set<ChildProcess>();
+after(() => {
+  for (const c of children) c.kill();
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test("server.json is removed only by the process that wrote it", () => {
+  const dir = join(root, "rules");
+  publishServerFile(dir, { port: 1, token: "t", pid: 111 });
+  assert.deepEqual(readServerFile(dir), { port: 1, token: "t", pid: 111 });
+  assert.equal(removeServerFile(dir, 222), false); // someone else's
+  assert.ok(existsSync(serverFilePath(dir)));
+  publishServerFile(dir, { port: 2, token: "u", pid: 222 }); // a newer engine took over
+  assert.equal(removeServerFile(dir, 111), false);
+  assert.equal(readServerFile(dir)?.pid, 222);
+  assert.equal(removeServerFile(dir, 222), true);
+  assert.ok(!existsSync(serverFilePath(dir)));
+  assert.equal(removeServerFile(dir, 222), false); // nothing left
+  assert.ok(!existsSync(`${serverFilePath(dir)}.111.tmp`));
+  assert.ok(!existsSync(`${serverFilePath(dir)}.222.tmp`));
+  writeFileSync(serverFilePath(dir), "{half");
+  assert.equal(readServerFile(dir), null);
+  for (const bad of [{ port: "1", token: "t", pid: 1 }, { port: 1, token: 1, pid: 1 }, { port: 1, token: "t" }, null, []]) {
+    writeFileSync(serverFilePath(dir), JSON.stringify(bad));
+    assert.equal(readServerFile(dir), null);
+  }
+});
+
+test("a file naming a process that ended is no running engine", () => {
+  const dir = join(root, "stale-rule");
+  publishServerFile(dir, { port: 1, token: "t", pid: 2 ** 22 + 7 }); // no such process
+  assert.equal(runningEngine(dir), null);
+  publishServerFile(dir, { port: 1, token: "t", pid: process.pid }); // this process: not some other engine
+  assert.equal(runningEngine(dir), null);
+  publishServerFile(dir, { port: 1, token: "t", pid: process.ppid }); // alive, and not this process
+  assert.equal(runningEngine(dir)?.pid, process.ppid);
+});
+
+async function freePort(): Promise<number> {
+  const s = createServer();
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  const { port } = s.address() as AddressInfo;
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+const homes = join(root, "homes");
+for (const d of ["claude", "codex", "grok", "dsh", "grok-bot"]) mkdirSync(join(homes, d), { recursive: true });
+
+function engine(dataDir: string, port: number, script = join("src", "main.ts"), extra: Record<string, string> = {}) {
+  const child = spawn(process.execPath, [resolve(import.meta.dirname, "..", script)], {
+    env: {
+      ...process.env,
+      AGENT_CONNECTOR_DATA: dataDir,
+      AGENT_CONNECTOR_PORT: String(port),
+      CHILD_DATA: dataDir,
+      CHILD_PORT: String(port),
+      CLAUDE_CONFIG_DIR: join(homes, "claude"),
+      CODEX_HOME: join(homes, "codex"),
+      GROK_HOME: join(homes, "grok"),
+      DSH_HOME: join(homes, "dsh"),
+      GROK_BOT_DIR: join(homes, "grok-bot"),
+      AGENT_CONNECTOR_LOG: "0",
+      ...extra,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  children.add(child);
+  let output = "";
+  child.stdout!.on("data", (c) => (output += c));
+  child.stderr!.on("data", (c) => (output += c));
+  const exited = new Promise<number | null>((r) => child.on("exit", (code) => (children.delete(child), r(code))));
+  return { child, exited, output: () => output };
+}
+
+async function until(what: string, ok: () => boolean, ms = 15_000) {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+test("a second engine leaves the running one's server.json alone and reads nothing", async () => {
+  const dataDir = join(root, "twice");
+  const port = await freePort();
+  const first = engine(dataDir, port);
+  await until("the first engine to listen", () => readServerFile(dataDir)?.pid === first.child.pid);
+  const published = readFileSync(serverFilePath(dataDir), "utf8");
+
+  const second = engine(dataDir, port);
+  assert.equal(await second.exited, 1);
+  assert.ok(existsSync(serverFilePath(dataDir)), "the second engine removed the running engine's server.json");
+  assert.equal(readFileSync(serverFilePath(dataDir), "utf8"), published);
+  assert.equal(readServerFile(dataDir)?.port, port);
+  assert.ok(readServerFile(dataDir)!.token.length > 0);
+  assert.doesNotMatch(second.output(), /\[engine\] \d+ new files/); // stopped before reading any log
+  assert.match(second.output(), new RegExp(`already running \\(pid ${first.child.pid}\\)`));
+
+  // The hook must still find the running engine. A deleted server.json makes it say the engine is stopped.
+  const hook = spawn(process.execPath, [resolve(import.meta.dirname, "..", "hooks", "claude-hook.mjs"), "--permission-hook", "claude"], {
+    env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
+  });
+  children.add(hook);
+  const hookExited = new Promise<number | null>((r) =>
+    hook.on("exit", (code) => {
+      children.delete(hook);
+      r(code);
+    }),
+  );
+  hook.stdin.end("{}");
+  const hookCode = await Promise.race([hookExited, new Promise<null>((r) => setTimeout(() => r(null), 8000))]);
+  if (hookCode === null) hook.kill();
+  assert.equal(hookCode ?? (await hookExited), 0);
+  const hookLog = readFileSync(join(dataDir, "hook.log"), "utf8");
+  assert.match(hookLog, /no answer \(HTTP 400\)/);
+  assert.doesNotMatch(hookLog, /engine not running/);
+
+  first.child.kill();
+  await first.exited;
+});
+
+test("a stale server.json is replaced by the next engine", async () => {
+  const dataDir = join(root, "stale");
+  publishServerFile(dataDir, { port: 1, token: "old", pid: 2 ** 22 + 7 });
+  const port = await freePort();
+  const next = engine(dataDir, port);
+  await until("the engine to listen", () => readServerFile(dataDir)?.pid === next.child.pid);
+  assert.equal(readServerFile(dataDir)?.port, port);
+  next.child.kill();
+  await next.exited;
+});
+
+test("a port another program holds: the engine says so and writes no server.json", async () => {
+  const dataDir = join(root, "taken");
+  const holder = createServer();
+  await new Promise<void>((r) => holder.listen(0, "127.0.0.1", r));
+  const { port } = holder.address() as AddressInfo;
+  try {
+    const blocked = engine(dataDir, port);
+    assert.equal(await blocked.exited, 1);
+    assert.match(blocked.output(), /in use by another program/);
+    assert.doesNotMatch(blocked.output(), /already running/);
+    assert.doesNotMatch(blocked.output(), /\[engine\] \d+ new files/);
+    assert.ok(!existsSync(serverFilePath(dataDir)));
+    assert.ok(!existsSync(join(dataDir, "deepseek-channel", "app.json"))); // never told the plugin it was watching
+    assert.ok(!existsSync(join(dataDir, "quotas.json")));
+  } finally {
+    await new Promise((r) => holder.close(r));
+  }
+});
+
+test("a failed start leaves a stale server.json in place, even when its port number matches", async () => {
+  const holder = createServer();
+  await new Promise<void>((r) => holder.listen(0, "127.0.0.1", r));
+  const { port } = holder.address() as AddressInfo;
+  const dataDir = join(root, "stale-taken");
+  publishServerFile(dataDir, { port, token: "old", pid: 2 ** 22 + 9 }); // dead process, same port number
+  const stale = readFileSync(serverFilePath(dataDir), "utf8");
+  try {
+    const blocked = engine(dataDir, port);
+    assert.equal(await blocked.exited, 1);
+    assert.match(blocked.output(), /in use by another program/);
+    assert.doesNotMatch(blocked.output(), /already running/);
+    assert.equal(readFileSync(serverFilePath(dataDir), "utf8"), stale);
+    assert.ok(!existsSync(join(dataDir, "deepseek-channel", "app.json")));
+  } finally {
+    await new Promise((r) => holder.close(r));
+  }
+});
+
+test("a taken port is another program's when the running engine holds a different port", async () => {
+  const dataDir = join(root, "other-port");
+  const enginePort = await freePort();
+  const running = engine(dataDir, enginePort);
+  await until("the engine to listen", () => readServerFile(dataDir)?.pid === running.child.pid);
+  const published = readFileSync(serverFilePath(dataDir), "utf8");
+  const holder = createServer();
+  await new Promise<void>((r) => holder.listen(0, "127.0.0.1", r));
+  const { port } = holder.address() as AddressInfo;
+  try {
+    const blocked = engine(dataDir, port);
+    assert.equal(await blocked.exited, 1);
+    assert.match(blocked.output(), /in use by another program/);
+    assert.doesNotMatch(blocked.output(), /already running/);
+    assert.equal(readFileSync(serverFilePath(dataDir), "utf8"), published);
+    assert.doesNotMatch(blocked.output(), /\[engine\] \d+ new files/);
+  } finally {
+    await new Promise((r) => holder.close(r));
+    running.child.kill();
+    await running.exited;
+  }
+});
+
+test("a clean exit removes server.json only while this engine still owns it", async () => {
+  const dataDir = join(root, "handoff");
+  const portA = await freePort();
+  const portB = await freePort();
+  const child = join("test", "engine-start-child.ts");
+  const first = engine(dataDir, portA, child, { CHILD_EXIT_FILE: join(dataDir, "exit-a") });
+  await until("the first engine to listen", () => readServerFile(dataDir)?.pid === first.child.pid);
+  const second = engine(dataDir, portB, child, { CHILD_EXIT_FILE: join(dataDir, "exit-b") });
+  await until("the second engine to take the file", () => readServerFile(dataDir)?.pid === second.child.pid);
+  const owned = readFileSync(serverFilePath(dataDir), "utf8");
+
+  writeFileSync(join(dataDir, "exit-a"), "");
+  assert.equal(await first.exited, 0);
+  assert.equal(readFileSync(serverFilePath(dataDir), "utf8"), owned); // the engine that lost the port left the new file
+
+  writeFileSync(join(dataDir, "exit-b"), "");
+  assert.equal(await second.exited, 0);
+  assert.ok(!existsSync(serverFilePath(dataDir)));
+});

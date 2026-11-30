@@ -103,7 +103,7 @@ export function dshPluginState(): "installed" | "outdated" | "off" | "no-harness
   let text: string | null = null;
   try {
     text = readPatch();
-  } catch {}
+  } catch {} // unreadable: taken as no row
   if (text?.includes(block())) return "installed";
   return text?.includes(START) ? "outdated" : "off";
 }

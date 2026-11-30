@@ -112,7 +112,7 @@ export function codexFromSessions(home = config.codexHome): QuotaReading | null 
         if (!windows.length) continue;
         const at = Date.parse(v.timestamp);
         return { agent: "codex", account: { plan }, windows, observedAt: Number.isFinite(at) ? at : null, source: "Codex's last session" };
-      } catch {}
+      } catch {} // a line cut mid-write: try the one before
     }
   }
   return null;

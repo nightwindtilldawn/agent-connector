@@ -87,7 +87,7 @@ export class ClaudeChannel {
     const remove = (path: string, age: number) => {
       try {
         if (now - statSync(path).mtimeMs > age) rmSync(path, { force: true });
-      } catch {}
+      } catch {} // gone already, or in use: next tidy
     };
     try {
       for (const session of readdirSync(join(this.dir, "prompts"))) {
@@ -99,12 +99,12 @@ export class ClaudeChannel {
             const settled = v.startedAt !== undefined || v.refused !== undefined;
             if (settled) remove(path, KEEP_SETTLED_MS);
             else if (typeof v.expiresAt === "number" && v.expiresAt + KEEP_SETTLED_MS < now) rmSync(path, { force: true });
-          } catch {}
+          } catch {} // being written: next tidy
         }
       }
-    } catch {}
+    } catch {} // no replies/ folder yet
     try {
       for (const name of readdirSync(join(this.dir, "sessions"))) remove(join(this.dir, "sessions", name), 24 * 60 * 60 * 1000);
-    } catch {}
+    } catch {} // no sessions/ folder yet
   }
 }

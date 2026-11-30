@@ -4,7 +4,7 @@
 // Temporary folders only; the real ~/.codex is never touched.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,8 +27,8 @@ const L = (o: object) => JSON.stringify(o);
 const THREAD = "01a224c0-6004-76d0-a065-9820961364b9";
 const iso = (ms: number) => new Date(ms).toISOString();
 
-const meta = (at: number) =>
-  L({ timestamp: iso(at), type: "session_meta", payload: { id: THREAD, timestamp: iso(at), cwd: "C:\\work", originator: "Codex Desktop" } });
+const meta = (at: number, id = THREAD) =>
+  L({ timestamp: iso(at), type: "session_meta", payload: { id, timestamp: iso(at), cwd: "C:\\work", originator: "Codex Desktop" } });
 const ask = (at: number, call: string, questions: object[], turn = "turn-1") =>
   L({
     timestamp: iso(at),
@@ -177,6 +177,47 @@ test("cards follow the log: shown, answered here, answered in Codex, skipped, fa
   // A day later it's no longer shown.
   questions.tick(now + 25 * 60 * 60 * 1000);
   assert.equal(requests.list().length, 0);
+});
+
+test("a log that can't be read is tried again on the next check, not taken as no questions", () => {
+  const now = Date.now();
+  const dir = join(root, "codex", "sessions", "2026", "11", "30");
+  mkdirSync(dir, { recursive: true });
+  const thread = "019d0000-0000-7000-8000-00000000beef";
+  const file = join(dir, `rollout-2026-11-30T07-00-00-${thread}.jsonl`);
+  writeFileSync(file, [meta(now - 5000, thread), ask(now - 4000, "call_r", [{ title: "Retry?", options: ["Yes", "No"] }])].join("\n") + "\n");
+  const db = openDb(":memory:");
+  const engine = new Engine(db, [codex]);
+  engine.discover();
+  engine.poll();
+  const requests = new Requests();
+  const mine = () => requests.list().filter((r) => r.sessionId === thread); // the earlier test's log is in the folder too
+  let failNext = true;
+  const questions = new CodexQuestions(
+    db,
+    requests,
+    async () => ({ messageId: "m" }),
+    (f) => {
+      if (failNext && f === file) {
+        failNext = false;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      return openQuestions(readFileSync(f, "utf8"));
+    },
+  );
+  const { error } = console;
+  const logged: string[] = [];
+  console.error = (...a: unknown[]) => logged.push(a.join(" "));
+  try {
+    questions.tick(now); // the read fails: logged, no card
+    assert.equal(mine().length, 0);
+    questions.tick(now); // same file, same size and time: read again, and the card shows
+  } finally {
+    console.error = error;
+  }
+  assert.equal(mine().length, 1);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /Codex questions: could not read .*: EBUSY/);
 });
 
 test("the conversation shows a question reply as the questions and answers", () => {

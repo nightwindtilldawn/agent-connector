@@ -32,7 +32,7 @@ export function setViewPrefs(change: Partial<ViewPrefs>) {
   current = { ...current, ...change };
   try {
     localStorage.setItem(KEY, JSON.stringify(current));
-  } catch {}
+  } catch {} // storage off: changes last this visit
   for (const l of listeners) l();
 }
 

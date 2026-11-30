@@ -183,7 +183,7 @@ export function codexImportedThreads(home = config.codexHome): Set<string> {
     for (const r of JSON.parse(readFileSync(path, "utf8"))?.records ?? []) {
       if (typeof r?.imported_thread_id === "string") ids.add(r.imported_thread_id);
     }
-  } catch {}
+  } catch {} // being rewritten: read again when its time changes
   imports = { mtime, ids };
   return ids;
 }
@@ -215,7 +215,7 @@ export function codexTurnOpen(file: string): boolean | null {
     const kinds = [...buf.toString("utf8").matchAll(/"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/g)];
     const last = kinds.at(-1)?.[1];
     if (last) open = last === "task_started";
-  } catch {}
+  } catch {} // unreadable for now: the state stays unknown
   turns.set(file, { stamp, open });
   return open;
 }
