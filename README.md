@@ -191,9 +191,9 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
 - [x] Stage 2b: reply into a Claude Code session (Claude Code plugin)
 - [x] Stage 3: plan limits for Claude Code and Codex (balances come with DeepSeek and Grok in stage 4)
 - [x] Stage 4: DeepSeek Harness and Grok CLI / Grok Bot
-- [ ] Stage 5: screen-edge HUD (Electron). In place: conversation links (0.2.6), one engine per data folder
-  (0.2.7), one definition of what's waiting, the app (its own window and tray, starting or finding the engine) and
-  the waiting strip at the screen edge with its settings, and a global shortcut (0.3.0), then
-  working sessions, plan limits and finished turns in the strip.
+- [x] Stage 5: screen-edge HUD (Electron): conversation links (0.2.6), one engine per data folder (0.2.7), one
+  definition of what's waiting, the app (its own window and tray, starting or finding the engine), the waiting strip
+  at the screen edge with its settings and a global shortcut (0.3.0), then working sessions, plan limits and
+  finished turns in the strip (0.4.0). A draggable strip is planned (CHANGELOG.md).
 - [ ] Stage 6: statistics
 - [ ] Stage 7: MCP messaging between agents

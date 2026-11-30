@@ -11,6 +11,22 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
+  the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
+  (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
+  distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
+  Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
+  back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
+  wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
+  otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
+  cross a 100% → 150% display while a row arrives, unplug the strip's display.
+- **Stage 6: statistics**: token use over time, by agent and model.
+- **Stage 7: MCP messaging** between agents.
+
+## [0.4.0] - 2026-11-30
+
 ### Added
 
 - **Working sessions and plan limits in the strip** (Stage 5). Below what's waiting, the strip lists the sessions
@@ -33,24 +49,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (**Finished turns**). Kept in this browser's storage, shared by the strip and the workbench (`web/src/finished.ts`,
   tested with plain Node in `test/finished.test.ts`); checked in Chrome: a session going from running to idle
   listed as finished, running again taking it off, × dismissing it, and opening its conversation clearing it.
-
-### Planned
-
-- **Stage 5: screen-edge HUD** (Electron). In place: conversation links (0.2.6), one engine per data folder
-  (0.2.7), and in 0.3.0 one definition of what's waiting, the app (window, tray, the engine started or found), the
-  waiting strip at the screen edge with its settings, and a global shortcut; since then, working sessions, plan
-  limits and finished turns in the strip.
-  - **Later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
-    the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
-    (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
-    distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
-    Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
-    back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
-    wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
-    otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
-    cross a 100% → 150% display while a row arrives, unplug the strip's display.
-- **Stage 6: statistics**: token use over time, by agent and model.
-- **Stage 7: MCP messaging** between agents.
 
 ## [0.3.1] - 2026-11-30
 
@@ -408,7 +406,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.7...v0.2.8
