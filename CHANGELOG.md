@@ -11,6 +11,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Fixed
+
+- **One column for the whole conversation.** Code blocks no longer run 60px past the column in Default mode
+  on wide windows, and the composer no longer sits a scrollbar's width off the transcript. Messages, code
+  blocks, activity, file changes, diffs and the composer now share one width (the Conversation width
+  setting) and both edges, in Default and Wide, for every agent. Long code and diff lines scroll inside
+  their box; diffs keep their indentation instead of wrapping. On a very narrow panel, step and file-change
+  headers shorten or wrap instead of pushing the column sideways. The setting's description says what it
+  sizes.
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are

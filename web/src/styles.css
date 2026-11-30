@@ -460,7 +460,8 @@ span.attention-chip { cursor: default; }
 
 
 
-.md-code { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--code); }
+/* A code block fills the conversation column, never more: long lines scroll inside it. */
+.md-code { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--code); min-width: 0; max-width: 100%; }
 .md-code-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 4px 12px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); }
 .md-code pre { margin: 0; padding: 10px 12px; max-height: 300px; overflow: auto; font-size: 12px; font-family: ui-monospace, Consolas, monospace; line-height: 1.5; }
 .md-code pre code { background: none; padding: 0; white-space: pre; }
@@ -482,13 +483,21 @@ span.attention-chip { cursor: default; }
 
 
 /* ==== Conversation ==== */
-.pane { flex: 1; min-height: 0; display: flex; flex-direction: column; --col: 820px; --msg-gap: 22px; --step-gap: 4px; --row-h: 28px; }
+/*
+ * One column for everything in the conversation: the transcript (messages,
+ * code, activity, file changes, cards) and the dock (composer, state bars).
+ * --col is the Conversation width setting; --col-pad the space either side.
+ * Both scrolling areas reserve the scrollbar's gutter on both edges, so the
+ * transcript and the dock are centred on the same line and share both edges.
+ */
+.pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; --col: 820px; --col-pad: 24px; --msg-gap: 22px; --step-gap: 4px; --row-h: 28px; }
 .pane.width-wide { --col: 1120px; }
 .pane.mode-compact { --msg-gap: 12px; --step-gap: 2px; --row-h: 24px; }
 .scroll-area { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.messages { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 24px 24px 16px; scrollbar-gutter: stable; }
-.transcript { display: flex; flex-direction: column; gap: var(--msg-gap); max-width: var(--col); margin: 0 auto; min-width: 0; }
-.transcript > * { min-width: 0; }
+.messages { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px var(--col-pad) 16px; scrollbar-gutter: stable both-edges; }
+.transcript, .dock > * { width: 100%; max-width: var(--col); margin-left: auto; margin-right: auto; min-width: 0; }
+.transcript { display: flex; flex-direction: column; gap: var(--msg-gap); }
+.transcript > * { min-width: 0; max-width: 100%; }
 
 /* Words: the user's in a soft block, the assistant's as the page itself */
 .t-user { align-self: flex-end; max-width: 78%; background: var(--user); padding: 10px 14px; border-radius: 18px; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -504,10 +513,6 @@ span.attention-chip { cursor: default; }
 .t-assistant a { color: var(--accent); }
 .mode-compact .t-user, .mode-compact .t-assistant { font-size: 14px; }
 
-/* Code blocks may run wider than the reading column when there's room */
-.md-code { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--code); }
-@media (min-width: 1400px) { .width-default .md-code { margin-right: -60px; } }
-
 /* Work: quiet rows, grouped, opening on demand */
 .t-group { display: flex; flex-direction: column; gap: var(--step-gap); }
 .t-group-step { padding-left: 18px; }
@@ -521,7 +526,8 @@ span.attention-chip { cursor: default; }
 .t-label { flex: none; max-width: 60%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .t-step.open .t-label, .t-row:hover .t-label { color: var(--text); }
 .t-target { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--faint); }
-.t-count { flex: none; font-size: 12px; color: var(--faint); margin-left: auto; }
+/* Counts give way before the column does: on a very narrow panel they shorten rather than widen the row. */
+.t-count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--faint); margin-left: auto; }
 .t-flag { flex: none; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; }
 .t-flag.failed { color: #e5484d; background: #e5484d1f; }
 .t-step.failed > .t-row .t-icon { color: #e5484d; }
@@ -531,6 +537,8 @@ span.attention-chip { cursor: default; }
 .t-meta { font-size: 11px; color: var(--faint); font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 .t-pre { margin: 0; background: var(--code); color: var(--text); font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.55; padding: 9px 11px; border-radius: 8px; max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .t-pre.failed { box-shadow: inset 2px 0 0 #e5484d; }
+/* A diff is code: keep its lines and indentation, and scroll inside the box like a code block. */
+.t-pre.t-diff { white-space: pre; overflow-wrap: normal; }
 .t-diff .d-add { color: #30a46c; }
 .t-diff .d-del { color: #e5484d; }
 .t-diff .d-head { color: var(--faint); }
@@ -538,7 +546,7 @@ span.attention-chip { cursor: default; }
 
 /* What a turn changed */
 .t-changes { border: 1px solid var(--line); border-radius: 12px; padding: 4px; display: flex; flex-direction: column; gap: 1px; }
-.t-changes-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); padding: 6px 8px 4px; }
+.t-changes-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; font-size: 13px; color: var(--muted); padding: 6px 8px 4px; }
 .t-file { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: var(--text); }
 .t-counts { flex: none; font-family: ui-monospace, Consolas, monospace; font-size: 12px; margin-left: auto; }
 .c-add { color: #30a46c; }
@@ -556,8 +564,8 @@ span.attention-chip { cursor: default; }
 .float-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ==== The bottom: a light composer, or one line of state ==== */
-.dock { flex: none; padding: 4px 24px 16px; display: flex; flex-direction: column; gap: 6px; }
-.dock > * { width: 100%; max-width: var(--col); margin-left: auto; margin-right: auto; }
+/* The same side padding and scrollbar gutters as .messages, so both share the column's edges. */
+.dock { flex: none; padding: 4px var(--col-pad) 16px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; scrollbar-gutter: stable both-edges; }
 
 .composer-wrap { display: flex; flex-direction: column; gap: 4px; }
 /* Only the field and the status text hold a caret or a selection; the surface, button and action never do. */
@@ -616,7 +624,7 @@ span.attention-chip { cursor: default; }
 /* Settings: stacked controls */
 
 @media (max-width: 900px) {
-  .messages, .dock { padding-left: 14px; padding-right: 14px; }
+  .pane { --col-pad: 14px; }
   .t-user { max-width: 90%; }
 }
 

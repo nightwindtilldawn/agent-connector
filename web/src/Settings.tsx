@@ -249,7 +249,7 @@ function Conversations() {
       <Row
         id="set-width"
         label="Conversation width"
-        help={width === "wide" ? "The middle column grows to 1120px on a wide window." : "The middle column stays at most 820px wide, for easy reading."}
+        help={`The maximum width of messages, code blocks, activity, and the composer: ${width === "wide" ? "1120px, on a wide window" : "820px, for easy reading"}.`}
       >
         <Segmented value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
       </Row>
