@@ -85,8 +85,8 @@ export interface HookStatus {
   error?: string;
 }
 
-async function get<T>(path: string): Promise<T> {
-  const res = await fetch(path);
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(path, { signal });
   if (!res.ok) throw new Error(`${path}: ${res.status}`);
   return res.json();
 }
@@ -116,9 +116,15 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 
 export const api = {
   sessions: () => get<Session[]>("/api/sessions"),
+  session: async (key: string, signal: AbortSignal): Promise<Session | null> => {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(key)}`, { signal });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Session lookup failed (${res.status})`);
+    return res.json();
+  },
   summary: (since?: number) => get<Summary>(since === undefined ? "/api/summary" : `/api/summary?since=${since}`),
   changes: (key: string) => get<TurnChanges[]>(`/api/sessions/${encodeURIComponent(key)}/changes`),
-  conversation: (key: string) => get<ConversationItem[]>(`/api/sessions/${encodeURIComponent(key)}/conversation`),
+  conversation: (key: string, signal?: AbortSignal) => get<ConversationItem[]>(`/api/sessions/${encodeURIComponent(key)}/conversation`, signal),
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   reply: (key: string, text: string) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, { text }),
@@ -134,6 +140,7 @@ export const api = {
 /** Calls `onChange` whenever the engine says something changed. */
 export function subscribe(onChange: () => void): () => void {
   const source = new EventSource("/api/stream");
+  source.addEventListener("open", onChange);
   source.addEventListener("change", onChange);
   return () => source.close();
 }

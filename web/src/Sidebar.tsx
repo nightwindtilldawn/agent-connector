@@ -325,7 +325,7 @@ export function Sidebar({
   onlyOpen: boolean;
   setOnlyOpen: (v: boolean) => void;
   selected: string | null;
-  onSelect: (key: string | null) => void;
+  onSelect: (key: string | null, replace?: boolean) => void;
   /** Sessions waiting for the user, and the jump to the first one (shown in the rail; the top bar has its own). */
   waiting?: number;
   onJumpToWaiting?: () => void;
@@ -369,7 +369,13 @@ export function Sidebar({
       .filter((b) => b.sessions.length);
   }, [all, onlyOpen, prefs, known]);
 
-  const barOf = useCallback((key: string | null) => (key ? projectName(sessions.find((s) => s.key === key)?.cwd ?? null) : null), [sessions]);
+  const barOf = useCallback(
+    (key: string | null) => {
+      const session = sessions.find((s) => s.key === key);
+      return session ? projectName(session.cwd) : null;
+    },
+    [sessions],
+  );
 
   // The first session shown, once, when the page opens: the most recent one the user didn't hide.
   const picked = useRef(false);
@@ -378,7 +384,7 @@ export function Sidebar({
     picked.current = true;
     if (selected) return;
     const first = sessions.find(visible);
-    if (first) onSelect(first.key);
+    if (first) onSelect(first.key, true);
   }, [sessions, selected, visible, onSelect]);
 
   // A selection made outside the column (the "waiting" jump) opens its bar.
@@ -386,8 +392,9 @@ export function Sidebar({
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!selected || selected === ownPick.current) return;
-    ownPick.current = selected;
     const id = barOf(selected);
+    if (!id) return;
+    ownPick.current = selected;
     if (id && prefs.bars[id]?.folded) setBar(id, { folded: false });
     requestAnimationFrame(() => scroller.current?.querySelector(sel(selected))?.scrollIntoView({ block: "nearest" }));
   }, [selected, barOf, prefs.bars, setBar]);

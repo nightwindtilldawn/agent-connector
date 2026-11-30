@@ -95,6 +95,40 @@ test("installer refuses a settings file it cannot read", () => {
   writeFileSync(settingsPath(), "{}");
 });
 
+test("conversation links resolve older keys directly and keep Codex visibility rules", async () => {
+  const db = openDb(":memory:");
+  const insert = db.prepare("INSERT INTO sessions (key, agent, session_id, updated_at, file) VALUES (?, ?, ?, ?, ?)");
+  const old = "claude:old / + #?";
+  insert.run(old, "claude", old.slice(7), 1, null);
+  for (let n = 0; n < 300; n++) insert.run(`claude:${n}`, "claude", String(n), n + 2, null);
+  const reviewer = join(root, "reviewer.jsonl");
+  writeFileSync(reviewer, JSON.stringify({ type: "session_meta", payload: { thread_source: "guardian_review" } }));
+  insert.run("codex:reviewer", "codex", "reviewer", 400, reviewer);
+  mkdirSync(process.env.CODEX_HOME!, { recursive: true });
+  writeFileSync(join(process.env.CODEX_HOME!, "external_agent_session_imports.json"), JSON.stringify({ records: [{ imported_thread_id: "import" }] }));
+  insert.run("codex:import", "codex", "import", 401, null);
+  const port = 46000 + Math.floor(Math.random() * 2000);
+  const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: root, dataDir: join(root, "links"), port });
+  await new Promise((ok) => server.once("listening", ok));
+  const base = `http://127.0.0.1:${port}/api/sessions`;
+  try {
+    const list: SessionView[] = await (await fetch(base)).json();
+    assert.equal(
+      list.some((s) => s.key === old),
+      false,
+    );
+    const linked = async (key: string) => fetch(`${base}/${encodeURIComponent(key)}`);
+    assert.equal((await (await linked(old)).json()).key, old);
+    assert.deepEqual(await (await linked(list[0].key)).json(), list[0]);
+    for (const key of ["codex:reviewer", "codex:import", "claude:missing"]) assert.equal((await linked(key)).status, 404);
+    assert.equal((await fetch(`${base}/%xx`)).status, 400);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+    db.close();
+  }
+});
+
 test("hook → engine → decision → hook output, and the safety checks", async () => {
   const port = 41000 + Math.floor(Math.random() * 2000);
   const db = openDb(":memory:");
@@ -159,13 +193,16 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
 
     // The hook can arrive before discovery indexes its session.
     const sessionKey = `${cards[0].agent}:${cards[0].sessionId}`;
+    const linked = () => fetch(`${base}/api/sessions/${encodeURIComponent(sessionKey)}`);
     const findSession = async () => {
       const sessions: SessionView[] = await (await fetch(`${base}/api/sessions`)).json();
       return sessions.find((s) => s.key === sessionKey);
     };
     assert.equal(await findSession(), undefined);
+    assert.equal((await linked()).status, 404);
     db.prepare("INSERT INTO sessions (key, agent, session_id, updated_at) VALUES (?, ?, ?, ?)").run("claude:s1", "claude", "s1", Date.now());
     assert.equal((await findSession())?.state, "waiting");
+    assert.deepEqual(await (await linked()).json(), await findSession());
 
     const decisionPath = `/api/requests/${cards[0].id}/decision`;
     for (const decision of [

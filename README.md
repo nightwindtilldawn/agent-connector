@@ -17,6 +17,10 @@ While developing: `npm run engine` in one terminal and `npm run dev:web` in anot
 ([Biome](https://biomejs.dev), settings in `biome.json`), the type check and the tests. `npm run format`
 formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each.
 
+Selecting a conversation puts its link in the address bar. Bookmark it or use Back and Forward to revisit
+sessions. A link such as `http://127.0.0.1:4321/?session=claude%3As1` can open a conversation older than
+the 300 shown in the sidebar. These links work on the computer that holds the session.
+
 ## Approvals
 
 Requests an agent waits on show as cards in the page; whichever side answers first wins, and the
@@ -122,6 +126,6 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
 - [x] Stage 2b: reply into a Claude Code session (Claude Code plugin)
 - [x] Stage 3: plan limits for Claude Code and Codex (balances come with DeepSeek and Grok in stage 4)
 - [x] Stage 4: DeepSeek Harness and Grok CLI / Grok Bot
-- [ ] Stage 5: screen-edge HUD (Electron), starting with agents waiting for your input and a shortcut to their conversation
+- [ ] Stage 5: screen-edge HUD (Electron). Workbench conversation links are in place. Next are engine startup and shutdown, the Electron workbench, the waiting strip, finished-turn tracking, and the global shortcut and settings.
 - [ ] Stage 6: statistics
 - [ ] Stage 7: MCP messaging between agents
