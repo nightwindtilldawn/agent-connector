@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AGENTS,
   api,
@@ -14,6 +14,8 @@ import {
 } from "./api.ts";
 import { LimitsPanel } from "./Limits.tsx";
 import { ConversationPane } from "./ConversationPane.tsx";
+import { RequestCard } from "./RequestCard.tsx";
+import { watchQuery } from "./watchQuery.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
@@ -31,10 +33,29 @@ function startOfToday() {
   return d.getTime();
 }
 
+function linkedKey() {
+  return new URL(window.location.href).searchParams.get("session") || null;
+}
+
 export function App() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [today, setToday] = useState<Summary | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState(linkedKey);
+  const select = useCallback((key: string | null, replace = false) => {
+    if (key !== linkedKey()) {
+      const url = new URL(window.location.href);
+      if (key) url.searchParams.set("session", key);
+      else url.searchParams.delete("session");
+      if (replace) window.history.replaceState(window.history.state, "", url);
+      else window.history.pushState(null, "", url);
+    }
+    setSelected(key);
+  }, []);
+  useEffect(() => {
+    const onPop = () => setSelected(linkedKey());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
   /** The loaded conversation, with the session it belongs to (never shown for another). */
   const [conv, setConv] = useState<{ key: string | null; items: ConversationItem[] }>({ key: null, items: [] });
   const [onlyOpen, setOnlyOpen] = useState(false);
@@ -53,69 +74,76 @@ export function App() {
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [, tick] = useState(0);
 
-  const refresh = useCallback(async () => {
-    try {
-      const [s, t, r, h, q] = await Promise.all([api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.quotas().catch(() => [])]);
-      setQuotas(q);
-      setSessions(s);
-      setToday(t);
-      setRequests(r);
-      setHooks(h);
-      setError(null);
-    } catch {
-      setError("Cannot reach the engine. Is it running?");
-    }
-  }, []);
-
-  const loadConversation = useCallback(async (key: string | null) => {
-    if (!key) return setConv({ key: null, items: [] });
-    try {
-      const items = await api.conversation(key);
-      setConv({ key, items });
-    } catch {
-      setConv((c) => (c.key === key ? c : { key, items: [] }));
-    }
-  }, []);
+  const [changes] = useState(() => new EventTarget());
+  useEffect(
+    () =>
+      watchQuery(
+        changes,
+        () => Promise.all([api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.quotas().catch(() => [])]),
+        ([s, t, r, h, q]) => {
+          setQuotas(q);
+          setSessions(s);
+          setToday(t);
+          setRequests(r);
+          setHooks(h);
+          setError(null);
+        },
+        () => setError("Cannot reach the engine. Is it running?"),
+      ),
+    [changes],
+  );
 
   // Refresh when the engine says something changed, at most every 500 ms.
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
   useEffect(() => {
-    refresh();
     let timer: number | undefined;
     const unsubscribe = subscribe(() => {
-      clearTimeout(timer);
+      if (timer !== undefined) return;
       timer = window.setTimeout(() => {
-        refresh();
-        loadConversation(selectedRef.current);
+        timer = undefined;
+        changes.dispatchEvent(new Event("change"));
       }, 500);
     });
     const clock = window.setInterval(() => tick((n) => n + 1), 30_000);
     return () => {
       unsubscribe();
+      clearTimeout(timer);
       clearInterval(clock);
     };
-  }, [refresh, loadConversation]);
+  }, [changes]);
 
+  const listed = sessions.find((s) => s.key === selected);
+  const lookupKey = listed ? null : selected;
+  const [lookup, setLookup] = useState<{ key: string; session: Session | null; error?: string } | null>(null);
   useEffect(() => {
-    loadConversation(selected);
-  }, [selected, loadConversation]);
+    if (!lookupKey) return;
+    return watchQuery(
+      changes,
+      (signal) => api.session(lookupKey, signal),
+      (session) => setLookup({ key: lookupKey, session }),
+      () => setLookup({ key: lookupKey, session: null, error: "Could not load this conversation." }),
+    );
+  }, [lookupKey, changes]);
 
-  // The sidebar picks the first session on load (one not in a bar the user hid).
-  const current = sessions.find((s) => s.key === selected) ?? null;
-  const waiting = sessions.filter((s) => s.state === "waiting").length;
-  const known = new Set(sessions.map((s) => s.key));
-  // This session's cards, and any for a session not listed yet (just started).
-  const cards = requests.filter((r) => {
-    const key = `${r.agent}:${r.sessionId}`;
-    return key === selected || !known.has(key);
-  });
+  const linked = lookup?.key === selected ? lookup : null;
+  const current = listed ?? linked?.session;
+  const currentKey = current?.key;
+  useEffect(() => {
+    if (!currentKey) return;
+    return watchQuery(
+      changes,
+      (signal) => api.conversation(currentKey, signal),
+      (items) => setConv({ key: currentKey, items }),
+    );
+  }, [currentKey, changes]);
+
+  const cards = requests.filter((r) => `${r.agent}:${r.sessionId}` === selected);
+  const waiting = new Set([...requests.map((r) => `${r.agent}:${r.sessionId}`), ...sessions.filter((s) => s.state === "waiting").map((s) => s.key)]).size;
   const jumpToWaiting = () => {
     const r = requests[0];
-    if (r) setSelected(`${r.agent}:${r.sessionId}`);
+    if (r) select(`${r.agent}:${r.sessionId}`);
     else {
       const s = sessions.find((x) => x.state === "waiting");
-      if (s) setSelected(s.key);
+      if (s) select(s.key);
     }
   };
   useEffect(() => {
@@ -137,11 +165,26 @@ export function App() {
       />
       {error && <div className="error">{error}</div>}
 
-      <Sidebar sessions={sessions} onlyOpen={onlyOpen} setOnlyOpen={setOnlyOpen} selected={selected} onSelect={setSelected} />
+      <Sidebar
+        sessions={!listed && current ? [...sessions, current] : sessions}
+        onlyOpen={onlyOpen}
+        setOnlyOpen={setOnlyOpen}
+        selected={selected}
+        onSelect={select}
+      />
 
       <main className="conversation">
         {current ? (
           <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />
+        ) : selected ? (
+          <div className="pad">
+            <p className="muted" role="status">
+              {linked?.error ?? (cards.length ? "Waiting for session details…" : linked ? "This conversation is not available." : "Loading conversation…")}
+            </p>
+            {cards.map((card) => (
+              <RequestCard key={card.id} request={card} />
+            ))}
+          </div>
         ) : (
           <p className="muted pad">Pick a session.</p>
         )}

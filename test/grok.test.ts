@@ -217,6 +217,11 @@ test("Grok Bot: bots, their conversations and the weekly quota, from the app's c
 
   const sessions = grokBotSessions(dir);
   assert.deepEqual(
+    grokBotSessions(dir, "bot-2"),
+    sessions.filter((s) => s.sessionId === "bot-2"),
+  );
+  assert.deepEqual(grokBotSessions(dir, "unknown"), []);
+  assert.deepEqual(
     sessions.map((s) => [s.key, s.title, s.state]),
     [
       ["grok-bot:bot-1", "Portfolio Manager", "running"], // replied 5 s ago: still within the quiet time

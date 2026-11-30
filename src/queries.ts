@@ -37,18 +37,29 @@ function totals(row: any): TokenTotals {
 const openIfReachable = (state: SessionView["state"], reachable: boolean) => (state === "closed" && reachable ? "idle" : state);
 
 /** `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. */
-export function listSessions(db: Db, claude: Map<string, ClaudeProcess>, waiting: Set<string>, limit = 300, reachable: Set<string> = new Set()): SessionView[] {
+export function listSessions(
+  db: Db,
+  claude: Map<string, ClaudeProcess>,
+  waiting: Set<string>,
+  limit = 300,
+  reachable: Set<string> = new Set(),
+  key?: string,
+): SessionView[] {
+  // A link can point outside the sidebar's most recent page. Restrict the SQL
+  // before limiting rows, then apply the same visibility and live-state rules.
+  const keys = key === undefined ? [] : [key];
   const rows = db
     .prepare(
       `SELECT s.*, ${TOTALS} FROM sessions s LEFT JOIN events e ON e.session = s.key
-       WHERE s.updated_at IS NOT NULL
+       WHERE s.updated_at IS NOT NULL ${key === undefined ? "" : "AND s.key = ?"}
        GROUP BY s.key ORDER BY s.updated_at DESC LIMIT ?`,
     )
-    .all(limit) as any[];
+    .all(...keys, limit) as any[];
   // A session's model is the one that wrote most of its output.
   const models = new Map<string, string>();
   const best = new Map<string, number>();
-  for (const m of db.prepare("SELECT session, model, SUM(output) AS output FROM events WHERE model <> 'Unknown' GROUP BY session, model").all() as any[]) {
+  const modelQuery = `SELECT session, model, SUM(output) AS output FROM events WHERE model <> 'Unknown' ${key === undefined ? "" : "AND session = ?"} GROUP BY session, model`;
+  for (const m of db.prepare(modelQuery).all(...keys) as any[]) {
     if ((best.get(m.session) ?? -1) < m.output) {
       best.set(m.session, m.output);
       models.set(m.session, m.model);
@@ -80,7 +91,8 @@ export function listSessions(db: Db, claude: Map<string, ClaudeProcess>, waiting
       };
     });
   // Grok Bot's bots come from its own cache, not the ledger.
-  return [...fromLedger, ...grokBotSessions()]
+  const bots = key === undefined || key.startsWith("grok-bot:") ? grokBotSessions(undefined, key?.slice("grok-bot:".length)) : [];
+  return [...fromLedger, ...bots]
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     .slice(0, limit)
     .map((s) => ({ ...s, openIn: openIn(s.agent, s.sessionId) }));

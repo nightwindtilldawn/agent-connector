@@ -227,6 +227,17 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         if (path === "/api/sessions") {
           return json(res, 200, listSessions(db, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable));
         }
+        const session = /^\/api\/sessions\/([^/]+)$/.exec(path);
+        if (session) {
+          let key: string;
+          try {
+            key = decodeURIComponent(session[1]);
+          } catch {
+            return json(res, 400, { error: "invalid session key" });
+          }
+          const [found] = listSessions(db, live, requests.waitingSessions(), 1, reachable, key);
+          return found ? json(res, 200, found) : json(res, 404, { error: "no such session" });
+        }
         if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
         if (path === "/api/requests") return json(res, 200, requests.list());
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));

@@ -5,6 +5,34 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { RequestView } from "../src/api-types.ts";
 import type { ConversationItem } from "../src/agents/types.ts";
+import { watchQuery } from "../web/src/watchQuery.ts";
+
+test("a slow read survives a burst of changes and cannot replace the next conversation", async () => {
+  const changes = new EventTarget();
+  const reads: Array<(text: string) => void> = [];
+  const seen: string[] = [];
+  const watch = () =>
+    watchQuery(
+      changes,
+      () => new Promise<string>((resolve) => reads.push(resolve)),
+      (text) => seen.push(text),
+    );
+  const first = watch();
+  for (let i = 0; i < 4; i++) changes.dispatchEvent(new Event("change"));
+  assert.equal(reads.length, 1);
+  reads[0]("A");
+  await Promise.resolve();
+  assert.deepEqual(seen, ["A"]);
+  assert.equal(reads.length, 2);
+  first();
+  const second = watch();
+  reads[2]("B");
+  await Promise.resolve();
+  reads[1]("late A");
+  await Promise.resolve();
+  assert.deepEqual(seen, ["A", "B"]);
+  second();
+});
 
 // Load the real components with the workbench's JSX and image transforms.
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });

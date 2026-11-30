@@ -120,7 +120,7 @@ export function botTurnRunning(entries: any[], now = Date.now()): boolean {
 }
 
 /** The bots in the signed-in account's roster, as sessions. */
-export function grokBotSessions(dir = grokBotDir()): BotSession[] {
+export function grokBotSessions(dir = grokBotDir(), botId?: string): BotSession[] {
   const account = grokBotAccount(dir);
   if (!account) return [];
   const roster = cacheValue(dir, keyOf(account, "roster.last-roster"), [4]);
@@ -128,6 +128,7 @@ export function grokBotSessions(dir = grokBotDir()): BotSession[] {
   const out: BotSession[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
+    if (botId !== undefined && row?.id !== botId) continue;
     if (!validBot(row?.id) || seen.has(row.id) || row.isRemovedFromSidebar === true) continue;
     seen.add(row.id);
     const at = [row.lastActivityAt, row.updatedAt, row.createdAt].find((x) => typeof x === "number") ?? null;

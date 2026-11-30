@@ -11,6 +11,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **Conversation links**, the first part of Stage 5. Selecting a session updates the workbench URL.
+  Bookmarks, Back and Forward open that session, including conversations older than the sidebar list.
+  An unavailable link shows a message. A linked request can be answered while the engine indexes its session.
+
+### Fixed
+
+- Switching conversations discards late transcript responses from the previous selection.
+
 ### Planned
 
 - **Stage 5: screen-edge HUD** (Electron). Start with an always-visible strip that shows which agents are
