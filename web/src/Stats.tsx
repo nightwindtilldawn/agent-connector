@@ -8,7 +8,7 @@
 // a chat archived in Codex, a transcript that's gone), which is said instead.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { AGENTS, api, formatTokens } from "./api.ts";
+import { AGENTS, api, ApiReadError, formatTokens } from "./api.ts";
 import {
   breakdown,
   CHART_COLORS,
@@ -51,11 +51,12 @@ export function StatsPage({ changes, onOpen }: { changes: EventTarget; onOpen: (
   const [measure, setMeasure] = useState<Measure>("output");
   const [only, setOnly] = useState<number | null>(null);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setOnly(null);
     setLoaded(null);
+    setError(null);
     return watchQuery(
       changes,
       async (signal) => {
@@ -66,10 +67,20 @@ export function StatsPage({ changes, onOpen }: { changes: EventTarget; onOpen: (
         return { stats, prior, comparedFrom: from, unit };
       },
       (result) => {
-        setFailed(false);
+        setError(null);
         setLoaded(result);
       },
-      () => setFailed(true),
+      (cause) => {
+        if (cause instanceof ApiReadError) {
+          setError(
+            cause.status === 404
+              ? "This engine does not support Statistics. Restart the engine with the current version of Agent Connector."
+              : `The engine could not load statistics (HTTP ${cause.status}).`,
+          );
+        } else {
+          setError("Couldn’t load statistics. Check the engine connection and try again.");
+        }
+      },
     );
   }, [range, changes]);
 
@@ -90,8 +101,8 @@ export function StatsPage({ changes, onOpen }: { changes: EventTarget; onOpen: (
         </div>
       </header>
 
-      {failed && !loaded && <p className="muted">Couldn't read the statistics. Is the engine running?</p>}
-      {!loaded && !failed && <p className="muted">Reading…</p>}
+      {error && !loaded && <p className="muted">{error}</p>}
+      {!loaded && !error && <p className="muted">Reading…</p>}
       {loaded && view && (
         <>
           <Figures

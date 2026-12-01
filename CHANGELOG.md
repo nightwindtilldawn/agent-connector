@@ -31,6 +31,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - **Notes:** each agent's first recorded activity, that Grok Bot reports no token usage, that a Claude Code
     session includes its subagents, and that tokenizers differ.
   - There's no count of "calls": one ledger row isn't one model call for every agent.
+  - If the running engine is older than the page (it answers 404), the page says to restart the engine; other
+    engine errors show their HTTP status.
   - Every view adds up the same rows, so a day, its agents, their models, the projects and the sessions always
     agree. Engine: `/api/stats?edges=…` (`src/stats.ts`); page: `web/src/Stats.tsx`, arithmetic in
     `web/src/statsModel.ts`. Tested with plain Node (`test/stats.test.ts`: periods, a clock-change week, worktrees,

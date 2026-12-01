@@ -86,9 +86,17 @@ export interface HookStatus {
   error?: string;
 }
 
+export class ApiReadError extends Error {
+  readonly status: number;
+  constructor(path: string, status: number) {
+    super(`${path}: ${status}`);
+    this.status = status;
+  }
+}
+
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, { signal });
-  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  if (!res.ok) throw new ApiReadError(path, res.status);
   return res.json();
 }
 
