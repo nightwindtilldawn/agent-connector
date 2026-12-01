@@ -1,0 +1,11 @@
+# Every text file is UTF-8 without a byte-order mark, with LF line endings (see .gitattributes).
+# test/encoding.test.ts checks the encoding in `npm run check`.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+
+[*.{cmd,bat}]
+end_of_line = crlf
