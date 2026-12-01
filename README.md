@@ -124,6 +124,13 @@ Grok CLI sessions are read from `~/.grok/sessions/…/updates.jsonl` (tokens per
 from `summary.json`, open sessions from `active_sessions.json`). Grok Bot's bots and their
 conversations come from the app's own cache in `%APPDATA%\Grok Bot\sand-client-persistence`; their
 tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
+Antigravity Desktop conversations and their indexed user and assistant messages are read from
+`~/.gemini/antigravity/conversation_summaries.db`. To enable replies, run
+`npm run antigravity:install` and restart Antigravity Desktop. The workbench shows a reply box
+while the sidecar is connected. The workbench uses Antigravity’s local message records and transcript steps
+to show sidecar prompts in conversation order. Run
+`npm run antigravity:remove` and restart Antigravity to disable it. The same sidecar reports Antigravity's plan usage (the ring in
+the top bar), and its token usage is read from each conversation's own file for Statistics.
 
 ## DeepSeek Harness
 
@@ -197,6 +204,7 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
   definition of what's waiting, the app (its own window and tray, starting or finding the engine), the waiting strip
   at the screen edge with its settings and a global shortcut (0.3.0), then working sessions, plan limits and
   finished turns in the strip (0.4.0). A draggable strip is planned (CHANGELOG.md).
-- [ ] Stage 6: statistics. In place: the Statistics page (token usage by day or hour, by agent, model, project and
-  session). Next: recording waits and plan-limit readings, to chart them later.
+- [x] Stage 6: statistics: the Statistics page (token usage by hour, day or week, by agent, model, project and
+  session, with an agent filter, custom ranges and data coverage). Recording waits and plan-limit readings is
+  planned for later (CHANGELOG.md).
 - [ ] Stage 7: MCP messaging between agents

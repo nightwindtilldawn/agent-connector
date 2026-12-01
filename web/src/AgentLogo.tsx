@@ -2,6 +2,7 @@
 // its top-right corner: green running, red waiting for you, grey idle; a
 // closed session has none. One-colour marks are tinted the way the original
 // Agent HUD draws them.
+import antigravity from "./assets/logos/antigravity.png";
 import claude from "./assets/logos/claude.png";
 import chatgpt from "./assets/logos/chatgpt.png";
 import deepseek from "./assets/logos/deepseek.png";
@@ -16,18 +17,32 @@ const MARKS: Record<string, { src: string; tint?: string }> = {
   deepseek: { src: deepseek },
   grok: { src: grok, tint: "var(--text)" },
   "grok-bot": { src: grokBot },
+  antigravity: { src: antigravity },
 };
 
 const STATUS_NAME: Record<Session["state"], string> = { running: "Running", waiting: "Waiting for you", idle: "Idle", closed: "Closed" };
 
-export function AgentLogo({ agent, size = 18, status, label }: { agent: string; size?: number; status?: Session["state"]; label?: string }) {
+/** `color`: the fallback mark's colour for an agent with neither a mark nor a registry colour (Statistics passes its chart colour). */
+export function AgentLogo({
+  agent,
+  size = 18,
+  status,
+  label,
+  color,
+}: {
+  agent: string;
+  size?: number;
+  status?: Session["state"];
+  label?: string;
+  color?: string;
+}) {
   const mark = MARKS[agent];
   const name = label ?? AGENTS[agent]?.name ?? agent;
   const box = { width: size, height: size };
   return (
     <span className="agent-logo" style={box} role="img" aria-label={status && status !== "closed" ? `${name}, ${STATUS_NAME[status].toLowerCase()}` : name}>
       {!mark ? (
-        <span className="agent-logo-fallback" style={{ ...box, background: AGENTS[agent]?.color ?? "var(--muted)" }} />
+        <span className="agent-logo-fallback" style={{ ...box, background: AGENTS[agent]?.color ?? color ?? "var(--muted)" }} />
       ) : mark.tint ? (
         <span className="agent-logo-mask" style={{ ...box, background: mark.tint, WebkitMaskImage: `url(${mark.src})`, maskImage: `url(${mark.src})` }} />
       ) : (

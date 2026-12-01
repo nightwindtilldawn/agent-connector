@@ -267,7 +267,7 @@ function Row({ s, name, active, onSelect, onKeyDown, edit, onPointerDown }: RowP
   const original = s.title ?? "Untitled session";
   const tip = [
     name !== original ? `${name} (${original})` : name,
-    `${AGENTS[s.agent]?.name ?? s.agent} · ${STATE_LABEL[s.state]} · ${timeAgo(s.updatedAt)} · ${formatTokens(s.tokens.total)} tokens`,
+    `${AGENTS[s.agent]?.name ?? s.agent} · ${STATE_LABEL[s.state]} · ${timeAgo(s.updatedAt)} · ${AGENTS[s.agent]?.tokens === false ? "Token usage unavailable" : `${formatTokens(s.tokens.total)} tokens`}`,
   ].join("\n");
   return (
     <div data-key={s.key} data-sort-id={s.key} className={`row-wrap ${active ? "active" : ""}`} onPointerDown={renaming ? undefined : onPointerDown}>

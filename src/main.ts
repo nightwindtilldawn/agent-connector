@@ -11,6 +11,9 @@ import { claude } from "./agents/claude.ts";
 import { codex } from "./agents/codex.ts";
 import { grok } from "./agents/grok.ts";
 import { deepseek } from "./agents/deepseek.ts";
+import { AntigravityChannel } from "./antigravity-channel.ts";
+import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
+import { antigravityQuota } from "./agents/antigravity-quota.ts";
 import { ClaudeChannel } from "./claude-channel.ts";
 import { channelDir } from "./plugin-install.ts";
 import { dshChannelDir } from "./dsh-plugin-install.ts";
@@ -31,11 +34,15 @@ const webDir = resolve(import.meta.dirname, "..", "dist", "web");
 const requests = new Requests();
 const channel = new ClaudeChannel(channelDir());
 const deepseekChannel = new ClaudeChannel(dshChannelDir());
-const quotas = new Quotas([claudeQuota(), codexQuota(), grokQuota(), grokBotQuota(), deepseekQuota()], config.dataDir);
+const antigravityChannel = new AntigravityChannel(join(config.dataDir, "antigravity-channel"), 60_000);
+const quotas = new Quotas(
+  [claudeQuota(), codexQuota(), grokQuota(), grokBotQuota(), deepseekQuota(), antigravityQuota(join(config.dataDir, "antigravity-channel"))],
+  config.dataDir,
+);
 
 // The port first: an engine that can't have it (one is already running) stops
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
-const server = startServer({ db, engine, requests, webDir, dataDir: config.dataDir, port: config.port, channel, deepseekChannel, quotas });
+const server = startServer({ db, engine, requests, webDir, dataDir: config.dataDir, port: config.port, channel, deepseekChannel, antigravityChannel, quotas });
 server.on("error", (error: any) => {
   if (error.code !== "EADDRINUSE") console.error(error);
   else {
@@ -93,6 +100,13 @@ function begin() {
   const read = engine.poll();
   console.log(`[engine] ${found} new files, ${read} read in ${Date.now() - t0} ms`);
   setInterval(() => engine.poll(), config.pollMs);
+  // Antigravity's usage isn't in log lines: copied from its conversation files when they change.
+  const antigravityRead = new Map<string, string>();
+  const readAntigravity = () => {
+    if (importAntigravityUsage(db, antigravityRead)) engine.emit("change");
+  };
+  readAntigravity();
+  setInterval(readAntigravity, 10_000).unref();
   setInterval(() => {
     if (engine.discover()) engine.poll();
   }, config.discoverMs);

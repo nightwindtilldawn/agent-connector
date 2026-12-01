@@ -12,6 +12,7 @@ export type { SessionView, TokenTotals } from "./api-types.ts";
 import { stateFor, type ClaudeProcess } from "./live.ts";
 import type { ConversationItem } from "./agents/types.ts";
 import { codexImportedThreads, codexIsArchived, codexIsReviewer } from "./agents/codex.ts";
+import { antigravityConversation, antigravitySessions } from "./agents/antigravity.ts";
 import { grokBotConversation, grokBotSessions } from "./agents/grok-bot.ts";
 
 const TOTALS = `
@@ -94,7 +95,15 @@ export function listSessions(
     });
   // Grok Bot's bots come from its own cache, not the ledger.
   const bots = key === undefined || key.startsWith("grok-bot:") ? grokBotSessions(undefined, key?.slice("grok-bot:".length)) : [];
-  return [...fromLedger, ...bots]
+  const desktop = key === undefined || key.startsWith("antigravity:") ? antigravitySessions(limit, key?.slice("antigravity:".length)) : [];
+  const desktopTotals = db.prepare(`SELECT ${TOTALS} FROM events e WHERE e.session = ?`);
+  const withUsage = desktop.map((s) => ({
+    ...s,
+    reachable: reachable.has(s.key),
+    model: models.get(s.key) ?? s.model,
+    tokens: totals(desktopTotals.get(s.key)),
+  }));
+  return [...fromLedger, ...bots, ...withUsage]
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     .slice(0, limit)
     .map((s) => ({ ...s, openIn: openIn(s.agent, s.sessionId) }));
@@ -121,6 +130,7 @@ export function summary(db: Db, since: number): Summary {
 
 /** The last `limit` rows of a session's conversation, read from its transcript. */
 export function conversation(db: Db, engine: Engine, key: string, limit = 300): ConversationItem[] | null {
+  if (key.startsWith("antigravity:")) return antigravityConversation(key.slice("antigravity:".length), limit);
   if (key.startsWith("grok-bot:")) return grokBotConversation(key.slice("grok-bot:".length))?.slice(-limit) ?? null;
   const row = db.prepare("SELECT agent, file FROM sessions WHERE key = ?").get(key) as any;
   if (!row?.file) return null;

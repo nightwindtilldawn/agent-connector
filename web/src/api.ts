@@ -159,13 +159,40 @@ export function subscribe(onChange: () => void): () => void {
 /**
  * Each agent as the page shows it. `queuesWhileWorking`: words sent while it
  * works wait for the current turn to end (its plugin or queue holds them).
+ * For Statistics: `chart`, its colour in charts (validated together with
+ * statsModel's SPARE_COLORS; an agent without one takes a spare); `tokens:
+ * false` when it reports no token counts at all; `statsNote`, anything
+ * particular about how its figures are counted.
  */
-export const AGENTS: Record<string, { name: string; short: string; color: string; queuesWhileWorking?: boolean }> = {
-  claude: { name: "Claude Code", short: "Claude", color: "#d97757", queuesWhileWorking: true },
-  codex: { name: "Codex", short: "Codex", color: "#10a37f", queuesWhileWorking: true },
-  deepseek: { name: "DeepSeek Harness", short: "DeepSeek", color: "#4d6bfe", queuesWhileWorking: true },
-  grok: { name: "Grok CLI", short: "Grok", color: "#9ca3af" },
-  "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280" },
+export interface AgentInfo {
+  name: string;
+  short: string;
+  color: string;
+  queuesWhileWorking?: boolean;
+  chart?: string;
+  tokens?: false;
+  statsNote?: string;
+}
+export const AGENTS: Record<string, AgentInfo> = {
+  claude: {
+    name: "Claude Code",
+    short: "Claude",
+    color: "#d97757",
+    queuesWhileWorking: true,
+    chart: "#d97757",
+    statsNote: "A session's figures include its subagents.",
+  },
+  codex: { name: "Codex", short: "Codex", color: "#10a37f", queuesWhileWorking: true, chart: "#10a37f" },
+  deepseek: { name: "DeepSeek Harness", short: "DeepSeek", color: "#4d6bfe", queuesWhileWorking: true, chart: "#4d6bfe" },
+  // Grok's own grey reads as no colour in a chart: charts draw it in magenta.
+  grok: { name: "Grok CLI", short: "Grok", color: "#9ca3af", chart: "#b5479b" },
+  antigravity: {
+    name: "Antigravity Desktop",
+    short: "Antigravity",
+    color: "#4285f4",
+    statsNote: "Counted from Antigravity's own record of each response. Conversations kept in its older, encrypted format can't be read and aren't counted.",
+  },
+  "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
 
 export function formatTokens(n: number): string {

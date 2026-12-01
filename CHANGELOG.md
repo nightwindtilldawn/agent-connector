@@ -13,6 +13,27 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Browse Antigravity Desktop conversations and read their indexed messages in the workbench. An opt-in Antigravity sidecar enables replies, shown in conversation order like any other message of yours.
+  - **Antigravity's token usage** is counted in Statistics and on its sessions. Antigravity 2.x keeps each
+    conversation in its own SQLite file with one protobuf record per model response; the engine copies each
+    response's model, uncached input, output (thinking included), thinking, cache reads and writes into the
+    ledger every 10 seconds when a file changes, timed by the response's own step
+    (`src/agents/antigravity-usage.ts`). The fields were checked against real files, where output always equals
+    thinking plus text. Conversations in Antigravity's older, encrypted format can't be read and aren't
+    counted; Data coverage says so.
+  - **Antigravity's plan usage in the top bar and Plan Limits.** Antigravity doesn't share it outside its own app,
+    but it gives each sidecar its language server's address and a token to call it. Agent Connector's sidecar asks
+    once a minute the same read-only question Antigravity's own app asks (`RetrieveUserQuotaSummary`, plus the
+    plan's name from `GetUserStatus` every 10 minutes) and saves only the numbers to `quota.json` in the channel
+    folder: each limit's name, window, share remaining and reset time. The token is never written, and nothing
+    that changes the quota is called. The engine shows them as a ring like the others (today: Gemini Models'
+    weekly limit), keeps the last numbers when one read fails, and says they're older ones while Antigravity is
+    closed (`src/agents/antigravity-quota.ts`). Needs `npm run antigravity:install` once.
+  - **Antigravity's own icon** (its rainbow "A", from the app it installs, lifted off its white tile) replaces
+    the placeholder dot.
+  - Tests no longer read your real Antigravity conversations (`ANTIGRAVITY_HOME` points at an empty folder, as
+    the other agents' folders do).
+
 - **One title bar in the app.** The workbench window no longer has Windows' white title bar above its own top bar:
   the top bar is the title bar. Windows still draws its own minimize, maximize and close (Electron's Window
   Controls Overlay, `titleBarStyle: "hidden"`), coloured like the top bar and following the theme at once (Light,
@@ -64,9 +85,67 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     agree. Engine: `/api/stats?edges=…` (`src/stats.ts`); page: `web/src/Stats.tsx`, arithmetic in
     `web/src/statsModel.ts`. Tested with plain Node (`test/stats.test.ts`: periods, a clock-change week, worktrees,
     labels and totals that agree), and checked in Chrome against a copy of the real ledger.
+  - **Refined into a compact usage dashboard.** A one-line description under the title; figures about 15–20%
+    smaller, each value marked as tokens, and the chosen one shown by a quiet border and tint (keyboard focus keeps
+    its blue ring), with the change as a small neutral chip. The chart card names the measure and unit ("Output
+    tokens by day") with the selection's total, and switches between **Chart** and **Table**: the table has exact
+    figures, a total row and a sticky header, and scrolls inside the card. The tooltip gives each agent's exact
+    value and share.
+    - **Missing data isn't zero.** A period before any shown agent's first record is hatched and called "not
+      recorded" (in the legend, tooltip and table, as "—"); an agent whose records start later is listed as "not
+      recorded yet". A count an agent has never reported (the engine now says which: `reported` in
+      `/api/stats`) shows "Not reported", never 0, and is left out of the chart. No change is given unless both
+      periods are fully on record.
+    - **Filters.** An agent filter (several at once; at least one stays on) and a **Custom** range beside Today, 7,
+      30 and 90 days: any days up to 366, by hour for one day, by day up to 92, by week beyond, compared with as many
+      days before. Both apply to every figure, the chart and both lists.
+    - **Usage by agent** (renamed): a thin share bar in the agent's colour, sorted by the chosen measure, every
+      agent shown listed with why it has nothing (no usage, not recorded yet, not reported), and models only when
+      real model names were recorded. **Usage by project** (renamed): session counts, share bars, sessions with
+      their share, and "Show all" past 8.
+    - **Data coverage** folds the old notes into one expandable section: each agent's first record and which
+      counts it reports, agents that report no tokens, and notes per agent.
+    - **No fixed list of providers.** Names, colours, logos and notes come from the agent registry (`api.ts`
+      `AGENTS`, which now has each agent's chart colour, `tokens: false` and `statsNote`) and from the ledger. An
+      agent the registry doesn't know gets its id as a name and the next of three spare colours, chosen so all
+      seven pass the colour-blind checks for every pair, light and dark; past those, a shared grey, still named in
+      the legend, tooltip and table.
+    - Narrow widths: the page sizes itself to its own column (container queries), so it fits beside the sidebar and
+      Plan Limits with no sideways scrolling.
+    - Today (and a single custom day) now counts real hours, so on the night the clocks go back the repeated hour
+      is its own column instead of being folded into the next one.
+    - **Easier to read.** In Usage by agent and Usage by project each share bar runs under its row, so names get
+      the width; model and session counts are secondary text beside the name that steps aside (still in the
+      hover title) before a name is cut. One number style everywhere (`compactTokens`: "500K", "1.2M", "15.3K",
+      never "500.0K" or "1000K"), tabular figures throughout, and honest shares (`formatShare`: "<0.1%" for a
+      sliver, one decimal under 10%, ">99.9%" rather than 100% when something's left). The tooltip leads with the
+      period's exact total, then every agent recorded by then, largest first, with exact amounts and shares (a
+      recorded zero shows as 0). Long lists of agents, models, projects or sessions show the first few and **Show
+      all**. Data coverage stays folded, but its summary always shows the limits that matter for what's on screen:
+      where records start, agents whose records begin inside the period, the chosen measure's "not reported", agents
+      not counted, and the key (hatched or "—" not recorded, 0 recorded with no usage). Checked in the real app with
+      15 agents (11 unknown), 26 projects and many sessions and models, light and dark, wide and 357px.
+    - Checked in the real app against a copy of the ledger with four simulated agents the registry doesn't know:
+      light and dark, maximized, 1000px wide and with the sidebar collapsed (357px of page), Today, 30 and 90 days,
+      a year by week, the filter down to two agents, the table, and the coverage section. Tested with plain Node
+      (`test/stats.test.ts`: custom ranges, a 25-hour day, agent order, colours, filter, coverage, `reported`).
 
 ### Fixed
 
+- **Statistics counted one project twice when agents wrote its drive letter differently** (`c:\…` and `C:\…`, as
+  Antigravity and Claude Code do). Windows paths ignore case, so they're now one project.
+- **The reply box showed garbled characters** ("Reply to Codex" followed by three wrong characters instead of
+  an ellipsis, and the same in its status lines, for every agent). The cause was in the source, not the
+  browser: `web/src/ReplyBox.tsx` had been read as Windows-1252 and saved back as UTF-8 (what Windows
+  PowerShell 5.1 does to a UTF-8 file without a byte-order mark), turning each ellipsis and middle dot into
+  mojibake. The 11 damaged runs were restored by reversing exactly that mistake, and the page rebuilt. Every
+  other file was already clean, and the rest of the chain was already UTF-8 (both pages declare it; the engine
+  serves pages, scripts, styles and API answers as UTF-8). The engine now also says so for SVG and JSON files,
+  the live event stream and its plain-text error. To keep it from happening again: `test/encoding.test.ts`
+  fails `npm run check` (and CI) when any file in the repository isn't valid UTF-8, starts with a byte-order
+  mark, or holds that pattern; and `.editorconfig` declares UTF-8 and LF. Checked in the app and in Chrome:
+  the placeholder ends in a real ellipsis (U+2026), and ellipses, dashes, arrows, emoji, Japanese, Chinese,
+  Korean, Greek, Russian, Arabic and accented letters all render.
 - **Grok CLI cache writes would have been counted twice.** Grok's `inputTokens` is the whole prompt (its
   `totalTokens` is input plus output), so it holds cache writes as well as cache reads, but only the reads were
   taken out of input. Now both are, as for Codex, so a Grok session's total matches Grok's own. Grok has
@@ -86,7 +165,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
   otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
   cross a 100% → 150% display while a row arrives, unplug the strip's display.
-- **Stage 6, next:** record each approval and question (when it came, when and how it was settled) and plan-limit
+- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
   readings over time, so how long things wait for you and how close you run to your limits can be shown later.
 - **Stage 7: MCP messaging** between agents.
 

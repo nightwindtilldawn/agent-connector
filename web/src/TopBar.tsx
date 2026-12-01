@@ -21,8 +21,9 @@ const READING: Record<string, { name: string; mark: string; tokensOf?: string }>
   grok: { name: "SuperGrok", mark: "grok", tokensOf: "grok" },
   "grok-bot": { name: "SuperGrok · Bot", mark: "grok-bot" },
   deepseek: { name: "DeepSeek Harness", mark: "deepseek", tokensOf: "deepseek" },
+  antigravity: { name: "Antigravity", mark: "antigravity", tokensOf: "antigravity" },
 };
-const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek"];
+const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek", "antigravity"];
 
 const level = (p: number) => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
 /** The window that matters most: the fullest one (a product's share of a total doesn't count). */
