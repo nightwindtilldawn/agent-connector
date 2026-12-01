@@ -11,21 +11,29 @@
 //
 // Periods are local: days start at local midnight (a day can be 23 or 25
 // hours long), and Today is cut into hours from midnight up to the next hour.
+// A custom range of one day is cut into hours too; one longer than
+// WEEKS_AFTER days, into weeks from its first day.
+//
+// Agents aren't listed here: the page takes them from the registry (api.ts
+// AGENTS) and from what the ledger holds, so an agent added later shows up
+// with a name, a colour and its own coverage without changes here.
 
-export type Range = "today" | "7d" | "30d" | "90d";
+export type Range = "today" | "7d" | "30d" | "90d" | "custom";
 export type Measure = "output" | "input" | "cacheRead" | "cacheWrite";
+export type Unit = "hour" | "day" | "week";
 
 export const RANGES: Array<[Range, string]> = [
   ["today", "Today"],
   ["7d", "7 days"],
   ["30d", "30 days"],
   ["90d", "90 days"],
+  ["custom", "Custom"],
 ];
 export const MEASURES: Array<[Measure, string, string]> = [
   ["output", "Output", "What the models wrote, reasoning included"],
   ["input", "New input", "Input read for the first time: uncached input plus cache writes"],
   ["cacheRead", "Cache reads", "Context read again from the cache"],
-  ["cacheWrite", "Cache writes", "Context stored in the cache (Claude Code reports these)"],
+  ["cacheWrite", "Cache writes", "Context stored in the cache"],
 ];
 
 export interface StatsRow {
@@ -48,11 +56,18 @@ export interface StatsSession {
   project: string | null;
   label: SessionLabel | null;
 }
+export interface Reported {
+  reasoning: boolean;
+  cacheRead: boolean;
+  cacheWrite: boolean;
+}
 export interface Stats {
   edges: number[];
   rows: StatsRow[];
   sessions: Record<string, StatsSession>;
   firstAt: Record<string, number>;
+  /** Missing from older engines: then every count counts as reported. */
+  reported?: Record<string, Reported>;
 }
 
 export const LABELS: Record<SessionLabel, string> = {
@@ -66,6 +81,7 @@ export function amountOf(r: Pick<StatsRow, "input" | "output" | "cacheRead" | "c
   return m === "input" ? r.input + r.cacheWrite : r[m];
 }
 
+const HOUR = 3_600_000;
 const midnight = (t: number) => {
   const d = new Date(t);
   d.setHours(0, 0, 0, 0);
@@ -81,24 +97,20 @@ export function dayStart(t: number, days = 0): number {
 
 export interface Periods {
   edges: number[];
-  /** "hour" for Today, else "day". */
-  unit: "hour" | "day";
+  /** "hour" for Today or a single day, "week" for a long custom range, else "day". */
+  unit: Unit;
 }
 
 /**
  * The periods of a range, ending now: Today in hours from local midnight up to
  * the end of the current hour; otherwise whole local days, today included.
  */
-export function periodsFor(range: Range, now = Date.now()): Periods {
+export function periodsFor(range: Exclude<Range, "custom">, now = Date.now()): Periods {
   if (range === "today") {
+    // Real hours, so the hour the clocks go back over is counted twice, as it happened.
     const start = midnight(now);
     const edges = [start];
-    for (let h = 1; ; h++) {
-      const d = new Date(start);
-      d.setHours(h);
-      edges.push(d.getTime());
-      if (d.getTime() > now) break;
-    }
+    while (edges[edges.length - 1] <= now) edges.push(edges[edges.length - 1] + HOUR);
     return { edges, unit: "hour" };
   }
   const days = range === "7d" ? 7 : range === "30d" ? 30 : 90;
@@ -111,7 +123,7 @@ export function periodsFor(range: Range, now = Date.now()): Periods {
  * The period to compare with: the same length just before, cut at the same
  * time of day. For Today, midnight yesterday up to this time yesterday.
  */
-export function previousOf(range: Range, now = Date.now()): [number, number] {
+export function previousOf(range: Exclude<Range, "custom">, now = Date.now()): [number, number] {
   if (range === "today") {
     const start = dayStart(now, -1);
     return [start, start + (now - midnight(now))];
@@ -119,6 +131,81 @@ export function previousOf(range: Range, now = Date.now()): [number, number] {
   const days = range === "7d" ? 7 : range === "30d" ? 30 : 90;
   const start = dayStart(now, -(2 * days - 1));
   return [start, start + (now - dayStart(now, -(days - 1)))];
+}
+
+/** Custom ranges: at most a year and a day; longer than WEEKS_AFTER days, in weeks. */
+export const MAX_CUSTOM_DAYS = 366;
+export const WEEKS_AFTER = 92;
+
+/** Whole local days from one instant's day through the other's, 1 at least. */
+export function daysBetween(first: number, last: number): number {
+  const a = dayStart(Math.min(first, last));
+  const b = dayStart(Math.max(first, last));
+  let n = 1;
+  while (dayStart(a, n) <= b) n++;
+  return n;
+}
+
+/**
+ * The periods of a custom range, `first`'s day through `last`'s: hours for a
+ * single day (today: up to the end of this hour), days up to WEEKS_AFTER
+ * days, else weeks from the first day (the last one may be shorter).
+ */
+export function periodsBetween(first: number, last: number, now = Date.now()): Periods {
+  const start = dayStart(Math.min(first, last));
+  const days = Math.min(daysBetween(first, last), MAX_CUSTOM_DAYS);
+  const end = dayStart(start, days);
+  if (days === 1) {
+    if (start === midnight(now)) return periodsFor("today", now);
+    const edges = [start];
+    while (edges[edges.length - 1] < end) edges.push(Math.min(edges[edges.length - 1] + HOUR, end));
+    return { edges, unit: "hour" };
+  }
+  const step = days > WEEKS_AFTER ? 7 : 1;
+  const edges: number[] = [];
+  for (let i = 0; i < days; i += step) edges.push(dayStart(start, i));
+  edges.push(end);
+  return { edges, unit: step === 7 ? "week" : "day" };
+}
+
+/**
+ * The period to compare a custom range with: as many days just before it;
+ * when the range runs into today, cut at the same point (so part of today
+ * isn't set against a whole day).
+ */
+export function previousBetween(first: number, last: number, now = Date.now()): [number, number] {
+  const start = dayStart(Math.min(first, last));
+  const days = Math.min(daysBetween(first, last), MAX_CUSTOM_DAYS);
+  const end = dayStart(start, days);
+  const from = dayStart(start, -days);
+  return [from, now < end ? from + (now - start) : start];
+}
+
+/** Only the rows of the agents `keep` says yes to: every figure, chart and list then counts only those. */
+export function onlyAgents(stats: Stats, keep: (agent: string) => boolean): Stats {
+  return { ...stats, rows: stats.rows.filter((r) => keep(r.agent)) };
+}
+
+/**
+ * Whether an agent reports a measure. Output and new input come from every
+ * agent; cache reads and writes only from agents that have ever reported one,
+ * so an agent that never has shows "Not reported" rather than a zero.
+ */
+export function reports(stats: Pick<Stats, "reported">, agent: string, measure: Measure): boolean {
+  if (measure === "output" || measure === "input") return true;
+  return stats.reported?.[agent]?.[measure] ?? true;
+}
+
+export interface Coverage {
+  /** "none": no agent had a record yet by the period's end (empty means not recorded, not no usage); "partial": some hadn't. */
+  kind: "none" | "partial" | "full";
+  missing: string[];
+}
+
+/** What the ledger can say about a period ending at `end`, for these agents. */
+export function coverageOf(end: number, agents: string[], firstAt: Record<string, number>): Coverage {
+  const missing = agents.filter((a) => !(firstAt[a] < end));
+  return { kind: missing.length === agents.length ? "none" : missing.length ? "partial" : "full", missing };
 }
 
 export interface Breakdown {
@@ -206,7 +293,70 @@ export function ticks(max: number): number[] {
   return out;
 }
 
-/** Stacking order: the order that keeps neighbours apart for colour-blind readers (validated). */
-export const STACK = ["claude", "deepseek", "codex", "grok"];
-/** Chart colours: each agent's brand colour, except Grok's grey (reads as no colour), which charts draw in magenta. */
-export const CHART_COLORS: Record<string, string> = { claude: "#d97757", deepseek: "#4d6bfe", codex: "#10a37f", grok: "#b5479b" };
+/**
+ * Colours for agents the registry gives none (an agent added later), in this
+ * fixed order by when each was first recorded, so a colour stays with its
+ * agent whatever is filtered. With the registry's four (#d97757, #4d6bfe,
+ * #10a37f, #b5479b) every pair passes the dataviz palette validator, light and
+ * dark, colour-blind readers included. Past these, agents share OTHER_COLOR;
+ * the legend, tooltip and table still name each one.
+ */
+export const SPARE_COLORS = ["#6549a3", "#80610d", "#1da8e5"];
+export const OTHER_COLOR = "#8a8a83";
+
+/**
+ * The agents with records, in the order the page stacks and lists them: the
+ * registry's order, then agents only the ledger knows, by when each was first
+ * recorded.
+ */
+export function agentOrder(registry: Record<string, unknown>, firstAt: Record<string, number>): string[] {
+  const known = Object.keys(registry).filter((a) => a in firstAt);
+  const extra = Object.keys(firstAt)
+    .filter((a) => !(a in registry))
+    .sort((a, b) => firstAt[a] - firstAt[b] || a.localeCompare(b));
+  return [...known, ...extra];
+}
+
+/** Each agent's chart colour: the registry's, else the next spare one in `agents`' order, else OTHER_COLOR. */
+export function colorsFor(agents: string[], registry: Record<string, { chart?: string }>): Record<string, string> {
+  const out: Record<string, string> = {};
+  let spare = 0;
+  for (const a of agents) out[a] = registry[a]?.chart ?? SPARE_COLORS[spare++] ?? OTHER_COLOR;
+  return out;
+}
+
+/**
+ * Tokens as the dashboard writes them everywhere: one decimal at most, none
+ * when it's .0 ("500K", "1.2M", "15.3K"), whole numbers below a thousand, and
+ * never "1000K" (that's "1M"). Exact figures go in tooltips and the table.
+ */
+export function compactTokens(n: number): string {
+  const units: Array<[number, string]> = [
+    [1e3, "K"],
+    [1e6, "M"],
+    [1e9, "B"],
+    [1e12, "T"],
+  ];
+  if (Math.abs(n) < 1e3) return Math.round(n).toLocaleString("en-US");
+  for (let i = 0; i < units.length; i++) {
+    const [size, suffix] = units[i];
+    const value = Math.round((n / size) * 10) / 10;
+    if (Math.abs(value) < 1000 || i === units.length - 1) return `${Number.isInteger(value) ? value : value.toFixed(1)}${suffix}`;
+  }
+  return String(n);
+}
+
+/**
+ * A share in percent, honest at both ends: "0%" only for nothing, "<0.1%" for
+ * a sliver, one decimal below 10%, whole numbers above, and ">99.9%" rather
+ * than "100%" when something else is left.
+ */
+export function formatShare(part: number, whole: number): string {
+  if (!(whole > 0) || part <= 0) return "0%";
+  if (part >= whole) return "100%";
+  const p = (part / whole) * 100;
+  if (p < 0.1) return "<0.1%";
+  if (p < 10) return `${Math.round(p * 10) / 10}%`;
+  const r = Math.round(p);
+  return r >= 100 ? ">99.9%" : `${r}%`;
+}

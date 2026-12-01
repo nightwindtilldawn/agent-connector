@@ -64,6 +64,50 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     agree. Engine: `/api/stats?edges=…` (`src/stats.ts`); page: `web/src/Stats.tsx`, arithmetic in
     `web/src/statsModel.ts`. Tested with plain Node (`test/stats.test.ts`: periods, a clock-change week, worktrees,
     labels and totals that agree), and checked in Chrome against a copy of the real ledger.
+  - **Refined into a compact usage dashboard.** A one-line description under the title; figures about 15–20%
+    smaller, each value marked as tokens, and the chosen one shown by a quiet border and tint (keyboard focus keeps
+    its blue ring), with the change as a small neutral chip. The chart card names the measure and unit ("Output
+    tokens by day") with the selection's total, and switches between **Chart** and **Table**: the table has exact
+    figures, a total row and a sticky header, and scrolls inside the card. The tooltip gives each agent's exact
+    value and share.
+    - **Missing data isn't zero.** A period before any shown agent's first record is hatched and called "not
+      recorded" (in the legend, tooltip and table, as "—"); an agent whose records start later is listed as "not
+      recorded yet". A count an agent has never reported (the engine now says which: `reported` in
+      `/api/stats`) shows "Not reported", never 0, and is left out of the chart. No change is given unless both
+      periods are fully on record.
+    - **Filters.** An agent filter (several at once; at least one stays on) and a **Custom** range beside Today, 7,
+      30 and 90 days: any days up to 366, by hour for one day, by day up to 92, by week beyond, compared with as many
+      days before. Both apply to every figure, the chart and both lists.
+    - **Usage by agent** (renamed): a thin share bar in the agent's colour, sorted by the chosen measure, every
+      agent shown listed with why it has nothing (no usage, not recorded yet, not reported), and models only when
+      real model names were recorded. **Usage by project** (renamed): session counts, share bars, sessions with
+      their share, and "Show all" past 8.
+    - **Data coverage** folds the old notes into one expandable section: each agent's first record and which
+      counts it reports, agents that report no tokens, and notes per agent.
+    - **No fixed list of providers.** Names, colours, logos and notes come from the agent registry (`api.ts`
+      `AGENTS`, which now has each agent's chart colour, `tokens: false` and `statsNote`) and from the ledger. An
+      agent the registry doesn't know gets its id as a name and the next of three spare colours, chosen so all
+      seven pass the colour-blind checks for every pair, light and dark; past those, a shared grey, still named in
+      the legend, tooltip and table.
+    - Narrow widths: the page sizes itself to its own column (container queries), so it fits beside the sidebar and
+      Plan Limits with no sideways scrolling.
+    - Today (and a single custom day) now counts real hours, so on the night the clocks go back the repeated hour
+      is its own column instead of being folded into the next one.
+    - **Easier to read.** In Usage by agent and Usage by project each share bar runs under its row, so names get
+      the width; model and session counts are secondary text beside the name that steps aside (still in the
+      hover title) before a name is cut. One number style everywhere (`compactTokens`: "500K", "1.2M", "15.3K",
+      never "500.0K" or "1000K"), tabular figures throughout, and honest shares (`formatShare`: "<0.1%" for a
+      sliver, one decimal under 10%, ">99.9%" rather than 100% when something's left). The tooltip leads with the
+      period's exact total, then every agent recorded by then, largest first, with exact amounts and shares (a
+      recorded zero shows as 0). Long lists of agents, models, projects or sessions show the first few and **Show
+      all**. Data coverage stays folded, but its summary always shows the limits that matter for what's on screen:
+      where records start, agents whose records begin inside the period, the chosen measure's "not reported", agents
+      not counted, and the key (hatched or "—" not recorded, 0 recorded with no usage). Checked in the real app with
+      15 agents (11 unknown), 26 projects and many sessions and models, light and dark, wide and 357px.
+    - Checked in the real app against a copy of the ledger with four simulated agents the registry doesn't know:
+      light and dark, maximized, 1000px wide and with the sidebar collapsed (357px of page), Today, 30 and 90 days,
+      a year by week, the filter down to two agents, the table, and the coverage section. Tested with plain Node
+      (`test/stats.test.ts`: custom ranges, a 25-hour day, agent order, colours, filter, coverage, `reported`).
 
 ### Fixed
 

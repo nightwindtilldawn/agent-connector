@@ -53,6 +53,19 @@ export interface Stats {
   sessions: Record<string, StatsSession>;
   /** Each agent's earliest recorded usage, over the whole ledger. */
   firstAt: Record<string, number>;
+  /**
+   * Which optional counts each agent has ever reported, over the whole ledger:
+   * an agent that has never reported a cache read or write, or reasoning, most
+   * likely doesn't report it at all, so the page says "not reported" rather
+   * than showing a zero.
+   */
+  reported: Record<string, Reported>;
+}
+
+export interface Reported {
+  reasoning: boolean;
+  cacheRead: boolean;
+  cacheWrite: boolean;
 }
 
 /** Periods at most: 90 days, or a day of hours, with room to spare. */
@@ -186,6 +199,14 @@ export function stats(db: Db, edges: number[]): Stats {
   }
 
   const firstAt: Record<string, number> = {};
-  for (const r of db.prepare("SELECT agent, MIN(at) AS first FROM events GROUP BY agent").all() as any[]) firstAt[r.agent] = Number(r.first);
-  return { edges, rows, sessions, firstAt };
+  const reported: Record<string, Reported> = {};
+  const perAgent = db.prepare(
+    `SELECT agent, MIN(at) AS first, MAX(reasoning > 0) AS reasoning, MAX(cache_read > 0) AS cacheRead, MAX(cache_write > 0) AS cacheWrite
+     FROM events GROUP BY agent`,
+  );
+  for (const r of perAgent.all() as any[]) {
+    firstAt[r.agent] = Number(r.first);
+    reported[r.agent] = { reasoning: Boolean(r.reasoning), cacheRead: Boolean(r.cacheRead), cacheWrite: Boolean(r.cacheWrite) };
+  }
+  return { edges, rows, sessions, firstAt, reported };
 }

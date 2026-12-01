@@ -8,7 +8,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { parseEdges, periodOf, repositoryOf, stats } from "../src/stats.ts";
-import { breakdown, change, dayStart, periodsFor, previousOf, ticks, amountOf } from "../web/src/statsModel.ts";
+import {
+  agentOrder,
+  amountOf,
+  breakdown,
+  change,
+  colorsFor,
+  compactTokens,
+  formatShare,
+  coverageOf,
+  dayStart,
+  daysBetween,
+  onlyAgents,
+  OTHER_COLOR,
+  periodsBetween,
+  periodsFor,
+  previousBetween,
+  previousOf,
+  reports,
+  SPARE_COLORS,
+  type Stats,
+  ticks,
+} from "../web/src/statsModel.ts";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-stats-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -72,6 +93,11 @@ test("the engine sums per period, session and model, and labels sessions that ca
   assert.equal(s.sessions["claude:c"].label, "unavailable");
   assert.equal(s.sessions["claude:c"].project, null);
   assert.deepEqual(s.firstAt, { claude: 500, codex: 2600 });
+  // Counts each agent has ever reported (over the whole ledger): Codex never reported a cache write here.
+  assert.deepEqual(s.reported, {
+    claude: { reasoning: true, cacheRead: true, cacheWrite: true },
+    codex: { reasoning: true, cacheRead: true, cacheWrite: false },
+  });
 
   // The page's views all add up the same rows, whatever the measure.
   for (const m of ["output", "input", "cacheRead", "cacheWrite"] as const) {
@@ -162,4 +188,106 @@ test("axis ticks are round and reach the top", () => {
   assert.deepEqual(ticks(0), [0]);
   assert.deepEqual(ticks(90), [0, 50, 100]);
   assert.deepEqual(ticks(2_160_148), [0, 1_000_000, 2_000_000, 3_000_000]);
+});
+
+test("custom ranges: one day by hour, up to 92 days by day, longer by week; compared with as many days before", () => {
+  const now = new Date(2025, 10, 20, 15, 30).getTime();
+  // A past day, the one the clocks went back: 25 hours.
+  const day = periodsBetween(new Date(2025, 10, 2).getTime(), new Date(2025, 10, 2).getTime(), now);
+  assert.equal(day.unit, "hour");
+  assert.equal(day.edges.length, 26);
+  assert.equal(day.edges[25], new Date(2025, 10, 3).getTime());
+  // Today: as Today.
+  assert.deepEqual(periodsBetween(now, now, now), periodsFor("today", now));
+  // Either order; whole days, the last one included.
+  const two = periodsBetween(new Date(2025, 10, 10).getTime(), new Date(2025, 10, 1).getTime(), now);
+  assert.equal(two.unit, "day");
+  assert.equal(two.edges.length, 11);
+  assert.equal(daysBetween(new Date(2025, 10, 1).getTime(), new Date(2025, 10, 10, 23).getTime()), 10);
+  // 120 days: weeks from the first day, the last one shorter.
+  const long = periodsBetween(new Date(2025, 6, 1).getTime(), new Date(2025, 9, 28).getTime(), now);
+  assert.equal(long.unit, "week");
+  assert.equal(long.edges.length, 19); // 17 whole weeks and one of 1 day
+  assert.equal(long.edges[18], new Date(2025, 9, 29).getTime());
+  assert.equal(long.edges[18] - long.edges[17] <= 25 * 3600_000, true);
+  // Compared with: as many days just before; into today, cut at the same point.
+  assert.deepEqual(previousBetween(new Date(2025, 10, 1).getTime(), new Date(2025, 10, 10).getTime(), now), [
+    new Date(2025, 9, 22).getTime(),
+    new Date(2025, 10, 1).getTime(),
+  ]);
+  const [from, to] = previousBetween(new Date(2025, 10, 14).getTime(), now, now);
+  assert.equal(from, new Date(2025, 10, 7).getTime());
+  assert.equal(to, new Date(2025, 10, 13, 15, 30).getTime());
+});
+
+test("agents come from the registry and the ledger: order, colours, filter, coverage and what each reports", () => {
+  const registry = { claude: { chart: "#d97757" }, codex: { chart: "#10a37f" }, idle: { chart: "#000000" } };
+  const firstAt = { codex: 300, claude: 100, zeta: 50, alpha: 400, beta: 400, gamma: 500 };
+  // Registry order for known agents with records; then the rest by first record, then name.
+  const order = agentOrder(registry, firstAt);
+  assert.deepEqual(order, ["claude", "codex", "zeta", "alpha", "beta", "gamma"]);
+  // Unknown agents take spare colours in that order, then share the "other" colour.
+  const colors = colorsFor(order, registry);
+  assert.deepEqual(
+    order.map((a) => colors[a]),
+    ["#d97757", "#10a37f", ...SPARE_COLORS, OTHER_COLOR],
+  );
+  // A colour stays with its agent when others are filtered out (it comes from the whole order).
+  const s: Stats = {
+    edges: [0, 200, 400, 600],
+    rows: [
+      { b: 0, session: "claude:a", agent: "claude", model: "m", input: 1, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+      { b: 2, session: "zeta:z", agent: "zeta", model: "z", input: 0, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+    ],
+    sessions: {},
+    firstAt,
+    reported: { zeta: { reasoning: false, cacheRead: false, cacheWrite: false } },
+  };
+  assert.equal(
+    breakdown(
+      onlyAgents(s, (a) => a !== "claude"),
+      "output",
+    ).total,
+    5,
+  );
+  assert.deepEqual(
+    breakdown(
+      onlyAgents(s, (a) => a === "claude"),
+      "output",
+    ).periods.map((p) => p.total),
+    [10, 0, 0],
+  );
+  // What each reports: output and input always; cache counts only when ever reported (older engines: assume so).
+  assert.equal(reports(s, "zeta", "output"), true);
+  assert.equal(reports(s, "zeta", "cacheRead"), false);
+  assert.equal(reports(s, "claude", "cacheWrite"), true);
+  assert.equal(reports({}, "zeta", "cacheWrite"), true);
+  // Coverage: not recorded at all, partly, fully.
+  assert.deepEqual(coverageOf(50, ["claude", "codex"], firstAt), { kind: "none", missing: ["claude", "codex"] });
+  assert.deepEqual(coverageOf(200, ["claude", "codex"], firstAt), { kind: "partial", missing: ["codex"] });
+  assert.deepEqual(coverageOf(400, ["claude", "codex"], firstAt), { kind: "full", missing: [] });
+});
+
+test("numbers are written one way: compact tokens, honest shares", () => {
+  assert.deepEqual([0, 999, 1000, 1049, 15_300, 240_949, 500_000, 999_960, 1_200_000, 676_800_000, 2_000_000_000].map(compactTokens), [
+    "0",
+    "999",
+    "1K",
+    "1K",
+    "15.3K",
+    "240.9K",
+    "500K",
+    "1M",
+    "1.2M",
+    "676.8M",
+    "2B",
+  ]);
+  assert.equal(formatShare(0, 100), "0%");
+  assert.equal(formatShare(5, 0), "0%");
+  assert.equal(formatShare(1, 10_000), "<0.1%");
+  assert.equal(formatShare(4, 1000), "0.4%");
+  assert.equal(formatShare(55, 1000), "5.5%");
+  assert.equal(formatShare(745, 1000), "75%");
+  assert.equal(formatShare(9_999, 10_000), ">99.9%");
+  assert.equal(formatShare(10, 10), "100%");
 });
