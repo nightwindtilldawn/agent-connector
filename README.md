@@ -207,4 +207,5 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
 - [x] Stage 6: statistics: the Statistics page (token usage by hour, day or week, by agent, model, project and
   session, with an agent filter, custom ranges and data coverage; 0.4.1). Recording waits and plan-limit readings is
   planned for later (CHANGELOG.md).
-- [ ] Stage 7: MCP messaging between agents
+- [ ] Stage 7: MCP messaging between agents, on a foundation for Stage 8 (shared memory) and AI Coop; design in
+  [docs/stage-7-design.md](docs/stage-7-design.md)

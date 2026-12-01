@@ -24,7 +24,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   cross a 100% → 150% display while a row arrives, unplug the strip's display.
 - **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
   readings over time, so how long things wait for you and how close you run to your limits can be shown later.
-- **Stage 7: MCP messaging** between agents.
+- **Stage 7: MCP messaging** between agents, built as the foundation for Stage 8 (shared memory) and AI Coop:
+  agent identity, a capability registry, a policy pipeline, a message journal, versioned events and an MCP tool
+  registry. Proposed design, decisions so far and open questions: `docs/stage-7-design.md`.
+- **Stage 8: shared memory** between agents (bounded, evidence-grounded, privacy-preserving), after Stage 7.
 
 ## [0.4.1] - 2026-12-01
 
