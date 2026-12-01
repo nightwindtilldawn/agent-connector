@@ -43,6 +43,15 @@ export function useTheme() {
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch {} // storage off: the theme lasts this visit
+    // In the app, the title bar's controls take the theme the page shows; System follows Windows as it changes.
+    const bridge = (window as { agentConnector?: { theme?: { set: (t: "light" | "dark") => void } } }).agentConnector?.theme;
+    if (!bridge) return;
+    const dark = window.matchMedia("(prefers-color-scheme: dark)");
+    const tell = () => bridge.set(theme === "system" ? (dark.matches ? "dark" : "light") : theme);
+    tell();
+    if (theme !== "system") return;
+    dark.addEventListener("change", tell);
+    return () => dark.removeEventListener("change", tell);
   }, [theme]);
   return [theme, setTheme] as const;
 }

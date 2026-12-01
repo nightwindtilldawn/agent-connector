@@ -3,10 +3,16 @@
 // balance), and on the right only what needs the user: requests waiting,
 // approvals that stopped working, limits nearly spent. The bar is read-only:
 // no text cursor or selection; only its real buttons act.
+//
+// In the app it is also the window's title bar (titlebar.ts): Windows' own
+// controls sit at its right end, its empty space moves the window, and
+// everything that acts or shows a card stays clickable. Rings that don't fit
+// go under "+N"; the buttons and what needs the user always stay.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, formatTokens, timeAgo, type Hooks, type QuotaReading, type QuotaWindow, type Summary } from "./api.ts";
 import { money, resetsIn } from "./Limits.tsx";
+import { fitCount, useTitleBar } from "./titlebar.ts";
 
 /** What a reading is called, and whose mark it wears. */
 const READING: Record<string, { name: string; mark: string; tokensOf?: string }> = {
@@ -60,6 +66,7 @@ function HoverCard({
   mark,
   used,
   align,
+  up = false,
 }: {
   id: string;
   q: QuotaReading;
@@ -68,9 +75,11 @@ function HoverCard({
   mark: string;
   used?: number;
   align: "start" | "end";
+  /** Open above the ring (a ring low in the "+N" list), not below. */
+  up?: boolean;
 }) {
   return (
-    <div id={id} role="tooltip" className={`hovercard align-${align}`}>
+    <div id={id} role="tooltip" className={`hovercard align-${align}${up ? " up" : ""}`}>
       <div className="hc-head">
         <AgentLogo agent={mark} size={20} label={name} />
         <strong>{name}</strong>
@@ -120,6 +129,7 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
   // moves onto the card, closes on leave, blur or Escape.
   const [open, setOpen] = useState(false);
   const [align, setAlign] = useState<"start" | "end">("start");
+  const [up, setUp] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const wrap = useRef<HTMLSpanElement>(null);
   const tipId = useId();
@@ -141,6 +151,8 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
     if (!card) return;
     const r = wrap.current.getBoundingClientRect();
     setAlign(r.left + card.offsetWidth + 12 > window.innerWidth ? "end" : "start");
+    // And upward when it would run off the bottom but fits above (a ring low in the "+N" list).
+    setUp(r.bottom + card.offsetHeight + 12 > window.innerHeight && r.top - card.offsetHeight - 12 > 0);
   }, [open]);
 
   const size = 30;
@@ -180,7 +192,114 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
       <span className={`ring-value ${top ? level(pct) : ""}`} aria-hidden="true">
         {value}
       </span>
-      {open && <HoverCard id={tipId} q={q} name={info.name} plan={plan} mark={info.mark} used={used} align={align} />}
+      {open && <HoverCard id={tipId} q={q} name={info.name} plan={plan} mark={info.mark} used={used} align={align} up={up} />}
+    </span>
+  );
+}
+
+// ---- The rings, and those that don't fit ----
+
+/** Empty title bar kept beside the rings, so the window can always be dragged by it (the app only). */
+const DRAG_ROOM = 48;
+
+/**
+ * One ring per reading, in order, as many as fit; the rest under a "+N"
+ * button that lists them with their hover cards. Measured, not clipped: a
+ * ring's card opens below the bar and must not be cut off. Nothing here knows
+ * how many providers there are or how wide they draw: every ring, the gap
+ * between them (styles.css) and the "+N" button are measured as drawn; a ring
+ * not drawn yet counts as wide as the average one that was.
+ */
+function RingRow({ shown, today, keep = 0 }: { shown: QuotaReading[]; today: Summary | null; keep?: number }) {
+  const box = useRef<HTMLDivElement>(null);
+  const widths = useRef(new Map<string, number>());
+  const moreWidth = useRef(0);
+  const [count, setCount] = useState(shown.length);
+  const [space, setSpace] = useState({ room: 0, gap: 0 });
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => {
+      const style = getComputedStyle(el);
+      setSpace({ room: el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), gap: parseFloat(style.columnGap) || 0 });
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    measure();
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || space.room <= 0) return;
+    for (const ring of el.querySelectorAll<HTMLElement>(":scope > [data-agent]")) widths.current.set(ring.dataset.agent!, ring.offsetWidth);
+    const more = el.querySelector<HTMLElement>(":scope > .rings-more");
+    if (more) moreWidth.current = more.offsetWidth;
+    const known = [...widths.current.values()];
+    const typical = known.length ? known.reduce((s, w) => s + w, 0) / known.length : 0;
+    const fit = fitCount(
+      shown.map((q) => widths.current.get(q.agent) ?? typical),
+      space.room - keep,
+      space.gap,
+      // Before "+N" was ever drawn, room for about half a ring.
+      moreWidth.current || typical / 2,
+    );
+    if (fit !== count) setCount(fit);
+  });
+  const rest = shown.slice(count);
+  return (
+    <div className="rings" role="group" aria-label="Plan limits" ref={box}>
+      {shown.slice(0, count).map((q) => (
+        <span key={q.agent} data-agent={q.agent} className="ring-slot">
+          <Ring q={q} today={today} />
+        </span>
+      ))}
+      {rest.length > 0 && <MoreRings rest={rest} today={today} />}
+    </div>
+  );
+}
+
+function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | null }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const menuId = useId();
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => wrap.current && !wrap.current.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  const names = rest.map((q) => READING[q.agent]?.name ?? AGENTS[q.agent]?.name ?? q.agent).join(", ");
+  return (
+    <span className="rings-more" ref={wrap}>
+      <button
+        className="rings-more-button"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-label={`${rest.length} more plan limits: ${names}`}
+        title={names}
+        onClick={() => setOpen(!open)}
+      >
+        +{rest.length}
+      </button>
+      {open && (
+        <div
+          className="rings-more-menu"
+          id={menuId}
+          role="group"
+          aria-label="More plan limits"
+          // As many rows as the window has room for, then another column: never cut off, never a scroll box that would clip the cards.
+          style={{ gridTemplateRows: `repeat(${Math.max(1, Math.min(rest.length, Math.floor((window.innerHeight - 64) / 40)))}, auto)` }}
+        >
+          {rest.map((q) => (
+            <Ring key={q.agent} q={q} today={today} />
+          ))}
+        </div>
+      )}
     </span>
   );
 }
@@ -208,6 +327,8 @@ export function TopBar({
   onOpenStats?: () => void;
   statsOpen?: boolean;
 }) {
+  // In the app this bar is the window's title bar (titlebar.ts): Windows' controls sit at its right end.
+  const titleBar = useTitleBar();
   const shown = quotas
     .filter((q) => q.windows.length || q.balances?.length)
     .sort((a, b) => (ORDER.indexOf(a.agent) + 1 || 99) - (ORDER.indexOf(b.agent) + 1 || 99));
@@ -229,7 +350,7 @@ export function TopBar({
       ? "Codex isn't running the approval hook: trust it in Codex"
       : null);
   return (
-    <header className="topbar">
+    <header className={`topbar${titleBar ? " titlebar" : ""}`}>
       <div className="topbar-left">
         <span className="brand">Agent Connector</span>
         {onOpenStats && (
@@ -255,11 +376,7 @@ export function TopBar({
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
         </button>
-        <div className="rings" role="group" aria-label="Plan limits">
-          {shown.map((q) => (
-            <Ring key={q.agent} q={q} today={today} />
-          ))}
-        </div>
+        <RingRow shown={shown} today={today} keep={titleBar ? DRAG_ROOM : 0} />
       </div>
       {/* Only what needs the user. */}
       <div className="topbar-attention" aria-live="polite">

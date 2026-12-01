@@ -1,10 +1,12 @@
-// The workbench window's bridge to the app (app/main.mjs): the global shortcut
-// only, for Settings → Notifications. Plain values; the page stays sandboxed,
+// The workbench window's bridge to the app (app/main.mjs): the global shortcut,
+// for Settings → Notifications, and the theme the page shows, for the title bar. Plain values; the page stays sandboxed,
 // with no Node. The app checks that each call comes from the workbench window
 // and that a shortcut is one it accepts.
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("agentConnector", {
+  /** The theme the page shows ("light" or "dark"), so the title bar's controls match it. */
+  theme: { set: (theme) => ipcRenderer.send("theme:set", String(theme)) },
   shortcut: {
     /** The shortcut that works now, and the last problem, if any. */
     get: () => ipcRenderer.invoke("shortcut:get"),
