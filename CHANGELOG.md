@@ -11,6 +11,23 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
+  the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
+  (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
+  distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
+  Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
+  back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
+  wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
+  otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
+  cross a 100% → 150% display while a row arrives, unplug the strip's display.
+- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
+  readings over time, so how long things wait for you and how close you run to your limits can be shown later.
+- **Stage 7: MCP messaging** between agents.
+
+## [0.4.1] - 2026-12-01
+
 ### Added
 
 - Browse Antigravity Desktop conversations and read their indexed messages in the workbench. An opt-in Antigravity sidecar enables replies, shown in conversation order like any other message of yours.
@@ -153,21 +170,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   statistics: Claude Code and Codex already kept the parts apart, and DeepSeek Harness's `inputTokens` already
   leaves out cache reads (its `totalTokens` is input plus output plus cache reads), so nothing changes there.
   Tested in `test/grok.test.ts`.
-
-### Planned
-
-- **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
-  the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
-  (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
-  distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
-  Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
-  back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
-  wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
-  otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
-  cross a 100% → 150% display while a row arrives, unplug the strip's display.
-- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
-  readings over time, so how long things wait for you and how close you run to your limits can be shown later.
-- **Stage 7: MCP messaging** between agents.
 
 ## [0.4.0] - 2026-11-30
 
@@ -550,7 +552,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.2.8...v0.3.0
