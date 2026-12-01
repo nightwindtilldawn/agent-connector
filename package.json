@@ -27,6 +27,8 @@
     "plugin:status": "node src/plugin-install.ts status",
     "dsh-plugin:install": "node src/dsh-plugin-install.ts install",
     "dsh-plugin:remove": "node src/dsh-plugin-install.ts remove",
+    "antigravity:install": "node src/antigravity-install.ts install",
+    "antigravity:remove": "node src/antigravity-install.ts remove",
     "dsh-plugin:status": "node src/dsh-plugin-install.ts status"
   },
   "dependencies": {

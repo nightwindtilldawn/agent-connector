@@ -197,7 +197,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
     </span>
   ) : sent ? (
     <span className={`composer-note ${sent.state === "refused" ? "error" : ""}`} role="status">
-      {NOTE[sent.state]}
+      {session.agent === "antigravity" && sent.state === "taken" ? "Sending to Antigravity…" : NOTE[sent.state]}
       {sent.state === "refused" && sent.reason ? `: ${sent.reason}` : sent.state === "refused" ? "." : ""}
     </span>
   ) : queues ? (
@@ -350,7 +350,7 @@ export function SessionFooter({ session, working }: { session: Session; working?
     return <ReplyBox key={session.key} session={session} working={working} />;
   }
   // DeepSeek Harness (plugin) and Codex (its queue): the composer while reachable.
-  if ((session.agent === "deepseek" || session.agent === "codex") && session.reachable) {
+  if ((session.agent === "deepseek" || session.agent === "codex" || session.agent === "antigravity") && session.reachable) {
     return <ReplyBox key={session.key} session={session} working={working} />;
   }
   if (session.agent === "deepseek")
@@ -364,6 +364,19 @@ export function SessionFooter({ session, working }: { session: Session; working?
       <StateBar tone="readonly" title="Read-only session · Codex isn't installed where Agent Connector can find it">
         {open}
       </StateBar>
+    );
+  if (session.agent === "antigravity")
+    return (
+      <StateBar
+        tone="offline"
+        title="Antigravity reply helper is offline"
+        detailLabel="How to connect"
+        detail={
+          <>
+            Run <code>npm run antigravity:install</code>, then restart Antigravity Desktop.
+          </>
+        }
+      />
     );
   if (session.agent === "grok" && closed) return ended("Session ended · Grok CLI", "grok");
   return (

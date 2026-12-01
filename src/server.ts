@@ -25,6 +25,7 @@ import { codexReviewerIsUser, parseCodexRequest } from "./agents/codex-requests.
 import { TranscriptWatch } from "./agents/claude-settled.ts";
 import type { ClaudeChannel } from "./claude-channel.ts";
 import type { Quotas } from "./quotas.ts";
+import { antigravityDb } from "./agents/antigravity.ts";
 import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { CodexOutbox } from "./agents/codex-send.ts";
@@ -35,10 +36,10 @@ const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
+  ".svg": "image/svg+xml; charset=utf-8",
   ".png": "image/png",
   ".ico": "image/x-icon",
-  ".json": "application/json",
+  ".json": "application/json; charset=utf-8",
 };
 const MAX_BODY = 4 * 1024 * 1024;
 
@@ -135,13 +136,14 @@ export interface ServerOptions {
   channel?: ClaudeChannel;
   /** The folder shared with the DeepSeek Harness plugin (same layout). */
   deepseekChannel?: ClaudeChannel;
+  antigravityChannel?: ClaudeChannel;
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
 }
 
-export function startServer({ db, engine, requests, webDir, dataDir, port, channel, deepseekChannel, quotas }: ServerOptions) {
+export function startServer({ db, engine, requests, webDir, dataDir, port, channel, deepseekChannel, antigravityChannel, quotas }: ServerOptions) {
   // Each agent with a plugin to take replies, by the prefix of its sessions' keys.
-  const channels: Record<string, ClaudeChannel | undefined> = { claude: channel, deepseek: deepseekChannel };
+  const channels: Record<string, ClaudeChannel | undefined> = { claude: channel, deepseek: deepseekChannel, antigravity: antigravityChannel };
   const channelFor = (key: string) => {
     const at = key.indexOf(":");
     const ch = at > 0 ? channels[key.slice(0, at)] : undefined;
@@ -164,7 +166,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
   requests.on("change", notify);
   quotas?.on("change", notify);
   // Grok Bot's cache is read directly, not by the engine: say when it changes.
-  let botSig = "";
+  let botSig: string | undefined;
   setInterval(() => {
     let sig = "";
     try {
@@ -174,8 +176,14 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         sig += `${name}:${st.size}:${st.mtimeMs};`;
       }
     } catch {} // no Grok Bot here, or a file being rewritten
+    for (const file of [antigravityDb(), antigravityDb() + "-wal"]) {
+      try {
+        const st = statSync(file);
+        sig += `${file}:${st.size}:${st.mtimeMs};`;
+      } catch {} // Antigravity or its WAL may be absent.
+    }
     if (sig !== botSig) {
-      if (botSig) notify();
+      if (botSig !== undefined) notify();
       botSig = sig;
     }
   }, 3000).unref();
@@ -273,7 +281,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
           return status ? json(res, 200, status) : json(res, 404, { error: "no such reply" });
         }
         if (path === "/api/stream") {
-          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+          res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
           res.write("retry: 2000\n\n");
           streams.add(res);
           req.on("close", () => streams.delete(res));
@@ -353,7 +361,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
             return json(res, 200, sent);
           }
           const to = channelFor(key);
-          if (!to) return json(res, 400, { error: "Replies work for Claude Code, Codex and DeepSeek Harness sessions only." });
+          if (!to) return json(res, 400, { error: "This agent does not have a connected reply channel." });
           const left = to.ch.leave(to.id, text);
           if ("error" in left) return json(res, 409, left);
           console.log(`[reply] left ${text.length} characters for session ${key.slice(0, 20)}`);
@@ -389,7 +397,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         return json(res, error.status, { error: error.message });
       }
       if ((error as any)?.code === "ENOENT") {
-        res.writeHead(503, { "content-type": "text/plain" });
+        res.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
         return res.end("The page is not built yet. Run: npm run build:web");
       }
       console.error("[server]", error);

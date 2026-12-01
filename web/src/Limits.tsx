@@ -10,6 +10,7 @@ import { AGENTS, api, timeAgo, type QuotaReading, type QuotaWindow } from "./api
 const QUOTA_NAMES: Record<string, { name: string; short: string }> = {
   grok: { name: "SuperGrok", short: "SuperGrok" },
   "grok-bot": { name: "SuperGrok · Bot", short: "Bot" },
+  antigravity: { name: "Antigravity", short: "Antigravity" },
 };
 const quotaName = (agent: string) => QUOTA_NAMES[agent]?.name ?? AGENTS[agent]?.name ?? agent;
 const quotaShort = (agent: string) => QUOTA_NAMES[agent]?.short ?? AGENTS[agent]?.short ?? agent;

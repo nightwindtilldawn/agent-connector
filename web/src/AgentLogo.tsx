@@ -2,6 +2,7 @@
 // its top-right corner: green running, red waiting for you, grey idle; a
 // closed session has none. One-colour marks are tinted the way the original
 // Agent HUD draws them.
+import antigravity from "./assets/logos/antigravity.png";
 import claude from "./assets/logos/claude.png";
 import chatgpt from "./assets/logos/chatgpt.png";
 import deepseek from "./assets/logos/deepseek.png";
@@ -16,6 +17,7 @@ const MARKS: Record<string, { src: string; tint?: string }> = {
   deepseek: { src: deepseek },
   grok: { src: grok, tint: "var(--text)" },
   "grok-bot": { src: grokBot },
+  antigravity: { src: antigravity },
 };
 
 const STATUS_NAME: Record<Session["state"], string> = { running: "Running", waiting: "Waiting for you", idle: "Idle", closed: "Closed" };

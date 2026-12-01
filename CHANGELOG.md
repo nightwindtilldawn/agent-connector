@@ -13,6 +13,27 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Browse Antigravity Desktop conversations and read their indexed messages in the workbench. An opt-in Antigravity sidecar enables replies, shown in conversation order like any other message of yours.
+  - **Antigravity's token usage** is counted in Statistics and on its sessions. Antigravity 2.x keeps each
+    conversation in its own SQLite file with one protobuf record per model response; the engine copies each
+    response's model, uncached input, output (thinking included), thinking, cache reads and writes into the
+    ledger every 10 seconds when a file changes, timed by the response's own step
+    (`src/agents/antigravity-usage.ts`). The fields were checked against real files, where output always equals
+    thinking plus text. Conversations in Antigravity's older, encrypted format can't be read and aren't
+    counted; Data coverage says so.
+  - **Antigravity's plan usage in the top bar and Plan Limits.** Antigravity doesn't share it outside its own app,
+    but it gives each sidecar its language server's address and a token to call it. Agent Connector's sidecar asks
+    once a minute the same read-only question Antigravity's own app asks (`RetrieveUserQuotaSummary`, plus the
+    plan's name from `GetUserStatus` every 10 minutes) and saves only the numbers to `quota.json` in the channel
+    folder: each limit's name, window, share remaining and reset time. The token is never written, and nothing
+    that changes the quota is called. The engine shows them as a ring like the others (today: Gemini Models'
+    weekly limit), keeps the last numbers when one read fails, and says they're older ones while Antigravity is
+    closed (`src/agents/antigravity-quota.ts`). Needs `npm run antigravity:install` once.
+  - **Antigravity's own icon** (its rainbow "A", from the app it installs, lifted off its white tile) replaces
+    the placeholder dot.
+  - Tests no longer read your real Antigravity conversations (`ANTIGRAVITY_HOME` points at an empty folder, as
+    the other agents' folders do).
+
 - **One title bar in the app.** The workbench window no longer has Windows' white title bar above its own top bar:
   the top bar is the title bar. Windows still draws its own minimize, maximize and close (Electron's Window
   Controls Overlay, `titleBarStyle: "hidden"`), coloured like the top bar and following the theme at once (Light,
@@ -111,6 +132,20 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **Statistics counted one project twice when agents wrote its drive letter differently** (`c:\…` and `C:\…`, as
+  Antigravity and Claude Code do). Windows paths ignore case, so they're now one project.
+- **The reply box showed garbled characters** ("Reply to Codex" followed by three wrong characters instead of
+  an ellipsis, and the same in its status lines, for every agent). The cause was in the source, not the
+  browser: `web/src/ReplyBox.tsx` had been read as Windows-1252 and saved back as UTF-8 (what Windows
+  PowerShell 5.1 does to a UTF-8 file without a byte-order mark), turning each ellipsis and middle dot into
+  mojibake. The 11 damaged runs were restored by reversing exactly that mistake, and the page rebuilt. Every
+  other file was already clean, and the rest of the chain was already UTF-8 (both pages declare it; the engine
+  serves pages, scripts, styles and API answers as UTF-8). The engine now also says so for SVG and JSON files,
+  the live event stream and its plain-text error. To keep it from happening again: `test/encoding.test.ts`
+  fails `npm run check` (and CI) when any file in the repository isn't valid UTF-8, starts with a byte-order
+  mark, or holds that pattern; and `.editorconfig` declares UTF-8 and LF. Checked in the app and in Chrome:
+  the placeholder ends in a real ellipsis (U+2026), and ellipses, dashes, arrows, emoji, Japanese, Chinese,
+  Korean, Greek, Russian, Arabic and accented letters all render.
 - **Grok CLI cache writes would have been counted twice.** Grok's `inputTokens` is the whole prompt (its
   `totalTokens` is input plus output), so it holds cache writes as well as cache reads, but only the reads were
   taken out of input. Now both are, as for Codex, so a Grok session's total matches Grok's own. Grok has
@@ -130,7 +165,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
   otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
   cross a 100% → 150% display while a row arrives, unplug the strip's display.
-- **Stage 6, next:** record each approval and question (when it came, when and how it was settled) and plan-limit
+- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
   readings over time, so how long things wait for you and how close you run to your limits can be shown later.
 - **Stage 7: MCP messaging** between agents.
 

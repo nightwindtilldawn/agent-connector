@@ -1,0 +1,140 @@
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const [dir, languageServer] = process.argv.slice(2);
+const validId = (id) => /^[\w-]{1,128}$/.test(id);
+function folders(path) {
+  try {
+    return readdirSync(path);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+function publish(path, value) {
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, JSON.stringify(value));
+  renameSync(temp, path);
+}
+
+async function send(session, text) {
+  const args = ["send-message", session, text];
+  const options = { windowsHide: true, timeout: 15_000 };
+  if (languageServer && existsSync(languageServer)) {
+    await run(languageServer, ["agentapi", ...args], options);
+  } else {
+    await run("agentapi.exe", args, options);
+  }
+}
+
+async function drain() {
+  const outbox = join(dir, "prompts");
+  for (const session of folders(outbox).filter(validId)) {
+    for (const name of folders(join(outbox, session))) {
+      if (!name.endsWith(".json") || !validId(name.slice(0, -5))) continue;
+      const path = join(outbox, session, name);
+      let prompt;
+      try {
+        prompt = JSON.parse(readFileSync(path, "utf8"));
+      } catch {
+        continue; // request still being written or cleaned up
+      }
+      if (prompt?.id !== name.slice(0, -5) || prompt.startedAt || prompt.refused) continue;
+      const { id, expiresAt } = prompt;
+      if (prompt.takenAt) {
+        publish(path, { id, refused: "Delivery couldn't be confirmed. Check Antigravity before sending again." });
+        continue;
+      }
+      if (typeof prompt.text !== "string" || !Number.isFinite(expiresAt)) continue;
+      if (expiresAt <= Date.now()) {
+        publish(path, { id, refused: "This reply expired before Antigravity could pick it up." });
+        continue;
+      }
+      // Record the attempt before dispatch. A restarted worker must not resend it.
+      publish(path, { id, takenAt: Date.now(), expiresAt });
+      try {
+        await send(session, prompt.text);
+        publish(path, { id, startedAt: Date.now() });
+      } catch {
+        publish(path, { id, refused: "Antigravity couldn't confirm delivery. Check the conversation before sending again." });
+      }
+    }
+  }
+}
+
+// ---- Plan usage ----
+// Antigravity hands each sidecar its language server's address and a token to
+// call it (ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN). Once a minute, ask
+// it the read-only question its own app asks for your plan usage, and keep only
+// the numbers: each limit's name, window, share remaining and reset time, and
+// the plan's name. The token is never written; nothing that changes your quota
+// is called. Agent Connector reads quota.json (src/agents/antigravity-quota.ts).
+const QUOTA_EVERY_MS = 60_000;
+const PLAN_EVERY_MS = 10 * 60_000;
+
+/** One Connect-protocol JSON call to the local language server (plain HTTP on the loopback, as Antigravity serves it). */
+async function callServer(method, body) {
+  const address = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const url = new URL(`/exa.language_server_pb.LanguageServerService/${method}`, /^https?:\/\//.test(address) ? address : `http://${address}`);
+  if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost" && url.hostname !== "[::1]") throw new Error("not a local address");
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", "connect-protocol-version": "1", "x-codeium-csrf-token": process.env.ANTIGRAVITY_CSRF_TOKEN ?? "" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+const str = (v, max = 200) => (typeof v === "string" ? v.slice(0, max) : null);
+
+/** The quota summary, reduced to named fields. */
+function quotaOf(summary) {
+  const groups = Array.isArray(summary?.response?.groups) ? summary.response.groups : [];
+  return groups.map((g) => ({
+    name: str(g.displayName),
+    buckets: (Array.isArray(g.buckets) ? g.buckets : []).map((b) => ({
+      id: str(b.bucketId),
+      name: str(b.displayName),
+      window: str(b.window, 40),
+      remainingFraction: typeof b.remainingFraction === "number" && Number.isFinite(b.remainingFraction) ? b.remainingFraction : null,
+      resetTime: str(b.resetTime, 40),
+    })),
+  }));
+}
+
+let plan = null;
+let planAt = 0;
+let last = null; // the last good reading, kept when one read fails
+async function readQuota() {
+  try {
+    if (Date.now() - planAt > PLAN_EVERY_MS) {
+      try {
+        plan = str((await callServer("GetUserStatus", {}))?.userStatus?.planStatus?.planInfo?.planName, 60);
+      } catch {} // the plan's name is a nicety: the limits come without it
+      planAt = Date.now();
+    }
+    const groups = quotaOf(await callServer("RetrieveUserQuotaSummary", {}));
+    last = { at: Date.now(), plan, groups };
+    publish(join(dir, "quota.json"), last);
+  } catch (error) {
+    publish(join(dir, "quota.json"), { ...last, error: String(error?.message ?? error).slice(0, 200), errorAt: Date.now() });
+  }
+}
+
+if (!dir || !process.env.ANTIGRAVITY_LS_ADDRESS) process.exit(1);
+mkdirSync(dir, { recursive: true });
+const checkIn = () => publish(join(dir, "sidecar.json"), { at: Date.now() });
+checkIn();
+setInterval(checkIn, 2_000);
+readQuota();
+setInterval(readQuota, QUOTA_EVERY_MS);
+for (;;) {
+  await drain();
+  await setTimeout(500);
+}

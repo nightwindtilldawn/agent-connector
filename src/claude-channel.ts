@@ -26,8 +26,11 @@ const validId = (s: string) => /^[\w-]{1,128}$/.test(s);
 export class ClaudeChannel {
   readonly dir: string;
 
-  constructor(dir: string) {
+  private readonly promptLifetime: number;
+
+  constructor(dir: string, promptLifetime = PROMPT_LIFETIME_MS) {
     this.dir = dir;
+    this.promptLifetime = promptLifetime;
   }
 
   /** Session ids whose plugin checked in recently and has not said it ended. */
@@ -51,20 +54,24 @@ export class ClaudeChannel {
     return out;
   }
 
+  canReach(id: string, now = Date.now()) {
+    return this.reachable(now).has(id);
+  }
+
   /** Leaves words for a session. Returns the prompt id, or an error message. */
   leave(sessionId: string, text: string): { id: string } | { error: string } {
     const words = text.trim();
     if (!validId(sessionId)) return { error: "Not a session id." };
     if (!words) return { error: "Nothing to send." };
     if (words.startsWith("/")) return { error: "Slash commands can't be sent from here; type them in the terminal." };
-    if (!this.reachable().has(sessionId)) {
+    if (!this.canReach(sessionId)) {
       return { error: "This session isn't reachable: it isn't running, or the Agent Connector plugin isn't loaded in it." };
     }
     const id = randomUUID();
     const folder = join(this.dir, "prompts", sessionId);
     mkdirSync(folder, { recursive: true });
     const at = Date.now();
-    writeFileSync(join(folder, `${id}.json`), JSON.stringify({ id, text: words, at, expiresAt: at + PROMPT_LIFETIME_MS }));
+    writeFileSync(join(folder, `${id}.json`), JSON.stringify({ id, text: words, at, expiresAt: at + this.promptLifetime }));
     return { id };
   }
 

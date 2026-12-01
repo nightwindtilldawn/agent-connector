@@ -14,6 +14,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 process.env.DSH_HOME = join(root, "dsh");
 process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
 process.env.CODEX_HOME = join(root, "codex");
+process.env.ANTIGRAVITY_HOME = join(root, "antigravity-none"); // never the real Antigravity conversations
 process.env.GROK_HOME = join(root, "grok");
 process.env.AGENT_CONNECTOR_DATA = join(root, "data");
 process.env.GROK_BOT_DIR = join(root, "grok-bot-none"); // never the real Grok Bot cache

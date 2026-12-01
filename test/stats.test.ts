@@ -62,6 +62,15 @@ test("a project is its git repository: subfolders and linked worktrees count as 
   assert.equal(repositoryOf(home, home), home); // not climbed past
   const gone = join(home, "deleted-project");
   assert.equal(repositoryOf(gone, home), gone);
+  // A lowercase drive letter (Antigravity writes c:/...) is the same folder, so the same project.
+  if (process.platform === "win32")
+    assert.equal(
+      repositoryOf(
+        join(repo, "src").replace(/^[A-Z]:/, (d) => d.toLowerCase()),
+        home,
+      ),
+      repo,
+    );
 });
 
 test("the engine sums per period, session and model, and labels sessions that can't be opened", () => {

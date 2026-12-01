@@ -8,3 +8,6 @@ the original Agent HUD desktop app. The marks belong to their owners
 - `chatgpt.png` and `grok.png` are one-colour marks: the page tints them
   (OpenAI green `#10a37f` for Codex; the text colour for Grok), as the original does.
 - `claude.png`, `deepseek.png` and `grok-bot.png` (Grok Bot's app icon) are drawn as they are.
+- `antigravity.png` is Antigravity's own mark (Google), taken from the app icon Antigravity Desktop installs
+  (`resources/app.asar/icon.png`, 512px): its white tile was made transparent, as the other marks have none,
+  and the mark cropped square at 256px. Its colours are unchanged; it is drawn as it is.

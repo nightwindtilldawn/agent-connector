@@ -285,17 +285,23 @@ function Details({ s }: { s: Session }) {
           </div>
         ))}
       </dl>
-      <h3 className="group">
-        Tokens · {formatTokens(t.total)} in {t.calls} calls
-      </h3>
-      <dl>
-        {tokens.map(([k, v]) => (
-          <div key={k} className="kv">
-            <dt>{k}</dt>
-            <dd>{v.toLocaleString()}</dd>
-          </div>
-        ))}
-      </dl>
+      {AGENTS[s.agent]?.tokens === false ? (
+        <p>Token usage unavailable</p>
+      ) : (
+        <>
+          <h3 className="group">
+            Tokens · {formatTokens(t.total)} in {t.calls} calls
+          </h3>
+          <dl>
+            {tokens.map(([k, v]) => (
+              <div key={k} className="kv">
+                <dt>{k}</dt>
+                <dd>{v.toLocaleString()}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
     </div>
   );
 }

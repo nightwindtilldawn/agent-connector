@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Db } from "./db.ts";
 import { codexIsArchived, codexIsReviewer } from "./agents/codex.ts";
 import { statOrNull } from "./files.ts";
+import { antigravitySessions } from "./agents/antigravity.ts";
 
 /** Usage in one period, for one session and model. */
 export interface StatsRow {
@@ -107,7 +108,8 @@ const repos = new Map<string, string | null>();
  * A folder that no longer exists stays as recorded.
  */
 export function repositoryOf(cwd: string, home = homedir()): string {
-  const start = resolve(cwd);
+  // Windows paths ignore case, and agents differ on the drive letter (c:\ or C:\): one project either way.
+  const start = resolve(cwd).replace(/^[a-z]:/, (d) => d.toUpperCase());
   if (repos.has(start)) return repos.get(start) ?? start;
   let found: string | null = null;
   const stop = resolve(home).toLowerCase();
@@ -185,7 +187,15 @@ export function stats(db: Db, edges: number[]): Stats {
   const keys = [...new Set(rows.map((r) => r.session))];
   const info = db.prepare("SELECT key, agent, title, cwd, file FROM sessions WHERE key = ?");
   for (const key of keys) {
-    const s = info.get(key) as any;
+    let s = info.get(key) as any;
+    let own = false;
+    if (!s && key.startsWith("antigravity:")) {
+      const a = antigravitySessions(1, key.slice("antigravity:".length))[0];
+      if (a) {
+        s = { agent: "antigravity", title: a.title, cwd: a.cwd };
+        own = true; // opens in the workbench like any other session
+      }
+    }
     const agent = s?.agent ?? key.split(":")[0];
     const cwd: string | null = s?.cwd ?? null;
     sessions[key] = {
@@ -194,7 +204,7 @@ export function stats(db: Db, edges: number[]): Stats {
       title: s?.title ?? null,
       cwd,
       project: cwd ? repositoryOf(cwd) : null,
-      label: labelOf(agent, s?.file ?? null),
+      label: own ? null : labelOf(agent, s?.file ?? null),
     };
   }
 

@@ -186,6 +186,12 @@ export const AGENTS: Record<string, AgentInfo> = {
   deepseek: { name: "DeepSeek Harness", short: "DeepSeek", color: "#4d6bfe", queuesWhileWorking: true, chart: "#4d6bfe" },
   // Grok's own grey reads as no colour in a chart: charts draw it in magenta.
   grok: { name: "Grok CLI", short: "Grok", color: "#9ca3af", chart: "#b5479b" },
+  antigravity: {
+    name: "Antigravity Desktop",
+    short: "Antigravity",
+    color: "#4285f4",
+    statsNote: "Counted from Antigravity's own record of each response. Conversations kept in its older, encrypted format can't be read and aren't counted.",
+  },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
 
