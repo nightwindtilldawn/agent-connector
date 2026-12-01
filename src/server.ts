@@ -17,6 +17,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversation, listSessions, summary } from "./queries.ts";
+import type { SessionView } from "./api-types.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
@@ -158,6 +159,14 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
     return out;
   };
   const token = randomBytes(24).toString("hex");
+  // Which running sessions the workbench can stop: asked of each agent's integration, never decided here.
+  const withStops = (sessions: SessionView[]) =>
+    sessions.map((s) => {
+      if (s.state !== "running") return s;
+      const at = s.key.indexOf(":");
+      const interrupt = messaging?.integrations.get(s.key.slice(0, at))?.interrupt;
+      return interrupt?.availability(s.key.slice(at + 1)).ok ? { ...s, canStop: true } : s;
+    });
   const codexOutbox = new CodexOutbox();
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   let live: Map<string, ClaudeProcess> = claudeProcesses();
@@ -249,7 +258,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
         if (path === "/api/token") return json(res, 200, { token });
         if (messaging && path === "/api/v1/messages" && (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))) return;
         if (path === "/api/sessions") {
-          return json(res, 200, listSessions(db, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable));
+          return json(res, 200, withStops(listSessions(db, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable)));
         }
         const session = /^\/api\/sessions\/([^/]+)$/.exec(path);
         if (session) {
@@ -259,7 +268,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
           } catch {
             return json(res, 400, { error: "invalid session key" });
           }
-          const [found] = listSessions(db, live, requests.waitingSessions(), 1, reachable, key);
+          const [found] = withStops(listSessions(db, live, requests.waitingSessions(), 1, reachable, key));
           return found ? json(res, 200, found) : json(res, 404, { error: "no such session" });
         }
         if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
@@ -293,6 +302,13 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
           const to = channelFor(key);
           const status = key.startsWith("codex:") ? codexOutbox.status(key.slice("codex:".length), replied[2]) : to?.ch.status(to.id, replied[2]);
           return status ? json(res, 200, status) : json(res, 404, { error: "no such reply" });
+        }
+        const stopped = /^\/api\/v1\/sessions\/([^/]+)\/stop\/([\w-]+)$/.exec(path);
+        if (stopped && messaging) {
+          const key = decodeURIComponent(stopped[1]);
+          const at = key.indexOf(":");
+          const status = messaging.integrations.get(key.slice(0, at))?.interrupt?.status(key.slice(at + 1), stopped[2]);
+          return status ? json(res, 200, status) : json(res, 404, { error: "no such stop request" });
         }
         if (path === "/api/stream") {
           res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
@@ -359,6 +375,17 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
           return json(res, 200, { ok: true });
         }
         if (messaging && path === "/api/v1/dev/messages" && (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))) return;
+        const stop = /^\/api\/v1\/sessions\/([^/]+)\/stop$/.exec(path);
+        if (stop && messaging) {
+          const key = decodeURIComponent(stop[1]);
+          const at = key.indexOf(":");
+          const interrupt = at > 0 ? messaging.integrations.get(key.slice(0, at))?.interrupt : undefined;
+          if (!interrupt) return json(res, 400, { error: "This agent's turns can't be stopped from Agent Connector." });
+          const asked = await interrupt.request(key.slice(at + 1));
+          if ("error" in asked) return json(res, 409, asked);
+          console.log(`[stop] asked ${key.slice(0, 20)} to stop its turn`);
+          return json(res, 200, asked);
+        }
         const reply = /^\/api\/sessions\/([^/]+)\/reply$/.exec(path);
         if (reply) {
           const key = decodeURIComponent(reply[1]);

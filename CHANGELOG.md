@@ -13,6 +13,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **A Stop button.** While a session's turn runs, a square Stop button next to the reply box stops it, for agents
+  whose integration offers it: a new optional `interrupt` capability, so the page never names agents. Claude
+  Code: its plugin tracks the running turn (`turn.start` / `turn.complete`) and stops it with Claude Code's own
+  `$.turn.abort` within about a second; only a turn already running when you clicked is stopped (a late click
+  can't stop a newer turn), and the plugin announces the feature in its check-in, so older plugins show no
+  button. After a stop, Claude Code refuses input from plugins until you type in its terminal; Agent Connector
+  says so plainly (also when a reply is refused for that reason) and pauses the box until the session runs
+  again, rather than working around Claude Code's rule. Sessions opened before the update need
+  `/reload-plugins`.
 - **Stage 7, milestone 1: agent identity and reliable delivery** (`docs/stage-7-design.md`). The groundwork for
   agents messaging each other, checked on the real clients:
   - **An MCP relay** (`src/relay/relay.ts`, the official SDK, used there only) that Claude Code (through the
@@ -57,6 +66,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   cross a 100% → 150% display while a row arrives, unplug the strip's display.
 - **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
   readings over time, so how long things wait for you and how close you run to your limits can be shown later.
+- **Stop for more agents.** Codex: tested on a running turn (2026-12-01): Agent Connector's own `codex
+  app-server` answers `turn/interrupt` with "thread not found", because the turn runs inside the Codex app's
+  process; loading the thread into a second process to reach it would risk two writers on one conversation, so
+  Codex gets no Stop until it offers a way in from outside (e.g. a hook that can end a turn). DeepSeek Harness
+  (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
+  Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
+  replies after a stop could go straight in.
 - **Stage 7: MCP messaging** between agents, built as the foundation for Stage 8 (shared memory) and AI Coop:
   agent identity, a capability registry, a policy pipeline, a message journal, versioned events and an MCP tool
   registry. Proposed design, decisions so far and open questions: `docs/stage-7-design.md`.

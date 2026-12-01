@@ -12,8 +12,8 @@
 // Delivery: the plugin's channel (src/claude-channel.ts). The journal id is the
 // prompt id; the plugin records taking and submitting it, inside Claude Code.
 import { claudeProcesses, type ClaudeProcess } from "../../live.ts";
-import type { ClaudeChannel } from "../../claude-channel.ts";
-import type { AgentIntegration, CallContext, Delivery, IdentityResolver, Resolution } from "../integration.ts";
+import { HELD_AFTER_STOP_NOTE, type ClaudeChannel } from "../../claude-channel.ts";
+import type { AgentIntegration, CallContext, Delivery, IdentityResolver, Interrupt, Resolution } from "../integration.ts";
 import { ancestry, connectionOwner, processTable, type ProcessInfo } from "../process-tree.ts";
 import { trustOf, type IdentityEvidence } from "../principal.ts";
 
@@ -95,8 +95,25 @@ export function claudeDelivery(channel: ClaudeChannel): Delivery {
   };
 }
 
+/** Stopping a running turn: the plugin aborts it with Claude Code's own $.turn.abort, if it started before the request. */
+export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
+  return {
+    availability: (sessionId) =>
+      channel.supports(sessionId, "stop")
+        ? { ok: true }
+        : { ok: false, reason: "The session's Agent Connector plugin doesn't take stop requests (reload its plugins)." },
+    request: async (sessionId) => channel.requestStop(sessionId),
+    // After a stop Claude Code holds plugin input until the user types in the session (its own rule).
+    status: (sessionId, id) => {
+      const status = channel.stopStatus(sessionId, id);
+      return status?.state === "stopped" ? { ...status, holdsInput: true, note: HELD_AFTER_STOP_NOTE } : status;
+    },
+  };
+}
+
 export const claudeIntegration = (channel: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
   identity: claudeIdentity(deps),
   delivery: claudeDelivery(channel),
+  interrupt: claudeInterrupt(channel),
 });

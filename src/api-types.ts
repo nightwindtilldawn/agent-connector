@@ -23,6 +23,8 @@ export interface SessionView {
   state: LiveState;
   /** The workbench can send a reply into this session. */
   reachable: boolean;
+  /** Whether the workbench can stop the turn the session is running now (its agent offers it; see Interrupt). */
+  canStop?: boolean;
   /** The app that can be asked to show it, by name ("Codex"); null when none can. */
   openIn?: string | null;
   model: string | null;

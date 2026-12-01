@@ -44,10 +44,30 @@ export interface Delivery {
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
 }
 
+/**
+ * Stopping the turn a session is running, for the user (the workbench's Stop button). Agents that can't be
+ * stopped from outside simply don't offer it. Never used on an agent's behalf.
+ */
+export interface Interrupt {
+  /** Whether a stop can be asked for this session now. */
+  availability(sessionId: string): { ok: true } | { ok: false; reason: string };
+  request(sessionId: string): Promise<{ id: string } | { error: string }>;
+  status(sessionId: string, id: string): StopStatus | undefined;
+}
+
+export interface StopStatus {
+  state: "waiting" | "stopped" | "refused";
+  reason?: string;
+  /** Set when the agent now refuses messages from Agent Connector until the user acts in it; `note` says how. */
+  holdsInput?: boolean;
+  note?: string;
+}
+
 export interface AgentIntegration {
   id: string;
   identity?: IdentityResolver;
   delivery?: Delivery;
+  interrupt?: Interrupt;
 }
 
 /** The integrations the engine knows, registered at start (src/main.ts). */

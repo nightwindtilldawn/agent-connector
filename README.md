@@ -105,6 +105,12 @@ messages.
 
 **DeepSeek Harness**: through its plugin (below). Grok sessions can't be replied to.
 
+**Stop.** While a session's turn runs, a square **Stop** button next to the box stops it, for the agents whose
+integration can (today: Claude Code, through its plugin's `$.turn.abort`; sessions opened before the update need
+`/reload-plugins`). Only a turn that was already running when you clicked is stopped, never a newer one. After a
+stop, Claude Code refuses messages from Agent Connector until you type in its terminal (its own rule, so a
+plugin can't restart work you stopped); the box says so and waits until the session runs again.
+
 **Open in {app}** under the box, and in the bar of a session that ended, opens the session in the agent's own
 app where it has one: Codex, DeepSeek Harness and Grok Bot (`src/open-app.ts`).
 

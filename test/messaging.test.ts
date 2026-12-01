@@ -496,3 +496,53 @@ test("relay installer: Codex block written as TOML literals and removed exactly;
     "CLAUDE_CODE_SESSION_ID",
   ]);
 });
+
+// ---- stopping a turn ----
+
+test("stop requests: offered only to a plugin that announced it; written for the plugin; its answer read back", async () => {
+  const { claudeInterrupt } = await import("../src/messaging/integrations/claude.ts");
+  const dir = join(root, "claude-stop");
+  const channel = new ClaudeChannel(dir);
+  mkdirSync(join(dir, "sessions"), { recursive: true });
+  const interrupt = claudeInterrupt(channel);
+  // An older plugin (no features): no Stop.
+  writeFileSync(join(dir, "sessions", "old.json"), JSON.stringify({ at: Date.now(), protocol: 1 }));
+  assert.equal(interrupt.availability("old").ok, false);
+  assert.match(String(((await interrupt.request("old")) as any).error), /reload its plugins/);
+  // A plugin that can stop, checked in recently.
+  writeFileSync(join(dir, "sessions", "s1.json"), JSON.stringify({ at: Date.now(), protocol: 2, features: ["stop"] }));
+  assert.deepEqual(interrupt.availability("s1"), { ok: true });
+  const asked = (await interrupt.request("s1")) as { id: string };
+  assert.ok(asked.id);
+  const file = join(dir, "stops", "s1", `${asked.id}.json`);
+  assert.deepEqual(interrupt.status("s1", asked.id), { state: "waiting" });
+  writeFileSync(file, JSON.stringify({ id: asked.id, handledAt: 1, stoppedAt: 2 }));
+  assert.equal(interrupt.status("s1", asked.id)?.state, "stopped");
+  writeFileSync(file, JSON.stringify({ id: asked.id, handledAt: 1, refused: "no turn was running" }));
+  assert.deepEqual(interrupt.status("s1", asked.id), { state: "refused", reason: "no turn was running" });
+  // A session that ended, or checked in too long ago: no Stop.
+  writeFileSync(join(dir, "sessions", "gone.json"), JSON.stringify({ at: Date.now() - 60_000, features: ["stop"] }));
+  assert.equal(interrupt.availability("gone").ok, false);
+  assert.equal(interrupt.status("s1", "../escape"), undefined);
+});
+
+test("after a stop: Claude Code's refusal reads plainly, and the stop result says the session now holds input", async () => {
+  const { claudeInterrupt } = await import("../src/messaging/integrations/claude.ts");
+  const { HELD_AFTER_STOP_NOTE } = await import("../src/claude-channel.ts");
+  const dir = join(root, "claude-held");
+  const channel = new ClaudeChannel(dir);
+  mkdirSync(join(dir, "sessions"), { recursive: true });
+  writeFileSync(join(dir, "sessions", "s1.json"), JSON.stringify({ at: Date.now(), protocol: 2, features: ["stop"] }));
+  // A reply Claude Code refused with its own words: the status says it in Agent Connector's.
+  mkdirSync(join(dir, "prompts", "s1"), { recursive: true });
+  writeFileSync(join(dir, "prompts", "s1", "p1.json"), JSON.stringify({ id: "p1", refused: "the session was stopped and nobody has sent input since" }));
+  assert.deepEqual(channel.status("s1", "p1"), { id: "p1", state: "refused", reason: HELD_AFTER_STOP_NOTE });
+  // Other refusals pass through unchanged.
+  writeFileSync(join(dir, "prompts", "s1", "p2.json"), JSON.stringify({ id: "p2", refused: "expired" }));
+  assert.equal(channel.status("s1", "p2")?.reason, "expired");
+  // A successful stop carries the hold.
+  const interrupt = claudeInterrupt(channel);
+  const { id } = (await interrupt.request("s1")) as { id: string };
+  writeFileSync(join(dir, "stops", "s1", `${id}.json`), JSON.stringify({ id, handledAt: 1, stoppedAt: 2 }));
+  assert.deepEqual(interrupt.status("s1", id), { state: "stopped", holdsInput: true, note: HELD_AFTER_STOP_NOTE });
+});
