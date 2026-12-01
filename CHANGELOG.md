@@ -11,6 +11,48 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **A Stop button.** While a session's turn runs, a square Stop button next to the reply box stops it, for agents
+  whose integration offers it: a new optional `interrupt` capability, so the page never names agents. Claude
+  Code: its plugin tracks the running turn (`turn.start` / `turn.complete`) and stops it with Claude Code's own
+  `$.turn.abort` within about a second; only a turn already running when you clicked is stopped (a late click
+  can't stop a newer turn), and the plugin announces the feature in its check-in, so older plugins show no
+  button. After a stop, Claude Code refuses input from plugins until you type in its terminal; Agent Connector
+  says so plainly (also when a reply is refused for that reason) and pauses the box until the session runs
+  again, rather than working around Claude Code's rule. Sessions opened before the update need
+  `/reload-plugins`.
+- **Stage 7, milestone 1: agent identity and reliable delivery** (`docs/stage-7-design.md`). The groundwork for
+  agents messaging each other, checked on the real clients:
+  - **An MCP relay** (`src/relay/relay.ts`, the official SDK, used there only) that Claude Code (through the
+    plugin) and Codex (through `~/.codex/config.toml`) start: `npm run relay:install | relay:remove |
+    relay:status`. It offers one tool for now, `whoami`, which shows how Agent Connector identifies the session.
+  - **Identity from evidence, with a trust level.** Claude Code is *corroborated*: the engine maps the relay's
+    connection to its process, climbs to Claude Code and reads its session registry (so it follows `/clear`);
+    Codex is *routing*: the thread its calls name, cross-checked. Relays bind with a separate agent key and get
+    expiring grants for one session; they never hold the workbench token, and rebind by themselves after an
+    engine restart.
+  - **Delivery that survives a crash.** A message is journaled (ledger schema version 2, with versioned
+    migrations from now on) before it's handed over, then followed with the recipient's own evidence (Codex's
+    logged message id; the Claude plugin's delivery marks). After a restart the engine reconciles what wasn't
+    settled and never resends: tested live by stopping the engine mid-handoff.
+  - Messages arrive framed (a header naming the sender, a preamble, markers the text can't break out of), and
+    lifecycle events go out on the live stream as their own event type. Agents can't message each other yet
+    (milestone 4); a workbench-only test route sends from the user for verification.
+
+### Fixed
+
+- **Copy buttons did nothing in the app.** The app refuses every permission a page asks for (camera,
+  notifications, …), and that included writing to the clipboard, so the Copy buttons on code blocks, in
+  Settings and on ended sessions silently failed (they worked in a browser). The app now allows exactly one:
+  writing to the clipboard, from its own page only; reading the clipboard and everything else is still refused
+  (`app/main.mjs`). Checked in the real app: a code block's Copy fills the clipboard, a read is refused.
+- **Every Codex thread looked closed.** Whether Codex has a thread loaded is checked by trying to open its lock
+  file exclusively; Node 24 no longer exposes the exclusive-open flag (`fs.constants.UV_FS_O_EXLOCK` is
+  undefined), so the open always succeeded and every thread looked closed. Workbench replies to Codex therefore
+  asked the Codex app to wake threads that were already open. The flag is now passed by its value, which the
+  file system layer still honours (`src/agents/codex-send.ts`); checked against a real open thread, and tested.
+
 ### Planned
 
 - **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
@@ -24,7 +66,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   cross a 100% → 150% display while a row arrives, unplug the strip's display.
 - **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
   readings over time, so how long things wait for you and how close you run to your limits can be shown later.
-- **Stage 7: MCP messaging** between agents.
+- **Stop for more agents.** Codex: tested on a running turn (2026-12-01): Agent Connector's own `codex
+  app-server` answers `turn/interrupt` with "thread not found", because the turn runs inside the Codex app's
+  process; loading the thread into a second process to reach it would risk two writers on one conversation, so
+  Codex gets no Stop until it offers a way in from outside (e.g. a hook that can end a turn). DeepSeek Harness
+  (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
+  Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
+  replies after a stop could go straight in.
+- **Stage 7: MCP messaging** between agents, built as the foundation for Stage 8 (shared memory) and AI Coop:
+  agent identity, a capability registry, a policy pipeline, a message journal, versioned events and an MCP tool
+  registry. Proposed design, decisions so far and open questions: `docs/stage-7-design.md`.
+- **Stage 8: shared memory** between agents (bounded, evidence-grounded, privacy-preserving), after Stage 7.
 
 ## [0.4.1] - 2026-12-01
 

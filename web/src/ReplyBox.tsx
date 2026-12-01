@@ -8,7 +8,7 @@
 //   program can't be found).
 // Which state applies is decided exactly as before; only how it looks changed.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { AGENTS, api, type ReplyStatus, type Session } from "./api.ts";
+import { AGENTS, api, type ReplyStatus, type Session, type StopStatus } from "./api.ts";
 import { OpenInApp } from "./OpenInApp.tsx";
 
 const NOTE: Record<ReplyStatus["state"], string> = {
@@ -19,6 +19,15 @@ const NOTE: Record<ReplyStatus["state"], string> = {
 };
 /** Failed status checks in a row (one a second) before the line says it can't tell. */
 const LOST_AFTER = 5;
+
+/** A filled square: the usual "stop" mark. */
+function StopMark() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+      <rect x="2" y="2" width="10" height="10" rx="2" fill="currentColor" />
+    </svg>
+  );
+}
 
 function ArrowUp() {
   return (
@@ -164,8 +173,57 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
     return () => clearInterval(timer);
   }, [sent, session.key]);
 
+  // The Stop button: asks the agent to stop the turn it's running, then follows the request for a few seconds.
+  const [stop, setStop] = useState<({ id: string | null; state: "asking" } | ({ id: string | null } & StopStatus)) | null>(null);
+  // After a stop, some agents refuse messages from Agent Connector until the user acts in the agent itself
+  // (Claude Code: until you type in its terminal). Its integration says so and how; the note stays until the
+  // session runs again, which means the user did.
+  const [held, setHeld] = useState<string | null>(null);
+  const idleSinceHeld = useRef(false);
+  useEffect(() => {
+    if (stop?.state === "stopped" && stop.holdsInput) {
+      setHeld(stop.note ?? "This session takes no messages from Agent Connector until you act in it.");
+      idleSinceHeld.current = false;
+    }
+  }, [stop]);
+  useEffect(() => {
+    if (!held) return;
+    if (!working) idleSinceHeld.current = true;
+    else if (idleSinceHeld.current) setHeld(null);
+  }, [held, working]);
+  useEffect(() => {
+    if (!stop?.id || stop.state !== "waiting") return;
+    let tries = 0;
+    const timer = window.setInterval(async () => {
+      try {
+        const status = await api.stopStatus(session.key, stop.id!);
+        if (status.state !== "waiting" || ++tries > 20)
+          setStop({ id: stop.id, ...status, ...(status.state === "waiting" ? { state: "refused", reason: "no answer from the session" } : {}) });
+      } catch {
+        if (++tries > 20) setStop({ id: stop.id, state: "refused", reason: "the engine isn't answering" });
+      }
+    }, 500);
+    return () => clearInterval(timer);
+  }, [stop, session.key]);
+  useEffect(() => {
+    if (stop?.state !== "stopped" && stop?.state !== "refused") return;
+    const t = window.setTimeout(() => setStop(null), 4000);
+    return () => clearTimeout(t);
+  }, [stop]);
+  const askStop = async () => {
+    if (stop && (stop.state === "asking" || stop.state === "waiting")) return;
+    setStop({ id: null, state: "asking" });
+    try {
+      const { id } = await api.stop(session.key);
+      setStop({ id, state: "waiting" });
+    } catch (e) {
+      setStop({ id: null, state: "refused", reason: (e as Error).message });
+    }
+  };
+  const canStop = Boolean(working && session.canStop);
+
   const send = async () => {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || held) return;
     setBusy(true);
     setError(null);
     try {
@@ -186,25 +244,36 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   const short = agent?.short ?? session.agent;
   // Words wait for the turn only where the agent really holds them.
   const queues = Boolean(working && agent?.queuesWhileWorking);
-  const ready = Boolean(text.trim()) && !busy;
-  const status = error ? (
-    <span className="composer-note error" role="alert">
-      {error}
-    </span>
-  ) : sent && lost ? (
-    <span className="composer-note error" role="status">
-      Can't check on this reply: the engine isn't answering.
-    </span>
-  ) : sent ? (
-    <span className={`composer-note ${sent.state === "refused" ? "error" : ""}`} role="status">
-      {session.agent === "antigravity" && sent.state === "taken" ? "Sending to Antigravity…" : NOTE[sent.state]}
-      {sent.state === "refused" && sent.reason ? `: ${sent.reason}` : sent.state === "refused" ? "." : ""}
-    </span>
-  ) : queues ? (
+  const ready = Boolean(text.trim()) && !busy && !held;
+  const stopNote = held ? (
     <span className="composer-note" role="status">
-      {short} is working · a message waits for this turn to end
+      {held}
+    </span>
+  ) : stop ? (
+    <span className={`composer-note ${stop.state === "refused" ? "error" : ""}`} role="status">
+      {stop.state === "stopped" ? "Stopped." : stop.state === "refused" ? `Couldn't stop${stop.reason ? `: ${stop.reason}` : "."}` : "Stopping…"}
     </span>
   ) : null;
+  const status =
+    stopNote ??
+    (error ? (
+      <span className="composer-note error" role="alert">
+        {error}
+      </span>
+    ) : sent && lost ? (
+      <span className="composer-note error" role="status">
+        Can't check on this reply: the engine isn't answering.
+      </span>
+    ) : sent ? (
+      <span className={`composer-note ${sent.state === "refused" ? "error" : ""}`} role="status">
+        {session.agent === "antigravity" && sent.state === "taken" ? "Sending to Antigravity…" : NOTE[sent.state]}
+        {sent.state === "refused" && sent.reason ? `: ${sent.reason}` : sent.state === "refused" ? "." : ""}
+      </span>
+    ) : queues ? (
+      <span className="composer-note" role="status">
+        {short} is working · a message waits for this turn to end
+      </span>
+    ) : null);
   return (
     <div className="composer-wrap">
       <div
@@ -234,9 +303,21 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
             }
           }}
         />
+        {canStop && (
+          <button
+            type="button"
+            className="send stop"
+            disabled={stop?.state === "asking" || stop?.state === "waiting"}
+            onClick={askStop}
+            aria-label={`Stop ${short}'s turn`}
+            title={`Stop ${short}`}
+          >
+            {stop?.state === "asking" || stop?.state === "waiting" ? <span className="send-spinner" aria-hidden="true" /> : <StopMark />}
+          </button>
+        )}
         <button
           type="button"
-          className="send"
+          className={`send ${canStop && !text.trim() ? "hidden-send" : ""}`}
           disabled={!ready}
           onClick={send}
           aria-label={busy ? "Sending" : queues ? "Queue message" : "Send message"}

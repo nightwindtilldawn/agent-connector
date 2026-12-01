@@ -7,7 +7,7 @@
 // The page is the engine's own (http://127.0.0.1:<port>), shown with no Node
 // and no preload: sandboxed, context isolation on, and it can't navigate
 // away. Links open in the browser; permission requests (camera, notifications)
-// are refused.
+// are refused, except writing to the clipboard from the page's own origin.
 //
 //   npm run app           (builds the page first)
 //   start.cmd             (installs what's missing, builds, opens the app)
@@ -412,9 +412,18 @@ function main() {
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
-    // The page asks for nothing; refuse anything that asks.
-    session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-    session.defaultSession.setPermissionCheckHandler(() => false);
+    // The page asks for one thing: to write to the clipboard (its Copy buttons), from its own origin only.
+    // Reading the clipboard, and everything else (camera, notifications, …), is refused.
+    const fromOwnPage = (url) => {
+      try {
+        return Boolean(origin) && new URL(url).origin === origin;
+      } catch {
+        return false;
+      }
+    };
+    const allowed = (permission, url) => permission === "clipboard-sanitized-write" && fromOwnPage(url);
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => callback(allowed(permission, details?.requestingUrl ?? "")));
+    session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => allowed(permission, requestingOrigin));
     let info;
     try {
       info = await connect();

@@ -141,6 +141,9 @@ export const api = {
   reply: (key: string, text: string) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, { text }),
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),
+  /** Asks the session's agent to stop the turn it's running (only offered where `canStop`). */
+  stop: (key: string) => post<{ id: string }>(`/api/v1/sessions/${encodeURIComponent(key)}/stop`, {}),
+  stopStatus: (key: string, id: string) => get<StopStatus>(`/api/v1/sessions/${encodeURIComponent(key)}/stop/${id}`),
   hooks: () => get<Hooks>("/api/hooks"),
   integrations: () => get<Integrations>("/api/integrations"),
   quotas: () => get<QuotaReading[]>("/api/quotas"),
@@ -194,6 +197,14 @@ export const AGENTS: Record<string, AgentInfo> = {
   },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
+
+export interface StopStatus {
+  state: "waiting" | "stopped" | "refused";
+  reason?: string;
+  /** The agent now refuses messages from Agent Connector until the user acts in it; `note` says how. */
+  holdsInput?: boolean;
+  note?: string;
+}
 
 export function formatTokens(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";

@@ -2,6 +2,8 @@
 // (claude-plugin/hooks/register.ts). Sessions running the plugin check in
 // under sessions/; words for a session are left under prompts/<session>/ and
 // the plugin submits them as the user's next message once the session is idle.
+// A request to stop the running turn is left under stops/<session>/; a plugin
+// that can act on it says so in its check-in (`features: ["stop"]`).
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,6 +24,14 @@ export interface ReplyStatus {
 }
 
 const validId = (s: string) => /^[\w-]{1,128}$/.test(s);
+
+/**
+ * Claude Code refuses input a plugin submits after any stop (Esc, its remote control, or a plugin's
+ * $.turn.abort) until someone types in the session. Its own words for it, and how Agent Connector says it.
+ */
+const HELD_AFTER_STOP = /session was stopped and nobody has sent input since/i;
+export const HELD_AFTER_STOP_NOTE = "Claude Code holds messages from Agent Connector after a stop until you type in its terminal.";
+const plainReason = (reason: string) => (HELD_AFTER_STOP.test(reason) ? HELD_AFTER_STOP_NOTE : reason);
 
 export class ClaudeChannel {
   readonly dir: string;
@@ -58,16 +68,54 @@ export class ClaudeChannel {
     return this.reachable(now).has(id);
   }
 
-  /** Leaves words for a session. Returns the prompt id, or an error message. */
-  leave(sessionId: string, text: string): { id: string } | { error: string } {
+  /** Whether the session's plugin checked in recently and announced `feature` (e.g. "stop"). */
+  supports(sessionId: string, feature: string, now = Date.now()): boolean {
+    if (!validId(sessionId)) return false;
+    try {
+      const v = JSON.parse(readFileSync(join(this.dir, "sessions", `${sessionId}.json`), "utf8"));
+      return (
+        typeof v.at === "number" && v.ended === undefined && now - v.at < CHECK_IN_LIFETIME_MS && Array.isArray(v.features) && v.features.includes(feature)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /** Asks the plugin to stop the turn running now. Returns the request's id, or why not. */
+  requestStop(sessionId: string, now = Date.now()): { id: string } | { error: string } {
+    if (!validId(sessionId)) return { error: "Not a session id." };
+    if (!this.supports(sessionId, "stop", now))
+      return { error: "This session's Agent Connector plugin can't stop a turn: reload its plugins (/reload-plugins)." };
+    const id = randomUUID();
+    const folder = join(this.dir, "stops", sessionId);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${id}.json`), JSON.stringify({ id, at: now }));
+    return { id };
+  }
+
+  /** Where a stop request stands, as the plugin wrote it. */
+  stopStatus(sessionId: string, id: string): { state: "waiting" | "stopped" | "refused"; reason?: string } | undefined {
+    if (!validId(sessionId) || !validId(id)) return undefined;
+    try {
+      const v = JSON.parse(readFileSync(join(this.dir, "stops", sessionId, `${id}.json`), "utf8"));
+      if (v.refused !== undefined) return { state: "refused", reason: String(v.refused) };
+      if (v.stoppedAt !== undefined) return { state: "stopped" };
+      return { state: "waiting" };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Leaves words for a session. Returns the prompt id (`id` when given, e.g. a messaging journal id), or an error message. */
+  leave(sessionId: string, text: string, id: string = randomUUID()): { id: string } | { error: string } {
     const words = text.trim();
     if (!validId(sessionId)) return { error: "Not a session id." };
+    if (!validId(id)) return { error: "Not a prompt id." };
     if (!words) return { error: "Nothing to send." };
     if (words.startsWith("/")) return { error: "Slash commands can't be sent from here; type them in the terminal." };
     if (!this.canReach(sessionId)) {
       return { error: "This session isn't reachable: it isn't running, or the Agent Connector plugin isn't loaded in it." };
     }
-    const id = randomUUID();
     const folder = join(this.dir, "prompts", sessionId);
     mkdirSync(folder, { recursive: true });
     const at = Date.now();
@@ -80,7 +128,7 @@ export class ClaudeChannel {
     if (!validId(sessionId) || !validId(id)) return undefined;
     try {
       const v = JSON.parse(readFileSync(join(this.dir, "prompts", sessionId, `${id}.json`), "utf8"));
-      if (v.refused !== undefined) return { id, state: "refused", reason: String(v.refused) };
+      if (v.refused !== undefined) return { id, state: "refused", reason: plainReason(String(v.refused)) };
       if (v.startedAt !== undefined) return { id, state: "started" };
       if (v.takenAt !== undefined) return { id, state: "taken" };
       return { id, state: "waiting" };
@@ -110,6 +158,12 @@ export class ClaudeChannel {
         }
       }
     } catch {} // no replies/ folder yet
+    try {
+      for (const session of readdirSync(join(this.dir, "stops"))) {
+        const folder = join(this.dir, "stops", session);
+        for (const name of readdirSync(folder)) remove(join(folder, name), KEEP_SETTLED_MS);
+      }
+    } catch {} // no stops/ folder yet
     try {
       for (const name of readdirSync(join(this.dir, "sessions"))) remove(join(this.dir, "sessions", name), 24 * 60 * 60 * 1000);
     } catch {} // no sessions/ folder yet

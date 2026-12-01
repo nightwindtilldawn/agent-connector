@@ -168,7 +168,7 @@ test("Codex: a thread archived in Codex leaves the list, and its tokens still co
   writeFileSync(
     join(live, name),
     jsonl(
-      { type: "session_meta", timestamp: "2026-01-03T00:00:00Z", payload: { id: A, timestamp: "2026-01-03T00:00:00Z", cwd: "C:\app" } },
+      { type: "session_meta", timestamp: "2026-01-03T00:00:00Z", payload: { id: A, timestamp: "2026-01-03T00:00:00Z", cwd: "C:app" } },
       { type: "turn_context", timestamp: "2026-01-03T00:00:01Z", payload: { model: "gpt-5.5-codex" } },
       { type: "event_msg", timestamp: "2026-01-03T00:00:01Z", payload: { type: "user_message", message: "tidy the readme" } },
       {

@@ -645,6 +645,13 @@ span.attention-chip { cursor: default; }
 .composer.ready .send:active { opacity: 0.75; transform: scale(0.94); }
 .composer .send:focus-visible { outline: 2px solid var(--composer-focus); outline-offset: 2px; }
 .composer.sending .send { background: var(--send-off); color: var(--text); }
+/* Stop: shown while the session's turn runs (where its agent can stop one); always looks pressable. */
+.composer .send.stop { background: var(--send-on); color: var(--send-on-fg); cursor: pointer; margin-right: 6px; }
+.composer .send.stop:hover { opacity: 0.86; }
+.composer .send.stop:active { opacity: 0.75; transform: scale(0.94); }
+.composer .send.stop:disabled { background: var(--send-off); color: var(--text); }
+.composer .send.stop:has(+ .hidden-send) { margin-right: 0; }
+.composer .send.hidden-send { display: none; }
 .send-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; }
 @media (prefers-reduced-motion: no-preference) { .send-spinner { animation: spin 0.8s linear infinite; } }
 @media (prefers-reduced-motion: reduce) { .composer, .composer .send { transition: none; } }

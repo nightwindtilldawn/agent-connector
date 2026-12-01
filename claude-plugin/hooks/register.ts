@@ -5,8 +5,9 @@ import type { Register } from "claude-code";
 // engine (named in channel.json beside this plugin, written by
 // `npm run plugin:install`):
 //
-//   sessions/<session id>.json         this session checks in every 5 s: { at, version }
+//   sessions/<session id>.json         this session checks in every 5 s: { at, version, features }
 //   prompts/<session id>/<id>.json      words the engine left for this session
+//   stops/<session id>/<id>.json        a request (from the workbench's Stop button) to stop the running turn
 //
 // A prompt file is claimed before it is submitted, so a reload never submits
 // it twice; its words are then removed from disk. It is submitted as the
@@ -15,6 +16,28 @@ import type { Register } from "claude-code";
 
 const POLL_MS = 1000;
 const CHECK_IN_EVERY = 5; // polls
+/** A stop request older than this is answered "expired": the click was meant for a turn that has likely ended. */
+const STOP_LIFETIME_MS = 15_000;
+/** Clock slack between the engine (which stamps a request) and this session. */
+const STOP_SLACK_MS = 1000;
+
+interface StopRequest {
+  id?: unknown;
+  at?: unknown;
+  handledAt?: unknown;
+}
+
+/**
+ * Whether to stop the running turn for this request. Only a turn that was already running when the user asked
+ * is stopped: a click can never stop a newer turn.
+ */
+function stopDecision(request: StopRequest, turn: { id: string; startedAt: number } | null, now: number): { abort: true } | { refused: string } {
+  if (typeof request.at !== "number") return { refused: "malformed request" };
+  if (now - request.at > STOP_LIFETIME_MS) return { refused: "expired before the session saw it" };
+  if (!turn) return { refused: "no turn was running" };
+  if (turn.startedAt > request.at + STOP_SLACK_MS) return { refused: "a newer turn had started; it was left running" };
+  return { abort: true };
+}
 
 interface Prompt {
   id?: unknown;
@@ -25,6 +48,20 @@ interface Prompt {
 }
 
 export const register: Register = (on) => {
+  // The outer turn running now: its id is what $.turn.abort takes. A turn that starts while one runs (a
+  // subagent's) is left alone, so a stop ends the user's turn, not one step inside it.
+  let turn: { id: string; startedAt: number } | null = null;
+  on("turn.start", async ($, e, next) => {
+    const id = (e as { turnId?: unknown }).turnId;
+    if (!turn && typeof id === "string") turn = { id, startedAt: await $.clock.now() };
+    return next(e);
+  });
+  on("turn.complete", async ($, e, next) => {
+    const id = (e as { turnId?: unknown }).turnId;
+    if (turn && (id === undefined || id === turn.id)) turn = null;
+    return next(e);
+  });
+
   on("session.start", async ($, e, next) => {
     const started = await next(e);
     let channel: string;
@@ -49,7 +86,30 @@ export const register: Register = (on) => {
           const now = await $.clock.now();
           if (ticks++ % CHECK_IN_EVERY === 0 || id !== last) {
             last = id;
-            await $.fs.write(`${channel}/sessions/${id}.json`, JSON.stringify({ at: now, version, protocol: 1 }));
+            await $.fs.write(`${channel}/sessions/${id}.json`, JSON.stringify({ at: now, version, protocol: 2, features: ["stop"] }));
+          }
+          // Stop requests first: a click should take effect within a second, before anything new is submitted.
+          const stops = `${channel}/stops/${id}`;
+          if (await $.fs.exists(stops)) {
+            for (const entry of await $.fs.list(stops)) {
+              if (entry.kind !== "file" || !entry.name.endsWith(".json")) continue;
+              const path = `${stops}/${entry.name}`;
+              const request = JSON.parse(await $.fs.read(path)) as StopRequest;
+              if (request.handledAt !== undefined) continue;
+              const base = { id: request.id, at: request.at, handledAt: now };
+              const decision = stopDecision(request, turn, now);
+              if ("refused" in decision || !turn) {
+                await $.fs.write(path, JSON.stringify({ ...base, refused: "refused" in decision ? decision.refused : "no turn was running" }));
+                continue;
+              }
+              await $.fs.write(path, JSON.stringify(base)); // claimed: a reload in between never acts twice
+              try {
+                await $.turn.abort({ turnId: turn.id });
+                await $.fs.write(path, JSON.stringify({ ...base, stoppedAt: await $.clock.now() }));
+              } catch (error) {
+                await $.fs.write(path, JSON.stringify({ ...base, refused: String(error) }));
+              }
+            }
           }
           const folder = `${channel}/prompts/${id}`;
           if (!(await $.fs.exists(folder))) return;

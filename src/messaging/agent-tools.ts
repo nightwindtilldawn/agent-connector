@@ -1,0 +1,63 @@
+// The engine's tool registry (docs/stage-7-design.md §7.7): features register
+// the tools agents may call; the relay lists and forwards whatever is here, so
+// later stages add tools (Stage 8's memory_*) without changing the relay.
+import type { AgentSessionPrincipal, TrustLevel } from "./principal.ts";
+
+export interface ToolCall {
+  principal: AgentSessionPrincipal;
+  args: Record<string, unknown>;
+  /** The relay's key for this call: a repeated request with it must not act twice. */
+  idempotencyKey: string;
+  /** What the call's context showed (for whoami's report). */
+  meta: Record<string, unknown> | undefined;
+  grantExpiresAt: number;
+}
+
+export interface AgentTool {
+  name: string;
+  description: string;
+  /** JSON Schema for the arguments. */
+  inputSchema: Record<string, unknown>;
+  /** The least trust a caller needs (§7.1). */
+  requiredTrust: TrustLevel;
+  run(call: ToolCall): Promise<unknown>;
+}
+
+export class AgentTools {
+  private readonly byName = new Map<string, AgentTool>();
+
+  register(tool: AgentTool): this {
+    if (this.byName.has(tool.name)) throw new Error(`Tool ${tool.name} is registered twice.`);
+    this.byName.set(tool.name, tool);
+    return this;
+  }
+
+  get(name: string): AgentTool | undefined {
+    return this.byName.get(name);
+  }
+
+  list(): Array<Pick<AgentTool, "name" | "description" | "inputSchema">> {
+    return [...this.byName.values()].map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+  }
+}
+
+/** Shows a caller how Agent Connector sees it. Milestone 1 uses it to check each client's identity in the real app. */
+export const whoamiTool: AgentTool = {
+  name: "whoami",
+  description:
+    "Shows how Agent Connector identifies this session: the agent, the session id, how that was established (the evidence) and how far it can be trusted. Changes nothing.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  requiredTrust: "routing",
+  async run(call) {
+    const p = call.principal;
+    return {
+      agent: p.agent,
+      sessionId: p.sessionId,
+      workspace: p.workspace,
+      trust: p.trust,
+      evidence: p.evidence,
+      grantExpiresAt: new Date(call.grantExpiresAt).toISOString(),
+      metaKeys: Object.keys(call.meta ?? {}),
+    };
+  },
+};

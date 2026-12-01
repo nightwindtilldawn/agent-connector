@@ -15,13 +15,20 @@ import type { ReplyStatus } from "../claude-channel.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * libuv's flag for an exclusive open on Windows (no sharing). Node no longer exposes it as
+ * fs.constants.UV_FS_O_EXLOCK (undefined in Node 24), but libuv still honours its value; without it the open
+ * shares access, always succeeds, and every thread looked closed.
+ */
+export const EXCLUSIVE_OPEN = (constants as any).UV_FS_O_EXLOCK ?? 0x10000000;
+
 /** Whether some app holds the thread now: Codex keeps its writer lock file open while the thread is loaded. */
 export function codexThreadOpen(thread: string): boolean {
   if (!UUID.test(thread)) return false;
   let fd: number | undefined;
   try {
     // Windows: an exclusive open fails while Codex has the lock file open.
-    fd = openSync(join(config.codexHome, "thread-writer-locks", `${thread}.lock`), constants.O_RDONLY | ((constants as any).UV_FS_O_EXLOCK ?? 0));
+    fd = openSync(join(config.codexHome, "thread-writer-locks", `${thread}.lock`), constants.O_RDONLY | EXCLUSIVE_OPEN);
     return false;
   } catch (error: any) {
     return error?.code === "EBUSY" || error?.code === "EPERM";
@@ -36,11 +43,17 @@ export async function codexEnqueue(
   text: string,
   command?: string[],
   wake: (url: string) => void = openLink,
+  /**
+   * `messageId`: the id Codex records as the message's `client_id` (agent messaging passes its journal id, so
+   * delivery can be confirmed from Codex's own log). `mayWake: false`: don't ask the Codex app to wake a thread
+   * no app has open (agent senders never wake sessions).
+   */
+  opts: { messageId?: string; mayWake?: boolean } = {},
 ): Promise<{ messageId: string; woke: boolean } | { error: string }> {
   if (!UUID.test(thread)) return { error: "Not a Codex thread." };
   const exe = command ?? (codexExecutable() ? [codexExecutable()!] : null);
   if (!exe) return { error: "Codex isn't installed where Agent Connector can find it." };
-  const messageId = `agent-connector:${randomUUID()}`;
+  const messageId = opts.messageId ?? `agent-connector:${randomUUID()}`;
   const server = startJsonProcess(exe, ["app-server"], { env: { CODEX_HOME: config.codexHome } });
   try {
     const deadline = Date.now() + 20_000;
@@ -68,7 +81,7 @@ export async function codexEnqueue(
     server.close();
   }
   // Nobody has the thread open: ask the Codex app to wake it, so the queue runs.
-  const woke = !codexThreadOpen(thread);
+  const woke = opts.mayWake !== false && !codexThreadOpen(thread);
   if (woke) wake(`codex://threads/wake/${thread}`);
   return { messageId, woke };
 }

@@ -1,6 +1,7 @@
 // The ledger: which files were read how far, the sessions they belong to and
 // every metered model call. Node's built-in SQLite, so nothing to compile.
 import { DatabaseSync } from "node:sqlite";
+import { migrate } from "./migrations.ts";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -68,6 +69,7 @@ export function openDb(file: string): Db {
     );
     CREATE INDEX IF NOT EXISTS turn_changes_session ON turn_changes(session);
   `);
+  migrate(db); // later schema changes, in order (src/migrations.ts)
   return db;
 }
 
