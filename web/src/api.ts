@@ -1,4 +1,5 @@
 import type { Decision, RequestView as PendingRequest, SessionView as Session, TokenTotals } from "../../src/api-types.ts";
+import type { Stats } from "./statsModel.ts";
 export type { Decision, LiveState, Question, RequestView as PendingRequest, SessionView as Session, TokenTotals } from "../../src/api-types.ts";
 
 export interface Summary {
@@ -85,9 +86,17 @@ export interface HookStatus {
   error?: string;
 }
 
+export class ApiReadError extends Error {
+  readonly status: number;
+  constructor(path: string, status: number) {
+    super(`${path}: ${status}`);
+    this.status = status;
+  }
+}
+
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, { signal });
-  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  if (!res.ok) throw new ApiReadError(path, res.status);
   return res.json();
 }
 
@@ -124,6 +133,8 @@ export const api = {
   },
   summary: (since?: number) => get<Summary>(since === undefined ? "/api/summary" : `/api/summary?since=${since}`),
   changes: (key: string) => get<TurnChanges[]>(`/api/sessions/${encodeURIComponent(key)}/changes`),
+  /** Usage per period, session and model (Statistics): `edges` are the periods' bounds, increasing. */
+  stats: (edges: number[], signal?: AbortSignal) => get<Stats>(`/api/stats?edges=${edges.join(",")}`, signal),
   conversation: (key: string, signal?: AbortSignal) => get<ConversationItem[]>(`/api/sessions/${encodeURIComponent(key)}/conversation`, signal),
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),

@@ -194,6 +194,8 @@ export function TopBar({
   onJumpToWaiting,
   hooks,
   onOpenSettings,
+  onOpenStats,
+  statsOpen = false,
 }: {
   quotas: QuotaReading[];
   today: Summary | null;
@@ -202,6 +204,9 @@ export function TopBar({
   hooks: Hooks | null;
   /** Opens Settings, on a given category when one is named. */
   onOpenSettings: (section?: "general" | "conversations" | "agents") => void;
+  /** Opens the Statistics page in place of the conversation. */
+  onOpenStats?: () => void;
+  statsOpen?: boolean;
 }) {
   const shown = quotas
     .filter((q) => q.windows.length || q.balances?.length)
@@ -227,6 +232,13 @@ export function TopBar({
     <header className="topbar">
       <div className="topbar-left">
         <span className="brand">Agent Connector</span>
+        {onOpenStats && (
+          <button className={`icon-button${statsOpen ? " on" : ""}`} onClick={onOpenStats} aria-label="Statistics" aria-pressed={statsOpen} title="Statistics">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M5 20V12M12 20V5M19 20v-9" />
+            </svg>
+          </button>
+        )}
         <button className="icon-button" onClick={() => onOpenSettings()} aria-label="Settings" title="Settings">
           <svg
             width="16"
