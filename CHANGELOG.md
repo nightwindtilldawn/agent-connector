@@ -11,6 +11,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Copy buttons did nothing in the app.** The app refuses every permission a page asks for (camera,
+  notifications, …), and that included writing to the clipboard, so the Copy buttons on code blocks, in
+  Settings and on ended sessions silently failed (they worked in a browser). The app now allows exactly one:
+  writing to the clipboard, from its own page only; reading the clipboard and everything else is still refused
+  (`app/main.mjs`). Checked in the real app: a code block's Copy fills the clipboard, a read is refused.
+- **Every Codex thread looked closed.** Whether Codex has a thread loaded is checked by trying to open its lock
+  file exclusively; Node 24 no longer exposes the exclusive-open flag (`fs.constants.UV_FS_O_EXLOCK` is
+  undefined), so the open always succeeded and every thread looked closed. Workbench replies to Codex therefore
+  asked the Codex app to wake threads that were already open. The flag is now passed by its value, which the
+  file system layer still honours (`src/agents/codex-send.ts`); checked against a real open thread, and tested.
+
 ### Planned
 
 - **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at

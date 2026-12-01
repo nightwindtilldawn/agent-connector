@@ -15,13 +15,20 @@ import type { ReplyStatus } from "../claude-channel.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * libuv's flag for an exclusive open on Windows (no sharing). Node no longer exposes it as
+ * fs.constants.UV_FS_O_EXLOCK (undefined in Node 24), but libuv still honours its value; without it the open
+ * shares access, always succeeds, and every thread looked closed.
+ */
+export const EXCLUSIVE_OPEN = (constants as any).UV_FS_O_EXLOCK ?? 0x10000000;
+
 /** Whether some app holds the thread now: Codex keeps its writer lock file open while the thread is loaded. */
 export function codexThreadOpen(thread: string): boolean {
   if (!UUID.test(thread)) return false;
   let fd: number | undefined;
   try {
     // Windows: an exclusive open fails while Codex has the lock file open.
-    fd = openSync(join(config.codexHome, "thread-writer-locks", `${thread}.lock`), constants.O_RDONLY | ((constants as any).UV_FS_O_EXLOCK ?? 0));
+    fd = openSync(join(config.codexHome, "thread-writer-locks", `${thread}.lock`), constants.O_RDONLY | EXCLUSIVE_OPEN);
     return false;
   } catch (error: any) {
     return error?.code === "EBUSY" || error?.code === "EPERM";
