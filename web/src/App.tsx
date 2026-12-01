@@ -22,6 +22,7 @@ import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 import { UpdateNotice } from "./UpdateNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
+import { StatsPage } from "./Stats.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
   running: "Running",
@@ -40,22 +41,50 @@ function linkedKey() {
   return new URL(window.location.href).searchParams.get("session") || null;
 }
 
+/** The Statistics page is open (?view=stats), in place of a conversation. */
+function linkedStats() {
+  return new URL(window.location.href).searchParams.get("view") === "stats";
+}
+
 export function App() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [today, setToday] = useState<Summary | null>(null);
   const [selected, setSelected] = useState(linkedKey);
+  const [statsOpen, setStatsOpen] = useState(linkedStats);
   const select = useCallback((key: string | null, replace = false) => {
-    if (key !== linkedKey()) {
+    if (key !== linkedKey() || linkedStats()) {
       const url = new URL(window.location.href);
       if (key) url.searchParams.set("session", key);
       else url.searchParams.delete("session");
+      url.searchParams.delete("view");
       if (replace) window.history.replaceState(window.history.state, "", url);
       else window.history.pushState(null, "", url);
     }
+    setStatsOpen(false);
     setSelected(key);
   }, []);
+  // The sidebar's own pick when the page opens (`replace`) doesn't take over an open Statistics page; a click does.
+  const selectFromSidebar = useCallback(
+    (key: string | null, replace = false) => {
+      if (replace && linkedStats()) return;
+      select(key, replace);
+    },
+    [select],
+  );
+  const openStats = useCallback(() => {
+    if (linkedStats()) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("session");
+    url.searchParams.set("view", "stats");
+    window.history.pushState(null, "", url);
+    setSelected(null);
+    setStatsOpen(true);
+  }, []);
   useEffect(() => {
-    const onPop = () => setSelected(linkedKey());
+    const onPop = () => {
+      setSelected(linkedKey());
+      setStatsOpen(linkedStats());
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -169,7 +198,16 @@ export function App() {
 
   return (
     <div className="app">
-      <TopBar quotas={quotas} today={today} waiting={waiting} onJumpToWaiting={jumpToWaiting} hooks={hooks} onOpenSettings={openSettings} />
+      <TopBar
+        quotas={quotas}
+        today={today}
+        waiting={waiting}
+        onJumpToWaiting={jumpToWaiting}
+        hooks={hooks}
+        onOpenSettings={openSettings}
+        onOpenStats={openStats}
+        statsOpen={statsOpen}
+      />
       <SettingsDialog
         open={settingsOpen}
         onClose={closeSettings}
@@ -188,11 +226,13 @@ export function App() {
         onlyOpen={onlyOpen}
         setOnlyOpen={setOnlyOpen}
         selected={selected}
-        onSelect={select}
+        onSelect={selectFromSidebar}
       />
 
       <main className="conversation">
-        {current ? (
+        {statsOpen ? (
+          <StatsPage changes={changes} onOpen={(key) => select(key)} />
+        ) : current ? (
           <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />
         ) : selected ? (
           <div className="pad">

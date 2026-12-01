@@ -17,6 +17,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversation, listSessions, summary } from "./queries.ts";
+import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
 import { HOOK_AGENTS, hookStatus, installHook, removeHook, type HookAgent } from "./hooks-install.ts";
@@ -240,6 +241,10 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
           return found ? json(res, 200, found) : json(res, 404, { error: "no such session" });
         }
         if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
+        if (path === "/api/stats") {
+          const edges = parseEdges(url.searchParams.get("edges"));
+          return edges ? json(res, 200, stats(db, edges)) : json(res, 400, { error: "edges: 2 to 400 increasing times" });
+        }
         if (path === "/api/requests") return json(res, 200, requests.list());
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
         if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);

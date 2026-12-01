@@ -11,6 +11,31 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **Statistics** (Stage 6). A page in the workbench (the chart button beside Settings, or `?view=stats`) with token
+  usage for Today (by hour) or the last 7, 30 or 90 days (by day), cut at local midnight, so a day the clocks change
+  is 23 or 25 hours long.
+  - **One measure at a time**, chosen from four figures that also show the selection's makeup: **Output** (the
+    default, reasoning included), **New input** (uncached input plus cache writes), **Cache reads** and **Cache
+    writes**. There's no all-in total: cache reads are about 99% of Claude Code's tokens and would hide the rest.
+  - **A column chart**, agents stacked (2px gaps, a legend, a tooltip per column, and the same figures as a table).
+    Clicking a column narrows everything below to that day or hour. Colours are the agents' own, except Grok CLI,
+    whose grey reads as no colour and is drawn magenta; the order and colours pass the colour-blind checks.
+  - **By agent and model, and by project and session.** A project is its git repository, so subfolders and linked
+    worktrees count as one; a folder that's gone, or the home folder, stays as recorded. A session opens in the
+    workbench, or says why it can't: **Codex review**, **Archived in Codex** or **Transcript unavailable**. Its
+    tokens count either way.
+  - **A change** beside the chosen measure, against the period just before up to the same time of day, but only
+    when every agent shown has records reaching back that far.
+  - **Notes:** each agent's first recorded activity, that Grok Bot reports no token usage, that a Claude Code
+    session includes its subagents, and that tokenizers differ.
+  - There's no count of "calls": one ledger row isn't one model call for every agent.
+  - Every view adds up the same rows, so a day, its agents, their models, the projects and the sessions always
+    agree. Engine: `/api/stats?edges=…` (`src/stats.ts`); page: `web/src/Stats.tsx`, arithmetic in
+    `web/src/statsModel.ts`. Tested with plain Node (`test/stats.test.ts`: periods, a clock-change week, worktrees,
+    labels and totals that agree), and checked in Chrome against a copy of the real ledger.
+
 ### Fixed
 
 - **Grok CLI cache writes would have been counted twice.** Grok's `inputTokens` is the whole prompt (its
@@ -32,7 +57,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
   otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
   cross a 100% → 150% display while a row arrives, unplug the strip's display.
-- **Stage 6: statistics**: token use over time, by agent and model.
+- **Stage 6, next:** record each approval and question (when it came, when and how it was settled) and plan-limit
+  readings over time, so how long things wait for you and how close you run to your limits can be shown later.
 - **Stage 7: MCP messaging** between agents.
 
 ## [0.4.0] - 2026-11-30

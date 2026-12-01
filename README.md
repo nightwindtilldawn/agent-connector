@@ -180,6 +180,7 @@ changed, the same way.
 | `app/` | The Electron app: window, tray, the waiting strip, the global shortcut (`shortcut.mjs`), and finding, starting and stopping the engine (`engine.mjs`) |
 | `web/` | The workbench page (React + Vite) |
 | `web/src/transcriptModel.ts`, `web/src/waiting.ts` | How a conversation is grouped, and what's waiting: no JSX, tested with plain Node |
+| `src/stats.ts`, `web/src/Stats.tsx`, `web/src/statsModel.ts` | Statistics: usage per period, session and model; the page and its arithmetic |
 | `web/src/update.ts`, `web/src/UpdateNotice.tsx` | "A new version is ready": noticing a newer build and reloading with drafts kept |
 
 ## Status
@@ -195,5 +196,6 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
   definition of what's waiting, the app (its own window and tray, starting or finding the engine), the waiting strip
   at the screen edge with its settings and a global shortcut (0.3.0), then working sessions, plan limits and
   finished turns in the strip (0.4.0). A draggable strip is planned (CHANGELOG.md).
-- [ ] Stage 6: statistics
+- [ ] Stage 6: statistics. In place: the Statistics page (token usage by day or hour, by agent, model, project and
+  session). Next: recording waits and plan-limit readings, to chart them later.
 - [ ] Stage 7: MCP messaging between agents
