@@ -205,6 +205,6 @@ What changed in each version, and what is planned next, is in [CHANGELOG.md](CHA
   at the screen edge with its settings and a global shortcut (0.3.0), then working sessions, plan limits and
   finished turns in the strip (0.4.0). A draggable strip is planned (CHANGELOG.md).
 - [x] Stage 6: statistics: the Statistics page (token usage by hour, day or week, by agent, model, project and
-  session, with an agent filter, custom ranges and data coverage). Recording waits and plan-limit readings is
+  session, with an agent filter, custom ranges and data coverage; 0.4.1). Recording waits and plan-limit readings is
   planned for later (CHANGELOG.md).
 - [ ] Stage 7: MCP messaging between agents
