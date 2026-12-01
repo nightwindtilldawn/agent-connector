@@ -92,6 +92,7 @@ export const grok: Agent = {
     for (const [name, m] of perModel) {
       const input = num(m.inputTokens);
       const read = num(m.cachedReadTokens ?? m.cacheReadTokens);
+      const write = num(m.cacheCreationTokens);
       if (read > input) continue; // not a shape the reference trusts
       const output = num(m.outputTokens);
       sink.event(
@@ -100,12 +101,14 @@ export const grok: Agent = {
           sessionId,
           model: name,
           at,
-          // Grok's input includes the cached part; the ledger keeps them apart.
-          input: input - read,
+          // Grok's input is the whole prompt (its totalTokens is input + output), so it
+          // includes cache reads and cache writes; the ledger keeps all three apart,
+          // as it does for Codex. Never below zero.
+          input: Math.max(0, input - read - write),
           output,
           reasoning: Math.min(num(m.reasoningTokens), output),
           cacheRead: read,
-          cacheWrite: num(m.cacheCreationTokens),
+          cacheWrite: write,
         },
         "replace",
       );

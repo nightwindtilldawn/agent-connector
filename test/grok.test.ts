@@ -83,6 +83,21 @@ test("a Grok CLI session reads with its title, folder, model and turn tokens", (
   const [again] = listSessions(db, new Map(), new Set());
   assert.equal(again.tokens.calls, 2);
   assert.equal(again.tokens.total, 65140 + 1010);
+
+  // Grok's totalTokens is input + output: its input holds cache writes as well as
+  // reads, so a turn that writes the cache adds exactly that, nothing twice.
+  appendFileSync(
+    updates,
+    userMsg("and the docs?", "p3") +
+      "\n" +
+      done("p3", "e-500", { inputTokens: 5000, outputTokens: 20, cachedReadTokens: 3000, cacheCreationTokens: 1500, totalTokens: 5020 }) +
+      "\n",
+  );
+  engine.poll();
+  const [third] = listSessions(db, new Map(), new Set());
+  assert.equal(third.tokens.total, 65140 + 1010 + 5020);
+  assert.equal(third.tokens.cacheWrite, 1500);
+  assert.equal(third.tokens.input, 22144 + 1000 + 500);
 });
 
 test("the conversation joins streamed chunks and keeps tool calls between them", () => {
