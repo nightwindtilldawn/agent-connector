@@ -43,11 +43,17 @@ export async function codexEnqueue(
   text: string,
   command?: string[],
   wake: (url: string) => void = openLink,
+  /**
+   * `messageId`: the id Codex records as the message's `client_id` (agent messaging passes its journal id, so
+   * delivery can be confirmed from Codex's own log). `mayWake: false`: don't ask the Codex app to wake a thread
+   * no app has open (agent senders never wake sessions).
+   */
+  opts: { messageId?: string; mayWake?: boolean } = {},
 ): Promise<{ messageId: string; woke: boolean } | { error: string }> {
   if (!UUID.test(thread)) return { error: "Not a Codex thread." };
   const exe = command ?? (codexExecutable() ? [codexExecutable()!] : null);
   if (!exe) return { error: "Codex isn't installed where Agent Connector can find it." };
-  const messageId = `agent-connector:${randomUUID()}`;
+  const messageId = opts.messageId ?? `agent-connector:${randomUUID()}`;
   const server = startJsonProcess(exe, ["app-server"], { env: { CODEX_HOME: config.codexHome } });
   try {
     const deadline = Date.now() + 20_000;
@@ -75,7 +81,7 @@ export async function codexEnqueue(
     server.close();
   }
   // Nobody has the thread open: ask the Codex app to wake it, so the queue runs.
-  const woke = !codexThreadOpen(thread);
+  const woke = opts.mayWake !== false && !codexThreadOpen(thread);
   if (woke) wake(`codex://threads/wake/${thread}`);
   return { messageId, woke };
 }

@@ -1,0 +1,124 @@
+// Codex (the desktop app) as a messaging participant (docs/stage-7-design.md
+// §5, §7.1).
+//
+// Identity, routing-level: one desktop process hosts every thread, so the
+// process tree can't tell threads apart. The thread comes from each MCP call's
+// `_meta` (where exactly is what milestone 1 finds out; the keys below are the
+// candidates) and is cross-checked: a Codex thread the ledger knows, a
+// conversation (not a reviewer thread or an archived chat), loaded in Codex now.
+//
+// Delivery: Codex's own queue (thread/queue/add). The journal id goes in as the
+// message's client id, and Codex writes it into the thread's log as
+// "client_id": that line is the evidence the message arrived, exact even when
+// two messages have the same text. Agent senders never wake a closed thread.
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import type { Db } from "../../db.ts";
+import { codexIsArchived, codexIsReviewer } from "../../agents/codex.ts";
+import { codexEnqueue, codexThreadOpen } from "../../agents/codex-send.ts";
+import { codexExecutable } from "../../agents/codex-hook-review.ts";
+import type { AgentIntegration, CallContext, Delivery, IdentityResolver } from "../integration.ts";
+import { trustOf, type IdentityEvidence } from "../principal.ts";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** `_meta` keys that may carry the thread id, in the order they're tried. */
+export const THREAD_META_KEYS = ["threadId", "thread_id", "codex/threadId", "conversationId", "conversation_id", "sessionId", "session_id"];
+
+/** The thread id in a call's `_meta`, and the key it was under; null when none is there. */
+export function threadFromMeta(meta: Record<string, unknown> | undefined): { thread: string; key: string } | null {
+  if (!meta) return null;
+  for (const key of THREAD_META_KEYS) {
+    const v = meta[key];
+    if (typeof v === "string" && UUID.test(v)) return { thread: v.toLowerCase(), key };
+  }
+  return null;
+}
+
+/** Whether the thread's log records `clientId` (Codex writes it as "client_id"). Reads the last `window` bytes. */
+export function logHasClientId(file: string, clientId: string, window = 8 * 1024 * 1024): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, "r");
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, window);
+    const buf = Buffer.alloc(length);
+    readSync(fd, buf, 0, length, size - length);
+    return buf.includes(`"client_id":"${clientId}"`);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+export const clientIdOf = (messageId: string) => `agent-connector:${messageId}`;
+
+export interface CodexDeps {
+  threadOpen?: (thread: string) => boolean;
+  canSend?: () => boolean;
+  enqueue?: typeof codexEnqueue;
+}
+
+function threadFile(db: Db, thread: string): string | null {
+  const row = db.prepare("SELECT file FROM sessions WHERE key = ?").get(`codex:${thread}`) as { file?: string } | undefined;
+  return row?.file ?? null;
+}
+
+export function codexIdentity(db: Db, deps: CodexDeps = {}): IdentityResolver {
+  const threadOpen = deps.threadOpen ?? codexThreadOpen;
+  return {
+    async resolve(context: CallContext) {
+      const found = threadFromMeta(context.meta);
+      if (!found) return { ok: false, reason: "The call didn't say which Codex thread it came from." };
+      const row = db.prepare("SELECT file, cwd FROM sessions WHERE key = ?").get(`codex:${found.thread}`) as { file?: string; cwd?: string } | undefined;
+      if (!row) return { ok: false, reason: "No such Codex thread." };
+      if (codexIsReviewer(row.file) || codexIsArchived(row.file)) return { ok: false, reason: "That Codex thread isn't a conversation." };
+      if (!threadOpen(found.thread)) return { ok: false, reason: "That Codex thread isn't open in Codex." };
+      const evidence: IdentityEvidence[] = [{ kind: "client-asserted", source: `mcp:_meta.${found.key}` }];
+      return {
+        ok: true,
+        principal: { kind: "agent-session", agent: "codex", sessionId: found.thread, workspace: row.cwd ?? null, evidence, trust: trustOf(evidence) },
+      };
+    },
+    stillMatches(principal, _anchor, context) {
+      return threadFromMeta(context.meta)?.thread === principal.sessionId;
+    },
+    // One relay may serve several threads: a grant per thread.
+    grantContextKey: (context) => `codex:${threadFromMeta(context.meta)?.thread ?? "none"}`,
+  };
+}
+
+export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
+  const threadOpen = deps.threadOpen ?? codexThreadOpen;
+  const canSend = deps.canSend ?? (() => codexExecutable() !== null);
+  const enqueue = deps.enqueue ?? codexEnqueue;
+  return {
+    availability(thread) {
+      if (!UUID.test(thread)) return { ok: false, reason: "Not a Codex thread." };
+      const file = threadFile(db, thread);
+      if (!file) return { ok: false, reason: "No such Codex thread." };
+      if (codexIsReviewer(file) || codexIsArchived(file)) return { ok: false, reason: "That Codex thread isn't a conversation." };
+      if (!canSend()) return { ok: false, reason: "Codex isn't installed where Agent Connector can find it." };
+      return { ok: true, needsWake: !threadOpen(thread) };
+    },
+    async dispatch(thread, message) {
+      const sent = await enqueue(thread, message.text, undefined, undefined, { messageId: clientIdOf(message.id), mayWake: false });
+      if ("messageId" in sent) return { state: "queued", receipt: sent.messageId };
+      // The request went out but no clear answer came back: Codex may have queued it.
+      if (/didn't answer|unclear/i.test(sent.error)) return { state: "uncertain", reason: sent.error };
+      return { state: "refused", reason: sent.error };
+    },
+    observe(thread, message) {
+      const file = threadFile(db, thread);
+      if (!file) return "unknown";
+      if (logHasClientId(file, message.receipt ?? clientIdOf(message.id))) return "observed";
+      // Without Codex's acknowledgement (the receipt) nothing shows it was queued: not yet in the log isn't evidence.
+      return message.receipt ? "pending" : "unknown";
+    },
+  };
+}
+
+export const codexIntegration = (db: Db, deps?: CodexDeps): AgentIntegration => ({
+  id: "codex",
+  identity: codexIdentity(db, deps),
+  delivery: codexDelivery(db, deps),
+});

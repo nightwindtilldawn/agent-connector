@@ -28,12 +28,17 @@
     "dsh-plugin:install": "node src/dsh-plugin-install.ts install",
     "dsh-plugin:remove": "node src/dsh-plugin-install.ts remove",
     "antigravity:install": "node src/antigravity-install.ts install",
+    "relay:install": "node src/relay-install.ts install",
+    "relay:remove": "node src/relay-install.ts remove",
+    "relay:status": "node src/relay-install.ts status",
     "antigravity:remove": "node src/antigravity-install.ts remove",
     "dsh-plugin:status": "node src/dsh-plugin-install.ts status"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

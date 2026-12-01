@@ -29,6 +29,7 @@ import { antigravityDb } from "./agents/antigravity.ts";
 import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { CodexOutbox } from "./agents/codex-send.ts";
+import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
 import { turnChangesOf } from "./turn-changes.ts";
 import { codexIsReviewer } from "./agents/codex.ts";
 
@@ -139,9 +140,11 @@ export interface ServerOptions {
   antigravityChannel?: ClaudeChannel;
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
+  /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
+  messaging?: Omit<AgentApiDeps, "readBody" | "json">;
 }
 
-export function startServer({ db, engine, requests, webDir, dataDir, port, channel, deepseekChannel, antigravityChannel, quotas }: ServerOptions) {
+export function startServer({ db, engine, requests, webDir, dataDir, port, channel, deepseekChannel, antigravityChannel, quotas, messaging }: ServerOptions) {
   // Each agent with a plugin to take replies, by the prefix of its sessions' keys.
   const channels: Record<string, ClaudeChannel | undefined> = { claude: channel, deepseek: deepseekChannel, antigravity: antigravityChannel };
   const channelFor = (key: string) => {
@@ -164,6 +167,12 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
   };
   engine.on("change", notify);
   requests.on("change", notify);
+  // Typed lifecycle events (message-event/1) for subscribers that react to them; existing views keep `change`.
+  messaging?.messenger.on("message", (event) => {
+    const data = JSON.stringify(event);
+    for (const res of streams) res.write(`event: domain\ndata: ${data}\n\n`);
+    notify();
+  });
   quotas?.on("change", notify);
   // Grok Bot's cache is read directly, not by the engine: say when it changes.
   let botSig: string | undefined;
@@ -227,6 +236,10 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
     const path = url.pathname;
     const method = req.method ?? "GET";
     try {
+      // Relays use the agent API with their own key and grants; it never accepts or needs the workbench token.
+      if (messaging && path.startsWith("/api/v1/agent/")) {
+        if (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json })) return;
+      }
       if (path.startsWith("/api/") && method !== "GET" && req.headers["x-agent-connector"] !== token) {
         return json(res, 403, { error: "missing or wrong key" });
       }
@@ -234,6 +247,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
       // --- reading ---
       if (method === "GET") {
         if (path === "/api/token") return json(res, 200, { token });
+        if (messaging && path === "/api/v1/messages" && (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))) return;
         if (path === "/api/sessions") {
           return json(res, 200, listSessions(db, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable));
         }
@@ -344,6 +358,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
           console.log(`[open] ${link.split("?")[0]} for ${key.slice(0, 24)}`);
           return json(res, 200, { ok: true });
         }
+        if (messaging && path === "/api/v1/dev/messages" && (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))) return;
         const reply = /^\/api\/sessions\/([^/]+)\/reply$/.exec(path);
         if (reply) {
           const key = decodeURIComponent(reply[1]);

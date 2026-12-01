@@ -26,6 +26,13 @@ import { codexQuota } from "./agents/codex-quota.ts";
 import { grokQuota } from "./agents/grok-quota.ts";
 import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
+import { Integrations } from "./messaging/integration.ts";
+import { claudeIntegration } from "./messaging/integrations/claude.ts";
+import { codexIntegration } from "./messaging/integrations/codex.ts";
+import { Grants } from "./messaging/grants.ts";
+import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
+import { Messenger } from "./messaging/messenger.ts";
+import { ensureAgentKey } from "./messaging/agent-key.ts";
 
 logToFile(config.dataDir);
 const db = openDb(join(config.dataDir, "ledger.db"));
@@ -35,6 +42,14 @@ const requests = new Requests();
 const channel = new ClaudeChannel(channelDir());
 const deepseekChannel = new ClaudeChannel(dshChannelDir());
 const antigravityChannel = new AntigravityChannel(join(config.dataDir, "antigravity-channel"), 60_000);
+// Agent messaging (Stage 7). The agents that take part, each with the capabilities it has; adding one is a
+// module and a line here (docs/stage-7-design.md §7).
+const integrations = new Integrations().register(claudeIntegration(channel)).register(codexIntegration(db));
+const messenger = new Messenger(db, integrations);
+const tools = new AgentTools().register(whoamiTool);
+const grants = new Grants();
+const agentKey = ensureAgentKey(config.dataDir);
+const messaging = { integrations, grants, tools, messenger, agentKey: () => agentKey };
 const quotas = new Quotas(
   [claudeQuota(), codexQuota(), grokQuota(), grokBotQuota(), deepseekQuota(), antigravityQuota(join(config.dataDir, "antigravity-channel"))],
   config.dataDir,
@@ -42,7 +57,19 @@ const quotas = new Quotas(
 
 // The port first: an engine that can't have it (one is already running) stops
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
-const server = startServer({ db, engine, requests, webDir, dataDir: config.dataDir, port: config.port, channel, deepseekChannel, antigravityChannel, quotas });
+const server = startServer({
+  db,
+  engine,
+  requests,
+  webDir,
+  dataDir: config.dataDir,
+  port: config.port,
+  channel,
+  deepseekChannel,
+  antigravityChannel,
+  quotas,
+  messaging,
+});
 server.on("error", (error: any) => {
   if (error.code !== "EADDRINUSE") console.error(error);
   else {
@@ -100,6 +127,11 @@ function begin() {
   const read = engine.poll();
   console.log(`[engine] ${found} new files, ${read} read in ${Date.now() - t0} ms`);
   setInterval(() => engine.poll(), config.pollMs);
+  // The delivery follower: settles messages from the recipients' own evidence; at start it reconciles
+  // whatever a previous run left unsettled, never resending (docs/stage-7-design.md §7.6).
+  const followed = messenger.follow();
+  if (followed) console.log(`[messages] reconciled ${followed} message(s) left from before`);
+  setInterval(() => messenger.follow(), 3000).unref();
   // Antigravity's usage isn't in log lines: copied from its conversation files when they change.
   const antigravityRead = new Map<string, string>();
   const readAntigravity = () => {

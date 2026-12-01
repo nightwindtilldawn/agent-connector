@@ -58,16 +58,16 @@ export class ClaudeChannel {
     return this.reachable(now).has(id);
   }
 
-  /** Leaves words for a session. Returns the prompt id, or an error message. */
-  leave(sessionId: string, text: string): { id: string } | { error: string } {
+  /** Leaves words for a session. Returns the prompt id (`id` when given, e.g. a messaging journal id), or an error message. */
+  leave(sessionId: string, text: string, id: string = randomUUID()): { id: string } | { error: string } {
     const words = text.trim();
     if (!validId(sessionId)) return { error: "Not a session id." };
+    if (!validId(id)) return { error: "Not a prompt id." };
     if (!words) return { error: "Nothing to send." };
     if (words.startsWith("/")) return { error: "Slash commands can't be sent from here; type them in the terminal." };
     if (!this.canReach(sessionId)) {
       return { error: "This session isn't reachable: it isn't running, or the Agent Connector plugin isn't loaded in it." };
     }
-    const id = randomUUID();
     const folder = join(this.dir, "prompts", sessionId);
     mkdirSync(folder, { recursive: true });
     const at = Date.now();

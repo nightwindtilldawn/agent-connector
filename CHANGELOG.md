@@ -11,6 +11,26 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **Stage 7, milestone 1: agent identity and reliable delivery** (`docs/stage-7-design.md`). The groundwork for
+  agents messaging each other, checked on the real clients:
+  - **An MCP relay** (`src/relay/relay.ts`, the official SDK, used there only) that Claude Code (through the
+    plugin) and Codex (through `~/.codex/config.toml`) start: `npm run relay:install | relay:remove |
+    relay:status`. It offers one tool for now, `whoami`, which shows how Agent Connector identifies the session.
+  - **Identity from evidence, with a trust level.** Claude Code is *corroborated*: the engine maps the relay's
+    connection to its process, climbs to Claude Code and reads its session registry (so it follows `/clear`);
+    Codex is *routing*: the thread its calls name, cross-checked. Relays bind with a separate agent key and get
+    expiring grants for one session; they never hold the workbench token, and rebind by themselves after an
+    engine restart.
+  - **Delivery that survives a crash.** A message is journaled (ledger schema version 2, with versioned
+    migrations from now on) before it's handed over, then followed with the recipient's own evidence (Codex's
+    logged message id; the Claude plugin's delivery marks). After a restart the engine reconciles what wasn't
+    settled and never resends: tested live by stopping the engine mid-handoff.
+  - Messages arrive framed (a header naming the sender, a preamble, markers the text can't break out of), and
+    lifecycle events go out on the live stream as their own event type. Agents can't message each other yet
+    (milestone 4); a workbench-only test route sends from the user for verification.
+
 ### Fixed
 
 - **Copy buttons did nothing in the app.** The app refuses every permission a page asks for (camera,
