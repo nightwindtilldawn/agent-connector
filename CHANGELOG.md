@@ -11,6 +11,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Grok CLI cache writes would have been counted twice.** Grok's `inputTokens` is the whole prompt (its
+  `totalTokens` is input plus output), so it holds cache writes as well as cache reads, but only the reads were
+  taken out of input. Now both are, as for Codex, so a Grok session's total matches Grok's own. Grok has
+  reported no cache writes so far, so no recorded totals change. Checked against the real logs before Stage 6's
+  statistics: Claude Code and Codex already kept the parts apart, and DeepSeek Harness's `inputTokens` already
+  leaves out cache reads (its `totalTokens` is input plus output plus cache reads), so nothing changes there.
+  Tested in `test/grok.test.ts`.
+
 ### Planned
 
 - **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
