@@ -16,6 +16,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { dataDirOf, findNode, runningEngine, startEngine, stopEngine } from "./engine.mjs";
 import { Shortcut } from "./shortcut.mjs";
+import { savedTheme, themeName, titleBarOptions } from "./titlebar.mjs";
 
 const projectDir = resolve(import.meta.dirname, "..");
 const dataDir = dataDirOf();
@@ -126,7 +127,16 @@ function main() {
     web.on("did-fail-load", (_event, code, description, url) => console.error(`[app] couldn't load ${url}: ${description} (${code})`));
   }
 
+  /** The theme the window last showed (app/titlebar.mjs), kept so it opens in it. */
+  const themeFile = () => join(app.getPath("userData"), "window-theme.json");
+  let windowTheme = null;
+
   function createWindow() {
+    let saved = "";
+    try {
+      saved = readFileSync(themeFile(), "utf8");
+    } catch {} // first start: follow Windows until the page says
+    windowTheme = savedTheme(saved, nativeTheme.shouldUseDarkColors ? "dark" : "light");
     win = new BrowserWindow({
       title: NAME,
       width: 1400,
@@ -134,7 +144,10 @@ function main() {
       minWidth: 720,
       minHeight: 480,
       show: false,
-      autoHideMenuBar: true,
+      // The top bar is the title bar: Windows draws its own controls over it (app/titlebar.mjs).
+      ...titleBarOptions(windowTheme),
+      // The menu's shortcuts (reload, developer tools, zoom) stay; its bar never shows, not even on Alt.
+      autoHideMenuBar: false,
       icon: join(import.meta.dirname, "tray@2x.png"),
       webPreferences: {
         sandbox: true,
@@ -286,6 +299,20 @@ function main() {
   }
 
   const fromWorkbench = (event) => !!win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame;
+  // The page's theme (light or dark, System already resolved): the title bar's controls follow it at once.
+  ipcMain.on("theme:set", (event, value) => {
+    const theme = themeName(value);
+    if (!fromWorkbench(event) || !theme || !win || win.isDestroyed() || theme === windowTheme) return;
+    windowTheme = theme;
+    const options = titleBarOptions(theme);
+    win.setTitleBarOverlay(options.titleBarOverlay);
+    win.setBackgroundColor(options.backgroundColor);
+    try {
+      writeFileSync(themeFile(), JSON.stringify({ theme }));
+    } catch (error) {
+      console.error(`[app] couldn't save the window's theme: ${error.message}`);
+    }
+  });
   ipcMain.handle("shortcut:get", (event) => (fromWorkbench(event) && shortcut ? shortcut.status() : null));
   ipcMain.handle("shortcut:set", (event, accelerator) => {
     if (!fromWorkbench(event) || !shortcut) return null;

@@ -177,10 +177,11 @@ changed, the same way.
 | `src/queries.ts`, `src/server.ts` | The API the page uses and the local server (127.0.0.1 only) |
 | `src/server-file.ts` | `server.json`: how hooks and plugins find the engine; only the engine that wrote it removes it |
 | `src/log-once.ts`, `src/log-file.ts` | Logging a repeating failure once; copying the engine's output to `engine.log` |
-| `app/` | The Electron app: window, tray, the waiting strip, the global shortcut (`shortcut.mjs`), and finding, starting and stopping the engine (`engine.mjs`) |
+| `app/` | The Electron app: window, tray, the waiting strip, the global shortcut (`shortcut.mjs`), the window's title bar (`titlebar.mjs`), and finding, starting and stopping the engine (`engine.mjs`) |
 | `web/` | The workbench page (React + Vite) |
 | `web/src/transcriptModel.ts`, `web/src/waiting.ts` | How a conversation is grouped, and what's waiting: no JSX, tested with plain Node |
 | `src/stats.ts`, `web/src/Stats.tsx`, `web/src/statsModel.ts` | Statistics: usage per period, session and model; the page and its arithmetic |
+| `web/src/titlebar.ts` | The top bar as the window's title bar in the app, and which usage rings fit before "+N" |
 | `web/src/update.ts`, `web/src/UpdateNotice.tsx` | "A new version is ready": noticing a newer build and reloading with drafts kept |
 
 ## Status

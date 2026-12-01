@@ -13,6 +13,33 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **One title bar in the app.** The workbench window no longer has Windows' white title bar above its own top bar:
+  the top bar is the title bar. Windows still draws its own minimize, maximize and close (Electron's Window
+  Controls Overlay, `titleBarStyle: "hidden"`), coloured like the top bar and following the theme at once (Light,
+  Dark, or System as Windows changes); the page tells the app only "light" or "dark", and the app takes the
+  colours from its own table (`app/titlebar.mjs`). The window opens in the last theme it showed, with no flash of
+  the other. The bar is 48px (Windows' controls 47px, the one height both share, set in `app/titlebar.mjs` and read back
+  by the page), "Agent Connector" once, everything on it centred on one line; its empty space moves the window, and the buttons, rings,
+  their cards and the attention chips stay clickable. Room for the controls comes from the browser's own measure
+  of where they are, not a fixed padding. When the bar is narrow, the usage rings that don't fit go under a
+  **+N** button that lists them with their cards; the waiting and warning chips and the buttons always stay, and
+  nothing wraps. The menu bar no longer shows on Alt; its shortcuts (reload, developer tools, zoom) stay. In a
+  plain browser the top bar is as before. Only the workbench window changes: the strip and the tray don't.
+  Tested with plain Node (`test/titlebar.test.ts`), and in the real app (a second copy with its own data):
+  light, dark, theme switched while running, System, maximized, the narrowest width with "+N" open and a request
+  waiting, and the browser.
+  - **Polish and room for more providers.** In the title bar every action is a 28px target with the same hover,
+    the divider before the rings is a short 22px line, and the rings sit a little closer (10px). Nothing in the
+    bar knows how many providers there are or how wide they draw: the rings, the gap between them and "+N" are
+    measured as drawn, a ring not drawn yet counts as the average one, and at least 48px of empty bar is kept so
+    the window can always be dragged. The "+N" list adds a column instead of running off the window, and a ring
+    low in it opens its card upward. Checked in the real app with 5, 11 and 19 providers (simulated, including
+    agents it has never heard of) at wide, medium and the narrowest widths, in light and dark: no wrapping, no
+    overlap with the controls, every card inside the window.
+  - Measured in the real app at 100%, 125%, 150% (this screen) and 200% scaling: the bar is 48px and the controls
+    47px every time, and the name, Statistics, Settings, the divider and the rings are centred with the controls
+    to within 0.2px.
+
 - **Statistics** (Stage 6). A page in the workbench (the chart button beside Settings, or `?view=stats`) with token
   usage for Today (by hour) or the last 7, 30 or 90 days (by day), cut at local midnight, so a day the clocks change
   is 23 or 25 hours long.
