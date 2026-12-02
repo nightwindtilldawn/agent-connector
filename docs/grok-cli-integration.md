@@ -287,15 +287,26 @@ M2 supplies the authenticated workbench boundary and separate engine agent crede
 `0dcc175`, security fixes `8b79af7`). The Grok installer adds an installation credential for the loopback
 listener. The relay uses the shared M2 agent API and session grants when forwarding calls.
 
-Review these shared integration points when Stage 7 advances:
+### Ownership and rebase gate
 
-- In `src/main.ts`, preserve the integration and tool registrations from both branches and the relay's
-  startup and shutdown hooks. The Grok integration registers identity only.
-- In `agent-api.ts` and `integration.ts`, preserve awaited identity revalidation and the persistent
-  denial check on both bind and invoke. Reconcile any upstream changes to grant issuance and bind limits.
-- In `messenger.ts`, preserve the return-channel check when introducing send authorization and budgets.
-  Availability alone cannot authorize a reply. Review shared relay tool registration and the overlapping
-  messaging tests when new MCP tools land.
+Claude Code owns persistent revocation, grants, identity contracts, per-call eligibility, project identity,
+and authorization. Shared core edits on the Grok branch are paused. The Grok integration owns the HTTP MCP
+transport, Grok adapter, installation credential lifecycle, and integration tests.
+
+After Milestone 2 merges, retain a reference to the verified implementation at `77840f9` before rebasing
+onto the merged core. Use the following checks to reconcile the existing commits:
+
+- Replace overlapping session-denial storage, bind and invoke checks, and identity contract changes with
+  the shared equivalents. Verify that explicit denial survives restart and prevents automatic rebinding.
+- Connect the adapter's registry, process and workspace evidence to the shared per-call eligibility contract.
+  Confirm how the core resolves project identity from that evidence and accepts a routing-trust principal.
+  Record any missing hook or incompatible contract here for Claude Code to resolve.
+- Retain the supervised HTTP listener, installation credential checks, shared forwarding path and the Grok
+  integration registration. Port the isolation, expiry, revocation, retry and transport regression tests to
+  the merged interfaces and rerun the two-session binding check after rebasing.
+- Coordinate the generic return-channel check in the existing `messenger.ts` diff with Claude Code for
+  Milestone 3. The Grok adapter declares its sender-only capabilities. Milestone 3 owns the decision about
+  whether a sender has an authorized return channel and the ordering before dispatch and budget reservation.
 
 Once the shared send tool, authorization and budgets are available, use disposable sessions to verify an
 authorized one-way send through Grok and confirm delivery from recipient-side evidence. Verify that a
