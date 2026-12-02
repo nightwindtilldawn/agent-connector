@@ -25,7 +25,7 @@ import type { AgentAccess } from "./access.ts";
 import { AuditLog } from "./audit.ts";
 import { type Exchange, Exchanges } from "./exchanges.ts";
 import { frame } from "./framing.ts";
-import { type DispatchFacts, type Guard, type GuardDeps, runGuards, STAGE7_GUARDS } from "./guards.ts";
+import { type DispatchFacts, type Guard, type GuardDeps, identifiedSender, runGuards, STAGE7_GUARDS } from "./guards.ts";
 import { type DispatchResult, type Eligibility, type Integrations, isUnavailable, type Observation, type Unavailable } from "./integration.ts";
 import { Journal, type JournalMessage, type MessageState, newMessageId } from "./journal.ts";
 import { exchangeBudget, type Limiter, sessionRate } from "./limiters.ts";
@@ -111,8 +111,16 @@ const unavailableResult = (u: Unavailable): SendResult => ({
   unavailable: true,
   ...(u.retryAfterMs ? { retryAfterMs: u.retryAfterMs } : {}),
 });
+/** Longest idempotency key kept. */
+const MAX_KEY_LENGTH = 200;
+const AGENT_ID = /^[\w-]{1,40}$/;
+const SESSION_ID = /^[\w.:-]{1,128}$/;
 const isEndpoint = (v: unknown): v is Endpoint =>
-  !!v && typeof (v as Endpoint).agent === "string" && typeof (v as Endpoint).sessionId === "string" && !!(v as Endpoint).agent && !!(v as Endpoint).sessionId;
+  !!v &&
+  typeof (v as Endpoint).agent === "string" &&
+  typeof (v as Endpoint).sessionId === "string" &&
+  AGENT_ID.test((v as Endpoint).agent) &&
+  SESSION_ID.test((v as Endpoint).sessionId);
 
 /** What the transaction decided. */
 /**
@@ -258,8 +266,26 @@ export class Messenger extends EventEmitter {
   }
 
   async send(req: SendRequest, now = Date.now()): Promise<SendResult> {
-    if (typeof req.presenter !== "string" || !req.presenter || typeof req.idempotencyKey !== "string" || !req.idempotencyKey)
-      return { id: null, state: "denied", reason: "The request has no idempotency key." };
+    // Malformed or unidentified requests are refused before anything is read or written: only an identified sender
+    // (an agent session with the tool's trust and unrevoked access, or the user) can make the journal keep anything.
+    const refuse = (reason: string): SendResult => ({ id: null, state: "denied", reason });
+    if (typeof req.idempotencyKey !== "string" || !req.idempotencyKey || req.idempotencyKey.length > MAX_KEY_LENGTH)
+      return refuse("The request has no valid idempotency key.");
+    if (req.from?.kind === "agent-session") {
+      // Idempotency keys are the sender's own: a session can't present (or read back) another's requests.
+      if (req.presenter !== `${req.from.agent}:${req.from.sessionId}`) return refuse("The request doesn't come from the session it names.");
+    } else if (req.from?.kind === "user") {
+      if (req.presenter !== "user") return refuse("The request doesn't come from the session it names.");
+    } else return refuse("The sender isn't identified.");
+    const identity = identifiedSender.check(
+      this.facts({ from: req.from, to: { agent: "", sessionId: "" }, text: "", replyTo: null, requireReply: false }, null, {
+        requiredTrust: req.requiredTrust,
+        now,
+        policy: this.currentPolicy(),
+      }),
+      this.deps,
+    );
+    if (identity.kind === "deny") return refuse(identity.reason);
 
     // 0. Idempotency before anything else.
     const known = this.journal.byIdempotencyKey(req.presenter, req.idempotencyKey);
@@ -269,7 +295,7 @@ export class Messenger extends EventEmitter {
     const parent = replyTo ? this.journal.get(replyTo) : undefined;
     let to = req.to ?? null;
     if (!to && parent && parent.from.kind === "agent-session") to = { agent: parent.from.agent, sessionId: parent.from.sessionId };
-    if (!isEndpoint(to)) return { id: null, state: "denied", reason: "Name the recipient." };
+    if (!isEndpoint(to)) return refuse("Name the recipient as an agent and a session id.");
     to = { agent: to.agent, sessionId: to.sessionId };
 
     // A reply to a parent that's only queued: look for the recipient's runtime evidence first (§7.4).
@@ -328,7 +354,11 @@ export class Messenger extends EventEmitter {
         this.audit.record(req.from, "send", id, "denied", why, now);
         return { message: m, changed: true };
       };
-      if (verdict.kind === "deny") return denied(verdict.reason, `${verdict.guard}: ${verdict.reason}`);
+      if (verdict.kind === "deny") {
+        // The sender's identity or access stopped holding since the check above: nothing is written.
+        if (verdict.guard === "identified-sender") return { forNow: { id: null, state: "denied", reason: verdict.reason } };
+        return denied(verdict.reason, `${verdict.guard}: ${verdict.detail ?? verdict.reason}`);
+      }
       if (verdict.kind === "hold") {
         // At most one message per sender and recipient waits for the user: no pile of approval cards.
         if (req.from.kind === "agent-session" && this.journal.heldBetween(req.from, to)) {
@@ -440,8 +470,8 @@ export class Messenger extends EventEmitter {
       });
       const verdict = runGuards(this.guards, facts, this.deps);
       if (verdict.kind === "deny") {
-        this.journal.setState(id, "denied", { reason: verdict.reason, from: ["held"] }, now);
-        this.audit.record(user, "release", id, "denied", `${verdict.guard}: ${verdict.reason}`, now);
+        this.journal.setState(id, "denied", { reason: verdict.reason, clearText: true, from: ["held"] }, now);
+        this.audit.record(user, "release", id, "denied", `${verdict.guard}: ${verdict.detail ?? verdict.reason}`, now);
         return { message: this.journal.get(id)!, changed: true };
       }
       if (verdict.kind === "hold") return { message: m, changed: false }; // still waiting on something only the user can give
@@ -452,7 +482,7 @@ export class Messenger extends EventEmitter {
         this.audit.record(user, "release", id, "accepted", null, now);
       });
       if (refused) {
-        this.journal.setState(id, "denied", { reason: refused, from: ["held"] }, now);
+        this.journal.setState(id, "denied", { reason: refused, clearText: true, from: ["held"] }, now);
         this.audit.record(user, "release", id, "denied", refused, now);
       }
       return { message: this.journal.get(id)!, changed: true, capped: refused ? undefined : this.cappedAfter(m.exchangeId, before) };
@@ -464,7 +494,7 @@ export class Messenger extends EventEmitter {
   /** The user declines a held message. */
   decline(id: string, now = Date.now()): SendResult {
     const reason = "The user declined this message.";
-    if (this.journal.setState(id, "denied", { reason, from: ["held"] }, now)) {
+    if (this.journal.setState(id, "denied", { reason, clearText: true, from: ["held"] }, now)) {
       this.audit.record({ kind: "user" }, "release", id, "denied", reason, now);
       this.emitState(this.journal.get(id)!);
     }
@@ -474,7 +504,7 @@ export class Messenger extends EventEmitter {
 
   private expire(m: JournalMessage, now: number) {
     const reason = "The user didn't decide before this message expired. It wasn't sent.";
-    if (this.journal.setState(m.id, "expired", { reason, from: ["held"] }, now)) {
+    if (this.journal.setState(m.id, "expired", { reason, clearText: true, from: ["held"] }, now)) {
       this.audit.record({ kind: "system", component: "messenger" }, "expire", m.id, "expired", null, now);
       this.emitState(this.journal.get(m.id)!);
     }

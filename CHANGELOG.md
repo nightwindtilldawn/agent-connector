@@ -28,7 +28,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     the transaction; when one refuses, every reservation is rolled back.
   - **What an agent can make Agent Connector record is bounded** (from the independent review): a denied request
     keeps its reason but never its text, only one message per sender and recipient waits for approval at a time,
-    and a session's requests of any outcome are capped per minute.
+    and a session's requests of any outcome are capped per minute. A held message that ends unsent drops its text.
+  - **Only an identified sender gets anything recorded:** an unidentified, under-trusted, revoked or mismatched
+    caller, or a malformed request, is refused before anything is written; a session can only present, and read
+    back, its own requests.
+  - **Project isolation in refusals:** a sender can't tell a session that doesn't exist from one that's hidden,
+    revoked, closed or in a project it can't reach; the precise cause is kept in the user's audit log only.
   - **Exchanges and participants;** the user's Stop and Extend; **held messages** that the user approves (the
     whole check runs again, so a revocation since still denies it), declines, or that expire.
   - **Genuine replies by runtime evidence:** a reply is accepted only to a message its recipient's runtime

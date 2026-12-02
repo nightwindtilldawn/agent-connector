@@ -267,7 +267,7 @@ capability, not a level.
 | HTTP hosting vs "SDK in the relay only" | stage-7-design §4 | for the user (§5.1) |
 | "Grok Build" naming | Grok's docs vs the user's distinction | for the user (§2) |
 | Grok CLI version: stage-7-design §5 checked 1.0.92; investigation used 1.0.98 | stage-7-design §5 | noted; §5's table describes 1.0.92 |
-| The return-channel rule is new for every sender | stage-7-design §7.5 | added there as a proposed guard, defined here |
+| The return-channel rule is new for every sender | stage-7-design §7.5 | approved; built in the core in milestone 3 (PR #36), contract in stage-7-design §15 |
 
 ## 11. Next actions
 

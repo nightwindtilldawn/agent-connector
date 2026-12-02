@@ -17,7 +17,12 @@ import type { MessagingPolicy } from "./policy.ts";
 import { type AgentSessionPrincipal, meetsTrust, type Principal, sessionKey, type TrustLevel } from "./principal.ts";
 import type { Projects } from "./projects.ts";
 
-export type Verdict = { kind: "allow" } | { kind: "deny"; reason: string } | { kind: "hold"; reason: string };
+/**
+ * A deny's `reason` is what the sender is told (and the journal keeps); `detail`, when given, is the precise cause,
+ * kept only in the user's audit log. Guards about the recipient use it so a sender can't tell a session that doesn't
+ * exist from one that's hidden, revoked, closed or in a project it can't reach (project isolation).
+ */
+export type Verdict = { kind: "allow" } | { kind: "deny"; reason: string; detail?: string } | { kind: "hold"; reason: string };
 
 /** What a guard decides on: the request, the policy and the facts gathered for it. */
 export interface DispatchFacts {
@@ -55,7 +60,9 @@ export interface Guard {
 }
 
 const allow: Verdict = { kind: "allow" };
-const deny = (reason: string): Verdict => ({ kind: "deny", reason });
+const deny = (reason: string, detail?: string): Verdict => ({ kind: "deny", reason, ...(detail ? { detail } : {}) });
+/** For anything about a session the sender may not be able to reach. */
+const unreachable = (detail: string) => deny("That session isn't one this session can reach.", detail);
 const hold = (reason: string): Verdict => ({ kind: "hold", reason });
 const agentSender = (p: Principal): p is AgentSessionPrincipal => p.kind === "agent-session";
 const same = (a: { agent: string; sessionId: string }, b: { agent: string; sessionId: string }) => sessionKey(a) === sessionKey(b);
@@ -96,8 +103,8 @@ export const recipientVisible: Guard = {
   id: "recipient-visible",
   kind: "enforced",
   check(f, deps) {
-    if (!f.recipient) return deny(`${f.to.agent} sessions can't receive messages.`);
-    if (!f.recipient.ok) return deny(f.recipient.reason);
+    if (!f.recipient) return unreachable(`${f.to.agent} sessions can't receive messages.`);
+    if (!f.recipient.ok) return unreachable(f.recipient.reason);
     const principal = {
       kind: "agent-session" as const,
       agent: f.to.agent,
@@ -107,7 +114,7 @@ export const recipientVisible: Guard = {
       trust: "routing" as const,
     };
     const access = deps.access.check(principal, f.to.agent);
-    return access.ok ? allow : deny("The recipient's access to Agent Connector is revoked.");
+    return access.ok ? allow : unreachable("The recipient's access to Agent Connector is revoked.");
   },
 };
 
@@ -137,10 +144,11 @@ export const projectAuthorization: Guard = {
     const from = deps.projects.place(f.from.workspace)?.project ?? null;
     const to = deps.projects.place(session?.workspace)?.project ?? null;
     if (!from) return deny("The sending session isn't in a project, so it has no one to message.");
-    if (!to) return deny("The recipient isn't in a project.");
+    if (!to) return unreachable("The recipient isn't in a project.");
     if (deps.projects.reaches(from, to)) return allow;
     if (f.replyTo && deps.projects.repliesReach(from, to)) return allow;
-    return deny(f.replyTo ? "Replies between these projects aren't allowed." : "This project isn't allowed to message the recipient's project.");
+    // A reply answers a message this session received, so naming the rule reveals nothing new.
+    return f.replyTo ? deny("Replies between these projects aren't allowed.") : unreachable("This project isn't allowed to message the recipient's project.");
   },
 };
 
@@ -154,9 +162,10 @@ export const exchangeOpen: Guard = {
   check(f, deps) {
     if (!f.replyTo) return allow;
     const parent = parentOf(f, deps);
-    if (!parent) return deny("The message being answered doesn't exist.");
+    if (!parent) return deny("There's no message with that id that this session can answer.", "The message being answered doesn't exist.");
     const caller = agentSender(f.from) ? f.from : null;
-    if (!caller || !same(parent.to, caller)) return deny("Only the session a message was sent to can reply to it.");
+    if (!caller || !same(parent.to, caller))
+      return deny("There's no message with that id that this session can answer.", "Only the session a message was sent to can reply to it.");
     if (parent.from.kind !== "agent-session" || !same(parent.from, f.to)) return deny("A reply goes to the session that sent the message.");
     if (parent.state !== "observed") return deny("The message being answered hasn't been confirmed as delivered, so it can't be answered yet.");
     const exchange = deps.exchanges.get(parent.exchangeId);
@@ -224,8 +233,8 @@ export const STAGE7_GUARDS: readonly Guard[] = [
   enabled,
   notSelf,
   recipientVisible,
+  projectAuthorization, // before availability: nothing about an unreachable session is revealed
   recipientAvailable,
-  projectAuthorization,
   exchangeOpen,
   content,
   returnChannel,

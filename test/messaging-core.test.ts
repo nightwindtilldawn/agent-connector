@@ -140,6 +140,14 @@ function setup(policy: Partial<MessagingPolicy> = {}, extra: AgentIntegration[] 
   };
 }
 
+/** The sender is told only that the session is out of reach; the user's audit log keeps the precise cause. */
+function unreachable(t: ReturnType<typeof setup>, r: { id: string | null; reason?: string }, detail: RegExp) {
+  assert.equal(r.reason, "That session isn't one this session can reach.");
+  const entry = t.messenger.audit.recent(500).find((e) => e.subject === r.id);
+  assert.ok(entry, "audited");
+  assert.match(entry.reason!, detail);
+}
+
 const A1 = who("alpha", "a1", P1);
 const A2 = who("alpha", "a2", P1);
 const A9 = who("alpha", "a9", LOOSE);
@@ -187,17 +195,18 @@ test("messenger: denials are journaled with their reason: itself, no delivery, u
   const closed = fakeAgent("closed", { c1: P1 }, { available: false });
   const small = fakeAgent("small", { m1: P1 }, { maxChars: 10 });
   const t = setup({ maxChars: 20 }, [sleepy.integration, closed.integration, small.integration]);
-  const reason = async (to: { agent: string; sessionId: string }, text: unknown) => {
+  const deniedTo = async (to: { agent: string; sessionId: string }, text: unknown) => {
     const r = await t.send(A1, to, text as string);
     assert.equal(r.state, "denied");
     assert.ok(r.id, "a denial is journaled");
-    return r.reason!;
+    return r;
   };
+  const reason = async (to: { agent: string; sessionId: string }, text: unknown) => (await deniedTo(to, text)).reason!;
   assert.match(await reason(toA1, "hi"), /itself/);
-  assert.match(await reason({ agent: "nobody", sessionId: "x" }, "hi"), /can't receive/);
+  unreachable(t, await deniedTo({ agent: "nobody", sessionId: "x" }, "hi"), /can't receive/);
   assert.match(await reason({ agent: "closed", sessionId: "c1" }, "hi"), /closed/);
   assert.match(await reason({ agent: "sleepy", sessionId: "s1" }, "hi"), /don't wake/);
-  assert.match(await reason({ agent: "beta", sessionId: "nope" }, "hi"), /No such session/);
+  unreachable(t, await deniedTo({ agent: "beta", sessionId: "nope" }, "hi"), /No such session/);
   assert.match(await reason({ agent: "small", sessionId: "m1" }, "x".repeat(11)), /over the limit of 10/); // the recipient's own limit
   assert.match(await reason(toB2, "x".repeat(21)), /over the limit of 20/); // the configured limit
   assert.match(await reason(toB2, "a\0b"), /NUL/);
@@ -281,12 +290,12 @@ test("messenger: a check that can't be made now refuses only for now: nothing jo
 test("acceptance: directional cross-project authorization, and replies along it", async () => {
   const t = setup();
   // No direction: A (P1) can't start an exchange with B (P2), nor B with A.
-  assert.match((await t.send(A1, toB1, "hi")).reason!, /isn't allowed to message/);
+  unreachable(t, await t.send(A1, toB1, "hi"), /isn't allowed to message/);
   t.projects.allow(t.ids.P1, t.ids.P2, true);
   const first = await t.send(A1, toB1, "hi");
   assert.equal(first.state, "queued");
   // B can't start a new exchange to A without P2 → P1.
-  assert.match((await t.send(B1, toA1, "new")).reason!, /isn't allowed to message/);
+  unreachable(t, await t.send(B1, toA1, "new"), /isn't allowed to message/);
   // B may reply inside the exchange A started (the recipient may be left out).
   t.deliver(t.beta, first.id!);
   const reply = await t.send(B1, null, "re", { replyTo: first.id! });
@@ -307,7 +316,7 @@ test("acceptance: a pair approval doesn't grant projects", async () => {
   t.projects.approvePair("alpha:a1", "beta:b1");
   const r = await t.send(A1, toB1, "hi");
   assert.equal(r.state, "denied");
-  assert.match(r.reason!, /isn't allowed to message/);
+  unreachable(t, r, /isn't allowed to message/);
 });
 
 test("acceptance: first contact is held; the user's approval releases it and approves the pair", async () => {
@@ -374,13 +383,16 @@ test("acceptance: an expired held message is expired, and approving it dispatche
   assert.equal(t.beta.dispatched.length, 0);
 });
 
-test("acceptance: hidden, revoked and unavailable recipients are denied", async () => {
+test("acceptance: hidden, revoked and unavailable recipients are denied; an unreachable one reveals nothing", async () => {
   const t = setup();
   t.access.revoke({ kind: "session", agent: "beta", sessionId: "b2" });
-  assert.match((await t.send(A1, toB2, "hi")).reason!, /recipient's access/);
+  unreachable(t, await t.send(A1, toB2, "hi"), /recipient's access/);
   t.access.restore({ kind: "session", agent: "beta", sessionId: "b2" });
   t.beta.state.available = false;
-  assert.match((await t.send(A1, toB2, "hi")).reason!, /closed/);
+  assert.match((await t.send(A1, toB2, "hi")).reason!, /closed/, "a reachable session may say it's closed");
+  // A closed session in a project the sender can't reach answers like one that doesn't exist.
+  unreachable(t, await t.send(A1, toB1, "hi"), /isn't allowed to message/);
+  unreachable(t, await t.send(A1, { agent: "beta", sessionId: "ghost" }, "hi"), /No such session/);
   assert.equal(t.beta.dispatched.length, 0);
 });
 
@@ -391,7 +403,9 @@ test("acceptance: genuine replies: to another session's message, or an undeliver
   const first = await t.send(A1, toB2, "hi");
   assert.equal(first.state, "queued");
   // A2 wasn't the recipient: it can't answer.
-  assert.match((await t.send(A2, toB2, "re", { replyTo: first.id! })).reason!, /Only the session a message was sent to/);
+  const stranger = await t.send(A2, toB2, "re", { replyTo: first.id! });
+  assert.equal(stranger.reason, "There's no message with that id that this session can answer.");
+  assert.match(t.messenger.audit.recent().find((e) => e.subject === stranger.id)!.reason!, /Only the session a message was sent to/);
   // B2 can't answer while there's no runtime evidence the message arrived.
   assert.match((await t.send(B2, null, "re", { replyTo: first.id! })).reason!, /hasn't been confirmed/);
   assert.equal(t.messenger.journal.get(first.id!)!.state, "queued");
@@ -403,7 +417,7 @@ test("acceptance: genuine replies: to another session's message, or an undeliver
   const next = await t.send(A1, toB2, "more");
   t.deliver(t.beta, next.id!);
   assert.match((await t.send(B2, { agent: "alpha", sessionId: "a2" }, "re", { replyTo: next.id! })).reason!, /goes to the session that sent/);
-  assert.match((await t.send(B2, toA1, "re", { replyTo: "m-000000000000" })).reason!, /doesn't exist/);
+  assert.equal((await t.send(B2, toA1, "re", { replyTo: "m-000000000000" })).reason, stranger.reason, "a missing message looks the same");
 });
 
 test("acceptance: a requested reply needs a way back (return channel), checked before any limiter", async () => {
@@ -602,4 +616,50 @@ test("review of PR #36: what a looping agent can journal is bounded: no text on 
   const events = t.events.length;
   await t.send(A2, toB2, "please", { now, key: t.messenger.journal.get(held.id!)!.idempotencyKey });
   assert.equal(t.events.length, events);
+});
+
+test("boundaries: unidentified, under-trusted, revoked or mismatched callers can't make the journal keep anything", async () => {
+  const t = setup();
+  const before = t.messenger.journal.recent(100).length;
+  const send = (req: Record<string, unknown>) =>
+    t.messenger.send({ presenter: "alpha:a1", idempotencyKey: `k${Math.random()}`, to: toB2, text: "hi", ...req } as any);
+  assert.match((await send({ from: { kind: "unidentified", reason: "no grant" } })).reason!, /isn't identified/);
+  assert.match((await send({ from: { kind: "system", component: "x" } })).reason!, /isn't identified/);
+  const routing = { ...A1, trust: "routing" as const, evidence: [{ kind: "client-asserted" as const, source: "test" }] };
+  assert.match((await send({ from: routing, requiredTrust: "corroborated" })).reason!, /isn't established/);
+  // A session can't present (or read back) another session's requests.
+  assert.match((await send({ from: A2 })).reason!, /doesn't come from the session it names/);
+  assert.match((await send({ from: { kind: "user" } })).reason!, /doesn't come from/);
+  // Malformed keys and recipients.
+  assert.match((await send({ from: A1, idempotencyKey: "x".repeat(201) })).reason!, /idempotency key/);
+  assert.match((await send({ from: A1, to: { agent: "beta", sessionId: "../../x" } })).reason!, /Name the recipient/);
+  assert.match((await send({ from: A1, to: { agent: "b".repeat(41), sessionId: "b2" } })).reason!, /Name the recipient/);
+  // Revoked access: refused, nothing written.
+  t.access.revoke({ kind: "session", agent: "alpha", sessionId: "a1" });
+  const revoked = await send({ from: A1 });
+  assert.match(revoked.reason!, /revoked/);
+  assert.equal(revoked.id, null);
+  assert.equal(t.messenger.journal.recent(100).length, before);
+  // Sender-scoped idempotency: the same key from another session is that session's own request.
+  t.access.restore({ kind: "session", agent: "alpha", sessionId: "a1" });
+  const mine = await t.send(A1, toB2, "hi", { key: "shared" });
+  const theirs = await t.send(A2, toB2, "hi", { key: "shared" });
+  assert.notEqual(mine.id, theirs.id);
+  assert.equal(t.beta.dispatched.length, 2);
+});
+
+test("privacy: a held message that ends without being sent drops its text (declined, expired, denied on release)", async () => {
+  const t = setup({ firstContactApproval: true, heldExpiryMs: 60_000 });
+  const now = Date.now();
+  const declined = await t.send(A1, toB2, "secret a", { now });
+  t.messenger.decline(declined.id!);
+  const expired = await t.send(A2, toB2, "secret b", { now });
+  t.messenger.follow(now + 60_000);
+  const B2b = who("beta", "b2", P1);
+  const revoked = await t.send(B2b, { agent: "alpha", sessionId: "a1" }, "secret c", { now });
+  assert.equal(revoked.state, "held");
+  t.setPolicy({ enabled: false });
+  assert.equal((await t.messenger.approve(revoked.id!, now + 1)).state, "denied");
+  for (const r of [declined, expired, revoked]) assert.equal(t.messenger.journal.get(r.id!)!.text, null, r.id!);
+  assert.equal(t.messenger.journal.get(expired.id!)!.state, "expired");
 });

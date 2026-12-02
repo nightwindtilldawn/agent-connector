@@ -489,7 +489,7 @@ over any hold; added, never edited in place):
 | content | enforced | non-empty; at most the configured length and the recipient's `maxChars`; valid text (no NUL; normalized line endings) |
 | enabled | configurable | messaging on |
 | pair-approval | configurable | an unordered pair's first message → hold for the user |
-| return-channel | enforced (revision 6; adopted in milestone 3) | with `require_reply`, or for a `reply_to`, a reply can be delivered to the other side's session in this exchange; checked before any limiter, so a refusal reserves nothing ([grok-cli-integration.md §5.5](grok-cli-integration.md#55-sender-only-messaging-p)) |
+| return-channel | enforced (**approved** by the user during the Grok planning; built in milestone 3) | with `require_reply`, or for a `reply_to`, a reply can be delivered to the other side's session in this exchange; checked before any limiter, so a refusal reserves nothing ([grok-cli-integration.md §5.5](grok-cli-integration.md#55-sender-only-messaging-p)) |
 
 **Limiters** (resources; separate from guards and routing):
 
@@ -533,6 +533,20 @@ a held message needs it); at most one message per sender and recipient is held a
 denied); and an agent session may have at most `max(12, 2 × send rate)` requests journaled per minute, whatever
 their outcome; past that a request is refused for now (`unavailable`, retry after a minute) and nothing is
 written.
+
+**Who can make the journal keep anything** (milestone 3). Denials are journaled only for an identified sender: an
+agent session with the tool's trust and unrevoked access (or the user, through the workbench), presenting its own
+requests (the idempotency key is scoped to the sender's own session; a request naming another session is
+refused). An unidentified, under-trusted, revoked or mismatched caller, a malformed key (over 200 characters) or
+a malformed recipient (agent id up to 40 of `[A-Za-z0-9_-]`, session id up to 128 of `[A-Za-z0-9_.:-]`) is refused
+before anything is read or written; so is a sender whose access is revoked while its request waits.
+
+**Project isolation in reasons.** A sender is told the same thing, "That session isn't one this session can
+reach.", for a recipient that doesn't exist, is hidden, is revoked, or is in a project it can't reach, and
+project authorization runs before availability so a closed session out of reach looks the same; likewise one
+answer for a `reply_to` that doesn't exist or wasn't sent to the caller. The precise cause goes to the user's
+audit log only (`Verdict.detail`). A held message that ends without being sent (declined, expired, denied on
+release) drops its text.
 
 ### 7.6 Delivery and the follower
 
@@ -1214,6 +1228,23 @@ change goes through the Stage 7 branch.
 *Access and projects*: `AgentAccess` (ledger, schema 3) is checked at bind, again right before issuing, and on
 every call; `AgentApiDeps` has `access`, `bindLimiter` and `projects`. The generic return-channel check stays in
 milestone 3.
+
+**Shared contracts of milestone 3** (PR #36), for integrations built elsewhere (Grok). Stable once PR #36 merges;
+a change goes through the Stage 7 branch.
+
+- `Messenger.send(SendRequest): Promise<SendResult>` (`src/messaging/messenger.ts`). `SendRequest` = `{ from,
+  presenter, idempotencyKey, to?, text, replyTo?, requireReply?, requiredTrust?, fromTitle?, fromAgentName? }`;
+  `presenter` must be the sender's own `"<agent>:<sessionId>"` (or `"user"`). `SendResult` = `{ id, state,
+  reason?, unavailable?, retryAfterMs? }`: `id: null` means nothing was written; `unavailable: true` means "not
+  now, retry" (evidence unavailable, or the per-session attempt cap), the key stays unused.
+- A sender-only integration (Grok) registers `identity` and `sessions` without `delivery`. It may send; a
+  `require_reply: true` from it is refused by the **return-channel** guard before any limiter, so nothing is
+  dispatched or reserved. A reply addressed to it is refused by `recipient-available`.
+- Guards (`src/messaging/guards.ts`, `Guard`, `STAGE7_GUARDS`) and limiters (`src/messaging/limiters.ts`,
+  `Limiter`) are the extension points; neither names an agent. `Delivery.purge?(ids)` is optional, for a delivery
+  that keeps prompt files.
+- Ledger schema 4 (`agent_exchanges`, `agent_exchange_participants`, `audit_log`, `agent_messages.accepted_at`);
+  the policy file `messaging-policy.json` (`messaging-policy/1`, `src/messaging/policy.ts`).
 
 ## 16. References
 

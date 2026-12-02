@@ -122,12 +122,13 @@ export class Journal {
   setState(
     id: string,
     state: MessageState,
-    extra: { reason?: string | null; clearReason?: boolean; receipt?: string | null; from?: MessageState[] } = {},
+    extra: { reason?: string | null; clearReason?: boolean; clearText?: boolean; receipt?: string | null; from?: MessageState[] } = {},
     now = Date.now(),
   ): boolean {
     const allowed = extra.from ?? null;
     const reason = extra.clearReason ? "reason = NULL" : "reason = COALESCE(?, reason)";
-    const sql = `UPDATE agent_messages SET state = ?, ${reason}, receipt = COALESCE(?, receipt), updated_at = ?,
+    const text = extra.clearText ? ", text = NULL" : "";
+    const sql = `UPDATE agent_messages SET state = ?, ${reason}${text}, receipt = COALESCE(?, receipt), updated_at = ?,
                    accepted_at = CASE WHEN ? = 'accepted' THEN ? ELSE accepted_at END
                  WHERE id = ?${allowed ? ` AND state IN (${allowed.map(() => "?").join(",")})` : ""}`;
     const args = [state, ...(extra.clearReason ? [] : [extra.reason ?? null]), extra.receipt ?? null, now, state, now, id, ...(allowed ?? [])];
