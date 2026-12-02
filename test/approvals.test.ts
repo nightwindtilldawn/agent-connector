@@ -2,7 +2,7 @@
 // its hook file, an answer given in Codex) and DeepSeek Harness's approvals
 // and questions through the plugin's asks/ folder, first answer wins.
 // Temporary folders only; the real ~/.codex and ~/.dsh are never touched.
-import { APP_BEARER, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -109,7 +109,16 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
   const port = 45000 + Math.floor(Math.random() * 2000);
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port, workbenchKey: WORKBENCH_KEY });
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests,
+    webDir: join(root, "web"),
+    dataDir,
+    port,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   const runHook = (payload: object) => {

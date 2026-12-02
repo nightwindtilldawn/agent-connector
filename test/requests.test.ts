@@ -1,7 +1,7 @@
 // Approvals end to end: payload → card → decision → hook output, the
 // settings installer, and the server's safety checks. Uses temporary folders
 // only; the real ~/.claude is never touched.
-import { APP_BEARER, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -117,6 +117,7 @@ test("conversation links resolve older keys directly and keep Codex visibility r
     dataDir: join(root, "links"),
     port,
     workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
   });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}/api/sessions`;
@@ -142,7 +143,16 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
   const port = 41000 + Math.floor(Math.random() * 2000);
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port, workbenchKey: WORKBENCH_KEY });
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests,
+    webDir: join(root, "web"),
+    dataDir,
+    port,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   try {
@@ -271,7 +281,16 @@ test("a request answered in the terminal: its card goes and the hook ends withou
   const port = 43000 + Math.floor(Math.random() * 2000);
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port, workbenchKey: WORKBENCH_KEY });
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests,
+    webDir: join(root, "web"),
+    dataDir,
+    port,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   try {

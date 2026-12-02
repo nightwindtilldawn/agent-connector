@@ -92,30 +92,40 @@ function tail(path: string, bytes = 256 * 1024): string {
   }
 }
 
-/** The rate limits the newest Codex session recorded, with when. */
+/** The latest rate limits one rollout recorded, or null. */
+function latestInLog(path: string): QuotaReading | null {
+  const lines = tail(path).split("\n").reverse();
+  for (const line of lines) {
+    if (!line.includes('"token_count"') || !line.includes('"rate_limits"')) continue;
+    try {
+      const v = JSON.parse(line);
+      const limits = v?.payload?.rate_limits;
+      if (!limits?.primary && !limits?.secondary) continue;
+      const { windows, plan } = codexWindows(rolloutBucket(limits));
+      if (!windows.length) continue;
+      const at = Date.parse(v.timestamp);
+      return { agent: "codex", account: { plan }, windows, observedAt: Number.isFinite(at) ? at : null, source: "Codex's last session" };
+    } catch {} // a line cut mid-write: try the one before
+  }
+  return null;
+}
+
+/** The rate limits the newest Codex call recorded, in any recent session, with when. */
 export function codexFromSessions(home = config.codexHome): QuotaReading | null {
   const logs = findFiles(join(home, "sessions"), (n) => n.startsWith("rollout-") && n.endsWith(".jsonl"))
-    // Newest first by the start time in the name (rollout-2026-11-28T19-41-56-…):
+    // Recent sessions by the start time in the name (rollout-2026-11-28T19-41-56-…):
     // Windows doesn't move the modified time of a log Codex keeps open.
     .map((path) => ({ path, name: basename(path) }))
     .sort((a, b) => b.name.localeCompare(a.name))
     .slice(0, 8);
+  // A session started earlier can still be running and have the newer call,
+  // so every recent log is read and the latest event wins.
+  let best: QuotaReading | null = null;
   for (const { path } of logs) {
-    const lines = tail(path).split("\n").reverse();
-    for (const line of lines) {
-      if (!line.includes('"token_count"') || !line.includes('"rate_limits"')) continue;
-      try {
-        const v = JSON.parse(line);
-        const limits = v?.payload?.rate_limits;
-        if (!limits?.primary && !limits?.secondary) continue;
-        const { windows, plan } = codexWindows(rolloutBucket(limits));
-        if (!windows.length) continue;
-        const at = Date.parse(v.timestamp);
-        return { agent: "codex", account: { plan }, windows, observedAt: Number.isFinite(at) ? at : null, source: "Codex's last session" };
-      } catch {} // a line cut mid-write: try the one before
-    }
+    const r = latestInLog(path);
+    if (r && (!best || (r.observedAt ?? -Infinity) > (best.observedAt ?? -Infinity))) best = r;
   }
-  return null;
+  return best;
 }
 
 /** Asks Codex's app-server. `command` is overridable for tests. */

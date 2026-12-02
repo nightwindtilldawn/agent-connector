@@ -34,7 +34,12 @@ export const dataDirOf = (env = process.env) => env.AGENT_CONNECTOR_DATA ?? join
 export function readServerFile(dataDir) {
   try {
     const v = JSON.parse(readFileSync(join(dataDir, "server.json"), "utf8"));
-    return typeof v?.port === "number" && typeof v?.pid === "number" && (v.hookKey === undefined || typeof v.hookKey === "string") ? v : null;
+    return typeof v?.port === "number" &&
+      typeof v?.pid === "number" &&
+      (v.hookKey === undefined || typeof v.hookKey === "string") &&
+      (v.instance === undefined || typeof v.instance === "string")
+      ? v
+      : null;
   } catch {
     return null; // not there, or being written
   }
@@ -89,11 +94,12 @@ export function readWorkbenchKey(dataDir) {
 }
 
 /**
- * What the app (and `npm run open`) presents to the engine with process id `pid`: derived from the workbench key,
- * so it's good for that engine run only, and the key itself never travels (src/workbench-auth.ts).
+ * What the app (and `npm run open`) presents to one engine run: derived from the workbench key, that run's process
+ * id and its random instance id (server.json), so the key itself never travels and a bearer is good for that run
+ * only, even if Windows later gives another engine the same pid (src/workbench-auth.ts).
  */
-export function appBearer(key, pid) {
-  return createHmac("sha256", key).update(`agent-connector/app-bearer/1:${pid}`).digest("hex");
+export function appBearer(key, { pid, instance }) {
+  return createHmac("sha256", key).update(`agent-connector/app-bearer/2:${pid}:${instance}`).digest("hex");
 }
 
 /**
@@ -103,7 +109,7 @@ export function appBearer(key, pid) {
 export async function pairingLink(info, key, pagePort = info.port) {
   const res = await fetch(`http://127.0.0.1:${info.port}/api/v1/workbench/pair-codes`, {
     method: "POST",
-    headers: { authorization: `Bearer ${appBearer(key, info.pid)}` },
+    headers: { authorization: `Bearer ${appBearer(key, info)}` },
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || typeof body.code !== "string") throw new Error(body.error ?? `The engine refused a sign-in link (HTTP ${res.status}).`);
@@ -111,7 +117,7 @@ export async function pairingLink(info, key, pagePort = info.port) {
   return `http://127.0.0.1:${pagePort}/?pair=${body.code}`;
 }
 
-/** Whether the engine on `info.port` is the process server.json names. */
+/** Whether the engine on `info.port` is the run server.json names (its pid, and its instance id when the file has one). */
 export function answers(info, timeoutMs = 2000) {
   return new Promise((resolve) => {
     const req = request(
@@ -121,7 +127,8 @@ export function answers(info, timeoutMs = 2000) {
         res.on("data", (c) => (body += c));
         res.on("end", () => {
           try {
-            resolve(res.statusCode === 200 && JSON.parse(body).pid === info.pid);
+            const v = JSON.parse(body);
+            resolve(res.statusCode === 200 && v.pid === info.pid && (info.instance === undefined || v.instance === info.instance));
           } catch {
             resolve(false);
           }

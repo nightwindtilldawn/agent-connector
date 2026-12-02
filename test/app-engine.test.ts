@@ -65,11 +65,14 @@ test("start, use, then stop cleanly while a hook is held open: the hook gets no 
   const real = readFileSync(file, "utf8");
   writeFileSync(file, JSON.stringify({ ...JSON.parse(real), pid: process.pid }));
   assert.equal(await runningEngine(dataDir), null);
+  // The same pid answering for another run (another instance id) isn't the engine the file names either.
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(real), instance: "f".repeat(32) }));
+  assert.equal(await runningEngine(dataDir), null);
   writeFileSync(file, real);
 
   // A Claude Code permission request, held open as the hook holds it.
   const { port, hookKey } = engine.info;
-  const workbench = { authorization: `Bearer ${appBearer(readWorkbenchKey(dataDir)!, engine.child.pid!)}` };
+  const workbench = { authorization: `Bearer ${appBearer(readWorkbenchKey(dataDir)!, engine.info)}` };
   const body = JSON.stringify({ session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" } });
   const held = new Promise<string>((resolveHeld) => {
     const req = request(

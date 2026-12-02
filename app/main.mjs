@@ -398,8 +398,10 @@ function main() {
     const info = await findOrStart();
     workbenchKey = readWorkbenchKey(dataDir);
     if (!workbenchKey) throw new Error(`The engine (pid ${info.pid}) has no workbench key in ${dataDir}. Restart it with this version of ${NAME}.`);
+    if (!info.instance)
+      throw new Error(`The engine (pid ${info.pid}) is from an older version of ${NAME}. Stop it once (end its node process), then open ${NAME} again.`);
     engineInfo = info;
-    bearer = appBearer(workbenchKey, info.pid);
+    bearer = appBearer(workbenchKey, info);
     return info;
   }
 

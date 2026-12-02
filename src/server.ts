@@ -32,6 +32,7 @@ import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { CodexOutbox } from "./agents/codex-send.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
+import { handleMessagingWorkbench } from "./messaging/workbench-api.ts";
 import { turnChangesOf } from "./turn-changes.ts";
 import { codexIsReviewer } from "./agents/codex.ts";
 import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.ts";
@@ -145,9 +146,11 @@ export interface ServerOptions {
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
-  messaging?: Omit<AgentApiDeps, "readBody" | "json">;
+  messaging?: Omit<AgentApiDeps, "readBody" | "json"> & { resetAgentKey?: () => void };
   /** The workbench key; by default the one in the data folder (created when there's none). */
   workbenchKey?: string;
+  /** This run's id (tests pass a known one; otherwise random). */
+  instance?: string;
 }
 
 export function startServer({
@@ -163,6 +166,7 @@ export function startServer({
   quotas,
   messaging,
   workbenchKey,
+  instance = randomBytes(16).toString("hex"),
 }: ServerOptions) {
   // Each agent with a plugin to take replies, by the prefix of its sessions' keys.
   const channels: Record<string, ClaudeChannel | undefined> = { claude: channel, deepseek: deepseekChannel, antigravity: antigravityChannel };
@@ -177,7 +181,8 @@ export function startServer({
     return out;
   };
   // The workbench's credential, and the hook's: separate, so a hook (run inside every agent) holds no workbench power.
-  const auth = new WorkbenchAuth({ key: workbenchKey ?? ensureWorkbenchKey(dataDir), port });
+  // `instance`, this run's id: public (server.json, /api/v1/engine), random, never repeated; the app's bearer is bound to it.
+  const auth = new WorkbenchAuth({ key: workbenchKey ?? ensureWorkbenchKey(dataDir), port, instance });
   const hookKey = randomBytes(24).toString("hex");
   // Which running sessions the workbench can stop: asked of each agent's integration, never decided here.
   const withStops = (sessions: SessionView[]) =>
@@ -277,7 +282,7 @@ export function startServer({
         }
         if (audience === "public") {
           // Which engine answers here (the app checks it's the one server.json names). Nothing secret.
-          if (path === "/api/v1/engine") return json(res, 200, { name: "agent-connector", pid: process.pid });
+          if (path === "/api/v1/engine") return json(res, 200, { name: "agent-connector", pid: process.pid, instance });
           // A browser opened with a pairing link trades the code, once, for its session.
           if (path === "/api/v1/workbench/pair") {
             if (!auth.ownOrigin(req.headers.origin as string | undefined)) return json(res, 403, { error: "pair from the workbench page" });
@@ -300,6 +305,8 @@ export function startServer({
             return json(res, 200, auth.issuePairCode());
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
+          // Agent access, projects, directions and pairs: the workbench's only (milestone 2).
+          if (messaging && (await handleMessagingWorkbench(req, res, path, method, { ...messaging, readBody, json }))) return;
         }
       }
 
@@ -504,7 +511,7 @@ export function startServer({
   // it on the way out. An engine that never bound the port (another one has
   // it) registers no cleanup, and the pid check keeps a newer engine's file.
   server.on("listening", () => {
-    publishServerFile(dataDir, { port, hookKey, pid: process.pid });
+    publishServerFile(dataDir, { port, hookKey, pid: process.pid, instance });
     process.on("exit", () => {
       try {
         removeServerFile(dataDir);

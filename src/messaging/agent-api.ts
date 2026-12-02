@@ -3,6 +3,16 @@
 // tool call presents its grants. Policy, approvals and grants themselves are
 // never reachable here.
 //
+// A bind joins one already running for the same relay and context, or is
+// rate-limited (global, integration, relay), then runs the integration's
+// identity resolver, the user's access record and the session's eligibility
+// (exists, visible, live); access is checked once more right before the grant
+// is issued. Every call re-checks all but the rate: its context still belongs
+// to the grant's session, access isn't revoked, the session is still eligible.
+// A failed re-check revokes the grant; a revoked or ineligible session is
+// refused at the next bind too, so binding again can't undo it. A check that
+// couldn't be made now answers 503 and revokes nothing (§7.2).
+//
 //   POST /api/v1/agent/bind               x-agent-key  → a grant for the caller's session
 //   GET  /api/v1/agent/tools              x-agent-key  → the tools agents may call
 //   POST /api/v1/agent/tools/:name        x-agent-key, x-agent-grants → the tool's result
@@ -13,23 +23,26 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import type { AgentTools } from "./agent-tools.ts";
-import type { Grants } from "./grants.ts";
-import type { CallContext, Integrations } from "./integration.ts";
+import type { AgentAccess } from "./access.ts";
+import type { Projects } from "./projects.ts";
+import { MAX_PRESENTED_GRANTS, type BindLimiter, type Grants } from "./grants.ts";
+import { isUnavailable, type AgentIntegration, type CallContext, type Integrations, type Refusal, type Unavailable } from "./integration.ts";
 import { keyMatches } from "./agent-key.ts";
 import type { Messenger } from "./messenger.ts";
-import { meetsTrust, sessionKey } from "./principal.ts";
+import { meetsTrust, sessionKey, type AgentSessionPrincipal } from "./principal.ts";
 
 export interface AgentApiDeps {
   integrations: Integrations;
   grants: Grants;
+  access: AgentAccess;
+  bindLimiter: BindLimiter;
+  projects: Projects;
   tools: AgentTools;
   messenger: Messenger;
   agentKey: () => string;
   readBody: (req: IncomingMessage) => Promise<any>;
   json: (res: ServerResponse, status: number, body: unknown) => void;
 }
-
-const MAX_PRESENTED_GRANTS = 32;
 
 /** The call context from a request body and its connection. Everything in it is asserted by the caller. */
 function contextOf(req: IncomingMessage, body: any): CallContext | string {
@@ -47,6 +60,76 @@ function contextOf(req: IncomingMessage, body: any): CallContext | string {
 }
 
 const relayIdOf = (body: any) => (typeof body?.relayId === "string" && /^[\w-]{1,64}$/.test(body.relayId) ? body.relayId : null);
+
+/**
+ * Whether a resolved session may act now: the user hasn't revoked it or its agent, and its integration's session
+ * source finds it visible and live. An integration without a session source has no eligible session.
+ */
+async function admitted(integration: AgentIntegration, principal: AgentSessionPrincipal, access: AgentAccess): Promise<{ ok: true } | Refusal | Unavailable> {
+  const allowed = access.check(principal, integration.id);
+  if (!allowed.ok) return allowed;
+  if (!integration.sessions) return { ok: false, reason: `${integration.id} sessions can't take part in messaging.` };
+  const eligible = await integration.sessions.eligibility(principal.sessionId);
+  return eligible.ok ? { ok: true } : eligible;
+}
+
+/** Seconds to wait after a check that couldn't be made now (at least one). */
+const DEFAULT_UNAVAILABLE_MS = 2000;
+
+/** An answer, kept as data so concurrent binds for the same context can share one. */
+interface Answer {
+  status: number;
+  body: Record<string, unknown>;
+  retryAfterMs?: number;
+}
+
+function send(res: ServerResponse, json: AgentApiDeps["json"], a: Answer) {
+  if (a.retryAfterMs !== undefined) res.setHeader("retry-after", String(Math.max(1, Math.ceil(a.retryAfterMs / 1000))));
+  json(res, a.status, a.body);
+}
+
+/** A check couldn't be made now: 503 with Retry-After. Never "bind", so the relay doesn't bind again because of it. */
+function unavailableAnswer(u: Unavailable): Answer {
+  const ms = Math.max(1000, u.retryAfterMs ?? DEFAULT_UNAVAILABLE_MS);
+  return { status: 503, body: { error: `${u.reason} Try again shortly.`, unavailable: true, retryAfterMs: ms }, retryAfterMs: ms };
+}
+
+function unavailable(res: ServerResponse, json: AgentApiDeps["json"], u: Unavailable) {
+  send(res, json, unavailableAnswer(u));
+}
+
+/** Binds running now, by integration, relay and call context: a concurrent bind for the same one shares the answer. */
+const bindsInFlight = new WeakMap<Grants, Map<string, Promise<Answer>>>();
+
+/**
+ * Resolves, admits and issues one bind. Asynchronous lookups run first; the user's access is checked again right
+ * before the grant is issued, with nothing awaited in between, so a revocation during a lookup stops it. A reset of
+ * agent access during the lookups stops it too (the grants' epoch).
+ */
+async function bindOnce(deps: AgentApiDeps, integration: AgentIntegration, context: CallContext, relayId: string, contextKey: string): Promise<Answer> {
+  const identity = integration.identity!;
+  const epoch = deps.grants.epoch;
+  const resolved = await identity.resolve(context);
+  if (isUnavailable(resolved)) return unavailableAnswer(resolved);
+  // metaKeys helps find where a client puts its session id (milestone 1); never values.
+  if (!resolved.ok) return { status: 403, body: { error: resolved.reason, metaKeys: Object.keys(context.meta ?? {}) } };
+  const admission = await admitted(integration, resolved.principal, deps.access);
+  if (isUnavailable(admission)) return unavailableAnswer(admission);
+  if (!admission.ok) return { status: 403, body: { error: admission.reason } };
+  // The workspace canonical and its project, here for every integration alike (§7.3).
+  const placed = deps.projects.place(resolved.principal.workspace);
+  const principal = { ...resolved.principal, workspace: placed?.workspace ?? resolved.principal.workspace, project: placed?.project ?? null };
+  // Last, and synchronous up to issue(): the user's revocations as they stand now.
+  const now = deps.access.check(principal, integration.id);
+  if (!now.ok) return { status: 403, body: { error: now.reason } };
+  const issued = deps.grants.issue(integration.id, relayId, contextKey, principal, resolved.anchor, Date.now(), epoch);
+  if (!issued.ok && issued.kind === "reset")
+    return unavailableAnswer({ ok: false, unavailable: true, reason: issued.reason, retryAfterMs: issued.retryAfterMs });
+  if (!issued.ok) return { status: 429, body: { error: issued.reason, capacity: true, retryAfterMs: issued.retryAfterMs }, retryAfterMs: issued.retryAfterMs };
+  console.log(`[agent] bound a ${integration.id} relay to ${sessionKey(principal).slice(0, 20)} (${principal.trust})`);
+  // contextKey lets the relay hold one grant per context, replacing the one this replaced.
+  return { status: 200, body: { grant: issued.grant.token, contextKey, principal } };
+}
 
 /** Handles the agent API and milestone 1's workbench routes; false when the path isn't one of them. */
 export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, path: string, method: string, deps: AgentApiDeps): Promise<boolean> {
@@ -71,20 +154,36 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 400, { error: typeof context === "string" ? context : "Name the relay." });
         return true;
       }
-      const identity = integrations.get(context.integration)?.identity;
-      if (!identity) {
+      const integration = integrations.get(context.integration);
+      const identity = integration?.identity;
+      if (!integration || !identity) {
         json(res, 400, { error: `No integration ${context.integration} takes agent calls.` });
         return true;
       }
-      const resolved = await identity.resolve(context);
-      if (!resolved.ok) {
-        // metaKeys helps find where a client puts its session id (milestone 1); never values.
-        json(res, 403, { error: resolved.reason, metaKeys: Object.keys(context.meta ?? {}) });
+      // A bind for this relay and context already running: share its answer (one resolution, one grant).
+      const contextKey = identity.grantContextKey(context);
+      const running = bindsInFlight.get(grants) ?? new Map<string, Promise<Answer>>();
+      bindsInFlight.set(grants, running);
+      const flightKey = JSON.stringify([integration.id, relayId, contextKey]);
+      const joined = running.get(flightKey);
+      if (joined) {
+        send(res, json, await joined);
         return true;
       }
-      const grant = grants.issue(context.integration, relayId, identity.grantContextKey(context), resolved.principal, resolved.anchor);
-      console.log(`[agent] bound a ${context.integration} relay to ${sessionKey(resolved.principal).slice(0, 20)} (${resolved.principal.trust})`);
-      json(res, 200, { grant: grant.token, principal: resolved.principal });
+      // Before any process lookup: binding is the expensive path.
+      const rate = deps.bindLimiter.take(integration.id, relayId); // the registered integration, never a provider or model name
+      if (!rate.ok) {
+        const seconds = Math.ceil(rate.retryAfterMs / 1000);
+        send(res, json, {
+          status: 429,
+          body: { error: `Too many bindings: try again in ${seconds} s.`, retryAfterMs: rate.retryAfterMs },
+          retryAfterMs: rate.retryAfterMs,
+        });
+        return true;
+      }
+      const bind = bindOnce(deps, integration, context, relayId, contextKey).finally(() => running.delete(flightKey));
+      running.set(flightKey, bind);
+      send(res, json, await bind);
       return true;
     }
 
@@ -102,8 +201,9 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 400, { error: typeof context === "string" ? context : "Name the relay." });
         return true;
       }
-      const identity = integrations.get(context.integration)?.identity;
-      if (!identity) {
+      const integration = integrations.get(context.integration);
+      const identity = integration?.identity;
+      if (!integration || !identity) {
         json(res, 400, { error: `No integration ${context.integration} takes agent calls.` });
         return true;
       }
@@ -117,9 +217,27 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 401, { error: "bind", reason: "No live grant for this session: bind again." });
         return true;
       }
-      if (!identity.stillMatches(grant.principal, grant.anchor, context)) {
+      // Three outcomes kept apart: a mismatch revokes; "couldn't tell now" refuses this call only; a match goes on.
+      const match = await identity.stillMatches(grant.principal, grant.anchor, context);
+      if (isUnavailable(match)) {
+        unavailable(res, json, match);
+        return true;
+      }
+      if (!match) {
         grants.revoke(grant.token);
         json(res, 401, { error: "bind", reason: "This call doesn't belong to the session its grant was issued for." });
+        return true;
+      }
+      // Revoked or no longer eligible: the grant ends, and the refusal isn't "bind" (binding again would fail too).
+      // Eligibility that couldn't be checked now leaves the grant alone.
+      const admission = await admitted(integration, grant.principal, deps.access);
+      if (isUnavailable(admission)) {
+        unavailable(res, json, admission);
+        return true;
+      }
+      if (!admission.ok) {
+        grants.revoke(grant.token);
+        json(res, 403, { error: admission.reason });
         return true;
       }
       if (!meetsTrust(grant.principal.trust, tool.requiredTrust)) {
@@ -128,7 +246,10 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       }
       const idempotencyKey = typeof body.idempotencyKey === "string" && /^[\w-]{1,80}$/.test(body.idempotencyKey) ? body.idempotencyKey : randomUUID();
       const args = body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments) ? body.arguments : {};
-      const result = await tool.run({ principal: grant.principal, args, idempotencyKey, meta: context.meta, grantExpiresAt: grant.usedAt + 10 * 60_000 });
+      // In flight: the grant isn't evicted or swept until the tool returns.
+      const result = await grants.track(grant, () =>
+        tool.run({ principal: grant.principal, args, idempotencyKey, meta: context.meta, grantExpiresAt: grants.expiresAt(grant) }),
+      );
       json(res, 200, { result });
       return true;
     }

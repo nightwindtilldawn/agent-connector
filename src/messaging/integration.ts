@@ -17,17 +17,72 @@ export interface CallContext {
   connection?: { clientPort: number; serverPort: number };
 }
 
+/**
+ * A check that couldn't be made now (a lookup timed out or failed, too many checks queued): not a verdict on the
+ * session. The current operation is refused (HTTP 503 with Retry-After); nothing is revoked, and it's never
+ * reported as an identity mismatch, so the relay doesn't bind again because of it (docs/stage-7-design.md §7.2).
+ */
+export interface Unavailable {
+  ok: false;
+  unavailable: true;
+  reason: string;
+  retryAfterMs?: number;
+}
+
+export const isUnavailable = (r: unknown): r is Unavailable => typeof r === "object" && r !== null && (r as Unavailable).unavailable === true;
+
+/** A verdict: the session doesn't qualify (refused at bind; on a call the grant is revoked). */
+export interface Refusal {
+  ok: false;
+  unavailable?: false;
+  reason: string;
+}
+
 export type Resolution =
   | { ok: true; principal: AgentSessionPrincipal /** what `stillMatches` needs later, e.g. the client's process id */; anchor?: Record<string, unknown> }
-  | { ok: false; reason: string };
+  | Refusal
+  | Unavailable;
+
+/** Whether a call still belongs to its grant's session: yes, no (an identity mismatch), or couldn't tell now. */
+export type MatchResult = boolean | Unavailable;
 
 export interface IdentityResolver {
   /** Establishes who is calling, gathering runtime evidence where the client allows it. */
   resolve(context: CallContext): Promise<Resolution>;
-  /** Whether a call's context still belongs to the session a grant was issued for (cheap; run on every call). */
-  stillMatches(principal: AgentSessionPrincipal, anchor: Record<string, unknown> | undefined, context: CallContext): boolean;
+  /**
+   * Whether a call's context still belongs to the session a grant was issued for (run on every call). `false` is a
+   * mismatch (the grant is revoked); Unavailable means it couldn't be told now (nothing is revoked).
+   */
+  stillMatches(principal: AgentSessionPrincipal, anchor: Record<string, unknown> | undefined, context: CallContext): MatchResult | Promise<MatchResult>;
   /** The key under which a relay keeps one grant per session (multi-session clients key by the call's own session). */
   grantContextKey(context: CallContext): string;
+}
+
+/** One session as messaging sees it. */
+export interface SessionInfo {
+  agent: string;
+  sessionId: string;
+  title: string | null;
+  /** The session's own folder, as the agent recorded it (canonicalized where it's compared: §7.3). */
+  workspace: string | null;
+}
+
+export type Eligibility = { ok: true; session: SessionInfo } | Refusal | Unavailable;
+
+/**
+ * Which of an agent's sessions messaging may see and use (docs/stage-7-design.md §7.2, §7.3). The agent's own
+ * visibility rules live here (Codex: no reviewer threads, archived chats or untouched imported copies), so
+ * nothing else decides them. An integration without one has no session that may bind or call.
+ */
+export interface SessionSource {
+  /**
+   * Whether the session exists, is visible and is live now: checked when a relay binds and again on every call.
+   * A Refusal revokes the grant; Unavailable (the evidence couldn't be had now) refuses only this operation.
+   * Presence (the session list) doesn't depend on it. Evidence may be cached by the source, decisions never.
+   */
+  eligibility(sessionId: string): Eligibility | Promise<Eligibility>;
+  /** The sessions eligible now (visible and live), for the session view; an agent without it lists none. */
+  list?(): SessionInfo[] | Promise<SessionInfo[]>;
 }
 
 export type DispatchResult = { state: "queued"; receipt?: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string };
@@ -66,6 +121,7 @@ export interface StopStatus {
 export interface AgentIntegration {
   id: string;
   identity?: IdentityResolver;
+  sessions?: SessionSource;
   delivery?: Delivery;
   interrupt?: Interrupt;
 }

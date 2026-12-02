@@ -7,7 +7,7 @@
 //   public    → nothing (which engine this is; redeeming a one-time pairing code)
 //   hook      → the hook key (server.json): submitting a permission request
 //   agent     → the agent key and grants (src/messaging/agent-api.ts)
-//   workbench → a bearer derived from the workbench key and the engine's pid
+//   workbench → a bearer derived from the workbench key and this engine run (pid and random instance id)
 //               (the desktop app, `npm run open`), or a paired browser's
 //               session cookie together with its page's bind value
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -53,8 +53,9 @@ export type WorkbenchCheck = { ok: true; via: "app" | "session"; renew?: string 
 export interface WorkbenchAuthOptions {
   key: string;
   port: number;
-  /** The engine's process id: the app's bearer is derived from it (default: this process). */
+  /** The engine's process id (default: this process) and this run's random instance id: the app's bearer is derived from both. */
   pid?: number;
+  instance: string;
   now?: () => number;
 }
 
@@ -70,10 +71,12 @@ export class WorkbenchAuth {
   private readonly now: () => number;
   private readonly codes = new Map<string, number>(); // code → expiry
 
-  constructor({ key, port, pid = process.pid, now = Date.now }: WorkbenchAuthOptions) {
-    // The app and `npm run open` present a bearer derived from the key and this engine's pid, never the key itself:
-    // one sent to whatever holds the port after this engine is gone is worthless to it.
-    this.bearer = appBearer(key, pid);
+  constructor({ key, port, pid = process.pid, instance, now = Date.now }: WorkbenchAuthOptions) {
+    // The app and `npm run open` present a bearer derived from the key and this run, never the key itself: one sent
+    // to whatever holds the port after this engine is gone is worthless to it, and to any later run, even one that
+    // Windows gives the same pid (the instance id is random per run).
+    if (!/^[0-9a-f]{32}$/.test(instance)) throw new Error("WorkbenchAuth needs this run's instance id");
+    this.bearer = appBearer(key, { pid, instance });
     // Sessions are signed with a secret derived from the key: a new key ends every session.
     this.secret = createHmac("sha256", key).update("agent-connector/workbench-session/2").digest();
     this.origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);

@@ -1,11 +1,12 @@
 # Stage 7 design: agent messaging, on a foundation for shared memory and AI Coop
 
-Status: **revision 6** (2026-12-02). Milestone 1 built, verified and merged (results in
-[§13](#13-trade-offs-and-unresolved-assumptions)); milestone 2's workbench authentication built and committed
+Status: **revision 7** (2026-12-02). Milestone 1 built, verified and merged (results in
+[§13](#13-trade-offs-and-unresolved-assumptions)); milestone 2 built and tested, not yet merged or checked live
 ([§11](#11-milestones) has every milestone's status). Revision 1 was reviewed by Codex, Antigravity and DeepSeek;
 revisions 2–4 took in those reviews and the user's requirements R1–R9; revision 5 added workbench
 authentication; revision 6 moves the long-term architecture and the roadmap into their own documents and takes
-in the user's architecture revision ([§15](#15-review-and-requirements-history)).
+in the user's architecture revision; revision 7 records milestone 2 as built, with the user's review of it
+([§15](#15-review-and-requirements-history)).
 
 This is the **detailed design and implementation history of Stage 7**. The architecture it builds on (principles,
 functional areas, the security and trust model, extension points) is [architecture.md](architecture.md); the
@@ -197,12 +198,13 @@ type TrustLevel = "routing" | "corroborated" | "verified";   // Stage 7 produces
     This follows `/clear`, after which the relay's environment still holds the old id, so a disagreeing
     `CLAUDE_CODE_SESSION_ID` is recorded as evidence but doesn't refuse the binding (revision 4 said it would;
     milestone 1 showed that would break `/clear`).
-    **When corroboration fails** (no Claude Code process above the connection, or the lookup fails), the
-    resolver today **falls back** to the environment's `CLAUDE_CODE_SESSION_ID` at **routing** trust, without
-    checking that the session exists or is live (`src/messaging/integrations/claude.ts`). So a same-account
-    process that isn't Claude Code can bind as any Claude Code session id, at routing trust, which every Stage 7
-    tool accepts. Milestone 2 closes this ([§7.2](#72-binding-a-relay-and-grants)); until then Claude Code's
-    effective guarantee is routing, not corroborated.
+    **When corroboration fails** the fallback is narrow (milestone 2, `src/messaging/integrations/claude.ts`):
+    when the lookup ran (the connection's process found and the process table read) and found no Claude Code
+    above the caller, the bind is **refused**, whatever the environment names. Only when the lookup itself
+    couldn't run (netstat or the process table failing, no connection to trace) is `CLAUDE_CODE_SESSION_ID`
+    used, at **routing** trust, and only for a session Claude Code's registry shows running; the grant is then
+    anchored to that session's process like a corroborated one, so it ends with the process or a `/clear`.
+    Before milestone 2 a same-account process that wasn't Claude Code could bind as any Claude Code session id.
   - **Codex: routing (asserted, cross-checked).** One desktop process hosts every thread, so ancestry proves only
     "a Codex process". The thread id comes from each call's `_meta.threadId` (confirmed in milestone 1) and is
     cross-checked: the thread exists, is a conversation (not a reviewer thread or archived chat), and is open in
@@ -233,36 +235,104 @@ type TrustLevel = "routing" | "corroborated" | "verified";   // Stage 7 produces
    expiry (e.g. 8 hours). The relay keeps it in memory only. A multi-session client (Codex) gets one grant per
    thread, chosen per call by that call's `_meta`.
 
-**Grant lifecycle, milestone 2** (adopted 2026-12-02):
+**Grant lifecycle, milestone 2** (adopted 2026-12-02; **built**, `src/messaging/grants.ts`, `agent-api.ts`):
 
-- **Cleanup.** Expired grants are swept on a timer, not only when presented again (today an abandoned grant
-  stays in memory until the engine restarts).
-- **Bounded storage.** At most a fixed number of live grants per relay instance and per session (the oldest
-  goes first), and a global ceiling.
-- **Binding rate limit.** Binds are limited per relay instance and per integration; a refused bind says when to
-  retry. Binding is the expensive path (process lookups), so this also bounds load.
+- **Cleanup.** Expired grants (and full rate buckets) are swept every minute (`GRANT_SWEEP_MS`), not only when
+  presented again. A grant with a tool call in flight is never swept.
+- **The limits** (approved 2026-12-02 as initial defaults, all in `grants.ts`, covered by tests):
+
+  | Scope | Binds/min sustained | Burst | Max live grants |
+  |---|---:|---:|---:|
+  | Global | 240 | 128 | 512 |
+  | Integration | 120 | 64 | 128 |
+  | Relay instance | 60 | 64 | 64 |
+  | Session | n/a | n/a | 2 |
+
+  Why these: a Claude Code bind costs about 0.4 s of child-process work (the process table about 370 ms,
+  netstat about 20 ms; a start-time lookup about 210 ms, cached), a Codex bind a few milliseconds, measured
+  2026-12-02; the lookups run in the background (below), so binds cost the engine nothing while they wait. A
+  relay's burst equals its grant cap, so a relay serving 64 sessions rebinds them all after an engine restart
+  without being refused; the integration's burst covers one full relay, the global burst two. Session 2 covers a
+  session reached through two relays (a plugin reload starts a new relay before the old one exits).
+- **Binding rate limit.** Token buckets (`BindLimiter`, `BIND_RATES`): a bind takes a token from the global, the
+  integration's and the relay's bucket, or from none. It runs before any identity lookup, so refusing costs
+  nothing; a refused bind gets HTTP 429 with `Retry-After`. The integration's bucket is what bounds a process that
+  keeps naming new relay ids. **There is no per-session rate**: the session isn't known until the resolver runs;
+  the per-session level is the grant cap, applied after resolution.
+- **Binding is single-flight and idempotent.** A bind for the same integration, relay and context as one still
+  running joins it (one resolution, one answer, no rate token taken). A bind that resolves to the same session and
+  anchor as the grant the relay holds for that context gets that grant back; anything else replaces it. So
+  binding again never piles grants up, and concurrent first calls of a context don't end each other's grants.
+- **Capacity without churn.** Issuing makes room under each cap (session, relay, integration, global) from
+  expired grants first, then from grants unused for 60 s (`GRANT_EVICTABLE_AFTER_MS`) with no call in flight,
+  least recently used first. If any cap still has no room, nothing is evicted and the bind is refused (429,
+  `capacity: true`, `Retry-After` until a grant becomes evictable). A grant in use is never ended to make room,
+  so pressure doesn't turn into a cycle of rebinding. A replaced grant with a call in flight is retired: the call
+  finishes, no new call is accepted under it, then it goes.
+- **Revocation can't race a bind.** After the asynchronous lookups, the user's revocations are checked again,
+  synchronously, immediately before the grant is issued. A revocation landing during a lookup stops the bind; so
+  does a reset of agent access (`Grants.epoch`: a bind that started before `revokeAll` issues nothing, 503).
+- **The relay holds one grant per context** (the engine names the context in the bind answer), at most 64 (the
+  per-relay cap), and presents them all (`MAX_PRESENTED_GRANTS` = 64, about 3.1 KB, well inside Node's 16 KB header
+  limit; tested through the real server). On 429 it waits out `Retry-After` with jitter for up to 10 s in all, then
+  reports; on 503 it reports at once; on 401 "bind" it binds once. Grant tokens and the agent key are never
+  logged or put in an answer (tested).
+- **Process lookups never block the engine.** netstat and the process table run as background child processes,
+  one of each at a time (`FreshRead`): concurrent binds share a read, and a bind joins only a read that started
+  after it arrived, so a relay that just started is never missing. A lookup that fails or times out is
+  `Unavailable` (503), never "no Claude Code above the caller" and never a reason to use the environment fallback.
+  Tested with hung lookups: timers and other routes still answer.
 - **No rebinding into another session without its evidence.** A bind re-runs the resolver; a relay can only be
-  bound to what the evidence supports. For Claude Code the routing fallback is narrowed: **when the engine found
-  the connection's process and it isn't under Claude Code, the bind is refused** (it's not Claude Code); the
-  environment id is used only when the lookup itself couldn't run, and then only for a session the registry shows
-  as live (narrowed, not dropped: the user's decision, 2026-12-02).
-- **One home for expiry values.** `GRANT_IDLE_MS` and `GRANT_LIFETIME_MS` in `grants.ts` are the only source;
-  the agent API derives `grantExpiresAt` from the grant (today it repeats `10 * 60_000`).
-- **Session eligibility on every call**, not just at bind: the session must still be visible and live; otherwise
-  the grant is revoked (implemented for Claude Code's `/clear`; to extend to visibility and liveness for all).
+  bound to what the evidence supports. Claude Code's fallback is narrowed as the user decided (§7.1).
+- **One home for expiry values.** `grants.ts` holds every lifecycle number; `Grants.expiresAt()` (the earlier of
+  idle and absolute expiry) is the only expiry calculation, and `whoami`'s `grantExpiresAt` comes from it.
+- **Session eligibility on every call.** Each integration's **`SessionSource`** (`integration.ts`) says whether
+  a session exists, is visible and is live, by that agent's own rules: Claude Code, in its registry with its
+  process running; Codex, a conversation the user sees (not a reviewer thread, an archived chat or an imported
+  copy never used in Codex: `codexThreadHidden`, the same rule the session list uses) and open in Codex now. It
+  runs at bind and on every call; a session that fails loses its grant. An integration without a
+  `SessionSource` has no eligible session (fail closed).
+- **Three outcomes, kept apart** (the user's decision, 2026-12-02). Every check (`resolve`, `stillMatches`,
+  `eligibility`) answers yes, a verdict against (`Refusal`, or `false` from `stillMatches`), or **`Unavailable`**:
+  the evidence couldn't be had now (a process lookup timed out or failed, too many lookups queued, a lock file
+  couldn't be read). `Unavailable` refuses only the current operation, with **HTTP 503 and `Retry-After`**; it
+  revokes nothing and is never "bind", so the relay reports it once and doesn't bind again. A bind that's
+  unavailable issues no grant. After recovery the same grant works. Presence (the session list), eligibility
+  (may this session act) and authorization (access, trust, project reach) are separate checks: a session whose
+  process couldn't be checked still shows in the list, but can't act until it's checked.
+- **Process evidence, shared** (`ProcessEvidence` in `src/live.ts`, one instance `processEvidence`). Start times
+  of processes, used against pid reuse by the session list, Claude Code's identity and eligibility, and any
+  other integration that anchors to a process (Grok). It caches evidence, never decisions: a start time
+  (re-checked after 10 min), "no such process" (30 s), and, apart from both, a failed lookup (retried after a
+  backoff of 2 s doubling to 30 s, with jitter; never cached as an answer). Lookups don't block the engine
+  (asynchronous PowerShell, 5 s timeout), run one at a time (concurrency bounded here, independently of any
+  rate limit), take up to 64 pids each, and are single-flight (callers wanting a pid already queued or being
+  looked up wait for that lookup). At most 256 pids wait; past that a caller gets `Unavailable` at once. At
+  most 1,024 entries are kept, and a pid is forgotten when it stops running. The session list reads only what's
+  known (`claudeProcesses`, never waits); strict checks wait (`claudeSessionsVerified`).
+- **The user's revocations persist.** A session's or a whole integration's access can be revoked from the
+  workbench (`POST /api/v1/messaging/access`); the record is a ledger table (`agent_access_revocations`,
+  schema version 3), so it outlasts grant expiry, engine restarts and relays binding again. It's checked at bind
+  and on every call; revoking also ends the subject's live grants at once; only the user's restore lifts it.
+  Another process (an installer's command line) can write it through its own connection to the ledger: checks
+  read the table every time.
 
-**Every call** carries the grant; the engine checks it's live and that the call's identity context still
-resolves to the grant's session. A mismatch refuses the call **and revokes the grant**.
+**Every call** carries the grant; the engine checks it's live, that the call's identity context still resolves
+to the grant's session, that the user hasn't revoked the session or its agent, and that the session is still
+eligible. An identity mismatch refuses the call with "bind" (the relay binds again once); a revocation or an
+ineligible session refuses it outright (binding again would be refused too). Either way the grant is revoked.
+A check that couldn't be made now refuses the call with 503 and leaves the grant alone.
 
 **Revocation.** A grant ends when: it expires; the engine restarts (grants live in memory); its session ends,
 becomes hidden or unavailable; the user turns messaging off, revokes a session's or an agent's access, or
-resets agent access (new agent key); or a call's identity doesn't match. The relay then binds again
-transparently, and binding re-runs every check. Revoking a grant never removes a message already dispatched;
-messages not yet dispatched are re-checked before dispatch anyway ([§7.5](#75-the-dispatch-transaction)).
+resets agent access (new agent key, `POST /api/v1/messaging/access/reset`); or a call's identity doesn't match.
+The relay then binds again transparently, and binding re-runs every check, the user's revocations included, so
+automatic rebinding never undoes one. Revoking a grant never removes a message already dispatched; messages not
+yet dispatched are re-checked before dispatch anyway ([§7.5](#75-the-dispatch-transaction)).
 
 **Limits, stated plainly.** The agent key is a file readable by any process on the user's account, so a
-same-account process can bind. With corroboration (Claude Code, once the fallback is narrowed) it binds only *as
-the session it actually runs under*; for routing-level identities (Codex) it can assert another open thread.
+same-account process can bind. With corroboration (Claude Code, when the lookup runs) it binds only *as the
+session it actually runs under*; for routing-level identities (Codex) it can assert another open thread.
 Unauthorized rebinding is **bounded** (rate, caps, evidence re-checked), **not prevented**, against a
 same-account process. See [§8](#8-security-guarantees-of-stage-7) and [architecture.md §6](architecture.md#6-security-and-trust-model).
 
@@ -273,20 +343,60 @@ belong to their main repository, keeping their own workspace and revision) or a 
 in Settings. A session whose folder is neither has `project: null` and no automatic peers. Sessions in the home
 folder, or in two unrelated non-git folders, are never peers by accident.
 
-**Canonical identity on Windows** (milestone 2; adopted 2026-12-02). A project and a workspace are identified by
-a **canonical path**, so two spellings of one folder are one project and no spelling escapes isolation:
+**Canonical identity on Windows** (milestone 2; adopted 2026-12-02; **built**, `src/messaging/projects.ts`). A
+project and a workspace are identified by a **canonical path**, so two spellings of one folder are one project
+and no spelling escapes isolation:
 
-- resolved to the final path (junctions, symbolic links and `subst` drives followed; the `\\?\` prefix and 8.3
-  short names expanded) with `realpath.native`;
-- drive letter and case normalized for comparison (Windows paths are case-insensitive), while the original
-  spelling is kept for display;
-- a trailing separator removed; UNC paths kept as UNC;
-- for a git repository, the **main repository's** canonical root (linked worktrees and `.git` files followed via
-  `git rev-parse --git-common-dir`), and the workspace is the worktree's own canonical root;
-- a registered folder is canonicalized when registered and again when matched; a path that can't be resolved
-  (deleted, offline drive) matches nothing.
+- resolved to the final path with `realpath.native`, which follows junctions, symbolic links and `subst` drives,
+  expands 8.3 short names, drops the `\\?\` prefix and `.`/`..`, and gives **every component the case it has on
+  disk**;
+- **compared exactly, never case-folded** (revised 2026-12-02, from the user's review): Windows folders can have
+  case sensitivity turned on, and there `Foo` and `foo` are two folders that folding would merge. Because
+  `realpath.native` returns the on-disk case, two spellings of one folder in an ordinary folder still resolve to
+  the same text, while two folders in a case-sensitive one stay apart; a wrong-case spelling there doesn't
+  resolve at all. Only the drive letter is upper-cased;
+- a trailing separator removed (a drive's root keeps `C:\`); UNC paths kept as UNC (a share reached both as
+  `\\host\share` and as a local path is two spellings that don't meet: a known limit);
+- refused outright: relative paths and drive-relative ones (`C:`, `C:foo`, which resolve against that drive's
+  current folder), and anything that doesn't resolve (deleted, offline drive, wrong case in a case-sensitive
+  folder) matches nothing;
+- containment is by whole components (`C:\a` doesn't contain `C:\ab`);
+- a registered folder is canonicalized when registered and again when matched; one that no longer resolves to
+  itself (deleted, offline, replaced by a link) matches nothing.
 
-The workspace and project are recorded on the principal at bind time and re-derived at dispatch.
+Checked on the user's machine with real folders (`test/projects.test.ts`): upper/lower case, trailing separator,
+`\\?\`, `..`, an 8.3 name, a junction, a `subst` drive, a case-sensitive folder with `Foo` and `foo`, real
+`git worktree`s inside and outside the main repository, a nested repository, a submodule's `.git` file, and a
+deleted registration.
+
+**Which project a folder is in: the deepest boundary that contains it** (the user's decision, 2026-12-02):
+
+| Boundary | Where | Its project |
+|---|---|---|
+| git | the root of the working tree the folder is in: the nearest folder above it with a `.git` directory or file | the **main repository's** root. A linked worktree (`.git` file → `gitdir` → `commondir`, read from the files rather than by running git) belongs to the repository it was added from and keeps its own root as its workspace; a bare main repository is its common dir. A submodule (a `.git` file without `commondir`) and a nested repository are their own projects; a broken `.git` file names nothing and the boundary above it counts |
+| registered folder | its own root | itself; among overlapping registrations, the deepest one containing the folder |
+
+- Between a git boundary and a registered folder the **deeper** wins: a folder registered inside a repository
+  (one part of a monorepo) is its own project; a repository inside a registered folder is its own project.
+- At the **same depth**, the registered folder wins (the user's explicit choice).
+- A folder belongs to exactly one project, and directions name projects exactly, so **a nested project never
+  inherits its parent's directions**, and a parent never reaches into a nested project through its own.
+- A session whose folder is in no boundary has no project, and so no automatic peers.
+
+The workspace (canonical) and project are recorded on the principal at bind time, in the agent API for every
+integration alike, and re-derived when used: the session view places the caller and each session again on every
+call, and dispatch (milestone 3) does the same.
+
+**The session view** (`src/messaging/session-view.ts`, built in milestone 2): what `list_sessions`
+(milestone 4) will show. Each integration's `SessionSource` lists its eligible sessions (visible and live, by its
+own rules); the view leaves out sessions whose access the user revoked and every session in a project the
+caller's project doesn't reach, **before** anything is revealed, and marks the caller's own session. Nothing is
+cached, so a removed direction or a revocation applies at the next call.
+
+**Records and controls** (schema version 3): registered folders, directions (with `replies`) and pair approvals
+are ledger tables; the workbench manages them, and agent access, through `/api/v1/messaging/*`
+(`src/messaging/workbench-api.ts`), which only a workbench credential reaches. Settings shows them in
+milestone 6. Checking all three authorizations together at dispatch is milestone 3.
 
 **Three independent authorizations**, each with its own record, each checked separately, none implying another:
 
@@ -582,7 +692,7 @@ The page's own files (HTML, scripts, styles) stay public: they hold no data and 
 | Credential | Kept | Held by | Lets its holder |
 |---|---|---|---|
 | Workbench key | `workbench-key` in the data folder, created once | the engine; the desktop app's main process; `npm run open` | derive the app bearer; sign sessions. **It never travels** |
-| App bearer | derived: `HMAC(key, pid)` for one engine run | the desktop app's main process, `npm run open` | call the workbench API as a program; mint pairing codes |
+| App bearer | derived: `HMAC(key, pid : instance)` for one engine run (`instance`: 16 random bytes, new each run, in `server.json`) | the desktop app's main process, `npm run open` | call the workbench API as a program; mint pairing codes |
 | Browser session | an `HttpOnly`, `SameSite=Strict` cookie (`ac_workbench_<port>`), 30 days, renewed daily by use | a browser that paired | together with the bind value: call the workbench API from the page |
 | Bind value | 32 random bytes in the page's own `localStorage` (one origin: host **and port**) | the paired page | make its session cookie usable; sent as `x-workbench-bind` (in the address for the event stream only) |
 | Pairing code | engine memory: one use, 2 minutes | the link that opens a browser | exchange it, once, with the page's bind value, for a session |
@@ -592,9 +702,23 @@ The page's own files (HTML, scripts, styles) stay public: they hold no data and 
 
 - **The workbench key never travels:** it's never served, never in `server.json`, never in logs, never sent in a
   request, and never given to a page. The desktop app reads it in its main process and sends a bearer derived from
-  it and the engine's pid, as `Authorization: Bearer`, on its own windows' requests to the engine's origin only,
-  and only while that engine process is alive; the pages never see it. A bearer that reaches whatever holds the
-  port after the engine is gone is good for no other engine run.
+  it and the engine run (its pid and its random **instance id**), as `Authorization: Bearer`, on its own windows'
+  requests to the engine's origin only, and only while that engine process is alive and `GET /api/v1/engine`
+  names the same pid and instance; the pages never see it. A bearer that reaches whatever holds the port after
+  the engine is gone is good for no other engine run, **even one Windows gives the same pid** (pids are reused;
+  the instance id never repeats). The instance id is public (`server.json`, `/api/v1/engine`): it makes the
+  bearer unique per run, it isn't a secret. The process's creation time isn't checked: with a random instance
+  id it would add nothing to the bearer (the user's decision, 2026-12-02).
+- **The event stream's sign-in lasts as long as the connection** (documented 2026-12-02, from the user's
+  review). `/api/stream` checks the credential once, when it connects (the browser sends the bind value in the
+  address, since `EventSource` can't send headers); an open stream is then not checked again. It ends when the
+  page or the engine closes it: the engine stopping or restarting, or the browser dropping it. So a stream
+  outlives its session's 30-day expiry if it never disconnects, and today nothing revokes a browser session
+  except a new workbench key with an engine restart, which also ends every stream. A stream carries change
+  notices and message lifecycle events (states, never message text); reading data still needs a checked request.
+  **Requirement for milestone 6:** when browser revocation ("sign out all browsers") is built, it must also
+  close the open streams of the revoked sessions (the engine keeps them per connection), not only refuse new
+  requests; and a stream should end when its session expires.
 - **Sessions are stateless and bound to their page:** `issuedAt.nonce.H(bind).HMAC(key-derived secret)`, so they
   survive engine restarts, and a new workbench key ends every session at once. A browser sends a cookie to every
   server on `127.0.0.1` whatever its port, so **the cookie alone is worthless**: each request must also carry the
@@ -654,6 +778,12 @@ probe). Its findings and what was done:
 | The new app can't use an engine started before the change | low | documented above (one-time restart) |
 | Windows may drop the link's `#` fragment | info | the code moved to the query string |
 
+**The user's review (2026-12-02)** of the committed branch: the bearer was `HMAC(key, pid)`, so a bearer
+collected by a process squatting on the port could work again for a later engine Windows gave the same pid
+(low: it needs pid reuse by a later engine). Resolved by the per-run random instance id above (tested: a reused
+pid with another instance is refused, and the app won't use an engine whose instance doesn't match
+`server.json`). The event stream's sign-in lifetime is documented above.
+
 
 ## 8. Security guarantees of Stage 7
 
@@ -669,17 +799,18 @@ the harm is structural:
 | Guarantee | Status |
 |---|---|
 | Messages can't grant anything: the engine never parses or acts on message text; permissions, grants, approvals and settings exist only on the workbench API | design; holds by construction so far (no such route on the agent API) |
-| No agent, hook or relay credential is accepted by the workbench; no workbench route answers without a workbench credential | **implemented and tested** (milestone 2, `0dcc175`) |
+| No agent, hook or relay credential is accepted by the workbench; no workbench route answers without a workbench credential | **implemented and tested** (milestone 2, `0dcc175`; the messaging controls included) |
+| A user's revocation can't be undone by an agent: it's checked at every bind and call, outlasts restarts, and only the workbench lifts it | **implemented and tested** (milestone 2) |
 | Messages can't impersonate system events: lifecycle events, cards and receipts come only from the engine | implemented for milestone 1's events |
 | Messages can't approve tools: tool approvals stay with the user through the approval hooks | holds (messaging doesn't touch them); the hook key can only submit a request |
 | Delivery is confirmed only by runtime evidence, never by an agent repeating an id or text | **implemented and verified** (milestone 1) |
 | Every message journaled before dispatch; nothing sent twice; reconciliation after restart | **implemented and verified** (milestone 1) |
-| Every authorization re-checked before every dispatch; revocation stops later dispatches | design (milestones 2–3) |
+| Every authorization re-checked before every dispatch; revocation stops later dispatches | grants, access and eligibility re-checked on every call, and project reach on every session view (milestone 2, tested); at dispatch, milestone 3 |
 | Budgets hold under concurrency; a refusal rolls back every reservation | design (milestone 3) |
 | Every send audited | design (milestone 3) |
 
 **What Stage 7 doesn't guarantee:** identity against a determined process on the same Windows account. With
-corroborated identity (Claude Code, once its fallback is narrowed in milestone 2) such a process can only act as
+corroborated identity (Claude Code, when its process lookup runs) such a process can only act as
 the session it actually runs under; with routing identity (Codex, and Claude Code's fallback) it can assert
 another session. It can also read the workbench key and act as the workbench (§7.11). First-contact approval and
 project authorization therefore protect against accidents and confused agents, not a determined same-account
@@ -732,7 +863,7 @@ machine; committed / merged = in git on a branch / on `main`):
 | Milestone | Status (2026-12-02) |
 |---|---|
 | 1. Harness verification | implemented, tested, **verified live**, merged (PR #33, `8201878`) |
-| 2. Agent API, binding and grants, credentials, projects, session view | **workbench authentication**: implemented, tested, independently security-reviewed with its findings fixed; checked live (browser sign-in; the app on the new engine with hooks, cards and replies working, 2026-12-02); in PR #34, not merged. **The rest**: not started |
+| 2. Agent API, binding and grants, credentials, projects, session view | **workbench authentication**: implemented, tested, independently security-reviewed with its findings fixed; checked live (browser sign-in; the app on the new engine with hooks, cards and replies working, 2026-12-02); in PR #34, not merged. **The rest** (grant lifecycle, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, canonical project identity, projects, directions, pairs, the session view): implemented and tested on `stage7-m2`, not yet checked live or merged |
 | 3. Messaging core | not started (milestone 1 built a minimal journal, idempotency and follower) |
 | 4. Tools | not started (`whoami` exists) |
 | 5. Registry refactor | not started (the `interrupt` capability is already on the registry) |
@@ -745,17 +876,24 @@ machine; committed / merged = in git on a branch / on `main`):
 2. **Agent API, binding and grants, credentials, projects and authorizations, session view.**
    - Workbench authentication and credential hardening ([§7.11](#711-workbench-authentication-and-credentials)):
      the audience route table (default deny), the workbench key, paired browser sessions, the hook key in
-     `server.json`, `/api/token` removed, the app signing its own windows in, Open in browser and `npm run open`.
-     *Built.*
+     `server.json`, `/api/token` removed, the app signing its own windows in, Open in browser and `npm run open`;
+     the app bearer bound to a per-run instance id. *Built.*
    - The grant lifecycle ([§7.2](#72-binding-a-relay-and-grants)): cleanup, bounded storage, binding rate
-     limits, one home for expiry values, per-call session eligibility, and the narrowed Claude Code fallback.
+     limits, one home for expiry values, per-call session eligibility, the user's persistent revocations, and the
+     narrowed Claude Code fallback. *Built.*
    - Canonical Windows project and workspace identity ([§7.3](#73-projects-and-the-three-authorizations)).
+     *Built, checked against the real file system.*
    - Projects, directions (with `replies`), pair approvals, the normalized session view with Codex's visibility
-     rules in its `SessionSource`, `list_sessions` filtered before revealing anything.
+     rules in its `SessionSource`, filtered before revealing anything (`list_sessions` itself, the tool, is
+     milestone 4; it shows exactly what the view returns). *Built.*
    - *Done when* an agent can't reach a workbench action or see a hidden session; a revoked grant or direction
      stops the next call; no workbench route answers without a workbench credential and no agent, hook or relay
      credential is accepted as one; grants are swept and bounded; a non-Claude process can't bind as a Claude
-     Code session; two spellings of one folder are one project.
+     Code session; two spellings of one folder are one project. *Met in automated tests* (`test/messaging.test.ts`,
+     `test/projects.test.ts`, `test/workbench-auth.test.ts`); still to do live: a Claude Code and a Codex session
+     binding and calling `whoami` through the new checks (it now shows the project), a revocation from the
+     workbench taking effect in a running session, and the app on the new engine (one restart: the bearer
+     changed).
 3. **Messaging core.** Envelope, idempotency (including across changes in recipient availability), exchanges
    and participants, guards, limiters with all-or-nothing reservation, the dispatch transaction, held messages
    with expiry, genuine replies by runtime evidence, bounded observation deadlines, journal, audit log,
@@ -886,12 +1024,16 @@ Decisions for the user:
 1. ~~Claude Code's routing fallback~~: decided 2026-12-02, **narrow it** (§7.2): refuse the bind when the
    connection's process was found and isn't under Claude Code; use the environment id only when the lookup itself
    couldn't run, and only for a session that is live.
-2. **Registered project folders:** how the user registers them in Settings (a list; whether subfolders count).
-3. ~~Grant and binding values~~: decided 2026-12-02, the proposed values as defaults (adjustable later): grants
-   expire after 10 minutes idle and 8 hours absolute; 10 binds per minute per relay; at most 32 live grants per
-   relay, 4 per session, 1,000 in all.
+2. **Registered project folders:** how Settings shows them (milestone 6). Decided 2026-12-02: subfolders count
+   (a registered folder contains its subfolders), the deepest boundary wins, nested projects inherit nothing
+   (§7.3).
+3. ~~Grant and binding values~~: decided 2026-12-02 (adjustable later): grants expire after 10 minutes idle and
+   8 hours absolute. Revised the same day, after measuring lookup costs, to the four-level limits in §7.2
+   (approved as initial defaults).
 4. **Range bounds** in §4 are proposals; confirm when building Settings.
 5. ~~Workbench token hardening~~: decided 2026-12-02, in milestone 2 (§7.11).
+6. **Binds per integration per minute:** 60, a default chosen while building (§7.2; the user set the per-relay
+   value). It bounds a process that invents relay ids; confirm or adjust.
 
 ## 15. Review and requirements history
 
@@ -973,6 +1115,76 @@ begin.
 - Genuine replies accepted a `queued` parent, which is dispatch, not runtime evidence (§7.4).
 - The user's instruction for this revision was "documentation only", but milestone 2's workbench authentication
   was already built; it's recorded as built and committed, not merged.
+
+**Revision 7 (2026-12-02): milestone 2 built; the user's review.** The user reviewed the committed branch and
+revision 6, kept the workbench authentication as built, and asked for six findings to be checked against the code
+before changing anything. All but the last were confirmed; each fix is proportionate to the risk shown:
+
+| Finding | Checked | Resolution |
+|---|---|---|
+| The app bearer, `HMAC(key, pid)`, could repeat when Windows reuses a pid | confirmed, low | a random per-run instance id in the bearer (§7.11); no creation-time check |
+| Grant cleanup, bounds, bind rate, one expiry rule | confirmed not built; `whoami` showed the idle expiry even past the absolute one | built (§7.2) |
+| A user's revocation could be undone by automatic rebinding | confirmed: no revocation existed, and binding consulted no record | a persistent access record checked at bind and on every call (§7.2) |
+| Per-call eligibility; Claude Code's fallback | confirmed: per call only Claude Code's `/clear` was checked; the fallback took any id | `SessionSource` per integration, checked on every call; fallback narrowed (§7.1, §7.2) |
+| Canonical identity: case-sensitive folders, overlapping roots | valid, and it changed the design: case-folding would merge `Foo` and `foo` | exact comparison of on-disk paths; deepest boundary wins; precedence written down; tested on the real file system (§7.3) |
+| The event stream's sign-in lifetime | confirmed: checked once at connect | documented, with milestone 6's requirement to close streams on revocation (§7.11) |
+
+**Ownership (the user's decision, 2026-12-02).** Claude Code owns the shared Stage 7 infrastructure (grant
+lifecycle, persistent revocation, per-call eligibility, identity contracts, canonical project identity,
+authorization); Codex owns the Grok integration, its HTTP transport, installation and Grok tests
+([grok-cli-integration.md](grok-cli-integration.md) §8). Codex's branch `codex/grok-sender` had built a durable
+session denial (`session-access.ts`, a marker file per session) and wired it into the agent API; the core
+version replaces it with the same behaviour, ported as tests (denial outlasts grant loss and rebinding, other
+sessions unaffected, restore lifts it), plus integration-wide revocation and restarts. The generic return-channel
+check (`require_reply` needs a sender that can receive) is deferred to milestone 3, with Grok's G2 acceptance
+tests.
+
+**Final shared contracts of milestone 2**, for integrations built elsewhere (Grok). Stable as of 2026-12-02; a
+change goes through the Stage 7 branch.
+
+*Identity and eligibility* (`src/messaging/integration.ts`):
+
+- Every check has three outcomes. `Resolution` = `{ ok: true, principal, anchor? }` | `Refusal`
+  (`{ ok: false, reason }`) | `Unavailable` (`{ ok: false, unavailable: true, reason, retryAfterMs? }`; test with
+  `isUnavailable`). `Unavailable` means the evidence couldn't be had now: it refuses the current operation (503),
+  revokes nothing and never triggers a rebind.
+- `IdentityResolver.resolve(context): Promise<Resolution>`.
+- `IdentityResolver.stillMatches(principal, anchor, context): MatchResult | Promise<MatchResult>`, where
+  `MatchResult` = `true` | `false` (a mismatch: the grant is revoked, the relay binds again) | `Unavailable`.
+- `IdentityResolver.grantContextKey(context): string`: one grant per relay and key. A multi-session client keys by
+  the call's own session. Bind answers carry it as `contextKey`.
+- `AgentIntegration.sessions: SessionSource`, **required** for any integration whose sessions bind (without it,
+  binding is refused): `eligibility(sessionId): Eligibility | Promise<Eligibility>` with `Eligibility` =
+  `{ ok: true, session: SessionInfo }` | `Refusal` | `Unavailable`; optional `list()` of eligible sessions for the
+  session view. Presence (the session list) doesn't depend on it.
+- A resolver returns the workspace as the agent recorded it; the agent API canonicalizes it and sets
+  `AgentSessionPrincipal.project` (§7.3).
+
+*Process evidence* (`src/live.ts`, `src/messaging/process-tree.ts`):
+
+- `processEvidence` (`ProcessEvidence`): `get(pids)` gives `StartEvidence` per pid (`start` | `none` |
+  `unavailable` with `retryAfterMs`), `peek(pid)` what's known without waiting, `forgetExcept(living)`. Shared,
+  bounded, single-flight; caches evidence, never decisions. An integration that anchors to a process uses it.
+- `connectionOwnerAsync(clientPort, serverPort)`: `pid` | `null` (no owner) | `"unavailable"`;
+  `processTableAsync()`: the table, empty off Windows, `null` when the read failed. Both via `FreshRead`.
+
+*Grants, limits and the relay* (`src/messaging/grants.ts`, `src/relay/relay.ts`):
+
+- `GRANT_LIMITS`, `BIND_RATES`, `GRANT_EVICTABLE_AFTER_MS`, `MAX_PRESENTED_GRANTS` and the expiry values live in
+  `grants.ts` only. `Grants.issue` returns `IssueResult` (`{ ok: true, grant }` | `{ ok: false, kind: "capacity" |
+  "reset", reason, retryAfterMs }`); `Grants.track(grant, work)` marks a call in flight; `Grants.epoch` is taken
+  when a bind starts.
+- The agent API's answers: 200 `{ grant, contextKey, principal }` to a bind; 401 `{ error: "bind" }` (bind
+  again, once); 403 (refused: revoked, ineligible, not this session, wrong agent key); 429 with `Retry-After`
+  (rate, or `capacity: true`); 503 with `Retry-After` and `unavailable: true` (couldn't check now, or access reset
+  during the bind).
+- `RelayClient` (which the Grok HTTP child reuses) holds one grant per `contextKey`, at most
+  `MAX_PRESENTED_GRANTS`, presents them all in `x-agent-grants`, waits out 429 for up to 10 s with jitter
+  (`bindWaitMs`), and reports 503 at once.
+
+*Access and projects*: `AgentAccess` (ledger, schema 3) is checked at bind, again right before issuing, and on
+every call; `AgentApiDeps` has `access`, `bindLimiter` and `projects`. The generic return-channel check stays in
+milestone 3.
 
 ## 16. References
 

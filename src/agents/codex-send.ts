@@ -24,14 +24,23 @@ export const EXCLUSIVE_OPEN = (constants as any).UV_FS_O_EXLOCK ?? 0x10000000;
 
 /** Whether some app holds the thread now: Codex keeps its writer lock file open while the thread is loaded. */
 export function codexThreadOpen(thread: string): boolean {
-  if (!UUID.test(thread)) return false;
+  return codexThreadState(thread) === "open";
+}
+
+/**
+ * The thread's lock, read three ways: "open" (held), "closed" (free, or no lock file: not loaded), or "unknown"
+ * (the check itself failed: too many open files, an I/O error). Strict checks treat "unknown" as couldn't-tell.
+ */
+export function codexThreadState(thread: string): "open" | "closed" | "unknown" {
+  if (!UUID.test(thread)) return "closed";
   let fd: number | undefined;
   try {
     // Windows: an exclusive open fails while Codex has the lock file open.
     fd = openSync(join(config.codexHome, "thread-writer-locks", `${thread}.lock`), constants.O_RDONLY | EXCLUSIVE_OPEN);
-    return false;
+    return "closed";
   } catch (error: any) {
-    return error?.code === "EBUSY" || error?.code === "EPERM";
+    if (error?.code === "EBUSY" || error?.code === "EPERM") return "open";
+    return error?.code === "ENOENT" || error?.code === "ENOTDIR" ? "closed" : "unknown";
   } finally {
     if (fd !== undefined) closeSync(fd);
   }

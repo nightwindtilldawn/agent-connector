@@ -208,6 +208,15 @@ test("without its app-server, Codex's last session stands in", async () => {
   assert.equal(s.windows[0].usedPercent, 12); // the latest call
   assert.equal(s.observedAt, Date.parse("2026-11-28T10:05:00Z"));
 
+  // A session started later but idle since doesn't hide the older one still running.
+  const idle = {
+    timestamp: "2026-11-28T10:03:00Z",
+    type: "event_msg",
+    payload: { type: "token_count", info: null, rate_limits: { primary: { used_percent: 99, window_minutes: 300 } } },
+  };
+  writeFileSync(join(day, "rollout-2026-11-28T10-02-00-def.jsonl"), JSON.stringify(idle) + "\n");
+  assert.equal(codexFromSessions()!.windows[0].usedPercent, 12);
+
   const broken = fake("codex-broken", `process.exit(1);`);
   const r = (await codexQuota(broken).read())!;
   assert.equal(r.source, "Codex's last session");

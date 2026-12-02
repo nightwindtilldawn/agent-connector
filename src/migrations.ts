@@ -46,6 +46,43 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 3,
+    description: "Agent access, projects, directions and pair approvals (Stage 7, milestone 2)",
+    up(db) {
+      db.exec(`
+        -- The user's revocations of a session's or an integration's access: kept until the user restores it,
+        -- across grant expiry, engine restarts and rebinding.
+        CREATE TABLE agent_access_revocations (
+          subject TEXT PRIMARY KEY,              -- "session:<agent>:<id>" or "integration:<id>"
+          revoked_at INTEGER NOT NULL,
+          reason TEXT
+        );
+        -- Folders the user registered as projects; root is the canonical path (§7.3), display as entered.
+        CREATE TABLE agent_project_folders (
+          root TEXT PRIMARY KEY,
+          display TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        -- A direction lets sessions in from_project start messages to sessions in to_project.
+        CREATE TABLE agent_project_directions (
+          from_project TEXT NOT NULL,
+          to_project TEXT NOT NULL,
+          replies INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (from_project, to_project)
+        );
+        -- An unordered pair of sessions ("<agent>:<id>"), stored with session_a < session_b.
+        CREATE TABLE agent_pair_approvals (
+          session_a TEXT NOT NULL,
+          session_b TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (session_a, session_b),
+          CHECK (session_a < session_b)
+        );
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */
