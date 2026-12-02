@@ -50,7 +50,7 @@ unqualified.
 | HTTP MCP transport | not implemented | — |
 | Messaging tools (`list_sessions`, `send_message`) | **not implemented** (Stage 7 milestones 3–4) | stage-7-design §11 |
 | Grant lifecycle hardening, canonical workspace identity, durable revocation | **not implemented** (rest of milestone 2) | stage-7-design §7.2–§7.3 |
-| Workbench authentication | implemented, in **PR #34** (branch `stage7-m2`), open, not merged | stage-7-design §7.11 |
+| Workbench authentication | implemented, merged (PR #34), released in 0.4.2 | stage-7-design §7.11 |
 
 **Branches.** `stage7-m2` (Claude Code; PR #34, open). `codex/grok-sender` (Codex), a worktree at
 `.worktrees/grok-sender`, at the same commit as `stage7-m2` (`cbaa4c0`), **with no commits or changes of its

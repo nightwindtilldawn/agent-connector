@@ -15,10 +15,21 @@ function folders(path) {
     throw error;
   }
 }
+// Windows refuses to replace a file while another process has it open (Agent Connector reading this prompt):
+// EPERM, EACCES or EBUSY for a moment. Try again briefly rather than fail the delivery loop.
+const pause = new Int32Array(new SharedArrayBuffer(4));
 function publish(path, value) {
   const temp = `${path}.${process.pid}.tmp`;
   writeFileSync(temp, JSON.stringify(value));
-  renameSync(temp, path);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(temp, path);
+      return;
+    } catch (error) {
+      if (attempt >= 20 || !["EPERM", "EACCES", "EBUSY"].includes(error?.code)) throw error;
+      Atomics.wait(pause, 0, 0, 25); // up to about half a second in all
+    }
+  }
 }
 
 async function send(session, text) {

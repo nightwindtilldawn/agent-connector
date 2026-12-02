@@ -201,7 +201,9 @@ changed, the same way.
 
 ## Status
 
-Stages 1–6 are done; Stage 7 (agent messaging) is in progress. The stages, what each depends on and what comes
+Stages 1–6 are done; Stage 7 (agent messaging) is in progress: its infrastructure (agent identity, reliable
+delivery, grants, revocation and projects) shipped in 0.4.2, and agents messaging each other comes in 0.5.0.
+The stages, what each depends on and what comes
 after (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are in [docs/roadmap.md](docs/roadmap.md); the
 architecture they build is in [docs/architecture.md](docs/architecture.md); what changed in each version is in
 [CHANGELOG.md](CHANGELOG.md).

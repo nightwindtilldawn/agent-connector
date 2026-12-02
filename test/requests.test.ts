@@ -1,7 +1,7 @@
 // Approvals end to end: payload → card → decision → hook output, the
 // settings installer, and the server's safety checks. Uses temporary folders
 // only; the real ~/.claude is never touched.
-import { APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
+import { freePort, APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -108,7 +108,7 @@ test("conversation links resolve older keys directly and keep Codex visibility r
   mkdirSync(process.env.CODEX_HOME!, { recursive: true });
   writeFileSync(join(process.env.CODEX_HOME!, "external_agent_session_imports.json"), JSON.stringify({ records: [{ imported_thread_id: "import" }] }));
   insert.run("codex:import", "codex", "import", 401, null);
-  const port = 46000 + Math.floor(Math.random() * 2000);
+  const port = await freePort();
   const server = startServer({
     db,
     engine: new Engine(db, []),
@@ -140,7 +140,7 @@ test("conversation links resolve older keys directly and keep Codex visibility r
 });
 
 test("hook → engine → decision → hook output, and the safety checks", async () => {
-  const port = 41000 + Math.floor(Math.random() * 2000);
+  const port = await freePort();
   const db = openDb(":memory:");
   const requests = new Requests();
   const server = startServer({
@@ -278,7 +278,7 @@ test("a request answered in the terminal: its card goes and the hook ends withou
   writeFileSync(transcript, [use("old", bash.tool_input, now - 10 * 60_000), result("old"), use("t1", bash.tool_input)].join("\n") + "\n");
   assert.equal(answeredInTranscript(transcript, "Bash", bash.tool_input, now), false);
 
-  const port = 43000 + Math.floor(Math.random() * 2000);
+  const port = await freePort();
   const db = openDb(":memory:");
   const requests = new Requests();
   const server = startServer({
@@ -346,7 +346,7 @@ test("the page and its files are served 'don't store': each build's new file nam
   writeFileSync(join(web, "index.html"), "<!doctype html><title>t</title>");
   writeFileSync(join(web, "assets", "main-abc123.js"), "console.log(1)");
   const db = openDb(":memory:");
-  const port = 48000 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: web, dataDir: join(root, "cache-links"), port });
   await new Promise((ok) => server.once("listening", ok));
   try {

@@ -7,7 +7,7 @@ import { request } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WORKBENCH_KEY, WORKBENCH_INSTANCE as INSTANCE } from "./workbench-client.ts";
+import { freePort, WORKBENCH_KEY, WORKBENCH_INSTANCE as INSTANCE } from "./workbench-client.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-workbench-auth-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -116,7 +116,7 @@ function raw(port: number, method: string, path: string, headers: Record<string,
 }
 
 test("the server: default deny, credentials that can't climb, pairing, cross-site checks, server.json", async () => {
-  const port = 49000 + Math.floor(Math.random() * 900);
+  const port = await freePort();
   const db = openDb(":memory:");
   const integrations = new Integrations();
   const agentKey = ensureAgentKey(dataDir);
