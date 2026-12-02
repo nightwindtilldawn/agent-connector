@@ -245,7 +245,7 @@ type TrustLevel = "routing" | "corroborated" | "verified";   // Stage 7 produces
   bound to what the evidence supports. For Claude Code the routing fallback is narrowed: **when the engine found
   the connection's process and it isn't under Claude Code, the bind is refused** (it's not Claude Code); the
   environment id is used only when the lookup itself couldn't run, and then only for a session the registry shows
-  as live. (Whether to drop the fallback entirely: [§14](#14-still-open).)
+  as live (narrowed, not dropped: the user's decision, 2026-12-02).
 - **One home for expiry values.** `GRANT_IDLE_MS` and `GRANT_LIFETIME_MS` in `grants.ts` are the only source;
   the agent API derives `grantExpiresAt` from the grant (today it repeats `10 * 60_000`).
 - **Session eligibility on every call**, not just at bind: the session must still be visible and live; otherwise
