@@ -60,7 +60,13 @@ process.stdin.on("end", () => {
       port: server.port,
       path: `/api/hook/${agent}/permission`,
       method: "POST",
-      headers: { "content-type": "application/json", "x-agent-connector": server.token, "content-length": body.length },
+      headers: {
+        "content-type": "application/json",
+        "x-hook-key": server.hookKey,
+        // An engine started before the hook key (Stage 7 milestone 2) still checks its old token: only until it restarts.
+        ...(typeof server.token === "string" && !server.hookKey ? { "x-agent-connector": server.token } : {}),
+        "content-length": body.length,
+      },
     },
     (res) => {
       const out = [];

@@ -33,6 +33,7 @@ import { Grants } from "./messaging/grants.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
 import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey } from "./messaging/agent-key.ts";
+import { ensureWorkbenchKey } from "./workbench-auth.ts";
 
 logToFile(config.dataDir);
 const db = openDb(join(config.dataDir, "ledger.db"));
@@ -69,6 +70,7 @@ const server = startServer({
   antigravityChannel,
   quotas,
   messaging,
+  workbenchKey: ensureWorkbenchKey(config.dataDir),
 });
 server.on("error", (error: any) => {
   if (error.code !== "EADDRINUSE") console.error(error);
@@ -83,7 +85,7 @@ server.on("error", (error: any) => {
   process.exit(1);
 });
 server.on("listening", () => {
-  console.log(`Workbench: http://127.0.0.1:${config.port}`);
+  console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
   begin();
 });
 

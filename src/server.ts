@@ -2,9 +2,10 @@
 // and the built page. Listens on this computer only (127.0.0.1).
 //
 // Safety: requests must name this server as their host (so a web page cannot
-// reach it through a DNS trick), and anything that changes something needs
-// this run's key in the x-agent-connector header (so another site cannot
-// approve a tool call). The page fetches the key; the hook reads server.json.
+// reach it through a DNS trick). Every /api/ route needs its audience's own
+// credential, the workbench's unless src/workbench-auth.ts says otherwise:
+// reads and changes alike (docs/stage-7-design.md §7.11). The hook's key is in
+// server.json; the workbench key never leaves the data folder and the app.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
@@ -33,6 +34,8 @@ import { CodexOutbox } from "./agents/codex-send.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
 import { turnChangesOf } from "./turn-changes.ts";
 import { codexIsReviewer } from "./agents/codex.ts";
+import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.ts";
+import { keyMatches } from "./secret-file.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -46,7 +49,7 @@ const TYPES: Record<string, string> = {
 const MAX_BODY = 4 * 1024 * 1024;
 
 function json(res: ServerResponse, status: number, body: unknown) {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   res.end(JSON.stringify(body));
 }
 
@@ -143,9 +146,24 @@ export interface ServerOptions {
   quotas?: Quotas;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json">;
+  /** The workbench key; by default the one in the data folder (created when there's none). */
+  workbenchKey?: string;
 }
 
-export function startServer({ db, engine, requests, webDir, dataDir, port, channel, deepseekChannel, antigravityChannel, quotas, messaging }: ServerOptions) {
+export function startServer({
+  db,
+  engine,
+  requests,
+  webDir,
+  dataDir,
+  port,
+  channel,
+  deepseekChannel,
+  antigravityChannel,
+  quotas,
+  messaging,
+  workbenchKey,
+}: ServerOptions) {
   // Each agent with a plugin to take replies, by the prefix of its sessions' keys.
   const channels: Record<string, ClaudeChannel | undefined> = { claude: channel, deepseek: deepseekChannel, antigravity: antigravityChannel };
   const channelFor = (key: string) => {
@@ -158,7 +176,9 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
     for (const [agent, ch] of Object.entries(channels)) for (const id of ch?.reachable() ?? []) out.add(`${agent}:${id}`);
     return out;
   };
-  const token = randomBytes(24).toString("hex");
+  // The workbench's credential, and the hook's: separate, so a hook (run inside every agent) holds no workbench power.
+  const auth = new WorkbenchAuth({ key: workbenchKey ?? ensureWorkbenchKey(dataDir), port });
+  const hookKey = randomBytes(24).toString("hex");
   // Which running sessions the workbench can stop: asked of each agent's integration, never decided here.
   const withStops = (sessions: SessionView[]) =>
     sessions.map((s) => {
@@ -245,17 +265,46 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
     const path = url.pathname;
     const method = req.method ?? "GET";
     try {
-      // Relays use the agent API with their own key and grants; it never accepts or needs the workbench token.
-      if (messaging && path.startsWith("/api/v1/agent/")) {
-        if (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json })) return;
-      }
-      if (path.startsWith("/api/") && method !== "GET" && req.headers["x-agent-connector"] !== token) {
-        return json(res, 403, { error: "missing or wrong key" });
+      if (path.startsWith("/api/")) {
+        const audience = audienceOf(method, path);
+        // Relays use the agent API with their own key and grants; it never accepts the workbench's credentials.
+        if (audience === "agent") {
+          if (messaging && (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))) return;
+          return json(res, 404, { error: "not found" });
+        }
+        if (audience === "hook" && !keyMatches(req.headers["x-hook-key"] as string | undefined, hookKey)) {
+          return json(res, 403, { error: "missing or wrong hook key" });
+        }
+        if (audience === "public") {
+          // Which engine answers here (the app checks it's the one server.json names). Nothing secret.
+          if (path === "/api/v1/engine") return json(res, 200, { name: "agent-connector", pid: process.pid });
+          // A browser opened with a pairing link trades the code, once, for its session.
+          if (path === "/api/v1/workbench/pair") {
+            if (!auth.ownOrigin(req.headers.origin as string | undefined)) return json(res, 403, { error: "pair from the workbench page" });
+            const { code } = await readBody(req);
+            const session = auth.redeemPairCode(code);
+            if (!session)
+              return json(res, 403, { error: "This sign-in link has expired or was already used. Open the workbench from the Agent Connector app again." });
+            res.setHeader("set-cookie", auth.cookie(session));
+            console.log("[workbench] a browser signed in");
+            return json(res, 200, { ok: true });
+          }
+        }
+        if (audience === "workbench") {
+          const checked = auth.check(req);
+          if (!checked.ok) return json(res, checked.status, { error: checked.error, signIn: checked.status === 401 });
+          if (checked.renew) res.setHeader("set-cookie", auth.cookie(checked.renew));
+          // Pairing codes come only from the key's holder (the app, npm run open): a page session can't mint more.
+          if (method === "POST" && path === "/api/v1/workbench/pair-codes") {
+            if (checked.via !== "key") return json(res, 403, { error: "only the Agent Connector app can open a browser" });
+            return json(res, 200, auth.issuePairCode());
+          }
+          if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
+        }
       }
 
       // --- reading ---
       if (method === "GET") {
-        if (path === "/api/token") return json(res, 200, { token });
         if (messaging && path === "/api/v1/messages" && (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))) return;
         if (path === "/api/sessions") {
           return json(res, 200, withStops(listSessions(db, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable)));
@@ -455,7 +504,7 @@ export function startServer({ db, engine, requests, webDir, dataDir, port, chann
   // it on the way out. An engine that never bound the port (another one has
   // it) registers no cleanup, and the pid check keeps a newer engine's file.
   server.on("listening", () => {
-    publishServerFile(dataDir, { port, token, pid: process.pid });
+    publishServerFile(dataDir, { port, hookKey, pid: process.pid });
     process.on("exit", () => {
       try {
         removeServerFile(dataDir);

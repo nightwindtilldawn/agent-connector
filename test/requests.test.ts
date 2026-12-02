@@ -1,6 +1,7 @@
 // Approvals end to end: payload → card → decision → hook output, the
 // settings installer, and the server's safety checks. Uses temporary folders
 // only; the real ~/.claude is never touched.
+import { WORKBENCH_KEY, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -108,20 +109,28 @@ test("conversation links resolve older keys directly and keep Codex visibility r
   writeFileSync(join(process.env.CODEX_HOME!, "external_agent_session_imports.json"), JSON.stringify({ records: [{ imported_thread_id: "import" }] }));
   insert.run("codex:import", "codex", "import", 401, null);
   const port = 46000 + Math.floor(Math.random() * 2000);
-  const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: root, dataDir: join(root, "links"), port });
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests: new Requests(),
+    webDir: root,
+    dataDir: join(root, "links"),
+    port,
+    workbenchKey: WORKBENCH_KEY,
+  });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}/api/sessions`;
   try {
-    const list: SessionView[] = await (await fetch(base)).json();
+    const list: SessionView[] = await (await fetch(base, wb())).json();
     assert.equal(
       list.some((s) => s.key === old),
       false,
     );
-    const linked = async (key: string) => fetch(`${base}/${encodeURIComponent(key)}`);
+    const linked = async (key: string) => fetch(`${base}/${encodeURIComponent(key)}`, wb());
     assert.equal((await (await linked(old)).json()).key, old);
     assert.deepEqual(await (await linked(list[0].key)).json(), list[0]);
     for (const key of ["codex:reviewer", "codex:import", "claude:missing"]) assert.equal((await linked(key)).status, 404);
-    assert.equal((await fetch(`${base}/%xx`)).status, 400);
+    assert.equal((await fetch(`${base}/%xx`, wb())).status, 400);
   } finally {
     server.close();
     server.closeAllConnections();
@@ -133,23 +142,22 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
   const port = 41000 + Math.floor(Math.random() * 2000);
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port });
+  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port, workbenchKey: WORKBENCH_KEY });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   try {
     // Changes need the key; a foreign host is refused outright.
-    assert.equal((await fetch(`${base}/api/hooks/claude`, { method: "POST", body: "{}" })).status, 403);
+    assert.equal((await fetch(`${base}/api/hooks/claude`, { method: "POST", body: "{}" })).status, 401);
     // (fetch will not send a custom Host header, so use http directly)
     const foreign = await new Promise<number>((ok, fail) =>
-      get({ host: "127.0.0.1", port, path: "/api/token", headers: { host: "evil.example" } }, (r) => {
+      get({ host: "127.0.0.1", port, path: "/api/v1/engine", headers: { host: "evil.example" } }, (r) => {
         r.resume();
         ok(r.statusCode ?? 0);
       }).on("error", fail),
     );
     assert.equal(foreign, 403);
-    const { token } = await (await fetch(`${base}/api/token`)).json();
     const post = (path: string, body: string) =>
-      fetch(`${base}${path}`, { method: "POST", headers: { "x-agent-connector": token, "content-type": "application/json" }, body });
+      fetch(`${base}${path}`, { method: "POST", headers: { authorization: `Bearer ${WORKBENCH_KEY}`, "content-type": "application/json" }, body });
 
     const originalSettings = readFileSync(settingsPath(), "utf8");
     for (const body of ["", "{", "null", "[]", "{}", JSON.stringify({ enabled: "false" })]) {
@@ -185,7 +193,7 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
     let cards: RequestView[] = [];
     for (let i = 0; i < 50 && !cards.length; i++) {
       await new Promise((ok) => setTimeout(ok, 50));
-      cards = await (await fetch(`${base}/api/requests`)).json();
+      cards = await (await fetch(`${base}/api/requests`, wb())).json();
     }
     assert.equal(cards.length, 1);
     assert.equal(cards[0].summary, "Run the tests");
@@ -193,9 +201,9 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
 
     // The hook can arrive before discovery indexes its session.
     const sessionKey = `${cards[0].agent}:${cards[0].sessionId}`;
-    const linked = () => fetch(`${base}/api/sessions/${encodeURIComponent(sessionKey)}`);
+    const linked = () => fetch(`${base}/api/sessions/${encodeURIComponent(sessionKey)}`, wb());
     const findSession = async () => {
-      const sessions: SessionView[] = await (await fetch(`${base}/api/sessions`)).json();
+      const sessions: SessionView[] = await (await fetch(`${base}/api/sessions`, wb())).json();
       return sessions.find((s) => s.key === sessionKey);
     };
     assert.equal(await findSession(), undefined);
@@ -228,7 +236,7 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
     assert.equal(res.status, 200);
     assert.equal(await exited, 0);
     assert.deepEqual(JSON.parse(stdout), { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } });
-    assert.equal((await (await fetch(`${base}/api/requests`)).json()).length, 0);
+    assert.equal((await (await fetch(`${base}/api/requests`, wb())).json()).length, 0);
     assert.equal((await findSession())?.state, "closed");
   } finally {
     server.close();
@@ -263,7 +271,7 @@ test("a request answered in the terminal: its card goes and the hook ends withou
   const port = 43000 + Math.floor(Math.random() * 2000);
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port });
+  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port, workbenchKey: WORKBENCH_KEY });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   try {
@@ -277,7 +285,7 @@ test("a request answered in the terminal: its card goes and the hook ends withou
     let cards: any[] = [];
     for (let i = 0; i < 50 && !cards.length; i++) {
       await new Promise((ok) => setTimeout(ok, 50));
-      cards = await (await fetch(`${base}/api/requests`)).json();
+      cards = await (await fetch(`${base}/api/requests`, wb())).json();
     }
     assert.equal(cards.length, 1);
     assert.equal(cards[0].transcriptPath, undefined); // not shown to the page
@@ -286,7 +294,7 @@ test("a request answered in the terminal: its card goes and the hook ends withou
     writeFileSync(transcript, readFileSync(transcript, "utf8") + result("t1") + "\n");
     assert.equal(await exited, 0);
     assert.equal(stdout, "");
-    assert.equal((await (await fetch(`${base}/api/requests`)).json()).length, 0);
+    assert.equal((await (await fetch(`${base}/api/requests`, wb())).json()).length, 0);
   } finally {
     server.close();
     server.closeAllConnections();

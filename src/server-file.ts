@@ -1,5 +1,6 @@
 // server.json in the data folder: how the hooks and plugins find this run of
-// the engine (its port, its key, its process id). Written once the port is
+// the engine (its port, the hook key, its process id). It holds no workbench
+// credential: every agent can read it (docs/stage-7-design.md §7.11). Written once the port is
 // bound, and removed on the way out only by the engine that wrote it: a second
 // engine that fails to start, or one stopping after another took over, must
 // never take away the running engine's file. Without that file the hooks take
@@ -10,7 +11,8 @@ import { alive } from "./live.ts";
 
 export interface ServerInfo {
   port: number;
-  token: string;
+  /** Lets a permission hook submit a request; nothing else. New each run. */
+  hookKey: string;
   pid: number;
 }
 
@@ -20,7 +22,7 @@ export const serverFilePath = (dataDir: string) => join(dataDir, "server.json");
 export function readServerFile(dataDir: string): ServerInfo | null {
   try {
     const v = JSON.parse(readFileSync(serverFilePath(dataDir), "utf8"));
-    return typeof v?.port === "number" && typeof v?.token === "string" && typeof v?.pid === "number" ? v : null;
+    return typeof v?.port === "number" && typeof v?.hookKey === "string" && typeof v?.pid === "number" ? v : null;
   } catch {
     return null; // not there, or not ours to read
   }

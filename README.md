@@ -10,13 +10,15 @@ Needs Node.js 24 or later.
 ```sh
 npm install
 npm start          # builds the page, starts the engine, serves http://127.0.0.1:4321
+npm run open       # signs your browser in to the workbench (once; it stays signed in)
 ```
 
 **As an app:** double-click `start.cmd` (or `npm run app`). Agent Connector opens in its own window with a tray icon
 by the clock; Windows may tuck the icon into the overflow (^). Closing the window hides it to the tray; **Quit** is
 in the tray icon's menu. Opening it again brings the window forward. The app uses the engine if one is running
 (and leaves it running when you quit), or starts one and stops it on Quit. Any agent waiting on a card then asks
-in its own window. Links open in your browser. `npm start` still serves the page in the browser.
+in its own window. Links open in your browser. `npm start` still serves the page in the browser: sign a browser in once with the
+tray's **Open in browser** or `npm run open` (the workbench answers no one else).
 
 **The waiting strip.** While the app runs, a small window in a corner of the main screen lists the sessions
 waiting for you: one row per session with its agent, title, what it waits on (Approval: Bash, 2 questions…) and

@@ -1,6 +1,6 @@
 # Stage 7 design: agent messaging, on a foundation for shared memory and AI Coop
 
-Status: **revision 4; milestone 1 built and verified** (2026-12-01; results in [§13](#13-trade-offs-and-unresolved-assumptions)). Revision 1 was reviewed by Codex, Antigravity and
+Status: **revision 5; milestone 1 built and verified** (2026-12-01; results in [§13](#13-trade-offs-and-unresolved-assumptions)). Revision 5 (2026-12-02) adds workbench authentication and credential hardening to milestone 2 ([§7.11](#711-workbench-authentication-and-credentials)). Revision 1 was reviewed by Codex, Antigravity and
 DeepSeek; revisions 2–3 took in those reviews, and revision 4 takes in the user's refinement requirements
 (R1–R9, [§15](#15-review-and-requirements-history)). This document stands on its own: background, decisions,
 what was checked on the machine, the design, and what's still assumed. Read it before building Stage 7 or
@@ -157,7 +157,7 @@ its docs in `~/.grok/docs`).
 | `src/agents/codex-send.ts` `CodexOutbox` | Codex replies through Codex's queue (`thread/queue/add`, with `clientUserMessageId`). | Receipts in memory (at most 100, lost on restart); "started" found by text matching; a send **wakes** a thread no app has open. | A `Delivery` implementation that observes by `client_id` and reports when delivery would need waking. |
 | `src/queries.ts` `listSessions` | One view of every visible session: ledger sessions plus Grok Bot's and Antigravity's own listings. | Visibility rules hardcoded per agent (Codex imported copies, reviewer threads, archived chats; `codexCanReceive`); `AgentId` in `src/agents/types.ts` omits Antigravity. | The basis of the normalized session view; per-agent rules move into `SessionSource`s. |
 | `src/server.ts` reply routes | `POST /api/sessions/:key/reply`, `GET …/reply/:id`, a route per agent. | Per-agent branches; Codex's reviewer check lives only here. | Onto the registry; the reviewer check moves into Codex's integration. |
-| `src/server.ts` token, `src/server-file.ts` | One random token per engine start, in `server.json` with the port (normally 4321) and pid; `GET /api/token` hands it to the page. | The token carries the workbench's full powers, including answering an agent's own permission requests, and any process on the user's account can read it. True today. | **Not** given to relays; agents use a separate API and grants. Hardening the workbench token is an open decision ([§14](#14-still-open)). |
+| `src/server.ts` token, `src/server-file.ts` | One random token per engine start, in `server.json` with the port (normally 4321) and pid; `GET /api/token` hands it to the page. | The token carries the workbench's full powers, including answering an agent's own permission requests; `/api/token` gave it to any local caller, and reads needed no credential. | **Not** given to relays; agents use a separate API and grants. Replaced in milestone 2 by separate workbench, hook and agent credentials ([§7.11](#711-workbench-authentication-and-credentials)). |
 | `src/live.ts` | Reads Claude Code's `~/.claude/sessions/<pid>.json` (pid → session id, status). | — | Runtime evidence for binding Claude Code relays. |
 | `app/engine.mjs` `dataDirOf()` | The data folder rule. | — | Shared with the relay. |
 | `src/stats.ts` `repositoryOf()` | Folder → git repository (worktrees → main repository), cached. | A grouping helper: outside git it returns the folder itself, so all home-folder sessions look like one project. | Only its git detection is reused; projects are defined in [§7.3](#73-projects-and-the-three-authorizations). |
@@ -501,6 +501,79 @@ To reply, call send_message with reply_to: "m-1a2b3c4d5e6f".
 - Attribution is also stored structurally in the journal, because a client may render a message differently
   from how it was sent (seen with Antigravity).
 
+### 7.11 Workbench authentication and credentials
+
+Added in revision 5 (milestone 2), closing the weakness in [§6](#6-existing-infrastructure-and-its-limits) and
+[§8](#8-security-and-trust-model): before it, `GET /api/token` handed the workbench's full powers to any local
+caller, every read (transcripts, requests, statistics) needed no credential at all, and the same token sat in
+`server.json` for the permission hook, a file every agent can read.
+
+**Principles.** Least privilege: each caller gets a credential that does only its job. Privilege separation:
+the workbench, the permission hook and agents use different credentials, none derivable from another. Default
+deny: every `/api/` route is a workbench route needing workbench authentication unless the route table names
+it otherwise.
+
+**Audiences** (one route table, `src/workbench-auth.ts`; a new route is workbench-only unless listed):
+
+| Audience | Routes | Credential |
+|---|---|---|
+| public | `GET /api/v1/engine` (which engine this is: its pid), `POST /api/v1/workbench/pair` | none; the pair route needs a one-time code |
+| hook | `POST /api/hook/:agent/permission` | the **hook key** |
+| agent | `/api/v1/agent/*` | the **agent key** to bind, then grants ([§7.2](#72-binding-a-relay-and-grants)) |
+| workbench | everything else under `/api/`, reads included | a **workbench session** or the **workbench key** |
+
+The page's own files (HTML, scripts, styles) stay public: they hold no data and no secrets.
+
+**Credentials:**
+
+| Credential | Kept | Held by | Lets its holder |
+|---|---|---|---|
+| Workbench key | `workbench-key` in the data folder, created once | the engine; the desktop app's main process; `npm run open` | call the workbench API as a program; mint pairing codes |
+| Workbench session | an `HttpOnly`, `SameSite=Strict` cookie (`ac_workbench_<port>`), 30 days, renewed daily by use | a browser that paired | call the workbench API from the page |
+| Pairing code | engine memory: one use, 2 minutes | the link that opens a browser | exchange it, once, for a workbench session |
+| Hook key | `server.json`, new each engine run | the permission hooks | submit a permission request: nothing else |
+| Agent key | `agent-key` in the data folder | relays | ask for a binding: nothing else |
+| Grant | relay memory | a bound relay | call the agent tools as one session |
+
+- **The workbench key is never served, never in `server.json`, never in logs, and never given to a page.** The
+  desktop app reads it in its main process and adds it as `Authorization: Bearer` to its own windows' requests
+  to the engine's origin only; the pages never see it.
+- **Sessions are stateless:** `issuedAt.nonce.HMAC(key-derived secret)`, so they survive engine restarts; a
+  new workbench key ends every session at once.
+- **Browsers pair once.** The tray's **Open in browser** (or `npm run open`) asks the engine for a pairing code
+  with the workbench key and opens `http://127.0.0.1:<port>/#pair=<code>`; the page exchanges the code for its
+  session and removes it from the address. The code travels in the fragment, so it's never sent in a request
+  line or a `Referer`. An unpaired page says how to sign in.
+- **Cross-site requests.** Requests must name the engine as their host (as before, against DNS rebinding).
+  Cookie-authenticated requests are refused when `Sec-Fetch-Site` says another site sent them, and changes
+  (anything but `GET`) also need an `Origin` naming the engine. A page on another `localhost` port is the same
+  *site* to the browser, so `SameSite` alone isn't enough; these checks are.
+- **Agents can't climb.** The agent key, grants and the hook key are each refused on workbench routes; the
+  agent API never accepts the workbench key or a session; minting pairing codes needs the workbench key itself
+  (a page session can't mint them).
+- **Other files reviewed.** `server.json`: port, pid, hook key. `agent-key`: binding only. `hook.log`,
+  `engine.log`: no credentials or message text. The channel folders (Claude Code, DeepSeek, Antigravity): a
+  same-account process can leave a prompt there for a session, as it could before; see §8. The Codex relay
+  block in `~/.codex/config.toml` and the plugin's `.mcp.json` hold no secrets.
+
+**Limits against processes running as the same Windows user** (stated, not solved; see §8). The data folder
+inherits the user profile's permissions (the user, SYSTEM and administrators), which keeps other accounts out.
+It does not keep out a process running as the user, which includes every agent with a shell: such a process can
+read `workbench-key` and act as the workbench; read browser cookie stores; read another process's memory or
+environment; write to the channel folders; or submit a fake permission request with the hook key (the card
+shows the session and tool it claims, so a fake one can mislead, though it grants nothing by itself). What the
+change does remove: any local process or other user obtaining the workbench's powers from the server with no
+credential; reading transcripts and requests over HTTP with no credential; and the permission hook, which runs
+inside every agent, carrying the workbench's powers. Stronger isolation (a separate account or an AppContainer
+for the engine, a mandatory-integrity `no-read-up` label on `workbench-key` against low-integrity sandboxes,
+Windows Hello confirmation for approvals) would each be one more credential source behind the same audience
+table, and is left for later.
+
+**Experience kept.** The desktop app needs no sign-in. A browser pairs once per 30 days of not being used
+(any use renews it). `npm run dev:web`'s proxy presents the engine's own origin, so development is unchanged
+after pairing. Resetting: delete `workbench-key` and restart the engine (a Settings button comes with
+milestone 6's agent access controls).
+
 ## 8. Security and trust model
 
 - **Who is trusted how.** Agents are semi-trusted: they follow instructions, including ones injected by
@@ -527,10 +600,16 @@ To reply, call send_message with reply_to: "m-1a2b3c4d5e6f".
   routing identity (Codex), it could assert another thread. First-contact approval therefore protects against
   accidents and confused agents, not a determined same-account attacker. Stage 8 must add `verified` trust
   before any authority depends on identity.
-- **A weakness that exists today:** anything that reads `server.json` or calls `/api/token` holds the
-  workbench's powers (it could, for example, answer an agent's own permission request). Stage 7 doesn't widen
-  it; enforced guards live in code, not in `policy.json`, so no settings change removes them. Narrowing the
-  workbench token is an open decision ([§14](#14-still-open)).
+- **The workbench's credentials (from milestone 2, [§7.11](#711-workbench-authentication-and-credentials)).**
+  Before it, anything that read `server.json` or called `/api/token` held the workbench's powers (it could,
+  for example, answer an agent's own permission request), and any local process could read transcripts over
+  HTTP. Milestone 2 separates the workbench, hook and agent credentials, authenticates every workbench read and
+  write, and serves no credential to an unauthenticated caller. **What remains:** a process running as the
+  same Windows user (any agent with a shell) can still read the `workbench-key` file, a browser's cookies or
+  another process's memory, and so act as the workbench; it can also write to the reply channels' folders or
+  submit a misleading permission card with the hook key. Only a boundary the user's own processes can't cross
+  (another account, an AppContainer, a hardware-backed confirmation) would stop that; none is in Stage 7.
+  Enforced guards live in code, not in `policy.json`, so no settings change removes them.
 
 ## 9. Boundaries of Stage 7
 
@@ -611,8 +690,13 @@ behaviour working.
 2. **Agent API, binding and grants, projects and authorizations, session view.** The agent key and API,
    grants with expiry and revocation, projects, directions (with `replies`), pair approvals, the normalized
    session view with Codex's visibility rules in its `SessionSource`, `list_sessions` filtered before
-   revealing anything. *Done when* an agent can't reach a workbench action, can't see a hidden session, and a
-   revoked grant or direction stops the next call.
+   revealing anything. **Workbench authentication and credential hardening**
+   ([§7.11](#711-workbench-authentication-and-credentials)): the audience route table (default deny), the
+   workbench key, paired browser sessions, the hook key in place of the token in `server.json`, `/api/token`
+   removed, the desktop app authenticating its own windows, Open in browser and `npm run open`. *Done when* an
+   agent can't reach a workbench action, can't see a hidden session, a revoked grant or direction stops the next
+   call, no workbench route (read or write) answers without a workbench credential, and no agent, hook or
+   relay credential is accepted as one.
 3. **Messaging core.** Envelope, idempotency, exchanges and participants, guards, limiters, the dispatch
    transaction, held messages with expiry, journal, audit log, migrations, retention, purge, lifecycle events,
    the policy file with bounds. *Done when* the unit-level acceptance tests pass.
@@ -655,6 +739,11 @@ surfaces any uncertain delivery instead of resending it, and honours the revocat
 | Retention | text cleared after content retention, rows after metadata retention, inside `tidyLedger()` |
 | New adapter without core changes | a test-only integration (identity, delivery, session source) registered in a test can list, receive and send with no change to routing, guards, limiters or the transaction |
 | Existing replies | every current workbench reply test still passes unchanged |
+| Workbench routes default-deny | every `/api/` route not in the public, hook or agent rows answers 401 without a workbench credential, reads included; `/api/token` is gone |
+| Agent and hook credentials can't climb | the agent key, a grant and the hook key are each refused on workbench routes and on minting pairing codes; the hook key works only on the hook route |
+| Pairing | a code works once, expires after 2 minutes, and gives an `HttpOnly`, `SameSite=Strict` session; a page session can't mint codes; a changed workbench key ends existing sessions |
+| Cross-site requests | a cookie-authenticated request marked `Sec-Fetch-Site: cross-site` or `same-site` is refused; a change without the engine's `Origin` is refused; a foreign `Host` is refused |
+| No credential in `server.json` beyond the hook key | `server.json` holds port, pid and hook key only |
 
 ## 13. Trade-offs and unresolved assumptions
 
@@ -710,9 +799,7 @@ user's own instruction; the preamble's wording needs to say both, and milestone 
 
 ## 14. Still open
 
-1. **Workbench token hardening:** have the Electron app hand the workbench its own token, the browser version
-   pair once, and close `/api/token`. Not required by messaging, but it closes a weakness that exists today.
-   Proposal: include it in milestone 2, which already builds the agent credentials.
+1. ~~Workbench token hardening~~: decided 2026-12-02, in milestone 2 ([§7.11](#711-workbench-authentication-and-credentials)).
 2. **Registered project folders:** how the user registers them in Settings (a list; whether subfolders count).
 3. **Grant expiry values:** proposed 10 minutes idle and 8 hours absolute; to confirm against real session
    lengths in milestone 1.
@@ -755,6 +842,13 @@ Where the reviews differed, the user decided: the MCP SDK in the relay only, a t
 | R8 Defaults | Partly | Defaults and bounds table (§4): 6 per exchange, 6/minute, 30/90 days, 15 minutes, project detection |
 | R9 Acceptance tests | Partly (live test) | Automated test table covering every listed case (§12) |
 | Preserve existing replies; no unrelated rewrites | Satisfied | Kept; the reply-path move is milestone 5, behaviour unchanged |
+
+**Revision 5 (2026-12-02): workbench authentication in milestone 2.** The user decided to include workbench
+authentication and credential hardening in milestone 2: no unauthenticated access to privileged credentials,
+authenticated reads and writes, agent credentials unable to obtain workbench privileges, a review of
+`server.json` and the other local files, least privilege, privilege separation and default deny, the desktop and
+browser experience kept, the same-account limits documented, and no heavier framework than needed. The result
+is [§7.11](#711-workbench-authentication-and-credentials); §6, §8, §11, §12 and §14 changed with it.
 
 ## 16. References
 

@@ -415,7 +415,7 @@ function startAgentApi(integrations: Integrations, grants: Grants, dataDir: stri
   return new Promise<{ port: number; close: () => void }>((resolve) =>
     server.listen(0, "127.0.0.1", () => {
       const port = (server.address() as any).port;
-      writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port, token: "workbench-token", pid: process.pid }));
+      writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port, hookKey: "hook-key", pid: process.pid }));
       resolve({ port, close: () => server.close() });
     }),
   );

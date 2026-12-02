@@ -10,7 +10,7 @@ import { request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { findNode, readServerFile, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
+import { findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
 
 const projectDir = resolve(import.meta.dirname, "..");
 const root = mkdtempSync(join(tmpdir(), "agent-connector-app-"));
@@ -59,16 +59,17 @@ test("start, use, then stop cleanly while a hook is held open: the hook gets no 
   started.push(engine);
   assert.equal(engine.info.pid, engine.child.pid);
 
-  // The running engine is found and checked by its key; a wrong key isn't it.
+  // The running engine is found and checked by its process; a file naming another live process isn't it.
   assert.equal((await runningEngine(dataDir))?.pid, engine.child.pid);
   const file = join(dataDir, "server.json");
   const real = readFileSync(file, "utf8");
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(real), token: "not-its-key" }));
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(real), pid: process.pid }));
   assert.equal(await runningEngine(dataDir), null);
   writeFileSync(file, real);
 
   // A Claude Code permission request, held open as the hook holds it.
-  const { port, token } = engine.info;
+  const { port, hookKey } = engine.info;
+  const workbench = { authorization: `Bearer ${readWorkbenchKey(dataDir)}` };
   const body = JSON.stringify({ session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" } });
   const held = new Promise<string>((resolveHeld) => {
     const req = request(
@@ -77,7 +78,7 @@ test("start, use, then stop cleanly while a hook is held open: the hook gets no 
         port,
         path: "/api/hook/claude/permission",
         method: "POST",
-        headers: { host: `127.0.0.1:${port}`, "content-type": "application/json", "x-agent-connector": token, "content-length": Buffer.byteLength(body) },
+        headers: { host: `127.0.0.1:${port}`, "content-type": "application/json", "x-hook-key": hookKey, "content-length": Buffer.byteLength(body) },
       },
       (res) => resolveHeld(`answered ${res.statusCode}`),
     );
@@ -85,7 +86,7 @@ test("start, use, then stop cleanly while a hook is held open: the hook gets no 
     req.end(body);
   });
   const waiting = async () => {
-    const res = await fetch(`http://127.0.0.1:${port}/api/requests`);
+    const res = await fetch(`http://127.0.0.1:${port}/api/requests`, { headers: workbench });
     return ((await res.json()) as unknown[]).length;
   };
   for (let i = 0; i < 50 && (await waiting()) === 0; i++) await new Promise((r) => setTimeout(r, 50));
@@ -112,7 +113,7 @@ test("when the app that started it is gone, the engine stops cleanly too", async
 test("a stale server.json is no running engine, and the new engine replaces it", async () => {
   const dataDir = join(root, "stale");
   mkdirSync(dataDir, { recursive: true });
-  writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port: 1, token: "old", pid: 2 ** 22 + 7 }));
+  writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port: 1, hookKey: "old", pid: 2 ** 22 + 7 }));
   assert.equal(await runningEngine(dataDir), null);
   const engine = await startEngine({ projectDir, node, env: envFor(dataDir, await freePort()) });
   started.push(engine);
@@ -124,7 +125,7 @@ test("a port another program holds: the engine's own message, and nothing delete
   const dataDir = join(root, "taken");
   mkdirSync(dataDir, { recursive: true });
   // Another engine's file (alive, a different port): it must stay as it is.
-  const other = JSON.stringify({ port: 9, token: "theirs", pid: process.pid });
+  const other = JSON.stringify({ port: 9, hookKey: "theirs", pid: process.pid });
   writeFileSync(join(dataDir, "server.json"), other);
   const holder = createServer();
   await new Promise<void>((r) => holder.listen(0, "127.0.0.1", r));
@@ -141,7 +142,7 @@ test("an engine that ignores shutdown is killed after the deadline, and only its
   // Stands in for a stuck engine: writes server.json for itself and ignores every message.
   const script = (dataDir: string) =>
     `require("fs").mkdirSync(${JSON.stringify(dataDir)},{recursive:true});` +
-    `require("fs").writeFileSync(${JSON.stringify(join(dataDir, "server.json"))},JSON.stringify({port:1,token:"t",pid:process.pid}));` +
+    `require("fs").writeFileSync(${JSON.stringify(join(dataDir, "server.json"))},JSON.stringify({port:1,hookKey:"t",pid:process.pid}));` +
     `process.on("message",()=>{});setInterval(()=>{},1000);`;
   const stuck = (dataDir: string) => {
     const child = spawn(node, ["-e", script(dataDir)], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
@@ -162,7 +163,7 @@ test("an engine that ignores shutdown is killed after the deadline, and only its
   const newer = join(root, "stuck-newer");
   const b = stuck(newer);
   await waitFile(newer, b.child.pid!);
-  const theirs = JSON.stringify({ port: 2, token: "u", pid: process.pid }); // a newer engine took over
+  const theirs = JSON.stringify({ port: 2, hookKey: "u", pid: process.pid }); // a newer engine took over
   writeFileSync(join(newer, "server.json"), theirs);
   assert.equal(await stopEngine({ child: b.child, dataDir: newer, exit: b.exit, deadlineMs: 300 }), "killed");
   assert.equal(readFileSync(join(newer, "server.json"), "utf8"), theirs);

@@ -13,6 +13,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Workbench sign-in and separate credentials** (Stage 7, milestone 2; `docs/stage-7-design.md` §7.11). Every
+  workbench route, reads included, now needs a workbench credential (default deny: a route is the workbench's
+  unless one route table says otherwise). The desktop app signs its own windows in, so nothing changes there. A
+  browser signs in once with a one-time link from the tray's new **Open in browser** or `npm run open`, and stays
+  signed in (an `HttpOnly`, `SameSite=Strict` cookie) for 30 days after it was last used; an unpaired page says
+  how to sign in. The permission hooks, relays and agents each have their own credential, and none of them is
+  accepted by the workbench. The design states what still isn't protected against programs running as the same
+  Windows user.
+
 - **A Stop button.** While a session's turn runs, a square Stop button next to the reply box stops it, for agents
   whose integration offers it: a new optional `interrupt` capability, so the page never names agents. Claude
   Code: its plugin tracks the running turn (`turn.start` / `turn.complete`) and stops it with Claude Code's own
@@ -39,6 +48,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - Messages arrive framed (a header naming the sender, a preamble, markers the text can't break out of), and
     lifecycle events go out on the live stream as their own event type. Agents can't message each other yet
     (milestone 4); a workbench-only test route sends from the user for verification.
+
+### Changed
+
+- **`server.json` holds no workbench credential.** It names the port, the pid and a hook key that can only
+  submit a permission request; the workbench key lives in `workbench-key` in the data folder and is never
+  served. Hooks keep working with an engine started before this change until it restarts.
+
+### Removed
+
+- **`GET /api/token`**, which handed the workbench's full powers to any local caller.
 
 ### Fixed
 
