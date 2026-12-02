@@ -1279,6 +1279,18 @@ Grok's G2 live tests call. Both tools need `routing` trust (§7.1) and reach the
   /api/v1/messages/<id>/approve` and `/decline` (workbench credential only, default-deny), and a card on the
   workbench page for each held message (sender, recipient, the text, Allow / Decline). The full Messages view,
   cards rebuilt after restart and the rest of the management routes stay in milestone 6.
+- **Tool authorization, per integration** (approved 2026-12-02; the mechanism came with PR #37, default-deny
+  added in milestone 4). `AgentIntegration.tools` lists the tools an integration may use, by name;
+  `toolAllowed()` is the only place it's read, with no agent-name branches. **Default-deny:** an omitted or empty
+  list enables nothing. Claude Code and Codex declare `whoami`, `list_sessions` and `send_message`; Grok declares
+  `whoami` only, until its sender phase adds the messaging tools in `grok.ts`.
+  - *Discovery is advisory:* `GET /api/v1/agent/tools` with `x-agent-integration` (the relay sends its
+    `--client`) lists what that integration declares; an unknown integration is refused; without the header
+    (an older relay), only what every integration with identity declares.
+  - *Invocation is authoritative:* after the grant is found, a tool runs only if both the relay's integration
+    and the principal's agent's integration declare it; an unregistered principal integration declares nothing.
+    A refusal is a 403 for that call; it isn't "bind" and revokes nothing. `requiredTrust`, revocation
+    (`AgentAccess`) and a relay's own exposure filter stay separate checks.
 
 ## 16. References
 

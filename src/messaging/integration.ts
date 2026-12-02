@@ -130,12 +130,13 @@ export interface AgentIntegration {
   sessions?: SessionSource;
   delivery?: Delivery;
   interrupt?: Interrupt;
-  /** Tools qualified for this integration. Omitted uses the shared catalog; an empty list enables none. */
+  /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
 }
 
-export function toolAllowed(integration: AgentIntegration, name: string): boolean {
-  return integration.tools === undefined || integration.tools.includes(name);
+/** Whether an integration declared a tool. The only place declarations are read; a missing declaration allows nothing. */
+export function toolAllowed(integration: AgentIntegration | undefined, name: string): boolean {
+  return integration?.tools?.includes(name) ?? false;
 }
 
 /** The integrations the engine knows, registered at start (src/main.ts). */

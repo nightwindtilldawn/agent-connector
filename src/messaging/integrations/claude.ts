@@ -194,6 +194,7 @@ export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
 export const claudeIntegration = (channel: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
   name: "Claude Code",
+  tools: ["whoami", "list_sessions", "send_message"],
   identity: claudeIdentity(deps),
   sessions: claudeSessions(deps?.sessions),
   delivery: claudeDelivery(channel),

@@ -169,6 +169,7 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
 export const codexIntegration = (db: Db, deps?: CodexDeps): AgentIntegration => ({
   id: "codex",
   name: "Codex",
+  tools: ["whoami", "list_sessions", "send_message"],
   identity: codexIdentity(db, deps),
   sessions: codexSessions(db, deps),
   delivery: codexDelivery(db, deps),

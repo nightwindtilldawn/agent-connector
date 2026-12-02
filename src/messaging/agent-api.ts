@@ -240,8 +240,9 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 401, { error: "bind", reason: "No live grant for this session: bind again." });
         return true;
       }
-      const principalIntegration = integrations.get(grant.principal.agent);
-      if (!toolAllowed(integration, tool.name) || (principalIntegration && !toolAllowed(principalIntegration, tool.name))) {
+      // Authoritative: both the relay's integration and the principal's must declare the tool. An unregistered
+      // principal integration declares nothing, so it fails closed.
+      if (!toolAllowed(integration, tool.name) || !toolAllowed(integrations.get(grant.principal.agent), tool.name)) {
         json(res, 403, { error: "Tool is unavailable for this integration." });
         return true;
       }

@@ -57,6 +57,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     from an agent that can't receive replies says so. Recipients see the sender as "Claude Code" or "Codex".
   - **First-contact approval:** a card at the top of the workbench for each message waiting for you (who wrote to
     whom, the text, Allow / Decline). Allowing runs every check again before it's sent.
+  - **Tools per agent, default-deny:** each agent declares the tools it may use, and the engine enforces it on
+    every call (the list a relay gets is only advisory). An agent that declares nothing gets no tools. Claude Code
+    and Codex can use `whoami`, `list_sessions` and `send_message`; Grok stays `whoami`-only until its sender phase.
 
 - Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
 

@@ -30,8 +30,8 @@ import { Messenger } from "../src/messaging/messenger.ts";
 import { AgentTools, whoamiTool } from "../src/messaging/agent-tools.ts";
 import { handleAgentApi } from "../src/messaging/agent-api.ts";
 import { ensureAgentKey, keyMatches, rotateAgentKey } from "../src/messaging/agent-key.ts";
-import { claudeDelivery, claudeIdentity, claudeSessions } from "../src/messaging/integrations/claude.ts";
-import { codexDelivery, codexIdentity, logHasClientId, threadFromMeta } from "../src/messaging/integrations/codex.ts";
+import { claudeDelivery, claudeIdentity, claudeIntegration, claudeSessions } from "../src/messaging/integrations/claude.ts";
+import { codexDelivery, codexIdentity, codexIntegration, logHasClientId, threadFromMeta } from "../src/messaging/integrations/codex.ts";
 import { ClaudeChannel } from "../src/claude-channel.ts";
 import { RelayClient, parseRelayArgs } from "../src/relay/relay.ts";
 
@@ -228,6 +228,7 @@ test("agent access: a user's revocation outlasts grants, rebinding and an engine
   const ledgerFile = join(dataDir, "ledger.db");
   const gamma: AgentIntegration = {
     id: "gamma",
+    tools: ["whoami"],
     identity: {
       resolve: async (ctx) => (ctx.envSessionId ? { ok: true, principal: principal("gamma", ctx.envSessionId) } : { ok: false, reason: "no session" }),
       stillMatches: (p, _a, ctx) => ctx.envSessionId === p.sessionId,
@@ -284,6 +285,7 @@ test("per-call eligibility: a session that ends or becomes hidden loses its gran
   const state = new Map<string, string>([["a", "live"]]);
   const gamma: AgentIntegration = {
     id: "gamma",
+    tools: ["whoami"],
     identity: {
       resolve: async (ctx) => ({ ok: true, principal: principal("gamma", ctx.envSessionId!) }),
       stillMatches: (p, _a, ctx) => ctx.envSessionId === p.sessionId,
@@ -297,7 +299,7 @@ test("per-call eligibility: a session that ends or becomes hidden loses its gran
     },
   };
   // "delta" has an identity resolver but no session source: nothing of it may bind (fail closed).
-  const delta: AgentIntegration = { id: "delta", identity: { ...gamma.identity! } };
+  const delta: AgentIntegration = { id: "delta", tools: ["whoami"], identity: { ...gamma.identity! } };
   const grants = new Grants();
   const api = await startAgentApi(new Integrations().register(gamma).register(delta), grants, dataDir);
   try {
@@ -327,6 +329,7 @@ test("temporarily unavailable: 503 with Retry-After, the grant kept, no rebindin
   const down = { ok: false as const, unavailable: true as const, reason: "The process lookup timed out.", retryAfterMs: 2500 };
   const gamma: AgentIntegration = {
     id: "gamma",
+    tools: ["whoami"],
     identity: {
       resolve: async (ctx) => {
         binds++;
@@ -436,6 +439,7 @@ test("bind rate over the API: past the limit a bind is refused with 429 and Retr
   mkdirSync(dataDir, { recursive: true });
   const gamma: AgentIntegration = {
     id: "gamma",
+    tools: ["whoami"],
     identity: { resolve: async () => ({ ok: true, principal: principal("gamma", "a") }), stillMatches: () => true, grantContextKey: () => "gamma" },
     sessions: { eligibility: (id) => ({ ok: true, session: { agent: "gamma", sessionId: id, title: null, workspace: null } }) },
   };
@@ -466,6 +470,7 @@ test("whoami reports the grant's real expiry, from the one expiry rule", async (
   mkdirSync(dataDir, { recursive: true });
   const gamma: AgentIntegration = {
     id: "gamma",
+    tools: ["whoami"],
     identity: { resolve: async () => ({ ok: true, principal: principal("gamma", "a") }), stillMatches: () => true, grantContextKey: () => "gamma" },
     sessions: { eligibility: (id) => ({ ok: true, session: { agent: "gamma", sessionId: id, title: null, workspace: null } }) },
   };
@@ -768,6 +773,77 @@ function startAgentApi(
   );
 }
 
+test("tool authorization is default-deny: discovery is advisory, invocation authoritative, and only declarations enable a tool", async () => {
+  const dataDir = join(root, "tool-auth-data");
+  mkdirSync(dataDir, { recursive: true });
+  const ran: string[] = [];
+  const stub = (name: string) => ({ ...whoamiTool, name, run: async () => (ran.push(name), "ok") });
+  const tools = new AgentTools().register(whoamiTool).register(stub("list_sessions")).register(stub("send_message"));
+  // One fixture per case: the integration's id, what it declares, and the agent its principals name.
+  const make = (id: string, declared: readonly string[] | undefined, agent = id): AgentIntegration => ({
+    id,
+    ...(declared ? { tools: declared } : {}),
+    identity: {
+      resolve: async (ctx) => (ctx.envSessionId ? { ok: true, principal: principal(agent, ctx.envSessionId) } : { ok: false, reason: "no session" }),
+      stillMatches: (p, _a, ctx) => ctx.envSessionId === p.sessionId,
+      grantContextKey: () => id,
+    },
+    sessions: { eligibility: (sid) => ({ ok: true, session: { agent, sessionId: sid, title: null, workspace: null } }) },
+  });
+  const all = ["whoami", "list_sessions", "send_message"];
+  const integrations = new Integrations()
+    .register(make("full", all))
+    .register(make("narrow", ["whoami"]))
+    .register(make("silent", undefined))
+    .register(make("empty", []))
+    .register(make("orphan", all, "ghost")); // its principals name an agent with no registered integration
+  const api = await startAgentApi(integrations, new Grants(), dataDir, { tools });
+  const relay = (client: string) => new RelayClient({ client, sessionEnv: "TOOL_SESSION" }, { AGENT_CONNECTOR_DATA: dataDir, TOOL_SESSION: "s1" });
+  const listed = async (client: string) => (await relay(client).listTools()).map((t) => t.name);
+  const refused = { ok: false, result: "Tool is unavailable for this integration." };
+  try {
+    // Discovery, scoped by the relay's --client: only what the integration declares; missing or empty lists nothing.
+    assert.deepEqual(await listed("full"), all);
+    assert.deepEqual(await listed("narrow"), ["whoami"]);
+    assert.deepEqual(await listed("silent"), []);
+    assert.deepEqual(await listed("empty"), []);
+    // A legacy relay (no x-agent-integration): only what every integration with identity declares, here nothing.
+    const key = readFileSync(join(dataDir, "agent-key"), "utf8").trim();
+    const legacy = await fetch(`http://127.0.0.1:${api.port}/api/v1/agent/tools`, { headers: { "x-agent-key": key } });
+    assert.deepEqual((await legacy.json()).tools, []);
+
+    // Invocation is authoritative and doesn't trust discovery: a direct call to an undeclared tool is refused,
+    // never runs, and costs the grant nothing (whoami still works on it).
+    const narrow = relay("narrow");
+    assert.ok((await narrow.call("whoami", {}, undefined)).ok);
+    for (const name of ["list_sessions", "send_message"]) assert.deepEqual(await narrow.call(name, {}, undefined), refused);
+    assert.ok((await narrow.call("whoami", {}, undefined)).ok, "the grant survives a refused tool");
+    // A missing or empty declaration fails closed, whoami included.
+    assert.deepEqual(await relay("silent").call("whoami", {}, undefined), refused);
+    assert.deepEqual(await relay("empty").call("whoami", {}, undefined), refused);
+    // The relay's integration declares everything, but the principal's agent has no registered integration: refused.
+    assert.deepEqual(await relay("orphan").call("send_message", {}, undefined), refused);
+    assert.deepEqual(ran, [], "no refused tool ran");
+    // A fully declared integration works end to end.
+    assert.ok((await relay("full").call("send_message", {}, undefined)).ok);
+    assert.deepEqual(ran, ["send_message"]);
+  } finally {
+    api.close();
+  }
+});
+
+test("shipped declarations: Claude Code and Codex enable the messaging tools; Grok stays whoami-only", () => {
+  const db = openDb(":memory:");
+  try {
+    const messaging = ["whoami", "list_sessions", "send_message"];
+    assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, messaging);
+    assert.deepEqual(codexIntegration(db).tools, messaging);
+    assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami"]);
+  } finally {
+    db.close();
+  }
+});
+
 test("relay ↔ engine: binds once, reuses its grant, rebinds when identity changes or the engine forgets; a new adapter needs no core change", async () => {
   const dataDir = join(root, "relay-data");
   mkdirSync(dataDir, { recursive: true });
@@ -775,6 +851,7 @@ test("relay ↔ engine: binds once, reuses its grant, rebinds when identity chan
   let binds = 0;
   const gamma: AgentIntegration = {
     id: "gamma",
+    tools: ["whoami"],
     identity: {
       async resolve(ctx) {
         binds++;
@@ -902,6 +979,7 @@ function multiSession(id: string, opts: { resolveDelayMs?: number; onResolve?: (
   let resolves = 0;
   const integration: AgentIntegration = {
     id,
+    tools: ["whoami"],
     identity: {
       async resolve(ctx) {
         resolves++;
@@ -1101,6 +1179,7 @@ test("saturated process lookups don't block the engine: other requests and timer
   assert.equal((await evidence.get([5])).get(5)?.kind, "unavailable", "the queue is full: answered at once");
   const claude: AgentIntegration = {
     id: "claude",
+    tools: ["whoami"],
     identity: claudeIdentity({ owner: async () => 777, table: () => hung, sessions: () => new Map() }),
     sessions: claudeSessions(() => new Map()),
   };
@@ -1187,6 +1266,7 @@ test("review of PR #34: a concurrent bind never receives another request's grant
   };
   const claude: AgentIntegration = {
     id: "claude",
+    tools: ["whoami"],
     identity: claudeIdentity({ owner, table, sessions: () => victim }),
     sessions: claudeSessions(() => victim),
   };
