@@ -11,6 +11,40 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
+  the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
+  (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
+  distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
+  Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
+  back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
+  wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
+  otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
+  cross a 100% → 150% display while a row arrives, unplug the strip's display.
+- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
+  readings over time, so how long things wait for you and how close you run to your limits can be shown later.
+- **Stop for more agents.** Codex: tested on a running turn (2026-12-01): Agent Connector's own `codex
+  app-server` answers `turn/interrupt` with "thread not found", because the turn runs inside the Codex app's
+  process; loading the thread into a second process to reach it would risk two writers on one conversation, so
+  Codex gets no Stop until it offers a way in from outside (e.g. a hook that can end a turn). DeepSeek Harness
+  (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
+  Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
+  replies after a stop could go straight in.
+- **Stage 7, the rest: agents messaging each other** (milestones 3 to 7, for 0.5.0): the messaging core
+  (lifecycle and authorization at dispatch), the agent tools (`send_message`, `list_sessions`, replies), the
+  registry refactor, the workbench and Settings for projects and access, and acceptance tests; Grok CLI as a
+  sender alongside (`docs/stage-7-design.md` §11).
+- **The later stages** (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in `docs/roadmap.md`,
+  with the architecture in `docs/architecture.md` (including the Unified Shared Context direction).
+
+## [0.4.2] - 2026-12-02
+
+A security and infrastructure update. The workbench now requires sign-in for every route, and Stage 7's messaging
+infrastructure is in place: agent identity, reliable delivery, grants, persistent revocation and projects.
+**Agents can't message each other yet:** that's the rest of Stage 7 (milestones 3 to 7), planned for 0.5.0. For
+now the relay offers one tool, `whoami`, and the agent-facing checks run under it.
+
 ### Added
 
 - **Workbench sign-in and separate credentials** (Stage 7, milestone 2; `docs/stage-7-design.md` §7.11). Every
@@ -25,7 +59,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   accepted by the workbench. The design states what still isn't protected against programs running as the same
   Windows user.
 - **Stage 7, milestone 2: grants, access and projects** (`docs/stage-7-design.md` §7.1–§7.3, revision 7). The
-  checks agents pass before they can message each other, all tested; not yet checked live:
+  checks agents will pass before they can message each other, all tested, independently reviewed, and checked
+  live with Claude Code and Codex:
   - **Grants are bounded.** Expired grants are swept every minute; live grants and binding are capped per
     session, relay, agent and in all (values below), and a refused bind is told when to retry. One expiry rule
     everywhere: `whoami` now shows when a grant really ends.
@@ -43,6 +78,23 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     through `/api/v1/messaging/*` (Settings comes later). `whoami` shows the project.
   - **A session view for agents** that shows only eligible, unrevoked sessions in projects the caller may reach,
     filtered before anything is revealed (the `list_sessions` tool comes in milestone 4).
+  - **Binding limits** (initial defaults, in one place): token buckets of 240 binds a minute (burst 128) in all,
+    120 (burst 64) per agent and 60 (burst 64) per relay; at most 512 live grants in all, 128 per agent, 64 per
+    relay and 2 per session. A relay keeps one grant per session and presents up to 64; binding again returns
+    the same grant when nothing changed; a grant in use is never ended to make room (past a cap, the bind is told
+    when to retry).
+  - **A check that can't be made now** (a process lookup timed out, too many waiting) refuses only that call,
+    with 503 and Retry-After: it never revokes the session's grant or makes the relay bind again, and the same
+    grant works once the check recovers.
+  - **Process checks never freeze the engine.** Start times, netstat and the process table are read in the
+    background, shared by everyone waiting, bounded, and cached as evidence only (with the executable's path,
+    forgotten when a process exits, re-verified after 30 s for strict checks).
+  - **Revocation can't race a bind:** a revocation or an agent-access reset that lands while a bind is still
+    looking up processes stops it from getting a grant.
+  - **Security fix from the independent review:** a bind shares another bind's answer only when its whole context
+    is identical, connection included, and a Claude Code connection that can't be traced to a process is refused
+    for now instead of trusting the session id the caller names. Before the fix, a same-account script binding at
+    the same moment as a real session could receive that session's grant (never in a release).
 
 - **A Stop button.** While a session's turn runs, a square Stop button next to the reply box stops it, for agents
   whose integration offers it: a new optional `interrupt` capability, so the page never names agents. Claude
@@ -70,26 +122,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - Messages arrive framed (a header naming the sender, a preamble, markers the text can't break out of), and
     lifecycle events go out on the live stream as their own event type. Agents can't message each other yet
     (milestone 4); a workbench-only test route sends from the user for verification.
-
-- Agent checks that can't be made now (a process lookup timed out, too many lookups queued) refuse only the
-  current call with 503 and Retry-After. They no longer revoke the session's grant or make the relay bind again,
-  and the same grant works once the check recovers.
-- Shared process evidence: start-time lookups run in the background, one at a time, single-flight, with a
-  bounded queue and cache, expiry and backoff. The session list never waits for one.
-- Agent binding limits, approved as initial defaults: token buckets of 240 binds/min (burst 128) in all, 120
-  (burst 64) per agent and 60 (burst 64) per relay; at most 512 live grants in all, 128 per agent, 64 per relay and
-  2 per session. A relay keeps one grant per session and presents up to 64; binding again returns the same grant
-  when nothing changed. A grant in use is never ended to make room: past a cap the bind waits and retries.
-- Claude Code binds no longer freeze the engine: netstat and the process table are read in the background, shared
-  by binds waiting at the same time.
-- A user's revocation or an agent-access reset that lands while a bind is still looking up processes now stops
-  that bind from getting a grant.
-- Security (from the review of PR #34): a bind now shares another bind's answer only when its whole context is
-  identical, connection included, and a Claude Code connection that can't be traced to a process is "unavailable"
-  instead of falling back to the session id the caller names. Before, a same-account script binding at the same
-  moment as a real session could receive that session's grant.
-- Process evidence keeps each process's executable path, forgets processes that stopped running by itself (one
-  user of it can no longer clear another's), and strict checks re-verify start times older than 30 s.
 
 ### Changed
 
@@ -138,29 +170,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   running, with newer calls, was never read, so the shown limits froze at the later session's last call. Every
   recent log is now read and the newest event wins (`src/agents/codex-quota.ts`); checked on real logs, and
   tested.
-
-### Planned
-
-- **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
-  the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
-  (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
-  distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
-  Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
-  back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
-  wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
-  otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
-  cross a 100% → 150% display while a row arrives, unplug the strip's display.
-- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
-  readings over time, so how long things wait for you and how close you run to your limits can be shown later.
-- **Stop for more agents.** Codex: tested on a running turn (2026-12-01): Agent Connector's own `codex
-  app-server` answers `turn/interrupt` with "thread not found", because the turn runs inside the Codex app's
-  process; loading the thread into a second process to reach it would risk two writers on one conversation, so
-  Codex gets no Stop until it offers a way in from outside (e.g. a hook that can end a turn). DeepSeek Harness
-  (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
-  Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
-  replies after a stop could go straight in.
-- **The stages** (Stage 7 agent messaging, Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in
-  `docs/roadmap.md`, with the architecture in `docs/architecture.md`.
 
 ## [0.4.1] - 2026-12-01
 
@@ -688,7 +697,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.3.0...v0.3.1

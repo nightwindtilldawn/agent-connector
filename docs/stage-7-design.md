@@ -678,8 +678,8 @@ To reply, call send_message with reply_to: "m-1a2b3c4d5e6f".
 
 ### 7.11 Workbench authentication and credentials
 
-Added in revision 5 (milestone 2); **built and committed** on `stage7-m2` (`0dcc175`, with the security
-review's fixes after it), not merged. It closes the weakness in [§6](#6-existing-infrastructure-and-its-limits):
+Added in revision 5 (milestone 2); **built** (`0dcc175`, with the security review's fixes after it), merged
+(PR #34) and released in 0.4.2. It closes the weakness in [§6](#6-existing-infrastructure-and-its-limits):
 before it, `GET /api/token` handed the workbench's full powers to any local
 caller, every read (transcripts, requests, statistics) needed no credential at all, and the same token sat in
 `server.json` for the permission hook, a file every agent can read.
@@ -876,7 +876,7 @@ machine; committed / merged = in git on a branch / on `main`):
 | Milestone | Status (2026-12-02) |
 |---|---|
 | 1. Harness verification | implemented, tested, **verified live**, merged (PR #33, `8201878`) |
-| 2. Agent API, binding and grants, credentials, projects, session view | **workbench authentication**: implemented, tested, independently security-reviewed with its findings fixed; checked live (browser sign-in; the app on the new engine with hooks, cards and replies working, 2026-12-02); in PR #34, not merged. **The rest** (grant lifecycle, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, canonical project identity, projects, directions, pairs, the session view): implemented and tested on `stage7-m2`, not yet checked live or merged |
+| 2. Agent API, binding and grants, credentials, projects, session view | **done**: workbench authentication, grant lifecycle and the approved limits, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, shared process evidence, canonical project identity, projects, directions, pairs and the session view. Implemented, tested, independently reviewed (its blocker and contract findings fixed, re-review clean), checked live (`whoami` from Claude Code and Codex after an app restart), merged (PR #34, `67bf3c7`) and released in **0.4.2** (2026-12-02) |
 | 3. Messaging core | not started (milestone 1 built a minimal journal, idempotency and follower) |
 | 4. Tools | not started (`whoami` exists) |
 | 5. Registry refactor | not started (the `interrupt` capability is already on the registry) |
