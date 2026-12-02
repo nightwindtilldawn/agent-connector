@@ -170,6 +170,9 @@ now the relay offers one tool, `whoami`, and the agent-facing checks run under i
   running, with newer calls, was never read, so the shown limits froze at the later session's last call. Every
   recent log is now read and the newest event wins (`src/agents/codex-quota.ts`); checked on real logs, and
   tested.
+- **Tests that failed at random on Windows.** Server tests picked a random port from fixed ranges, which can fall
+  inside ports Windows reserves (Hyper-V, WinNAT) and then fail with `EACCES`; they now ask the system for a free
+  port.
 
 ## [0.4.1] - 2026-12-01
 

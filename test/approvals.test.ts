@@ -2,7 +2,7 @@
 // its hook file, an answer given in Codex) and DeepSeek Harness's approvals
 // and questions through the plugin's asks/ folder, first answer wins.
 // Temporary folders only; the real ~/.codex and ~/.dsh are never touched.
-import { APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
+import { APP_BEARER, freePort, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -106,7 +106,7 @@ test("Codex: the hook goes into ~/.codex/hooks.json and comes out, leaving a val
 });
 
 test("Codex: hook → card → decision, and a turn reviewed by someone else is not held", async () => {
-  const port = 45000 + Math.floor(Math.random() * 2000);
+  const port = await freePort();
   const db = openDb(":memory:");
   const requests = new Requests();
   const server = startServer({

@@ -1,7 +1,7 @@
 // Replies into a Claude Code session: the shared folder the engine and the
 // plugin use, and the server's reply endpoint. The plugin is played by this
 // test (it writes the check-in and settles prompt files as the plugin does).
-import { APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
+import { freePort, APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -93,7 +93,7 @@ test("tidy removes settled prompts after a while and keeps waiting ones", () => 
 test("the reply endpoint needs the key, checks the session, and reports status", async () => {
   const dir = join(root, "c4");
   const channel = new ClaudeChannel(dir);
-  const port = 43000 + Math.floor(Math.random() * 2000);
+  const port = await freePort();
   const db = openDb(":memory:");
   const server = startServer({
     db,
