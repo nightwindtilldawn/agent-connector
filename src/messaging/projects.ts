@@ -1,0 +1,272 @@
+// Projects and the authorization records between them (docs/stage-7-design.md
+// §7.3): where a session's folder belongs, which directions the user allowed
+// between projects, and which pairs of sessions the user approved.
+//
+// Canonical paths. Every path is resolved with realpath.native, which on
+// Windows follows junctions, symbolic links and subst drives, expands 8.3 short
+// names, drops the \\?\ prefix and gives each component the case it has on
+// disk. Paths are then compared exactly, never case-folded: in a folder with
+// case sensitivity turned on, Foo and foo are two folders, and folding would
+// merge them. Two spellings of one folder resolve to the same text; a spelling
+// that doesn't resolve (deleted, offline, wrong case in a case-sensitive
+// folder, relative or drive-relative) matches nothing. UNC paths stay UNC.
+// Containment is by whole components (C:\a doesn't contain C:\ab).
+//
+// Which project a folder is in: the deepest boundary that contains it.
+//   - A git boundary is the root of the working tree the folder is in (the
+//     nearest folder above it with a .git directory or file). Its project is
+//     the main repository: a linked worktree (.git file → gitdir → commondir)
+//     belongs to the repository it was added from, and keeps its own root as
+//     its workspace. A submodule (a .git file without commondir) and a nested
+//     repository are their own projects.
+//   - A registered folder is a boundary at its own root; overlapping
+//     registrations resolve to the deepest one containing the folder.
+//   - Between the two, the deeper wins; at the same depth the registered
+//     folder wins (the user's explicit choice).
+// A folder belongs to exactly one project, and directions name projects
+// exactly, so a nested project never inherits its parent's directions, and a
+// parent never reaches into a nested project through its own.
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import type { Db } from "../db.ts";
+
+export interface ProjectRef {
+  /** The project's identity: its canonical root (for a git project, the main repository's). */
+  id: string;
+  kind: "git" | "folder";
+}
+
+export interface Placement {
+  /** The folder's canonical path. */
+  workspace: string;
+  project: ProjectRef | null;
+}
+
+export interface FsDeps {
+  realpath?: (p: string) => string;
+  isDir?: (p: string) => boolean | null;
+  read?: (p: string) => string | null;
+}
+
+const defaultRealpath = (p: string) => realpathSync.native(p);
+const defaultIsDir = (p: string) => {
+  try {
+    const st = statSync(p, { throwIfNoEntry: false });
+    return st ? st.isDirectory() : null;
+  } catch {
+    return null;
+  }
+};
+const defaultRead = (p: string) => {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+/** A folder's canonical path, or null when it isn't an absolute path that resolves. */
+export function canonicalPath(p: unknown, realpath: (p: string) => string = defaultRealpath): string | null {
+  if (typeof p !== "string" || !p || p.includes("\0") || !isAbsolute(p)) return null;
+  // Only a drive's full path (C:\...) or a UNC one (\\server\share, \\?\...). "C:" and "C:foo" are relative to that
+  // drive's current folder, and "\foo" to the current drive: refuse them.
+  if (!/^[a-zA-Z]:[\\/]/.test(p) && !/^[\\/]{2}[^\\/]/.test(p)) return null;
+  let real: string;
+  try {
+    real = realpath(p);
+  } catch {
+    return null;
+  }
+  if (real.startsWith("\\\\?\\UNC\\")) real = "\\" + real.slice(7);
+  else if (real.startsWith("\\\\?\\")) real = real.slice(4);
+  real = real.replace(/^([a-z]):/, (_, d: string) => `${d.toUpperCase()}:`);
+  // No trailing separator, except a drive's root (C:\) or a share's (\\server\share\ stays \\server\share).
+  while (real.length > 3 && (real.endsWith("\\") || real.endsWith("/"))) real = real.slice(0, -1);
+  return real;
+}
+
+/** Whether canonical `child` is canonical `root` or inside it, by whole components. */
+export function within(child: string, root: string): boolean {
+  if (child === root) return true;
+  const prefix = root.endsWith(sep) || root.endsWith("/") ? root : root + sep;
+  return child.startsWith(prefix);
+}
+
+const depth = (p: string) => p.split(/[\\/]+/).filter(Boolean).length;
+
+/** The git boundary of a canonical folder: its working tree's root and its project's root; null outside git. */
+export function gitBoundary(folder: string, deps: FsDeps = {}): { worktree: string; project: string } | null {
+  const realpath = deps.realpath ?? defaultRealpath;
+  const isDir = deps.isDir ?? defaultIsDir;
+  const read = deps.read ?? defaultRead;
+  for (let dir = folder; ; dir = dirname(dir)) {
+    const dotGit = join(dir, ".git");
+    const kind = isDir(dotGit);
+    if (kind === true) return { worktree: dir, project: dir };
+    if (kind === false) {
+      // A .git file: "gitdir: <path>", for a linked worktree or a submodule.
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(read(dotGit) ?? "");
+      const gitDir = m ? canonicalPath(resolve(dir, m[1]), realpath) : null;
+      if (gitDir) {
+        const common = read(join(gitDir, "commondir"));
+        if (common === null) return { worktree: dir, project: dir }; // a submodule: its own repository
+        const commonDir = canonicalPath(resolve(gitDir, common.trim()), realpath);
+        // A bare main repository is its common dir itself; otherwise the folder holding .git.
+        if (commonDir) return { worktree: dir, project: basename(commonDir).toLowerCase() === ".git" ? dirname(commonDir) : commonDir };
+      }
+      // An unreadable or broken .git file names no repository: keep looking above it.
+    }
+    if (dirname(dir) === dir) return null;
+  }
+}
+
+const RESOLVE_CACHE_MS = 10_000;
+const RESOLVE_CACHE_MAX = 500;
+
+export class Projects {
+  private readonly db: Db;
+  private readonly deps: FsDeps;
+  private readonly cache = new Map<string, { at: number; placement: Placement | null }>();
+
+  constructor(db: Db, deps: FsDeps = {}) {
+    this.db = db;
+    this.deps = deps;
+  }
+
+  private canonical(p: unknown) {
+    return canonicalPath(p, this.deps.realpath ?? defaultRealpath);
+  }
+
+  // --- registered folders ---
+
+  /** Registers a folder as a project, by its canonical path. */
+  register(folder: unknown, now = Date.now()): { ok: true; root: string } | { ok: false; reason: string } {
+    const root = this.canonical(folder);
+    if (!root) return { ok: false, reason: "That folder doesn't exist, or isn't a full path." };
+    if (this.isDir(root) !== true) return { ok: false, reason: "That isn't a folder." };
+    this.db.prepare("INSERT OR IGNORE INTO agent_project_folders (root, display, created_at) VALUES (?, ?, ?)").run(root, String(folder), now);
+    this.cache.clear();
+    return { ok: true, root };
+  }
+
+  /** Removes a registration, named by its root or any spelling that still resolves to it. */
+  unregister(folder: string): boolean {
+    const roots = [...new Set([folder, this.canonical(folder)].filter((r): r is string => !!r))];
+    let removed = false;
+    for (const root of roots) removed = Number(this.db.prepare("DELETE FROM agent_project_folders WHERE root = ?").run(root).changes) > 0 || removed;
+    this.cache.clear();
+    return removed;
+  }
+
+  registered(): Array<{ root: string; display: string; createdAt: number }> {
+    return (this.db.prepare("SELECT root, display, created_at FROM agent_project_folders ORDER BY root").all() as any[]).map((r) => ({
+      root: r.root,
+      display: r.display,
+      createdAt: r.created_at,
+    }));
+  }
+
+  private isDir(p: string) {
+    return (this.deps.isDir ?? defaultIsDir)(p);
+  }
+
+  // --- placement ---
+
+  /** A folder's canonical path and project (cached briefly); null when the folder doesn't resolve. */
+  place(folder: string | null | undefined, now = Date.now()): Placement | null {
+    if (!folder) return null;
+    const hit = this.cache.get(folder);
+    if (hit && now - hit.at < RESOLVE_CACHE_MS) return hit.placement;
+    const placement = this.placeUncached(folder);
+    if (this.cache.size >= RESOLVE_CACHE_MAX) this.cache.delete(this.cache.keys().next().value as string);
+    this.cache.set(folder, { at: now, placement });
+    return placement;
+  }
+
+  private placeUncached(folder: string): Placement | null {
+    const workspace = this.canonical(folder);
+    if (!workspace) return null;
+    // The deepest registered folder containing it. A registration is canonicalized again when matched: one that no
+    // longer resolves to itself (deleted, offline, replaced by a link) matches nothing.
+    let registered: string | null = null;
+    for (const { root } of this.registered()) {
+      if (within(workspace, root) && (!registered || depth(root) > depth(registered)) && this.canonical(root) === root) registered = root;
+    }
+    const git = gitBoundary(workspace, this.deps);
+    if (git && (!registered || depth(git.worktree) > depth(registered))) return { workspace, project: { id: git.project, kind: "git" } };
+    return { workspace, project: registered ? { id: registered, kind: "folder" } : null };
+  }
+
+  // --- directions between projects ---
+
+  /** Lets sessions in `from` start messages to sessions in `to`; `replies` lets `to` answer within those exchanges. */
+  allow(from: string, to: string, replies = true, now = Date.now()): boolean {
+    if (!from || !to || from === to) return false;
+    this.db
+      .prepare(
+        `INSERT INTO agent_project_directions (from_project, to_project, replies, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (from_project, to_project) DO UPDATE SET replies = excluded.replies`,
+      )
+      .run(from, to, replies ? 1 : 0, now);
+    return true;
+  }
+
+  removeDirection(from: string, to: string): boolean {
+    return Number(this.db.prepare("DELETE FROM agent_project_directions WHERE from_project = ? AND to_project = ?").run(from, to).changes) > 0;
+  }
+
+  directions(): Array<{ from: string; to: string; replies: boolean; createdAt: number }> {
+    return (this.db.prepare("SELECT * FROM agent_project_directions ORDER BY from_project, to_project").all() as any[]).map((r) => ({
+      from: r.from_project,
+      to: r.to_project,
+      replies: r.replies === 1,
+      createdAt: r.created_at,
+    }));
+  }
+
+  /**
+   * Project authorization for starting a message from a session in `from` to one in `to`: the same project, or a
+   * direction the user allowed. A session without a project has no automatic peers. Read from the ledger each time,
+   * so a removed direction stops the next check.
+   */
+  reaches(from: ProjectRef | null, to: ProjectRef | null): boolean {
+    if (!from || !to) return false;
+    if (from.id === to.id) return true;
+    return !!this.db.prepare("SELECT 1 FROM agent_project_directions WHERE from_project = ? AND to_project = ?").get(from.id, to.id);
+  }
+
+  // --- pair approvals ---
+
+  /** Approves an unordered pair of sessions ("<agent>:<id>"). Never grants project authorization. */
+  approvePair(a: string, b: string, now = Date.now()): boolean {
+    const pair = orderedPair(a, b);
+    if (!pair) return false;
+    this.db.prepare("INSERT OR IGNORE INTO agent_pair_approvals (session_a, session_b, created_at) VALUES (?, ?, ?)").run(...pair, now);
+    return true;
+  }
+
+  revokePair(a: string, b: string): boolean {
+    const pair = orderedPair(a, b);
+    return !!pair && Number(this.db.prepare("DELETE FROM agent_pair_approvals WHERE session_a = ? AND session_b = ?").run(...pair).changes) > 0;
+  }
+
+  pairApproved(a: string, b: string): boolean {
+    const pair = orderedPair(a, b);
+    return !!pair && !!this.db.prepare("SELECT 1 FROM agent_pair_approvals WHERE session_a = ? AND session_b = ?").get(...pair);
+  }
+
+  pairs(): Array<{ a: string; b: string; createdAt: number }> {
+    return (this.db.prepare("SELECT * FROM agent_pair_approvals ORDER BY session_a, session_b").all() as any[]).map((r) => ({
+      a: r.session_a,
+      b: r.session_b,
+      createdAt: r.created_at,
+    }));
+  }
+}
+
+const SESSION = /^[\w-]{1,40}:[\w-]{1,128}$/;
+
+function orderedPair(a: string, b: string): [string, string] | null {
+  if (!SESSION.test(a) || !SESSION.test(b) || a === b) return null;
+  return a < b ? [a, b] : [b, a];
+}

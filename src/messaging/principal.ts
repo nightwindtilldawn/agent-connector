@@ -8,6 +8,8 @@
 // mechanism (Stage 8). Policy reads `trust`, never the evidence directly, so a
 // stronger kind of evidence can be added without changing what reads it.
 
+import type { ProjectRef } from "./projects.ts";
+
 export type TrustLevel = "routing" | "corroborated" | "verified";
 
 export interface IdentityEvidence {
@@ -20,8 +22,10 @@ export interface AgentSessionPrincipal {
   kind: "agent-session";
   agent: string;
   sessionId: string;
-  /** The session's own folder, when known. */
+  /** The session's own folder, when known; canonical once the engine placed it (§7.3). */
   workspace: string | null;
+  /** The project the workspace is in, as placed when the relay bound (re-derived at dispatch); null: none. */
+  project?: ProjectRef | null;
   evidence: IdentityEvidence[];
   trust: TrustLevel;
 }

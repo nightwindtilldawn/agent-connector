@@ -54,6 +54,7 @@ export const whoamiTool: AgentTool = {
       agent: p.agent,
       sessionId: p.sessionId,
       workspace: p.workspace,
+      project: p.project ?? null,
       trust: p.trust,
       evidence: p.evidence,
       grantExpiresAt: new Date(call.grantExpiresAt).toISOString(),

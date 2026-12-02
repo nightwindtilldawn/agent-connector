@@ -13,6 +13,37 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Workbench sign-in and separate credentials** (Stage 7, milestone 2; `docs/stage-7-design.md` §7.11). Every
+  workbench route, reads included, now needs a workbench credential (default deny: a route is the workbench's
+  unless one route table says otherwise). The desktop app signs its own windows in, so nothing changes there. A
+  browser signs in once with a one-time link from the tray's new **Open in browser** or `npm run open`, and stays
+  signed in for 30 days after it was last used; an unpaired page says how to sign in. A browser session is an
+  `HttpOnly`, `SameSite=Strict` cookie that works only together with a value kept in that page's own storage,
+  so another server on 127.0.0.1 that receives the cookie can't use it; the app sends a credential derived for
+  the running engine only, never the key. `npm run open -- --dev` signs in the hot-reload page. An independent
+  security review checked the change before merging; its findings are fixed (`docs/stage-7-design.md` §7.11). The permission hooks, relays and agents each have their own credential, and none of them is
+  accepted by the workbench. The design states what still isn't protected against programs running as the same
+  Windows user.
+- **Stage 7, milestone 2: grants, access and projects** (`docs/stage-7-design.md` §7.1–§7.3, revision 7). The
+  checks agents pass before they can message each other, all tested; not yet checked live:
+  - **Grants are bounded.** Expired grants are swept every minute; live grants and binding are capped per
+    session, relay, agent and in all (values below), and a refused bind is told when to retry. One expiry rule
+    everywhere: `whoami` now shows when a grant really ends.
+  - **Revoking access sticks.** The workbench can revoke a session's or a whole agent's access
+    (`/api/v1/messaging/access`), or reset agent access (a new agent key). A revocation is kept in the ledger
+    (schema version 3): it ends the live grants at once, is checked on every bind and call, survives restarts,
+    and binding again can't undo it; only restoring it does.
+  - **Sessions must still be eligible on every call:** each agent says which of its sessions exist, are visible
+    and are running (Codex: no reviewer threads, archived chats or unused imported copies, the same rule as the
+    session list), and a session that closes or becomes hidden loses its grant.
+  - **Projects.** Each session's folder is resolved to one canonical path (case as on disk, junctions, `subst`
+    drives and short names followed, case-sensitive folders kept apart) and placed in one project: the deepest of
+    its git repository (linked worktrees belong to their main repository) and any registered folder. Registered
+    folders, one-way directions between projects and approved session pairs are kept in the ledger and managed
+    through `/api/v1/messaging/*` (Settings comes later). `whoami` shows the project.
+  - **A session view for agents** that shows only eligible, unrevoked sessions in projects the caller may reach,
+    filtered before anything is revealed (the `list_sessions` tool comes in milestone 4).
+
 - **A Stop button.** While a session's turn runs, a square Stop button next to the reply box stops it, for agents
   whose integration offers it: a new optional `interrupt` capability, so the page never names agents. Claude
   Code: its plugin tracks the running turn (`turn.start` / `turn.complete`) and stops it with Claude Code's own
@@ -40,6 +71,56 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     lifecycle events go out on the live stream as their own event type. Agents can't message each other yet
     (milestone 4); a workbench-only test route sends from the user for verification.
 
+- Agent checks that can't be made now (a process lookup timed out, too many lookups queued) refuse only the
+  current call with 503 and Retry-After. They no longer revoke the session's grant or make the relay bind again,
+  and the same grant works once the check recovers.
+- Shared process evidence: start-time lookups run in the background, one at a time, single-flight, with a
+  bounded queue and cache, expiry and backoff. The session list never waits for one.
+- Agent binding limits, approved as initial defaults: token buckets of 240 binds/min (burst 128) in all, 120
+  (burst 64) per agent and 60 (burst 64) per relay; at most 512 live grants in all, 128 per agent, 64 per relay and
+  2 per session. A relay keeps one grant per session and presents up to 64; binding again returns the same grant
+  when nothing changed. A grant in use is never ended to make room: past a cap the bind waits and retries.
+- Claude Code binds no longer freeze the engine: netstat and the process table are read in the background, shared
+  by binds waiting at the same time.
+- A user's revocation or an agent-access reset that lands while a bind is still looking up processes now stops
+  that bind from getting a grant.
+- Security (from the review of PR #34): a bind now shares another bind's answer only when its whole context is
+  identical, connection included, and a Claude Code connection that can't be traced to a process is "unavailable"
+  instead of falling back to the session id the caller names. Before, a same-account script binding at the same
+  moment as a real session could receive that session's grant.
+- Process evidence keeps each process's executable path, forgets processes that stopped running by itself (one
+  user of it can no longer clear another's), and strict checks re-verify start times older than 30 s.
+
+### Changed
+
+- **`server.json` holds no workbench credential.** It names the port, the pid and a hook key that can only
+  submit a permission request; the workbench key lives in `workbench-key` in the data folder and is never
+  served. Hooks keep working with an engine started before this change until it restarts; the app needs that
+  engine stopped once.
+- **Claude Code's identity fallback is narrow** (`docs/stage-7-design.md` §7.1). A relay that isn't running under
+  Claude Code can no longer bind as a Claude Code session by naming one: when the engine can trace the relay's
+  process, it must be under Claude Code. Only when that lookup can't run is the session named in the environment
+  used, and only if Claude Code shows it running.
+- **The app's credential is tied to one engine run**, not just its process id: `server.json` gains a random
+  `instance` id, new each run, and the app's bearer is derived from it, so Windows reusing a process id can't
+  make an old bearer valid again. The app needs the engine restarted once after updating (it says so).
+
+- **The documentation is split in three:** `docs/architecture.md` (principles, functional areas, the security
+  and trust model, extension points), `docs/roadmap.md` (the stages, including Stage 8 shared memory and Dreaming
+  and Stage 9 AI Coop) and `docs/stage-7-design.md` (revision 7: messaging's detailed design and history, with
+  each milestone's status; revision 7 adds the user's review of milestone 2, the project precedence rules and
+  the event stream's sign-in lifetime). The README's stage list moved to the roadmap.
+- **Unified Shared Context** (architecture revision 2, roadmap revision 2; direction only, nothing built): agents
+  get one permission-aware way to shared context across three separate domains: Shared Knowledge (Stage 8),
+  Shared Working State (Stage 9) and Authoritative Governance State (the control plane). Memory is not
+  authority; proposals and reported approvals never silently become decisions.
+- **Grok CLI integration design** (`docs/grok-cli-integration.md`, design only): making Grok CLI a sender-capable
+  participant, with what's verified, what failed, the open decisions and who does what. Nothing is built yet.
+
+### Removed
+
+- **`GET /api/token`**, which handed the workbench's full powers to any local caller.
+
 ### Fixed
 
 - **Copy buttons did nothing in the app.** The app refuses every permission a page asks for (camera,
@@ -52,6 +133,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   undefined), so the open always succeeded and every thread looked closed. Workbench replies to Codex therefore
   asked the Codex app to wake threads that were already open. The flag is now passed by its value, which the
   file system layer still honours (`src/agents/codex-send.ts`); checked against a real open thread, and tested.
+- **Codex's plan limits stopped updating.** Without the `codex` command on PATH, the limits come from Codex's
+  session logs, and the reader took the session that *started* last. A session started earlier but still
+  running, with newer calls, was never read, so the shown limits froze at the later session's last call. Every
+  recent log is now read and the newest event wins (`src/agents/codex-quota.ts`); checked on real logs, and
+  tested.
 
 ### Planned
 
@@ -73,10 +159,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
   Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
   replies after a stop could go straight in.
-- **Stage 7: MCP messaging** between agents, built as the foundation for Stage 8 (shared memory) and AI Coop:
-  agent identity, a capability registry, a policy pipeline, a message journal, versioned events and an MCP tool
-  registry. Proposed design, decisions so far and open questions: `docs/stage-7-design.md`.
-- **Stage 8: shared memory** between agents (bounded, evidence-grounded, privacy-preserving), after Stage 7.
+- **The stages** (Stage 7 agent messaging, Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in
+  `docs/roadmap.md`, with the architecture in `docs/architecture.md`.
 
 ## [0.4.1] - 2026-12-01
 

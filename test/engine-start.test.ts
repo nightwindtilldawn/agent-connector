@@ -19,11 +19,11 @@ after(() => {
 
 test("server.json is removed only by the process that wrote it", () => {
   const dir = join(root, "rules");
-  publishServerFile(dir, { port: 1, token: "t", pid: 111 });
-  assert.deepEqual(readServerFile(dir), { port: 1, token: "t", pid: 111 });
+  publishServerFile(dir, { port: 1, hookKey: "t", pid: 111, instance: "i" });
+  assert.deepEqual(readServerFile(dir), { port: 1, hookKey: "t", pid: 111, instance: "i" });
   assert.equal(removeServerFile(dir, 222), false); // someone else's
   assert.ok(existsSync(serverFilePath(dir)));
-  publishServerFile(dir, { port: 2, token: "u", pid: 222 }); // a newer engine took over
+  publishServerFile(dir, { port: 2, hookKey: "u", pid: 222, instance: "i" }); // a newer engine took over
   assert.equal(removeServerFile(dir, 111), false);
   assert.equal(readServerFile(dir)?.pid, 222);
   assert.equal(removeServerFile(dir, 222), true);
@@ -33,7 +33,14 @@ test("server.json is removed only by the process that wrote it", () => {
   assert.ok(!existsSync(`${serverFilePath(dir)}.222.tmp`));
   writeFileSync(serverFilePath(dir), "{half");
   assert.equal(readServerFile(dir), null);
-  for (const bad of [{ port: "1", token: "t", pid: 1 }, { port: 1, token: 1, pid: 1 }, { port: 1, token: "t" }, null, []]) {
+  for (const bad of [
+    { port: "1", hookKey: "t", pid: 1, instance: "i" },
+    { port: 1, hookKey: 1, pid: 1, instance: "i" },
+    { port: 1, hookKey: "t", instance: "i" },
+    { port: 1, hookKey: "t", pid: 1 },
+    null,
+    [],
+  ]) {
     writeFileSync(serverFilePath(dir), JSON.stringify(bad));
     assert.equal(readServerFile(dir), null);
   }
@@ -41,11 +48,11 @@ test("server.json is removed only by the process that wrote it", () => {
 
 test("a file naming a process that ended is no running engine", () => {
   const dir = join(root, "stale-rule");
-  publishServerFile(dir, { port: 1, token: "t", pid: 2 ** 22 + 7 }); // no such process
+  publishServerFile(dir, { port: 1, hookKey: "t", pid: 2 ** 22 + 7, instance: "i" }); // no such process
   assert.equal(runningEngine(dir), null);
-  publishServerFile(dir, { port: 1, token: "t", pid: process.pid }); // this process: not some other engine
+  publishServerFile(dir, { port: 1, hookKey: "t", pid: process.pid, instance: "i" }); // this process: not some other engine
   assert.equal(runningEngine(dir), null);
-  publishServerFile(dir, { port: 1, token: "t", pid: process.ppid }); // alive, and not this process
+  publishServerFile(dir, { port: 1, hookKey: "t", pid: process.ppid, instance: "i" }); // alive, and not this process
   assert.equal(runningEngine(dir)?.pid, process.ppid);
 });
 
@@ -106,7 +113,7 @@ test("a second engine leaves the running one's server.json alone and reads nothi
   assert.ok(existsSync(serverFilePath(dataDir)), "the second engine removed the running engine's server.json");
   assert.equal(readFileSync(serverFilePath(dataDir), "utf8"), published);
   assert.equal(readServerFile(dataDir)?.port, port);
-  assert.ok(readServerFile(dataDir)!.token.length > 0);
+  assert.ok(readServerFile(dataDir)!.hookKey.length > 0);
   assert.doesNotMatch(second.output(), /\[engine\] \d+ new files/); // stopped before reading any log
   assert.match(second.output(), new RegExp(`already running \\(pid ${first.child.pid}\\)`));
 
@@ -135,7 +142,7 @@ test("a second engine leaves the running one's server.json alone and reads nothi
 
 test("a stale server.json is replaced by the next engine", async () => {
   const dataDir = join(root, "stale");
-  publishServerFile(dataDir, { port: 1, token: "old", pid: 2 ** 22 + 7 });
+  publishServerFile(dataDir, { port: 1, hookKey: "old", pid: 2 ** 22 + 7, instance: "i" });
   const port = await freePort();
   const next = engine(dataDir, port);
   await until("the engine to listen", () => readServerFile(dataDir)?.pid === next.child.pid);
@@ -168,7 +175,7 @@ test("a failed start leaves a stale server.json in place, even when its port num
   await new Promise<void>((r) => holder.listen(0, "127.0.0.1", r));
   const { port } = holder.address() as AddressInfo;
   const dataDir = join(root, "stale-taken");
-  publishServerFile(dataDir, { port, token: "old", pid: 2 ** 22 + 9 }); // dead process, same port number
+  publishServerFile(dataDir, { port, hookKey: "old", pid: 2 ** 22 + 9, instance: "i" }); // dead process, same port number
   const stale = readFileSync(serverFilePath(dataDir), "utf8");
   try {
     const blocked = engine(dataDir, port);

@@ -260,3 +260,12 @@ export function codexIsReviewer(file: string | null | undefined): boolean {
   reviewers.set(file, reviewer);
   return reviewer;
 }
+
+/**
+ * Whether a Codex thread is hidden from the person, and so from messaging (docs/stage-7-design.md §7.3): Codex's
+ * approval reviewer threads (not conversations), threads archived in Codex, and copies Codex imported from other
+ * agents until they're used in Codex (`used`: the thread has model calls of its own). Their tokens still count.
+ */
+export function codexThreadHidden(thread: string, file: string | null | undefined, used: boolean, imported: Set<string> = codexImportedThreads()): boolean {
+  return codexIsReviewer(file) || codexIsArchived(file) || (imported.has(thread) && !used);
+}

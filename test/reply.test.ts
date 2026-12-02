@@ -1,6 +1,7 @@
 // Replies into a Claude Code session: the shared folder the engine and the
 // plugin use, and the server's reply endpoint. The plugin is played by this
 // test (it writes the check-in and settles prompt files as the plugin does).
+import { APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -102,20 +103,21 @@ test("the reply endpoint needs the key, checks the session, and reports status",
     dataDir: join(root, "data"),
     port,
     channel,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
   });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   const key = encodeURIComponent(`claude:${SESSION}`);
   try {
-    const { token } = await (await fetch(`${base}/api/token`)).json();
     const post = (path: string, body: unknown, withKey = true) =>
       fetch(`${base}${path}`, {
         method: "POST",
-        headers: { "content-type": "application/json", ...(withKey ? { "x-agent-connector": token } : {}) },
+        headers: { "content-type": "application/json", ...(withKey ? { authorization: APP_BEARER } : {}) },
         body: JSON.stringify(body),
       });
 
-    assert.equal((await post(`/api/sessions/${key}/reply`, { text: "hi" }, false)).status, 403);
+    assert.equal((await post(`/api/sessions/${key}/reply`, { text: "hi" }, false)).status, 401);
     assert.equal((await post(`/api/sessions/${encodeURIComponent("grok:abc")}/reply`, { text: "hi" })).status, 400); // no way in
     assert.equal((await post(`/api/sessions/${encodeURIComponent("codex:abc")}/reply`, { text: "hi" })).status, 409); // not a thread
     const unreachable = await post(`/api/sessions/${key}/reply`, { text: "hi" });
@@ -133,10 +135,10 @@ test("the reply endpoint needs the key, checks the session, and reports status",
     const ok = await post(`/api/sessions/${key}/reply`, { text: "carry on" });
     assert.equal(ok.status, 200);
     const { id } = await ok.json();
-    assert.deepEqual(await (await fetch(`${base}/api/sessions/${key}/reply/${id}`)).json(), { id, state: "waiting" });
+    assert.deepEqual(await (await fetch(`${base}/api/sessions/${key}/reply/${id}`, wb())).json(), { id, state: "waiting" });
     settle(dir, SESSION, id, { startedAt: Date.now() });
-    assert.equal((await (await fetch(`${base}/api/sessions/${key}/reply/${id}`)).json()).state, "started");
-    assert.equal((await fetch(`${base}/api/sessions/${key}/reply/nope`)).status, 404);
+    assert.equal((await (await fetch(`${base}/api/sessions/${key}/reply/${id}`, wb())).json()).state, "started");
+    assert.equal((await fetch(`${base}/api/sessions/${key}/reply/nope`, wb())).status, 404);
   } finally {
     server.close();
     server.closeAllConnections();

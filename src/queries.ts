@@ -11,7 +11,7 @@ import type { SessionView, TokenTotals } from "./api-types.ts";
 export type { SessionView, TokenTotals } from "./api-types.ts";
 import { stateFor, type ClaudeProcess } from "./live.ts";
 import type { ConversationItem } from "./agents/types.ts";
-import { codexImportedThreads, codexIsArchived, codexIsReviewer } from "./agents/codex.ts";
+import { codexImportedThreads, codexThreadHidden } from "./agents/codex.ts";
 import { antigravityConversation, antigravitySessions } from "./agents/antigravity.ts";
 import { grokBotConversation, grokBotSessions } from "./agents/grok-bot.ts";
 
@@ -68,12 +68,9 @@ export function listSessions(
   }
   // Copies Codex Desktop imported from other agents stay hidden until used in Codex.
   const imported = codexImportedThreads();
+  // Codex's reviewer threads, archived chats and untouched imported copies don't show (codexThreadHidden).
   const fromLedger: SessionView[] = rows
-    .filter((r) => !(r.agent === "codex" && imported.has(r.session_id) && totals(r).total === 0))
-    // Codex's approval reviewer threads are its own, not conversations: their tokens count, their rows don't show.
-    .filter((r) => !(r.agent === "codex" && codexIsReviewer(r.file)))
-    // Threads archived in Codex leave the list (and the count and the strip); their tokens still count.
-    .filter((r) => !(r.agent === "codex" && codexIsArchived(r.file)))
+    .filter((r) => !(r.agent === "codex" && codexThreadHidden(r.session_id, r.file, totals(r).total > 0, imported)))
     .map((r) => {
       return {
         key: r.key,

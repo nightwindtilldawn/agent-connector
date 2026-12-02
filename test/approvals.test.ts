@@ -2,6 +2,7 @@
 // its hook file, an answer given in Codex) and DeepSeek Harness's approvals
 // and questions through the plugin's asks/ folder, first answer wins.
 // Temporary folders only; the real ~/.codex and ~/.dsh are never touched.
+import { APP_BEARER, WORKBENCH_KEY, WORKBENCH_INSTANCE, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -108,7 +109,16 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
   const port = 45000 + Math.floor(Math.random() * 2000);
   const db = openDb(":memory:");
   const requests = new Requests();
-  const server = startServer({ db, engine: new Engine(db, []), requests, webDir: join(root, "web"), dataDir, port });
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests,
+    webDir: join(root, "web"),
+    dataDir,
+    port,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   const runHook = (payload: object) => {
@@ -122,18 +132,17 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
     return { exited, out: () => stdout };
   };
   try {
-    const { token } = await (await fetch(`${base}/api/token`)).json();
     // Another reviewer decides: no card, and the hook ends at once with nothing to say.
     const auto = runHook(codexPayload(rollout("auto2", "auto_review")));
     assert.equal(await auto.exited, 0);
     assert.equal(auto.out(), "");
-    assert.equal((await (await fetch(`${base}/api/requests`)).json()).length, 0);
+    assert.equal((await (await fetch(`${base}/api/requests`, wb())).json()).length, 0);
 
     const hook = runHook(codexPayload(rollout("user2", "user")));
     let cards: RequestView[] = [];
     for (let i = 0; i < 50 && !cards.length; i++) {
       await sleep(50);
-      cards = await (await fetch(`${base}/api/requests`)).json();
+      cards = await (await fetch(`${base}/api/requests`, wb())).json();
     }
     assert.equal(cards.length, 1);
     assert.equal(cards[0].agent, "codex");
@@ -142,20 +151,20 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
     assert.equal(cards[0].summary, "Run the tests");
     const always = await fetch(`${base}/api/requests/${cards[0].id}/decision`, {
       method: "POST",
-      headers: { "x-agent-connector": token },
+      headers: { authorization: APP_BEARER },
       body: JSON.stringify({ kind: "always" }),
     });
     assert.equal(always.status, 409); // Codex has no rules to add
     await fetch(`${base}/api/requests/${cards[0].id}/decision`, {
       method: "POST",
-      headers: { "x-agent-connector": token },
+      headers: { authorization: APP_BEARER },
       body: JSON.stringify({ kind: "deny", message: "not now" }),
     });
     assert.equal(await hook.exited, 0);
     const out = JSON.parse(hook.out());
     assert.equal(out.hookSpecificOutput.decision.behavior, "deny");
     assert.match(out.hookSpecificOutput.decision.message, /not now/);
-    const both = await (await fetch(`${base}/api/hooks`)).json();
+    const both = await (await fetch(`${base}/api/hooks`, wb())).json();
     assert.deepEqual(Object.keys(both).sort(), ["claude", "codex"]);
   } finally {
     server.close();

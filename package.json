@@ -11,6 +11,7 @@
   "scripts": {
     "start": "npm run build:web && node src/main.ts",
     "engine": "node src/main.ts",
+    "open": "node src/workbench-open.ts",
     "app": "npm run build:web && node app/prepare.mjs && electron app/main.mjs",
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",

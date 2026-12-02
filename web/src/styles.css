@@ -1045,3 +1045,14 @@ button.stats-row:hover .stats-bar { background: var(--panel); }
   .stats-figures { grid-template-columns: minmax(0, 1fr); }
   .stats-row-meta { display: none; }
 }
+
+/* Signing a browser in (SignIn.tsx): shown in place of the workbench until the page may use the engine. */
+.signin { min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); padding: 24px; }
+.signin-card { max-width: 440px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px 28px; }
+.signin-card h1 { font-size: 18px; font-weight: 600; margin: 0 0 12px; }
+.signin-card p { margin: 0 0 10px; line-height: 1.5; }
+.signin-card ul { margin: 0 0 12px; padding-left: 20px; line-height: 1.6; }
+.signin-card code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+.signin-error { color: #c4372d; }
+:root[data-theme="dark"] .signin-error { color: #ff8a80; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .signin-error { color: #ff8a80; } }

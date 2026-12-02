@@ -9,12 +9,17 @@
 // away. Links open in the browser; permission requests (camera, notifications)
 // are refused, except writing to the clipboard from the page's own origin.
 //
+// The app signs its own windows in: its main process reads the workbench key
+// (docs/stage-7-design.md §7.11) and adds it to their requests to the engine's
+// origin, so the pages never see it. The tray's "Open in browser" opens a
+// one-time sign-in link.
+//
 //   npm run app           (builds the page first)
 //   start.cmd             (installs what's missing, builds, opens the app)
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from "electron";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { dataDirOf, findNode, runningEngine, startEngine, stopEngine } from "./engine.mjs";
+import { alive, appBearer, dataDirOf, findNode, pairingLink, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "./engine.mjs";
 import { Shortcut } from "./shortcut.mjs";
 import { savedTheme, themeName, titleBarOptions } from "./titlebar.mjs";
 
@@ -60,6 +65,10 @@ function main() {
   /** The engine this app started (stopped on Quit), or null when it uses one that was running. */
   let owned = null;
   let origin = "";
+  /** The engine in use (server.json's port and pid), and the bearer for that engine run: main process only, never a page. */
+  let engineInfo = null;
+  let workbenchKey = null;
+  let bearer = null;
   let win = null;
   let tray = null;
   let quitting = false;
@@ -368,7 +377,7 @@ function main() {
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: `Open ${NAME}`, click: show },
-        ...(stopped ? [{ label: "Restart engine", click: () => restartEngine() }] : []),
+        ...(stopped ? [{ label: "Restart engine", click: () => restartEngine() }] : [{ label: "Open in browser", click: () => openInBrowser() }]),
         { type: "separator" },
         { label: "Quit", click: () => app.quit() },
       ]),
@@ -379,12 +388,24 @@ function main() {
     started.exit.then((code) => {
       if (quitting || owned !== started) return;
       console.error(`[app] the engine stopped (exit code ${code})`);
+      bearer = null;
       updateTray();
     });
   }
 
-  /** Uses the running engine, or starts one; shows why if neither works. */
+  /** Uses the running engine, or starts one; shows why if neither works. Reads the workbench key it made. */
   async function connect() {
+    const info = await findOrStart();
+    workbenchKey = readWorkbenchKey(dataDir);
+    if (!workbenchKey) throw new Error(`The engine (pid ${info.pid}) has no workbench key in ${dataDir}. Restart it with this version of ${NAME}.`);
+    if (!info.instance)
+      throw new Error(`The engine (pid ${info.pid}) is from an older version of ${NAME}. Stop it once (end its node process), then open ${NAME} again.`);
+    engineInfo = info;
+    bearer = appBearer(workbenchKey, info);
+    return info;
+  }
+
+  async function findOrStart() {
     const running = await runningEngine(dataDir);
     if (running) {
       console.log(`[app] using the engine that's running (pid ${running.pid}, port ${running.port})`);
@@ -395,6 +416,16 @@ function main() {
     watch(owned);
     console.log(`[app] started the engine (pid ${owned.info.pid}, port ${owned.info.port}, ${node.version})`);
     return owned.info;
+  }
+
+  /** Opens the workbench in the default browser, signed in by a one-time link. */
+  async function openInBrowser() {
+    try {
+      if (!engineInfo || !alive(engineInfo.pid)) throw new Error("The engine isn't running.");
+      await shell.openExternal(await pairingLink(engineInfo, workbenchKey));
+    } catch (error) {
+      dialog.showErrorBox(NAME, error.message);
+    }
   }
 
   async function restartEngine() {
@@ -424,6 +455,12 @@ function main() {
     const allowed = (permission, url) => permission === "clipboard-sanitized-write" && fromOwnPage(url);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => callback(allowed(permission, details?.requestingUrl ?? "")));
     session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => allowed(permission, requestingOrigin));
+    // The app's windows are the workbench: their requests to the engine (and only those) carry the workbench key.
+    session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      // Only while that engine runs: what's sent is good for its run only, and nothing goes to whatever takes the port next.
+      if (bearer && engineInfo && sameOrigin(details.url) && alive(engineInfo.pid)) details.requestHeaders.Authorization = `Bearer ${bearer}`;
+      callback({ requestHeaders: details.requestHeaders });
+    });
     let info;
     try {
       info = await connect();

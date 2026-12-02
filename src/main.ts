@@ -29,10 +29,13 @@ import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { Integrations } from "./messaging/integration.ts";
 import { claudeIntegration } from "./messaging/integrations/claude.ts";
 import { codexIntegration } from "./messaging/integrations/codex.ts";
-import { Grants } from "./messaging/grants.ts";
+import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
+import { AgentAccess } from "./messaging/access.ts";
+import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
 import { Messenger } from "./messaging/messenger.ts";
-import { ensureAgentKey } from "./messaging/agent-key.ts";
+import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
+import { ensureWorkbenchKey } from "./workbench-auth.ts";
 
 logToFile(config.dataDir);
 const db = openDb(join(config.dataDir, "ledger.db"));
@@ -48,8 +51,28 @@ const integrations = new Integrations().register(claudeIntegration(channel)).reg
 const messenger = new Messenger(db, integrations);
 const tools = new AgentTools().register(whoamiTool);
 const grants = new Grants();
-const agentKey = ensureAgentKey(config.dataDir);
-const messaging = { integrations, grants, tools, messenger, agentKey: () => agentKey };
+const bindLimiter = new BindLimiter();
+// Expired grants and empty rate windows go on a timer, not only when presented again.
+setInterval(() => {
+  grants.sweep();
+  bindLimiter.sweep();
+}, GRANT_SWEEP_MS).unref();
+let agentKey = ensureAgentKey(config.dataDir);
+const messaging = {
+  integrations,
+  grants,
+  access: new AgentAccess(db),
+  bindLimiter,
+  projects: new Projects(db),
+  tools,
+  messenger,
+  agentKey: () => agentKey,
+  // "Reset agent access": a new agent key, and every grant ends; relays then can't bind with the old key.
+  resetAgentKey: () => {
+    agentKey = rotateAgentKey(config.dataDir);
+    grants.revokeAll();
+  },
+};
 const quotas = new Quotas(
   [claudeQuota(), codexQuota(), grokQuota(), grokBotQuota(), deepseekQuota(), antigravityQuota(join(config.dataDir, "antigravity-channel"))],
   config.dataDir,
@@ -69,6 +92,7 @@ const server = startServer({
   antigravityChannel,
   quotas,
   messaging,
+  workbenchKey: ensureWorkbenchKey(config.dataDir),
 });
 server.on("error", (error: any) => {
   if (error.code !== "EADDRINUSE") console.error(error);
@@ -83,7 +107,7 @@ server.on("error", (error: any) => {
   process.exit(1);
 });
 server.on("listening", () => {
-  console.log(`Workbench: http://127.0.0.1:${config.port}`);
+  console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
   begin();
 });
 

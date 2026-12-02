@@ -13,10 +13,12 @@
 // two messages have the same text. Agent senders never wake a closed thread.
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { Db } from "../../db.ts";
-import { codexIsArchived, codexIsReviewer } from "../../agents/codex.ts";
-import { codexEnqueue, codexThreadOpen } from "../../agents/codex-send.ts";
+import { codexThreadHidden } from "../../agents/codex.ts";
+import { codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
+
+const toOpen = (state: "open" | "closed" | "unknown") => (state === "unknown" ? "unknown" : state === "open");
 import { codexExecutable } from "../../agents/codex-hook-review.ts";
-import type { AgentIntegration, CallContext, Delivery, IdentityResolver } from "../integration.ts";
+import type { AgentIntegration, CallContext, Delivery, Eligibility, IdentityResolver, SessionInfo } from "../integration.ts";
 import { trustOf, type IdentityEvidence } from "../principal.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,7 +55,8 @@ export function logHasClientId(file: string, clientId: string, window = 8 * 1024
 export const clientIdOf = (messageId: string) => `agent-connector:${messageId}`;
 
 export interface CodexDeps {
-  threadOpen?: (thread: string) => boolean;
+  /** Whether Codex has the thread loaded; "unknown" when that couldn't be checked now. */
+  threadOpen?: (thread: string) => boolean | "unknown";
   canSend?: () => boolean;
   enqueue?: typeof codexEnqueue;
 }
@@ -63,20 +66,62 @@ function threadFile(db: Db, thread: string): string | null {
   return row?.file ?? null;
 }
 
+/**
+ * Codex's threads as messaging sees them: one the ledger knows, not hidden (codexThreadHidden: reviewer threads,
+ * archived chats, untouched imported copies), and open in Codex now.
+ */
+export function codexSessions(db: Db, deps: CodexDeps = {}): { eligibility(thread: string): Eligibility; list(): SessionInfo[] } {
+  const threadOpen = deps.threadOpen ?? ((t: string) => toOpen(codexThreadState(t)));
+  const row = db.prepare("SELECT file, cwd, title FROM sessions WHERE key = ?");
+  const used = db.prepare("SELECT 1 FROM events WHERE session = ? LIMIT 1");
+  // An open thread has moved recently; older ones aren't checked one by one (each check opens a lock file).
+  const recent = db.prepare("SELECT session_id FROM sessions WHERE agent = 'codex' AND updated_at >= ? ORDER BY updated_at DESC LIMIT ?");
+  const self = {
+    list(): SessionInfo[] {
+      const ids = (recent.all(Date.now() - LIST_RECENT_MS, LIST_MAX) as Array<{ session_id: string }>).map((r) => r.session_id);
+      return ids.flatMap((id) => {
+        const e = self.eligibility(id);
+        return e.ok ? [e.session] : [];
+      });
+    },
+    eligibility(thread: string): Eligibility {
+      if (!UUID.test(thread)) return { ok: false, reason: "Not a Codex thread." };
+      const r = row.get(`codex:${thread}`) as { file?: string; cwd?: string; title?: string } | undefined;
+      if (!r) return { ok: false, reason: "No such Codex thread." };
+      if (codexThreadHidden(thread, r.file, used.get(`codex:${thread}`) !== undefined))
+        return { ok: false, reason: "That Codex thread isn't a conversation the user sees." };
+      const open = threadOpen(thread);
+      if (open === "unknown") return { ok: false, unavailable: true, reason: "Whether Codex has the thread open couldn't be checked now." };
+      if (!open) return { ok: false, reason: "That Codex thread isn't open in Codex." };
+      return { ok: true, session: { agent: "codex", sessionId: thread, title: r.title ?? null, workspace: r.cwd ?? null } };
+    },
+  };
+  return self;
+}
+
+/** Codex threads the session view considers: moved within this long, at most this many. */
+const LIST_RECENT_MS = 7 * 24 * 60 * 60_000;
+const LIST_MAX = 200;
+
 export function codexIdentity(db: Db, deps: CodexDeps = {}): IdentityResolver {
-  const threadOpen = deps.threadOpen ?? codexThreadOpen;
+  const sessions = codexSessions(db, deps);
   return {
     async resolve(context: CallContext) {
       const found = threadFromMeta(context.meta);
       if (!found) return { ok: false, reason: "The call didn't say which Codex thread it came from." };
-      const row = db.prepare("SELECT file, cwd FROM sessions WHERE key = ?").get(`codex:${found.thread}`) as { file?: string; cwd?: string } | undefined;
-      if (!row) return { ok: false, reason: "No such Codex thread." };
-      if (codexIsReviewer(row.file) || codexIsArchived(row.file)) return { ok: false, reason: "That Codex thread isn't a conversation." };
-      if (!threadOpen(found.thread)) return { ok: false, reason: "That Codex thread isn't open in Codex." };
+      const eligible = sessions.eligibility(found.thread);
+      if (!eligible.ok) return eligible; // a refusal, or unavailable (no verdict)
       const evidence: IdentityEvidence[] = [{ kind: "client-asserted", source: `mcp:_meta.${found.key}` }];
       return {
         ok: true,
-        principal: { kind: "agent-session", agent: "codex", sessionId: found.thread, workspace: row.cwd ?? null, evidence, trust: trustOf(evidence) },
+        principal: {
+          kind: "agent-session",
+          agent: "codex",
+          sessionId: found.thread,
+          workspace: eligible.session.workspace,
+          evidence,
+          trust: trustOf(evidence),
+        },
       };
     },
     stillMatches(principal, _anchor, context) {
@@ -91,14 +136,16 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
   const threadOpen = deps.threadOpen ?? codexThreadOpen;
   const canSend = deps.canSend ?? (() => codexExecutable() !== null);
   const enqueue = deps.enqueue ?? codexEnqueue;
+  const used = db.prepare("SELECT 1 FROM events WHERE session = ? LIMIT 1");
   return {
     availability(thread) {
       if (!UUID.test(thread)) return { ok: false, reason: "Not a Codex thread." };
       const file = threadFile(db, thread);
       if (!file) return { ok: false, reason: "No such Codex thread." };
-      if (codexIsReviewer(file) || codexIsArchived(file)) return { ok: false, reason: "That Codex thread isn't a conversation." };
+      if (codexThreadHidden(thread, file, used.get(`codex:${thread}`) !== undefined))
+        return { ok: false, reason: "That Codex thread isn't a conversation the user sees." };
       if (!canSend()) return { ok: false, reason: "Codex isn't installed where Agent Connector can find it." };
-      return { ok: true, needsWake: !threadOpen(thread) };
+      return { ok: true, needsWake: threadOpen(thread) !== true };
     },
     async dispatch(thread, message) {
       const sent = await enqueue(thread, message.text, undefined, undefined, { messageId: clientIdOf(message.id), mayWake: false });
@@ -120,5 +167,6 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
 export const codexIntegration = (db: Db, deps?: CodexDeps): AgentIntegration => ({
   id: "codex",
   identity: codexIdentity(db, deps),
+  sessions: codexSessions(db, deps),
   delivery: codexDelivery(db, deps),
 });

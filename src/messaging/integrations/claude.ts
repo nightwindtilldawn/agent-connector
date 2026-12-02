@@ -5,41 +5,81 @@
 // connection, walks up its parents to a running Claude Code process, and takes
 // the session id from Claude's own registry (~/.claude/sessions/<pid>.json,
 // read with its start-time check by claudeProcesses()). That follows /clear,
-// after which the relay's environment still names the old session. When this
-// can't be done (another system, a lookup that fails), the environment's
-// CLAUDE_CODE_SESSION_ID is used as asserted, routing-level identity.
+// after which the relay's environment still names the old session. When the
+// lookup ran and found no Claude Code above the caller, the bind is refused.
+// Only when the lookup itself couldn't run (another system, netstat or the
+// process table failing) is the environment's CLAUDE_CODE_SESSION_ID used, as
+// asserted, routing-level identity, and only for a session the registry shows
+// running (§7.2, narrowed 2026-12-02).
 //
 // Delivery: the plugin's channel (src/claude-channel.ts). The journal id is the
 // prompt id; the plugin records taking and submitting it, inside Claude Code.
-import { claudeProcesses, type ClaudeProcess } from "../../live.ts";
+import { claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
 import { HELD_AFTER_STOP_NOTE, type ClaudeChannel } from "../../claude-channel.ts";
-import type { AgentIntegration, CallContext, Delivery, IdentityResolver, Interrupt, Resolution } from "../integration.ts";
-import { ancestry, connectionOwner, processTable, type ProcessInfo } from "../process-tree.ts";
+import type { AgentIntegration, CallContext, Delivery, IdentityResolver, Interrupt, Resolution, SessionSource, Unavailable } from "../integration.ts";
+import { ancestry, connectionOwnerAsync, processTableAsync, type OwnerLookup, type ProcessInfo } from "../process-tree.ts";
 import { trustOf, type IdentityEvidence } from "../principal.ts";
 
+/** Claude Code's sessions as the strict checks read them: running ones, and those that couldn't be checked now. */
+export type ClaudeSessionsSource = () => Map<string, ClaudeProcess> | ClaudeSessionsView | Promise<Map<string, ClaudeProcess> | ClaudeSessionsView>;
+
 export interface ClaudeIdentityDeps {
-  owner?: (clientPort: number, serverPort: number) => number | null;
-  table?: () => Map<number, ProcessInfo>;
-  sessions?: () => Map<string, ClaudeProcess>;
+  /** The connection's owner: null when none, "unavailable" when the lookup failed now, "unsupported" off Windows. */
+  owner?: (clientPort: number, serverPort: number) => OwnerLookup | Promise<OwnerLookup>;
+  /** The process table: empty when it can't be read here (not Windows), null when the read failed now. */
+  table?: () => Map<number, ProcessInfo> | null | Promise<Map<number, ProcessInfo> | null>;
+  sessions?: ClaudeSessionsSource;
 }
 
+/** The view, from a source that may give only the running sessions (tests). */
+async function viewOf(source: ClaudeSessionsSource): Promise<ClaudeSessionsView> {
+  const v = await source();
+  return v instanceof Map ? { live: v, unavailable: new Map() } : v;
+}
+
+const unavailableSession = (u: { reason: string; retryAfterMs: number }): Unavailable => ({
+  ok: false,
+  unavailable: true,
+  reason: `Claude Code's session couldn't be checked now (${u.reason})`,
+  retryAfterMs: u.retryAfterMs,
+});
+
+const lookupUnavailable: Unavailable = { ok: false, unavailable: true, reason: "The caller's process couldn't be looked up now.", retryAfterMs: 2000 };
+const untraced: Unavailable = { ok: false, unavailable: true, reason: "The caller's connection couldn't be traced to a process.", retryAfterMs: 2000 };
+
 export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver {
-  const owner = deps.owner ?? connectionOwner;
-  const table = deps.table ?? processTable;
-  const sessions = deps.sessions ?? (() => claudeProcesses());
-  const byPid = () => new Map([...sessions().values()].map((p) => [p.pid, p] as const));
+  const owner = deps.owner ?? connectionOwnerAsync;
+  const table = deps.table ?? processTableAsync;
+  const sessions: ClaudeSessionsSource = deps.sessions ?? (() => claudeSessionsVerified());
 
   return {
     async resolve(context: CallContext): Promise<Resolution> {
       const evidence: IdentityEvidence[] = [];
+      // Whether the lookup ran: the connection's process was found and the process table read. When it ran, its
+      // answer is final (§7.2, narrowed 2026-12-02): a caller not under Claude Code is refused, whatever it names.
+      // Where it can run, it decides: a lookup that failed, and a connection that traces to no process (the caller
+      // closed it, or never was what it claims), are no verdict (503), never a reason to take the environment's
+      // id. The environment counts only where the lookup can't run at all (review of PR #34, 2026-12-02).
+      let lookupRan = false;
       let found: ClaudeProcess | undefined;
       if (context.connection) {
-        const pid = owner(context.connection.clientPort, context.connection.serverPort);
-        if (pid !== null) {
-          const live = byPid();
-          for (const p of ancestry(pid, table())) {
+        const pid = await owner(context.connection.clientPort, context.connection.serverPort);
+        if (pid === "unavailable") return lookupUnavailable;
+        if (pid === null) return untraced;
+        const processes = pid !== "unsupported" ? await table() : new Map<number, ProcessInfo>();
+        // Failed, or (with a traced owner) empty: a successful read on Windows is never empty.
+        if (processes === null || (pid !== "unsupported" && processes.size === 0)) return lookupUnavailable;
+        const view = await viewOf(sessions);
+        if (pid !== "unsupported") {
+          lookupRan = true;
+          const live = new Map([...view.live.values()].map((p) => [p.pid, p] as const));
+          const unchecked = new Map([...view.unavailable.values()].map((u) => [u.pid, u] as const));
+          for (const p of ancestry(pid, processes)) {
             found = live.get(p);
             if (found) break;
+            // A Claude Code above the caller whose process couldn't be checked now: no verdict either way.
+            const u = unchecked.get(p);
+            if (u) return unavailableSession(u);
           }
         }
       }
@@ -52,25 +92,60 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
           anchor: { claudePid: found.pid, envSessionId: context.envSessionId ?? null },
         };
       }
-      if (context.envSessionId && /^[\w-]{1,128}$/.test(context.envSessionId)) {
+      if (lookupRan) return { ok: false, reason: "The caller doesn't run under a Claude Code session." };
+      const view = await viewOf(sessions);
+      // The lookup couldn't run: the environment's id, only for a session Claude Code's registry shows running,
+      // and anchored to that session's process like a corroborated grant. Trust stays routing.
+      const asserted = context.envSessionId && /^[\w-]{1,128}$/.test(context.envSessionId) ? context.envSessionId : undefined;
+      const named = asserted ? view.live.get(asserted) : undefined;
+      const unchecked = asserted ? view.unavailable.get(asserted) : undefined;
+      if (!named && unchecked) return unavailableSession(unchecked);
+      if (named) {
         evidence.push({ kind: "client-asserted", source: "env:CLAUDE_CODE_SESSION_ID" });
         return {
           ok: true,
-          principal: { kind: "agent-session", agent: "claude", sessionId: context.envSessionId, workspace: null, evidence, trust: trustOf(evidence) },
-          anchor: { claudePid: null, envSessionId: context.envSessionId },
+          principal: { kind: "agent-session", agent: "claude", sessionId: named.sessionId, workspace: named.cwd ?? null, evidence, trust: trustOf(evidence) },
+          anchor: { claudePid: named.pid, envSessionId: context.envSessionId },
         };
       }
-      return { ok: false, reason: "No Claude Code session found: the relay doesn't run under one, and none was named." };
+      return {
+        ok: false,
+        reason: context.envSessionId
+          ? "The session the relay names isn't a running Claude Code session."
+          : "No Claude Code session found: the relay doesn't run under one, and none was named.",
+      };
     },
 
-    stillMatches(principal, anchor, context) {
+    async stillMatches(principal, anchor) {
+      // The process still runs this session (not after /clear, not after it exited); or it couldn't be checked now.
       const pid = typeof anchor?.claudePid === "number" ? anchor.claudePid : null;
-      if (pid !== null) return sessions().get(principal.sessionId)?.pid === pid; // the process still runs this session (not after /clear)
-      return context.envSessionId === principal.sessionId;
+      if (pid === null) return false;
+      const view = await viewOf(sessions);
+      if (view.live.get(principal.sessionId)?.pid === pid) return true;
+      const u = view.unavailable.get(principal.sessionId);
+      return u && u.pid === pid ? unavailableSession(u) : false;
     },
 
     // Claude Code starts one relay per session (to confirm in milestone 1), so one grant per relay.
     grantContextKey: () => "claude",
+  };
+}
+
+/** Claude Code's sessions: every session is visible; a live one is in Claude Code's registry with its process running. */
+export function claudeSessions(sessions: ClaudeSessionsSource = () => claudeSessionsVerified()): SessionSource {
+  return {
+    async eligibility(sessionId) {
+      const view = await viewOf(sessions);
+      const p = view.live.get(sessionId);
+      if (p) return { ok: true, session: { agent: "claude", sessionId, title: p.name ?? null, workspace: p.cwd ?? null } };
+      const u = view.unavailable.get(sessionId);
+      return u ? unavailableSession(u) : { ok: false, reason: "That Claude Code session isn't running." };
+    },
+    async list() {
+      // Only sessions known to be running: one that couldn't be checked isn't listed this time.
+      const view = await viewOf(sessions);
+      return [...view.live.values()].map((p) => ({ agent: "claude", sessionId: p.sessionId, title: p.name ?? null, workspace: p.cwd ?? null }));
+    },
   };
 }
 
@@ -114,6 +189,7 @@ export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
 export const claudeIntegration = (channel: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
   identity: claudeIdentity(deps),
+  sessions: claudeSessions(deps?.sessions),
   delivery: claudeDelivery(channel),
   interrupt: claudeInterrupt(channel),
 });

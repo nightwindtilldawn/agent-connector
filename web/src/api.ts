@@ -94,30 +94,71 @@ export class ApiReadError extends Error {
   }
 }
 
+// Signing in (docs/stage-7-design.md §7.11). The desktop app signs its own windows in; a browser is signed in by
+// a session cookie the page never sees, which a one-time link (#pair=<code>) gives it. A 401 anywhere means
+// this page isn't signed in (any more): the page then says how to sign in.
+const signedOutListeners = new Set<() => void>();
+let signedOut = false;
+function noteStatus(status: number) {
+  if (status !== 401 || signedOut) return;
+  signedOut = true;
+  for (const listener of signedOutListeners) listener();
+}
+/** Calls `listener` once the engine says this page isn't signed in. */
+export function onSignedOut(listener: () => void): () => void {
+  signedOutListeners.add(listener);
+  return () => signedOutListeners.delete(listener);
+}
+
+// The page's half of its session: random, kept in this page's own storage (which, unlike a cookie, belongs to this
+// port alone) and sent with every request. The engine accepts the session cookie only together with it.
+const BIND_KEY = "agent-connector.workbench-bind";
+function bindValue(): string {
+  let bind = localStorage.getItem(BIND_KEY);
+  if (!bind || !/^[0-9a-f]{64}$/.test(bind)) {
+    bind = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem(BIND_KEY, bind);
+  }
+  return bind;
+}
+const authHeaders = (): Record<string, string> => ({ "x-workbench-bind": bindValue() });
+
+/** Trades a sign-in link's one-time code (?pair=, or #pair=) for this browser's session, and takes it out of the address. */
+export async function pairFromLink(): Promise<string | null> {
+  const url = new URL(window.location.href);
+  const code = url.searchParams.get("pair") ?? new URLSearchParams(url.hash.slice(1)).get("pair");
+  if (!code) return null;
+  url.searchParams.delete("pair");
+  url.hash = "";
+  window.history.replaceState(window.history.state, "", url);
+  if (!/^[0-9a-f]{32}$/.test(code)) return "This sign-in link isn't complete. Open the workbench from the Agent Connector app again.";
+  const res = await fetch("/api/v1/workbench/pair", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code, bind: bindValue() }),
+  });
+  if (res.ok) return null;
+  return (await res.json().catch(() => ({}))).error ?? `Signing in failed (${res.status}).`;
+}
+
+/** Whether this page may use the engine: false only when the engine says it must sign in first. */
+export async function signedIn(): Promise<boolean> {
+  const res = await fetch("/api/v1/workbench/session", { headers: authHeaders() });
+  noteStatus(res.status);
+  if (res.status !== 401) signedOut = false; // signed in (again): a later 401 is news
+  return res.status !== 401;
+}
+
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(path, { signal });
+  const res = await fetch(path, { signal, headers: authHeaders() });
+  noteStatus(res.status);
   if (!res.ok) throw new ApiReadError(path, res.status);
   return res.json();
 }
 
-// Changes need this run's key; the server hands it only to its own page.
-let token: Promise<string> | null = null;
-const key = () => (token ??= get<{ token: string }>("/api/token").then((t) => t.token));
-
 async function post<T>(path: string, body: unknown): Promise<T> {
-  let res = await fetch(path, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-agent-connector": await key() },
-    body: JSON.stringify(body),
-  });
-  if (res.status === 403) {
-    token = null; // the engine restarted with a new key
-    res = await fetch(path, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-agent-connector": await key() },
-      body: JSON.stringify(body),
-    });
-  }
+  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json", ...authHeaders() }, body: JSON.stringify(body) });
+  noteStatus(res.status);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error ?? `${path}: ${res.status}`);
   return data;
@@ -126,7 +167,8 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 export const api = {
   sessions: () => get<Session[]>("/api/sessions"),
   session: async (key: string, signal: AbortSignal): Promise<Session | null> => {
-    const res = await fetch(`/api/sessions/${encodeURIComponent(key)}`, { signal });
+    const res = await fetch(`/api/sessions/${encodeURIComponent(key)}`, { signal, headers: authHeaders() });
+    noteStatus(res.status);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`Session lookup failed (${res.status})`);
     return res.json();
@@ -153,7 +195,8 @@ export const api = {
 
 /** Calls `onChange` whenever the engine says something changed. */
 export function subscribe(onChange: () => void): () => void {
-  const source = new EventSource("/api/stream");
+  // An event stream can't send headers: the bind value goes in its address (to this engine only).
+  const source = new EventSource(`/api/stream?bind=${bindValue()}`);
   source.addEventListener("open", onChange);
   source.addEventListener("change", onChange);
   return () => source.close();

@@ -1,0 +1,115 @@
+// The workbench's messaging controls (docs/stage-7-design.md §7.2, §7.3, §7.7):
+// agent access (revoke, restore, reset), registered project folders, directions
+// between projects and pair approvals. Workbench routes: src/workbench-auth.ts
+// lets only a workbench credential reach them (no route here is in its table),
+// so no agent, hook or relay credential can. Settings shows them in milestone 6.
+//
+//   GET  /api/v1/messaging/access               revocations
+//   POST /api/v1/messaging/access               { action: "revoke" | "restore", session?: "<agent>:<id>", integration?, reason? }
+//   POST /api/v1/messaging/access/reset         a new agent key; every grant ends
+//   GET  /api/v1/messaging/projects             registered folders and directions
+//   POST /api/v1/messaging/projects             { action: "register" | "unregister", path }
+//   POST /api/v1/messaging/directions           { action: "allow" | "remove", from, to, replies? }
+//   GET  /api/v1/messaging/pairs                approved pairs
+//   POST /api/v1/messaging/pairs                { action: "approve" | "revoke", a, b }
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AccessSubject, AgentAccess } from "./access.ts";
+import type { Grants } from "./grants.ts";
+import type { Projects } from "./projects.ts";
+
+export interface MessagingWorkbenchDeps {
+  access: AgentAccess;
+  grants: Grants;
+  projects: Projects;
+  /** Writes a new agent key and ends every grant. */
+  resetAgentKey?: () => void;
+  readBody: (req: IncomingMessage) => Promise<any>;
+  json: (res: ServerResponse, status: number, body: unknown) => void;
+}
+
+function subjectOf(body: any): AccessSubject | null {
+  if (typeof body?.session === "string") {
+    const m = /^([\w-]{1,40}):([\w-]{1,128})$/.exec(body.session);
+    return m ? { kind: "session", agent: m[1], sessionId: m[2] } : null;
+  }
+  if (typeof body?.integration === "string" && /^[\w-]{1,40}$/.test(body.integration)) return { kind: "integration", integration: body.integration };
+  return null;
+}
+
+/** Handles the messaging workbench routes; false when the path isn't one of them. The caller has checked the credential. */
+export async function handleMessagingWorkbench(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+  method: string,
+  deps: MessagingWorkbenchDeps,
+): Promise<boolean> {
+  const { access, grants, projects } = deps;
+  if (!path.startsWith("/api/v1/messaging/")) return false;
+  const reply = (status: number, body: unknown) => {
+    deps.json(res, status, body);
+    return true;
+  };
+
+  if (path === "/api/v1/messaging/access") {
+    if (method === "GET") return reply(200, { revocations: access.list() });
+    if (method !== "POST") return false;
+    const body = await deps.readBody(req);
+    const subject = subjectOf(body);
+    if (!subject) return reply(400, { error: 'Name a session ("<agent>:<id>") or an integration.' });
+    if (body.action === "revoke") {
+      const reason = typeof body.reason === "string" ? body.reason.slice(0, 200) : null;
+      access.revoke(subject, reason);
+      // Its live grants end now; binding again is refused by the record.
+      const ended = subject.kind === "session" ? grants.revokeSession(`${subject.agent}:${subject.sessionId}`) : grants.revokeIntegration(subject.integration);
+      return reply(200, { revoked: true, grantsEnded: ended });
+    }
+    if (body.action === "restore") return reply(200, { restored: access.restore(subject) });
+    return reply(400, { error: 'action: "revoke" or "restore"' });
+  }
+
+  if (path === "/api/v1/messaging/access/reset" && method === "POST") {
+    if (!deps.resetAgentKey) return reply(501, { error: "Resetting agent access isn't available here." });
+    deps.resetAgentKey();
+    return reply(200, { reset: true });
+  }
+
+  if (path === "/api/v1/messaging/projects") {
+    if (method === "GET") return reply(200, { registered: projects.registered(), directions: projects.directions() });
+    if (method !== "POST") return false;
+    const body = await deps.readBody(req);
+    if (body?.action === "register") {
+      const r = projects.register(body.path);
+      return reply(r.ok ? 200 : 400, r.ok ? { root: r.root } : { error: r.reason });
+    }
+    if (body?.action === "unregister" && typeof body.path === "string") return reply(200, { removed: projects.unregister(body.path) });
+    return reply(400, { error: 'action: "register" or "unregister", with path' });
+  }
+
+  if (path === "/api/v1/messaging/directions" && method === "POST") {
+    const body = await deps.readBody(req);
+    if (typeof body?.from !== "string" || typeof body?.to !== "string") return reply(400, { error: "Name the projects: from, to." });
+    if (body.action === "allow") {
+      const ok = projects.allow(body.from, body.to, body.replies !== false);
+      return reply(ok ? 200 : 400, ok ? { allowed: true } : { error: "A direction joins two different projects." });
+    }
+    if (body.action === "remove") return reply(200, { removed: projects.removeDirection(body.from, body.to) });
+    return reply(400, { error: 'action: "allow" or "remove"' });
+  }
+
+  if (path === "/api/v1/messaging/pairs") {
+    if (method === "GET") return reply(200, { pairs: projects.pairs() });
+    if (method !== "POST") return false;
+    const body = await deps.readBody(req);
+    const a = typeof body?.a === "string" ? body.a : "";
+    const b = typeof body?.b === "string" ? body.b : "";
+    if (body?.action === "approve") {
+      const ok = projects.approvePair(a, b);
+      return reply(ok ? 200 : 400, ok ? { approved: true } : { error: 'Name two different sessions as "<agent>:<id>".' });
+    }
+    if (body?.action === "revoke") return reply(200, { revoked: projects.revokePair(a, b) });
+    return reply(400, { error: 'action: "approve" or "revoke"' });
+  }
+
+  return false;
+}

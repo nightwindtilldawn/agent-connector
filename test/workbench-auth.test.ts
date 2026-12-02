@@ -1,0 +1,310 @@
+// Workbench authentication and the separation of credentials (docs/stage-7-design.md §7.11, §12):
+// default deny for every workbench route, reads included; agent, grant and hook credentials can't climb;
+// pairing; cross-site requests; what server.json holds.
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { request } from "node:http";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { WORKBENCH_KEY, WORKBENCH_INSTANCE as INSTANCE } from "./workbench-client.ts";
+
+const root = mkdtempSync(join(tmpdir(), "ac-workbench-auth-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+const dataDir = join(root, "data");
+process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
+process.env.CODEX_HOME = join(root, "codex");
+process.env.AGENT_CONNECTOR_DATA = dataDir;
+process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1";
+process.env.GROK_BOT_DIR = join(root, "grok-bot-none");
+process.env.GROK_HOME ??= join(root, "grok");
+process.env.DSH_HOME ??= join(root, "dsh");
+mkdirSync(join(root, "claude"), { recursive: true });
+mkdirSync(join(root, "web"), { recursive: true });
+writeFileSync(join(root, "web", "index.html"), "<!doctype html><title>workbench</title>");
+
+const { audienceOf, WorkbenchAuth, SESSION_MS, PAIR_CODE_MS, workbenchKeyPath } = await import("../src/workbench-auth.ts");
+const { appBearer } = await import("../app/engine.mjs");
+const { openDb } = await import("../src/db.ts");
+const { Engine } = await import("../src/engine.ts");
+const { Requests } = await import("../src/requests.ts");
+const { startServer } = await import("../src/server.ts");
+const { readServerFile } = await import("../src/server-file.ts");
+const { Integrations } = await import("../src/messaging/integration.ts");
+const { BindLimiter, Grants } = await import("../src/messaging/grants.ts");
+const { AgentAccess } = await import("../src/messaging/access.ts");
+const { Projects } = await import("../src/messaging/projects.ts");
+const { AgentTools, whoamiTool } = await import("../src/messaging/agent-tools.ts");
+const { Messenger } = await import("../src/messaging/messenger.ts");
+const { ensureAgentKey } = await import("../src/messaging/agent-key.ts");
+
+test("the route table: only named routes leave the workbench's audience", () => {
+  assert.equal(audienceOf("GET", "/api/v1/engine"), "public");
+  assert.equal(audienceOf("POST", "/api/v1/engine"), "workbench");
+  assert.equal(audienceOf("POST", "/api/v1/workbench/pair"), "public");
+  assert.equal(audienceOf("POST", "/api/v1/workbench/pair-codes"), "workbench");
+  assert.equal(audienceOf("POST", "/api/hook/claude/permission"), "hook");
+  assert.equal(audienceOf("GET", "/api/hook/claude/permission"), "workbench");
+  assert.equal(audienceOf("POST", "/api/v1/agent/bind"), "agent");
+  for (const path of ["/api/sessions", "/api/requests", "/api/token", "/api/v1/messages", "/api/anything-new", "/api/v1/agentx"]) {
+    assert.equal(audienceOf("GET", path), "workbench", path);
+  }
+});
+
+test("sessions: signed with the key, tied to the page's bind value, expire, survive a restart, end with a new key; codes work once", () => {
+  let now = 1_000_000;
+  const bind = "a".repeat(64);
+  const other = "b".repeat(64);
+  const auth = new WorkbenchAuth({ key: WORKBENCH_KEY, port: 4321, instance: INSTANCE, now: () => now });
+  const value = auth.issueSession(bind);
+  assert.equal(auth.verifySession(value, bind), now);
+  assert.equal(auth.verifySession(value, other), null, "a cookie is worthless without its page's bind value");
+  // Another engine run with the same key accepts it; a new key doesn't.
+  assert.equal(new WorkbenchAuth({ key: WORKBENCH_KEY, port: 4321, instance: INSTANCE, now: () => now }).verifySession(value, bind), now);
+  assert.equal(new WorkbenchAuth({ key: "f".repeat(48), port: 4321, instance: INSTANCE, now: () => now }).verifySession(value, bind), null);
+  // Tampered, malformed, expired.
+  const [t, n, h, mac] = value.split(".");
+  assert.equal(auth.verifySession(`${Number(t) + 1}.${n}.${h}.${mac}`, bind), null);
+  assert.equal(auth.verifySession(`${t}.${n}.${"0".repeat(32)}.${mac}`, bind), null);
+  assert.equal(auth.verifySession(`${t}.${n}.${h}.${"0".repeat(64)}`, bind), null);
+  for (const bad of ["", "x", `${t}.${n}.${h}`, `${value}.x`]) assert.equal(auth.verifySession(bad, bind), null);
+  assert.equal(auth.verifySession(value, "short"), null);
+  now += SESSION_MS;
+  assert.equal(auth.verifySession(value, bind), null);
+
+  const { code, expiresAt } = auth.issuePairCode();
+  assert.equal(expiresAt, now + PAIR_CODE_MS);
+  assert.equal(auth.redeemPairCode(code, "not-a-bind"), null, "no bind value, no session (and the code isn't used up)");
+  assert.ok(auth.redeemPairCode(code, bind));
+  assert.equal(auth.redeemPairCode(code, bind), null, "a code works once");
+  const late = auth.issuePairCode().code;
+  now += PAIR_CODE_MS;
+  assert.equal(auth.redeemPairCode(late, bind), null, "a code expires");
+  assert.equal(auth.redeemPairCode(undefined, bind), null);
+  assert.match(auth.cookie("v"), /^ac_workbench_4321=v; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
+});
+
+test("the app's bearer is derived from the key and the engine run: the key itself, another run's bearer, or a reused pid's, isn't accepted", () => {
+  const run = { pid: 1234, instance: INSTANCE };
+  const auth = new WorkbenchAuth({ key: WORKBENCH_KEY, port: 4321, ...run });
+  const req = (authorization: string) => ({ headers: { authorization }, method: "GET" }) as any;
+  assert.deepEqual(auth.check(req(`Bearer ${appBearer(WORKBENCH_KEY, run)}`)), { ok: true, via: "app" });
+  const reusedPid = { pid: 1234, instance: "f".repeat(32) }; // an earlier run Windows gave the same pid
+  for (const wrong of [
+    `Bearer ${WORKBENCH_KEY}`,
+    `Bearer ${appBearer(WORKBENCH_KEY, { ...run, pid: 1235 })}`,
+    `Bearer ${appBearer(WORKBENCH_KEY, reusedPid)}`,
+    `Bearer ${appBearer("f".repeat(48), run)}`,
+    "Basic x",
+  ]) {
+    assert.equal(auth.check(req(wrong)).ok, false, wrong.slice(0, 20));
+  }
+});
+
+/** A raw request (fetch can't set Host, Origin or Sec-Fetch-Site). */
+function raw(port: number, method: string, path: string, headers: Record<string, string> = {}, body?: string) {
+  return new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, method, path, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+      let text = "";
+      res.on("data", (c) => (text += c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }));
+    });
+    req.on("error", reject);
+    if (method === "GET") req.end();
+    else req.end(body ?? "{}");
+  });
+}
+
+test("the server: default deny, credentials that can't climb, pairing, cross-site checks, server.json", async () => {
+  const port = 49000 + Math.floor(Math.random() * 900);
+  const db = openDb(":memory:");
+  const integrations = new Integrations();
+  const agentKey = ensureAgentKey(dataDir);
+  const grants = new Grants();
+  const messaging = {
+    integrations,
+    grants,
+    access: new AgentAccess(db),
+    bindLimiter: new BindLimiter(),
+    projects: new Projects(db),
+    tools: new AgentTools().register(whoamiTool),
+    messenger: new Messenger(db, integrations),
+    agentKey: () => agentKey,
+  };
+  const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: join(root, "web"), dataDir, port, messaging });
+  await new Promise((ok) => server.once("listening", ok));
+  const base = `http://127.0.0.1:${port}`;
+  const origin = { origin: base };
+  try {
+    // The workbench key is made in the data folder; server.json holds port, pid and the hook key, nothing else.
+    const workbenchKey = readFileSync(workbenchKeyPath(dataDir), "utf8").trim();
+    const info = readServerFile(dataDir)!;
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dataDir, "server.json"), "utf8"))).sort(), ["hookKey", "instance", "pid", "port"]);
+    assert.match(info.instance, /^[0-9a-f]{32}$/);
+    assert.notEqual(info.hookKey, workbenchKey);
+    assert.ok(!readFileSync(join(dataDir, "server.json"), "utf8").includes(workbenchKey));
+    const key = { authorization: `Bearer ${appBearer(workbenchKey, info)}` };
+
+    // Public: which engine this is, and the page itself.
+    assert.deepEqual(JSON.parse((await raw(port, "GET", "/api/v1/engine")).body), { name: "agent-connector", pid: process.pid, instance: info.instance });
+    assert.equal((await fetch(`${base}/`)).status, 200);
+    assert.equal((await raw(port, "GET", "/api/v1/engine", { host: "evil.example" })).status, 403);
+
+    // Every workbench route, read or write, refuses a caller with no credential. /api/token is gone.
+    const reads = [
+      "/api/token",
+      "/api/sessions",
+      "/api/sessions/claude%3As1",
+      "/api/summary",
+      "/api/stats?edges=1,2",
+      "/api/requests",
+      "/api/hooks",
+      "/api/quotas",
+      "/api/integrations",
+      "/api/sessions/claude%3As1/conversation",
+      "/api/sessions/claude%3As1/changes",
+      "/api/sessions/claude%3As1/reply/abc",
+      "/api/v1/messages",
+      "/api/v1/sessions/claude%3As1/stop/abc",
+      "/api/v1/workbench/session",
+      "/api/v1/messaging/access",
+      "/api/v1/messaging/projects",
+      "/api/v1/messaging/pairs",
+      "/api/stream",
+      "/api/not-a-route",
+    ];
+    const writes = [
+      "/api/requests/r1/decision",
+      "/api/sessions/claude%3As1/open",
+      "/api/sessions/claude%3As1/reply",
+      "/api/v1/sessions/claude%3As1/stop",
+      "/api/v1/dev/messages",
+      "/api/quotas/refresh",
+      "/api/hooks/claude",
+      "/api/v1/workbench/pair-codes",
+      "/api/v1/messaging/access",
+      "/api/v1/messaging/access/reset",
+      "/api/v1/messaging/projects",
+      "/api/v1/messaging/directions",
+      "/api/v1/messaging/pairs",
+    ];
+    for (const path of reads) assert.equal((await raw(port, "GET", path)).status, 401, `GET ${path}`);
+    for (const path of writes) assert.equal((await raw(port, "POST", path, origin)).status, 401, `POST ${path}`);
+    assert.equal((await raw(port, "GET", "/api/token", key)).status, 404, "no route hands out a credential");
+
+    // Agent, grant and hook credentials, however presented, are not workbench credentials.
+    const impostors: Record<string, string>[] = [
+      { "x-agent-key": agentKey },
+      { authorization: `Bearer ${agentKey}` },
+      { "x-agent-grants": "whatever" },
+      { "x-hook-key": info.hookKey },
+      { authorization: `Bearer ${info.hookKey}` },
+      { authorization: `Bearer ${workbenchKey}` }, // the raw key: never accepted, it never travels
+      { authorization: `Bearer ${appBearer(workbenchKey, { ...info, pid: process.pid + 1 })}` }, // another engine run's
+      { authorization: `Bearer ${appBearer(workbenchKey, { ...info, instance: "0".repeat(32) })}` }, // an earlier run with this pid
+    ];
+    for (const headers of impostors) {
+      assert.equal((await raw(port, "GET", "/api/requests", headers)).status, 401, JSON.stringify(Object.keys(headers)));
+      assert.equal((await raw(port, "POST", "/api/v1/workbench/pair-codes", { ...headers, ...origin })).status, 401);
+      // An agent can't revoke, restore, register or approve anything: those are workbench actions.
+      const revoke = JSON.stringify({ action: "restore", session: "claude:s1" });
+      assert.equal((await raw(port, "POST", "/api/v1/messaging/access", { ...headers, ...origin }, revoke)).status, 401);
+      assert.equal(
+        (await raw(port, "POST", "/api/v1/messaging/pairs", { ...headers, ...origin }, JSON.stringify({ action: "approve", a: "claude:a", b: "codex:b" })))
+          .status,
+        401,
+      );
+    }
+    // The other way: the agent API takes no workbench credential, and the hook route only the hook key.
+    assert.equal((await raw(port, "POST", "/api/v1/agent/bind", key)).status, 403);
+    assert.equal((await raw(port, "POST", "/api/hook/claude/permission", key)).status, 403);
+    assert.equal((await raw(port, "POST", "/api/hook/claude/permission", { "x-agent-key": agentKey })).status, 403);
+    assert.equal(
+      (await raw(port, "POST", "/api/hook/claude/permission", { "x-hook-key": info.hookKey })).status,
+      400,
+      "the hook key passes (an empty request is then refused)",
+    );
+
+    // The key's holder (the app) reads and changes.
+    assert.equal((await fetch(`${base}/api/requests`, { headers: key })).status, 200);
+    // Revoking a session's access through the workbench ends its live grants and is recorded; restoring lifts it.
+    grants.issue("claude", "relay-1", "claude", { kind: "agent-session", agent: "claude", sessionId: "s1", workspace: null, evidence: [], trust: "routing" });
+    const post = (path: string, body: object) =>
+      fetch(`${base}${path}`, { method: "POST", headers: { ...key, "content-type": "application/json" }, body: JSON.stringify(body) });
+    assert.deepEqual(await (await post("/api/v1/messaging/access", { action: "revoke", session: "claude:s1", reason: "test" })).json(), {
+      revoked: true,
+      grantsEnded: 1,
+    });
+    assert.equal(grants.size, 0);
+    const listed = (await (await fetch(`${base}/api/v1/messaging/access`, { headers: key })).json()) as any;
+    assert.deepEqual(
+      listed.revocations.map((r: any) => r.subject),
+      [{ kind: "session", agent: "claude", sessionId: "s1" }],
+    );
+    assert.deepEqual(await (await post("/api/v1/messaging/access", { action: "restore", session: "claude:s1" })).json(), { restored: true });
+    assert.equal((await post("/api/v1/messaging/access", { action: "revoke", session: "../etc" })).status, 400);
+    assert.equal((await post("/api/v1/messaging/projects", { action: "register", path: "relative" })).status, 400);
+    assert.equal((await post("/api/v1/messaging/directions", { action: "allow", from: "project-a", to: "project-b" })).status, 200);
+    assert.equal((await post("/api/v1/messaging/pairs", { action: "approve", a: "claude:a", b: "codex:b" })).status, 200);
+    assert.equal((await raw(port, "POST", "/api/quotas/refresh", key)).status, 200);
+
+    // Pairing: the app mints a code; the page (its own origin) trades it once, with its bind value, for a session.
+    const bind = "c".repeat(64);
+    const { code } = (await (await fetch(`${base}/api/v1/workbench/pair-codes`, { method: "POST", headers: key })).json()) as { code: string };
+    assert.match(code, /^[0-9a-f]{32}$/);
+    const pair = (headers: Record<string, string>, body: object) => raw(port, "POST", "/api/v1/workbench/pair", headers, JSON.stringify(body));
+    assert.equal((await pair({}, { code, bind })).status, 403, "no Origin: not the page");
+    assert.equal((await pair({ origin: "http://localhost:3000" }, { code, bind })).status, 403);
+    assert.equal((await pair(origin, { code })).status, 403, "no bind value");
+    const paired = await pair(origin, { code, bind });
+    assert.equal(paired.status, 200);
+    const setCookie = String(paired.headers["set-cookie"]);
+    assert.match(setCookie, new RegExp(`^ac_workbench_${port}=[^;]+; Path=/; HttpOnly; SameSite=Strict; Max-Age=\\d+`));
+    assert.equal((await pair(origin, { code, bind })).status, 403, "a code works once");
+    const cookie = { cookie: setCookie.split(";")[0] };
+    const page = { ...cookie, "x-workbench-bind": bind };
+
+    // Review finding 1: the browser sends this cookie to any server on 127.0.0.1, whatever its port. Replayed
+    // without the page's bind value (which lives in that port's own storage), or with another, it's worthless.
+    assert.equal((await raw(port, "GET", "/api/requests", cookie)).status, 401);
+    assert.equal((await raw(port, "POST", "/api/quotas/refresh", { ...cookie, ...origin })).status, 401);
+    assert.equal((await raw(port, "GET", "/api/requests", { ...cookie, "x-workbench-bind": "d".repeat(64) })).status, 401);
+
+    // The page reads and changes; never across sites, never a change without the page's Origin.
+    assert.equal((await raw(port, "GET", "/api/requests", page)).status, 200);
+    assert.equal((await raw(port, "GET", "/api/requests", { ...page, "sec-fetch-site": "same-origin" })).status, 200);
+    for (const site of ["cross-site", "same-site"])
+      assert.equal((await raw(port, "GET", "/api/requests", { ...page, "sec-fetch-site": site })).status, 403, site);
+    assert.equal((await raw(port, "POST", "/api/quotas/refresh", page)).status, 403, "a change needs the page's Origin");
+    assert.equal((await raw(port, "POST", "/api/quotas/refresh", { ...page, origin: "http://localhost:3000" })).status, 403);
+    assert.equal((await raw(port, "POST", "/api/quotas/refresh", { ...page, ...origin })).status, 200);
+    // The event stream can't send headers: its bind value comes in the address, and only there.
+    assert.equal((await raw(port, "GET", "/api/requests?bind=" + bind, cookie)).status, 401, "only the stream takes it from the address");
+    const stream = await new Promise<number>((resolve, reject) => {
+      const r = request({ host: "127.0.0.1", port, path: `/api/stream?bind=${bind}`, headers: { host: `127.0.0.1:${port}`, ...cookie } }, (res) => {
+        resolve(res.statusCode ?? 0);
+        res.destroy();
+      });
+      r.on("error", reject);
+      r.end();
+    });
+    assert.equal(stream, 200);
+    assert.equal((await raw(port, "GET", "/api/v1/workbench/session", page)).status, 200);
+    // A page session can't mint codes (it can't sign in other browsers).
+    assert.equal((await raw(port, "POST", "/api/v1/workbench/pair-codes", { ...page, ...origin })).status, 403);
+    // A forged cookie is no session.
+    assert.equal(
+      (
+        await raw(port, "GET", "/api/requests", {
+          cookie: `ac_workbench_${port}=1.${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(64)}`,
+          "x-workbench-bind": bind,
+        })
+      ).status,
+      401,
+    );
+  } finally {
+    server.close();
+    server.closeAllConnections();
+    db.close();
+  }
+});

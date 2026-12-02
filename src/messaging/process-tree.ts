@@ -3,9 +3,13 @@
 // other systems every lookup answers "unknown", so callers fall back to
 // asserted identity.
 //
-// Measured on the user's machine (2026-12-01): netstat answers in about 30 ms,
-// the process table in about 0.5 s. Both run once per binding, never per call.
-import { spawnSync } from "node:child_process";
+// Measured on the user's machine (2026-12-02): netstat answers in about 20 ms,
+// the process table in about 0.4 s. Both run once per binding, never per call,
+// and never block the engine: they run as child processes in the background,
+// one read of each at a time, and binds waiting at once share a read (see
+// FreshRead). A read that fails or times out is "unavailable", never an empty
+// answer, so it can't be mistaken for "no Claude Code above the caller".
+import { execFile } from "node:child_process";
 
 export interface ProcessInfo {
   parent: number;
@@ -53,17 +57,75 @@ export function ancestry(pid: number, table: Map<number, ProcessInfo>, limit = 3
   return out;
 }
 
-/** Which process owns the client side of the connection; null when it can't be told. */
-export function connectionOwner(clientPort: number, serverPort: number): number | null {
-  if (process.platform !== "win32") return null;
-  const r = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8", windowsHide: true, timeout: 5000 });
-  return r.status === 0 ? ownerFromNetstat(r.stdout, clientPort, serverPort) : null;
+/**
+ * One read at a time, shared by everyone waiting, and always fresh: a caller joins only a read that starts after
+ * it asked (a read already running when it asked might predate the connection it needs), so at most one read runs
+ * and at most one waits.
+ */
+export class FreshRead<T> {
+  private readonly read: () => Promise<T>;
+  private running: Promise<T> | null = null;
+  private waiting: Promise<T> | null = null;
+
+  constructor(read: () => Promise<T>) {
+    this.read = read;
+  }
+
+  get(): Promise<T> {
+    if (this.waiting) return this.waiting;
+    if (!this.running) return this.start();
+    const after = this.running.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.waiting = after.then(() => {
+      this.waiting = null;
+      return this.start();
+    });
+    return this.waiting;
+  }
+
+  private start(): Promise<T> {
+    const p = this.read().finally(() => {
+      if (this.running === p) this.running = null;
+    });
+    this.running = p;
+    return p;
+  }
 }
 
-/** Every process and its parent; empty when it can't be read. */
-export function processTable(): Map<number, ProcessInfo> {
+/** A child process's output; null when it failed to start, timed out or exited with an error. */
+function run(file: string, args: string[], timeout: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(file, args, { encoding: "utf8", windowsHide: true, timeout, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : stdout));
+  });
+}
+
+const netstat = new FreshRead(() => run("netstat", ["-ano", "-p", "TCP"], 5000));
+const table = new FreshRead(() =>
+  run(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }'],
+    15000,
+  ),
+);
+
+/**
+ * The connection's owner: its pid; null when netstat ran and no process owns the connection; "unavailable" when the
+ * lookup failed now; "unsupported" where it can't run at all (not Windows).
+ */
+export type OwnerLookup = number | null | "unavailable" | "unsupported";
+
+/** The connection's owner without blocking (see OwnerLookup). */
+export async function connectionOwnerAsync(clientPort: number, serverPort: number): Promise<OwnerLookup> {
+  if (process.platform !== "win32") return "unsupported";
+  const out = await netstat.get();
+  return out === null ? "unavailable" : ownerFromNetstat(out, clientPort, serverPort);
+}
+
+/** Every process and its parent without blocking: empty when not on Windows, null when the read failed now. */
+export async function processTableAsync(): Promise<Map<number, ProcessInfo> | null> {
   if (process.platform !== "win32") return new Map();
-  const script = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }';
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 15000 });
-  return r.status === 0 ? parseProcessTable(r.stdout) : new Map();
+  const out = await table.get();
+  return out === null ? null : parseProcessTable(out);
 }

@@ -20,10 +20,13 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { dataDirOf, readServerFile } from "../../app/engine.mjs";
+import { MAX_PRESENTED_GRANTS } from "../messaging/grants.ts";
 
 export interface RelayOptions {
   client: string;
   sessionEnv?: string;
+  /** How long a bind waits out "too many bindings" (default BIND_WAIT_MS; tests shorten it). */
+  bindWaitMs?: number;
 }
 
 export function parseRelayArgs(argv: string[]): RelayOptions | string {
@@ -43,14 +46,20 @@ interface Engine {
   key: string;
 }
 
-const MAX_GRANTS = 32;
+/** Grants held: the engine's per-relay cap, all presented on every call (the engine reads as many). */
+const MAX_GRANTS = MAX_PRESENTED_GRANTS;
+/** The longest a bind waits out "too many bindings" before reporting it (Retry-After, with jitter). */
+const BIND_WAIT_MS = 10_000;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Talks to the engine for one relay. Exported for tests (an engine on any address, any environment). */
 export class RelayClient {
   readonly relayId = `relay-${randomUUID()}`;
   private readonly options: RelayOptions;
   private readonly env: NodeJS.ProcessEnv;
-  private readonly grants: string[] = [];
+  /** One grant per call context (the engine names the context in its answer), oldest first. */
+  private readonly grants = new Map<string, string>();
   private engine: Engine | null = null;
 
   constructor(options: RelayOptions, env: NodeJS.ProcessEnv = process.env) {
@@ -92,7 +101,7 @@ export class RelayClient {
         headers: {
           "content-type": "application/json",
           "x-agent-key": engine.key,
-          ...(init.grants ? { "x-agent-grants": this.grants.join(",") } : {}),
+          ...(init.grants ? { "x-agent-grants": [...this.grants.values()].reverse().join(",") } : {}),
         },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
         signal: AbortSignal.timeout(60_000),
@@ -112,15 +121,33 @@ export class RelayClient {
     return r.status === 200 && Array.isArray(r.body?.tools) ? r.body.tools : [];
   }
 
+  /**
+   * Binds for this call's context. "Too many bindings" (429) is waited out, with jitter, for up to BIND_WAIT_MS in
+   * all (after an engine restart many sessions rebind at once); anything else is reported. A 503 (a check that
+   * couldn't be made now) is reported at once.
+   */
   private async bind(meta: Record<string, unknown> | undefined): Promise<string | null> {
-    const r = await this.request("/api/v1/agent/bind", { method: "POST", body: this.context(meta) });
-    if (r.status !== 200 || typeof r.body?.grant !== "string") {
+    const deadline = Date.now() + (this.options.bindWaitMs ?? BIND_WAIT_MS);
+    for (;;) {
+      const r = await this.request("/api/v1/agent/bind", { method: "POST", body: this.context(meta) });
+      if (r.status === 200 && typeof r.body?.grant === "string") {
+        const key = typeof r.body.contextKey === "string" ? r.body.contextKey : r.body.grant;
+        this.grants.delete(key); // re-inserted last: the newest
+        this.grants.set(key, r.body.grant);
+        while (this.grants.size > MAX_GRANTS) this.grants.delete(this.grants.keys().next().value as string);
+        return null;
+      }
+      if (r.status === 429) {
+        const after = Number(r.body?.retryAfterMs) > 0 ? Number(r.body.retryAfterMs) : 1000;
+        const wait = Math.round(after * (1 + Math.random() * 0.25) + Math.random() * 250);
+        if (Date.now() + wait <= deadline) {
+          await sleep(wait);
+          continue;
+        }
+      }
       const keys = Array.isArray(r.body?.metaKeys) && r.body.metaKeys.length ? ` (the call carried: ${r.body.metaKeys.join(", ")})` : "";
       return `${r.body?.error ?? `Agent Connector refused the binding (HTTP ${r.status}).`}${keys}`;
     }
-    this.grants.push(r.body.grant);
-    while (this.grants.length > MAX_GRANTS) this.grants.shift();
-    return null;
   }
 
   /** Calls a tool; binds (once) when the engine asks. The same idempotency key is used for the retry. */

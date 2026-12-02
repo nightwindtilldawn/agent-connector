@@ -1,0 +1,134 @@
+# Agent Connector roadmap
+
+Status: **revision 2** (2026-12-02). The development stages: what each delivers, what it depends on, and where it
+stands. The architecture they build is in [architecture.md](architecture.md); a stage's detailed design is
+written when the stage begins. Future stages stay short until then: entries marked *provisional* are direction,
+not commitments.
+
+What shipped in each version is in [CHANGELOG.md](../CHANGELOG.md), which also keeps small planned features that
+aren't stages.
+
+## Stages
+
+| Stage | Delivers | Depends on | Status |
+|---|---|---|---|
+| 1 | Claude Code and Codex sessions, tokens and conversations in the workbench | — | done |
+| 2a | Approve, deny, answer questions and plans for Claude Code (approval hook) | 1 | done |
+| 2b | Reply into a Claude Code session (Claude Code plugin) | 1 | done |
+| 3 | Plan limits for Claude Code and Codex | 1 | done |
+| 4 | DeepSeek Harness, Grok CLI and Grok Bot (with their balances) | 1–3 | done |
+| 5 | The app: its window and tray, the screen-edge waiting strip, conversation links, one engine per data folder | 1–4 | done (0.4.0) |
+| 6 | Statistics: token usage by period, agent, model, project and session | 1 | done (0.4.1) |
+| **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **in progress**: [stage-7-design.md](stage-7-design.md) |
+| 8 | Shared memory and Dreaming | 7 | planned |
+| 9 | AI Coop | 7, 8 | planned |
+| later | Team Reflection | 9 | possible |
+
+Details of Stages 1–6 are in the CHANGELOG versions that shipped them.
+
+## Stage 7: agent messaging
+
+One agent session sends a message to another through Agent Connector's MCP relay; an answer comes back only as an
+explicit reply. It also builds the shared control plane the later stages use: identity and trust, separate
+credentials, projects and authorizations, the integration and tool registries, guards and limiters, the journal,
+versioned events and the audit log.
+
+Milestones, their status and what the release needs: [stage-7-design.md §11](stage-7-design.md#11-milestones).
+
+**Grok CLI as a sender** (design only): [grok-cli-integration.md](grok-cli-integration.md). It builds on Stage 7
+and doesn't block its milestones.
+
+## Stage 8: shared memory and Dreaming
+
+A bounded, evidence-grounded, privacy-preserving knowledge base shared between agent sessions, kept accurate over
+time. Its design is written when the stage begins.
+
+It develops the **Shared Knowledge** domain of Unified Shared Context ([architecture.md §3](architecture.md#unified-shared-context))
+and its lifecycle: provenance, revision references, temporal validity, permission boundaries, and decisions
+recorded with their status (proposed, approved, superseded, revoked). Knowledge about a decision never acts as the
+decision: authority stays with the control plane's governance state.
+
+**Requirements kept from the user's draft ("Cross-Agent Shared Memory System") and decisions so far:**
+
+- Hot, warm and cold tiers; a configurable hot budget (4 KB default); a frozen per-session snapshot.
+- Provenance on every entry. States including verified, pending, conflicted and superseded.
+- **Verification facets, not exclusive states:** source verification, mechanical verification, user
+  confirmation, independent agent review, pending or insufficient evidence. Agents can never promote their own
+  claims to verified. Consensus is never verification. The user isn't a mandatory approval bottleneck.
+  *(user decision, 2026-12-01)*
+- **Ingestion** starts with deliberate proposals, user submissions and mechanically observable events; automatic
+  extraction from conversations is deferred. One unified pipeline for every source: capture, privacy check, noise
+  filter, extraction, source validation, deduplication and conflicts, persistence, snapshot lifecycle.
+  *(user decision, 2026-12-01)*
+- Default-deny privacy enforced in storage, retrieval, indexes, caches, logs and MCP; secrets refused.
+- A minimal memory UI with progressive disclosure.
+
+**Further requirements (user, 2026-12-02), high level:**
+
+- Memory classes: episodic, semantic, procedural, preference, working, and failure knowledge.
+- Temporal and workspace-revision awareness: knowledge is true *as of* a time and a revision.
+- Permission-aware, relevance-ranked retrieval with bounded context assembly.
+- Dependency and provenance tracking between memories and their sources.
+- Active invalidation of outdated knowledge.
+- Memory-poisoning prevention.
+- Deletion that prevents deleted information from being resurrected (by re-ingestion, a cache, a derived
+  summary or a snapshot).
+- Usage feedback and quality evaluation.
+- Deterministic maintenance, and optional AI-assisted Dreaming.
+- Delivered agent messages are never mistaken for user instructions because a harness records them as user-role
+  transcript entries.
+
+**Dreaming** is the memory maintenance and reconciliation subsystem. It never has independent verification
+authority or privileged write access: its output is a proposal, passing the ordinary validation and privacy
+boundaries like any other. AI-generated summaries, model confidence and agent consensus are not substitutes for
+evidence.
+
+**Provisional increments** (direction, not commitments):
+
+| | Focus |
+|---|---|
+| 8A Memory foundation | scoped storage and retrieval, privacy boundaries, evidence and provenance, verification facets and authority, deliberate proposals and user submissions, the unified ingestion pipeline |
+| 8B Memory lifecycle | the hot budget and frozen, versioned snapshots; warm and cold memory; incremental updates and staleness; deterministic maintenance; source availability, expiry, invalidation and deletion |
+| 8C AI-assisted Dreaming | semantic consolidation, contradiction detection, relevance evaluation, evidence-grounded correction proposals; configurable triggers and budgets; explicit provider and data-egress controls |
+
+**Before 8A begins:** verified identity, with its threat model ([architecture.md §6](architecture.md#6-security-and-trust-model)),
+wherever memory authority depends on who is asking.
+
+## Stage 9: AI Coop
+
+Several agent sessions collaborate on structured tasks rather than unrestricted messaging alone. Leader-led
+collaboration first; room kept for peer-to-peer, sequential workflows and independent parallel review.
+
+Direction:
+
+- Leadership chosen by the user and reassignable; session-based membership and roles, never tied to a provider.
+- User-editable, versioned guidelines. Natural-language guidelines are kept apart from enforceable policy; no
+  lower-level instruction overrides the user's authorization or a system invariant.
+- Structured tasks: assignment, ownership, dependencies, acceptance criteria, completion evidence.
+- Workspace coordination, with isolation where needed.
+- Independent peer review; evidence-based disagreement resolution; explicit completion verification.
+- Task and team budgets; pause, stop, cancel and human intervention.
+- Orchestration strategies as an extension point.
+- A leader gains no system privilege ([architecture.md §4](architecture.md#4-concepts-kept-apart)).
+- It develops the **Shared Working State** domain of Unified Shared Context
+  ([architecture.md §3](architecture.md#unified-shared-context)): objectives, assignments, ownership,
+  dependencies, blockers, workspace identities, revisions and progress, with its own source of truth. Agreement
+  between agents, or an approval one agent reports for the user, never becomes an authoritative decision by itself.
+
+**Governance** (approved policies, permissions, revocations, decision status, resource ownership and claims) stays
+with the shared control plane in every stage, and grows only when a concrete requirement needs it.
+
+## Later: Team Reflection
+
+A possible capability: analysing collaboration outcomes (repeated failures, duplicated work, unnecessary
+communication, workflow inefficiencies) to propose better guidelines and strategies. It may only propose: it never
+silently changes the user's instructions or grants permissions. It is separate from Dreaming, which maintains
+memory, not collaboration.
+
+## Revision history
+
+- **Revision 1 (2026-12-02).** Created from the README's stage list, the CHANGELOG's planned stages and the Stage 7
+  design's Stage 8 notes, with the user's decisions of 2026-12-02: Stage 9 is AI Coop, Dreaming and Team
+  Reflection named, Stage 8's increments provisional, new memory requirements.
+- **Revision 2 (2026-12-02).** Unified Shared Context: Stage 8 develops Shared Knowledge, Stage 9 Shared Working
+  State; governance stays with the control plane. Documentation only.

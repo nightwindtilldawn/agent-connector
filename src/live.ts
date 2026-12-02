@@ -2,7 +2,7 @@
 // ~/.claude/sessions/<pid>.json with a status of busy, waiting or idle; a
 // session whose process is gone is closed. Agents without a registry are
 // judged by how recently their transcript moved.
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.ts";
@@ -40,22 +40,209 @@ export function alive(pid: number): boolean {
 // Windows reuses process ids, and a Claude Code that didn't exit cleanly leaves
 // its registry file behind, so a live pid alone can belong to some other
 // program. The registry records the process's start time (a FILETIME,
-// `procStart`); it must match the running process's. A pid's start time can't
-// change while it lives, so each is looked up once and forgotten when it dies.
-const startTimes = new Map<number, string | null>();
+// `procStart`); it must match the running process's.
+//
+// Process evidence (docs/stage-7-design.md §7.2) is shared by every check that
+// needs it: the session list's presence, Claude Code's identity and its
+// per-call eligibility, and other integrations' (Grok's) checks. It caches what
+// Windows said about a process, never a decision built on it, and keeps three
+// answers apart: a start time, "no such process" (or not ours to read), and
+// "couldn't tell now" (the lookup failed or timed out, or the queue is full).
+// The last is never cached as an answer: it's retried after a jittered backoff.
 
-/** Start times (FILETIME, as text) of these pids; null where Windows won't say (another user's process). */
-export function lookUpStartTimes(pids: number[]): Map<number, string | null> {
-  const out = new Map<number, string | null>(pids.map((p) => [p, null]));
-  if (process.platform !== "win32" || pids.length === 0) return out;
-  const script = `foreach($i in ${pids.join(",")}){try{$p=Get-Process -Id $i -ErrorAction Stop;"$i $($p.StartTime.ToFileTimeUtc())"}catch{}}`;
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 5000 });
-  for (const line of (r.stdout ?? "").split(/\r?\n/)) {
-    const m = /^(\d+) (\d+)$/.exec(line.trim());
-    if (m) out.set(Number(m[1]), m[2]);
+/** What Windows says about a running process: its start time (a FILETIME, as text) and executable. */
+export interface ProcessStart {
+  start: string;
+  /** The image path; null when Windows won't say (another user's process, a protected one). */
+  path: string | null;
+}
+
+const startTimeScript = (pids: number[]) =>
+  `foreach($i in ${pids.join(",")}){try{$p=Get-Process -Id $i -ErrorAction Stop;"$i $($p.StartTime.ToFileTimeUtc()) $($p.Path)"}catch{}}`;
+
+function parseStartTimes(stdout: string, out: Map<number, ProcessStart | null>) {
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^(\d+) (\d+)(?: (.*))?$/.exec(line.trim());
+    if (m && out.has(Number(m[1]))) out.set(Number(m[1]), { start: m[2], path: m[3]?.trim() || null });
   }
   return out;
 }
+
+/**
+ * What Windows gives for these pids, without blocking: null per pid when it won't say (gone, another user's), null
+ * for the whole batch when the lookup failed or timed out. There is deliberately no synchronous version.
+ */
+export function lookUpStartTimesAsync(pids: number[], timeoutMs = 5000): Promise<Map<number, ProcessStart | null> | null> {
+  const out = new Map<number, ProcessStart | null>(pids.map((p) => [p, null]));
+  if (process.platform !== "win32" || pids.length === 0) return Promise.resolve(out);
+  return new Promise((resolve) => {
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", startTimeScript(pids)],
+      { encoding: "utf8", windowsHide: true, timeout: timeoutMs },
+      // A pid that isn't running makes PowerShell exit 1: still an answer. Killed (timeout) or not started: none.
+      (error, stdout) => resolve(error && ((error as any).killed || typeof (error as any).code === "string") ? null : parseStartTimes(stdout ?? "", out)),
+    );
+  });
+}
+
+export type StartEvidence =
+  | { kind: "start"; start: string /** The executable, for checks of process identity; null when not known. */; path: string | null }
+  /** No such process, or Windows won't say (another user's). */
+  | { kind: "none" }
+  /** Couldn't tell now: ask again after `retryAfterMs`. */
+  | { kind: "unavailable"; reason: string; retryAfterMs: number };
+
+export interface ProcessEvidenceOptions {
+  /** Returns null when the whole lookup failed (timeout, PowerShell missing); a bare string is a start time alone. */
+  lookUp?: (pids: number[]) => Promise<Map<number, ProcessStart | string | null> | null>;
+  /** Whether a pid is running now (cheap; no lookup). Dead pids are forgotten and answered "none". */
+  isAlive?: (pid: number) => boolean;
+  /** How often the cache drops dead pids, whoever's they were. */
+  pruneEveryMs?: number;
+  /** Pids per lookup (one PowerShell each). */
+  maxBatch?: number;
+  /** Pids waiting for a lookup; more are answered "unavailable" at once. */
+  maxPending?: number;
+  /** Entries kept in all; the oldest goes first. */
+  maxEntries?: number;
+  /** A start time is checked again after this long (a pid reused between two checks); strict reads ask for less. */
+  startTtlMs?: number;
+  /** "No such process" is believed this long. */
+  noneTtlMs?: number;
+  /** Backoff after a failed lookup: doubles per failure up to the max, with jitter. */
+  retryBaseMs?: number;
+  retryMaxMs?: number;
+  now?: () => number;
+  random?: () => number;
+}
+
+/**
+ * Process start times, cached and looked up without blocking. One lookup runs at a time (whatever the number of
+ * callers: concurrency is bounded here, not by any rate limit); callers asking for a pid that's queued or being
+ * looked up wait for that same lookup (single flight); the queue and the cache are bounded.
+ */
+export class ProcessEvidence {
+  private readonly lookUp: NonNullable<ProcessEvidenceOptions["lookUp"]>;
+  private readonly o: Required<Omit<ProcessEvidenceOptions, "lookUp">>;
+  private readonly entries = new Map<number, { evidence: StartEvidence; at: number }>();
+  private readonly failures = new Map<number, { count: number; until: number }>();
+  private readonly pending = new Set<number>();
+  private readonly inFlight = new Set<number>();
+  private running: Promise<void> | null = null;
+  private prunedAt = Number.NEGATIVE_INFINITY;
+
+  constructor(options: ProcessEvidenceOptions = {}) {
+    this.lookUp = options.lookUp ?? ((pids) => lookUpStartTimesAsync(pids));
+    this.o = {
+      isAlive: options.isAlive ?? alive,
+      pruneEveryMs: options.pruneEveryMs ?? 5000,
+      maxBatch: options.maxBatch ?? 64,
+      maxPending: options.maxPending ?? 256,
+      maxEntries: options.maxEntries ?? 1024,
+      startTtlMs: options.startTtlMs ?? 10 * 60_000,
+      noneTtlMs: options.noneTtlMs ?? 30_000,
+      retryBaseMs: options.retryBaseMs ?? 2000,
+      retryMaxMs: options.retryMaxMs ?? 30_000,
+      now: options.now ?? Date.now,
+      random: options.random ?? Math.random,
+    };
+  }
+
+  /**
+   * What's known now, without looking anything up: undefined when nothing fresh is known. `maxAgeMs` asks for
+   * fresher start times than the cache keeps (strict checks: a pid reused between two checks).
+   */
+  peek(pid: number, maxAgeMs = this.o.startTtlMs): StartEvidence | undefined {
+    const now = this.o.now();
+    this.prune(now);
+    const failed = this.failures.get(pid);
+    if (failed && now < failed.until) return { kind: "unavailable", reason: "Windows didn't say whether the process runs.", retryAfterMs: failed.until - now };
+    const e = this.entries.get(pid);
+    if (!e) return undefined;
+    const ttl = e.evidence.kind === "start" ? Math.min(this.o.startTtlMs, maxAgeMs) : this.o.noneTtlMs;
+    return now - e.at < ttl ? e.evidence : undefined;
+  }
+
+  /** Evidence for each pid, looked up where nothing fresh enough is known. Never throws. */
+  async get(pids: number[], maxAgeMs = this.o.startTtlMs): Promise<Map<number, StartEvidence>> {
+    const out = new Map<number, StartEvidence>();
+    const wanted = [...new Set(pids)];
+    const now = this.o.now();
+    for (const pid of wanted) {
+      // Not running: known at once, without a lookup.
+      if (!this.o.isAlive(pid)) {
+        this.failures.delete(pid);
+        this.entries.delete(pid);
+        this.entries.set(pid, { evidence: { kind: "none" }, at: now });
+        continue;
+      }
+      if (this.peek(pid, maxAgeMs) !== undefined || this.pending.has(pid) || this.inFlight.has(pid)) continue;
+      // Waiting includes lookups running now: a hung lookup can't let callers pile up behind it.
+      if (this.pending.size + this.inFlight.size >= this.o.maxPending) continue; // answered "unavailable" below
+      this.pending.add(pid);
+    }
+    while (wanted.some((p) => this.pending.has(p) || this.inFlight.has(p))) await this.pump();
+    for (const pid of wanted)
+      out.set(pid, this.peek(pid, maxAgeMs) ?? { kind: "unavailable", reason: "Too many process checks waiting.", retryAfterMs: this.o.retryBaseMs });
+    return out;
+  }
+
+  /**
+   * Drops pids that no longer run, whoever asked about them (their next process may reuse the pid). The cache owns
+   * this: no consumer's view of which pids matter can clear another's.
+   */
+  private prune(now: number) {
+    if (now - this.prunedAt < this.o.pruneEveryMs) return;
+    this.prunedAt = now;
+    for (const [pid, e] of [...this.entries]) if (e.evidence.kind !== "none" && !this.o.isAlive(pid)) this.entries.delete(pid);
+    for (const pid of [...this.failures.keys()]) if (!this.o.isAlive(pid)) this.failures.delete(pid);
+  }
+
+  private pump(): Promise<void> {
+    this.running ??= this.batch().finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
+
+  private async batch() {
+    const pids = [...this.pending].slice(0, this.o.maxBatch);
+    for (const pid of pids) {
+      this.pending.delete(pid);
+      this.inFlight.add(pid);
+    }
+    let found: Map<number, ProcessStart | string | null> | null = null;
+    try {
+      found = await this.lookUp(pids);
+    } catch {
+      found = null;
+    }
+    const now = this.o.now();
+    for (const pid of pids) {
+      this.inFlight.delete(pid);
+      if (!found) {
+        const count = (this.failures.get(pid)?.count ?? 0) + 1;
+        const base = Math.min(this.o.retryMaxMs, this.o.retryBaseMs * 2 ** (count - 1));
+        this.failures.set(pid, { count, until: now + Math.round(base * (0.5 + this.o.random() / 2)) });
+        continue;
+      }
+      this.failures.delete(pid);
+      const got = found.get(pid);
+      const start = typeof got === "string" ? { start: got, path: null } : got;
+      this.entries.delete(pid); // re-inserted last: the map's order is age
+      this.entries.set(pid, { evidence: start ? { kind: "start", start: start.start, path: start.path } : { kind: "none" }, at: now });
+    }
+    while (this.entries.size > this.o.maxEntries) this.entries.delete(this.entries.keys().next().value as number);
+    while (this.failures.size > this.o.maxEntries) this.failures.delete(this.failures.keys().next().value as number);
+  }
+}
+
+/** The one shared instance. */
+export const processEvidence = new ProcessEvidence();
+
+/** How fresh a start time strict checks (identity, eligibility) accept: a pid reused within it would go unnoticed. */
+export const STRICT_EVIDENCE_MS = 30_000;
 
 /** Whether a FILETIME the registry recorded is this running process's start (within a second). */
 export function sameStart(recorded: unknown, actual: string | null | undefined): boolean {
@@ -65,16 +252,25 @@ export function sameStart(recorded: unknown, actual: string | null | undefined):
   return gap < 10_000_000n && gap > -10_000_000n;
 }
 
-export function claudeProcesses(lookUp = lookUpStartTimes): Map<string, ClaudeProcess> {
-  const out = new Map<string, ClaudeProcess>();
+interface RegistryEntry {
+  pid: number;
+  sessionId: string;
+  procStart?: unknown;
+  status?: string;
+  name?: string;
+  cwd?: string;
+}
+
+/** Claude Code's registry: one entry per session whose pid is alive (not yet checked against its start time). */
+function claudeRegistry(): RegistryEntry[] {
   const dir = join(config.claudeHome, "sessions");
   let names: string[];
   try {
     names = readdirSync(dir).filter((n) => n.endsWith(".json"));
   } catch {
-    return out;
+    return [];
   }
-  const entries: any[] = [];
+  const entries: RegistryEntry[] = [];
   for (const name of names) {
     try {
       const v = JSON.parse(readFileSync(join(dir, name), "utf8"));
@@ -83,16 +279,58 @@ export function claudeProcesses(lookUp = lookUpStartTimes): Map<string, ClaudePr
       // a registry file being rewritten: read it next time
     }
   }
-  const living = new Set(entries.map((v) => v.pid as number));
-  for (const pid of startTimes.keys()) if (!living.has(pid)) startTimes.delete(pid);
-  const unknown = entries.filter((v) => typeof v.procStart === "string" && !startTimes.has(v.pid)).map((v) => v.pid as number);
-  if (unknown.length) for (const [pid, at] of lookUp(unknown)) startTimes.set(pid, at);
+  return entries;
+}
+
+const toProcess = (v: RegistryEntry): ClaudeProcess => ({
+  pid: v.pid,
+  sessionId: v.sessionId,
+  status: v.status === "busy" ? "running" : v.status === "waiting" ? "waiting" : "idle",
+  name: v.name,
+  cwd: v.cwd,
+});
+
+/**
+ * Claude Code's running sessions, for the session list (presence): never waits for a lookup. A session whose
+ * start time isn't known yet, or couldn't be had, is shown (and checked in the background); one whose pid belongs
+ * to another program is not. Strict checks use claudeSessionsVerified().
+ */
+export function claudeProcesses(evidence: ProcessEvidence = processEvidence): Map<string, ClaudeProcess> {
+  const out = new Map<string, ClaudeProcess>();
+  const entries = claudeRegistry();
+  const unknown: number[] = [];
   for (const v of entries) {
-    if (!sameStart(v.procStart, startTimes.get(v.pid))) continue; // the pid now belongs to another program
-    const status: LiveState = v.status === "busy" ? "running" : v.status === "waiting" ? "waiting" : "idle";
-    out.set(v.sessionId, { pid: v.pid, sessionId: v.sessionId, status, name: v.name, cwd: v.cwd });
+    const e = typeof v.procStart === "string" ? evidence.peek(v.pid) : undefined;
+    if (typeof v.procStart === "string" && e === undefined) unknown.push(v.pid);
+    if (e?.kind === "start" && !sameStart(v.procStart, e.start)) continue; // the pid now belongs to another program
+    if (e?.kind === "none") continue; // the process is gone, or isn't the user's
+    out.set(v.sessionId, toProcess(v));
   }
+  if (unknown.length) void evidence.get(unknown);
   return out;
+}
+
+/** Claude Code's sessions, checked strictly: running ones, and those whose process couldn't be checked now. */
+export interface ClaudeSessionsView {
+  live: Map<string, ClaudeProcess>;
+  /** Sessions whose process evidence is unavailable right now: neither running nor ended, as far as is known. */
+  unavailable: Map<string, { pid: number; reason: string; retryAfterMs: number }>;
+}
+
+/** Claude Code's sessions for identity and eligibility: waits for each process's evidence (bounded, shared). */
+export async function claudeSessionsVerified(evidence: ProcessEvidence = processEvidence): Promise<ClaudeSessionsView> {
+  const entries = claudeRegistry();
+  const found = await evidence.get(
+    entries.filter((v) => typeof v.procStart === "string").map((v) => v.pid),
+    STRICT_EVIDENCE_MS,
+  );
+  const view: ClaudeSessionsView = { live: new Map(), unavailable: new Map() };
+  for (const v of entries) {
+    const e = found.get(v.pid);
+    if (e?.kind === "unavailable") view.unavailable.set(v.sessionId, { pid: v.pid, reason: e.reason, retryAfterMs: e.retryAfterMs });
+    else if (!e || (e.kind === "start" && sameStart(v.procStart, e.start))) view.live.set(v.sessionId, toProcess(v));
+  }
+  return view;
 }
 
 /** Transcript activity this recent counts as running, for agents without a registry. */

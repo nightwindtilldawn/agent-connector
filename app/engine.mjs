@@ -2,12 +2,12 @@
 // start one and wait until it's ready, and stop only one it started. No
 // Electron here, so tests run it with plain Node.
 //
-// - Use: server.json names a live process, and GET /api/token on its port
-//   gives the same key, so it's this data folder's engine and it answers.
+// - Use: server.json names a live process, and GET /api/v1/engine on its port
+//   names the same process, so it's this data folder's engine and it answers.
 //   Quitting the app leaves it running.
 // - Start: Node 24 or later from PATH (inside Electron, process.execPath is
 //   electron.exe, so the engine would be Electron: never fork). Ready once
-//   server.json names that process and the key check passes. If it exits
+//   server.json names that process and it answers. If it exits
 //   first (another program has the port), its own message is the error, and
 //   nothing is deleted.
 // - Stop: "shutdown" over the channel it was started with; the engine drops
@@ -16,6 +16,7 @@
 //   only if it names that process (a kill on Windows skips the engine's own
 //   exit handler).
 import { spawn, execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { homedir } from "node:os";
@@ -26,11 +27,19 @@ export const MIN_NODE = 24;
 /** The data folder, as the engine works it out (src/config.ts). */
 export const dataDirOf = (env = process.env) => env.AGENT_CONNECTOR_DATA ?? join(env.LOCALAPPDATA ?? homedir(), "agent-connector");
 
-/** server.json's contents, or null when it's missing, unreadable or not one. */
+/**
+ * server.json's contents, or null when it's missing, unreadable or not one. Its hook key isn't required here:
+ * the relay needs only the port, and an engine started before the hook key still names its port and pid.
+ */
 export function readServerFile(dataDir) {
   try {
     const v = JSON.parse(readFileSync(join(dataDir, "server.json"), "utf8"));
-    return typeof v?.port === "number" && typeof v?.token === "string" && typeof v?.pid === "number" ? v : null;
+    return typeof v?.port === "number" &&
+      typeof v?.pid === "number" &&
+      (v.hookKey === undefined || typeof v.hookKey === "string") &&
+      (v.instance === undefined || typeof v.instance === "string")
+      ? v
+      : null;
   } catch {
     return null; // not there, or being written
   }
@@ -43,7 +52,7 @@ export function removeServerFile(dataDir, pid) {
   return true;
 }
 
-function alive(pid) {
+export function alive(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -74,20 +83,58 @@ export function findNode(env = process.env) {
   throw new Error(`Agent Connector needs Node.js ${MIN_NODE} or later, and no node was found on PATH. Install it from nodejs.org.`);
 }
 
-/** Whether the engine on `info.port` answers with `info.token`, so it's the one server.json names. */
+/** The workbench key (src/workbench-auth.ts), or null when the engine hasn't made one. Only for this app's main process. */
+export function readWorkbenchKey(dataDir) {
+  try {
+    const key = readFileSync(join(dataDir, "workbench-key"), "utf8").trim();
+    return /^[0-9a-f]{48}$/.test(key) ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the app (and `npm run open`) presents to one engine run: derived from the workbench key, that run's process
+ * id and its random instance id (server.json), so the key itself never travels and a bearer is good for that run
+ * only, even if Windows later gives another engine the same pid (src/workbench-auth.ts).
+ */
+export function appBearer(key, { pid, instance }) {
+  return createHmac("sha256", key).update(`agent-connector/app-bearer/2:${pid}:${instance}`).digest("hex");
+}
+
+/**
+ * A one-time link that signs a browser in to the workbench (docs/stage-7-design.md §7.11):
+ * asked of the engine with the workbench key. Rejects with a message a person can act on.
+ */
+export async function pairingLink(info, key, pagePort = info.port) {
+  const res = await fetch(`http://127.0.0.1:${info.port}/api/v1/workbench/pair-codes`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${appBearer(key, info)}` },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || typeof body.code !== "string") throw new Error(body.error ?? `The engine refused a sign-in link (HTTP ${res.status}).`);
+  // In the query, not the #: Windows' URL handlers may drop a fragment. The page takes it out of the address at once.
+  return `http://127.0.0.1:${pagePort}/?pair=${body.code}`;
+}
+
+/** Whether the engine on `info.port` is the run server.json names (its pid, and its instance id when the file has one). */
 export function answers(info, timeoutMs = 2000) {
   return new Promise((resolve) => {
-    const req = request({ host: "127.0.0.1", port: info.port, path: "/api/token", headers: { host: `127.0.0.1:${info.port}` }, timeout: timeoutMs }, (res) => {
-      let body = "";
-      res.on("data", (c) => (body += c));
-      res.on("end", () => {
-        try {
-          resolve(res.statusCode === 200 && JSON.parse(body).token === info.token);
-        } catch {
-          resolve(false);
-        }
-      });
-    });
+    const req = request(
+      { host: "127.0.0.1", port: info.port, path: "/api/v1/engine", headers: { host: `127.0.0.1:${info.port}` }, timeout: timeoutMs },
+      (res) => {
+        let body = "";
+        res.on("data", (c) => (body += c));
+        res.on("end", () => {
+          try {
+            const v = JSON.parse(body);
+            resolve(res.statusCode === 200 && v.pid === info.pid && (info.instance === undefined || v.instance === info.instance));
+          } catch {
+            resolve(false);
+          }
+        });
+      },
+    );
     req.on("timeout", () => req.destroy());
     req.on("error", () => resolve(false));
     req.end();
