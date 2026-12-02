@@ -207,3 +207,13 @@ The stages, what each depends on and what comes
 after (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are in [docs/roadmap.md](docs/roadmap.md); the
 architecture they build is in [docs/architecture.md](docs/architecture.md); what changed in each version is in
 [CHANGELOG.md](CHANGELOG.md).
+
+### Grok CLI sender participation (Windows)
+
+Run the engine from this checkout, then run `npm run grok:relay -- install` under the same account, data directory and port. Open a new Grok TUI. On the first native `agent_connector__whoami` call, check the returned session ID, workspace and routing trust. Installation configures future sessions. A visible session becomes bound only after the engine accepts its identity. The engine tool registry controls the available operations. This milestone exposes `whoami`; outbound messaging follows the shared Stage 7 authorization and messaging milestones. A sender-only session cannot request a reply.
+
+Use `npm run grok:relay -- status` to inspect installation. Use `rotate` to replace the installation bearer credential, `revoke` to disable its use, or `remove` to revoke and remove the managed Grok configuration block. Explicit `install` restores a revoked installation. Grok reads the credential from a user-profile file. Changes take effect at the server for subsequent requests. If Grok still holds old configuration or credentials, start a fresh session at your convenience.
+
+Use `npm run grok:relay -- deny-session <session-uuid>` to withdraw a session's authorization across reconnects and engine restarts. Only an explicit `allow-session <session-uuid>` clears that denial. Normal grant expiry permits a fresh eligibility check. These commands do not control running Grok processes.
+
+The loopback transport uses stateless Streamable HTTP. Each call carries the harness ID separately from its bearer credential and the relay's internal grants. The engine checks the Windows Grok TUI registry, workspace, executable and process creation time; the header remains client-asserted routing evidence. A process running as the same OS user can access user-profile credentials. The adapter registers no inbound delivery capability.

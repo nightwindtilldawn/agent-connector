@@ -20,6 +20,11 @@ import { Integrations, type AgentIntegration } from "../src/messaging/integratio
 import { Messenger } from "../src/messaging/messenger.ts";
 import { AgentTools, whoamiTool } from "../src/messaging/agent-tools.ts";
 import { handleAgentApi } from "../src/messaging/agent-api.ts";
+import { sessionAllowed } from "../src/messaging/session-access.ts";
+import { grokIntegration, grokKeyFile } from "../src/messaging/integrations/grok.ts";
+import { grokHttp } from "../src/relay/grok-http.ts";
+import { manageGrok } from "../src/grok-install.ts";
+import { readSecret } from "../src/secret-file.ts";
 import { ensureAgentKey, keyMatches, rotateAgentKey } from "../src/messaging/agent-key.ts";
 import { claudeDelivery, claudeIdentity, claudeSessions } from "../src/messaging/integrations/claude.ts";
 import { codexDelivery, codexIdentity, logHasClientId, threadFromMeta } from "../src/messaging/integrations/codex.ts";
@@ -721,7 +726,9 @@ function startAgentApi(integrations: Integrations, grants: Grants, dataDir: stri
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   };
+  const mcp = grokHttp(dataDir);
   const server = createServer(async (req, res) => {
+    if (req.url === "/mcp/grok") return await mcp(req, res, () => readBody(req));
     const path = new URL(req.url ?? "/", "http://x").pathname;
     if (
       !(await handleAgentApi(req, res, path, req.method ?? "GET", {

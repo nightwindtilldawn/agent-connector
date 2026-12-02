@@ -9,6 +9,8 @@ import { Requests } from "./requests.ts";
 import { logToFile } from "./log-file.ts";
 import { claude } from "./agents/claude.ts";
 import { codex } from "./agents/codex.ts";
+import { sessionAllowed } from "./messaging/session-access.ts";
+import { grokIntegration } from "./messaging/integrations/grok.ts";
 import { grok } from "./agents/grok.ts";
 import { deepseek } from "./agents/deepseek.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
