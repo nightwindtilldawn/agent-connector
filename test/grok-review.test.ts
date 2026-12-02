@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
@@ -28,9 +30,23 @@ test("Grok installer preserves existing TOML, handles interrupted installer lock
     assert.equal(readFileSync(file, "utf8"), toml);
     assert.equal(existsSync(join(dir, "grok-mcp-tls-key")), false);
   }
-  const original = "[user]\r\nname = 'test'\r\n";
+  const original = "\uFEFF[user]\r\nname = 'test'\r\n";
   writeFileSync(file, original);
-  writeFileSync(join(dir, "grok-install.lock"), "");
+  const lockFile = join(dir, "grok-install-lock.db");
+  const held = new DatabaseSync(lockFile);
+  held.exec("BEGIN IMMEDIATE");
+  try {
+    assert.throws(() => run("install"), /locked|busy/i);
+    assert.equal(readFileSync(file, "utf8"), original);
+  } finally {
+    held.close();
+  }
+  const interrupted = spawnSync(process.execPath, [
+    "-e",
+    "const db=new(require('node:sqlite').DatabaseSync)(process.argv[1]);db.exec('BEGIN IMMEDIATE');process.exit(19)",
+    lockFile,
+  ]);
+  assert.equal(interrupted.status, 19);
   for (const port of [NaN, 0, -1, 65536, 1.5]) assert.throws(() => run("install", port));
   await setupGrokTls(t, dir);
   run("install");

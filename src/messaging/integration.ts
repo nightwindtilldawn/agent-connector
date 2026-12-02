@@ -122,10 +122,16 @@ export interface StopStatus {
 
 export interface AgentIntegration {
   id: string;
+  /** Tools qualified for this integration. Omitted uses the shared catalog; an empty list enables none. */
+  tools?: readonly string[];
   identity?: IdentityResolver;
   sessions?: SessionSource;
   delivery?: Delivery;
   interrupt?: Interrupt;
+}
+
+export function toolAllowed(integration: AgentIntegration, name: string): boolean {
+  return integration.tools === undefined || integration.tools.includes(name);
 }
 
 /** The integrations the engine knows, registered at start (src/main.ts). */

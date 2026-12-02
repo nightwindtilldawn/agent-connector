@@ -223,8 +223,8 @@ Use the same data directory and `AGENT_CONNECTOR_RELAY_PORT` for the engine and 
 becomes communication-ready only after the engine verifies its runtime evidence and grants access.
 The integration handoff in `docs/grok-cli-integration.md` records the pending live acceptance checks.
 
-Use `npm run grok:relay -- status` to inspect installation. Use `rotate` to replace the installation bearer credential, `revoke` to disable its use, or `remove` to revoke and remove the managed Grok configuration block. Explicit `install` restores a revoked installation. Grok reads the credential from a user-profile file. Changes take effect at the server for subsequent requests. If Grok still holds old configuration or credentials, start a fresh session at your convenience.
-
-Use `npm run grok:relay -- deny-session <session-uuid>` to withdraw a session's authorization across reconnects and engine restarts. Only an explicit `allow-session <session-uuid>` clears that denial. Normal grant expiry permits a fresh eligibility check. These commands do not control running Grok processes.
-
-The loopback transport uses stateless Streamable HTTP. Each call carries the harness ID separately from its bearer credential and the relay's internal grants. The engine checks the Windows Grok TUI registry, workspace, executable and process creation time; the header remains client-asserted routing evidence. A process running as the same OS user can access user-profile credentials. The adapter registers no inbound delivery capability.
+Use `npm run grok:relay -- status` to inspect installation. `rotate` replaces the installation bearer,
+`revoke-credential` discards it, and `remove` also removes the managed configuration. A subsequent
+install can provision a fresh credential. Integration and session authorization are managed separately by
+the authenticated M2 workbench access controls. Explicit access revocation ends live grants and persists
+through credential changes, reinstall and restart. Only the workbench restore action lifts it.

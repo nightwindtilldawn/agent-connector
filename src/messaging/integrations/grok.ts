@@ -48,6 +48,7 @@ export function grokIntegration(
   }
   return {
     id: "grok",
+    tools: ["whoami"],
     sessions: { eligibility: qualify },
     identity: {
       grantContextKey: (c) => "grok:" + c.meta?.grokSessionId,

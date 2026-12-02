@@ -1,7 +1,7 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { grokKeyFile } from "../messaging/integrations/grok.ts";
 import { readSecret } from "../secret-file.ts";
 
 export function superviseRelay(dir: string, port: number) {
@@ -10,7 +10,7 @@ export function superviseRelay(dir: string, port: number) {
   let retryAt = 0;
   let delay = 1000;
   function reconcile() {
-    if (!readSecret(join(dir, "grok-mcp-tls-key"))) {
+    if (!readSecret(grokKeyFile(dir))) {
       child?.kill();
       return;
     }

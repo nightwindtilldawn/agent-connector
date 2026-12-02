@@ -6,46 +6,35 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { config } from "./config.ts";
 import { readSecret, rotateSecret } from "./secret-file.ts";
-import { grokKeyFile, grokSessionId } from "./messaging/integrations/grok.ts";
+import { grokKeyFile } from "./messaging/integrations/grok.ts";
 
-import { AgentAccess } from "./messaging/access.ts";
-import { openDb } from "./db.ts";
 import { grokTls } from "./relay/grok-tls.ts";
 
 const begin = "# >>> Agent Connector Grok MCP";
 const end = "# <<< Agent Connector Grok MCP";
-export function manageGrok(action: string, id?: string, home = config.grokHome, dir = config.dataDir, port = config.relayPort) {
+export function manageGrok(action: string, _legacyId?: string, home = config.grokHome, dir = config.dataDir, port = config.relayPort) {
   const key = grokKeyFile(dir),
     file = join(home, "config.toml");
-  mkdirSync(dir, { recursive: true });
+  if (action !== "status") mkdirSync(dir, { recursive: true });
   if (action === "install" && (!Number.isInteger(port) || port < 1 || port > 65535 || port === config.port))
     throw Error("Invalid or conflicting Grok relay port");
   // SQLite releases the OS lock on process death. The database file may remain.
-  const lock = new DatabaseSync(join(dir, "grok-install-lock.db"));
+  const lock = action === "status" ? undefined : new DatabaseSync(join(dir, "grok-install-lock.db"));
   let homeLock: DatabaseSync | undefined;
   try {
-    lock.exec("BEGIN IMMEDIATE");
-    if (action === "deny-session" || action === "allow-session") {
-      if (!id || !grokSessionId.test(id)) throw Error("Invalid Grok session ID");
-      const db = openDb(join(dir, "ledger.db"));
-      try {
-        const access = new AgentAccess(db);
-        const subject = { kind: "session" as const, agent: "grok", sessionId: id };
-        if (action === "allow-session") access.restore(subject);
-        else access.revoke(subject);
-      } finally {
-        db.close();
-      }
-      return;
-    }
-    if (action === "revoke") {
+    lock?.exec("BEGIN IMMEDIATE");
+    if (["revoke", "deny-session", "allow-session"].includes(action))
+      throw Error("Manage integration and session access through M2 workbench revoke/restore. To discard only the installation bearer use revoke-credential.");
+    if (action === "revoke-credential") {
       rmSync(key, { force: true });
       rmSync(join(dir, "grok-mcp-key"), { force: true });
       return;
     }
-    mkdirSync(home, { recursive: true });
-    homeLock = new DatabaseSync(join(home, ".agent-connector-install-lock.db"));
-    homeLock.exec("BEGIN IMMEDIATE");
+    if (action !== "status") {
+      mkdirSync(home, { recursive: true });
+      homeLock = new DatabaseSync(join(home, ".agent-connector-install-lock.db"));
+      homeLock.exec("BEGIN IMMEDIATE");
+    }
     const readConfig = () => (existsSync(file) ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file)) : "");
     const current = readConfig();
     const block = [
@@ -56,14 +45,15 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
       'headers = { "x-mcp-session-id" = "{{session_id}}" }',
       end,
     ].join("\n");
-    const parsed = parse(current);
+    const parseConfig = (s: string) => parse(s.replace(/^\uFEFF/, ""));
+    const parsed = parseConfig(current);
     const markers = [...current.matchAll(/^# (?:>>>|<<<) Agent Connector Grok MCP\r?$/gm)];
     if (markers.length && (markers.length !== 2 || markers[0][0].trimEnd() !== begin || markers[1][0].trimEnd() !== end))
       throw Error("Ambiguous Grok MCP installation block");
     const pos = markers[0]?.index ?? -1;
     const stop = markers[1]?.index ?? -1;
     const base = pos < 0 ? current : current.slice(0, pos) + current.slice(stop + end.length).replace(/^\r?\n/, "");
-    const unmanaged = parse(base);
+    const unmanaged = parseConfig(base);
     let legacy = false;
     const oldKey = join(dir, "grok-mcp-key");
     if (pos >= 0) {
@@ -80,7 +70,7 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
       if (!legacy && !entry.url.startsWith("https://")) throw Error("Unsafe Grok credential URL");
       const expected = block.replace(JSON.stringify(key), JSON.stringify(legacy ? oldKey : key)).replace(`https://127.0.0.1:${port}/mcp/grok`, entry.url);
       if (current.slice(pos, stop + end.length).replace(/\r\n/g, "\n") !== expected) throw Error("Edited managed Grok configuration");
-      const rebuilt = parse(base + "\n" + expected);
+      const rebuilt = parseConfig(base + "\n" + expected);
       if (!isDeepStrictEqual(rebuilt, parsed)) throw Error("Removal would affect unrelated TOML settings");
     }
     if (action === "install" && Object.hasOwn(unmanaged, "mcp_servers")) {
@@ -101,7 +91,7 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
       rotateSecret(key);
       return;
     }
-    if (action !== "install" && action !== "remove") throw Error("Expected install, status, rotate, revoke, remove, deny-session or allow-session");
+    if (action !== "install" && action !== "remove") throw Error("Expected install, status, rotate, remove, or revoke-credential");
     if (action === "remove" && pos < 0) {
       rmSync(oldKey, { force: true });
       rmSync(key, { force: true });
@@ -114,16 +104,25 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
     }
     const next = action === "remove" ? base : base + (base && !base.endsWith("\n") ? "\n" : "") + block + "\n";
     if (current !== next) {
-      parse(next);
+      parseConfig(next);
       if (existsSync(file)) {
         const backup = file + ".agent-connector-backup";
         if (!existsSync(backup)) copyFileSync(file, backup, constants.COPYFILE_EXCL);
       }
+      // Validate before publishing the credential, and publish configuration only after the key exists.
+      let createdKey = false;
       const tmp = file + ".agent-connector-" + randomUUID();
       try {
         writeFileSync(tmp, next, { mode: 0o600, flag: "wx" });
         if (readConfig() !== current) throw Error("Grok configuration changed during update");
+        if (action === "install" && !readSecret(key)) {
+          rotateSecret(key);
+          createdKey = true;
+        }
         renameSync(tmp, file);
+      } catch (error) {
+        if (createdKey) rmSync(key, { force: true });
+        throw error;
       } finally {
         rmSync(tmp, { force: true });
       }
@@ -133,7 +132,7 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
     if (action === "install" && !readSecret(key)) rotateSecret(key);
   } finally {
     homeLock?.close();
-    lock.close();
+    lock?.close();
   }
 }
 

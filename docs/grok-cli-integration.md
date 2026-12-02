@@ -306,6 +306,26 @@ on every engine call. Default installations without a Grok TLS bearer do not sta
   and serializes edits. An old managed HTTP block can be upgraded or removed. Legacy hashed session denials
   block installation until explicitly reconciled with M2. The installer provides no automatic grant restore.
 
+**PR 37 review disposition.** Each integration can declare the names of its qualified agent tools. Grok
+declares only `whoami`. The engine applies the same predicate when listing tools and invoking one using a
+bound grant. Pre-bind discovery is scoped by the relay's integration hint; the hint grants no authority.
+Older unscoped queries receive the intersection for registered identity integrations. The updated relay
+sends its integration on discovery. Other integrations retain their existing catalog by default.
+
+The installer only manages credentials and configuration. The authenticated M2 access control owns durable
+session and integration revocation, including ending existing grants before explicit restoration. Grok's
+installer never writes to the authorization ledger. The TLS regressions cover substitution on the same
+port, unknown certificate, wrong IP, expired leaf, key mismatch, missing TLS settings and a plaintext
+listener. Standard CA trust applies across the Grok process. Control of a trusted issuing key or the user's
+local security context is outside that boundary.
+
+Two sessions sharing a bearer can assert each other's visible session IDs. The result remains routing trust.
+Missing identity metadata cannot bind. A visible Grok session has no delivery adapter. Registry evidence
+for authorization is stricter than view-only presence. Installer status is read-only, the first backup and
+BOM survive edits, and lock contention or an atomic rename failure can be retried. Child startup errors
+go to engine stderr and supervision backs off. Packaged Electron startup remains a separate smoke check;
+the qualification above used the native Windows Node engine.
+
 **M3 and M4 handoff.** M3 commit `87cace7` contains the shared return-channel guard. Grok provides no delivery
 adapter. A reply-required send must therefore fail upstream of budget reservation. M4's in-progress
 `list_sessions` and `send_message` belong to the shared registry and use the engine's normal policy, journal

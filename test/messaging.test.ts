@@ -21,6 +21,7 @@ import { cleanTitle, escapeBody, frame } from "../src/messaging/framing.ts";
 import { ancestry, connectionOwnerAsync, FreshRead, ownerFromNetstat, parseProcessTable, processTableAsync } from "../src/messaging/process-tree.ts";
 import { ProcessEvidence } from "../src/live.ts";
 import { BindLimiter, Grants, type Grant, type IssueResult } from "../src/messaging/grants.ts";
+import { handleMessagingWorkbench } from "../src/messaging/workbench-api.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { trustOf, type AgentSessionPrincipal } from "../src/messaging/principal.ts";
@@ -711,8 +712,13 @@ test("Codex delivery: client id in, client_id in the log as evidence; no receipt
 
 // ---- relay ↔ engine ----
 
-function startAgentApi(integrations: Integrations, grants: Grants, dataDir: string, opts: { access?: AgentAccess; bindLimiter?: BindLimiter } = {}) {
-  const tools = new AgentTools().register(whoamiTool);
+function startAgentApi(
+  integrations: Integrations,
+  grants: Grants,
+  dataDir: string,
+  opts: { tools?: AgentTools; access?: AgentAccess; bindLimiter?: BindLimiter } = {},
+) {
+  const tools = opts.tools ?? new AgentTools().register(whoamiTool);
   const ledger = openDb(":memory:");
   const access = opts.access ?? new AgentAccess(ledger);
   const bindLimiter = opts.bindLimiter ?? new BindLimiter();
@@ -1239,13 +1245,42 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
     }),
     () => realpathSync.native(process.execPath),
   );
-  const grants = new Grants();
+  let grants = new Grants();
   const issues = t.mock.method(grants, "issue");
   const integrations = new Integrations().register(integration);
   const db = openDb(join(dir, "ledger.db"));
   t.after(() => db.close());
   const ca = await setupGrokTls(t, dir);
-  const api = await startAgentApi(integrations, grants, dir, { access: new AgentAccess(db) });
+  let access = new AgentAccess(db);
+  const tools = new AgentTools().register(whoamiTool).register({
+    ...whoamiTool,
+    name: "send_message",
+    run: async () => {
+      throw Error("Forbidden tool executed");
+    },
+  });
+  let api = await startAgentApi(integrations, grants, dir, { access, tools });
+  async function control(action: string, subject: { session?: string; integration?: string }) {
+    let status = 0;
+    await handleMessagingWorkbench({} as IncomingMessage, {} as ServerResponse, "/api/v1/messaging/access", "POST", {
+      access,
+      grants,
+      projects: new Projects(db),
+      readBody: async () => ({ action, ...subject }),
+      json: (_, s) => {
+        status = s;
+      },
+    });
+    assert.equal(status, 200);
+  }
+  const direct = new RelayClient({ client: "grok" }, { AGENT_CONNECTOR_DATA: dir });
+  assert.deepEqual(
+    (await direct.listTools()).map((t) => t.name),
+    ["whoami"],
+  );
+  assert.equal((await direct.call("whoami", {}, { grokSessionId: a })).ok, true);
+  assert.deepEqual(await direct.call("send_message", {}, { grokSessionId: a }), { ok: false, result: "Tool is unavailable for this integration." });
+
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
@@ -1329,11 +1364,11 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
     assert.equal(issues.mock.callCount(), issuedBeforeBurst);
     grants.revokeAll();
     assert.equal((await call(a)).principal.sessionId, a);
-    manage("deny-session", a);
+    await control("revoke", { session: "grok:" + a });
     assert.equal((await call(a)).principal, null);
     assert.equal((await call(a)).principal, null);
     assert.equal((await call(b)).principal.sessionId, b);
-    manage("allow-session", a);
+    await control("restore", { session: "grok:" + a });
     assert.equal((await call(a)).principal.sessionId, a);
     manage("rotate");
     assert.equal((await call(a, initial)).status, 403);
@@ -1341,7 +1376,25 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
     writeFileSync(registry, JSON.stringify([rows[1]]));
     assert.equal((await call(a)).principal, null);
     const rotated = key();
-    manage("revoke");
+    await control("revoke", { integration: "grok" });
+    assert.equal(grants.size, 0);
+    assert.equal((await direct.call("whoami", {}, { grokSessionId: b })).ok, false);
+    manage("remove");
+    manage("install");
+    manage("rotate");
+    const reopened = openDb(join(dir, "ledger.db"));
+    t.after(() => reopened.close());
+    access = new AgentAccess(reopened);
+    api.close();
+    grants = new Grants();
+    api = await startAgentApi(integrations, grants, dir, { access, tools });
+    const restarted = once(relay.events, "ready", { signal: AbortSignal.timeout(15000) });
+    process.kill(newPid);
+    await restarted;
+    assert.equal((await call(b)).principal, null);
+    await control("restore", { integration: "grok" });
+    assert.equal((await call(b)).principal.sessionId, b);
+    manage("revoke-credential");
     assert.equal((await call(b, rotated)).status, 403);
     assert.throws(() => manage("rotate"));
     manage("remove");
