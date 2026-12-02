@@ -104,6 +104,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   and Stage 9 AI Coop) and `docs/stage-7-design.md` (revision 7: messaging's detailed design and history, with
   each milestone's status; revision 7 adds the user's review of milestone 2, the project precedence rules and
   the event stream's sign-in lifetime). The README's stage list moved to the roadmap.
+- **Unified Shared Context** (architecture revision 2, roadmap revision 2; direction only, nothing built): agents
+  get one permission-aware way to shared context across three separate domains: Shared Knowledge (Stage 8),
+  Shared Working State (Stage 9) and Authoritative Governance State (the control plane). Memory is not
+  authority; proposals and reported approvals never silently become decisions.
 - **Grok CLI integration design** (`docs/grok-cli-integration.md`, design only): making Grok CLI a sender-capable
   participant, with what's verified, what failed, the open decisions and who does what. Nothing is built yet.
 

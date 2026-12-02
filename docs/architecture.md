@@ -1,6 +1,6 @@
 # Agent Connector architecture
 
-Status: **revision 1** (2026-12-02). The long-term architecture: what Agent Connector is, its principles, its
+Status: **revision 2** (2026-12-02). The long-term architecture: what Agent Connector is, its principles, its
 functional boundaries, the infrastructure shared between them, and its security model. It changes rarely.
 
 - What gets built when: [roadmap.md](roadmap.md).
@@ -76,6 +76,38 @@ nothing about policy.
 The control-plane pieces Stage 7 builds live in `src/messaging/` for now; they move out when Stage 8 is a second
 real user (see [roadmap.md](roadmap.md)).
 
+### Unified Shared Context
+
+*Direction, adopted 2026-12-02; nothing of it is built, and it adds no requirement to Stage 7.*
+
+Messaging alone doesn't keep several agent sessions consistent. Working on this project showed it: agents relayed
+information through the user, a proposed policy value was passed on as approved, agents held different views of
+current decisions and status, shared-interface changes tied isolated worktrees together, and every new session
+rebuilt its context from conversations and documents.
+
+Agents get one **permission-aware way to read and contribute shared context**, over three domains that stay
+logically separate:
+
+| Domain | Holds | Owned by | Developed in |
+|---|---|---|---|
+| **Shared Knowledge** | facts, evidence, technical discoveries, historical decisions and their rationale, preferences, procedural knowledge, failure knowledge | Shared Memory (with Dreaming) | Stage 8 |
+| **Shared Working State** | current objectives, task assignments, ownership, dependencies, blockers, workspace identities, revisions, collaboration progress | AI Coop | Stage 9 |
+| **Authoritative Governance State** | approved policies, permissions, revocations, explicit decision status, resource ownership and claims, enforcement-relevant constraints | the shared control plane | grows only when a concrete requirement needs it |
+
+The rules:
+
+- **Each domain keeps its own source of truth and lifecycle.** Unified access means one consistent way in, not
+  one database, unrestricted writes or a generic state-management framework.
+- **Memory is not authority.** A memory entry describing an approved policy is not an authorization record; only
+  the governance state, owned by the control plane, is. Enforcement reads governance state, never knowledge.
+- **Proposals never silently become decisions.** An agent's proposal, a reported approval ("the user approved
+  this", relayed by another agent) and agreement between agents stay what they are until the user's decision is
+  recorded as such. A decision carries an explicit status: **proposed, approved, superseded or revoked**.
+- **Every entry keeps** its provenance (who or what contributed it, from which evidence), revision references,
+  temporal validity (when it holds) and permission boundaries (who may read and change it).
+- Access is permission-aware in every domain: the control plane's authorization (§6) decides what a principal may
+  read or contribute, and a role or a domain's content grants nothing (§4).
+
 ## 4. Concepts kept apart
 
 | Concept | Meaning | Example |
@@ -99,6 +131,8 @@ The rules that follow:
   provider or harness.
 - **Policy reads trust and grants, never raw evidence or claims.** Each capability declares the minimum trust it
   needs.
+- **Memory isn't authority.** Knowledge about a decision is not the decision: authorization reads only the
+  governance state the control plane owns (§3, Unified Shared Context).
 
 ## 5. Shared infrastructure
 
@@ -199,3 +233,7 @@ Where future needs plug in without rewriting what exists. Stage requirements the
 - **Revision 1 (2026-12-02).** Created from the Stage 7 design (its background, principles, security model and
   extension points moved here) and the user's architecture revision: the control-plane framing, functional areas,
   concepts kept apart, verified-identity threat model, no separate event store.
+- **Revision 2 (2026-12-02).** Unified Shared Context (§3), from the user's architecture direction: three
+  domains with separate sources of truth (Shared Knowledge, Shared Working State, Authoritative Governance State);
+  memory is not authority; explicit decision status; provenance, revisions, temporal validity and permissions kept.
+  Documentation only.

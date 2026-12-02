@@ -1,6 +1,6 @@
 # Agent Connector roadmap
 
-Status: **revision 1** (2026-12-02). The development stages: what each delivers, what it depends on, and where it
+Status: **revision 2** (2026-12-02). The development stages: what each delivers, what it depends on, and where it
 stands. The architecture they build is in [architecture.md](architecture.md); a stage's detailed design is
 written when the stage begins. Future stages stay short until then: entries marked *provisional* are direction,
 not commitments.
@@ -42,6 +42,11 @@ and doesn't block its milestones.
 
 A bounded, evidence-grounded, privacy-preserving knowledge base shared between agent sessions, kept accurate over
 time. Its design is written when the stage begins.
+
+It develops the **Shared Knowledge** domain of Unified Shared Context ([architecture.md §3](architecture.md#unified-shared-context))
+and its lifecycle: provenance, revision references, temporal validity, permission boundaries, and decisions
+recorded with their status (proposed, approved, superseded, revoked). Knowledge about a decision never acts as the
+decision: authority stays with the control plane's governance state.
 
 **Requirements kept from the user's draft ("Cross-Agent Shared Memory System") and decisions so far:**
 
@@ -105,6 +110,13 @@ Direction:
 - Task and team budgets; pause, stop, cancel and human intervention.
 - Orchestration strategies as an extension point.
 - A leader gains no system privilege ([architecture.md §4](architecture.md#4-concepts-kept-apart)).
+- It develops the **Shared Working State** domain of Unified Shared Context
+  ([architecture.md §3](architecture.md#unified-shared-context)): objectives, assignments, ownership,
+  dependencies, blockers, workspace identities, revisions and progress, with its own source of truth. Agreement
+  between agents, or an approval one agent reports for the user, never becomes an authoritative decision by itself.
+
+**Governance** (approved policies, permissions, revocations, decision status, resource ownership and claims) stays
+with the shared control plane in every stage, and grows only when a concrete requirement needs it.
 
 ## Later: Team Reflection
 
@@ -118,3 +130,5 @@ memory, not collaboration.
 - **Revision 1 (2026-12-02).** Created from the README's stage list, the CHANGELOG's planned stages and the Stage 7
   design's Stage 8 notes, with the user's decisions of 2026-12-02: Stage 9 is AI Coop, Dreaming and Team
   Reflection named, Stage 8's increments provisional, new memory requirements.
+- **Revision 2 (2026-12-02).** Unified Shared Context: Stage 8 develops Shared Knowledge, Stage 9 Shared Working
+  State; governance stays with the control plane. Documentation only.
