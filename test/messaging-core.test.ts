@@ -83,8 +83,13 @@ const who = (agent: string, sessionId: string, workspace: string | null): AgentS
 function setup(policy: Partial<MessagingPolicy> = {}, extra: AgentIntegration[] = []) {
   const db = openDb(":memory:");
   const projects = new Projects(db);
-  assert.ok(projects.register(P1).ok);
-  assert.ok(projects.register(P2).ok);
+  // Directions name projects by their canonical root (an 8.3 temp path, e.g. on CI, isn't one).
+  const root = (folder: string) => {
+    const r = projects.register(folder);
+    assert.ok(r.ok);
+    return (r as { root: string }).root;
+  };
+  const ids = { P1: root(P1), P2: root(P2) };
   const access = new AgentAccess(db);
   const alpha = fakeAgent("alpha", { a1: P1, a2: P1, a9: LOOSE });
   const beta = fakeAgent("beta", { b1: P2, b2: P1 });
@@ -121,6 +126,7 @@ function setup(policy: Partial<MessagingPolicy> = {}, extra: AgentIntegration[] 
   };
   return {
     db,
+    ids,
     projects,
     access,
     alpha,
@@ -276,7 +282,7 @@ test("acceptance: directional cross-project authorization, and replies along it"
   const t = setup();
   // No direction: A (P1) can't start an exchange with B (P2), nor B with A.
   assert.match((await t.send(A1, toB1, "hi")).reason!, /isn't allowed to message/);
-  t.projects.allow(P1, P2, true);
+  t.projects.allow(t.ids.P1, t.ids.P2, true);
   const first = await t.send(A1, toB1, "hi");
   assert.equal(first.state, "queued");
   // B can't start a new exchange to A without P2 → P1.
@@ -288,7 +294,7 @@ test("acceptance: directional cross-project authorization, and replies along it"
   assert.equal(t.messenger.journal.get(reply.id!)!.exchangeId, first.id);
   assert.deepEqual(t.messenger.journal.get(reply.id!)!.to, toA1);
   // With replies off, B's reply is denied.
-  t.projects.allow(P1, P2, false);
+  t.projects.allow(t.ids.P1, t.ids.P2, false);
   const second = await t.send(A1, toB1, "again");
   t.deliver(t.beta, second.id!);
   assert.match((await t.send(B1, null, "re", { replyTo: second.id! })).reason!, /Replies between these projects aren't allowed/);
@@ -333,14 +339,14 @@ test("acceptance: first contact is held; the user's approval releases it and app
 
 test("acceptance: revoked after approval, before dispatch: a held message is denied, never dispatched", async () => {
   const t = setup({ firstContactApproval: true });
-  t.projects.allow(P1, P2);
+  t.projects.allow(t.ids.P1, t.ids.P2);
   // A direction removed while the approval is pending.
   const one = await t.send(A1, toB1, "hi");
   assert.equal(one.state, "held");
-  t.projects.removeDirection(P1, P2);
+  t.projects.removeDirection(t.ids.P1, t.ids.P2);
   assert.equal((await t.messenger.approve(one.id!)).state, "denied");
   // The sender's access revoked.
-  t.projects.allow(P1, P2);
+  t.projects.allow(t.ids.P1, t.ids.P2);
   const two = await t.send(A2, toB1, "hi");
   t.access.revoke({ kind: "session", agent: "alpha", sessionId: "a2" });
   const denied = await t.messenger.approve(two.id!);
@@ -410,7 +416,7 @@ test("acceptance: a requested reply needs a way back (return channel), checked b
   // Without asking for a reply, a sender-only agent may send.
   assert.equal((await t.send(Q1, toB2, "fyi")).state, "queued");
   // The recipient's project must be able to answer the sender's.
-  t.projects.allow(P1, P2, false);
+  t.projects.allow(t.ids.P1, t.ids.P2, false);
   assert.match((await t.send(A1, toB1, "answer me", { requireReply: true })).reason!, /replies between these projects/);
 });
 
@@ -470,11 +476,11 @@ test("acceptance: limiter rollback: passing the budget but failing the rate leav
 
 test("acceptance: idempotency across availability and authorization changes: the first result, nothing more sent", async () => {
   const t = setup();
-  t.projects.allow(P1, P2);
+  t.projects.allow(t.ids.P1, t.ids.P2);
   const first = await t.send(A1, toB1, "hi", { key: "once" });
   assert.equal(first.state, "queued");
   t.beta.state.available = false;
-  t.projects.removeDirection(P1, P2);
+  t.projects.removeDirection(t.ids.P1, t.ids.P2);
   t.setPolicy({ enabled: false });
   const again = await t.send(A1, toB1, "hi", { key: "once" });
   assert.deepEqual(again, first);
@@ -485,7 +491,7 @@ test("acceptance: idempotency across availability and authorization changes: the
   t.beta.state.available = true;
   assert.deepEqual(await t.send(A1, toB1, "hi", { key: "twice" }), denied);
   // A different key is a new request, judged now.
-  t.projects.allow(P1, P2);
+  t.projects.allow(t.ids.P1, t.ids.P2);
   assert.equal((await t.send(A1, toB1, "hi", { key: "three" })).state, "queued");
 });
 
@@ -568,4 +574,32 @@ test("policy: defaults, bounds that a hand-edited file can't widen, validated ch
   assert.equal(JSON.parse(readFileSync(policyPath(dir), "utf8")).schema, "messaging-policy/1");
   writeFileSync(policyPath(dir), "{ not json");
   assert.deepEqual(store.get(), DEFAULT_POLICY, "an unreadable file gives the defaults");
+});
+
+test("review of PR #36: what a looping agent can journal is bounded: no text on denials, one held card per pair, attempts per minute", async () => {
+  const t = setup({ enabled: false });
+  const now = Date.now();
+  // Messaging off: each send is a denial, journaled without its text.
+  const first = await t.send(A1, toB2, "x".repeat(1000), { now });
+  assert.equal(first.state, "denied");
+  assert.equal(t.messenger.journal.get(first.id!)!.text, null);
+  // Past the attempts a minute (12 at the default rate), requests are refused for now and nothing is written.
+  for (let i = 1; i < 12; i++) assert.equal((await t.send(A1, toB2, "again", { now: now + i })).state, "denied");
+  const over = await t.send(A1, toB2, "again", { now: now + 20 });
+  assert.equal(over.unavailable, true);
+  assert.equal(over.id, null);
+  assert.equal(t.messenger.journal.recent(100).length, 12);
+  assert.equal((await t.send(A1, toB2, "later", { now: now + 61_000 })).state, "denied", "the window moves on");
+  // With first-contact approval, a second send to the same recipient while one waits is denied, not another card.
+  t.setPolicy({ enabled: true, firstContactApproval: true });
+  const held = await t.send(A2, toB2, "please", { now });
+  assert.equal(held.state, "held");
+  const second = await t.send(A2, toB2, "please?", { now });
+  assert.equal(second.state, "denied");
+  assert.match(second.reason!, /already waiting/);
+  assert.equal(t.messenger.journal.held().length, 1);
+  // A repeated request returns its first result without a second event.
+  const events = t.events.length;
+  await t.send(A2, toB2, "please", { now, key: t.messenger.journal.get(held.id!)!.idempotencyKey });
+  assert.equal(t.events.length, events);
 });

@@ -120,6 +120,7 @@ export const MIGRATIONS: Migration[] = [
         -- When a send passed its guards and limiters (a held message: when it was released). The session rate counts these.
         ALTER TABLE agent_messages ADD COLUMN accepted_at INTEGER;
         CREATE INDEX agent_messages_sender ON agent_messages(from_agent, from_session, accepted_at);
+        CREATE INDEX agent_messages_attempts ON agent_messages(from_agent, from_session, created_at);
         CREATE INDEX agent_messages_created ON agent_messages(created_at);
       `);
     },

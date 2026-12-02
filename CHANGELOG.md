@@ -23,9 +23,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     access, messaging switched on, not to itself, a recipient its agent lists and the user didn't revoke, one that
     can take a message without waking, same project or a direction the user allowed (replies travel back only
     where the direction allows them), genuine replies, valid content within the configured and the recipient's
-    limits, a way back when a reply is requested (the return channel, still proposed), and first-contact approval.
+    limits, a way back when a reply is requested (the return channel), and first-contact approval.
   - **Limiters with all-or-nothing reservation:** the exchange budget and the per-session send rate reserve inside
     the transaction; when one refuses, every reservation is rolled back.
+  - **What an agent can make Agent Connector record is bounded** (from the independent review): a denied request
+    keeps its reason but never its text, only one message per sender and recipient waits for approval at a time,
+    and a session's requests of any outcome are capped per minute.
   - **Exchanges and participants;** the user's Stop and Extend; **held messages** that the user approves (the
     whole check runs again, so a revocation since still denies it), declines, or that expire.
   - **Genuine replies by runtime evidence:** a reply is accepted only to a message its recipient's runtime

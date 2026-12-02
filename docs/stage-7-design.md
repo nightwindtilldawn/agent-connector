@@ -489,7 +489,7 @@ over any hold; added, never edited in place):
 | content | enforced | non-empty; at most the configured length and the recipient's `maxChars`; valid text (no NUL; normalized line endings) |
 | enabled | configurable | messaging on |
 | pair-approval | configurable | an unordered pair's first message → hold for the user |
-| return-channel | enforced (**proposed**, revision 6) | with `require_reply`, or for a `reply_to`, a reply can be delivered to the other side's session in this exchange; checked before any limiter, so a refusal reserves nothing ([grok-cli-integration.md §5.5](grok-cli-integration.md#55-sender-only-messaging-p)) |
+| return-channel | enforced (revision 6; adopted in milestone 3) | with `require_reply`, or for a `reply_to`, a reply can be delivered to the other side's session in this exchange; checked before any limiter, so a refusal reserves nothing ([grok-cli-integration.md §5.5](grok-cli-integration.md#55-sender-only-messaging-p)) |
 
 **Limiters** (resources; separate from guards and routing):
 
@@ -524,7 +524,15 @@ unspent). Limiters therefore reserve inside the transaction and never outside it
 
 Because step 3 re-runs everything at release time, an approval given earlier never carries a revoked grant, a
 disabled switch, a stopped exchange or a vanished recipient into a dispatch. A held message past its expiry is
-`expired`, never dispatched.
+`expired`, never dispatched. Allowing a first-contact card approves the pair as the user's own decision, recorded
+even if the release itself is then denied or has to wait (milestone 3).
+
+**Bounded journaling** (milestone 3, from the review of PR #36). Denials and holds are journaled before any
+limiter runs, so they're bounded separately: a denied row keeps its reason and metadata but never the text (only
+a held message needs it); at most one message per sender and recipient is held at a time (a further one is
+denied); and an agent session may have at most `max(12, 2 × send rate)` requests journaled per minute, whatever
+their outcome; past that a request is refused for now (`unavailable`, retry after a minute) and nothing is
+written.
 
 ### 7.6 Delivery and the follower
 

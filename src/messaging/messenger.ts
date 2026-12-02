@@ -29,7 +29,7 @@ import { type DispatchFacts, type Guard, type GuardDeps, runGuards, STAGE7_GUARD
 import { type DispatchResult, type Eligibility, type Integrations, isUnavailable, type Observation, type Unavailable } from "./integration.ts";
 import { Journal, type JournalMessage, type MessageState, newMessageId } from "./journal.ts";
 import { exchangeBudget, type Limiter, sessionRate } from "./limiters.ts";
-import { DEFAULT_POLICY, type MessagingPolicy } from "./policy.ts";
+import { DEFAULT_POLICY, type MessagingPolicy, POLICY_BOUNDS } from "./policy.ts";
 import type { Principal, TrustLevel } from "./principal.ts";
 import type { Projects } from "./projects.ts";
 
@@ -115,7 +115,19 @@ const isEndpoint = (v: unknown): v is Endpoint =>
   !!v && typeof (v as Endpoint).agent === "string" && typeof (v as Endpoint).sessionId === "string" && !!(v as Endpoint).agent && !!(v as Endpoint).sessionId;
 
 /** What the transaction decided. */
-type Decision = { message: JournalMessage; capped?: Exchange };
+/**
+ * What the transaction decided. `changed`: this call wrote the message's current state (only then is an event
+ * emitted, and an accepted message dispatched, so an earlier request's message is never dispatched again).
+ * `forNow`: refused without writing anything.
+ */
+type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange } | { forNow: SendResult };
+
+/**
+ * Requests (any outcome) one agent session may have journaled per minute. Denials and holds are journaled before
+ * any limiter runs, so this bounds what a looping agent can write: past it, the request is refused for now and
+ * nothing is recorded. Always above the configured send rate, so it never limits sends that would be accepted.
+ */
+export const attemptsPerMinute = (policy: MessagingPolicy) => Math.max(12, 2 * policy.sendsPerMinute);
 
 export class Messenger extends EventEmitter {
   readonly journal: Journal;
@@ -280,7 +292,21 @@ export class Messenger extends EventEmitter {
     const facts = this.facts(message, recipient as DispatchFacts["recipient"], { requiredTrust: req.requiredTrust, now, policy });
     const decided = this.transaction((): Decision => {
       const earlier = this.journal.byIdempotencyKey(req.presenter, req.idempotencyKey);
-      if (earlier) return { message: earlier };
+      if (earlier) return { message: earlier, changed: false };
+      if (req.from.kind === "agent-session") {
+        const { n } = this.db
+          .prepare("SELECT COUNT(*) AS n FROM agent_messages WHERE from_agent = ? AND from_session = ? AND created_at > ?")
+          .get(req.from.agent, req.from.sessionId, now - 60_000) as { n: number };
+        if (Number(n) >= attemptsPerMinute(policy))
+          return {
+            forNow: unavailableResult({
+              ok: false,
+              unavailable: true,
+              reason: "This session is sending too many requests. Wait a moment.",
+              retryAfterMs: 60_000,
+            }),
+          };
+      }
       const id = newMessageId();
       const exchangeId = (replyTo && this.journal.get(replyTo)?.exchangeId) || id;
       const base = {
@@ -296,17 +322,22 @@ export class Messenger extends EventEmitter {
         createdAt: now,
       };
       const verdict = runGuards(this.guards, facts, this.deps);
-      if (verdict.kind === "deny") {
-        // The text of a request refused for its content isn't kept.
-        const text = verdict.guard === "content" || typeof req.text !== "string" ? null : req.text;
-        const m = this.journal.insert({ ...base, text, state: "denied", reason: verdict.reason });
-        this.audit.record(req.from, "send", id, "denied", `${verdict.guard}: ${verdict.reason}`, now);
-        return { message: m };
-      }
+      // A denial keeps its reason and metadata, never the text: only a held message needs it (to be released).
+      const denied = (reason: string, why: string): Decision => {
+        const m = this.journal.insert({ ...base, text: null, state: "denied", reason });
+        this.audit.record(req.from, "send", id, "denied", why, now);
+        return { message: m, changed: true };
+      };
+      if (verdict.kind === "deny") return denied(verdict.reason, `${verdict.guard}: ${verdict.reason}`);
       if (verdict.kind === "hold") {
+        // At most one message per sender and recipient waits for the user: no pile of approval cards.
+        if (req.from.kind === "agent-session" && this.journal.heldBetween(req.from, to)) {
+          const reason = "A message from this session to that one is already waiting for the user's approval.";
+          return denied(reason, `${verdict.guard}: ${reason}`);
+        }
         const m = this.journal.insert({ ...base, text: req.text, state: "held", reason: verdict.reason, expiresAt: now + policy.heldExpiryMs });
         this.audit.record(req.from, "send", id, "held", `${verdict.guard}: ${verdict.reason}`, now);
-        return { message: m };
+        return { message: m, changed: true };
       }
       const before = this.exchanges.get(exchangeId);
       let accepted: JournalMessage | undefined;
@@ -315,12 +346,8 @@ export class Messenger extends EventEmitter {
         this.recordParticipants(exchangeId, req.from, to);
         this.audit.record(req.from, "send", id, "accepted", null, now);
       });
-      if (refused) {
-        const m = this.journal.insert({ ...base, text: req.text, state: "denied", reason: refused });
-        this.audit.record(req.from, "send", id, "denied", refused, now);
-        return { message: m };
-      }
-      return { message: accepted!, capped: this.cappedAfter(exchangeId, before) };
+      if (refused) return denied(refused, refused);
+      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before) };
     });
 
     return this.afterDecision(decided, { fromTitle: req.fromTitle ?? null, fromAgentName: req.fromAgentName });
@@ -332,6 +359,8 @@ export class Messenger extends EventEmitter {
 
   /** Emits what the transaction decided and, for an accepted message, dispatches it. */
   private async afterDecision(d: Decision, framing: { fromTitle: string | null; fromAgentName?: string }): Promise<SendResult> {
+    if ("forNow" in d) return d.forNow;
+    if (!d.changed) return resultOf(d.message);
     this.emitState(d.message);
     if (d.capped) this.emitExchange("capped", d.capped);
     if (d.message.state !== "accepted" || this.dispatching.has(d.message.id)) return resultOf(d.message);
@@ -403,7 +432,7 @@ export class Messenger extends EventEmitter {
     const policy = this.currentPolicy();
     const decided = this.transaction((): Decision => {
       const m = this.journal.get(id)!;
-      if (m.state !== "held") return { message: m };
+      if (m.state !== "held") return { message: m, changed: false };
       const facts = this.facts(m, recipient as DispatchFacts["recipient"], {
         sender: (sender ?? undefined) as DispatchFacts["sender"],
         now,
@@ -413,9 +442,9 @@ export class Messenger extends EventEmitter {
       if (verdict.kind === "deny") {
         this.journal.setState(id, "denied", { reason: verdict.reason, from: ["held"] }, now);
         this.audit.record(user, "release", id, "denied", `${verdict.guard}: ${verdict.reason}`, now);
-        return { message: this.journal.get(id)! };
+        return { message: this.journal.get(id)!, changed: true };
       }
-      if (verdict.kind === "hold") return { message: m }; // still waiting on something only the user can give
+      if (verdict.kind === "hold") return { message: m, changed: false }; // still waiting on something only the user can give
       const before = this.exchanges.get(m.exchangeId);
       const refused = this.reserveAll(m.from, m.exchangeId, policy, now, () => {
         this.journal.setState(id, "accepted", { clearReason: true, from: ["held"] }, now);
@@ -426,7 +455,7 @@ export class Messenger extends EventEmitter {
         this.journal.setState(id, "denied", { reason: refused, from: ["held"] }, now);
         this.audit.record(user, "release", id, "denied", refused, now);
       }
-      return { message: this.journal.get(id)!, capped: refused ? undefined : this.cappedAfter(m.exchangeId, before) };
+      return { message: this.journal.get(id)!, changed: true, capped: refused ? undefined : this.cappedAfter(m.exchangeId, before) };
     });
     const title = sender?.ok ? sender.session.title : null;
     return this.afterDecision(decided, { fromTitle: title });
@@ -461,7 +490,7 @@ export class Messenger extends EventEmitter {
   }
 
   extendExchange(id: string, more: number, now = Date.now()): boolean {
-    const bound = 50; // never more than the policy's own upper bound at once
+    const bound = POLICY_BOUNDS.exchangeBudget.max; // never more than the policy's own upper bound at once
     if (!Number.isInteger(more) || more < 1 || more > bound || !this.exchanges.extend(id, more, now)) return false;
     this.audit.record({ kind: "user" }, "extend-exchange", id, "extended", `+${more}`, now);
     this.emitExchange("extended", this.exchanges.get(id)!);

@@ -189,7 +189,7 @@ export const content: Guard = {
 /**
  * With `require_reply`, the answer must be able to come back: the sender's agent delivers, its session can take a
  * message now without waking, and the recipient's project may answer the sender's. Checked before any limiter, so
- * a refusal reserves nothing (proposed, design revision 6; docs/grok-cli-integration.md §5.5).
+ * a refusal reserves nothing (design revision 6, adopted in milestone 3; docs/grok-cli-integration.md §5.5).
  */
 export const returnChannel: Guard = {
   id: "return-channel",

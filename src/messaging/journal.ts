@@ -145,6 +145,13 @@ export class Journal {
     return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'held' AND expires_at <= ? ORDER BY created_at").all(now) as any[]).map(fromRow);
   }
 
+  /** Whether a message from `from` to `to` is waiting for the user now. */
+  heldBetween(from: { agent: string; sessionId: string }, to: { agent: string; sessionId: string }): boolean {
+    return !!this.db
+      .prepare("SELECT 1 FROM agent_messages WHERE state = 'held' AND from_agent = ? AND from_session = ? AND to_agent = ? AND to_session = ? LIMIT 1")
+      .get(from.agent, from.sessionId, to.agent, to.sessionId);
+  }
+
   held(): JournalMessage[] {
     return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'held' ORDER BY created_at").all() as any[]).map(fromRow);
   }
