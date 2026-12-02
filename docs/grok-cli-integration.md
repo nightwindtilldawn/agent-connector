@@ -1,8 +1,8 @@
 # Grok CLI integration: design and handoff
 
-**Revision 2 · December 2, 2026.** Implementation and validation handoff for the local, unmerged
+**Revision 3 · December 2, 2026.** Implementation and validation handoff for the local, unmerged
 `codex/grok-sender` branch based on Stage 7 commit `93c18f3`. The approved supervised relay is implemented.
-One of two live bindings was observed in the final supervised run. See §3 for the evidence and §11 for the next check.
+Both ordinary TUI sessions bound successfully in the supervised relay retest. See §3 for the evidence and §11 for the next check.
 
 ## 1. Objective and scope
 
@@ -56,10 +56,12 @@ rebinding, and preservation of the idempotency key on a lost relay response.
 
 **Live evidence.** On Grok CLI 1.0.98, both freshly opened disposable TUIs returned distinct routing-level
 `whoami` results for their respective workspaces with the earlier in-engine host. The final resolver also
-accepted both once ledger discovery caught up. In the separate test of the supervised host, the engine recorded
-a binding for workspace B. The test ended with exactly one distinct principal and ran its removal commands for
-both temporary configurations. Workspace A's result is unverified; the output does not establish why.
-No approval or listener remains pending for that run.
+accepted both once ledger discovery caught up. The first supervised run observed only B. In the retest, both sessions were present in the
+active registry and isolated ledger before the calls. Each returned its own full session ID and workspace.
+The engine logged two distinct routing principals 285 ms apart. Both registry rows were still present at
+verification. Cross-grant rejection and revocation are covered by automated tests. The live calls exercised
+identity binding only. Both temporary configurations and the installation key were removed and the test
+engine and relay stopped.
 
 **Milestone boundary.** The registered agent tool is `whoami`. Production authorization, budgets and the live
 one-way `send_message` acceptance check depend on the shared Stage 7 messaging milestones. Branch-level sender
@@ -81,17 +83,16 @@ documentation (`~/.grok/docs/user-guide/`); **P** = proposed, unimplemented; **F
 | E5 | The ACP-hosted sessions did **not** appear in the active registry during those runs | R; **F** for eligibility |
 | E6 | **Hot-loading fails:** an MCP server added while a TUI session was already open wasn't available to it (`Tool not found`; the MCP handshake failed before any call reached the listener). A successful `grok mcp doctor` in another process doesn't show that a running session loaded the server | R; **F** |
 | E7 | Connector-level grant behaviour: cross-session and cross-relay grants rejected, independent revocation, idle and absolute expiry, changed identity rejected, rebinding after an engine restart | I (`test/messaging.test.ts`); original baseline; see §3 for subsequent HTTP coverage |
-| E8 | The Grok open-session check accepts a registry entry whose pid now belongs to an unrelated live process | I (§3) |
+| E8 | The pre-integration Grok open-session check accepted a registry entry whose pid now belongs to an unrelated live process | I (§3) |
 | E9 | `headers_helper` runs a command at each connect (and reconnect) to produce request headers, so a credential needn't be written into Grok's config; managed MCP restrictions, and Linux network-restricted sandboxes, stop helpers from running (the server then gets static headers only) | D (`07-mcp-servers.md` "Headers from a command") |
 | E10 | A client may choose its own session id (`-s`); generated ids are UUIDv7 | D (`17-sessions.md`) |
 | E11 | Grok has two process models: the shell route (a process per window) and the daemon route (a shared background service). Which one the tested sessions used | D; which one: **U** |
 | E12 | Grok also loads MCP servers from Claude's and Cursor's configuration by default | D (`07-mcp-servers.md`, "Compatibility") |
 | E13 | Agent Connector's relay connections are attributed to their process with the TCP table (used for Claude Code) | I (`src/messaging/process-tree.ts`) |
 
-**What the evidence establishes:** outgoing MCP over HTTP, and correct per-session `x-mcp-session-id`, for the
-tested ordinary TUI sessions (E2–E3). **What it doesn't:** binding through the real connector, issuing a
-production grant, or any authorized agent-to-agent message; that ACP-hosted sessions are eligible (E5); that the
-request came from the session's own process (the header is asserted); behaviour on the daemon route (E11).
+The probe results establish outgoing HTTP MCP transport. The subsequent connector test in §3 confirms
+routing-level binding for two concurrent ordinary TUIs. The session header is client-asserted. Live
+authorization of agent-to-agent sends and qualification of the daemon process model remain open.
 
 ## 5. Design
 
@@ -276,22 +277,37 @@ capability, not a level.
 | Grok CLI version: stage-7-design §5 checked 1.0.92; investigation used 1.0.98 | stage-7-design §5 | noted; §5's table describes 1.0.92 |
 | The return-channel rule is new for every sender | stage-7-design §7.5 | approved; built in the core in milestone 3 (PR #36), contract in stage-7-design §15 |
 
-## 11. Next actions
+## 11. Independent review and remaining acceptance
 
-1. Resume at `02ea318` or its descendant on `codex/grok-sender`. Use an isolated engine and install the
-   temporary configuration **before** opening two fresh ordinary TUI sessions in different workspaces.
-2. For the outstanding supervised-host check, wait for both sessions to appear in the registry and the isolated
-   ledger, then request `whoami` once in each. Record whether each principal matches its workspace and both
-   bindings overlap. Preserve native approvals and remove the temporary configurations afterwards.
-3. Review the shared grant and authorization changes against the latest Stage 7 branch before merging. When
-   the core messaging tools land, verify an authorized one-way send and refusal of a reply-required send before
-   dispatch or budget reservation. Keep this work off the core milestone branch until reviewed.
+The independent-review preparation run passed Biome, both TypeScript checks and all 186 tests (zero skipped).
+
+Review the complete change with `git diff 93c18f3...codex/grok-sender` and run `npm run check` in the
+isolated worktree. The remote `stage7-m2` tip matched the branch base `93c18f3` on December 2, 2026.
+M2 supplies the authenticated workbench boundary and separate engine agent credential (implementation
+`0dcc175`, security fixes `8b79af7`). The Grok installer adds an installation credential for the loopback
+listener. The relay uses the shared M2 agent API and session grants when forwarding calls.
+
+Review these shared integration points when Stage 7 advances:
+
+- In `src/main.ts`, preserve the integration and tool registrations from both branches and the relay's
+  startup and shutdown hooks. The Grok integration registers identity only.
+- In `agent-api.ts` and `integration.ts`, preserve awaited identity revalidation and the persistent
+  denial check on both bind and invoke. Reconcile any upstream changes to grant issuance and bind limits.
+- In `messenger.ts`, preserve the return-channel check when introducing send authorization and budgets.
+  Availability alone cannot authorize a reply. Review shared relay tool registration and the overlapping
+  messaging tests when new MCP tools land.
+
+Once the shared send tool, authorization and budgets are available, use disposable sessions to verify an
+authorized one-way send through Grok and confirm delivery from recipient-side evidence. Verify that a
+reply-required send from the same sender is refused before dispatch or budget reservation and that retrying
+a send with the same idempotency key creates only one message. These live messaging checks remain pending.
 
 Keep out of this document and the repository: credentials, probe configurations, session ids, receipts and other
 machine-specific identifiers.
 
 ## Revision history
 
+- **Revision 3 (2026-12-02).** Recorded both live bindings on the supervised relay and closed the two-session acceptance check.
 - **Revision 2 (2026-12-02).** Recorded the implementation commits, approved hosting model, automated results and remaining live acceptance check.
 - **Revision 1 (2026-12-02).** Created by Claude Code from the user's integration brief and Codex's investigation,
   reconciled with the repository: the presence check confirmed, the `headers_helper` route found in Grok's docs,
