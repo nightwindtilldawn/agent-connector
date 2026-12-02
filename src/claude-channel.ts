@@ -141,6 +141,10 @@ export class ClaudeChannel {
    * The user's purge (docs/stage-7-design.md §7.9): removes the text of these prompts wherever it's still kept. The
    * plugin drops a prompt's text when it claims it, so only unclaimed prompts hold any; each is settled as refused
    * (the shape the plugin writes for an expired one), so it's never sent. Returns how many held text.
+   *
+   * Known edge: the plugin claims a prompt by rewriting its file. If it claims one between this read and write, the
+   * file is overwritten as refused though Claude Code took it, and the journal shows `failed` for a message that
+   * arrived. The text is gone either way (no privacy cost); only the delivery record is pessimistic.
    */
   purge(ids: string[], now = Date.now()): number {
     const wanted = new Set(ids.filter(validId).map((id) => `${id}.json`));

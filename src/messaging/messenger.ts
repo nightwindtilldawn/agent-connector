@@ -20,6 +20,7 @@
 // Routing, authorization (guards.ts) and limits (limiters.ts) stay separate;
 // this module only composes them. It knows no agent by name.
 import { EventEmitter } from "node:events";
+import { logOnce, recovered } from "../log-once.ts";
 import type { Db } from "../db.ts";
 import type { AgentAccess } from "./access.ts";
 import { AuditLog } from "./audit.ts";
@@ -321,10 +322,13 @@ export class Messenger extends EventEmitter {
     // 1. Facts that need waiting.
     const recipient = await this.eligibility(to);
     if (recipient && isUnavailable(recipient)) {
-      // Said the same way for every session, reachable or not (project isolation); the cause goes to the engine log.
-      console.warn(`[messages] couldn't check ${to.agent}:${to.sessionId} now: ${recipient.reason}`);
+      // Said the same way for every session, reachable or not (project isolation). The cause goes to the engine log,
+      // once per agent and reason (keyed by the registered agent, so a caller can't grow it with made-up ids).
+      logOnce(`messages:recipient-check:${to.agent}`, `[messages] couldn't check ${to.agent} sessions now`, recipient.reason);
       return unavailableResult({ ...recipient, reason: "That session couldn't be checked now. Try again shortly." });
     }
+
+    if (recipient) recovered(`messages:recipient-check:${to.agent}`, `[messages] ${to.agent} sessions can be checked again`);
 
     // 2–5. The transaction.
     const policy = this.currentPolicy();
