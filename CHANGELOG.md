@@ -63,6 +63,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   and trust model, extension points), `docs/roadmap.md` (the stages, including Stage 8 shared memory and Dreaming
   and Stage 9 AI Coop) and `docs/stage-7-design.md` (revision 6: messaging's detailed design and history, with
   each milestone's status). The README's stage list moved to the roadmap.
+- **Grok CLI integration design** (`docs/grok-cli-integration.md`, design only): making Grok CLI a sender-capable
+  participant, with what's verified, what failed, the open decisions and who does what. Nothing is built yet.
 
 ### Removed
 

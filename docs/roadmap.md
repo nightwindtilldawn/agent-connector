@@ -35,6 +35,9 @@ versioned events and the audit log.
 
 Milestones, their status and what the release needs: [stage-7-design.md §11](stage-7-design.md#11-milestones).
 
+**Grok CLI as a sender** (design only): [grok-cli-integration.md](grok-cli-integration.md). It builds on Stage 7
+and doesn't block its milestones.
+
 ## Stage 8: shared memory and Dreaming
 
 A bounded, evidence-grounded, privacy-preserving knowledge base shared between agent sessions, kept accurate over

@@ -116,7 +116,7 @@ its docs in `~/.grok/docs`).
 |---|---|---|---|---|
 | **Claude Code** (`~/.local/bin/claude.exe`) | yes | yes, all events | yes: `SessionStart` → `additionalContext` | `CLAUDE_CODE_SESSION_ID` in the MCP server's environment (asserted); and Claude's own `~/.claude/sessions/<pid>.json` (session id and status per process), which the engine already reads, so the session can be derived from **which Claude process the relay runs under** ([§7.2](#72-binding-a-relay-and-grants)) |
 | **Codex** (desktop app, `…\OpenAI.Codex_26.1120…\app\resources\codex.exe`) | yes: `mcp_servers` in `~/.codex/config.toml` | yes: SessionStart, UserPromptSubmit, Pre/PostToolUse, PermissionRequest | yes: `SessionStart` → `additionalContext` (present in the program) | **to verify**: the thread id in each call's `_meta` (per Agent HUD). One desktop process hosts every thread, so process ancestry can't tell threads apart. |
-| **Grok CLI** 1.0.92 (`~/.grok/bin`) | yes, incl. HTTP servers | yes, all events (documented) | **no** (its `SessionStart` reads only a message shown to the user; its out-of-project rules folder applies to every project) | documented: an HTTP MCP server can receive `{{session_id}}` in a header |
+| **Grok CLI** 1.0.92 (`~/.grok/bin`; 1.0.98 investigated later: [grok-cli-integration.md](grok-cli-integration.md)) | yes, incl. HTTP servers | yes, all events (documented) | **no** (its `SessionStart` reads only a message shown to the user; its out-of-project rules folder applies to every project) | documented: an HTTP MCP server can receive `{{session_id}}` in a header |
 | **DeepSeek Harness** 0.2.2-rc.5 | yes: built-in MCP manager | via our plugin | yes: our plugin can add a system-prompt section (`ctx.systemPrompt.section`) | our plugin can register tools natively (`ctx.tool`), so the session is known inside the client |
 | **Antigravity Desktop** 2.36 | yes: `~/.gemini/config/mcp_config.json` | yes, via its plugin system (`plugins/<name>/hooks.json`) | **likely** (its session-start hook result has an "inject steps" field; to probe) | **to verify**: the conversation id in `_meta` (per Agent HUD) |
 
@@ -366,6 +366,7 @@ over any hold; added, never edited in place):
 | content | enforced | non-empty; at most the configured length and the recipient's `maxChars`; valid text (no NUL; normalized line endings) |
 | enabled | configurable | messaging on |
 | pair-approval | configurable | an unordered pair's first message → hold for the user |
+| return-channel | enforced (**proposed**, revision 6) | with `require_reply`, or for a `reply_to`, a reply can be delivered to the other side's session in this exchange; checked before any limiter, so a refusal reserves nothing ([grok-cli-integration.md §5.5](grok-cli-integration.md#55-sender-only-messaging-p)) |
 
 **Limiters** (resources; separate from guards and routing):
 
@@ -708,6 +709,7 @@ attacker. Stage 8 must add `verified` trust, with its threat model, before any a
 - Starting sessions, model choice, steering [new tools; optional `Delivery` methods].
 - Waking closed sessions for agent senders [`availability().needsWake` and a future policy].
 - DeepSeek Harness, Antigravity and Grok as messaging participants [one identity resolver and relay install each].
+  Grok CLI as a sender: [grok-cli-integration.md](grok-cli-integration.md).
 - `verified` trust [a new evidence kind and resolver].
 - Task, project and team budgets [new `Limiter`s].
 - Roles, team leader, tasks [principals, guards, `correlationId`].
