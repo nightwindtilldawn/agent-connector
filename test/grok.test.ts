@@ -134,6 +134,7 @@ test("open sessions come from active_sessions.json, the turn from the updates", 
       { session_id: "gone", pid: 2 ** 22 + 12345 },
     ]),
   );
+  assert.ok((await grokOpenSessions()).has(ID));
   assert.deepEqual([...(await grokOpenSessions(undefined, async () => new Map([[process.pid, 900]])))], [ID]);
   assert.equal((await grokOpenSessions(undefined, async () => new Map([[process.pid, 1001]]))).size, 0);
   assert.equal((await grokOpenSessions(undefined, async () => new Map())).size, 0);

@@ -208,7 +208,9 @@ after (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are in [docs/roadmap
 architecture they build is in [docs/architecture.md](docs/architecture.md); what changed in each version is in
 [CHANGELOG.md](CHANGELOG.md).
 
-### Grok CLI sender participation (Windows)
+### Grok CLI sender participation (Windows, disposable validation only)
+
+Production installation awaits server authentication. The current loopback bearer authenticates the client to the relay. Grok could send it to an unintended listener while the relay is down. The session header provides routing evidence. For an alternative CLI installation, set `AGENT_CONNECTOR_GROK_EXE` on the engine to the trusted absolute executable path. By default it resolves `grok.exe` from absolute directories on the engine account's PATH.
 
 The engine supervises a separate HTTP relay process for installed Grok integrations. It listens on 127.0.0.1:4322. Set AGENT_CONNECTOR_RELAY_PORT for both engine and installer to select a different stable port. The engine continues serving other participants if the relay fails and retries the child with bounded backoff.
 

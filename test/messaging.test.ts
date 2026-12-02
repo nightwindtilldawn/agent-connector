@@ -741,6 +741,10 @@ function startAgentApi(integrations: Integrations, grants: Grants, dataDir: stri
         agentKey: () => key,
         readBody,
         json,
+      }).catch((error) => {
+        // Match the production HTTP boundary for an unavailable evidence provider.
+        json(res, 500, { error: String(error) });
+        return true;
       }))
     )
       json(res, 404, {});

@@ -1,8 +1,8 @@
 # Grok CLI integration: design and handoff
 
-**Revision 3 · December 2, 2026.** Implementation and validation handoff for the local, unmerged
+**Revision 4 · December 2, 2026.** Implementation and validation handoff for the local, unmerged
 `codex/grok-sender` branch based on Stage 7 commit `93c18f3`. The approved supervised relay is implemented.
-Both ordinary TUI sessions bound successfully in the supervised relay retest. See §3 for the evidence and §11 for the next check.
+Two ordinary TUIs bound successfully on the verified baseline (§3). The branch remains unmerged. Section 11 records the concurrency and installer fixes, the shared-core dependencies, and the open server-authentication finding.
 
 ## 1. Objective and scope
 
@@ -148,13 +148,12 @@ interface already allows that (§3).
   3. the entry's workspace, canonicalized (stage-7-design §7.3), matches the session's recorded workspace;
   4. the session is visible and not hidden by the session view;
   5. the user hasn't revoked this session's or Grok's access (§5.3).
-  Any failure refuses the bind (or revokes the grant on a call). Stale entries, PID reuse, a changed workspace
-  and a terminated process are each caught by one of these checks. Process lookups reuse the start-time cache
-  Claude Code's check already has (`src/live.ts`), generalized rather than copied.
+  A confirmed identity mismatch invalidates the grant. Missing evidence denies the current call and permits
+  a retry with the existing grant. The adapter shares in-flight reads. See §11 for the shared provider dependency.
 - **Not eligible by design, for now:** ACP-hosted sessions, which don't appear in the registry (E5); the daemon
   route until it's qualified (E11); remote sessions.
-- **Fixing the shared presence check** (E8) with the same start-time and executable checks benefits the session
-  list too, and is the first change to make.
+- View-only presence follows the existing registry and PID liveness behavior. Sender eligibility checks the
+  process image and creation time independently.
 - **A possible later upgrade, unqualified (U):** attributing the HTTP connection to its process through the TCP
   table (E13) and matching it with the registry's pid would make Grok identity *corroborated* on the shell
   route. It depends on the relay reporting the client connection's port to the engine, which the engine would
@@ -287,6 +286,38 @@ M2 supplies the authenticated workbench boundary and separate engine agent crede
 `0dcc175`, security fixes `8b79af7`). The Grok installer adds an installation credential for the loopback
 listener. The relay uses the shared M2 agent API and session grants when forwarding calls.
 
+### Accepted review findings and open release gates
+
+- The adapter shares in-flight process reads by PID and bounds concurrent independent lookups. Each caller
+  rereads its registry row and checks the ledger after the lookup. A full wait queue, incomplete registry,
+  delayed ledger or failed inspection denies this attempt with a retry diagnostic. Under the current boolean
+  contract the adapter throws for unavailable evidence so the engine does not take its mismatch/revoke path.
+  Claude Code owns the typed match / mismatch / temporarily unavailable contract and the shared process
+  evidence provider. At rebase, map unavailable to the core retry outcome (including backoff) and replace the
+  adapter's local lookup scheduler with the shared provider when it provides equivalent guarantees.
+  The in-progress M2 checkout already awaits `stillMatches` and requires `sessions.eligibility`; both
+  interfaces still need a distinct retry outcome. Grok's session source must implement the merged interface
+  before activation. Returning false for a provider timeout would discard valid authorization.
+- Sender qualification compares the canonical running image to the engine-configured executable or its PATH
+  resolution and checks the process start time. View-only discovery uses registry presence and PID liveness.
+  Neither check authenticates a session-specific HTTP sender. Trust remains routing.
+- The installation bearer authenticates the client. Plain HTTP does not authenticate the server before Grok
+  sends the bearer. Host and Origin checks protect the intended listener only. A port-ownership check samples
+  a moment in time and cannot authenticate the connection on which Grok sends the request. Supervisor
+  restart, port randomization and rotation do not close that gap. The installed Grok MCP guide shows HTTPS
+  URLs. The config reference mentions a process-wide extra CA bundle in its request-compression section.
+  Neither reference establishes per-server pinning or which trust roots the MCP client uses. Local
+  certificate provisioning and certificate rejection in the installed MCP client remain unqualified.
+  Keep production installation blocked until a supported authenticated endpoint is verified, including a
+  negative test that Grok refuses an untrusted listener before sending its credential. Use disposable keys only.
+- The installer validates existing and proposed TOML, refuses ambiguous or edited managed blocks, preserves
+  a first-write backup, and uses SQLite transaction locks scoped to the data and configuration directories.
+  The OS releases these locks on exit. Use one installer version at a time during upgrade.
+- The review revision passed both TypeScript checks and all 189 tests with zero skips. Regression tests exercise twelve overlapping HTTP calls with existing grants, recovery from an unreadable
+  registry without issuing a new grant, and twelve independent slow process lookups. The earlier two-TUI
+  results apply to the preserved baseline. Repeat the live acceptance check after shared-core integration.
+  Milestone 3 retains idempotency and return-channel enforcement.
+
 ### Ownership and rebase gate
 
 Claude Code owns persistent revocation, grants, identity contracts, per-call eligibility, project identity,
@@ -318,6 +349,7 @@ machine-specific identifiers.
 
 ## Revision history
 
+- **Revision 4 (2026-12-02).** Addressed the Grok-specific independent review and recorded the remaining integration and transport security gates.
 - **Revision 3 (2026-12-02).** Recorded both live bindings on the supervised relay and closed the two-session acceptance check.
 - **Revision 2 (2026-12-02).** Recorded the implementation commits, approved hosting model, automated results and remaining live acceptance check.
 - **Revision 1 (2026-12-02).** Created by Claude Code from the user's integration brief and Codex's investigation,

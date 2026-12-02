@@ -1,4 +1,4 @@
-import { grokRows, grokProcessStarts, sameGrokProcess } from "./grok-presence.ts";
+import { grokRows, sameGrokProcess } from "./grok-presence.ts";
 // Grok CLI: one folder per session under ~/.grok/sessions/<encoded cwd>/<id>/.
 // `updates.jsonl` is the session's ACP stream (session/update and
 // _x.ai/session/update); each turn ends with a turn_completed line that
@@ -147,7 +147,7 @@ export const grok: Agent = {
  * Grok CLI sessions open right now, by session id: active_sessions.json
  * lists them with the CLI's process id, kept only while that process lives.
  */
-export async function grokOpenSessions(home = config.grokHome, inspect = process.platform === "win32" ? grokProcessStarts : undefined): Promise<Set<string>> {
+export async function grokOpenSessions(home = config.grokHome, inspect?: (pids: number[], home: string) => Promise<Map<number, number>>): Promise<Set<string>> {
   if (inspect) {
     try {
       const rows = grokRows(home);
