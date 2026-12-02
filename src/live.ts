@@ -14,8 +14,18 @@ import { deepseekTurnOpen } from "./agents/deepseek.ts";
 
 // Which Grok CLI sessions are open, read at most once a second.
 let grokOpen = { at: 0, ids: new Set<string>() };
+let refreshingGrok = false;
 export function openGrokSessions(): Set<string> {
-  if (Date.now() - grokOpen.at > 1000) grokOpen = { at: Date.now(), ids: grokOpenSessions() };
+  if (!refreshingGrok && Date.now() - grokOpen.at > 1000) {
+    refreshingGrok = true;
+    void grokOpenSessions()
+      .then((ids) => {
+        grokOpen = { at: Date.now(), ids };
+      })
+      .finally(() => {
+        refreshingGrok = false;
+      });
+  }
   return grokOpen.ids;
 }
 
