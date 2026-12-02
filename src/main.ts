@@ -31,6 +31,7 @@ import { claudeIntegration } from "./messaging/integrations/claude.ts";
 import { codexIntegration } from "./messaging/integrations/codex.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess } from "./messaging/access.ts";
+import { PolicyStore } from "./messaging/policy.ts";
 import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
 import { Messenger } from "./messaging/messenger.ts";
@@ -48,7 +49,10 @@ const antigravityChannel = new AntigravityChannel(join(config.dataDir, "antigrav
 // Agent messaging (Stage 7). The agents that take part, each with the capabilities it has; adding one is a
 // module and a line here (docs/stage-7-design.md §7).
 const integrations = new Integrations().register(claudeIntegration(channel)).register(codexIntegration(db));
-const messenger = new Messenger(db, integrations);
+const access = new AgentAccess(db);
+const projects = new Projects(db);
+const policy = new PolicyStore(config.dataDir);
+const messenger = new Messenger(db, integrations, { projects, access, policy: () => policy.get() });
 const tools = new AgentTools().register(whoamiTool);
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
@@ -61,9 +65,9 @@ let agentKey = ensureAgentKey(config.dataDir);
 const messaging = {
   integrations,
   grants,
-  access: new AgentAccess(db),
+  access,
   bindLimiter,
-  projects: new Projects(db),
+  projects,
   tools,
   messenger,
   agentKey: () => agentKey,
@@ -135,6 +139,8 @@ function begin() {
     try {
       const { removed, logPages } = tidyLedger(db);
       console.log(`[ledger] tidied: ${removed} old file-change record(s) dropped, ${logPages < 0 ? "log busy, emptied next time" : "log emptied"}`);
+      const kept = messenger.retain();
+      if (kept.cleared || kept.removed) console.log(`[messages] retention: text cleared from ${kept.cleared}, ${kept.removed} old message(s) removed`);
     } catch (error: any) {
       console.error(`[ledger] couldn't tidy: ${error?.message ?? error}`);
     }

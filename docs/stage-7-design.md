@@ -489,7 +489,7 @@ over any hold; added, never edited in place):
 | content | enforced | non-empty; at most the configured length and the recipient's `maxChars`; valid text (no NUL; normalized line endings) |
 | enabled | configurable | messaging on |
 | pair-approval | configurable | an unordered pair's first message → hold for the user |
-| return-channel | enforced (**proposed**, revision 6) | with `require_reply`, or for a `reply_to`, a reply can be delivered to the other side's session in this exchange; checked before any limiter, so a refusal reserves nothing ([grok-cli-integration.md §5.5](grok-cli-integration.md#55-sender-only-messaging-p)) |
+| return-channel | enforced (**approved** by the user during the Grok planning; built in milestone 3) | with `require_reply`, or for a `reply_to`, a reply can be delivered to the other side's session in this exchange; checked before any limiter, so a refusal reserves nothing ([grok-cli-integration.md §5.5](grok-cli-integration.md#55-sender-only-messaging-p)) |
 
 **Limiters** (resources; separate from guards and routing):
 
@@ -524,7 +524,31 @@ unspent). Limiters therefore reserve inside the transaction and never outside it
 
 Because step 3 re-runs everything at release time, an approval given earlier never carries a revoked grant, a
 disabled switch, a stopped exchange or a vanished recipient into a dispatch. A held message past its expiry is
-`expired`, never dispatched.
+`expired`, never dispatched. Allowing a first-contact card approves the pair as the user's own decision, recorded
+even if the release itself is then denied or has to wait (milestone 3).
+
+**Bounded journaling** (milestone 3, from the review of PR #36). Denials and holds are journaled before any
+limiter runs, so they're bounded separately: a denied row keeps its reason and metadata but never the text (only
+a held message needs it); at most one message per sender and recipient is held at a time (a further one is
+denied); and an agent session may have at most `max(12, 2 × send rate)` requests journaled per minute, whatever
+their outcome; past that a request is refused for now (`unavailable`, retry after a minute) and nothing is
+written.
+
+**Who can make the journal keep anything** (milestone 3). Denials are journaled only for an identified sender: an
+agent session with the tool's trust and unrevoked access (or the user, through the workbench), presenting its own
+requests (the idempotency key is scoped to the sender's own session; a request naming another session is
+refused). An unidentified, under-trusted, revoked or mismatched caller, a malformed key (over 200 characters) or
+a malformed recipient (agent id up to 40 of `[A-Za-z0-9_-]`, session id up to 128 of `[A-Za-z0-9_.:-]`) is refused
+before anything is read or written; so is a sender whose access is revoked while its request waits.
+
+**Project isolation in reasons.** A sender is told the same thing, "That session isn't one this session can
+reach.", for a recipient that doesn't exist, is hidden, is revoked, or is in a project it can't reach, and
+project authorization runs before availability so a closed session out of reach looks the same; likewise one
+answer for a `reply_to` that doesn't exist or wasn't sent to the caller. The precise cause goes to the user's
+audit log only (`Verdict.detail`). A recipient check that can't be made now answers "That session couldn't be
+checked now." for every session (the cause goes to the engine log), and a reply without a recipient is resolved
+only from a message the caller received. A held message that ends without being sent (declined, expired, denied on
+release) drops its text.
 
 ### 7.6 Delivery and the follower
 
@@ -877,7 +901,7 @@ machine; committed / merged = in git on a branch / on `main`):
 |---|---|
 | 1. Harness verification | implemented, tested, **verified live**, merged (PR #33, `8201878`) |
 | 2. Agent API, binding and grants, credentials, projects, session view | **done**: workbench authentication, grant lifecycle and the approved limits, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, shared process evidence, canonical project identity, projects, directions, pairs and the session view. Implemented, tested, independently reviewed (its blocker and contract findings fixed, re-review clean), checked live (`whoami` from Claude Code and Codex after an app restart), merged (PR #34, `67bf3c7`) and released in **0.4.2** (2026-12-02) |
-| 3. Messaging core | not started (milestone 1 built a minimal journal, idempotency and follower) |
+| 3. Messaging core | implemented and tested on `stage7-m3` (`src/messaging/{guards,limiters,exchanges,audit,policy,messenger}.ts`, `test/messaging-core.test.ts`: the automated §12 cases for the core); not yet reviewed, committed or merged. The workbench routes for policy, approvals, exchanges and purge come with milestone 6 |
 | 4. Tools | not started (`whoami` exists) |
 | 5. Registry refactor | not started (the `interrupt` capability is already on the registry) |
 | 6. Workbench and Settings | not started |
@@ -1206,6 +1230,25 @@ change goes through the Stage 7 branch.
 *Access and projects*: `AgentAccess` (ledger, schema 3) is checked at bind, again right before issuing, and on
 every call; `AgentApiDeps` has `access`, `bindLimiter` and `projects`. The generic return-channel check stays in
 milestone 3.
+
+**Shared contracts of milestone 3** (PR #36), for integrations built elsewhere (Grok). Stable once PR #36 merges;
+a change goes through the Stage 7 branch.
+
+- `Messenger.send(SendRequest): Promise<SendResult>` (`src/messaging/messenger.ts`). `SendRequest` = `{ from,
+  presenter, idempotencyKey, to?, text, replyTo?, requireReply?, requiredTrust?, fromTitle?, fromAgentName? }`;
+  `presenter` must be the sender's own `"<agent>:<sessionId>"` (or `"user"`). `SendResult` = `{ id, state,
+  reason?, unavailable?, retryAfterMs? }`: `id: null` means nothing was written; `unavailable: true` means "not
+  now, retry" (evidence unavailable, or the per-session attempt cap), the key stays unused.
+- A sender-only integration (Grok) registers `identity` and `sessions` without `delivery`. It may send; a
+  `require_reply: true` from it is refused by the **return-channel** guard before any limiter, so nothing is
+  dispatched or reserved. A reply addressed to it is refused by `recipient-available`.
+- Guards (`src/messaging/guards.ts`, `Guard`, `STAGE7_GUARDS`) and limiters (`src/messaging/limiters.ts`,
+  `Limiter`) are the extension points; neither names an agent. `Delivery.purge?(ids)` is optional, for a delivery
+  that keeps prompt files.
+- Purge: each delivery that keeps prompt files implements `purge`; Claude Code's settles an unclaimed prompt as
+  refused without its text (the plugin drops the text when it claims one).
+- Ledger schema 4 (`agent_exchanges`, `agent_exchange_participants`, `audit_log`, `agent_messages.accepted_at`);
+  the policy file `messaging-policy.json` (`messaging-policy/1`, `src/messaging/policy.ts`).
 
 ## 16. References
 

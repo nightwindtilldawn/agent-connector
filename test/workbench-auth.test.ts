@@ -128,7 +128,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     bindLimiter: new BindLimiter(),
     projects: new Projects(db),
     tools: new AgentTools().register(whoamiTool),
-    messenger: new Messenger(db, integrations),
+    messenger: new Messenger(db, integrations, { projects: new Projects(db), access: new AgentAccess(db) }),
     agentKey: () => agentKey,
   };
   const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: join(root, "web"), dataDir, port, messaging });

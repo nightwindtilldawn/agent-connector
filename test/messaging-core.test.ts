@@ -1,0 +1,673 @@
+// The messaging core (docs/stage-7-design.md §7.4–§7.6, §7.9) and milestone 3's
+// automated acceptance cases (§12): guards, limiters with all-or-nothing
+// reservation, the dispatch transaction, held messages, genuine replies,
+// idempotency, restart recovery, retention and purge, and the policy file.
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDb } from "../src/db.ts";
+import { AgentAccess } from "../src/messaging/access.ts";
+import { contentProblem } from "../src/messaging/guards.ts";
+import { type AgentIntegration, type Delivery, type Eligibility, Integrations, type Observation } from "../src/messaging/integration.ts";
+import { type MessageEvent, Messenger } from "../src/messaging/messenger.ts";
+import { applyChange, DEFAULT_POLICY, type MessagingPolicy, normalizePolicy, PolicyStore, policyPath } from "../src/messaging/policy.ts";
+import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
+import { Projects } from "../src/messaging/projects.ts";
+import { SessionView } from "../src/messaging/session-view.ts";
+
+const root = mkdtempSync(join(tmpdir(), "ac-core-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+const folder = (name: string) => {
+  const p = join(root, name);
+  mkdirSync(p, { recursive: true });
+  return p;
+};
+const P1 = folder("project-one");
+const P2 = folder("project-two");
+const LOOSE = folder("not-a-project");
+
+const DAY = 24 * 60 * 60_000;
+
+/**
+ * A test-only agent: a SessionSource from a table of sessions (id → workspace), and a Delivery that records
+ * dispatches and answers observe from a script. Registered like any integration: nothing in the core knows it.
+ */
+function fakeAgent(
+  id: string,
+  sessions: Record<string, string | null>,
+  opts: { available?: boolean; needsWake?: boolean; maxChars?: number; noDelivery?: boolean } = {},
+) {
+  const dispatched: Array<{ session: string; id: string; text: string }> = [];
+  const purged: string[] = [];
+  const evidence = new Map<string, Observation>();
+  const state = { next: "queued" as "queued" | "refused" | "uncertain" | "throw", available: opts.available ?? true, unavailable: false };
+  const delivery: Delivery = {
+    maxChars: opts.maxChars,
+    availability: () => (state.available ? { ok: true, needsWake: Boolean(opts.needsWake) } : { ok: false, reason: "The session is closed." }),
+    async dispatch(session, message) {
+      if (state.next === "throw") throw new Error("crashed");
+      dispatched.push({ session, id: message.id, text: message.text });
+      if (state.next === "queued") return { state: "queued", receipt: message.id };
+      return state.next === "refused" ? { state: "refused", reason: "no" } : { state: "uncertain", reason: "maybe" };
+    },
+    observe: (_s, m) => evidence.get(m.id) ?? "pending",
+    purge: (ids) => purged.push(...ids),
+  };
+  const info = (sessionId: string) => ({ agent: id, sessionId, title: `${id} ${sessionId}`, workspace: sessions[sessionId] ?? null });
+  const integration: AgentIntegration = {
+    id,
+    sessions: {
+      eligibility(sessionId): Eligibility {
+        if (state.unavailable) return { ok: false, unavailable: true, reason: "The process lookup timed out.", retryAfterMs: 2000 };
+        return sessionId in sessions ? { ok: true, session: info(sessionId) } : { ok: false, reason: "No such session." };
+      },
+      list: () => Object.keys(sessions).map(info),
+    },
+    ...(opts.noDelivery ? {} : { delivery }),
+  };
+  return { integration, dispatched, evidence, purged, state };
+}
+
+const who = (agent: string, sessionId: string, workspace: string | null): AgentSessionPrincipal => ({
+  kind: "agent-session",
+  agent,
+  sessionId,
+  workspace,
+  evidence: [{ kind: "runtime-corroborated", source: "test" }],
+  trust: "corroborated",
+});
+
+/** Two agents: alpha (a1 in P1, a2 in P1, a9 in no project) and beta (b1 in P2, b2 in P1). Messaging on, no first-contact approval. */
+function setup(policy: Partial<MessagingPolicy> = {}, extra: AgentIntegration[] = []) {
+  const db = openDb(":memory:");
+  const projects = new Projects(db);
+  // Directions name projects by their canonical root (an 8.3 temp path, e.g. on CI, isn't one).
+  const root = (folder: string) => {
+    const r = projects.register(folder);
+    assert.ok(r.ok);
+    return (r as { root: string }).root;
+  };
+  const ids = { P1: root(P1), P2: root(P2) };
+  const access = new AgentAccess(db);
+  const alpha = fakeAgent("alpha", { a1: P1, a2: P1, a9: LOOSE });
+  const beta = fakeAgent("beta", { b1: P2, b2: P1 });
+  const integrations = new Integrations().register(alpha.integration).register(beta.integration);
+  for (const i of extra) integrations.register(i);
+  let current: MessagingPolicy = { ...DEFAULT_POLICY, enabled: true, firstContactApproval: false, ...policy };
+  const messenger = new Messenger(db, integrations, { projects, access, policy: () => current });
+  const events: MessageEvent[] = [];
+  messenger.on("message", (e) => events.push(e));
+  let n = 0;
+  const send = (
+    from: AgentSessionPrincipal,
+    to: { agent: string; sessionId: string } | null,
+    text: string,
+    more: { key?: string; replyTo?: string; requireReply?: boolean; now?: number } = {},
+  ) =>
+    messenger.send(
+      {
+        from,
+        presenter: `${from.agent}:${from.sessionId}`,
+        idempotencyKey: more.key ?? `k${++n}`,
+        to,
+        text,
+        replyTo: more.replyTo,
+        requireReply: more.requireReply,
+      },
+      more.now,
+    );
+  /** The recipient's runtime records the message; the follower settles it. */
+  const deliver = (agent: ReturnType<typeof fakeAgent>, id: string) => {
+    agent.evidence.set(id, "observed");
+    messenger.follow();
+    assert.equal(messenger.journal.get(id)!.state, "observed");
+  };
+  return {
+    db,
+    ids,
+    projects,
+    access,
+    alpha,
+    beta,
+    integrations,
+    messenger,
+    events,
+    send,
+    deliver,
+    setPolicy: (p: Partial<MessagingPolicy>) => (current = { ...current, ...p }),
+  };
+}
+
+/** The sender is told only that the session is out of reach; the user's audit log keeps the precise cause. */
+function unreachable(t: ReturnType<typeof setup>, r: { id: string | null; reason?: string }, detail: RegExp) {
+  assert.equal(r.reason, "That session isn't one this session can reach.");
+  const entry = t.messenger.audit.recent(500).find((e) => e.subject === r.id);
+  assert.ok(entry, "audited");
+  assert.match(entry.reason!, detail);
+}
+
+const A1 = who("alpha", "a1", P1);
+const A2 = who("alpha", "a2", P1);
+const A9 = who("alpha", "a9", LOOSE);
+const B1 = who("beta", "b1", P2);
+const B2 = who("beta", "b2", P1);
+const toA1 = { agent: "alpha", sessionId: "a1" };
+const toB1 = { agent: "beta", sessionId: "b1" };
+const toB2 = { agent: "beta", sessionId: "b2" };
+
+// ---- the transaction and the follower ----
+
+test("messenger: journaled before dispatch, followed to observed, idempotent, events carry ids not text", async () => {
+  const t = setup();
+  const r = await t.messenger.send({ from: A1, presenter: "alpha:a1", idempotencyKey: "k1", to: toB2, text: "hello", fromTitle: "T" });
+  assert.equal(r.state, "queued");
+  assert.match(r.id!, /^m-[0-9a-f]{12}$/);
+  assert.equal(t.beta.dispatched.length, 1);
+  assert.match(t.beta.dispatched[0].text, /from alpha · "T"/);
+  // The same request again: the first result, nothing sent twice.
+  const again = await t.messenger.send({ from: A1, presenter: "alpha:a1", idempotencyKey: "k1", to: toB2, text: "hello" });
+  assert.equal(again.id, r.id);
+  assert.equal(t.beta.dispatched.length, 1);
+  t.deliver(t.beta, r.id!);
+  assert.deepEqual(
+    t.events.map((e) => e.type),
+    ["accepted", "queued", "observed"],
+  );
+  assert.ok(t.events.every((e) => e.schema === "message-event/1" && !("text" in e) && e.to.sessionId === "b2"));
+  // The exchange and its participants, and an audit entry without text.
+  const m = t.messenger.journal.get(r.id!)!;
+  assert.equal(m.exchangeId, m.id);
+  assert.deepEqual(t.messenger.exchanges.participants(m.exchangeId), [
+    { agent: "alpha", sessionId: "a1" },
+    { agent: "beta", sessionId: "b2" },
+  ]);
+  assert.equal(t.messenger.exchanges.get(m.exchangeId)!.used, 1);
+  const audit = t.messenger.audit.recent();
+  assert.equal(audit[0].action, "send");
+  assert.equal(audit[0].outcome, "accepted");
+  assert.ok(!JSON.stringify(audit).includes("hello"));
+});
+
+test("messenger: denials are journaled with their reason: itself, no delivery, unavailable, needs waking, bad content, over a limit", async () => {
+  const sleepy = fakeAgent("sleepy", { s1: P1 }, { needsWake: true });
+  const closed = fakeAgent("closed", { c1: P1 }, { available: false });
+  const small = fakeAgent("small", { m1: P1 }, { maxChars: 10 });
+  const t = setup({ maxChars: 20 }, [sleepy.integration, closed.integration, small.integration]);
+  const deniedTo = async (to: { agent: string; sessionId: string }, text: unknown) => {
+    const r = await t.send(A1, to, text as string);
+    assert.equal(r.state, "denied");
+    assert.ok(r.id, "a denial is journaled");
+    return r;
+  };
+  const reason = async (to: { agent: string; sessionId: string }, text: unknown) => (await deniedTo(to, text)).reason!;
+  assert.match(await reason(toA1, "hi"), /itself/);
+  unreachable(t, await deniedTo({ agent: "nobody", sessionId: "x" }, "hi"), /can't receive/);
+  assert.match(await reason({ agent: "closed", sessionId: "c1" }, "hi"), /closed/);
+  assert.match(await reason({ agent: "sleepy", sessionId: "s1" }, "hi"), /don't wake/);
+  unreachable(t, await deniedTo({ agent: "beta", sessionId: "nope" }, "hi"), /No such session/);
+  assert.match(await reason({ agent: "small", sessionId: "m1" }, "x".repeat(11)), /over the limit of 10/); // the recipient's own limit
+  assert.match(await reason(toB2, "x".repeat(21)), /over the limit of 20/); // the configured limit
+  assert.match(await reason(toB2, "a\0b"), /NUL/);
+  assert.match(await reason(toB2, "  "), /Nothing/);
+  assert.equal(contentProblem(42, 10), "The message must be text.");
+  // A request refused for its content doesn't keep the text; nothing was dispatched.
+  const denied = t.messenger.journal.recent();
+  assert.equal(denied.length, 9);
+  assert.ok(denied.every((m) => m.state === "denied"));
+  assert.equal(denied.find((m) => m.reason?.includes("NUL"))!.text, null);
+  assert.equal(t.beta.dispatched.length + small.dispatched.length + sleepy.dispatched.length, 0);
+});
+
+test("messenger: restart recovery looks for evidence and never redispatches; uncertain can later turn observed", async () => {
+  const t = setup();
+  const base = {
+    exchangeId: "",
+    grantSession: "p",
+    from: A1,
+    to: toB2,
+    text: "t",
+    replyTo: null,
+    resendOf: null,
+    requireReply: false,
+    state: "accepted" as const,
+    createdAt: Date.now(),
+  };
+  // Crashes between journaling and recording the dispatch, written by hand as "accepted".
+  const lost = t.messenger.journal.insert({ ...base, id: "m-aaaaaaaaaaaa", exchangeId: "m-aaaaaaaaaaaa", idempotencyKey: "x" });
+  const seen = t.messenger.journal.insert({ ...base, id: "m-bbbbbbbbbbbb", exchangeId: "m-bbbbbbbbbbbb", idempotencyKey: "y" });
+  const gone = t.messenger.journal.insert({ ...base, id: "m-cccccccccccc", exchangeId: "m-cccccccccccc", idempotencyKey: "z" });
+  t.beta.evidence.set(seen.id, "pending"); // the recipient has it waiting
+  t.beta.evidence.set(gone.id, "unknown"); // no trace either way
+  t.beta.evidence.set(lost.id, "observed");
+  // The engine starts again.
+  const second = new Messenger(t.db, t.integrations, { projects: t.projects, access: t.access });
+  assert.equal(second.follow(), 3);
+  assert.equal(second.journal.get(lost.id)!.state, "observed");
+  assert.equal(second.journal.get(seen.id)!.state, "queued");
+  assert.equal(second.journal.get(gone.id)!.state, "uncertain");
+  assert.match(second.journal.get(gone.id)!.reason!, /may or may not have arrived/);
+  assert.equal(t.beta.dispatched.length, 0); // nothing sent again
+  // Evidence turns up later: upgraded, never resent.
+  t.beta.evidence.set(gone.id, "observed");
+  second.follow();
+  assert.equal(second.journal.get(gone.id)!.state, "observed");
+  assert.equal(second.journal.get(gone.id)!.reason, null);
+  assert.equal(t.beta.dispatched.length, 0);
+  // An id collision fails rather than overwrites.
+  assert.throws(() => t.messenger.journal.insert({ ...base, id: lost.id, exchangeId: lost.id, idempotencyKey: "other" }));
+  assert.equal(t.messenger.journal.get(lost.id)!.idempotencyKey, "x");
+});
+
+test("messenger: a refused dispatch fails, an unclear or crashed one is uncertain", async () => {
+  const t = setup();
+  t.beta.state.next = "refused";
+  assert.equal((await t.send(A1, toB2, "t")).state, "failed");
+  t.beta.state.next = "uncertain";
+  assert.equal((await t.send(A1, toB2, "t")).state, "uncertain");
+  t.beta.state.next = "throw";
+  const crashed = await t.send(A1, toB2, "t");
+  assert.equal(crashed.state, "uncertain");
+  assert.match(crashed.reason!, /partway: crashed/);
+});
+
+test("messenger: a check that can't be made now refuses only for now: nothing journaled, the same key works later", async () => {
+  const t = setup();
+  t.beta.state.unavailable = true;
+  const r = await t.send(A1, toB2, "t", { key: "same" });
+  assert.equal(r.unavailable, true);
+  assert.equal(r.retryAfterMs, 2000);
+  assert.equal(r.id, null);
+  // Said the same way for any session, so a lookup failure reveals nothing about one out of reach.
+  assert.equal(r.reason, "That session couldn't be checked now. Try again shortly.");
+  assert.equal((await t.send(A1, toB1, "t")).reason, r.reason);
+  assert.equal(t.messenger.journal.recent().length, 0);
+  t.beta.state.unavailable = false;
+  const later = await t.send(A1, toB2, "t", { key: "same" });
+  assert.equal(later.state, "queued");
+});
+
+// ---- authorization ----
+
+test("acceptance: directional cross-project authorization, and replies along it", async () => {
+  const t = setup();
+  // No direction: A (P1) can't start an exchange with B (P2), nor B with A.
+  unreachable(t, await t.send(A1, toB1, "hi"), /isn't allowed to message/);
+  t.projects.allow(t.ids.P1, t.ids.P2, true);
+  const first = await t.send(A1, toB1, "hi");
+  assert.equal(first.state, "queued");
+  // B can't start a new exchange to A without P2 → P1.
+  unreachable(t, await t.send(B1, toA1, "new"), /isn't allowed to message/);
+  // B may reply inside the exchange A started (the recipient may be left out).
+  t.deliver(t.beta, first.id!);
+  const reply = await t.send(B1, null, "re", { replyTo: first.id! });
+  assert.equal(reply.state, "queued", reply.reason);
+  assert.equal(t.messenger.journal.get(reply.id!)!.exchangeId, first.id);
+  assert.deepEqual(t.messenger.journal.get(reply.id!)!.to, toA1);
+  // With replies off, B's reply is denied.
+  t.projects.allow(t.ids.P1, t.ids.P2, false);
+  const second = await t.send(A1, toB1, "again");
+  t.deliver(t.beta, second.id!);
+  assert.match((await t.send(B1, null, "re", { replyTo: second.id! })).reason!, /Replies between these projects aren't allowed/);
+  // A session in no project has no automatic peers.
+  assert.match((await t.send(A9, toB2, "hi")).reason!, /isn't in a project/);
+});
+
+test("acceptance: a pair approval doesn't grant projects", async () => {
+  const t = setup({ firstContactApproval: true });
+  t.projects.approvePair("alpha:a1", "beta:b1");
+  const r = await t.send(A1, toB1, "hi");
+  assert.equal(r.state, "denied");
+  unreachable(t, r, /isn't allowed to message/);
+});
+
+test("acceptance: first contact is held; the user's approval releases it and approves the pair", async () => {
+  const t = setup({ firstContactApproval: true });
+  const held = await t.send(A1, toB2, "hi");
+  assert.equal(held.state, "held");
+  assert.match(held.reason!, /asked first/);
+  assert.equal(t.beta.dispatched.length, 0);
+  const m = t.messenger.journal.get(held.id!)!;
+  assert.equal(m.expiresAt, m.createdAt + DEFAULT_POLICY.heldExpiryMs);
+  assert.equal(t.messenger.exchanges.get(m.exchangeId), undefined, "nothing reserved while held");
+  const released = await t.messenger.approve(held.id!);
+  assert.equal(released.state, "queued");
+  assert.equal(t.beta.dispatched.length, 1);
+  assert.match(t.beta.dispatched[0].text, /"alpha a1"/, "the header uses the sender's title, looked up again");
+  assert.equal(t.messenger.journal.get(held.id!)!.reason, null);
+  assert.equal(t.messenger.exchanges.get(m.exchangeId)!.used, 1);
+  // The pair is approved now: the next message goes straight through; approving again changes nothing.
+  assert.equal((await t.send(A1, toB2, "again")).state, "queued");
+  assert.equal((await t.messenger.approve(held.id!)).state, "queued");
+  assert.equal(t.beta.dispatched.length, 2);
+  // Declining another pair's first message denies it.
+  const other = await t.send(A2, toB2, "hello");
+  assert.equal(other.state, "held");
+  assert.equal(t.messenger.decline(other.id!).state, "denied");
+  assert.equal((await t.messenger.approve(other.id!)).state, "denied");
+  assert.equal(t.beta.dispatched.length, 2);
+});
+
+test("acceptance: revoked after approval, before dispatch: a held message is denied, never dispatched", async () => {
+  const t = setup({ firstContactApproval: true });
+  t.projects.allow(t.ids.P1, t.ids.P2);
+  // A direction removed while the approval is pending.
+  const one = await t.send(A1, toB1, "hi");
+  assert.equal(one.state, "held");
+  t.projects.removeDirection(t.ids.P1, t.ids.P2);
+  assert.equal((await t.messenger.approve(one.id!)).state, "denied");
+  // The sender's access revoked.
+  t.projects.allow(t.ids.P1, t.ids.P2);
+  const two = await t.send(A2, toB1, "hi");
+  t.access.revoke({ kind: "session", agent: "alpha", sessionId: "a2" });
+  const denied = await t.messenger.approve(two.id!);
+  assert.equal(denied.state, "denied");
+  assert.match(denied.reason!, /revoked/);
+  // Messaging switched off.
+  const three = await t.send(A1, toB2, "hi");
+  assert.equal(three.state, "held");
+  t.setPolicy({ enabled: false });
+  assert.match((await t.messenger.approve(three.id!)).reason!, /turned off/);
+  assert.equal(t.beta.dispatched.length, 0);
+});
+
+test("acceptance: an expired held message is expired, and approving it dispatches nothing", async () => {
+  const t = setup({ firstContactApproval: true, heldExpiryMs: 60_000 });
+  const now = Date.now();
+  const held = await t.send(A1, toB2, "hi", { now });
+  assert.equal(t.messenger.follow(now + 59_000), 0);
+  t.messenger.follow(now + 60_000);
+  assert.equal(t.messenger.journal.get(held.id!)!.state, "expired");
+  assert.equal((await t.messenger.approve(held.id!)).state, "expired");
+  // Approval arriving after the deadline but before the follower ran also expires it.
+  const late = await t.send(A2, toB2, "hi", { now });
+  assert.equal((await t.messenger.approve(late.id!, now + 61_000)).state, "expired");
+  assert.equal(t.beta.dispatched.length, 0);
+});
+
+test("acceptance: hidden, revoked and unavailable recipients are denied; an unreachable one reveals nothing", async () => {
+  const t = setup();
+  t.access.revoke({ kind: "session", agent: "beta", sessionId: "b2" });
+  unreachable(t, await t.send(A1, toB2, "hi"), /recipient's access/);
+  t.access.restore({ kind: "session", agent: "beta", sessionId: "b2" });
+  t.beta.state.available = false;
+  assert.match((await t.send(A1, toB2, "hi")).reason!, /closed/, "a reachable session may say it's closed");
+  // A closed session in a project the sender can't reach answers like one that doesn't exist.
+  unreachable(t, await t.send(A1, toB1, "hi"), /isn't allowed to message/);
+  unreachable(t, await t.send(A1, { agent: "beta", sessionId: "ghost" }, "hi"), /No such session/);
+  assert.equal(t.beta.dispatched.length, 0);
+});
+
+// ---- genuine replies ----
+
+test("acceptance: genuine replies: to another session's message, or an undelivered one, are denied; by evidence once observed", async () => {
+  const t = setup();
+  const first = await t.send(A1, toB2, "hi");
+  assert.equal(first.state, "queued");
+  // A2 wasn't the recipient: it can't answer.
+  const stranger = await t.send(A2, toB2, "re", { replyTo: first.id! });
+  assert.equal(stranger.reason, "There's no message with that id that this session can answer.");
+  assert.match(t.messenger.audit.recent().find((e) => e.subject === stranger.id)!.reason!, /Only the session a message was sent to/);
+  // B2 can't answer while there's no runtime evidence the message arrived.
+  assert.match((await t.send(B2, null, "re", { replyTo: first.id! })).reason!, /hasn't been confirmed/);
+  assert.equal(t.messenger.journal.get(first.id!)!.state, "queued");
+  // The evidence appears: replying looks for it first, and is accepted.
+  t.beta.evidence.set(first.id!, "observed");
+  const reply = await t.send(B2, null, "re", { replyTo: first.id! });
+  assert.equal(reply.state, "queued", reply.reason);
+  // A reply must go to the session that sent the message, and name a message that exists.
+  const next = await t.send(A1, toB2, "more");
+  t.deliver(t.beta, next.id!);
+  assert.match((await t.send(B2, { agent: "alpha", sessionId: "a2" }, "re", { replyTo: next.id! })).reason!, /goes to the session that sent/);
+  assert.equal((await t.send(B2, toA1, "re", { replyTo: "m-000000000000" })).reason, stranger.reason, "a missing message looks the same");
+});
+
+test("acceptance: a requested reply needs a way back (return channel), checked before any limiter", async () => {
+  const mute = fakeAgent("mute", { q1: P1 }, { noDelivery: true });
+  const t = setup({}, [mute.integration]);
+  const Q1 = who("mute", "q1", P1);
+  const r = await t.send(Q1, toB2, "answer me", { requireReply: true });
+  assert.match(r.reason!, /reply was requested.*can't receive/);
+  assert.equal(t.messenger.exchanges.get(t.messenger.journal.get(r.id!)!.exchangeId), undefined, "nothing reserved");
+  // Without asking for a reply, a sender-only agent may send.
+  assert.equal((await t.send(Q1, toB2, "fyi")).state, "queued");
+  // The recipient's project must be able to answer the sender's.
+  t.projects.allow(t.ids.P1, t.ids.P2, false);
+  assert.match((await t.send(A1, toB1, "answer me", { requireReply: true })).reason!, /replies between these projects/);
+});
+
+// ---- limiters ----
+
+test("acceptance: concurrent sends on one exchange budget: exactly N accepted, used never above N", async () => {
+  const t = setup({ exchangeBudget: 3, sendsPerMinute: 60 });
+  const first = await t.send(A1, toB2, "start");
+  t.deliver(t.beta, first.id!);
+  const replies = await Promise.all(Array.from({ length: 6 }, (_, i) => t.send(B2, null, `re ${i}`, { replyTo: first.id! })));
+  assert.equal(replies.filter((r) => r.state === "queued").length, 2); // 1 + 2 = the budget of 3
+  const denied = replies.filter((r) => r.state === "denied");
+  assert.equal(denied.length, 4);
+  assert.ok(denied.every((r) => /used its 3 messages/.test(r.reason!)));
+  const x = t.messenger.exchanges.get(first.id!)!;
+  assert.equal(x.used, 3);
+  assert.equal(x.state, "capped");
+  // The user extends it: two more.
+  const seen: string[] = [];
+  t.messenger.on("exchange", (e) => seen.push(e.type));
+  assert.ok(t.messenger.extendExchange(first.id!, 2));
+  assert.equal((await t.send(B2, null, "more", { replyTo: first.id! })).state, "queued");
+  // The user stops it: nothing more in it.
+  assert.ok(t.messenger.stopExchange(first.id!));
+  assert.match((await t.send(B2, null, "more", { replyTo: first.id! })).reason!, /stopped this exchange/);
+  assert.deepEqual(seen, ["extended", "stopped"]);
+  assert.equal(t.messenger.extendExchange(first.id!, 1), false, "a stopped exchange stays stopped");
+});
+
+test("acceptance: the session rate: the 7th send within a minute is denied; sends resume after the window", async () => {
+  const t = setup();
+  const now = Date.now();
+  for (let i = 0; i < 6; i++) assert.equal((await t.send(A1, toB2, `n${i}`, { now: now + i })).state, "queued");
+  const seventh = await t.send(A1, toB2, "n6", { now: now + 10 });
+  assert.equal(seventh.state, "denied");
+  assert.match(seventh.reason!, /6 messages in the last minute/);
+  assert.equal((await t.send(A2, toB2, "other session", { now: now + 10 })).state, "queued", "the rate is per session");
+  assert.equal((await t.send(A1, toB2, "later", { now: now + 61_000 })).state, "queued");
+});
+
+test("acceptance: limiter rollback: passing the budget but failing the rate leaves the budget unspent", async () => {
+  const t = setup({ sendsPerMinute: 1 });
+  const now = Date.now();
+  const first = await t.send(A1, toB2, "start", { now });
+  t.deliver(t.beta, first.id!);
+  // B2 uses its one send a minute elsewhere, then replies: the budget would allow it, the rate doesn't.
+  assert.equal((await t.send(B2, { agent: "alpha", sessionId: "a2" }, "elsewhere", { now })).state, "queued");
+  const before = t.messenger.exchanges.get(first.id!)!.used;
+  const reply = await t.send(B2, null, "re", { replyTo: first.id!, now: now + 1 });
+  assert.equal(reply.state, "denied");
+  assert.match(reply.reason!, /last minute/);
+  assert.equal(t.messenger.exchanges.get(first.id!)!.used, before);
+  assert.deepEqual(t.messenger.exchanges.participants(first.id!).length, 2);
+});
+
+// ---- idempotency ----
+
+test("acceptance: idempotency across availability and authorization changes: the first result, nothing more sent", async () => {
+  const t = setup();
+  t.projects.allow(t.ids.P1, t.ids.P2);
+  const first = await t.send(A1, toB1, "hi", { key: "once" });
+  assert.equal(first.state, "queued");
+  t.beta.state.available = false;
+  t.projects.removeDirection(t.ids.P1, t.ids.P2);
+  t.setPolicy({ enabled: false });
+  const again = await t.send(A1, toB1, "hi", { key: "once" });
+  assert.deepEqual(again, first);
+  assert.equal(t.beta.dispatched.length, 1);
+  // A denial is a result too: the same key gets the same denial even after the cause is gone.
+  const denied = await t.send(A1, toB1, "hi", { key: "twice" });
+  t.setPolicy({ enabled: true });
+  t.beta.state.available = true;
+  assert.deepEqual(await t.send(A1, toB1, "hi", { key: "twice" }), denied);
+  // A different key is a new request, judged now.
+  t.projects.allow(t.ids.P1, t.ids.P2);
+  assert.equal((await t.send(A1, toB1, "hi", { key: "three" })).state, "queued");
+});
+
+// ---- retention, purge, adapters ----
+
+test("acceptance: retention clears text after content retention and rows after metadata retention", async () => {
+  const t = setup({ contentRetentionDays: 30, metadataRetentionDays: 90 });
+  const now = Date.now();
+  const old = await t.send(A1, toB2, "old", { now: now - 40 * DAY });
+  const ancient = await t.send(A2, toB2, "ancient", { now: now - 100 * DAY });
+  const fresh = await t.send(A1, toB2, "fresh", { now });
+  t.deliver(t.beta, old.id!);
+  t.deliver(t.beta, ancient.id!);
+  const kept = t.messenger.retain(now);
+  assert.deepEqual(kept, { cleared: 1, removed: 1 });
+  assert.equal(t.messenger.journal.get(old.id!)!.text, null);
+  assert.equal(t.messenger.journal.get(ancient.id!), undefined);
+  assert.equal(t.messenger.journal.get(fresh.id!)!.text, "fresh", "an in-flight, recent message keeps its text");
+  assert.equal(t.messenger.exchanges.get(ancient.id!), undefined);
+});
+
+test("acceptance: purge removes text from the journal and each channel; held messages are declined; metadata stays", async () => {
+  const t = setup({ firstContactApproval: true });
+  t.projects.approvePair("alpha:a1", "beta:b2");
+  const sent = await t.send(A1, toB2, "secret one");
+  const held = await t.send(A2, toB2, "secret two");
+  assert.equal(held.state, "held");
+  const { cleared } = t.messenger.purge();
+  assert.equal(cleared, 2);
+  assert.equal(t.messenger.journal.get(sent.id!)!.text, null);
+  assert.equal(t.messenger.journal.get(held.id!)!.state, "denied");
+  assert.deepEqual(t.beta.purged.sort(), [sent.id, held.id].sort());
+  assert.equal(t.messenger.journal.recent().length, 2, "metadata stays until its retention");
+  assert.equal((await t.messenger.approve(held.id!)).state, "denied");
+  assert.ok(!JSON.stringify(t.messenger.audit.recent()).includes("secret"));
+});
+
+test("acceptance: a new adapter without core changes: a test-only integration lists, receives and sends", async () => {
+  const zeta = fakeAgent("zeta", { z1: P1 });
+  const t = setup({}, [zeta.integration]);
+  const Z1 = who("zeta", "z1", P1);
+  const visible = await new SessionView(t.integrations, t.projects, t.access).visibleTo(A1);
+  assert.ok(visible.some((s) => s.agent === "zeta" && s.sessionId === "z1"));
+  const inbound = await t.send(A1, { agent: "zeta", sessionId: "z1" }, "hi zeta");
+  assert.equal(inbound.state, "queued");
+  assert.equal(zeta.dispatched.length, 1);
+  t.deliver(zeta, inbound.id!);
+  assert.equal((await t.send(Z1, null, "hi back", { replyTo: inbound.id! })).state, "queued");
+});
+
+// ---- the policy file ----
+
+test("policy: defaults, bounds that a hand-edited file can't widen, validated changes, written atomically", () => {
+  assert.deepEqual(normalizePolicy(undefined), DEFAULT_POLICY);
+  assert.equal(DEFAULT_POLICY.enabled, false);
+  const clamped = normalizePolicy({
+    exchangeBudget: 500,
+    sendsPerMinute: 0,
+    heldExpiryMs: 1,
+    maxChars: 99_999,
+    contentRetentionDays: 60,
+    metadataRetentionDays: 10,
+    extra: 1,
+  });
+  assert.equal(clamped.exchangeBudget, 50);
+  assert.equal(clamped.sendsPerMinute, 1);
+  assert.equal(clamped.heldExpiryMs, 60_000);
+  assert.equal(clamped.maxChars, 32_000);
+  assert.equal(clamped.metadataRetentionDays, 60, "metadata retention never below content retention");
+  assert.ok(!("extra" in clamped));
+  const refused = applyChange(DEFAULT_POLICY, { exchangeBudget: 51, enabled: "yes", wake: true, metadataRetentionDays: 7 });
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.equal(refused.problems.length, 4);
+  const dir = mkdtempSync(join(root, "policy-"));
+  const store = new PolicyStore(dir);
+  assert.deepEqual(store.get(), DEFAULT_POLICY);
+  const changed = store.update({ enabled: true, exchangeBudget: 10 });
+  assert.ok(changed.ok);
+  assert.equal(store.get().exchangeBudget, 10);
+  assert.equal(JSON.parse(readFileSync(policyPath(dir), "utf8")).schema, "messaging-policy/1");
+  writeFileSync(policyPath(dir), "{ not json");
+  assert.deepEqual(store.get(), DEFAULT_POLICY, "an unreadable file gives the defaults");
+});
+
+test("review of PR #36: what a looping agent can journal is bounded: no text on denials, one held card per pair, attempts per minute", async () => {
+  const t = setup({ enabled: false });
+  const now = Date.now();
+  // Messaging off: each send is a denial, journaled without its text.
+  const first = await t.send(A1, toB2, "x".repeat(1000), { now });
+  assert.equal(first.state, "denied");
+  assert.equal(t.messenger.journal.get(first.id!)!.text, null);
+  // Past the attempts a minute (12 at the default rate), requests are refused for now and nothing is written.
+  for (let i = 1; i < 12; i++) assert.equal((await t.send(A1, toB2, "again", { now: now + i })).state, "denied");
+  const over = await t.send(A1, toB2, "again", { now: now + 20 });
+  assert.equal(over.unavailable, true);
+  assert.equal(over.id, null);
+  assert.equal(t.messenger.journal.recent(100).length, 12);
+  assert.equal((await t.send(A1, toB2, "later", { now: now + 61_000 })).state, "denied", "the window moves on");
+  // With first-contact approval, a second send to the same recipient while one waits is denied, not another card.
+  t.setPolicy({ enabled: true, firstContactApproval: true });
+  const held = await t.send(A2, toB2, "please", { now });
+  assert.equal(held.state, "held");
+  const second = await t.send(A2, toB2, "please?", { now });
+  assert.equal(second.state, "denied");
+  assert.match(second.reason!, /already waiting/);
+  assert.equal(t.messenger.journal.held().length, 1);
+  // A repeated request returns its first result without a second event.
+  const events = t.events.length;
+  await t.send(A2, toB2, "please", { now, key: t.messenger.journal.get(held.id!)!.idempotencyKey });
+  assert.equal(t.events.length, events);
+});
+
+test("boundaries: unidentified, under-trusted, revoked or mismatched callers can't make the journal keep anything", async () => {
+  const t = setup();
+  const before = t.messenger.journal.recent(100).length;
+  const send = (req: Record<string, unknown>) =>
+    t.messenger.send({ presenter: "alpha:a1", idempotencyKey: `k${Math.random()}`, to: toB2, text: "hi", ...req } as any);
+  assert.match((await send({ from: { kind: "unidentified", reason: "no grant" } })).reason!, /isn't identified/);
+  assert.match((await send({ from: { kind: "system", component: "x" } })).reason!, /isn't identified/);
+  const routing = { ...A1, trust: "routing" as const, evidence: [{ kind: "client-asserted" as const, source: "test" }] };
+  assert.match((await send({ from: routing, requiredTrust: "corroborated" })).reason!, /isn't established/);
+  // A session can't present (or read back) another session's requests.
+  assert.match((await send({ from: A2 })).reason!, /doesn't come from the session it names/);
+  assert.match((await send({ from: { kind: "user" } })).reason!, /doesn't come from/);
+  // Malformed keys and recipients.
+  assert.match((await send({ from: A1, idempotencyKey: "x".repeat(201) })).reason!, /idempotency key/);
+  assert.match((await send({ from: A1, to: { agent: "beta", sessionId: "../../x" } })).reason!, /Name the recipient/);
+  assert.match((await send({ from: A1, to: { agent: "b".repeat(41), sessionId: "b2" } })).reason!, /Name the recipient/);
+  // A reply without a recipient answers the same for a message that doesn't exist and one sent to someone else.
+  const toOther = await t.send(A2, toB2, "for b2");
+  const baseline = t.messenger.journal.recent(100).length;
+  assert.equal((await send({ from: A1, to: null, replyTo: toOther.id })).reason, (await send({ from: A1, to: null, replyTo: "m-000000000000" })).reason);
+  // Revoked access: refused, nothing written.
+  t.access.revoke({ kind: "session", agent: "alpha", sessionId: "a1" });
+  const revoked = await send({ from: A1 });
+  assert.match(revoked.reason!, /revoked/);
+  assert.equal(revoked.id, null);
+  assert.equal(t.messenger.journal.recent(100).length, baseline);
+  assert.equal(baseline, before + 1, "only the legitimate send was written");
+  // Sender-scoped idempotency: the same key from another session is that session's own request.
+  t.access.restore({ kind: "session", agent: "alpha", sessionId: "a1" });
+  const mine = await t.send(A1, toB2, "hi", { key: "shared" });
+  const theirs = await t.send(A2, toB2, "hi", { key: "shared" });
+  assert.notEqual(mine.id, theirs.id);
+  assert.equal(t.beta.dispatched.length, 3); // "for b2", and each session's own "shared"
+});
+
+test("privacy: a held message that ends without being sent drops its text (declined, expired, denied on release)", async () => {
+  const t = setup({ firstContactApproval: true, heldExpiryMs: 60_000 });
+  const now = Date.now();
+  const declined = await t.send(A1, toB2, "secret a", { now });
+  t.messenger.decline(declined.id!);
+  const expired = await t.send(A2, toB2, "secret b", { now });
+  t.messenger.follow(now + 60_000);
+  const B2b = who("beta", "b2", P1);
+  const revoked = await t.send(B2b, { agent: "alpha", sessionId: "a1" }, "secret c", { now });
+  assert.equal(revoked.state, "held");
+  t.setPolicy({ enabled: false });
+  assert.equal((await t.messenger.approve(revoked.id!, now + 1)).state, "denied");
+  for (const r of [declined, expired, revoked]) assert.equal(t.messenger.journal.get(r.id!)!.text, null, r.id!);
+  assert.equal(t.messenger.journal.get(expired.id!)!.state, "expired");
+});

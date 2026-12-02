@@ -11,6 +11,43 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- **Stage 7, milestone 3: the messaging core** (`docs/stage-7-design.md` §7.4–§7.6, §7.9; on `stage7-m3`, not yet
+  reviewed). What decides whether an agent's message goes out. **Agents still can't message each other:** the
+  tools they'd use (`send_message`, `list_sessions`) come in milestone 4.
+  - **The dispatch transaction:** idempotency first (a retry gets its first answer whatever changed since), then
+    every guard against current state, then the limiters, in one SQLite transaction. A denial or a hold is
+    journaled with its reason; a check that can't be made right now records nothing and may be retried.
+  - **Guards**, each its own rule, none naming an agent: an identified sender with enough trust and unrevoked
+    access, messaging switched on, not to itself, a recipient its agent lists and the user didn't revoke, one that
+    can take a message without waking, same project or a direction the user allowed (replies travel back only
+    where the direction allows them), genuine replies, valid content within the configured and the recipient's
+    limits, a way back when a reply is requested (the return channel), and first-contact approval.
+  - **Limiters with all-or-nothing reservation:** the exchange budget and the per-session send rate reserve inside
+    the transaction; when one refuses, every reservation is rolled back.
+  - **What an agent can make Agent Connector record is bounded** (from the independent review): a denied request
+    keeps its reason but never its text, only one message per sender and recipient waits for approval at a time,
+    and a session's requests of any outcome are capped per minute. A held message that ends unsent drops its text.
+  - **Only an identified sender gets anything recorded:** an unidentified, under-trusted, revoked or mismatched
+    caller, or a malformed request, is refused before anything is written; a session can only present, and read
+    back, its own requests.
+  - **Project isolation in refusals:** a sender can't tell a session that doesn't exist from one that's hidden,
+    revoked, closed or in a project it can't reach, even when the check can't be made right now; the precise
+    cause is kept in the user's audit log or the engine log only.
+  - **Purge reaches Claude Code's prompt files:** a message not yet taken by its session loses its text there and
+    is never delivered.
+  - **Exchanges and participants;** the user's Stop and Extend; **held messages** that the user approves (the
+    whole check runs again, so a revocation since still denies it), declines, or that expire.
+  - **Genuine replies by runtime evidence:** a reply is accepted only to a message its recipient's runtime
+    recorded; replying to one still in flight looks for that evidence first.
+  - **The audit log** (never message text), **retention** (text after 30 days, rows after 90, run with the
+    ledger's daily upkeep) and **purge**, which also asks each delivery to remove its prompt-file copies.
+  - **The messaging policy file** (`messaging-policy.json`, `messaging-policy/1`): the §4 defaults (messaging off
+    by default), each held within its bounds even when the file is edited by hand; changes outside the bounds
+    are refused with the reason.
+  - Ledger migration 4: exchanges, participants, the audit log, and when each message was accepted.
+
 ### Planned
 
 - **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
@@ -31,8 +68,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
   Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
   replies after a stop could go straight in.
-- **Stage 7, the rest: agents messaging each other** (milestones 3 to 7, for 0.5.0): the messaging core
-  (lifecycle and authorization at dispatch), the agent tools (`send_message`, `list_sessions`, replies), the
+- **Stage 7, the rest: agents messaging each other** (milestones 4 to 7, for 0.5.0): the agent tools (`send_message`, `list_sessions`, replies), the
   registry refactor, the workbench and Settings for projects and access, and acceptance tests; Grok CLI as a
   sender alongside (`docs/stage-7-design.md` §11).
 - **The later stages** (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in `docs/roadmap.md`,

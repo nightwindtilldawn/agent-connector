@@ -167,6 +167,9 @@ export function claudeDelivery(channel: ClaudeChannel): Delivery {
       if (status.state === "refused") return { failed: status.reason ?? "Claude Code didn't take it." };
       return "pending";
     },
+    purge(ids) {
+      channel.purge(ids);
+    },
   };
 }
 

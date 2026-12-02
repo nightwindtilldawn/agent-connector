@@ -1,6 +1,7 @@
 // The message journal (docs/stage-7-design.md §7.6, §7.9): every message is
-// written here before it's dispatched, and its state follows the evidence. The
-// table is made by migration 2 (src/migrations.ts).
+// written here before it's dispatched, and its state follows the evidence; a
+// denied or held request is written too. The table is made by migration 2 and
+// extended by migration 4 (src/migrations.ts).
 import { randomBytes } from "node:crypto";
 import type { Db } from "../db.ts";
 import type { Principal } from "./principal.ts";
@@ -24,6 +25,10 @@ export interface JournalMessage {
   state: MessageState;
   reason: string | null;
   receipt: string | null;
+  /** A held message's deadline for the user's decision. */
+  expiresAt: number | null;
+  /** When it passed its guards and limiters (null: it never did). */
+  acceptedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -47,6 +52,8 @@ function fromRow(r: any): JournalMessage {
     state: r.state,
     reason: r.reason ?? null,
     receipt: r.receipt ?? null,
+    expiresAt: r.expires_at == null ? null : Number(r.expires_at),
+    acceptedAt: r.accepted_at == null ? null : Number(r.accepted_at),
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
   };
@@ -71,13 +78,18 @@ export class Journal {
   }
 
   /** Writes a new message in the given state. Throws on a duplicate id or idempotency key: nothing is overwritten. */
-  insert(m: Omit<JournalMessage, "schema" | "updatedAt" | "receipt" | "reason"> & { reason?: string | null }): JournalMessage {
+  insert(
+    m: Omit<JournalMessage, "schema" | "updatedAt" | "receipt" | "reason" | "expiresAt" | "acceptedAt"> & {
+      reason?: string | null;
+      expiresAt?: number | null;
+    },
+  ): JournalMessage {
     const from = m.from;
     this.db
       .prepare(
         `INSERT INTO agent_messages (id, schema, exchange_id, idempotency_key, grant_session, from_principal, from_agent, from_session,
-           to_agent, to_session, text, reply_to, resend_of, require_reply, state, reason, created_at, updated_at)
-         VALUES (?, 'agent-message/1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           to_agent, to_session, text, reply_to, resend_of, require_reply, state, reason, expires_at, accepted_at, created_at, updated_at)
+         VALUES (?, 'agent-message/1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         m.id,
@@ -95,24 +107,54 @@ export class Journal {
         m.requireReply ? 1 : 0,
         m.state,
         m.reason ?? null,
+        m.expiresAt ?? null,
+        m.state === "accepted" ? m.createdAt : null,
         m.createdAt,
         m.createdAt,
       );
     return this.get(m.id)!;
   }
 
-  /** Moves a message on; `from` (when given) must be its current state, so a settled message isn't reopened. */
-  setState(id: string, state: MessageState, extra: { reason?: string | null; receipt?: string | null; from?: MessageState[] } = {}, now = Date.now()): boolean {
+  /**
+   * Moves a message on; `from` (when given) must be its current state, so a settled message isn't reopened. Moving
+   * to `accepted` records when; `reason: null` keeps the old reason, `clearReason` drops it.
+   */
+  setState(
+    id: string,
+    state: MessageState,
+    extra: { reason?: string | null; clearReason?: boolean; clearText?: boolean; receipt?: string | null; from?: MessageState[] } = {},
+    now = Date.now(),
+  ): boolean {
     const allowed = extra.from ?? null;
-    const sql = `UPDATE agent_messages SET state = ?, reason = COALESCE(?, reason), receipt = COALESCE(?, receipt), updated_at = ?
+    const reason = extra.clearReason ? "reason = NULL" : "reason = COALESCE(?, reason)";
+    const text = extra.clearText ? ", text = NULL" : "";
+    const sql = `UPDATE agent_messages SET state = ?, ${reason}${text}, receipt = COALESCE(?, receipt), updated_at = ?,
+                   accepted_at = CASE WHEN ? = 'accepted' THEN ? ELSE accepted_at END
                  WHERE id = ?${allowed ? ` AND state IN (${allowed.map(() => "?").join(",")})` : ""}`;
-    const r = this.db.prepare(sql).run(state, extra.reason ?? null, extra.receipt ?? null, now, id, ...(allowed ?? []));
+    const args = [state, ...(extra.clearReason ? [] : [extra.reason ?? null]), extra.receipt ?? null, now, state, now, id, ...(allowed ?? [])];
+    const r = this.db.prepare(sql).run(...args);
     return Number(r.changes) === 1;
   }
 
   /** Uncertain messages younger than `since`: evidence of them may still turn up (only ever upgraded to observed). */
   uncertainSince(since: number): JournalMessage[] {
     return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'uncertain' AND created_at >= ? ORDER BY created_at").all(since) as any[]).map(fromRow);
+  }
+
+  /** Held messages whose time for the user's decision has passed. */
+  heldExpired(now: number): JournalMessage[] {
+    return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'held' AND expires_at <= ? ORDER BY created_at").all(now) as any[]).map(fromRow);
+  }
+
+  /** Whether a message from `from` to `to` is waiting for the user now. */
+  heldBetween(from: { agent: string; sessionId: string }, to: { agent: string; sessionId: string }): boolean {
+    return !!this.db
+      .prepare("SELECT 1 FROM agent_messages WHERE state = 'held' AND from_agent = ? AND from_session = ? AND to_agent = ? AND to_session = ? LIMIT 1")
+      .get(from.agent, from.sessionId, to.agent, to.sessionId);
+  }
+
+  held(): JournalMessage[] {
+    return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'held' ORDER BY created_at").all() as any[]).map(fromRow);
   }
 
   inFlight(): JournalMessage[] {
