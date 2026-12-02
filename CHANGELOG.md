@@ -17,8 +17,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   workbench route, reads included, now needs a workbench credential (default deny: a route is the workbench's
   unless one route table says otherwise). The desktop app signs its own windows in, so nothing changes there. A
   browser signs in once with a one-time link from the tray's new **Open in browser** or `npm run open`, and stays
-  signed in (an `HttpOnly`, `SameSite=Strict` cookie) for 30 days after it was last used; an unpaired page says
-  how to sign in. The permission hooks, relays and agents each have their own credential, and none of them is
+  signed in for 30 days after it was last used; an unpaired page says how to sign in. A browser session is an
+  `HttpOnly`, `SameSite=Strict` cookie that works only together with a value kept in that page's own storage,
+  so another server on 127.0.0.1 that receives the cookie can't use it; the app sends a credential derived for
+  the running engine only, never the key. `npm run open -- --dev` signs in the hot-reload page. An independent
+  security review checked the change before merging; its findings are fixed (`docs/stage-7-design.md` §7.11). The permission hooks, relays and agents each have their own credential, and none of them is
   accepted by the workbench. The design states what still isn't protected against programs running as the same
   Windows user.
 
@@ -53,7 +56,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **`server.json` holds no workbench credential.** It names the port, the pid and a hook key that can only
   submit a permission request; the workbench key lives in `workbench-key` in the data folder and is never
-  served. Hooks keep working with an engine started before this change until it restarts.
+  served. Hooks keep working with an engine started before this change until it restarts; the app needs that
+  engine stopped once.
+
+- **The documentation is split in three:** `docs/architecture.md` (principles, functional areas, the security
+  and trust model, extension points), `docs/roadmap.md` (the stages, including Stage 8 shared memory and Dreaming
+  and Stage 9 AI Coop) and `docs/stage-7-design.md` (revision 6: messaging's detailed design and history, with
+  each milestone's status). The README's stage list moved to the roadmap.
 
 ### Removed
 
@@ -92,10 +101,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
   Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
   replies after a stop could go straight in.
-- **Stage 7: MCP messaging** between agents, built as the foundation for Stage 8 (shared memory) and AI Coop:
-  agent identity, a capability registry, a policy pipeline, a message journal, versioned events and an MCP tool
-  registry. Proposed design, decisions so far and open questions: `docs/stage-7-design.md`.
-- **Stage 8: shared memory** between agents (bounded, evidence-grounded, privacy-preserving), after Stage 7.
+- **The stages** (Stage 7 agent messaging, Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in
+  `docs/roadmap.md`, with the architecture in `docs/architecture.md`.
 
 ## [0.4.1] - 2026-12-01
 

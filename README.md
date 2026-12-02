@@ -201,19 +201,7 @@ changed, the same way.
 
 ## Status
 
-What changed in each version, and what is planned next, is in [CHANGELOG.md](CHANGELOG.md).
-
-- [x] Stage 1: Claude Code and Codex sessions, tokens and conversations in the workbench
-- [x] Stage 2a: approve, deny, answer questions and plans for Claude Code (approval hook)
-- [x] Stage 2b: reply into a Claude Code session (Claude Code plugin)
-- [x] Stage 3: plan limits for Claude Code and Codex (balances come with DeepSeek and Grok in stage 4)
-- [x] Stage 4: DeepSeek Harness and Grok CLI / Grok Bot
-- [x] Stage 5: screen-edge HUD (Electron): conversation links (0.2.6), one engine per data folder (0.2.7), one
-  definition of what's waiting, the app (its own window and tray, starting or finding the engine), the waiting strip
-  at the screen edge with its settings and a global shortcut (0.3.0), then working sessions, plan limits and
-  finished turns in the strip (0.4.0). A draggable strip is planned (CHANGELOG.md).
-- [x] Stage 6: statistics: the Statistics page (token usage by hour, day or week, by agent, model, project and
-  session, with an agent filter, custom ranges and data coverage; 0.4.1). Recording waits and plan-limit readings is
-  planned for later (CHANGELOG.md).
-- [ ] Stage 7: MCP messaging between agents, on a foundation for Stage 8 (shared memory) and AI Coop; design in
-  [docs/stage-7-design.md](docs/stage-7-design.md)
+Stages 1–6 are done; Stage 7 (agent messaging) is in progress. The stages, what each depends on and what comes
+after (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are in [docs/roadmap.md](docs/roadmap.md); the
+architecture they build is in [docs/architecture.md](docs/architecture.md); what changed in each version is in
+[CHANGELOG.md](CHANGELOG.md).
