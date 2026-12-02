@@ -4,7 +4,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
@@ -591,6 +591,25 @@ test("Claude Code delivery: the journal id is the prompt id; the plugin's states
   writeFileSync(file, JSON.stringify({ id: "m-0123456789ab", refused: "session ended" }));
   assert.deepEqual(delivery.observe("s1", msg), { failed: "session ended" });
   assert.equal(delivery.observe("s1", { id: "m-ffffffffffff", sentAt: 0 }), "unknown");
+});
+
+test("Claude Code delivery: purge removes the text of unclaimed prompts and settles them refused; claimed ones hold none", async () => {
+  const dir = join(root, "claude-channel-purge");
+  const channel = new ClaudeChannel(dir);
+  mkdirSync(join(dir, "sessions"), { recursive: true });
+  writeFileSync(join(dir, "sessions", "s1.json"), JSON.stringify({ at: Date.now() }));
+  const delivery = claudeDelivery(channel);
+  await delivery.dispatch("s1", { id: "m-aaaaaaaaaaaa", text: "secret waiting" }, { mayWake: false });
+  await delivery.dispatch("s1", { id: "m-bbbbbbbbbbbb", text: "secret other" }, { mayWake: false });
+  // The plugin claimed b: it rewrote the file without the text.
+  const claimed = join(dir, "prompts", "s1", "m-bbbbbbbbbbbb.json");
+  writeFileSync(claimed, JSON.stringify({ id: "m-bbbbbbbbbbbb", at: 1, takenAt: 2, startedAt: 3 }));
+  delivery.purge!(["m-aaaaaaaaaaaa", "m-bbbbbbbbbbbb", "../escape"]);
+  const waiting = readFileSync(join(dir, "prompts", "s1", "m-aaaaaaaaaaaa.json"), "utf8");
+  assert.ok(!waiting.includes("secret"));
+  assert.deepEqual(delivery.observe("s1", { id: "m-aaaaaaaaaaaa", sentAt: 0 }), { failed: "Removed by the user's purge before Claude Code took it." });
+  assert.equal(delivery.observe("s1", { id: "m-bbbbbbbbbbbb", sentAt: 0 }), "observed", "a delivered prompt keeps its status");
+  assert.equal(channel.purge(["m-aaaaaaaaaaaa"]), 0, "nothing left to clear");
 });
 
 // ---- Codex ----

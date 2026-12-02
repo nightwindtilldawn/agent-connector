@@ -33,7 +33,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     caller, or a malformed request, is refused before anything is written; a session can only present, and read
     back, its own requests.
   - **Project isolation in refusals:** a sender can't tell a session that doesn't exist from one that's hidden,
-    revoked, closed or in a project it can't reach; the precise cause is kept in the user's audit log only.
+    revoked, closed or in a project it can't reach, even when the check can't be made right now; the precise
+    cause is kept in the user's audit log or the engine log only.
+  - **Purge reaches Claude Code's prompt files:** a message not yet taken by its session loses its text there and
+    is never delivered.
   - **Exchanges and participants;** the user's Stop and Extend; **held messages** that the user approves (the
     whole check runs again, so a revocation since still denies it), declines, or that expire.
   - **Genuine replies by runtime evidence:** a reply is accepted only to a message its recipient's runtime

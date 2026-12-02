@@ -279,6 +279,9 @@ test("messenger: a check that can't be made now refuses only for now: nothing jo
   assert.equal(r.unavailable, true);
   assert.equal(r.retryAfterMs, 2000);
   assert.equal(r.id, null);
+  // Said the same way for any session, so a lookup failure reveals nothing about one out of reach.
+  assert.equal(r.reason, "That session couldn't be checked now. Try again shortly.");
+  assert.equal((await t.send(A1, toB1, "t")).reason, r.reason);
   assert.equal(t.messenger.journal.recent().length, 0);
   t.beta.state.unavailable = false;
   const later = await t.send(A1, toB2, "t", { key: "same" });
@@ -634,18 +637,23 @@ test("boundaries: unidentified, under-trusted, revoked or mismatched callers can
   assert.match((await send({ from: A1, idempotencyKey: "x".repeat(201) })).reason!, /idempotency key/);
   assert.match((await send({ from: A1, to: { agent: "beta", sessionId: "../../x" } })).reason!, /Name the recipient/);
   assert.match((await send({ from: A1, to: { agent: "b".repeat(41), sessionId: "b2" } })).reason!, /Name the recipient/);
+  // A reply without a recipient answers the same for a message that doesn't exist and one sent to someone else.
+  const toOther = await t.send(A2, toB2, "for b2");
+  const baseline = t.messenger.journal.recent(100).length;
+  assert.equal((await send({ from: A1, to: null, replyTo: toOther.id })).reason, (await send({ from: A1, to: null, replyTo: "m-000000000000" })).reason);
   // Revoked access: refused, nothing written.
   t.access.revoke({ kind: "session", agent: "alpha", sessionId: "a1" });
   const revoked = await send({ from: A1 });
   assert.match(revoked.reason!, /revoked/);
   assert.equal(revoked.id, null);
-  assert.equal(t.messenger.journal.recent(100).length, before);
+  assert.equal(t.messenger.journal.recent(100).length, baseline);
+  assert.equal(baseline, before + 1, "only the legitimate send was written");
   // Sender-scoped idempotency: the same key from another session is that session's own request.
   t.access.restore({ kind: "session", agent: "alpha", sessionId: "a1" });
   const mine = await t.send(A1, toB2, "hi", { key: "shared" });
   const theirs = await t.send(A2, toB2, "hi", { key: "shared" });
   assert.notEqual(mine.id, theirs.id);
-  assert.equal(t.beta.dispatched.length, 2);
+  assert.equal(t.beta.dispatched.length, 3); // "for b2", and each session's own "shared"
 });
 
 test("privacy: a held message that ends without being sent drops its text (declined, expired, denied on release)", async () => {

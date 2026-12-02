@@ -294,7 +294,17 @@ export class Messenger extends EventEmitter {
     const replyTo = typeof req.replyTo === "string" && req.replyTo ? req.replyTo : null;
     const parent = replyTo ? this.journal.get(replyTo) : undefined;
     let to = req.to ?? null;
-    if (!to && parent && parent.from.kind === "agent-session") to = { agent: parent.from.agent, sessionId: parent.from.sessionId };
+    // A reply may leave out its recipient: it's the sender of the message answered, but only of one this session
+    // received (anything else answers as if there were no such message).
+    if (
+      !to &&
+      parent &&
+      parent.from.kind === "agent-session" &&
+      req.from.kind === "agent-session" &&
+      parent.to.agent === req.from.agent &&
+      parent.to.sessionId === req.from.sessionId
+    )
+      to = { agent: parent.from.agent, sessionId: parent.from.sessionId };
     if (!isEndpoint(to)) return refuse("Name the recipient as an agent and a session id.");
     to = { agent: to.agent, sessionId: to.sessionId };
 
@@ -310,7 +320,11 @@ export class Messenger extends EventEmitter {
 
     // 1. Facts that need waiting.
     const recipient = await this.eligibility(to);
-    if (recipient && isUnavailable(recipient)) return unavailableResult(recipient);
+    if (recipient && isUnavailable(recipient)) {
+      // Said the same way for every session, reachable or not (project isolation); the cause goes to the engine log.
+      console.warn(`[messages] couldn't check ${to.agent}:${to.sessionId} now: ${recipient.reason}`);
+      return unavailableResult({ ...recipient, reason: "That session couldn't be checked now. Try again shortly." });
+    }
 
     // 2–5. The transaction.
     const policy = this.currentPolicy();

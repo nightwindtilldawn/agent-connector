@@ -545,7 +545,9 @@ before anything is read or written; so is a sender whose access is revoked while
 reach.", for a recipient that doesn't exist, is hidden, is revoked, or is in a project it can't reach, and
 project authorization runs before availability so a closed session out of reach looks the same; likewise one
 answer for a `reply_to` that doesn't exist or wasn't sent to the caller. The precise cause goes to the user's
-audit log only (`Verdict.detail`). A held message that ends without being sent (declined, expired, denied on
+audit log only (`Verdict.detail`). A recipient check that can't be made now answers "That session couldn't be
+checked now." for every session (the cause goes to the engine log), and a reply without a recipient is resolved
+only from a message the caller received. A held message that ends without being sent (declined, expired, denied on
 release) drops its text.
 
 ### 7.6 Delivery and the follower
@@ -1243,6 +1245,8 @@ a change goes through the Stage 7 branch.
 - Guards (`src/messaging/guards.ts`, `Guard`, `STAGE7_GUARDS`) and limiters (`src/messaging/limiters.ts`,
   `Limiter`) are the extension points; neither names an agent. `Delivery.purge?(ids)` is optional, for a delivery
   that keeps prompt files.
+- Purge: each delivery that keeps prompt files implements `purge`; Claude Code's settles an unclaimed prompt as
+  refused without its text (the plugin drops the text when it claims one).
 - Ledger schema 4 (`agent_exchanges`, `agent_exchange_participants`, `audit_log`, `agent_messages.accepted_at`);
   the policy file `messaging-policy.json` (`messaging-policy/1`, `src/messaging/policy.ts`).
 
