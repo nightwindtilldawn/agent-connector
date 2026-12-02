@@ -13,8 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- **Stage 7, milestone 3: the messaging core** (`docs/stage-7-design.md` §7.4–§7.6, §7.9; on `stage7-m3`, not yet
-  reviewed). What decides whether an agent's message goes out. **Agents still can't message each other:** the
+- **Stage 7, milestone 3: the messaging core** (`docs/stage-7-design.md` §7.4–§7.6, §7.9; independently
+  reviewed, merged in PR #36). What decides whether an agent's message goes out. **Agents still can't message each other:** the
   tools they'd use (`send_message`, `list_sessions`) come in milestone 4.
   - **The dispatch transaction:** idempotency first (a retry gets its first answer whatever changed since), then
     every guard against current state, then the limiters, in one SQLite transaction. A denial or a hold is
@@ -28,7 +28,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     the transaction; when one refuses, every reservation is rolled back.
   - **What an agent can make Agent Connector record is bounded** (from the independent review): a denied request
     keeps its reason but never its text, only one message per sender and recipient waits for approval at a time,
-    and a session's requests of any outcome are capped per minute. A held message that ends unsent drops its text.
+    and a session's requests of any outcome are capped per minute (12, or twice the send rate if that is higher). A held message that ends unsent drops its text.
   - **Only an identified sender gets anything recorded:** an unidentified, under-trusted, revoked or mismatched
     caller, or a malformed request, is refused before anything is written; a session can only present, and read
     back, its own requests.

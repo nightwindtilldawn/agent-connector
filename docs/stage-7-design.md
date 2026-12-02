@@ -532,7 +532,8 @@ limiter runs, so they're bounded separately: a denied row keeps its reason and m
 a held message needs it); at most one message per sender and recipient is held at a time (a further one is
 denied); and an agent session may have at most `max(12, 2 × send rate)` requests journaled per minute, whatever
 their outcome; past that a request is refused for now (`unavailable`, retry after a minute) and nothing is
-written.
+written. The limit was approved by the user as the initial value (2026-12-02); it lives in one place,
+`attemptsPerMinute` in `src/messaging/messenger.ts`, and isn't a setting.
 
 **Who can make the journal keep anything** (milestone 3). Denials are journaled only for an identified sender: an
 agent session with the tool's trust and unrevoked access (or the user, through the workbench), presenting its own
@@ -901,7 +902,7 @@ machine; committed / merged = in git on a branch / on `main`):
 |---|---|
 | 1. Harness verification | implemented, tested, **verified live**, merged (PR #33, `8201878`) |
 | 2. Agent API, binding and grants, credentials, projects, session view | **done**: workbench authentication, grant lifecycle and the approved limits, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, shared process evidence, canonical project identity, projects, directions, pairs and the session view. Implemented, tested, independently reviewed (its blocker and contract findings fixed, re-review clean), checked live (`whoami` from Claude Code and Codex after an app restart), merged (PR #34, `67bf3c7`) and released in **0.4.2** (2026-12-02) |
-| 3. Messaging core | implemented and tested on `stage7-m3` (`src/messaging/{guards,limiters,exchanges,audit,policy,messenger}.ts`, `test/messaging-core.test.ts`: the automated §12 cases for the core); not yet reviewed, committed or merged. The workbench routes for policy, approvals, exchanges and purge come with milestone 6 |
+| 3. Messaging core | **done**: implemented, tested (`test/messaging-core.test.ts`: the automated §12 core cases, review regressions, boundaries and privacy), independently reviewed in three rounds with every finding fixed, merged (PR #36, `87cace7`, 2026-12-02). Not released (Unreleased, for 0.5.0). Workbench routes for policy, exchanges and purge come with milestone 6 |
 | 4. Tools | not started (`whoami` exists) |
 | 5. Registry refactor | not started (the `interrupt` capability is already on the registry) |
 | 6. Workbench and Settings | not started |
@@ -943,8 +944,12 @@ machine; committed / merged = in git on a branch / on `main`):
    DeepSeek and Antigravity; server routes and the reply box use capabilities; all visibility rules in
    `SessionSource`s; `AgentId` a string. *Done when* workbench replies and the session list work exactly as
    before, with no reply-path or visibility code branching on agent ids.
-6. **Workbench and Settings.** Messages list, approval cards rebuilt after restart, Stop / Extend / Send again
-   (with its duplicate warning) / purge, Settings → Messaging (bounded defaults, projects, directions, agent
+6. **Workbench and Settings.** *Entry gate* (the user, 2026-12-02): before purge and Send again are exposed,
+   revisit delivery-state ambiguity (e.g. a prompt claimed at the moment purge settles it shows `failed` though
+   it arrived; documented in `ClaudeChannel.purge`), partial cleanup failures (a delivery's purge that fails
+   after the journal was cleared), and the duplicate-send risk of Send again.
+   Messages list, approval cards rebuilt after restart, Stop / Extend / Send again (with its duplicate warning) /
+   purge, Settings → Messaging (bounded defaults, projects, directions, agent
    access, workbench access: sign out browsers), framed messages in transcripts. *Done when* checked in the
    real app, light and dark.
 7. **Acceptance tests, docs and release.**
