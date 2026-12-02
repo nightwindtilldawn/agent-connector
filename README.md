@@ -207,3 +207,24 @@ The stages, what each depends on and what comes
 after (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are in [docs/roadmap.md](docs/roadmap.md); the
 architecture they build is in [docs/architecture.md](docs/architecture.md); what changed in each version is in
 [CHANGELOG.md](CHANGELOG.md).
+
+### Grok CLI sender participation (Windows, disposable validation only)
+
+The engine supervises an opt-in HTTPS MCP relay on 127.0.0.1:4322. The Grok endpoint exposes `whoami`.
+Set `AGENT_CONNECTOR_GROK_TLS_CERT` and `AGENT_CONNECTOR_GROK_TLS_KEY` on the engine and installer to
+the PEM certificate chain and protected private key. The certificate must cover IP 127.0.0.1. The Grok
+process must trust its issuer. For a private issuer, start Grok with `GROK_EXTRA_CA_BUNDLE` pointing
+to the CA certificate. Protect the CA private key separately. The installation bearer authenticates the
+client to the relay. The Grok session header provides routing evidence.
+
+Use the same data directory and `AGENT_CONNECTOR_RELAY_PORT` for the engine and installer. Run
+`npm run grok:relay -- install` before opening a fresh Grok TUI. For an alternative installation set
+`AGENT_CONNECTOR_GROK_EXE` on the engine to the trusted executable's absolute path. A visible session
+becomes communication-ready only after the engine verifies its runtime evidence and grants access.
+The integration handoff in `docs/grok-cli-integration.md` records the pending live acceptance checks.
+
+Use `npm run grok:relay -- status` to inspect installation. `rotate` replaces the installation bearer,
+`revoke-credential` discards it, and `remove` also removes the managed configuration. A subsequent
+install can provision a fresh credential. Integration and session authorization are managed separately by
+the authenticated M2 workbench access controls. Explicit access revocation ends live grants and persists
+through credential changes, reinstall and restart. Only the workbench restore action lifts it.

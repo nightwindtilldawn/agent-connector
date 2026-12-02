@@ -26,7 +26,7 @@ import type { AgentTools } from "./agent-tools.ts";
 import type { AgentAccess } from "./access.ts";
 import type { Projects } from "./projects.ts";
 import { MAX_PRESENTED_GRANTS, type BindLimiter, type Grants } from "./grants.ts";
-import { isUnavailable, type AgentIntegration, type CallContext, type Integrations, type Refusal, type Unavailable } from "./integration.ts";
+import { toolAllowed, isUnavailable, type AgentIntegration, type CallContext, type Integrations, type Refusal, type Unavailable } from "./integration.ts";
 import { keyMatches } from "./agent-key.ts";
 import type { Messenger } from "./messenger.ts";
 import { meetsTrust, sessionKey, type AgentSessionPrincipal } from "./principal.ts";
@@ -142,7 +142,16 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
     }
 
     if (method === "GET" && path === "/api/v1/agent/tools") {
-      json(res, 200, { tools: tools.list() });
+      const scope = req.headers["x-agent-integration"];
+      const integration = typeof scope === "string" ? integrations.get(scope) : undefined;
+      if (scope !== undefined && !integration?.identity) {
+        json(res, 400, { error: "Unknown tool discovery integration." });
+        return true;
+      }
+      // Pre-bind discovery carries no authority. Legacy relays get only the common catalog.
+      const scopes = integration ? [integration] : integrations.all().filter((i) => i.identity);
+      json(res, 200, { tools: tools.list().filter((t) => scopes.length > 0 && scopes.every((i) => toolAllowed(i, t.name))) });
+
       return true;
     }
 
@@ -226,6 +235,11 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       const grant = grants.pick(presented, relayId, identity.grantContextKey(context));
       if (!grant || grant.integration !== context.integration) {
         json(res, 401, { error: "bind", reason: "No live grant for this session: bind again." });
+        return true;
+      }
+      const principalIntegration = integrations.get(grant.principal.agent);
+      if (!toolAllowed(integration, tool.name) || (principalIntegration && !toolAllowed(principalIntegration, tool.name))) {
+        json(res, 403, { error: "Tool is unavailable for this integration." });
         return true;
       }
       // Three outcomes kept apart: a mismatch revokes; "couldn't tell now" refuses this call only; a match goes on.

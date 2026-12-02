@@ -7,6 +7,7 @@ const home = homedir();
 
 export const config = {
   port: Number(process.env.AGENT_CONNECTOR_PORT ?? 4321),
+  relayPort: Number(process.env.AGENT_CONNECTOR_RELAY_PORT ?? 4322),
   dataDir: process.env.AGENT_CONNECTOR_DATA ?? join(process.env.LOCALAPPDATA ?? home, "agent-connector"),
   claudeHome: process.env.CLAUDE_CONFIG_DIR ?? join(home, ".claude"),
   codexHome: process.env.CODEX_HOME ?? join(home, ".codex"),

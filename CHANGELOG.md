@@ -48,7 +48,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     are refused with the reason.
   - Ledger migration 4: exchanges, participants, the audit log, and when each message was accepted.
 
+- Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
+
 ### Planned
+
+- Grok CLI one-way sending through the shared M4 tools, pending live checks for delivery, reply refusal before budget reservation, and duplicate prevention on retry.
 
 - **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
   the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area

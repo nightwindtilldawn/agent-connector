@@ -33,12 +33,14 @@
     "relay:remove": "node src/relay-install.ts remove",
     "relay:status": "node src/relay-install.ts status",
     "antigravity:remove": "node src/antigravity-install.ts remove",
-    "dsh-plugin:status": "node src/dsh-plugin-install.ts status"
+    "dsh-plugin:status": "node src/dsh-plugin-install.ts status",
+    "grok:relay": "node src/grok-install.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "smol-toml": "1.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -48,6 +50,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "electron": "45.5.0",
+    "selfsigned": "5.5.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   }

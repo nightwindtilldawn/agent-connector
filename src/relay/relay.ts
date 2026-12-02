@@ -101,6 +101,7 @@ export class RelayClient {
         headers: {
           "content-type": "application/json",
           "x-agent-key": engine.key,
+          "x-agent-integration": this.options.client,
           ...(init.grants ? { "x-agent-grants": [...this.grants.values()].reverse().join(",") } : {}),
         },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
@@ -168,17 +169,22 @@ export class RelayClient {
   }
 }
 
-export async function runRelay(options: RelayOptions) {
-  const client = new RelayClient(options);
+export function relayServer(client: RelayClient, context: (meta: Record<string, unknown> | undefined) => Record<string, unknown> | undefined = (meta) => meta) {
   const server = new Server({ name: "agent-connector", version: "0.1.0" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (await client.listTools()) as any }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: (await client.listTools()) as any,
+  }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args, _meta } = request.params as { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
-    const r = await client.call(name, args ?? {}, _meta);
+    const r = await client.call(name, args ?? {}, context(_meta));
     const text = typeof r.result === "string" ? r.result : JSON.stringify(r.result, null, 2);
     return { content: [{ type: "text", text }], isError: !r.ok };
   });
-  await server.connect(new StdioServerTransport());
+  return server;
+}
+
+export async function runRelay(options: RelayOptions) {
+  await relayServer(new RelayClient(options)).connect(new StdioServerTransport());
 }
 
 if (import.meta.main) {

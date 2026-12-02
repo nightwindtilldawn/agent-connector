@@ -9,6 +9,8 @@ import { Requests } from "./requests.ts";
 import { logToFile } from "./log-file.ts";
 import { claude } from "./agents/claude.ts";
 import { codex } from "./agents/codex.ts";
+import { superviseRelay } from "./relay/supervisor.ts";
+import { grokIntegration } from "./messaging/integrations/grok.ts";
 import { grok } from "./agents/grok.ts";
 import { deepseek } from "./agents/deepseek.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
@@ -48,7 +50,9 @@ const deepseekChannel = new ClaudeChannel(dshChannelDir());
 const antigravityChannel = new AntigravityChannel(join(config.dataDir, "antigravity-channel"), 60_000);
 // Agent messaging (Stage 7). The agents that take part, each with the capabilities it has; adding one is a
 // module and a line here (docs/stage-7-design.md §7).
-const integrations = new Integrations().register(claudeIntegration(channel)).register(codexIntegration(db));
+const grokWorkspace = db.prepare("SELECT cwd FROM sessions WHERE key = ? AND agent = 'grok' AND updated_at IS NOT NULL");
+const grokSender = grokIntegration((id) => (grokWorkspace.get("grok:" + id) as { cwd?: string } | undefined)?.cwd);
+const integrations = new Integrations().register(grokSender).register(claudeIntegration(channel)).register(codexIntegration(db));
 const access = new AgentAccess(db);
 const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);
@@ -112,6 +116,8 @@ server.on("error", (error: any) => {
 });
 server.on("listening", () => {
   console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
+  const relay = superviseRelay(config.dataDir, config.relayPort);
+  server.once("close", relay.stop);
   begin();
 });
 
