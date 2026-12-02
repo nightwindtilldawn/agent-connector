@@ -84,6 +84,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   by binds waiting at the same time.
 - A user's revocation or an agent-access reset that lands while a bind is still looking up processes now stops
   that bind from getting a grant.
+- Security (from the review of PR #34): a bind now shares another bind's answer only when its whole context is
+  identical, connection included, and a Claude Code connection that can't be traced to a process is "unavailable"
+  instead of falling back to the session id the caller names. Before, a same-account script binding at the same
+  moment as a real session could receive that session's grant.
+- Process evidence keeps each process's executable path, forgets processes that stopped running by itself (one
+  user of it can no longer clear another's), and strict checks re-verify start times older than 30 s.
 
 ### Changed
 

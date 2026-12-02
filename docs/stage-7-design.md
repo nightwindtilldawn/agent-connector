@@ -200,10 +200,13 @@ type TrustLevel = "routing" | "corroborated" | "verified";   // Stage 7 produces
     milestone 1 showed that would break `/clear`).
     **When corroboration fails** the fallback is narrow (milestone 2, `src/messaging/integrations/claude.ts`):
     when the lookup ran (the connection's process found and the process table read) and found no Claude Code
-    above the caller, the bind is **refused**, whatever the environment names. Only when the lookup itself
-    couldn't run (netstat or the process table failing, no connection to trace) is `CLAUDE_CODE_SESSION_ID`
-    used, at **routing** trust, and only for a session Claude Code's registry shows running; the grant is then
-    anchored to that session's process like a corroborated one, so it ends with the process or a `/clear`.
+    above the caller, the bind is **refused**, whatever the environment names. Where the lookup can run
+    (Windows), it decides: a failed lookup, a connection that traces to no process and an empty process table
+    are `Unavailable` (503), never a reason to use the environment (tightened by the review of PR #34, which
+    showed an untraced connection could otherwise bind as any live session). Only where the lookup can't run at
+    all (no connection to trace; not Windows) is `CLAUDE_CODE_SESSION_ID` used, at **routing** trust, and only
+    for a session Claude Code's registry shows running; the grant is then anchored to that session's process like
+    a corroborated one, so it ends with the process or a `/clear`.
     Before milestone 2 a same-account process that wasn't Claude Code could bind as any Claude Code session id.
   - **Codex: routing (asserted, cross-checked).** One desktop process hosts every thread, so ancestry proves only
     "a Codex process". The thread id comes from each call's `_meta.threadId` (confirmed in milestone 1) and is
@@ -259,10 +262,14 @@ type TrustLevel = "routing" | "corroborated" | "verified";   // Stage 7 produces
   nothing; a refused bind gets HTTP 429 with `Retry-After`. The integration's bucket is what bounds a process that
   keeps naming new relay ids. **There is no per-session rate**: the session isn't known until the resolver runs;
   the per-session level is the grant cap, applied after resolution.
-- **Binding is single-flight and idempotent.** A bind for the same integration, relay and context as one still
-  running joins it (one resolution, one answer, no rate token taken). A bind that resolves to the same session and
-  anchor as the grant the relay holds for that context gets that grant back; anything else replaces it. So
-  binding again never piles grants up, and concurrent first calls of a context don't end each other's grants.
+- **Binding is single-flight and idempotent.** A bind identical to one still running joins it (one resolution,
+  one answer, no rate token taken). Identical means the **whole asserted context**: integration, relay, context
+  key, environment session id, `_meta` and the connection's ports. The answer carries a grant, so a request whose
+  own evidence wasn't checked must never receive it (review of PR #34: joining on relay and context alone let a
+  same-account script receive another session's grant). Binds on different connections don't join; they still
+  share the expensive process reads (`FreshRead`). A bind that resolves to the same session and anchor as the
+  grant the relay holds for that context gets that grant back; anything else replaces it. So binding again never
+  piles grants up, and concurrent first calls of a context don't end each other's grants.
 - **Capacity without churn.** Issuing makes room under each cap (session, relay, integration, global) from
   expired grants first, then from grants unused for 60 s (`GRANT_EVICTABLE_AFTER_MS`) with no call in flight,
   least recently used first. If any cap still has no room, nothing is evicted and the bind is refused (429,
@@ -276,7 +283,9 @@ type TrustLevel = "routing" | "corroborated" | "verified";   // Stage 7 produces
   per-relay cap), and presents them all (`MAX_PRESENTED_GRANTS` = 64, about 3.1 KB, well inside Node's 16 KB header
   limit; tested through the real server). On 429 it waits out `Retry-After` with jitter for up to 10 s in all, then
   reports; on 503 it reports at once; on 401 "bind" it binds once. Grant tokens and the agent key are never
-  logged or put in an answer (tested).
+  logged or put in an answer (tested). At its cap the relay drops the grant it bound longest ago, while the engine
+  evicts the least recently used idle one; past 64 contexts on one relay the two can disagree and cost an extra
+  bind. Accepted for now: 64 contexts per relay is beyond any workload seen.
 - **Process lookups never block the engine.** netstat and the process table run as background child processes,
   one of each at a time (`FreshRead`): concurrent binds share a read, and a bind joins only a read that started
   after it arrived, so a relay that just started is never missing. A lookup that fails or times out is
@@ -302,13 +311,17 @@ type TrustLevel = "routing" | "corroborated" | "verified";   // Stage 7 produces
   process couldn't be checked still shows in the list, but can't act until it's checked.
 - **Process evidence, shared** (`ProcessEvidence` in `src/live.ts`, one instance `processEvidence`). Start times
   of processes, used against pid reuse by the session list, Claude Code's identity and eligibility, and any
-  other integration that anchors to a process (Grok). It caches evidence, never decisions: a start time
-  (re-checked after 10 min), "no such process" (30 s), and, apart from both, a failed lookup (retried after a
+  other integration that anchors to a process (Grok). Each start time comes with the process's executable path
+  (null when Windows won't say), for checks of process identity. It caches evidence, never decisions: a start
+  time (kept 10 min; strict checks, identity and eligibility, ask for one at most 30 s old,
+  `STRICT_EVIDENCE_MS`, which narrows the window in which a reused pid goes unnoticed), "no such process" (30 s;
+  a pid that isn't running is answered at once, without a lookup), and, apart from both, a failed lookup (retried after a
   backoff of 2 s doubling to 30 s, with jitter; never cached as an answer). Lookups don't block the engine
   (asynchronous PowerShell, 5 s timeout), run one at a time (concurrency bounded here, independently of any
   rate limit), take up to 64 pids each, and are single-flight (callers wanting a pid already queued or being
   looked up wait for that lookup). At most 256 pids wait; past that a caller gets `Unavailable` at once. At
-  most 1,024 entries are kept, and a pid is forgotten when it stops running. The session list reads only what's
+  most 1,024 entries are kept. The cache itself forgets pids that stopped running, whoever asked about them, so
+  one consumer can't clear another's evidence (review of PR #34). The session list reads only what's
   known (`claudeProcesses`, never waits); strict checks wait (`claudeSessionsVerified`).
 - **The user's revocations persist.** A session's or a whole integration's access can be revoked from the
   workbench (`POST /api/v1/messaging/access`); the record is a ledger table (`agent_access_revocations`,
@@ -1022,8 +1035,9 @@ user's own instruction; the preamble's wording needs to say both, and milestone 
 Decisions for the user:
 
 1. ~~Claude Code's routing fallback~~: decided 2026-12-02, **narrow it** (§7.2): refuse the bind when the
-   connection's process was found and isn't under Claude Code; use the environment id only when the lookup itself
-   couldn't run, and only for a session that is live.
+   connection's process was found and isn't under Claude Code; use the environment id only when the lookup can't
+   run at all (no connection; not Windows), and only for a session that is live. A lookup that fails or traces
+   nothing is unavailable (tightened after the review of PR #34).
 2. **Registered project folders:** how Settings shows them (milestone 6). Decided 2026-12-02: subfolders count
    (a registered folder contains its subfolders), the deepest boundary wins, nested projects inherit nothing
    (§7.3).
@@ -1162,11 +1176,17 @@ change goes through the Stage 7 branch.
 
 *Process evidence* (`src/live.ts`, `src/messaging/process-tree.ts`):
 
-- `processEvidence` (`ProcessEvidence`): `get(pids)` gives `StartEvidence` per pid (`start` | `none` |
-  `unavailable` with `retryAfterMs`), `peek(pid)` what's known without waiting, `forgetExcept(living)`. Shared,
-  bounded, single-flight; caches evidence, never decisions. An integration that anchors to a process uses it.
-- `connectionOwnerAsync(clientPort, serverPort)`: `pid` | `null` (no owner) | `"unavailable"`;
-  `processTableAsync()`: the table, empty off Windows, `null` when the read failed. Both via `FreshRead`.
+- `processEvidence` (`ProcessEvidence`): `get(pids, maxAgeMs?)` gives `StartEvidence` per pid:
+  `{ kind: "start", start, path }` (start time and executable path, `path` null when Windows won't say) |
+  `{ kind: "none" }` (not running, or not ours to read) | `{ kind: "unavailable", reason, retryAfterMs }`.
+  `peek(pid, maxAgeMs?)` is what's known without waiting. Strict checks pass `STRICT_EVIDENCE_MS` (30 s). The
+  cache forgets dead pids itself; there is no consumer-driven forgetting. Shared, bounded, single-flight; caches
+  evidence, never decisions. An integration that anchors to a process (Grok: start time and `grok.exe` path) uses
+  it rather than its own lookups. `lookUpStartTimesAsync` is the lookup underneath; there is no synchronous one.
+- `connectionOwnerAsync(clientPort, serverPort)`: `pid` | `null` (netstat ran; no process owns the connection) |
+  `"unavailable"` (failed now) | `"unsupported"` (not Windows). `processTableAsync()`: the table, empty off
+  Windows, `null` when the read failed. Both via `FreshRead`. A resolver treats `null`, `"unavailable"` and a
+  failed or empty table as `Unavailable`, never as grounds for an asserted identity.
 
 *Grants, limits and the relay* (`src/messaging/grants.ts`, `src/relay/relay.ts`):
 
@@ -1174,6 +1194,7 @@ change goes through the Stage 7 branch.
   `grants.ts` only. `Grants.issue` returns `IssueResult` (`{ ok: true, grant }` | `{ ok: false, kind: "capacity" |
   "reset", reason, retryAfterMs }`); `Grants.track(grant, work)` marks a call in flight; `Grants.epoch` is taken
   when a bind starts.
+- A bind joins a running one only when its whole asserted context is identical (connection included).
 - The agent API's answers: 200 `{ grant, contextKey, principal }` to a bind; 401 `{ error: "bind" }` (bind
   again, once); 403 (refused: revoked, ineligible, not this session, wrong agent key); 429 with `Retry-After`
   (rate, or `capacity: true`); 503 with `Retry-After` and `unavailable: true` (couldn't check now, or access reset

@@ -110,12 +110,15 @@ const table = new FreshRead(() =>
   ),
 );
 
-/** "unavailable" when the lookup failed now (not: no owner). */
-export type OwnerLookup = number | null | "unavailable";
+/**
+ * The connection's owner: its pid; null when netstat ran and no process owns the connection; "unavailable" when the
+ * lookup failed now; "unsupported" where it can't run at all (not Windows).
+ */
+export type OwnerLookup = number | null | "unavailable" | "unsupported";
 
-/** The connection's owner without blocking: null when no process owns it (or not on Windows), "unavailable" when netstat failed. */
+/** The connection's owner without blocking (see OwnerLookup). */
 export async function connectionOwnerAsync(clientPort: number, serverPort: number): Promise<OwnerLookup> {
-  if (process.platform !== "win32") return null;
+  if (process.platform !== "win32") return "unsupported";
   const out = await netstat.get();
   return out === null ? "unavailable" : ownerFromNetstat(out, clientPort, serverPort);
 }

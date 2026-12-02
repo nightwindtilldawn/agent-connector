@@ -160,11 +160,22 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 400, { error: `No integration ${context.integration} takes agent calls.` });
         return true;
       }
-      // A bind for this relay and context already running: share its answer (one resolution, one grant).
+      // A bind identical to one already running shares its answer. Identical means the whole asserted context,
+      // the connection included: the answer carries a grant, and a request whose own evidence wasn't checked must
+      // never receive one (review of PR #34). Binds from different connections don't join; they still share the
+      // expensive process reads (FreshRead).
       const contextKey = identity.grantContextKey(context);
       const running = bindsInFlight.get(grants) ?? new Map<string, Promise<Answer>>();
       bindsInFlight.set(grants, running);
-      const flightKey = JSON.stringify([integration.id, relayId, contextKey]);
+      const flightKey = JSON.stringify([
+        integration.id,
+        relayId,
+        contextKey,
+        context.envSessionId ?? null,
+        context.meta ?? null,
+        context.connection?.clientPort ?? null,
+        context.connection?.serverPort ?? null,
+      ]);
       const joined = running.get(flightKey);
       if (joined) {
         send(res, json, await joined);

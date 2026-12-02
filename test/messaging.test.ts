@@ -672,12 +672,27 @@ test("Claude Code's fallback is narrow: a caller not under Claude Code is refuse
   const notClaude = claudeIdentity({ owner: () => 777, table: () => parseProcessTable("777 500 node.exe\n500 1 powershell.exe"), sessions: () => running });
   const refused = await notClaude.resolve({ integration: "claude", envSessionId: "s-live", connection });
   assert.ok(!refused.ok && /doesn't run under a Claude Code session/.test(refused.reason));
-  // The lookup couldn't run (no connection; netstat found nothing; the process table unreadable): the environment's
-  // id, only for a session Claude Code's registry shows running, at routing trust, anchored to that process.
+  // Where the lookup can run, it decides: a connection traced to no process, a failed lookup, or an empty process
+  // table is no verdict (unavailable), never a reason to take the environment's id.
+  const noVerdict = [
+    { owner: () => null, table: () => new Map() },
+    { owner: () => "unavailable" as const, table: () => new Map() },
+    { owner: () => 777, table: () => new Map() },
+    { owner: () => 777, table: () => null },
+  ];
+  for (const c of noVerdict) {
+    const r = await claudeIdentity({ owner: c.owner, table: c.table, sessions: () => running }).resolve({
+      integration: "claude",
+      envSessionId: "s-live",
+      connection,
+    });
+    assert.ok(!r.ok && "unavailable" in r && r.unavailable, JSON.stringify(r));
+  }
+  // The lookup can't run (no connection; not on Windows): the environment's id, only for a session Claude Code's
+  // registry shows running, at routing trust, anchored to that process.
   const cases = [
     { owner: () => null, table: () => new Map(), context: { integration: "claude", envSessionId: "s-live" } },
-    { owner: () => null, table: () => new Map(), context: { integration: "claude", envSessionId: "s-live", connection } },
-    { owner: () => 777, table: () => new Map(), context: { integration: "claude", envSessionId: "s-live", connection } },
+    { owner: () => "unsupported" as const, table: () => new Map(), context: { integration: "claude", envSessionId: "s-live", connection } },
   ];
   for (const c of cases) {
     const resolver = claudeIdentity({ owner: c.owner, table: c.table, sessions: () => running });
@@ -1184,7 +1199,7 @@ test("saturated process lookups don't block the engine: other requests and timer
   // Claude Code's resolver with a process table that never answers (a hung PowerShell), and process evidence
   // whose lookups hang with the queue full.
   const hung = new Promise<never>(() => {});
-  const evidence = new ProcessEvidence({ lookUp: () => hung, maxPending: 4 });
+  const evidence = new ProcessEvidence({ lookUp: () => hung, maxPending: 4, isAlive: () => true });
   void evidence.get([1, 2, 3, 4]);
   assert.equal((await evidence.get([5])).get(5)?.kind, "unavailable", "the queue is full: answered at once");
   const claude: AgentIntegration = {
@@ -1257,4 +1272,62 @@ test("the real lookups run in the background: the event loop keeps turning, and 
   assert.equal(await late1, 2, "joined the next read, not the one already running");
   assert.equal(await late2, 2, "and shared it");
   assert.equal(reads, 2);
+});
+
+test("review of PR #34: a concurrent bind never receives another request's grant, and an untraced connection never falls back", async () => {
+  const dataDir = join(root, "flight-data");
+  mkdirSync(dataDir, { recursive: true });
+  const victim = new Map([["victim", { pid: 9136, sessionId: "victim", status: "idle" as const, cwd: "C:\\proj" }]]);
+  // Process 100 runs under the victim's Claude Code (9136); 777 is a same-account script under PowerShell.
+  const table = () => parseProcessTable("100 9136 node.exe\n9136 1 claude.exe\n777 500 node.exe\n500 1 powershell.exe");
+  // Whose connection each bind arrives on, in order of arrival; the first is slow to trace.
+  const owners: Array<number | null> = [];
+  let calls = 0;
+  const owner = async () => {
+    const mine = owners[calls++];
+    if (calls === 1) await new Promise((r) => setTimeout(r, 150));
+    return mine ?? null;
+  };
+  const claude: AgentIntegration = {
+    id: "claude",
+    identity: claudeIdentity({ owner, table, sessions: () => victim }),
+    sessions: claudeSessions(() => victim),
+  };
+  const grants = new Grants();
+  const api = await startAgentApi(new Integrations().register(claude), grants, dataDir);
+  const key = ensureAgentKey(dataDir);
+  const bind = (envSessionId: string) =>
+    fetch(`http://127.0.0.1:${api.port}/api/v1/agent/bind`, {
+      method: "POST",
+      headers: { "x-agent-key": key, "content-type": "application/json" },
+      body: JSON.stringify({ integration: "claude", relayId: "relay-R", envSessionId }),
+    }).then(async (r) => ({ status: r.status, body: (await r.json()) as any }));
+  try {
+    // (a) The victim's own relay binds (slowly); a script binds at the same time with the same relay id.
+    owners.push(100, 777);
+    const legit = bind("victim");
+    await new Promise((r) => setTimeout(r, 30));
+    const attacker = await bind("victim");
+    assert.equal(attacker.status, 403, "the script gets its own answer, not the victim's grant");
+    assert.equal(attacker.body.grant, undefined);
+    const own = await legit;
+    assert.equal(own.status, 200);
+    assert.equal(own.body.principal.trust, "corroborated");
+    // (b) The review's sequence: a bind whose connection traces to no process (reset after sending), joined by
+    // another. The untraced one is unavailable, never the environment fallback; the other is refused on its own.
+    grants.revokeAll();
+    calls = 0;
+    owners.length = 0;
+    owners.push(null, 777);
+    const untraced = bind("victim");
+    await new Promise((r) => setTimeout(r, 30));
+    const joiner = await bind("victim");
+    const first = await untraced;
+    assert.equal(first.status, 503);
+    assert.equal(first.body.unavailable, true);
+    assert.equal(joiner.status, 403);
+    assert.equal(grants.size, 0, "no grant for the victim's session");
+  } finally {
+    api.close();
+  }
 });

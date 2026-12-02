@@ -24,7 +24,7 @@ import { trustOf, type IdentityEvidence } from "../principal.ts";
 export type ClaudeSessionsSource = () => Map<string, ClaudeProcess> | ClaudeSessionsView | Promise<Map<string, ClaudeProcess> | ClaudeSessionsView>;
 
 export interface ClaudeIdentityDeps {
-  /** The connection's owner: null when none, "unavailable" when the lookup failed now. */
+  /** The connection's owner: null when none, "unavailable" when the lookup failed now, "unsupported" off Windows. */
   owner?: (clientPort: number, serverPort: number) => OwnerLookup | Promise<OwnerLookup>;
   /** The process table: empty when it can't be read here (not Windows), null when the read failed now. */
   table?: () => Map<number, ProcessInfo> | null | Promise<Map<number, ProcessInfo> | null>;
@@ -45,6 +45,7 @@ const unavailableSession = (u: { reason: string; retryAfterMs: number }): Unavai
 });
 
 const lookupUnavailable: Unavailable = { ok: false, unavailable: true, reason: "The caller's process couldn't be looked up now.", retryAfterMs: 2000 };
+const untraced: Unavailable = { ok: false, unavailable: true, reason: "The caller's connection couldn't be traced to a process.", retryAfterMs: 2000 };
 
 export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver {
   const owner = deps.owner ?? connectionOwnerAsync;
@@ -56,16 +57,20 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
       const evidence: IdentityEvidence[] = [];
       // Whether the lookup ran: the connection's process was found and the process table read. When it ran, its
       // answer is final (§7.2, narrowed 2026-12-02): a caller not under Claude Code is refused, whatever it names.
+      // Where it can run, it decides: a lookup that failed, and a connection that traces to no process (the caller
+      // closed it, or never was what it claims), are no verdict (503), never a reason to take the environment's
+      // id. The environment counts only where the lookup can't run at all (review of PR #34, 2026-12-02).
       let lookupRan = false;
       let found: ClaudeProcess | undefined;
       if (context.connection) {
         const pid = await owner(context.connection.clientPort, context.connection.serverPort);
-        // A lookup that failed now is no verdict: neither "not under Claude Code" nor a reason to fall back.
         if (pid === "unavailable") return lookupUnavailable;
-        const processes = pid !== null ? await table() : new Map<number, ProcessInfo>();
-        if (processes === null) return lookupUnavailable;
+        if (pid === null) return untraced;
+        const processes = pid !== "unsupported" ? await table() : new Map<number, ProcessInfo>();
+        // Failed, or (with a traced owner) empty: a successful read on Windows is never empty.
+        if (processes === null || (pid !== "unsupported" && processes.size === 0)) return lookupUnavailable;
         const view = await viewOf(sessions);
-        if (pid !== null && processes.size > 0) {
+        if (pid !== "unsupported") {
           lookupRan = true;
           const live = new Map([...view.live.values()].map((p) => [p.pid, p] as const));
           const unchecked = new Map([...view.unavailable.values()].map((u) => [u.pid, u] as const));
