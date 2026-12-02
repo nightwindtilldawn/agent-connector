@@ -8,7 +8,7 @@ import { setSessionAllowed } from "./messaging/session-access.ts";
 
 const begin = "# >>> Agent Connector Grok MCP";
 const end = "# <<< Agent Connector Grok MCP";
-export function manageGrok(action: string, id?: string, home = config.grokHome, dir = config.dataDir, port = config.port) {
+export function manageGrok(action: string, id?: string, home = config.grokHome, dir = config.dataDir, port = config.relayPort) {
   const key = grokKeyFile(dir),
     file = join(home, "config.toml");
   mkdirSync(dir, { recursive: true });

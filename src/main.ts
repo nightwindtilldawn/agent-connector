@@ -9,6 +9,7 @@ import { Requests } from "./requests.ts";
 import { logToFile } from "./log-file.ts";
 import { claude } from "./agents/claude.ts";
 import { codex } from "./agents/codex.ts";
+import { superviseRelay } from "./relay/supervisor.ts";
 import { sessionAllowed } from "./messaging/session-access.ts";
 import { grokIntegration } from "./messaging/integrations/grok.ts";
 import { grok } from "./agents/grok.ts";
@@ -114,6 +115,8 @@ server.on("error", (error: any) => {
 });
 server.on("listening", () => {
   console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
+  const relay = superviseRelay(config.dataDir, config.relayPort);
+  server.once("close", relay.stop);
   begin();
 });
 

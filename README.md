@@ -210,6 +210,8 @@ architecture they build is in [docs/architecture.md](docs/architecture.md); what
 
 ### Grok CLI sender participation (Windows)
 
+The engine supervises a separate HTTP relay process for installed Grok integrations. It listens on 127.0.0.1:4322. Set AGENT_CONNECTOR_RELAY_PORT for both engine and installer to select a different stable port. The engine continues serving other participants if the relay fails and retries the child with bounded backoff.
+
 Run the engine from this checkout, then run `npm run grok:relay -- install` under the same account, data directory and port. Open a new Grok TUI. On the first native `agent_connector__whoami` call, check the returned session ID, workspace and routing trust. Installation configures future sessions. A visible session becomes bound only after the engine accepts its identity. The engine tool registry controls the available operations. This milestone exposes `whoami`; outbound messaging follows the shared Stage 7 authorization and messaging milestones. A sender-only session cannot request a reply.
 
 Use `npm run grok:relay -- status` to inspect installation. Use `rotate` to replace the installation bearer credential, `revoke` to disable its use, or `remove` to revoke and remove the managed Grok configuration block. Explicit `install` restores a revoked installation. Grok reads the credential from a user-profile file. Changes take effect at the server for subsequent requests. If Grok still holds old configuration or credentials, start a fresh session at your convenience.

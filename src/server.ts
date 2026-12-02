@@ -31,7 +31,6 @@ import { antigravityDb } from "./agents/antigravity.ts";
 import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { CodexOutbox } from "./agents/codex-send.ts";
-import { grokHttp } from "./relay/grok-http.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
 import { handleMessagingWorkbench } from "./messaging/workbench-api.ts";
 import { turnChangesOf } from "./turn-changes.ts";
@@ -265,14 +264,12 @@ export function startServer({
     }
   }, 2000).unref();
 
-  const grokMcp = grokHttp(dataDir);
   const server = createServer(async (req, res) => {
     if (!hosts.has(req.headers.host ?? "")) return json(res, 403, { error: "unknown host" });
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
     const method = req.method ?? "GET";
     try {
-      if (path === "/mcp/grok" && messaging) return await grokMcp(req, res, () => readBody(req));
       if (path.startsWith("/api/")) {
         const audience = audienceOf(method, path);
         // Relays use the agent API with their own key and grants; it never accepts the workbench's credentials.
@@ -483,7 +480,6 @@ export function startServer({
         }
       }
 
-      if (path === "/mcp/grok" && messaging) return await grokMcp(req, res, () => readBody(req));
       if (path.startsWith("/api/")) return json(res, 404, { error: "not found" });
 
       // The page and its files; anything else falls back to the page.

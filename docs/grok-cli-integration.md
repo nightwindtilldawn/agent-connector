@@ -123,7 +123,7 @@ be listening when a Grok session starts. Options, for the user to decide:
 | **B.** Host the HTTP transport inside the engine with the SDK | no (revises the decision) | simplest process model; the SDK enters the engine |
 | **C.** A minimal hand-written Streamable HTTP endpoint in the engine | yes, literally | re-implements protocol details the SDK already handles; most risk |
 
-Recommendation: **A**, unless supervising a second process proves fragile, in which case revisit with **B**.
+Decision: **A**. The engine supervises a separate relay on a stable loopback port. The SDK stays inside the relay.
 
 ### 5.2 Identity and eligibility (P)
 
@@ -230,7 +230,7 @@ at once.
 | Phase | Delivers | Depends on | Suggested owner |
 |---|---|---|---|
 | G0 | fix the shared Grok presence check (start time, executable) | nothing | Codex |
-| G1 | HTTP relay transport, installation credential and installer, Grok identity resolver, `whoami` from Grok | PR #34 merged; the user's choice of §5.1 option; milestone 2's grant lifecycle, canonical workspace identity and durable revocation | Codex (transport, resolver, installer); Claude Code (review of shared changes, security review) |
+| G1 | HTTP relay transport, installation credential and installer, Grok identity resolver, `whoami` from Grok | PR #34 merged; the approved §5.1 option A; milestone 2's grant lifecycle, canonical workspace identity and durable revocation | Codex (transport, resolver, installer); Claude Code (review of shared changes, security review) |
 | G2 | sending from Grok; the return-channel guard | milestones 3–4 (`send_message`, guards, limiters) | Claude Code (guard, in the core); Codex (Grok live tests) |
 | G3 | live acceptance (§7) | G1–G2 | Codex runs; Claude Code reviews |
 
@@ -264,14 +264,14 @@ capability, not a level.
 
 | Conflict | Where | Status |
 |---|---|---|
-| HTTP hosting vs "SDK in the relay only" | stage-7-design §4 | for the user (§5.1) |
+| HTTP hosting vs "SDK in the relay only" | stage-7-design §4 | option A approved (§5.1) |
 | "Grok Build" naming | Grok's docs vs the user's distinction | for the user (§2) |
 | Grok CLI version: stage-7-design §5 checked 1.0.92; investigation used 1.0.98 | stage-7-design §5 | noted; §5's table describes 1.0.92 |
 | The return-channel rule is new for every sender | stage-7-design §7.5 | approved; built in the core in milestone 3 (PR #36), contract in stage-7-design §15 |
 
 ## 11. Next actions
 
-1. **User:** choose the §5.1 hosting option; confirm what "Grok Build" means; merge PR #34 when its live check is
+1. **User:** confirm what "Grok Build" means; merge PR #34 when its live check is
    done.
 2. **Codex:** G0 (presence check), on `codex/grok-sender` after rebasing; add automated tests for E8.
 3. **Claude Code:** milestone 2's remaining work (grant lifecycle, canonical workspace identity, durable

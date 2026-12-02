@@ -42,3 +42,37 @@ export function grokHttp(dir: string) {
     await transport.handleRequest(req, res, payload);
   };
 }
+
+if (import.meta.main) {
+  if (!process.send) throw new Error("The engine supervises the HTTP relay.");
+  process.once("disconnect", () => process.exit(0));
+  const { createServer } = await import("node:http");
+  const { config } = await import("../config.ts");
+  const handle = grokHttp(config.dataDir);
+  const server = createServer(async (req, res) => {
+    if (req.headers.host !== `127.0.0.1:${config.relayPort}`) {
+      res.writeHead(403).end();
+      return;
+    }
+    if (req.url !== "/mcp/grok") {
+      res.writeHead(404).end();
+      return;
+    }
+    try {
+      await handle(req, res, async () => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 1024 * 1024) throw new RangeError("Body too large");
+          chunks.push(chunk);
+        }
+        return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      });
+    } catch (err) {
+      if (!res.headersSent) res.writeHead(err instanceof RangeError ? 413 : err instanceof SyntaxError ? 400 : 500);
+      res.end();
+    }
+  });
+  server.listen(config.relayPort, "127.0.0.1", () => process.send?.("ready"));
+}
