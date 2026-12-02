@@ -19,6 +19,7 @@ import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversation, listSessions, summary } from "./queries.ts";
 import type { SessionView } from "./api-types.ts";
+import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
 import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
@@ -312,7 +313,12 @@ export function startServer({
 
       // --- reading ---
       if (method === "GET") {
-        if (messaging && path === "/api/v1/messages" && (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))) return;
+        if (
+          messaging &&
+          (path === "/api/v1/messages" || path === "/api/v1/messages/held") &&
+          (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))
+        )
+          return;
         if (path === "/api/sessions") {
           return json(res, 200, withStops(listSessions(db, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable)));
         }
@@ -431,6 +437,8 @@ export function startServer({
           return json(res, 200, { ok: true });
         }
         if (messaging && path === "/api/v1/dev/messages" && (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))) return;
+        // The user's decision on a held message (first contact): workbench credential only (the default).
+        if (messaging && HELD_DECISION.test(path) && (await handleAgentApi(req, res, path, method, { ...messaging, readBody, json }))) return;
         const stop = /^\/api\/v1\/sessions\/([^/]+)\/stop$/.exec(path);
         if (stop && messaging) {
           const key = decodeURIComponent(stop[1]);

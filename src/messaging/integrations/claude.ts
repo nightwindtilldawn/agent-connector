@@ -170,6 +170,8 @@ export function claudeDelivery(channel: ClaudeChannel): Delivery {
     purge(ids) {
       channel.purge(ids);
     },
+    // Claude Code names a plugin's MCP tools mcp__plugin_<plugin>_<server>__<tool>.
+    replyTool: "mcp__plugin_agent-connector_agent-connector__send_message",
   };
 }
 
@@ -191,6 +193,7 @@ export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
 
 export const claudeIntegration = (channel: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
+  name: "Claude Code",
   identity: claudeIdentity(deps),
   sessions: claudeSessions(deps?.sessions),
   delivery: claudeDelivery(channel),

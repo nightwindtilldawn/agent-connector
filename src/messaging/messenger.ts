@@ -425,13 +425,16 @@ export class Messenger extends EventEmitter {
         this.settle(message.id, "failed", { reason: `${message.to.agent} sessions can't receive messages.`, from: ["accepted"] });
         return;
       }
+      const sender = message.from.kind === "agent-session" ? this.integrations.get(message.from.agent) : undefined;
       const framed = frame({
         id: message.id,
-        fromAgent: framing.fromAgentName ?? (message.from.kind === "agent-session" ? message.from.agent : "the user"),
+        fromAgent: framing.fromAgentName ?? (message.from.kind === "agent-session" ? (sender?.name ?? message.from.agent) : "the user"),
         fromTitle: framing.fromTitle,
         replyTo: message.replyTo,
         text: message.text ?? "",
-        replyTool: message.requireReply ? "send_message" : undefined,
+        replyTool: message.requireReply ? (delivery.replyTool ?? "send_message") : undefined,
+        // An agent with no delivery can't be answered; the user (through the workbench) isn't answered by message.
+        senderCanReceive: message.from.kind === "agent-session" ? Boolean(sender?.delivery) : undefined,
       });
       let result: DispatchResult;
       try {

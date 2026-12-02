@@ -97,6 +97,8 @@ export interface Delivery {
   dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false }): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
+  /** How this client names Agent Connector's send_message tool, for the reply line (§7.10); default "send_message". */
+  replyTool?: string;
   /** For a delivery that keeps prompt files: removes its copies of these messages' text (the user's purge, §7.9). */
   purge?(messageIds: string[]): void;
 }
@@ -122,6 +124,8 @@ export interface StopStatus {
 
 export interface AgentIntegration {
   id: string;
+  /** The agent as the user knows it ("Codex"), shown to recipients; defaults to the id. */
+  name?: string;
   identity?: IdentityResolver;
   sessions?: SessionSource;
   delivery?: Delivery;

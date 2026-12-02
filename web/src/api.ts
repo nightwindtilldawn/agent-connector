@@ -1,6 +1,14 @@
-import type { Decision, RequestView as PendingRequest, SessionView as Session, TokenTotals } from "../../src/api-types.ts";
+import type { Decision, HeldMessageView as HeldMessage, RequestView as PendingRequest, SessionView as Session, TokenTotals } from "../../src/api-types.ts";
 import type { Stats } from "./statsModel.ts";
-export type { Decision, LiveState, Question, RequestView as PendingRequest, SessionView as Session, TokenTotals } from "../../src/api-types.ts";
+export type {
+  Decision,
+  HeldMessageView as HeldMessage,
+  LiveState,
+  Question,
+  RequestView as PendingRequest,
+  SessionView as Session,
+  TokenTotals,
+} from "../../src/api-types.ts";
 
 export interface Summary {
   since: number;
@@ -180,6 +188,10 @@ export const api = {
   conversation: (key: string, signal?: AbortSignal) => get<ConversationItem[]>(`/api/sessions/${encodeURIComponent(key)}/conversation`, signal),
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
+  /** Messages between agents waiting for the user's first-contact approval. */
+  held: () => get<HeldMessage[]>("/api/v1/messages/held"),
+  decideHeld: (id: string, choice: "approve" | "decline") =>
+    post<{ id: string | null; state: string; reason?: string }>(`/api/v1/messages/${id}/${choice}`, {}),
   reply: (key: string, text: string) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, { text }),
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),

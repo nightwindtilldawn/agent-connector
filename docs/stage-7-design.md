@@ -903,7 +903,7 @@ machine; committed / merged = in git on a branch / on `main`):
 | 1. Harness verification | implemented, tested, **verified live**, merged (PR #33, `8201878`) |
 | 2. Agent API, binding and grants, credentials, projects, session view | **done**: workbench authentication, grant lifecycle and the approved limits, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, shared process evidence, canonical project identity, projects, directions, pairs and the session view. Implemented, tested, independently reviewed (its blocker and contract findings fixed, re-review clean), checked live (`whoami` from Claude Code and Codex after an app restart), merged (PR #34, `67bf3c7`) and released in **0.4.2** (2026-12-02) |
 | 3. Messaging core | **done**: implemented, tested (`test/messaging-core.test.ts`: the automated §12 core cases, review regressions, boundaries and privacy), independently reviewed in three rounds with every finding fixed, merged (PR #36, `87cace7`, 2026-12-02). Not released (Unreleased, for 0.5.0). Workbench routes for policy, exchanges and purge come with milestone 6 |
-| 4. Tools | not started (`whoami` exists) |
+| 4. Tools | implemented and tested on `stage7-m4` (`src/messaging/messaging-tools.ts`, framing, held-message routes and card); not yet checked live, reviewed or merged |
 | 5. Registry refactor | not started (the `interrupt` capability is already on the registry) |
 | 6. Workbench and Settings | not started |
 | 7. Acceptance tests, docs and release | not started |

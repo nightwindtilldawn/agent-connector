@@ -132,6 +132,9 @@ async function bindOnce(deps: AgentApiDeps, integration: AgentIntegration, conte
 }
 
 /** Handles the agent API and milestone 1's workbench routes; false when the path isn't one of them. */
+/** POST /api/v1/messages/<id>/approve | decline: the user's decision on a held message. */
+export const HELD_DECISION = /^\/api\/v1\/messages\/(m-[0-9a-f]{12})\/(approve|decline)$/;
+
 export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, path: string, method: string, deps: AgentApiDeps): Promise<boolean> {
   const { integrations, grants, tools, messenger, json } = deps;
 
@@ -285,6 +288,34 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
 
   if (method === "GET" && path === "/api/v1/messages") {
     json(res, 200, messenger.journal.recent(100));
+    return true;
+  }
+
+  // First-contact approval, the minimum milestone 4 needs (§15): the held messages, and the user's decision on one.
+  // Workbench routes (default-deny): no agent, hook or relay credential reaches them.
+  if (method === "GET" && path === "/api/v1/messages/held") {
+    const nameOf = (agent: string) => deps.integrations.get(agent)?.name ?? agent;
+    json(
+      res,
+      200,
+      messenger.journal.held().map((m) => ({
+        id: m.id,
+        from: m.from.kind === "agent-session" ? { agent: m.from.agent, agentName: nameOf(m.from.agent), sessionId: m.from.sessionId } : { kind: m.from.kind },
+        to: { agent: m.to.agent, agentName: nameOf(m.to.agent), sessionId: m.to.sessionId },
+        text: m.text,
+        reason: m.reason,
+        requireReply: m.requireReply,
+        createdAt: m.createdAt,
+        expiresAt: m.expiresAt,
+      })),
+    );
+    return true;
+  }
+  const decision = HELD_DECISION.exec(path);
+  if (method === "POST" && decision) {
+    const result = decision[2] === "approve" ? await messenger.approve(decision[1]) : messenger.decline(decision[1]);
+    if (result.unavailable) res.setHeader("Retry-After", String(Math.max(1, Math.ceil((result.retryAfterMs ?? 1000) / 1000))));
+    json(res, result.unavailable ? 503 : result.id ? 200 : 404, result);
     return true;
   }
 
