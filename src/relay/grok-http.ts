@@ -33,7 +33,7 @@ export function grokHttp(dir: string) {
       res.writeHead(403).end();
       return;
     }
-    const server = relayServer(client, () => ({ grokSessionId: id }));
+    const server = relayServer(client, () => ({ grokSessionId: id }), new Set(["whoami"]));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.once("close", () => {
       void server.close().catch(() => {});
@@ -46,10 +46,11 @@ export function grokHttp(dir: string) {
 if (import.meta.main) {
   if (!process.send) throw new Error("The engine supervises the HTTP relay.");
   process.once("disconnect", () => process.exit(0));
-  const { createServer } = await import("node:http");
+  const { createServer } = await import("node:https");
+  const { grokTls } = await import("./grok-tls.ts");
   const { config } = await import("../config.ts");
   const handle = grokHttp(config.dataDir);
-  const server = createServer(async (req, res) => {
+  const server = createServer(grokTls(), async (req, res) => {
     if (req.headers.host !== `127.0.0.1:${config.relayPort}`) {
       res.writeHead(403).end();
       return;

@@ -168,11 +168,12 @@ export class RelayClient {
   }
 }
 
-export function relayServer(client: RelayClient, context: (meta: Record<string, unknown> | undefined) => Record<string, unknown> | undefined = (meta) => meta) {
+export function relayServer(client: RelayClient, context: (meta: Record<string, unknown> | undefined) => Record<string, unknown> | undefined = (meta) => meta, exposed?: ReadonlySet<string>) {
   const server = new Server({ name: "agent-connector", version: "0.1.0" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (await client.listTools()) as any }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (await client.listTools()).filter(tool => !exposed || exposed.has(tool.name)) as any }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args, _meta } = request.params as { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
+    if (exposed && !exposed.has(name)) return {content:[{type:"text",text:"Tool is unavailable on this transport."}],isError:true};
     const r = await client.call(name, args ?? {}, context(_meta));
     const text = typeof r.result === "string" ? r.result : JSON.stringify(r.result, null, 2);
     return { content: [{ type: "text", text }], isError: !r.ok };

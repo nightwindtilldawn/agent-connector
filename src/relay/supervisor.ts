@@ -10,7 +10,7 @@ export function superviseRelay(dir: string, port: number) {
   let retryAt = 0;
   let delay = 1000;
   function reconcile() {
-    if (!readSecret(join(dir, "grok-mcp-key"))) {
+    if (!readSecret(join(dir, "grok-mcp-tls-key"))) {
       child?.kill();
       return;
     }

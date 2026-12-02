@@ -126,18 +126,15 @@ test("the conversation joins streamed chunks and keeps tool calls between them",
   );
 });
 
-test("open sessions come from active_sessions.json, the turn from the updates", async () => {
+test("open sessions come from active_sessions.json, the turn from the updates", () => {
   writeFileSync(
     join(root, "grok", "active_sessions.json"),
     JSON.stringify([
-      { session_id: ID, pid: process.pid, cwd: root, opened_at: new Date(1000).toISOString() },
+      { session_id: ID, pid: process.pid },
       { session_id: "gone", pid: 2 ** 22 + 12345 },
     ]),
   );
-  assert.ok((await grokOpenSessions()).has(ID));
-  assert.deepEqual([...(await grokOpenSessions(undefined, async () => new Map([[process.pid, 900]])))], [ID]);
-  assert.equal((await grokOpenSessions(undefined, async () => new Map([[process.pid, 1001]]))).size, 0);
-  assert.equal((await grokOpenSessions(undefined, async () => new Map())).size, 0);
+  assert.deepEqual([...grokOpenSessions()], [ID]);
   assert.equal(grokTurnOpen(updates), false);
   appendFileSync(updates, userMsg("one more", "p3") + "\n");
   assert.equal(grokTurnOpen(updates), true);

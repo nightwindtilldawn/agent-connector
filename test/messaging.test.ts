@@ -20,12 +20,6 @@ import { Integrations, type AgentIntegration } from "../src/messaging/integratio
 import { Messenger } from "../src/messaging/messenger.ts";
 import { AgentTools, whoamiTool } from "../src/messaging/agent-tools.ts";
 import { handleAgentApi } from "../src/messaging/agent-api.ts";
-import { sessionAllowed } from "../src/messaging/session-access.ts";
-import { grokIntegration, grokKeyFile } from "../src/messaging/integrations/grok.ts";
-import { superviseRelay } from "../src/relay/supervisor.ts";
-import { once } from "node:events";
-import { manageGrok } from "../src/grok-install.ts";
-import { readSecret } from "../src/secret-file.ts";
 import { ensureAgentKey, keyMatches, rotateAgentKey } from "../src/messaging/agent-key.ts";
 import { claudeDelivery, claudeIdentity, claudeSessions } from "../src/messaging/integrations/claude.ts";
 import { codexDelivery, codexIdentity, logHasClientId, threadFromMeta } from "../src/messaging/integrations/codex.ts";
@@ -741,10 +735,6 @@ function startAgentApi(integrations: Integrations, grants: Grants, dataDir: stri
         agentKey: () => key,
         readBody,
         json,
-      }).catch((error) => {
-        // Match the production HTTP boundary for an unavailable evidence provider.
-        json(res, 500, { error: String(error) });
-        return true;
       }))
     )
       json(res, 404, {});
@@ -994,7 +984,6 @@ test("saturation past 64 contexts: refused with Retry-After, no active grant evi
     assert.ok((await relay.call("whoami", {}, { sid: "late" })).ok);
     assert.equal(grants.size, 64);
   } finally {
-    relay.stop();
     api.close();
   }
 });
@@ -1217,5 +1206,146 @@ test("review of PR #34: a concurrent bind never receives another request's grant
     assert.equal(grants.size, 0, "no grant for the victim's session");
   } finally {
     api.close();
+  }
+});
+
+test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and respect durable denials", async (t) => {
+  const home = join(root, "grok"),
+    dir = join(root, "grok-relay");
+  const a = "aaaaaaaa-0000-4000-8000-000000000001",
+    b = "bbbbbbbb-0000-4000-8000-000000000002";
+  const dirs = [join(home, "A"), join(home, "B")];
+  for (const cwd of dirs) mkdirSync(cwd, { recursive: true });
+  const rows = [a, b].map((id, i) => ({ session_id: id, cwd: dirs[i], pid: i + 10, opened_at: new Date(1000).toISOString() }));
+  const registry = join(home, "active_sessions.json");
+  writeFileSync(registry, JSON.stringify(rows));
+  const integration = grokIntegration(
+    (id) => rows.find((row) => row.session_id === id)?.cwd,
+    home,
+    new ProcessEvidence({isAlive:()=>true,lookUp:async(pids)=>{
+      await new Promise(done=>setTimeout(done,75));
+      return new Map(pids.map(pid=>[pid,{start:"116444736005000000",path:process.execPath}]));
+    }}),()=>realpathSync.native(process.execPath),
+  );
+  const grants = new Grants();
+  const issues = t.mock.method(grants, "issue");
+  const integrations = new Integrations().register(integration);
+  const db=openDb(join(dir,"ledger.db"));
+  t.after(()=>db.close());
+  const ca=await setupGrokTls(t,dir);
+  const api = await startAgentApi(integrations, grants, dir, {access:new AgentAccess(db)});
+  const reservation = createServer();
+  reservation.listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const relayPort = (reservation.address() as { port: number }).port;
+  await new Promise<void>((resolve) => reservation.close(() => resolve()));
+  const manage = (action: string, id?: string) => manageGrok(action, id, home, dir, relayPort);
+  manage("install");
+  const relay = superviseRelay(dir, relayPort);
+  const key = () => readSecret(grokKeyFile(dir))!;
+  const initial = key();
+  async function call(id: string, token = key(), name="whoami") {
+    const r=await new Promise<{status:number;body:string}>((resolve,reject)=>{
+      const req=request(`https://127.0.0.1:${relayPort}/mcp/grok`,{ca,method:"POST",headers:{Authorization:"Bearer "+token,"content-type":"application/json",Accept:"application/json, text/event-stream","x-mcp-session-id":id}},res=>{
+        let body="";res.on("data",chunk=>body+=chunk);res.on("end",()=>resolve({status:res.statusCode!,body}));
+      });
+      req.on("error",reject);
+      req.end(JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:{},_meta:{grokSessionId:b}}}));
+    });
+    if(r.status!==200) return {status:r.status};
+    const result=JSON.parse(r.body).result;
+    return { status: r.status, principal: result.isError ? null : JSON.parse(result.content[0].text) };
+  }
+  try {
+    const [pid] = await once(relay.events, "ready", { signal: AbortSignal.timeout(10000) });
+    const replacement = once(relay.events, "ready", { signal: AbortSignal.timeout(15000) });
+    process.kill(pid);
+    const [newPid] = await replacement;
+    assert.notEqual(newPid, pid);
+    const url = `https://127.0.0.1:${relayPort}/mcp/grok`;
+    for (const headers of [
+      { host: "localhost.invalid", Authorization: "Bearer " + initial },
+      { origin: "https://elsewhere.invalid", Authorization: "Bearer " + initial },
+      {},
+    ]) {
+      const status = await new Promise<number | undefined>((resolve, reject) => {
+        const req = request(url, { ca, method: "POST", headers }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+        req.once("error", reject);
+        req.end();
+      });
+      assert.equal(status, 403);
+    }
+    await assert.rejects(fetch(url), /fetch failed/);
+    assert.equal((await call(a,initial,"send_message")).principal,null);
+    const pathStatus=await new Promise(resolve=>request(new URL("/api/v1/agent/tools",url),{ca},res=>{res.resume();resolve(res.statusCode)}).end());
+    assert.equal(pathStatus,404);
+    const [one, two] = await Promise.all([call(a), call(b)]);
+    assert.equal(one.principal.sessionId, a);
+    assert.equal(two.principal.sessionId, b);
+    assert.equal(one.principal.trust, "routing");
+    assert.equal(two.principal.workspace, realpathSync.native(dirs[1]));
+    const issuedBeforeBurst = issues.mock.callCount();
+    const burst = await Promise.all(Array.from({ length: 12 }, (_, i) => call(i % 2 ? a : b)));
+    for (const [i, result] of burst.entries()) assert.equal(result.principal.sessionId, i % 2 ? a : b);
+    writeFileSync(registry, "[");
+    assert.equal((await call(a)).principal, null);
+    writeFileSync(registry, JSON.stringify(rows));
+    assert.equal((await call(a)).principal.sessionId, a);
+    assert.equal(issues.mock.callCount(), issuedBeforeBurst);
+    grants.revokeAll();
+    assert.equal((await call(a)).principal.sessionId, a);
+    manage("deny-session", a);
+    assert.equal((await call(a)).principal, null);
+    assert.equal((await call(a)).principal, null);
+    assert.equal((await call(b)).principal.sessionId, b);
+    manage("allow-session", a);
+    assert.equal((await call(a)).principal.sessionId, a);
+    manage("rotate");
+    assert.equal((await call(a, initial)).status, 403);
+    assert.equal((await call(a)).principal.sessionId, a);
+    writeFileSync(registry, JSON.stringify([rows[1]]));
+    assert.equal((await call(a)).principal, null);
+    const rotated = key();
+    manage("revoke");
+    assert.equal((await call(b, rotated)).status, 403);
+    assert.throws(() => manage("rotate"));
+    manage("remove");
+    assert.equal(manage("status"), "not installed");
+  } finally {
+    relay.stop();
+    api.close();
+  }
+});
+
+test("a lost relay response retries with the same sender context and idempotency key", async () => {
+  const dir = join(root, "retry-data");
+  mkdirSync(dir);
+  ensureAgentKey(dir);
+  const bodies: Array<{ idempotencyKey: string; meta: { grokSessionId: string } }> = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    bodies.push(JSON.parse(body));
+    if (bodies.length === 1) {
+      req.socket.destroy();
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result: "original" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    writeFileSync(join(dir, "server.json"), JSON.stringify({ pid: process.pid, port: (server.address() as { port: number }).port }));
+    const relay = new RelayClient({ client: "grok" }, { AGENT_CONNECTOR_DATA: dir });
+    const result = await relay.call("whoami", {}, { grokSessionId: "session-A" });
+    assert.deepEqual(result, { ok: true, result: "original" });
+    assert.equal(bodies.length, 2);
+    assert.ok(bodies[0].idempotencyKey);
+    assert.deepEqual(bodies[0], bodies[1]);
+    assert.equal(bodies[1].meta.grokSessionId, "session-A");
+  } finally {
+    server.close();
   }
 });

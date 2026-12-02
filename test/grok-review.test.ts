@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
+import { ProcessEvidence } from "../src/live.ts";
+import { setupGrokTls } from "./grok-tls-fixture.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { manageGrok } from "../src/grok-install.ts";
-import { grokExecutable, grokProcessStarts } from "../src/agents/grok-presence.ts";
+import { grokExecutable } from "../src/agents/grok-presence.ts";
 import { grokIntegration } from "../src/messaging/integrations/grok.ts";
 
-test("Grok installer preserves existing TOML, handles interrupted installer locks and rejects ambiguous ownership", (t) => {
+test("Grok installer preserves existing TOML, handles interrupted installer locks and rejects ambiguous ownership", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "grok-installer-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home");
@@ -24,18 +26,19 @@ test("Grok installer preserves existing TOML, handles interrupted installer lock
     writeFileSync(file, toml);
     assert.throws(() => run("install"));
     assert.equal(readFileSync(file, "utf8"), toml);
-    assert.equal(existsSync(join(dir, "grok-mcp-key")), false);
+    assert.equal(existsSync(join(dir, "grok-mcp-tls-key")), false);
   }
   const original = "[user]\r\nname = 'test'\r\n";
   writeFileSync(file, original);
   writeFileSync(join(dir, "grok-install.lock"), "");
   for (const port of [NaN, 0, -1, 65536, 1.5]) assert.throws(() => run("install", port));
+  await setupGrokTls(t,dir);
   run("install");
   assert.equal(readFileSync(file + ".agent-connector-backup", "utf8"), original);
   const installed = readFileSync(file, "utf8");
   writeFileSync(file, installed.replace("# <<<", "user_setting = 1\n# <<<"));
   assert.throws(() => run("remove"));
-  assert.ok(existsSync(join(dir, "grok-mcp-key")));
+  assert.ok(existsSync(join(dir, "grok-mcp-tls-key")));
   writeFileSync(file, installed);
   run("remove");
   assert.equal(readFileSync(file, "utf8"), original);
@@ -46,8 +49,8 @@ test("bounded slow process checks serve twelve independent Grok sessions and ret
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const exe = join(dir, "grok.exe");
   writeFileSync(exe, "");
-  assert.equal(grokExecutable(exe), realpathSync.native(exe).toLowerCase());
-  assert.equal(grokExecutable("", dir), realpathSync.native(exe).toLowerCase());
+  assert.equal(grokExecutable(exe), realpathSync.native(exe));
+  assert.equal(grokExecutable("", dir), realpathSync.native(exe));
   const rows = Array.from({ length: 12 }, (_, i) => ({
     pid: i + 1,
     session_id: "aaaaaaaa-0000-4000-8000-" + String(i).padStart(12, "0"),
@@ -62,20 +65,20 @@ test("bounded slow process checks serve twelve independent Grok sessions and ret
   const identity = grokIntegration(
     () => (indexed ? dir : undefined),
     dir,
-    async () => {
+    new ProcessEvidence({isAlive:()=>true, lookUp:async(pids) => {
       calls++;
       peak = Math.max(peak, ++active);
       await new Promise((done) => setTimeout(done, 200));
       active--;
-      return 500;
-    },
+      return new Map(pids.map(pid=>[pid,{start:"116444736005000000",path:exe}]));
+    }}), ()=>exe,
   ).identity!;
   const contexts = rows.map((row) => ({ integration: "grok", meta: { grokSessionId: row.session_id } }));
-  await assert.rejects(identity.resolve(contexts[0]), /Retry/);
+  assert.ok("unavailable" in await identity.resolve(contexts[0]));
   indexed = true;
   const resolved = await Promise.all(contexts.map((c) => identity.resolve(c)));
-  assert.equal(peak, 4);
-  assert.equal(calls, 13);
+  assert.equal(peak, 1);
+  assert.ok(calls < 12);
   await Promise.all(
     resolved.map(async (r, i) => {
       assert.ok(r.ok);
@@ -91,8 +94,10 @@ test("Windows process evidence checks the running image against the configured e
     else process.env.AGENT_CONNECTOR_GROK_EXE = original;
   });
   process.env.AGENT_CONNECTOR_GROK_EXE = process.execPath;
-  const starts = await grokProcessStarts([process.pid], "");
-  assert.ok(starts.get(process.pid));
+  const shared = new ProcessEvidence();
+  const processInfo = (await shared.get([process.pid])).get(process.pid);
+  assert.ok(processInfo?.kind === "start" && processInfo.path);
+  assert.equal(realpathSync.native(processInfo.path),grokExecutable());
   process.env.AGENT_CONNECTOR_GROK_EXE = process.env.ComSpec;
-  assert.equal((await grokProcessStarts([process.pid], "")).size, 0);
+  assert.notEqual(realpathSync.native(processInfo.path),grokExecutable());
 });

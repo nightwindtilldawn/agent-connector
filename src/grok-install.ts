@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, copyFileSync, constants } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, copyFileSync, readdirSync, constants } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { parse } from "smol-toml";
 import { isDeepStrictEqual } from "node:util";
@@ -8,7 +8,9 @@ import { config } from "./config.ts";
 import { readSecret, rotateSecret } from "./secret-file.ts";
 import { grokKeyFile, grokSessionId } from "./messaging/integrations/grok.ts";
 
-import { setSessionAllowed } from "./messaging/session-access.ts";
+import { AgentAccess } from "./messaging/access.ts";
+import { openDb } from "./db.ts";
+import { grokTls } from "./relay/grok-tls.ts";
 
 const begin = "# >>> Agent Connector Grok MCP";
 const end = "# <<< Agent Connector Grok MCP";
@@ -25,11 +27,18 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
     lock.exec("BEGIN IMMEDIATE");
     if (action === "deny-session" || action === "allow-session") {
       if (!id || !grokSessionId.test(id)) throw Error("Invalid Grok session ID");
-      setSessionAllowed(dir, "grok:" + id, action === "allow-session");
+      const db = openDb(join(dir,"ledger.db"));
+      try {
+        const access = new AgentAccess(db);
+        const subject = {kind:"session" as const, agent:"grok", sessionId:id};
+        if(action === "allow-session") access.restore(subject);
+        else access.revoke(subject);
+      } finally { db.close(); }
       return;
     }
     if (action === "revoke") {
       rmSync(key, { force: true });
+      rmSync(join(dir,"grok-mcp-key"), {force:true});
       return;
     }
     mkdirSync(home, { recursive: true });
@@ -40,7 +49,7 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
     const block = [
       begin,
       "[mcp_servers.agent_connector]",
-      `url = "http://127.0.0.1:${port}/mcp/grok"`,
+      `url = "https://127.0.0.1:${port}/mcp/grok"`,
       `bearer_token_file = ${JSON.stringify(key)}`,
       'headers = { "x-mcp-session-id" = "{{session_id}}" }',
       end,
@@ -53,12 +62,16 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
     const stop = markers[1]?.index ?? -1;
     const base = pos < 0 ? current : current.slice(0, pos) + current.slice(stop + end.length).replace(/^\r?\n/, "");
     const unmanaged = parse(base);
+    let legacy = false;
+    const oldKey=join(dir,"grok-mcp-key");
     if (pos >= 0) {
       const owned = parsed.mcp_servers as Record<string, unknown> | undefined;
       const entry = owned?.agent_connector as Record<string, unknown> | undefined;
-      if (!entry || entry.bearer_token_file !== key || typeof entry.url !== "string" || !/^http:\/\/127\.0\.0\.1:\d+\/mcp\/grok$/.test(entry.url))
+      legacy=entry?.bearer_token_file === oldKey && typeof entry.url === "string" && entry.url.startsWith("http://");
+      if (!entry || entry.bearer_token_file !== (legacy?oldKey:key) || typeof entry.url !== "string" || !/^https?:\/\/127\.0\.0\.1:\d+\/mcp\/grok$/.test(entry.url))
         throw Error("Unrecognized managed Grok configuration");
-      const expected = block.replace(`http://127.0.0.1:${port}/mcp/grok`, entry.url);
+      if(!legacy && !entry.url.startsWith("https://")) throw Error("Unsafe Grok credential URL");
+      const expected = block.replace(JSON.stringify(key),JSON.stringify(legacy?oldKey:key)).replace(`https://127.0.0.1:${port}/mcp/grok`, entry.url);
       if (current.slice(pos, stop + end.length).replace(/\r\n/g, "\n") !== expected) throw Error("Edited managed Grok configuration");
       const rebuilt = parse(base + "\n" + expected);
       if (!isDeepStrictEqual(rebuilt, parsed)) throw Error("Removal would affect unrelated TOML settings");
@@ -68,9 +81,9 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
       if (!servers || typeof servers !== "object" || Array.isArray(servers) || servers instanceof Date) throw Error("Expected mcp_servers to be a TOML table");
       if (Object.hasOwn(servers, "agent_connector")) throw Error("Unmanaged MCP entry already exists");
     }
-    if (action === "status") return pos < 0 ? "not installed" : readSecret(key) ? "installed; each session must bind" : "revoked";
+    if (action === "status") return legacy ? "legacy HTTP installation; upgrade required" : pos < 0 ? "not installed" : readSecret(key) ? "installed; each session must bind" : "revoked";
     if (action === "rotate") {
-      if (pos < 0 || !readSecret(key)) throw Error("Install explicitly before rotating");
+      if (legacy || pos < 0 || !readSecret(key)) throw Error("Install explicitly before rotating");
       rotateSecret(key);
       return;
     }
@@ -78,6 +91,11 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
     if (action === "remove" && pos < 0) {
       rmSync(key, { force: true });
       return;
+    }
+    if (action === "install") {
+      grokTls();
+      const markers = join(dir,"revoked-sessions");
+      if(existsSync(markers) && readdirSync(markers).length) throw Error("Reconcile legacy session denials with M2 AgentAccess before installing.");
     }
     const next = action === "remove" ? base : base + (base && !base.endsWith("\n") ? "\n" : "") + block + "\n";
     if (current !== next) {
@@ -95,6 +113,7 @@ export function manageGrok(action: string, id?: string, home = config.grokHome, 
         rmSync(tmp, { force: true });
       }
     }
+    if (legacy || action==="install") rmSync(oldKey,{force:true});
     if (action === "remove") rmSync(key, { force: true });
     if (action === "install" && !readSecret(key)) rotateSecret(key);
   } finally {

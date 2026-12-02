@@ -1,78 +1,48 @@
-import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { grokProcessStarts, grokRows, sameGrokProcess, grokSessionId } from "../../agents/grok-presence.ts";
+import { grokExecutable, grokRows, grokSessionId } from "../../agents/grok-presence.ts";
 export { grokSessionId } from "../../agents/grok-presence.ts";
 import { config } from "../../config.ts";
-import type { AgentIntegration } from "../integration.ts";
-export const grokKeyFile = (dir: string) => join(dir, "grok-mcp-key");
-async function processStart(pid: number, home: string) {
-  return (await grokProcessStarts([pid], home)).get(pid);
-}
-export function grokIntegration(recordedWorkspace: (id: string) => string | undefined, home = config.grokHome, inspect = processStart): AgentIntegration {
-  const lookups = new Map<number, Promise<number | undefined>>();
-  let waiting = 0;
-  async function lookup(pid: number): Promise<number | undefined> {
-    while (!lookups.has(pid) && lookups.size >= 4) {
-      if (waiting >= 32) throw Error("Grok process evidence is busy. Retry shortly.");
-      waiting++;
-      try {
-        await Promise.race(lookups.values());
-      } finally {
-        waiting--;
-      }
-    }
-    const existing = lookups.get(pid);
-    if (existing) return existing;
-    const pending = inspect(pid, home).finally(() => lookups.delete(pid));
-    lookups.set(pid, pending);
-    return pending;
-  }
-  async function anchor(id: unknown) {
-    if (typeof id !== "string" || !grokSessionId.test(id)) return;
+import { processEvidence, STRICT_EVIDENCE_MS } from "../../live.ts";
+import { canonicalPath } from "../projects.ts";
+import type { AgentIntegration, Unavailable } from "../integration.ts";
+export const grokKeyFile = (dir: string) => join(dir, "grok-mcp-tls-key");
+const pending = (reason: string, retryAfterMs=1000): Unavailable => ({ok:false,unavailable:true,reason,retryAfterMs});
+const mismatch = {ok:false as const, reason:"Grok session does not match the runtime evidence."};
 
+export function grokIntegration(recordedWorkspace:(id:string)=> string | undefined, home=config.grokHome, evidence=processEvidence, executable=grokExecutable):AgentIntegration {
+  async function qualify(id:unknown) {
+    if(typeof id !== "string" || !grokSessionId.test(id)) return mismatch;
     try {
-      const row = grokRows(home).get(id);
-      if (!row) throw Error("Session discovery pending");
-      const start = await lookup(row.pid);
-      if (!sameGrokProcess(start, row.opened)) return;
-      const current = grokRows(home).get(id);
-      if (!current) throw Error("Session discovery pending");
-      if (current.pid !== row.pid || current.opened !== row.opened || current.workspace !== row.workspace) return;
-      const recorded = recordedWorkspace(id);
-      const workspace = realpathSync.native(row.workspace);
-      if (!recorded) throw Error("Ledger discovery pending");
-      if (realpathSync.native(recorded) !== workspace) return;
-      return { ...row, workspace, start };
-    } catch {
-      throw Error("Grok session evidence is temporarily unavailable. Retry after discovery.");
-    }
+      const row=grokRows(home).get(id);
+      if (!row) return pending("Grok session is absent from the registry. Retry after discovery.");
+      const proc=(await evidence.get([row.pid],STRICT_EVIDENCE_MS)).get(row.pid);
+      if(!proc || proc.kind==="unavailable") return pending("Grok process evidence is temporarily unavailable.",proc?.retryAfterMs);
+      if(proc.kind==="none") return mismatch;
+      if(!proc.path) return pending("The process image is unavailable.");
+      const ticks=BigInt(proc.start);
+      if(ticks<=116444736000000000n || ticks/10000n-11644473600000n>BigInt(row.opened) || canonicalPath(proc.path)!==executable()) return mismatch;
+      const current=grokRows(home).get(id);
+      if(!current) return pending("Grok session discovery is pending.");
+      if(current.pid!==row.pid || current.opened!==row.opened || current.workspace!==row.workspace) return mismatch;
+      const workspace=canonicalPath(row.workspace);
+      const recorded=canonicalPath(recordedWorkspace(id));
+      if(!workspace || !recorded) return pending("Grok workspace discovery is pending.");
+      if(workspace!==recorded) return mismatch;
+      return {ok:true as const,session:{agent:"grok",sessionId:id,title:null,workspace},anchor:{pid:row.pid,start:proc.start,opened:row.opened,workspace}};
+    } catch {return pending("Grok runtime evidence is temporarily unavailable.");}
   }
-  return {
-    id: "grok",
-    identity: {
-      grantContextKey: (c) => "grok:" + c.meta?.grokSessionId,
-      async resolve(c) {
-        const id = c.meta?.grokSessionId;
-        const a = await anchor(id);
-        if (!a || typeof id !== "string") return { ok: false, reason: "Grok session is identity does not match the available runtime evidence." };
-        return {
-          ok: true,
-          anchor: a,
-          principal: {
-            kind: "agent-session",
-            agent: "grok",
-            sessionId: id,
-            workspace: a.workspace,
-            trust: "routing",
-            evidence: [{ kind: "client-asserted", source: "Grok MCP session header, checked against the open TUI registry" }],
-          },
-        };
-      },
-      async stillMatches(p, old, c) {
-        if (p.sessionId !== c.meta?.grokSessionId || !old) return false;
-        const a = await anchor(p.sessionId);
-        return !!a && a.pid === old.pid && a.start === old.start && a.opened === old.opened && a.workspace === old.workspace;
-      },
+  return {id:"grok",sessions:{eligibility:qualify},identity:{
+    grantContextKey:c=>"grok:"+c.meta?.grokSessionId,
+    async resolve(c) {
+      const r=await qualify(c.meta?.grokSessionId);
+      if(!r.ok) return r;
+      return {ok:true,anchor:r.anchor,principal:{kind:"agent-session",agent:"grok",sessionId:r.session.sessionId,workspace:r.session.workspace,trust:"routing",evidence:[{kind:"client-asserted",source:"Grok MCP session header checked against runtime and workspace"}]}};
     },
-  };
+    async stillMatches(p,old,c) {
+      if(!old || p.sessionId!==c.meta?.grokSessionId) return false;
+      const r=await qualify(p.sessionId);
+      if(!r.ok) return "unavailable" in r ? r : false;
+      return old.pid===r.anchor.pid && old.start===r.anchor.start && old.opened===r.anchor.opened && old.workspace===r.anchor.workspace;
+    }
+  }};
 }
