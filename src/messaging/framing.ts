@@ -73,7 +73,7 @@ export function frame(input: FrameInput, header = DEFAULT_HEADER): string {
     lines.push(
       input.requireReply
         ? `The sender asks for a reply: ${how}. An answer written only here doesn't reach the sender.`
-        : `No reply is needed. If you do reply, ${how}; an answer written only here doesn't reach the sender.`,
+        : `The sender didn't ask for a reply. If you do reply, ${how}; an answer written only here doesn't reach the sender.`,
     );
   }
   return lines.join("\n");

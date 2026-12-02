@@ -64,7 +64,7 @@ test("framing: header, preamble, markers with the id, and how to reply, asked fo
   // written only in the recipient's own chat would be lost, as in the live test).
   assert.ok(
     frame({ id: "m-3", fromAgent: "Codex", fromTitle: null, text: "x", replyTool: "send_message" }).endsWith(
-      `No reply is needed. If you do reply, call send_message with reply_to: "m-3"; an answer written only here doesn't reach the sender.`,
+      `The sender didn't ask for a reply. If you do reply, call send_message with reply_to: "m-3"; an answer written only here doesn't reach the sender.`,
     ),
   );
   // No reply tool (the user wrote it, from the workbench): no reply line at all.

@@ -729,7 +729,7 @@ test("send_message: sends with the call's key, frames with the agent's name and 
   assert.equal(reply.state, "queued", reply.reason);
   assert.match(t.alpha.dispatched[0].text, new RegExp(`re ${r.id}`));
   // The reply asked for nothing back, but still says how to answer it.
-  assert.match(t.alpha.dispatched[0].text, /No reply is needed\. If you do reply, call send_message with reply_to:/);
+  assert.match(t.alpha.dispatched[0].text, /The sender didn't ask for a reply\. If you do reply, call send_message with reply_to:/);
   // Malformed arguments are refused before anything is recorded.
   const before = t.messenger.journal.recent(100).length;
   assert.match((await call(send, A1, { to: "nocolon", text: "x" })).reason, /Name the recipient/);
