@@ -16,6 +16,7 @@
 //   only if it names that process (a kill on Windows skips the engine's own
 //   exit handler).
 import { spawn, execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { homedir } from "node:os";
@@ -46,7 +47,7 @@ export function removeServerFile(dataDir, pid) {
   return true;
 }
 
-function alive(pid) {
+export function alive(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -88,15 +89,26 @@ export function readWorkbenchKey(dataDir) {
 }
 
 /**
+ * What the app (and `npm run open`) presents to the engine with process id `pid`: derived from the workbench key,
+ * so it's good for that engine run only, and the key itself never travels (src/workbench-auth.ts).
+ */
+export function appBearer(key, pid) {
+  return createHmac("sha256", key).update(`agent-connector/app-bearer/1:${pid}`).digest("hex");
+}
+
+/**
  * A one-time link that signs a browser in to the workbench (docs/stage-7-design.md §7.11):
  * asked of the engine with the workbench key. Rejects with a message a person can act on.
  */
-export async function pairingLink(info, key) {
-  const base = `http://127.0.0.1:${info.port}`;
-  const res = await fetch(`${base}/api/v1/workbench/pair-codes`, { method: "POST", headers: { authorization: `Bearer ${key}` } });
+export async function pairingLink(info, key, pagePort = info.port) {
+  const res = await fetch(`http://127.0.0.1:${info.port}/api/v1/workbench/pair-codes`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${appBearer(key, info.pid)}` },
+  });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || typeof body.code !== "string") throw new Error(body.error ?? `The engine refused a sign-in link (HTTP ${res.status}).`);
-  return `${base}/#pair=${body.code}`;
+  // In the query, not the #: Windows' URL handlers may drop a fragment. The page takes it out of the address at once.
+  return `http://127.0.0.1:${pagePort}/?pair=${body.code}`;
 }
 
 /** Whether the engine on `info.port` is the process server.json names. */

@@ -281,8 +281,8 @@ export function startServer({
           // A browser opened with a pairing link trades the code, once, for its session.
           if (path === "/api/v1/workbench/pair") {
             if (!auth.ownOrigin(req.headers.origin as string | undefined)) return json(res, 403, { error: "pair from the workbench page" });
-            const { code } = await readBody(req);
-            const session = auth.redeemPairCode(code);
+            const { code, bind } = await readBody(req);
+            const session = auth.redeemPairCode(code, bind);
             if (!session)
               return json(res, 403, { error: "This sign-in link has expired or was already used. Open the workbench from the Agent Connector app again." });
             res.setHeader("set-cookie", auth.cookie(session));
@@ -291,12 +291,12 @@ export function startServer({
           }
         }
         if (audience === "workbench") {
-          const checked = auth.check(req);
+          const checked = auth.check(req, path === "/api/stream" ? url.searchParams.get("bind") : null);
           if (!checked.ok) return json(res, checked.status, { error: checked.error, signIn: checked.status === 401 });
           if (checked.renew) res.setHeader("set-cookie", auth.cookie(checked.renew));
           // Pairing codes come only from the key's holder (the app, npm run open): a page session can't mint more.
           if (method === "POST" && path === "/api/v1/workbench/pair-codes") {
-            if (checked.via !== "key") return json(res, 403, { error: "only the Agent Connector app can open a browser" });
+            if (checked.via !== "app") return json(res, 403, { error: "only the Agent Connector app can open a browser" });
             return json(res, 200, auth.issuePairCode());
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });

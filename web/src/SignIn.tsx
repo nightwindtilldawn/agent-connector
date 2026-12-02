@@ -16,15 +16,17 @@ export function SignInGate({ children }: { children: ReactNode }) {
       if (live) setGate(ok ? { state: "in" } : { state: "out", error: error ?? undefined });
     };
     check();
-    // A sign-in link opened in a tab already on this page changes only the address's #: no reload.
+    // A sign-in link opened in a tab already on this page may change only the address: no reload.
     const onHash = () => {
-      if (window.location.hash.includes("pair=")) check();
+      if (/[?#&]pair=/.test(window.location.href)) check();
     };
     window.addEventListener("hashchange", onHash);
+    window.addEventListener("popstate", onHash);
     return () => {
       live = false;
       off();
       window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("popstate", onHash);
     };
   }, []);
   if (gate.state === "checking") return null;

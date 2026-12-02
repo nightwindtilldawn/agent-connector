@@ -19,7 +19,7 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from "electron";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { dataDirOf, findNode, pairingLink, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "./engine.mjs";
+import { alive, appBearer, dataDirOf, findNode, pairingLink, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "./engine.mjs";
 import { Shortcut } from "./shortcut.mjs";
 import { savedTheme, themeName, titleBarOptions } from "./titlebar.mjs";
 
@@ -65,9 +65,10 @@ function main() {
   /** The engine this app started (stopped on Quit), or null when it uses one that was running. */
   let owned = null;
   let origin = "";
-  /** The engine in use (server.json's port and pid) and the workbench key: main process only, never a page. */
+  /** The engine in use (server.json's port and pid), and the bearer for that engine run: main process only, never a page. */
   let engineInfo = null;
   let workbenchKey = null;
+  let bearer = null;
   let win = null;
   let tray = null;
   let quitting = false;
@@ -387,6 +388,7 @@ function main() {
     started.exit.then((code) => {
       if (quitting || owned !== started) return;
       console.error(`[app] the engine stopped (exit code ${code})`);
+      bearer = null;
       updateTray();
     });
   }
@@ -397,6 +399,7 @@ function main() {
     workbenchKey = readWorkbenchKey(dataDir);
     if (!workbenchKey) throw new Error(`The engine (pid ${info.pid}) has no workbench key in ${dataDir}. Restart it with this version of ${NAME}.`);
     engineInfo = info;
+    bearer = appBearer(workbenchKey, info.pid);
     return info;
   }
 
@@ -416,6 +419,7 @@ function main() {
   /** Opens the workbench in the default browser, signed in by a one-time link. */
   async function openInBrowser() {
     try {
+      if (!engineInfo || !alive(engineInfo.pid)) throw new Error("The engine isn't running.");
       await shell.openExternal(await pairingLink(engineInfo, workbenchKey));
     } catch (error) {
       dialog.showErrorBox(NAME, error.message);
@@ -451,7 +455,8 @@ function main() {
     session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => allowed(permission, requestingOrigin));
     // The app's windows are the workbench: their requests to the engine (and only those) carry the workbench key.
     session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-      if (workbenchKey && sameOrigin(details.url)) details.requestHeaders.Authorization = `Bearer ${workbenchKey}`;
+      // Only while that engine runs: what's sent is good for its run only, and nothing goes to whatever takes the port next.
+      if (bearer && engineInfo && sameOrigin(details.url) && alive(engineInfo.pid)) details.requestHeaders.Authorization = `Bearer ${bearer}`;
       callback({ requestHeaders: details.requestHeaders });
     });
     let info;

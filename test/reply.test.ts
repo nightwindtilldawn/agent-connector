@@ -1,7 +1,7 @@
 // Replies into a Claude Code session: the shared folder the engine and the
 // plugin use, and the server's reply endpoint. The plugin is played by this
 // test (it writes the check-in and settles prompt files as the plugin does).
-import { WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { APP_BEARER, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -112,7 +112,7 @@ test("the reply endpoint needs the key, checks the session, and reports status",
     const post = (path: string, body: unknown, withKey = true) =>
       fetch(`${base}${path}`, {
         method: "POST",
-        headers: { "content-type": "application/json", ...(withKey ? { authorization: `Bearer ${WORKBENCH_KEY}` } : {}) },
+        headers: { "content-type": "application/json", ...(withKey ? { authorization: APP_BEARER } : {}) },
         body: JSON.stringify(body),
       });
 

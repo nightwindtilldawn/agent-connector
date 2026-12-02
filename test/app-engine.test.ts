@@ -10,7 +10,7 @@ import { request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
+import { appBearer, findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
 
 const projectDir = resolve(import.meta.dirname, "..");
 const root = mkdtempSync(join(tmpdir(), "agent-connector-app-"));
@@ -69,7 +69,7 @@ test("start, use, then stop cleanly while a hook is held open: the hook gets no 
 
   // A Claude Code permission request, held open as the hook holds it.
   const { port, hookKey } = engine.info;
-  const workbench = { authorization: `Bearer ${readWorkbenchKey(dataDir)}` };
+  const workbench = { authorization: `Bearer ${appBearer(readWorkbenchKey(dataDir)!, engine.child.pid!)}` };
   const body = JSON.stringify({ session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" } });
   const held = new Promise<string>((resolveHeld) => {
     const req = request(

@@ -2,7 +2,7 @@
 // its hook file, an answer given in Codex) and DeepSeek Harness's approvals
 // and questions through the plugin's asks/ folder, first answer wins.
 // Temporary folders only; the real ~/.codex and ~/.dsh are never touched.
-import { WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { APP_BEARER, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -142,13 +142,13 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
     assert.equal(cards[0].summary, "Run the tests");
     const always = await fetch(`${base}/api/requests/${cards[0].id}/decision`, {
       method: "POST",
-      headers: { authorization: `Bearer ${WORKBENCH_KEY}` },
+      headers: { authorization: APP_BEARER },
       body: JSON.stringify({ kind: "always" }),
     });
     assert.equal(always.status, 409); // Codex has no rules to add
     await fetch(`${base}/api/requests/${cards[0].id}/decision`, {
       method: "POST",
-      headers: { authorization: `Bearer ${WORKBENCH_KEY}` },
+      headers: { authorization: APP_BEARER },
       body: JSON.stringify({ kind: "deny", message: "not now" }),
     });
     assert.equal(await hook.exited, 0);

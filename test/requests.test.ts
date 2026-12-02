@@ -1,7 +1,7 @@
 // Approvals end to end: payload → card → decision → hook output, the
 // settings installer, and the server's safety checks. Uses temporary folders
 // only; the real ~/.claude is never touched.
-import { WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { APP_BEARER, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -157,7 +157,7 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
     );
     assert.equal(foreign, 403);
     const post = (path: string, body: string) =>
-      fetch(`${base}${path}`, { method: "POST", headers: { authorization: `Bearer ${WORKBENCH_KEY}`, "content-type": "application/json" }, body });
+      fetch(`${base}${path}`, { method: "POST", headers: { authorization: APP_BEARER, "content-type": "application/json" }, body });
 
     const originalSettings = readFileSync(settingsPath(), "utf8");
     for (const body of ["", "{", "null", "[]", "{}", JSON.stringify({ enabled: "false" })]) {

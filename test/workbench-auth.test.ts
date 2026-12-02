@@ -24,6 +24,7 @@ mkdirSync(join(root, "web"), { recursive: true });
 writeFileSync(join(root, "web", "index.html"), "<!doctype html><title>workbench</title>");
 
 const { audienceOf, WorkbenchAuth, SESSION_MS, PAIR_CODE_MS, workbenchKeyPath } = await import("../src/workbench-auth.ts");
+const { appBearer } = await import("../app/engine.mjs");
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { Requests } = await import("../src/requests.ts");
@@ -48,31 +49,46 @@ test("the route table: only named routes leave the workbench's audience", () => 
   }
 });
 
-test("sessions: signed with the key, expire, survive a restart, end with a new key; codes work once and expire", () => {
+test("sessions: signed with the key, tied to the page's bind value, expire, survive a restart, end with a new key; codes work once", () => {
   let now = 1_000_000;
+  const bind = "a".repeat(64);
+  const other = "b".repeat(64);
   const auth = new WorkbenchAuth({ key: WORKBENCH_KEY, port: 4321, now: () => now });
-  const value = auth.issueSession();
-  assert.equal(auth.verifySession(value), now);
+  const value = auth.issueSession(bind);
+  assert.equal(auth.verifySession(value, bind), now);
+  assert.equal(auth.verifySession(value, other), null, "a cookie is worthless without its page's bind value");
   // Another engine run with the same key accepts it; a new key doesn't.
-  assert.equal(new WorkbenchAuth({ key: WORKBENCH_KEY, port: 4321, now: () => now }).verifySession(value), now);
-  assert.equal(new WorkbenchAuth({ key: "f".repeat(48), port: 4321, now: () => now }).verifySession(value), null);
+  assert.equal(new WorkbenchAuth({ key: WORKBENCH_KEY, port: 4321, now: () => now }).verifySession(value, bind), now);
+  assert.equal(new WorkbenchAuth({ key: "f".repeat(48), port: 4321, now: () => now }).verifySession(value, bind), null);
   // Tampered, malformed, expired.
-  const [t, n, mac] = value.split(".");
-  assert.equal(auth.verifySession(`${Number(t) + 1}.${n}.${mac}`), null);
-  assert.equal(auth.verifySession(`${t}.${n}.${"0".repeat(64)}`), null);
-  for (const bad of ["", "x", `${t}.${n}`, `${value}.x`]) assert.equal(auth.verifySession(bad), null);
+  const [t, n, h, mac] = value.split(".");
+  assert.equal(auth.verifySession(`${Number(t) + 1}.${n}.${h}.${mac}`, bind), null);
+  assert.equal(auth.verifySession(`${t}.${n}.${"0".repeat(32)}.${mac}`, bind), null);
+  assert.equal(auth.verifySession(`${t}.${n}.${h}.${"0".repeat(64)}`, bind), null);
+  for (const bad of ["", "x", `${t}.${n}.${h}`, `${value}.x`]) assert.equal(auth.verifySession(bad, bind), null);
+  assert.equal(auth.verifySession(value, "short"), null);
   now += SESSION_MS;
-  assert.equal(auth.verifySession(value), null);
+  assert.equal(auth.verifySession(value, bind), null);
 
   const { code, expiresAt } = auth.issuePairCode();
   assert.equal(expiresAt, now + PAIR_CODE_MS);
-  assert.ok(auth.redeemPairCode(code));
-  assert.equal(auth.redeemPairCode(code), null, "a code works once");
+  assert.equal(auth.redeemPairCode(code, "not-a-bind"), null, "no bind value, no session (and the code isn't used up)");
+  assert.ok(auth.redeemPairCode(code, bind));
+  assert.equal(auth.redeemPairCode(code, bind), null, "a code works once");
   const late = auth.issuePairCode().code;
   now += PAIR_CODE_MS;
-  assert.equal(auth.redeemPairCode(late), null, "a code expires");
-  assert.equal(auth.redeemPairCode(undefined), null);
+  assert.equal(auth.redeemPairCode(late, bind), null, "a code expires");
+  assert.equal(auth.redeemPairCode(undefined, bind), null);
   assert.match(auth.cookie("v"), /^ac_workbench_4321=v; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
+});
+
+test("the app's bearer is derived from the key and the engine's pid: the key itself, or another run's bearer, isn't accepted", () => {
+  const auth = new WorkbenchAuth({ key: WORKBENCH_KEY, port: 4321, pid: 1234 });
+  const req = (authorization: string) => ({ headers: { authorization }, method: "GET" }) as any;
+  assert.deepEqual(auth.check(req(`Bearer ${appBearer(WORKBENCH_KEY, 1234)}`)), { ok: true, via: "app" });
+  for (const wrong of [`Bearer ${WORKBENCH_KEY}`, `Bearer ${appBearer(WORKBENCH_KEY, 1235)}`, `Bearer ${appBearer("f".repeat(48), 1234)}`, "Basic x"]) {
+    assert.equal(auth.check(req(wrong)).ok, false, wrong.slice(0, 20));
+  }
 });
 
 /** A raw request (fetch can't set Host, Origin or Sec-Fetch-Site). */
@@ -113,7 +129,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dataDir, "server.json"), "utf8"))).sort(), ["hookKey", "pid", "port"]);
     assert.notEqual(info.hookKey, workbenchKey);
     assert.ok(!readFileSync(join(dataDir, "server.json"), "utf8").includes(workbenchKey));
-    const key = { authorization: `Bearer ${workbenchKey}` };
+    const key = { authorization: `Bearer ${appBearer(workbenchKey, process.pid)}` };
 
     // Public: which engine this is, and the page itself.
     assert.deepEqual(JSON.parse((await raw(port, "GET", "/api/v1/engine")).body), { name: "agent-connector", pid: process.pid });
@@ -161,7 +177,8 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       { "x-agent-grants": "whatever" },
       { "x-hook-key": info.hookKey },
       { authorization: `Bearer ${info.hookKey}` },
-      { authorization: `Bearer ${workbenchKey}x` },
+      { authorization: `Bearer ${workbenchKey}` }, // the raw key: never accepted, it never travels
+      { authorization: `Bearer ${appBearer(workbenchKey, process.pid + 1)}` }, // another engine run's
     ];
     for (const headers of impostors) {
       assert.equal((await raw(port, "GET", "/api/requests", headers)).status, 401, JSON.stringify(Object.keys(headers)));
@@ -181,30 +198,60 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     assert.equal((await fetch(`${base}/api/requests`, { headers: key })).status, 200);
     assert.equal((await raw(port, "POST", "/api/quotas/refresh", key)).status, 200);
 
-    // Pairing: the key mints a code; the page (its own origin) trades it once for an HttpOnly, SameSite=Strict session.
+    // Pairing: the app mints a code; the page (its own origin) trades it once, with its bind value, for a session.
+    const bind = "c".repeat(64);
     const { code } = (await (await fetch(`${base}/api/v1/workbench/pair-codes`, { method: "POST", headers: key })).json()) as { code: string };
     assert.match(code, /^[0-9a-f]{32}$/);
-    assert.equal((await raw(port, "POST", "/api/v1/workbench/pair", {}, JSON.stringify({ code }))).status, 403, "no Origin: not the page");
-    assert.equal((await raw(port, "POST", "/api/v1/workbench/pair", { origin: "http://localhost:3000" }, JSON.stringify({ code }))).status, 403);
-    const paired = await raw(port, "POST", "/api/v1/workbench/pair", origin, JSON.stringify({ code }));
+    const pair = (headers: Record<string, string>, body: object) => raw(port, "POST", "/api/v1/workbench/pair", headers, JSON.stringify(body));
+    assert.equal((await pair({}, { code, bind })).status, 403, "no Origin: not the page");
+    assert.equal((await pair({ origin: "http://localhost:3000" }, { code, bind })).status, 403);
+    assert.equal((await pair(origin, { code })).status, 403, "no bind value");
+    const paired = await pair(origin, { code, bind });
     assert.equal(paired.status, 200);
     const setCookie = String(paired.headers["set-cookie"]);
     assert.match(setCookie, new RegExp(`^ac_workbench_${port}=[^;]+; Path=/; HttpOnly; SameSite=Strict; Max-Age=\\d+`));
-    assert.equal((await raw(port, "POST", "/api/v1/workbench/pair", origin, JSON.stringify({ code }))).status, 403, "a code works once");
+    assert.equal((await pair(origin, { code, bind })).status, 403, "a code works once");
     const cookie = { cookie: setCookie.split(";")[0] };
+    const page = { ...cookie, "x-workbench-bind": bind };
 
-    // The session reads and changes from the page; never across sites, never a change without the page's Origin.
-    assert.equal((await raw(port, "GET", "/api/requests", cookie)).status, 200);
-    assert.equal((await raw(port, "GET", "/api/requests", { ...cookie, "sec-fetch-site": "same-origin" })).status, 200);
+    // Review finding 1: the browser sends this cookie to any server on 127.0.0.1, whatever its port. Replayed
+    // without the page's bind value (which lives in that port's own storage), or with another, it's worthless.
+    assert.equal((await raw(port, "GET", "/api/requests", cookie)).status, 401);
+    assert.equal((await raw(port, "POST", "/api/quotas/refresh", { ...cookie, ...origin })).status, 401);
+    assert.equal((await raw(port, "GET", "/api/requests", { ...cookie, "x-workbench-bind": "d".repeat(64) })).status, 401);
+
+    // The page reads and changes; never across sites, never a change without the page's Origin.
+    assert.equal((await raw(port, "GET", "/api/requests", page)).status, 200);
+    assert.equal((await raw(port, "GET", "/api/requests", { ...page, "sec-fetch-site": "same-origin" })).status, 200);
     for (const site of ["cross-site", "same-site"])
-      assert.equal((await raw(port, "GET", "/api/requests", { ...cookie, "sec-fetch-site": site })).status, 403, site);
-    assert.equal((await raw(port, "POST", "/api/quotas/refresh", cookie)).status, 403, "a change needs the page's Origin");
-    assert.equal((await raw(port, "POST", "/api/quotas/refresh", { ...cookie, origin: "http://localhost:3000" })).status, 403);
-    assert.equal((await raw(port, "POST", "/api/quotas/refresh", { ...cookie, ...origin })).status, 200);
+      assert.equal((await raw(port, "GET", "/api/requests", { ...page, "sec-fetch-site": site })).status, 403, site);
+    assert.equal((await raw(port, "POST", "/api/quotas/refresh", page)).status, 403, "a change needs the page's Origin");
+    assert.equal((await raw(port, "POST", "/api/quotas/refresh", { ...page, origin: "http://localhost:3000" })).status, 403);
+    assert.equal((await raw(port, "POST", "/api/quotas/refresh", { ...page, ...origin })).status, 200);
+    // The event stream can't send headers: its bind value comes in the address, and only there.
+    assert.equal((await raw(port, "GET", "/api/requests?bind=" + bind, cookie)).status, 401, "only the stream takes it from the address");
+    const stream = await new Promise<number>((resolve, reject) => {
+      const r = request({ host: "127.0.0.1", port, path: `/api/stream?bind=${bind}`, headers: { host: `127.0.0.1:${port}`, ...cookie } }, (res) => {
+        resolve(res.statusCode ?? 0);
+        res.destroy();
+      });
+      r.on("error", reject);
+      r.end();
+    });
+    assert.equal(stream, 200);
+    assert.equal((await raw(port, "GET", "/api/v1/workbench/session", page)).status, 200);
     // A page session can't mint codes (it can't sign in other browsers).
-    assert.equal((await raw(port, "POST", "/api/v1/workbench/pair-codes", { ...cookie, ...origin })).status, 403);
-    // A wrong cookie is no session.
-    assert.equal((await raw(port, "GET", "/api/requests", { cookie: `ac_workbench_${port}=1.${"a".repeat(32)}.${"b".repeat(64)}` })).status, 401);
+    assert.equal((await raw(port, "POST", "/api/v1/workbench/pair-codes", { ...page, ...origin })).status, 403);
+    // A forged cookie is no session.
+    assert.equal(
+      (
+        await raw(port, "GET", "/api/requests", {
+          cookie: `ac_workbench_${port}=1.${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(64)}`,
+          "x-workbench-bind": bind,
+        })
+      ).status,
+      401,
+    );
   } finally {
     server.close();
     server.closeAllConnections();
