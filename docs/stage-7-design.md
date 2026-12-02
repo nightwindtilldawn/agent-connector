@@ -1255,6 +1255,31 @@ a change goes through the Stage 7 branch.
 - Ledger schema 4 (`agent_exchanges`, `agent_exchange_participants`, `audit_log`, `agent_messages.accepted_at`);
   the policy file `messaging-policy.json` (`messaging-policy/1`, `src/messaging/policy.ts`).
 
+**Messaging tool contracts of milestone 4** (proposed 2026-12-02, on `stage7-m4`; stable once its PR merges). What
+Grok's G2 live tests call. Both tools need `routing` trust (§7.1) and reach the engine through the relay like
+`whoami`; the relay gives each call its idempotency key.
+
+- `list_sessions()` → `{ messaging: { enabled }, sessions: [{ id, agent, agentName, sessionId, title, self,
+  canReceive, reason? }] }`. `id` is `"<agent>:<sessionId>"`, what `send_message` takes as `to`. Exactly the
+  session view (§7.3): the caller's own session, and eligible, unrevoked sessions in projects its project
+  reaches; nothing else is revealed (no folders). `canReceive` is false, with a reason, when messaging is off,
+  the agent has no delivery (a sender-only agent such as Grok), or the session can't take a message now
+  without waking. At most 200 sessions.
+- `send_message({ to?, text, reply_to?, require_reply? })` → `{ id, state, reason?, retryAfterMs? }`, the
+  messenger's `SendResult` (§15, milestone 3): `state` is `queued` (handed over), `held` (waiting for the user's
+  first-contact approval), `denied` with a reason, or another journal state when repeated by key. `id: null`
+  means nothing was recorded; with `retryAfterMs` it may be tried again. `to` may be left out with `reply_to`.
+  Nothing waits for an answer: a reply arrives as a framed message.
+- `AgentIntegration.name?` (shown to recipients, e.g. "Codex"; defaults to the id) and `Delivery.replyTool?`
+  (how that client names `send_message`, used in the reply line; defaults to a generic wording) are optional
+  additions; a Grok integration sets `name` and has no `delivery`.
+- Framing (§7.10) gains the reworded preamble and, when the sender's agent can't receive messages, a line
+  saying so, so the recipient doesn't promise a reply.
+- First-contact approval, minimum for milestone 4: workbench routes `GET /api/v1/messages/held`, `POST
+  /api/v1/messages/<id>/approve` and `/decline` (workbench credential only, default-deny), and a card on the
+  workbench page for each held message (sender, recipient, the text, Allow / Decline). The full Messages view,
+  cards rebuilt after restart and the rest of the management routes stay in milestone 6.
+
 ## 16. References
 
 - Agent HUD's design for the same feature: `_ref/agent-hud-open/docs/agent-messages.md` and its MCP server
