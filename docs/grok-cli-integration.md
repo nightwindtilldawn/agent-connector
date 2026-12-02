@@ -1,10 +1,8 @@
 # Grok CLI integration: design and handoff
 
-Status: **revision 1** (2026-12-02). **Design only: nothing in this document is implemented yet** unless it says
-so. This is the shared source of truth for Claude Code, Codex and later agents working on Grok CLI as an Agent
-Connector participant. It builds on [architecture.md](architecture.md) (principles, security model),
-[roadmap.md](roadmap.md) (where it sits) and [stage-7-design.md](stage-7-design.md) (messaging, identity,
-grants), and links to them rather than repeating them.
+**Revision 2 · December 2, 2026.** Implementation and validation handoff for the local, unmerged
+`codex/grok-sender` branch based on Stage 7 commit `93c18f3`. The approved supervised relay is implemented.
+One of two live bindings was observed in the final supervised run. See §3 for the evidence and §11 for the next check.
 
 ## 1. Objective and scope
 
@@ -25,7 +23,7 @@ Each surface is qualified on its own; **no session identifier is assumed to be v
 
 | Surface | What it is | Status in Agent Connector |
 |---|---|---|
-| **Grok CLI** (ordinary TUI sessions) | the `grok` program in a terminal (1.0.98 tested); sessions under `~/.grok/sessions/`, open ones listed in `~/.grok/active_sessions.json` | view-only today (`src/agents/grok.ts`); **the subject of this document** |
+| **Grok CLI** (ordinary TUI sessions) | the `grok` program in a terminal (1.0.98 tested); sessions under `~/.grok/sessions/`, open ones listed in `~/.grok/active_sessions.json` | session discovery and routing-level binding on the integration branch |
 | **ACP-hosted Grok sessions** | sessions run by `grok agent stdio|serve|leader` for an ACP client | not integrated; reported not to appear in the open-session registry (§4) |
 | **Grok Build** | see the note below | not integrated |
 | **Grok Bot** | a separate product with its own cache (`src/agents/grok-bot.ts`) | view-only; its routines and webhooks are a separate future surface |
@@ -37,7 +35,7 @@ SDK, and any hosted or remote sessions) as separate from ordinary Grok CLI TUI s
 what it refers to. Remote sessions (`grok sessions search` covers local and remote; `--restore-code`) are
 unqualified.
 
-## 3. Current implementation status (repository inspection, 2026-12-02)
+## 3. Implementation and validation checkpoint
 
 | Item | Status | Reference |
 |---|---|---|
@@ -52,9 +50,20 @@ unqualified.
 | Grant lifecycle hardening, canonical workspace identity, durable revocation | **not implemented** (rest of milestone 2) | stage-7-design §7.2–§7.3 |
 | Workbench authentication | implemented, merged (PR #34), released in 0.4.2 | stage-7-design §7.11 |
 
-**Branches.** `stage7-m2` (Claude Code; PR #34, open). `codex/grok-sender` (Codex), a worktree at
-`.worktrees/grok-sender`, at the same commit as `stage7-m2` (`cbaa4c0`), **with no commits or changes of its
-own** at the time of writing. `main` is at `8201878` (milestone 1).
+**Automated evidence.** At `02ea318`, `npm run check` passed typechecking and all 186 tests. Coverage includes
+concurrent callers, relay crash recovery, grant isolation, credential rotation and removal, explicit denial across
+rebinding, and preservation of the idempotency key on a lost relay response.
+
+**Live evidence.** On Grok CLI 1.0.98, both freshly opened disposable TUIs returned distinct routing-level
+`whoami` results for their respective workspaces with the earlier in-engine host. The final resolver also
+accepted both once ledger discovery caught up. In the separate test of the supervised host, the engine recorded
+a binding for workspace B. The test ended with exactly one distinct principal and ran its removal commands for
+both temporary configurations. Workspace A's result is unverified; the output does not establish why.
+No approval or listener remains pending for that run.
+
+**Milestone boundary.** The registered agent tool is `whoami`. Production authorization, budgets and the live
+one-way `send_message` acceptance check depend on the shared Stage 7 messaging milestones. Branch-level sender
+binding is qualified separately from those milestones.
 
 ## 4. Evidence register
 
@@ -71,7 +80,7 @@ documentation (`~/.grok/docs/user-guide/`); **P** = proposed, unimplemented; **F
 | E4 | Three **ACP-hosted** sessions called an HTTP MCP probe: two sessions sent distinct, correct ids; one reloaded in a fresh process kept its id; native **Allow once** produced exactly one tool call per probe; fresh nonces confirmed the tool really ran | R |
 | E5 | The ACP-hosted sessions did **not** appear in the active registry during those runs | R; **F** for eligibility |
 | E6 | **Hot-loading fails:** an MCP server added while a TUI session was already open wasn't available to it (`Tool not found`; the MCP handshake failed before any call reached the listener). A successful `grok mcp doctor` in another process doesn't show that a running session loaded the server | R; **F** |
-| E7 | Connector-level grant behaviour: cross-session and cross-relay grants rejected, independent revocation, idle and absolute expiry, changed identity rejected, rebinding after an engine restart | I (`test/messaging.test.ts`); **not** yet through a Grok HTTP transport |
+| E7 | Connector-level grant behaviour: cross-session and cross-relay grants rejected, independent revocation, idle and absolute expiry, changed identity rejected, rebinding after an engine restart | I (`test/messaging.test.ts`); original baseline; see §3 for subsequent HTTP coverage |
 | E8 | The Grok open-session check accepts a registry entry whose pid now belongs to an unrelated live process | I (§3) |
 | E9 | `headers_helper` runs a command at each connect (and reconnect) to produce request headers, so a credential needn't be written into Grok's config; managed MCP restrictions, and Linux network-restricted sandboxes, stop helpers from running (the server then gets static headers only) | D (`07-mcp-servers.md` "Headers from a command") |
 | E10 | A client may choose its own session id (`-s`); generated ids are UUIDv7 | D (`17-sessions.md`) |
@@ -99,11 +108,9 @@ Requirements:
   `Origin` header is refused unless the origin is allowed (none is, by default), which stops web pages and DNS
   rebinding (as the MCP specification's transport security guidance asks).
 - **An installation credential** (P), separate from the workbench's, the hook's and the agent key: a random key
-  in the data folder created when the Grok integration is installed. Grok presents it on every request through a
-  `headers_helper` command that reads it at connect time (E9), so it is never written into `~/.grok/config.toml`.
-  Rotation rewrites the file (Grok runs the helper again on reconnect); revocation deletes it (every call then
-  fails closed); uninstalling removes the Grok config entry, the helper and the key. Where helpers can't run
-  (E9), calls fail closed rather than fall back to a static secret.
+in the data folder created by the installer. Grok reads it through the documented `bearer_token_file`
+  setting. Rotation replaces the file; revocation deletes it. Removal also removes the managed config entry.
+
 - **Per-request session context**: each request's `x-mcp-session-id` becomes that request's asserted identity
   (a `CallContext` field). No mutable "current session" anywhere; concurrent requests from different sessions are
   evaluated independently.
@@ -171,7 +178,7 @@ Tracked separately, never collapsed into one "connected" flag (a generic model, 
 
 | State | Meaning | Grok CLI source |
 |---|---|---|
-| **Installed** | a valid configuration exists | the Grok config entry, helper and installation key are present |
+| **Installed** | a valid configuration exists | the Grok config entry and installation key are present |
 | **Present** | a runtime session is detected and eligible | §5.2 checks |
 | **Bound** | the engine holds a live grant for it | grants |
 | **Capabilities** | what the integration can do | identity: yes; outgoing messaging: yes (once milestone 4's tools exist); incoming: no |
@@ -203,8 +210,8 @@ connector call", "Outgoing messaging available", "Incoming messaging unavailable
 
 ## 7. Acceptance criteria
 
-Kinds: **A** automated test, **L** live runtime test on real Grok sessions, **P** proposed (none of the Grok
-criteria is met yet). E7's existing grant tests are the only automated coverage today, and not through Grok.
+**A** denotes an automated criterion and **L** a live criterion. The table defines release checks.
+Section 3 records what was actually verified, including which HTTP host was used.
 
 | Criterion | Kind |
 |---|---|
@@ -271,18 +278,21 @@ capability, not a level.
 
 ## 11. Next actions
 
-1. **User:** confirm what "Grok Build" means; merge PR #34 when its live check is
-   done.
-2. **Codex:** G0 (presence check), on `codex/grok-sender` after rebasing; add automated tests for E8.
-3. **Claude Code:** milestone 2's remaining work (grant lifecycle, canonical workspace identity, durable
-   revocation), which G1 depends on.
-4. **Both:** agree the `CallContext` and relay-transport interfaces before G1 starts.
+1. Resume at `02ea318` or its descendant on `codex/grok-sender`. Use an isolated engine and install the
+   temporary configuration **before** opening two fresh ordinary TUI sessions in different workspaces.
+2. For the outstanding supervised-host check, wait for both sessions to appear in the registry and the isolated
+   ledger, then request `whoami` once in each. Record whether each principal matches its workspace and both
+   bindings overlap. Preserve native approvals and remove the temporary configurations afterwards.
+3. Review the shared grant and authorization changes against the latest Stage 7 branch before merging. When
+   the core messaging tools land, verify an authorized one-way send and refusal of a reply-required send before
+   dispatch or budget reservation. Keep this work off the core milestone branch until reviewed.
 
 Keep out of this document and the repository: credentials, probe configurations, session ids, receipts and other
 machine-specific identifiers.
 
 ## Revision history
 
+- **Revision 2 (2026-12-02).** Recorded the implementation commits, approved hosting model, automated results and remaining live acceptance check.
 - **Revision 1 (2026-12-02).** Created by Claude Code from the user's integration brief and Codex's investigation,
   reconciled with the repository: the presence check confirmed, the `headers_helper` route found in Grok's docs,
   the hosting conflict and the naming question recorded.
