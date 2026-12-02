@@ -730,7 +730,7 @@ machine; committed / merged = in git on a branch / on `main`):
 | Milestone | Status (2026-12-02) |
 |---|---|
 | 1. Harness verification | implemented, tested, **verified live**, merged (PR #33, `8201878`) |
-| 2. Agent API, binding and grants, credentials, projects, session view | **workbench authentication**: implemented, tested, independently security-reviewed with its findings fixed, browser sign-in checked live; committed on `stage7-m2`, not merged; desktop-app sign-in and Open in browser not yet checked live. **The rest**: not started |
+| 2. Agent API, binding and grants, credentials, projects, session view | **workbench authentication**: implemented, tested, independently security-reviewed with its findings fixed; checked live (browser sign-in; the app on the new engine with hooks, cards and replies working, 2026-12-02); in PR #34, not merged. **The rest**: not started |
 | 3. Messaging core | not started (milestone 1 built a minimal journal, idempotency and follower) |
 | 4. Tools | not started (`whoami` exists) |
 | 5. Registry refactor | not started (the `interrupt` capability is already on the registry) |
@@ -881,15 +881,13 @@ user's own instruction; the preamble's wording needs to say both, and milestone 
 
 Decisions for the user:
 
-1. **Claude Code's routing fallback.** Recommended (and planned in §7.2): refuse the bind when the connection's
-   process was found and isn't under Claude Code; use the environment id only when the lookup itself couldn't
-   run, and only for a live session. Alternative: drop the fallback, so Claude Code is always corroborated or
-   refused. That is safer, but a failed lookup (a slow process table, an unusual launcher) would then leave
-   Claude Code without messaging.
+1. ~~Claude Code's routing fallback~~: decided 2026-12-02, **narrow it** (§7.2): refuse the bind when the
+   connection's process was found and isn't under Claude Code; use the environment id only when the lookup itself
+   couldn't run, and only for a session that is live.
 2. **Registered project folders:** how the user registers them in Settings (a list; whether subfolders count).
-3. **Grant and binding values:** grant expiry (proposed 10 minutes idle, 8 hours absolute); the bind rate and
-   the grant caps (proposed: 10 binds per minute per relay; 32 live grants per relay, 4 per session, 1,000 in
-   all).
+3. ~~Grant and binding values~~: decided 2026-12-02, the proposed values as defaults (adjustable later): grants
+   expire after 10 minutes idle and 8 hours absolute; 10 binds per minute per relay; at most 32 live grants per
+   relay, 4 per session, 1,000 in all.
 4. **Range bounds** in §4 are proposals; confirm when building Settings.
 5. ~~Workbench token hardening~~: decided 2026-12-02, in milestone 2 (§7.11).
 
