@@ -83,6 +83,47 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    description: "Exchanges, participants and the audit log (Stage 7, milestone 3)",
+    up(db) {
+      db.exec(`
+        -- An exchange: a message and the replies that join it. used counts agent sends against budget.
+        CREATE TABLE agent_exchanges (
+          id TEXT PRIMARY KEY,
+          budget INTEGER NOT NULL,
+          used INTEGER NOT NULL DEFAULT 0,
+          state TEXT NOT NULL,                   -- open | capped | stopped
+          correlation_id TEXT,                   -- reserved: no Stage 7 producer
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          CHECK (used <= budget)
+        );
+        -- Sessions that sent or received in an exchange (not assumed to be two).
+        CREATE TABLE agent_exchange_participants (
+          exchange_id TEXT NOT NULL,
+          agent TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          PRIMARY KEY (exchange_id, agent, session_id)
+        );
+        -- Who did what, and the outcome; never message text. Reused by Stage 8.
+        CREATE TABLE audit_log (
+          id INTEGER PRIMARY KEY,
+          at INTEGER NOT NULL,
+          actor TEXT NOT NULL,                   -- Principal as JSON
+          action TEXT NOT NULL,
+          subject TEXT,
+          outcome TEXT NOT NULL,
+          reason TEXT
+        );
+        CREATE INDEX audit_log_at ON audit_log(at);
+        -- When a send passed its guards and limiters (a held message: when it was released). The session rate counts these.
+        ALTER TABLE agent_messages ADD COLUMN accepted_at INTEGER;
+        CREATE INDEX agent_messages_sender ON agent_messages(from_agent, from_session, accepted_at);
+        CREATE INDEX agent_messages_created ON agent_messages(created_at);
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

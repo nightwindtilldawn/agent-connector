@@ -235,6 +235,16 @@ export class Projects {
     return !!this.db.prepare("SELECT 1 FROM agent_project_directions WHERE from_project = ? AND to_project = ?").get(from.id, to.id);
   }
 
+  /**
+   * Whether a session in `replier` may answer, inside an exchange, a session in `starter` that wrote to it: the
+   * same project, a direction back (`replier → starter`), or the direction `starter → replier` with `replies` on.
+   */
+  repliesReach(replier: ProjectRef | null, starter: ProjectRef | null): boolean {
+    if (this.reaches(replier, starter)) return true;
+    if (!replier || !starter) return false;
+    return !!this.db.prepare("SELECT 1 FROM agent_project_directions WHERE from_project = ? AND to_project = ? AND replies = 1").get(starter.id, replier.id);
+  }
+
   // --- pair approvals ---
 
   /** Approves an unordered pair of sessions ("<agent>:<id>"). Never grants project authorization. */

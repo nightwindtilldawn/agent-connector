@@ -97,6 +97,8 @@ export interface Delivery {
   dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false }): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
+  /** For a delivery that keeps prompt files: removes its copies of these messages' text (the user's purge, §7.9). */
+  purge?(messageIds: string[]): void;
 }
 
 /**

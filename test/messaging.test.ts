@@ -16,8 +16,8 @@ import { BindLimiter, Grants, type Grant, type IssueResult } from "../src/messag
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { trustOf, type AgentSessionPrincipal } from "../src/messaging/principal.ts";
-import { Integrations, type AgentIntegration, type Delivery, type Observation } from "../src/messaging/integration.ts";
-import { Messenger, contentProblem } from "../src/messaging/messenger.ts";
+import { Integrations, type AgentIntegration } from "../src/messaging/integration.ts";
+import { Messenger } from "../src/messaging/messenger.ts";
 import { AgentTools, whoamiTool } from "../src/messaging/agent-tools.ts";
 import { handleAgentApi } from "../src/messaging/agent-api.ts";
 import { ensureAgentKey, keyMatches, rotateAgentKey } from "../src/messaging/agent-key.ts";
@@ -496,149 +496,7 @@ test("migrations: a new ledger is at the latest version with the journal; a newe
   assert.throws(() => migrate(db), /newer than this Agent Connector/);
 });
 
-// ---- the messenger ----
-
-/** A test-only agent: delivery that records dispatches and answers observe from a script. */
-function fakeAgent(id: string, opts: { available?: boolean; needsWake?: boolean; maxChars?: number } = {}) {
-  const dispatched: Array<{ session: string; id: string; text: string }> = [];
-  const evidence = new Map<string, Observation>();
-  let next: "queued" | "refused" | "uncertain" | "throw" = "queued";
-  const delivery: Delivery = {
-    maxChars: opts.maxChars,
-    availability: () => (opts.available === false ? { ok: false, reason: "closed" } : { ok: true, needsWake: Boolean(opts.needsWake) }),
-    async dispatch(session, message) {
-      if (next === "throw") throw new Error("crashed");
-      dispatched.push({ session, id: message.id, text: message.text });
-      if (next === "queued") return { state: "queued", receipt: message.id };
-      return next === "refused" ? { state: "refused", reason: "no" } : { state: "uncertain", reason: "maybe" };
-    },
-    observe: (_s, m) => evidence.get(m.id) ?? "pending",
-  };
-  const integration: AgentIntegration = { id, delivery };
-  return { integration, dispatched, evidence, setNext: (n: typeof next) => (next = n) };
-}
-
-const sender = principal("alpha", "a1");
-
-test("messenger: journaled before dispatch, followed to observed, idempotent, events carry ids not text", async () => {
-  const db = openDb(":memory:");
-  const beta = fakeAgent("beta");
-  const messenger = new Messenger(db, new Integrations().register(beta.integration));
-  const events: any[] = [];
-  messenger.on("message", (e) => events.push(e));
-  const r = await messenger.send({
-    from: sender,
-    presenter: "alpha:a1",
-    idempotencyKey: "k1",
-    to: { agent: "beta", sessionId: "b1" },
-    text: "hello",
-    fromTitle: "T",
-  });
-  assert.equal(r.state, "queued");
-  assert.match(r.id!, /^m-[0-9a-f]{12}$/);
-  assert.equal(beta.dispatched.length, 1);
-  assert.match(beta.dispatched[0].text, /from alpha · "T"/);
-  // The same request again: the first result, nothing sent twice.
-  const again = await messenger.send({ from: sender, presenter: "alpha:a1", idempotencyKey: "k1", to: { agent: "beta", sessionId: "b1" }, text: "hello" });
-  assert.equal(again.id, r.id);
-  assert.equal(beta.dispatched.length, 1);
-  beta.evidence.set(r.id!, "observed");
-  assert.equal(messenger.follow(), 1);
-  assert.equal(messenger.journal.get(r.id!)!.state, "observed");
-  assert.deepEqual(
-    events.map((e) => e.type),
-    ["accepted", "queued", "observed"],
-  );
-  assert.ok(events.every((e) => e.schema === "message-event/1" && !("text" in e) && e.to.sessionId === "b1"));
-});
-
-test("messenger: refuses before journaling: itself, no delivery, unavailable, needs waking, bad content, over a limit", async () => {
-  const db = openDb(":memory:");
-  const closed = fakeAgent("closed", { available: false });
-  const sleeping = fakeAgent("sleeping", { needsWake: true });
-  const small = fakeAgent("small", { maxChars: 10 });
-  const messenger = new Messenger(db, new Integrations().register(closed.integration).register(sleeping.integration).register(small.integration));
-  const send = (to: { agent: string; sessionId: string }, text: unknown) =>
-    messenger.send({ from: principal("small", "s1"), presenter: "p", idempotencyKey: String(Math.random()), to, text: text as string });
-  assert.match((await send({ agent: "small", sessionId: "s1" }, "hi")).reason!, /itself/);
-  assert.match((await send({ agent: "nobody", sessionId: "x" }, "hi")).reason!, /can't receive/);
-  assert.match((await send({ agent: "closed", sessionId: "x" }, "hi")).reason!, /closed/);
-  assert.match((await send({ agent: "sleeping", sessionId: "x" }, "hi")).reason!, /don't wake/);
-  assert.match((await send({ agent: "small", sessionId: "s2" }, "x".repeat(11))).reason!, /over the limit of 10/);
-  assert.match((await send({ agent: "small", sessionId: "s2" }, "a\0b")).reason!, /NUL/);
-  assert.match((await send({ agent: "small", sessionId: "s2" }, "  ")).reason!, /Nothing/);
-  assert.equal(messenger.journal.recent().length, 0);
-  assert.equal(contentProblem(42, 10), "The message must be text.");
-});
-
-test("messenger: restart recovery looks for evidence and never redispatches; uncertain can later turn observed", async () => {
-  const db = openDb(":memory:");
-  const beta = fakeAgent("beta");
-  const integrations = new Integrations().register(beta.integration);
-  const first = new Messenger(db, integrations);
-  // A crash between journaling and recording the dispatch: written by hand as "accepted".
-  const lost = first.journal.insert({
-    id: "m-aaaaaaaaaaaa",
-    exchangeId: "m-aaaaaaaaaaaa",
-    idempotencyKey: "x",
-    grantSession: "p",
-    from: sender,
-    to: { agent: "beta", sessionId: "b1" },
-    text: "t",
-    replyTo: null,
-    resendOf: null,
-    requireReply: false,
-    state: "accepted",
-    createdAt: Date.now(),
-  });
-  const seen = first.journal.insert({
-    ...lost,
-    id: "m-bbbbbbbbbbbb",
-    exchangeId: "m-bbbbbbbbbbbb",
-    idempotencyKey: "y",
-    state: "accepted",
-    createdAt: Date.now(),
-  });
-  const gone = first.journal.insert({
-    ...lost,
-    id: "m-cccccccccccc",
-    exchangeId: "m-cccccccccccc",
-    idempotencyKey: "z",
-    state: "accepted",
-    createdAt: Date.now(),
-  });
-  beta.evidence.set(seen.id, "pending"); // the recipient has it waiting
-  beta.evidence.set(gone.id, "unknown"); // no trace either way
-  beta.evidence.set(lost.id, "observed");
-  // The engine starts again.
-  const second = new Messenger(db, integrations);
-  assert.equal(second.follow(), 3);
-  assert.equal(second.journal.get(lost.id)!.state, "observed");
-  assert.equal(second.journal.get(seen.id)!.state, "queued");
-  assert.equal(second.journal.get(gone.id)!.state, "uncertain");
-  assert.match(second.journal.get(gone.id)!.reason!, /may or may not have arrived/);
-  assert.equal(beta.dispatched.length, 0); // nothing sent again
-  // Evidence turns up later: upgraded, never resent.
-  beta.evidence.set(gone.id, "observed");
-  second.follow();
-  assert.equal(second.journal.get(gone.id)!.state, "observed");
-  assert.equal(beta.dispatched.length, 0);
-});
-
-test("messenger: a refused dispatch fails, an unclear or crashed one is uncertain", async () => {
-  const db = openDb(":memory:");
-  const beta = fakeAgent("beta");
-  const messenger = new Messenger(db, new Integrations().register(beta.integration));
-  const send = (key: string) => messenger.send({ from: sender, presenter: "p", idempotencyKey: key, to: { agent: "beta", sessionId: "b1" }, text: "t" });
-  beta.setNext("refused");
-  assert.equal((await send("1")).state, "failed");
-  beta.setNext("uncertain");
-  assert.equal((await send("2")).state, "uncertain");
-  beta.setNext("throw");
-  const crashed = await send("3");
-  assert.equal(crashed.state, "uncertain");
-  assert.match(crashed.reason!, /partway: crashed/);
-});
+// The messenger and the dispatch transaction: test/messaging-core.test.ts.
 
 // ---- Claude Code ----
 
@@ -829,10 +687,10 @@ test("Codex delivery: client id in, client_id in the log as evidence; no receipt
 function startAgentApi(integrations: Integrations, grants: Grants, dataDir: string, opts: { access?: AgentAccess; bindLimiter?: BindLimiter } = {}) {
   const tools = new AgentTools().register(whoamiTool);
   const ledger = openDb(":memory:");
-  const messenger = new Messenger(ledger, integrations);
   const access = opts.access ?? new AgentAccess(ledger);
   const bindLimiter = opts.bindLimiter ?? new BindLimiter();
   const projects = new Projects(ledger);
+  const messenger = new Messenger(ledger, integrations, { projects, access });
   const key = ensureAgentKey(dataDir);
   const readBody = (req: IncomingMessage) =>
     new Promise<any>((resolve) => {

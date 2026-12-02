@@ -289,7 +289,8 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       text: body.text,
       fromAgentName: "the user, testing Agent Connector",
     });
-    json(res, result.id ? 200 : 409, result);
+    if (result.unavailable) res.setHeader("Retry-After", String(Math.max(1, Math.ceil((result.retryAfterMs ?? 1000) / 1000))));
+    json(res, result.unavailable ? 503 : result.id ? 200 : 409, result);
     return true;
   }
 
