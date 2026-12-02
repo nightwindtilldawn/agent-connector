@@ -13,8 +13,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
-
 - **Stage 7, milestone 3: the messaging core** (`docs/stage-7-design.md` §7.4–§7.6, §7.9; on `stage7-m3`, not yet
   reviewed). What decides whether an agent's message goes out. **Agents still can't message each other:** the
   tools they'd use (`send_message`, `list_sessions`) come in milestone 4.
@@ -49,6 +47,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     by default), each held within its bounds even when the file is edited by hand; changes outside the bounds
     are refused with the reason.
   - Ledger migration 4: exchanges, participants, the audit log, and when each message was accepted.
+
+- Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
 
 ### Planned
 
