@@ -315,10 +315,10 @@ and idempotency path. When M4 is reviewed, reconcile the tool exposure and verif
 2. Request a reply and verify refusal before any budget reservation or dispatch.
 3. Retry a send across a lost response and verify one logical message, one reservation and one dispatch.
 
-The full regression run on Windows passed Biome, both TypeScript checks and all 239 tests, with zero skipped. Two fresh TLS-configured TUIs appeared concurrently in the Grok registry and isolated ledger. Their live tool calls are pending.
+The full regression run on Windows passed Biome, both TypeScript checks and all 239 tests, with zero skipped. Two fresh TLS-configured TUIs appeared concurrently in the Grok registry and isolated ledger. Both native MCP tool results on the rebased TLS foundation matched the full session ID, workspace and distinct Git project for their respective registry and ledger rows. Each reported routing trust. The engine logged both bindings. The test configurations, bearer and TLS private keys were removed and the isolated listeners stopped.
 
 The foundation can be reviewed separately while those tools remain unavailable on the Grok transport.
-Repeat the ordinary two-TUI binding test against this exact TLS build before production enablement.
+The ordinary two-TUI binding check passed on the foundation reviewed at `592d996`. Independent review remains the merge gate.
 Keep keys, receipts, session IDs and probe configuration outside the repository.
 
 ## Revision history
