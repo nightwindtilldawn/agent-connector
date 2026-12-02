@@ -32,7 +32,7 @@ test("Grok installer preserves existing TOML, handles interrupted installer lock
   writeFileSync(file, original);
   writeFileSync(join(dir, "grok-install.lock"), "");
   for (const port of [NaN, 0, -1, 65536, 1.5]) assert.throws(() => run("install", port));
-  await setupGrokTls(t,dir);
+  await setupGrokTls(t, dir);
   run("install");
   assert.equal(readFileSync(file + ".agent-connector-backup", "utf8"), original);
   const installed = readFileSync(file, "utf8");
@@ -40,6 +40,16 @@ test("Grok installer preserves existing TOML, handles interrupted installer lock
   assert.throws(() => run("remove"));
   assert.ok(existsSync(join(dir, "grok-mcp-tls-key")));
   writeFileSync(file, installed);
+  run("remove");
+  assert.equal(readFileSync(file, "utf8"), original);
+  const oldKey = join(dir, "grok-mcp-key");
+  writeFileSync(oldKey, "a".repeat(48));
+  writeFileSync(file, installed.replace("https://", "http://").replace("grok-mcp-tls-key", "grok-mcp-key"));
+  assert.match(run("status")!, /legacy/);
+  run("install");
+  assert.ok(!existsSync(oldKey));
+  assert.notEqual(readFileSync(join(dir, "grok-mcp-tls-key"), "utf8").trim(), "a".repeat(48));
+  assert.match(readFileSync(file, "utf8"), /https:/);
   run("remove");
   assert.equal(readFileSync(file, "utf8"), original);
 });
@@ -65,16 +75,20 @@ test("bounded slow process checks serve twelve independent Grok sessions and ret
   const identity = grokIntegration(
     () => (indexed ? dir : undefined),
     dir,
-    new ProcessEvidence({isAlive:()=>true, lookUp:async(pids) => {
-      calls++;
-      peak = Math.max(peak, ++active);
-      await new Promise((done) => setTimeout(done, 200));
-      active--;
-      return new Map(pids.map(pid=>[pid,{start:"116444736005000000",path:exe}]));
-    }}), ()=>exe,
+    new ProcessEvidence({
+      isAlive: () => true,
+      lookUp: async (pids) => {
+        calls++;
+        peak = Math.max(peak, ++active);
+        await new Promise((done) => setTimeout(done, 200));
+        active--;
+        return new Map(pids.map((pid) => [pid, { start: "116444736005000000", path: exe }]));
+      },
+    }),
+    () => exe,
   ).identity!;
   const contexts = rows.map((row) => ({ integration: "grok", meta: { grokSessionId: row.session_id } }));
-  assert.ok("unavailable" in await identity.resolve(contexts[0]));
+  assert.ok("unavailable" in (await identity.resolve(contexts[0])));
   indexed = true;
   const resolved = await Promise.all(contexts.map((c) => identity.resolve(c)));
   assert.equal(peak, 1);
@@ -97,7 +111,7 @@ test("Windows process evidence checks the running image against the configured e
   const shared = new ProcessEvidence();
   const processInfo = (await shared.get([process.pid])).get(process.pid);
   assert.ok(processInfo?.kind === "start" && processInfo.path);
-  assert.equal(realpathSync.native(processInfo.path),grokExecutable());
+  assert.equal(realpathSync.native(processInfo.path), grokExecutable());
   process.env.AGENT_CONNECTOR_GROK_EXE = process.env.ComSpec;
-  assert.notEqual(realpathSync.native(processInfo.path),grokExecutable());
+  assert.notEqual(realpathSync.native(processInfo.path), grokExecutable());
 });

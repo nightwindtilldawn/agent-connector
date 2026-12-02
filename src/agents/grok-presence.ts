@@ -9,6 +9,7 @@ interface GrokRow {
 }
 export function grokRows(home: string): Map<string, GrokRow> {
   const result = new Map<string, GrokRow>();
+  const seen = new Set<string>();
   const duplicate = new Set<string>();
   const fd = openSync(join(home, "active_sessions.json"), "r");
   try {
@@ -20,7 +21,8 @@ export function grokRows(home: string): Map<string, GrokRow> {
     if (!Array.isArray(rows) || rows.length > 4096) throw Error("Invalid Grok registry");
     for (const row of rows) {
       if (!row || typeof row.session_id !== "string" || !grokSessionId.test(row.session_id)) continue;
-      if (result.has(row.session_id)) duplicate.add(row.session_id);
+      if (seen.has(row.session_id)) duplicate.add(row.session_id);
+      seen.add(row.session_id);
       if (!Number.isSafeInteger(row.pid) || row.pid <= 0 || typeof row.cwd !== "string" || !isAbsolute(row.cwd)) continue;
       const opened = Date.parse(row.opened_at);
       if (Number.isFinite(opened)) result.set(row.session_id, { pid: row.pid, workspace: row.cwd, opened });

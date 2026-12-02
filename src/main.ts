@@ -50,7 +50,9 @@ const deepseekChannel = new ClaudeChannel(dshChannelDir());
 const antigravityChannel = new AntigravityChannel(join(config.dataDir, "antigravity-channel"), 60_000);
 // Agent messaging (Stage 7). The agents that take part, each with the capabilities it has; adding one is a
 // module and a line here (docs/stage-7-design.md §7).
-const integrations = new Integrations().register(claudeIntegration(channel)).register(codexIntegration(db));
+const grokWorkspace = db.prepare("SELECT cwd FROM sessions WHERE key = ? AND agent = 'grok' AND updated_at IS NOT NULL");
+const grokSender = grokIntegration((id) => (grokWorkspace.get("grok:" + id) as { cwd?: string } | undefined)?.cwd);
+const integrations = new Integrations().register(grokSender).register(claudeIntegration(channel)).register(codexIntegration(db));
 const access = new AgentAccess(db);
 const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);

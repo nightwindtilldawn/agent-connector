@@ -1,8 +1,8 @@
 # Grok CLI integration: design and handoff
 
-**Revision 4 · December 2, 2026.** Implementation and validation handoff for the local, unmerged
-`codex/grok-sender` branch based on Stage 7 commit `93c18f3`. The approved supervised relay is implemented.
-Two ordinary TUIs bound successfully on the verified baseline (§3). The branch remains unmerged. Section 11 records the concurrency and installer fixes, the shared-core dependencies, and the open server-authentication finding.
+**Revision 5 · December 2, 2026.** Independent review candidate on `codex/grok-sender`, rebased onto
+main at `87cace7` (merged M3, following M2 release v0.4.2). Section 11 is the current implementation
+and acceptance record. Earlier sections retain the design and the original live TUI evidence.
 
 ## 1. Objective and scope
 
@@ -276,79 +276,54 @@ capability, not a level.
 | Grok CLI version: stage-7-design §5 checked 1.0.92; investigation used 1.0.98 | stage-7-design §5 | noted; §5's table describes 1.0.92 |
 | The return-channel rule is new for every sender | stage-7-design §7.5 | approved; built in the core in milestone 3 (PR #36), contract in stage-7-design §15 |
 
-## 11. Independent review and remaining acceptance
+## 11. Independent review and release boundary
 
-The independent-review preparation run passed Biome, both TypeScript checks and all 186 tests (zero skipped).
+Review the net diff with `git diff 87cace7...codex/grok-sender`. The original verified tip is retained at
+`codex/grok-pre-m2-0107d2f`. The integration worktree is separate from the active M4 checkout.
 
-Review the complete change with `git diff 93c18f3...codex/grok-sender` and run `npm run check` in the
-isolated worktree. The remote `stage7-m2` tip matched the branch base `93c18f3` on December 2, 2026.
-M2 supplies the authenticated workbench boundary and separate engine agent credential (implementation
-`0dcc175`, security fixes `8b79af7`). The Grok installer adds an installation credential for the loopback
-listener. The relay uses the shared M2 agent API and session grants when forwarding calls.
+**Foundation candidate.** The opt-in supervised relay exposes only `whoami` on the Grok endpoint.
+Tool listing and direct tool calls apply the same restriction, so registering the M4 tools in the engine
+does not turn on Grok sending. This is transport exposure control. M2 remains responsible for authorization
+on every engine call. Default installations without a Grok TLS bearer do not start a listener.
 
-### Accepted review findings and open release gates
+- The Grok adapter implements M2 identity and session eligibility. It uses the shared bounded process
+  evidence provider at the strict freshness interval and compares the running image, creation time, registry
+  and canonical ledger workspace. M2 places the project, enforces grants and durable access, and maps a
+  temporary discovery or provider failure to a retryable refusal. View-only discovery follows main unchanged.
+  Trust is routing because the session ID is asserted by the client.
+- The user supplies a protected TLS private key and a currently valid certificate covering the IP
+  127.0.0.1. The installer and engine take their paths from `AGENT_CONNECTOR_GROK_TLS_CERT` and
+  `AGENT_CONNECTOR_GROK_TLS_KEY`. Grok must trust the issuing CA, for example through the process-scoped
+  `GROK_EXTRA_CA_BUNDLE`. This extends trust for that Grok process. The installer does not modify the
+  system trust store. The listener serves HTTPS only. The installation bearer authenticates the client.
+  A separate credential filename isolates old HTTP sessions, including across upgrade and rotation.
+- Grok CLI 1.0.98 `mcp doctor` made zero HTTP requests to a disposable TLS listener when configured with
+  an unrelated CA. With the issuing CA it sent the expected disposable bearer twice. The probe deliberately
+  answered 503 to count requests. This qualifies certificate checking and bearer transmission. The supervised
+  relay regression separately exercises MCP, routing, credential rotation, native M2 revocation, concurrent
+  grants and restart. The real two-TUI `whoami` qualification in §3 predates the rebase.
+- The installer validates TOML, protects unrelated settings and a first-write backup, checks the relay port,
+  and serializes edits. An old managed HTTP block can be upgraded or removed. Legacy hashed session denials
+  block installation until explicitly reconciled with M2. The installer provides no automatic grant restore.
 
-- The adapter shares in-flight process reads by PID and bounds concurrent independent lookups. Each caller
-  rereads its registry row and checks the ledger after the lookup. A full wait queue, incomplete registry,
-  delayed ledger or failed inspection denies this attempt with a retry diagnostic. Under the current boolean
-  contract the adapter throws for unavailable evidence so the engine does not take its mismatch/revoke path.
-  Claude Code owns the typed match / mismatch / temporarily unavailable contract and the shared process
-  evidence provider. At rebase, map unavailable to the core retry outcome (including backoff) and replace the
-  adapter's local lookup scheduler with the shared provider when it provides equivalent guarantees.
-  The in-progress M2 checkout already awaits `stillMatches` and requires `sessions.eligibility`; both
-  interfaces still need a distinct retry outcome. Grok's session source must implement the merged interface
-  before activation. Returning false for a provider timeout would discard valid authorization.
-- Sender qualification compares the canonical running image to the engine-configured executable or its PATH
-  resolution and checks the process start time. View-only discovery uses registry presence and PID liveness.
-  Neither check authenticates a session-specific HTTP sender. Trust remains routing.
-- The installation bearer authenticates the client. Plain HTTP does not authenticate the server before Grok
-  sends the bearer. Host and Origin checks protect the intended listener only. A port-ownership check samples
-  a moment in time and cannot authenticate the connection on which Grok sends the request. Supervisor
-  restart, port randomization and rotation do not close that gap. The installed Grok MCP guide shows HTTPS
-  URLs. The config reference mentions a process-wide extra CA bundle in its request-compression section.
-  Neither reference establishes per-server pinning or which trust roots the MCP client uses. Local
-  certificate provisioning and certificate rejection in the installed MCP client remain unqualified.
-  Keep production installation blocked until a supported authenticated endpoint is verified, including a
-  negative test that Grok refuses an untrusted listener before sending its credential. Use disposable keys only.
-- The installer validates existing and proposed TOML, refuses ambiguous or edited managed blocks, preserves
-  a first-write backup, and uses SQLite transaction locks scoped to the data and configuration directories.
-  The OS releases these locks on exit. Use one installer version at a time during upgrade.
-- The review revision passed both TypeScript checks and all 189 tests with zero skips. Regression tests exercise twelve overlapping HTTP calls with existing grants, recovery from an unreadable
-  registry without issuing a new grant, and twelve independent slow process lookups. The earlier two-TUI
-  results apply to the preserved baseline. Repeat the live acceptance check after shared-core integration.
-  Milestone 3 retains idempotency and return-channel enforcement.
+**M3 and M4 handoff.** M3 commit `87cace7` contains the shared return-channel guard. Grok provides no delivery
+adapter. A reply-required send must therefore fail upstream of budget reservation. M4's in-progress
+`list_sessions` and `send_message` belong to the shared registry and use the engine's normal policy, journal
+and idempotency path. When M4 is reviewed, reconcile the tool exposure and verify with disposable sessions:
 
-### Ownership and rebase gate
+1. Observe a permitted one-way message in the recipient runtime and correlate it with the engine journal.
+2. Request a reply and verify refusal before any budget reservation or dispatch.
+3. Retry a send across a lost response and verify one logical message, one reservation and one dispatch.
 
-Claude Code owns persistent revocation, grants, identity contracts, per-call eligibility, project identity,
-and authorization. Shared core edits on the Grok branch are paused. The Grok integration owns the HTTP MCP
-transport, Grok adapter, installation credential lifecycle, and integration tests.
+The full regression run on Windows passed Biome, both TypeScript checks and all 239 tests, with zero skipped. Two fresh TLS-configured TUIs appeared concurrently in the Grok registry and isolated ledger. Their live tool calls are pending.
 
-After Milestone 2 merges, retain a reference to the verified implementation at `77840f9` before rebasing
-onto the merged core. Use the following checks to reconcile the existing commits:
-
-- Replace overlapping session-denial storage, bind and invoke checks, and identity contract changes with
-  the shared equivalents. Verify that explicit denial survives restart and prevents automatic rebinding.
-- Connect the adapter's registry, process and workspace evidence to the shared per-call eligibility contract.
-  Confirm how the core resolves project identity from that evidence and accepts a routing-trust principal.
-  Record any missing hook or incompatible contract here for Claude Code to resolve.
-- Retain the supervised HTTP listener, installation credential checks, shared forwarding path and the Grok
-  integration registration. Port the isolation, expiry, revocation, retry and transport regression tests to
-  the merged interfaces and rerun the two-session binding check after rebasing.
-- Coordinate the generic return-channel check in the existing `messenger.ts` diff with Claude Code for
-  Milestone 3. The Grok adapter declares its sender-only capabilities. Milestone 3 owns the decision about
-  whether a sender has an authorized return channel and the ordering before dispatch and budget reservation.
-
-Once the shared send tool, authorization and budgets are available, use disposable sessions to verify an
-authorized one-way send through Grok and confirm delivery from recipient-side evidence. Verify that a
-reply-required send from the same sender is refused before dispatch or budget reservation and that retrying
-a send with the same idempotency key creates only one message. These live messaging checks remain pending.
-
-Keep out of this document and the repository: credentials, probe configurations, session ids, receipts and other
-machine-specific identifiers.
+The foundation can be reviewed separately while those tools remain unavailable on the Grok transport.
+Repeat the ordinary two-TUI binding test against this exact TLS build before production enablement.
+Keep keys, receipts, session IDs and probe configuration outside the repository.
 
 ## Revision history
 
+- **Revision 5 (2026-12-02).** Rebased onto merged M2 and M3. Recorded TLS qualification, foundation review boundary, and pending M4 acceptance.
 - **Revision 4 (2026-12-02).** Addressed the Grok-specific independent review and recorded the remaining integration and transport security gates.
 - **Revision 3 (2026-12-02).** Recorded both live bindings on the supervised relay and closed the two-session acceptance check.
 - **Revision 2 (2026-12-02).** Recorded the implementation commits, approved hosting model, automated results and remaining live acceptance check.

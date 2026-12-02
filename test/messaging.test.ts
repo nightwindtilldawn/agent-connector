@@ -4,7 +4,15 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { checkServerIdentity } from "node:tls";
+import { request } from "node:https";
+import { once } from "node:events";
+import { grokIntegration, grokKeyFile } from "../src/messaging/integrations/grok.ts";
+import { superviseRelay } from "../src/relay/supervisor.ts";
+import { manageGrok } from "../src/grok-install.ts";
+import { readSecret } from "../src/secret-file.ts";
+import { setupGrokTls } from "./grok-tls-fixture.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
@@ -1222,18 +1230,22 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
   const integration = grokIntegration(
     (id) => rows.find((row) => row.session_id === id)?.cwd,
     home,
-    new ProcessEvidence({isAlive:()=>true,lookUp:async(pids)=>{
-      await new Promise(done=>setTimeout(done,75));
-      return new Map(pids.map(pid=>[pid,{start:"116444736005000000",path:process.execPath}]));
-    }}),()=>realpathSync.native(process.execPath),
+    new ProcessEvidence({
+      isAlive: () => true,
+      lookUp: async (pids) => {
+        await new Promise((done) => setTimeout(done, 75));
+        return new Map(pids.map((pid) => [pid, { start: "116444736005000000", path: process.execPath }]));
+      },
+    }),
+    () => realpathSync.native(process.execPath),
   );
   const grants = new Grants();
   const issues = t.mock.method(grants, "issue");
   const integrations = new Integrations().register(integration);
-  const db=openDb(join(dir,"ledger.db"));
-  t.after(()=>db.close());
-  const ca=await setupGrokTls(t,dir);
-  const api = await startAgentApi(integrations, grants, dir, {access:new AgentAccess(db)});
+  const db = openDb(join(dir, "ledger.db"));
+  t.after(() => db.close());
+  const ca = await setupGrokTls(t, dir);
+  const api = await startAgentApi(integrations, grants, dir, { access: new AgentAccess(db) });
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
@@ -1244,16 +1256,31 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
   const relay = superviseRelay(dir, relayPort);
   const key = () => readSecret(grokKeyFile(dir))!;
   const initial = key();
-  async function call(id: string, token = key(), name="whoami") {
-    const r=await new Promise<{status:number;body:string}>((resolve,reject)=>{
-      const req=request(`https://127.0.0.1:${relayPort}/mcp/grok`,{ca,method:"POST",headers:{Authorization:"Bearer "+token,"content-type":"application/json",Accept:"application/json, text/event-stream","x-mcp-session-id":id}},res=>{
-        let body="";res.on("data",chunk=>body+=chunk);res.on("end",()=>resolve({status:res.statusCode!,body}));
-      });
-      req.on("error",reject);
-      req.end(JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:{},_meta:{grokSessionId:b}}}));
+  async function call(id: string, token = key(), name = "whoami") {
+    const r = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = request(
+        `https://127.0.0.1:${relayPort}/mcp/grok`,
+        {
+          ca,
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + token,
+            "content-type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "x-mcp-session-id": id,
+          },
+        },
+        (res) => {
+          let body = "";
+          res.on("data", (chunk) => (body += chunk));
+          res.on("end", () => resolve({ status: res.statusCode!, body }));
+        },
+      );
+      req.on("error", reject);
+      req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {}, _meta: { grokSessionId: b } } }));
     });
-    if(r.status!==200) return {status:r.status};
-    const result=JSON.parse(r.body).result;
+    if (r.status !== 200) return { status: r.status };
+    const result = JSON.parse(r.body).result;
     return { status: r.status, principal: result.isError ? null : JSON.parse(result.content[0].text) };
   }
   try {
@@ -1269,7 +1296,7 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
       {},
     ]) {
       const status = await new Promise<number | undefined>((resolve, reject) => {
-        const req = request(url, { ca, method: "POST", headers }, (res) => {
+        const req = request(url, { ca, checkServerIdentity: (_, cert) => checkServerIdentity("127.0.0.1", cert), method: "POST", headers }, (res) => {
           res.resume();
           resolve(res.statusCode);
         });
@@ -1279,9 +1306,14 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
       assert.equal(status, 403);
     }
     await assert.rejects(fetch(url), /fetch failed/);
-    assert.equal((await call(a,initial,"send_message")).principal,null);
-    const pathStatus=await new Promise(resolve=>request(new URL("/api/v1/agent/tools",url),{ca},res=>{res.resume();resolve(res.statusCode)}).end());
-    assert.equal(pathStatus,404);
+    assert.equal((await call(a, initial, "send_message")).principal, null);
+    const pathStatus = await new Promise((resolve) =>
+      request(new URL("/api/v1/agent/tools", url), { ca }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      }).end(),
+    );
+    assert.equal(pathStatus, 404);
     const [one, two] = await Promise.all([call(a), call(b)]);
     assert.equal(one.principal.sessionId, a);
     assert.equal(two.principal.sessionId, b);

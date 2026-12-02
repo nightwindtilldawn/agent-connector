@@ -210,11 +210,18 @@ architecture they build is in [docs/architecture.md](docs/architecture.md); what
 
 ### Grok CLI sender participation (Windows, disposable validation only)
 
-Production installation awaits server authentication. The current loopback bearer authenticates the client to the relay. Grok could send it to an unintended listener while the relay is down. The session header provides routing evidence. For an alternative CLI installation, set `AGENT_CONNECTOR_GROK_EXE` on the engine to the trusted absolute executable path. By default it resolves `grok.exe` from absolute directories on the engine account's PATH.
+The engine supervises an opt-in HTTPS MCP relay on 127.0.0.1:4322. The Grok endpoint exposes `whoami`.
+Set `AGENT_CONNECTOR_GROK_TLS_CERT` and `AGENT_CONNECTOR_GROK_TLS_KEY` on the engine and installer to
+the PEM certificate chain and protected private key. The certificate must cover IP 127.0.0.1. The Grok
+process must trust its issuer. For a private issuer, start Grok with `GROK_EXTRA_CA_BUNDLE` pointing
+to the CA certificate. Protect the CA private key separately. The installation bearer authenticates the
+client to the relay. The Grok session header provides routing evidence.
 
-The engine supervises a separate HTTP relay process for installed Grok integrations. It listens on 127.0.0.1:4322. Set AGENT_CONNECTOR_RELAY_PORT for both engine and installer to select a different stable port. The engine continues serving other participants if the relay fails and retries the child with bounded backoff.
-
-Run the engine from this checkout, then run `npm run grok:relay -- install` under the same account, data directory and port. Open a new Grok TUI. On the first native `agent_connector__whoami` call, check the returned session ID, workspace and routing trust. Installation configures future sessions. A visible session becomes bound only after the engine accepts its identity. The engine tool registry controls the available operations. This milestone exposes `whoami`; outbound messaging follows the shared Stage 7 authorization and messaging milestones. A sender-only session cannot request a reply.
+Use the same data directory and `AGENT_CONNECTOR_RELAY_PORT` for the engine and installer. Run
+`npm run grok:relay -- install` before opening a fresh Grok TUI. For an alternative installation set
+`AGENT_CONNECTOR_GROK_EXE` on the engine to the trusted executable's absolute path. A visible session
+becomes communication-ready only after the engine verifies its runtime evidence and grants access.
+The integration handoff in `docs/grok-cli-integration.md` records the pending live acceptance checks.
 
 Use `npm run grok:relay -- status` to inspect installation. Use `rotate` to replace the installation bearer credential, `revoke` to disable its use, or `remove` to revoke and remove the managed Grok configuration block. Explicit `install` restores a revoked installation. Grok reads the credential from a user-profile file. Changes take effect at the server for subsequent requests. If Grok still holds old configuration or credentials, start a fresh session at your convenience.
 
