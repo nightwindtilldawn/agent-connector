@@ -108,10 +108,12 @@ export class TurnChanges {
     const to = await this.shots.snapshot(turn.cwd);
     const changed = await this.shots.diff(turn.cwd, from, to);
 
-    // Late baseline: a model call of this turn finished before it was taken.
-    const early = this.db
-      .prepare("SELECT COUNT(*) AS n FROM events WHERE session = ? AND at >= ? AND at < ?")
-      .get(key, turn.turnAt - 1000, turn.baselineAt) as { n: number };
+    // Late baseline: a model call of this turn finished before it was taken. Only calls after the turn's start
+    // count: the previous turn's last reply often lands milliseconds before the next prompt (a queued or injected
+    // message), and it changed nothing in this turn.
+    const early = this.db.prepare("SELECT COUNT(*) AS n FROM events WHERE session = ? AND at > ? AND at < ?").get(key, turn.turnAt, turn.baselineAt) as {
+      n: number;
+    };
     // Other sessions in the same folder that did something during the turn.
     const others = (
       this.db

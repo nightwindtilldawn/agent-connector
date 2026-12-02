@@ -141,6 +141,21 @@ test("history being read is not tracked; a late baseline makes a turn partial", 
   assert.match(turn.note!, /may be missing/);
 });
 
+test("the previous turn's last reply, just before a new prompt, doesn't make the new turn partial", async () => {
+  const ws = workspace("ws-c2");
+  const db = ledger(ws);
+  const tracker = new TurnChanges(db, new Engine(db, []), join(root, "data"));
+  trackers.push(tracker);
+  const t = Date.now() - 3000;
+  event(db, "claude:s1", t - 40); // the last turn's final reply, 40 ms before this prompt (seen live)
+  tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: t });
+  await sleep(200);
+  writeFileSync(join(ws, "src", "new.ts"), "x\n");
+  tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() });
+  const [turn] = await stored(db, "claude:s1");
+  assert.equal(turn.status, "complete");
+});
+
 test("another session active in the same folder: shared, and files no tool call named aren't attributed", async () => {
   const ws = workspace("ws-d");
   const db = ledger(ws, true);
