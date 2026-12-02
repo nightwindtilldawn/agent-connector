@@ -60,6 +60,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
 
+### Fixed
+
+- **Codex replied in its own chat instead of to the sender** (milestone 4 live test). Codex has a built-in
+  `send_message` for its sub-agents, so the reply line now names Agent Connector's tool as Codex sees it
+  (`mcp__agent_connector__send_message`), and says an answer written only in the chat doesn't reach the sender.
+
 ### Planned
 
 - Grok CLI one-way sending through the shared M4 tools, pending live checks for delivery, reply refusal before budget reservation, and duplicate prevention on retry.

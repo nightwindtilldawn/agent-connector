@@ -138,6 +138,8 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
   const enqueue = deps.enqueue ?? codexEnqueue;
   const used = db.prepare("SELECT 1 FROM events WHERE session = ? LIMIT 1");
   return {
+    // Codex has a built-in send_message (to its own sub-agents); ours is the relay's, under the agent_connector server.
+    replyTool: "mcp__agent_connector__send_message",
     availability(thread) {
       if (!UUID.test(thread)) return { ok: false, reason: "Not a Codex thread." };
       const file = threadFile(db, thread);

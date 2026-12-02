@@ -49,7 +49,7 @@ test("framing: header, preamble, markers with the id, reply line only when asked
     "Looks good.",
     "Ship it.",
     "agent-message m-0123456789ab>>>",
-    'To reply, call send_message with reply_to: "m-0123456789ab".',
+    `To reply, call send_message with reply_to: "m-0123456789ab". An answer written only here doesn't reach the sender.`,
   ]);
   assert.ok(!frame({ id: "m-1", fromAgent: "Codex", fromTitle: null, text: "x" }).includes("To reply"));
   // A sender-only agent: the recipient is told not to reply, even when a reply tool is known.
@@ -696,6 +696,8 @@ test("Codex delivery: client id in, client_id in the log as evidence; no receipt
     }) as any,
   });
   assert.deepEqual(delivery.availability(T1), { ok: true, needsWake: false });
+  // Codex has its own send_message (for its sub-agents): the reply line names ours, as Codex sees it.
+  assert.equal(delivery.replyTool, "mcp__agent_connector__send_message");
   assert.equal(delivery.availability(archivedId).ok, false);
   assert.deepEqual(await delivery.dispatch(T1, { id: "m-0123456789ab", text: "x" }, { mayWake: false }), {
     state: "queued",

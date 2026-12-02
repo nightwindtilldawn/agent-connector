@@ -64,6 +64,7 @@ export function frame(input: FrameInput, header = DEFAULT_HEADER): string {
     .replace("{re}", input.replyTo ? ` · re ${input.replyTo}` : "");
   const lines = [head, PREAMBLE, opening(input.id), escapeBody(input.text.replace(/\r\n?/g, "\n")), closing(input.id)];
   if (input.senderCanReceive === false) lines.push(NO_REPLIES);
-  else if (input.replyTool) lines.push(`To reply, call ${input.replyTool} with reply_to: "${input.id}".`);
+  // Live finding (milestone 4): asked to "reply", Codex answered in its own chat, which the sender never sees.
+  else if (input.replyTool) lines.push(`To reply, call ${input.replyTool} with reply_to: "${input.id}". An answer written only here doesn't reach the sender.`);
   return lines.join("\n");
 }
