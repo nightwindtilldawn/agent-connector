@@ -68,6 +68,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Codex replied in its own chat instead of to the sender** (milestone 4 live test). Codex has a built-in
   `send_message` for its sub-agents, so the reply line now names Agent Connector's tool as Codex sees it
   (`mcp__agent_connector__send_message`), and says an answer written only in the chat doesn't reach the sender.
+  Every message from an agent now says how to reply, even when no reply was asked for. If you Allow a held
+  message and it's refused on the re-check, the card keeps the reason until you dismiss it; a held card also
+  shows when it will be declined on its own.
 
 ### Planned
 

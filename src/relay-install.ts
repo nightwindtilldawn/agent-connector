@@ -9,6 +9,7 @@
 // start; the file holds this machine's paths and isn't committed).
 // Codex: a marked [mcp_servers.agent_connector] block in ~/.codex/config.toml,
 // with a backup of the file the first time; removal takes out exactly that block.
+import { CLAUDE_SERVER, CODEX_SERVER } from "./relay/names.ts";
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { config } from "./config.ts";
@@ -20,7 +21,7 @@ const END = "# <<< agent-connector relay";
 
 /** Claude Code's MCP config for the plugin. */
 export function claudeMcpConfig(node = process.execPath, relay = RELAY) {
-  return { mcpServers: { "agent-connector": { command: node, args: [relay, "--client", "claude", "--session-env", "CLAUDE_CODE_SESSION_ID"] } } };
+  return { mcpServers: { [CLAUDE_SERVER]: { command: node, args: [relay, "--client", "claude", "--session-env", "CLAUDE_CODE_SESSION_ID"] } } };
 }
 
 /** A TOML literal string (single quotes: backslashes stay as they are); refuses what can't be one. */
@@ -33,7 +34,7 @@ function tomlLiteral(value: string): string {
 export function codexBlock(node = process.execPath, relay = RELAY): string {
   return [
     BEGIN,
-    "[mcp_servers.agent_connector]",
+    `[mcp_servers.${CODEX_SERVER}]`,
     `command = ${tomlLiteral(node)}`,
     `args = [${[relay, "--client", "codex"].map(tomlLiteral).join(", ")}]`,
     END,

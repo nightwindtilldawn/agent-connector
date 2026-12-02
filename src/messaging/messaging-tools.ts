@@ -32,6 +32,9 @@ export interface ListedSession {
   reason?: string;
 }
 
+/** The trust send_message needs (§7.1), declared to the registry and passed to the messenger. */
+const SEND_TRUST = "routing" as const;
+
 export function listSessionsTool(deps: MessagingToolDeps): AgentTool {
   return {
     name: "list_sessions",
@@ -85,7 +88,7 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
       required: ["text"],
       additionalProperties: false,
     },
-    requiredTrust: "routing",
+    requiredTrust: SEND_TRUST,
     async run(call): Promise<SendResult> {
       const { to, text, reply_to: replyTo, require_reply: requireReply } = call.args;
       const recipient = parseTo(to);
@@ -107,7 +110,7 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
         text: text as string,
         replyTo: (replyTo as string | undefined) ?? null,
         requireReply: Boolean(requireReply),
-        requiredTrust: "routing",
+        requiredTrust: SEND_TRUST, // the same level the tool declares: one value, not two
         fromTitle,
       });
     },

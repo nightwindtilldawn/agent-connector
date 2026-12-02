@@ -112,6 +112,9 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [requests, setRequests] = useState<PendingRequest[]>([]);
   const [held, setHeld] = useState<HeldMessage[]>([]);
+  // Held messages the user allowed but the re-check refused: kept, with the reason, until dismissed.
+  const [refused, setRefused] = useState<Array<{ message: HeldMessage; reason: string }>>([]);
+  const shownRefused = refused.filter((r) => !held.some((m) => m.id === r.message.id));
   const [hooks, setHooks] = useState<Hooks | null>(null);
   const [quotas, setQuotas] = useState<QuotaReading[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -234,10 +237,22 @@ export function App() {
       />
 
       <main className="conversation">
-        {held.length > 0 && (
+        {held.length + shownRefused.length > 0 && (
           <div className="pad held-messages">
             {held.map((m) => (
-              <HeldMessageCard key={m.id} message={m} />
+              <HeldMessageCard
+                key={m.id}
+                message={m}
+                onRefused={(reason) => setRefused((r) => [...r.filter((x) => x.message.id !== m.id), { message: m, reason }])}
+              />
+            ))}
+            {shownRefused.map((r) => (
+              <HeldMessageCard
+                key={r.message.id}
+                message={r.message}
+                refused={r.reason}
+                onDismiss={() => setRefused((all) => all.filter((x) => x.message.id !== r.message.id))}
+              />
             ))}
           </div>
         )}

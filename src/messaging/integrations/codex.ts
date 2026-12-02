@@ -11,6 +11,7 @@
 // message's client id, and Codex writes it into the thread's log as
 // "client_id": that line is the evidence the message arrived, exact even when
 // two messages have the same text. Agent senders never wake a closed thread.
+import { codexToolName } from "../../relay/names.ts";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { Db } from "../../db.ts";
 import { codexThreadHidden } from "../../agents/codex.ts";
@@ -139,7 +140,7 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
   const used = db.prepare("SELECT 1 FROM events WHERE session = ? LIMIT 1");
   return {
     // Codex has a built-in send_message (to its own sub-agents); ours is the relay's, under the agent_connector server.
-    replyTool: "mcp__agent_connector__send_message",
+    replyTool: codexToolName("send_message"),
     availability(thread) {
       if (!UUID.test(thread)) return { ok: false, reason: "Not a Codex thread." };
       const file = threadFile(db, thread);

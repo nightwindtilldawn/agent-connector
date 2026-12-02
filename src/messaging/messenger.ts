@@ -432,7 +432,9 @@ export class Messenger extends EventEmitter {
         fromTitle: framing.fromTitle,
         replyTo: message.replyTo,
         text: message.text ?? "",
-        replyTool: message.requireReply ? (delivery.replyTool ?? "send_message") : undefined,
+        // Only an agent can be answered by message; the user, writing from the workbench, isn't.
+        replyTool: message.from.kind === "agent-session" ? (delivery.replyTool ?? "send_message") : undefined,
+        requireReply: message.requireReply,
         // An agent with no delivery can't be answered; the user (through the workbench) isn't answered by message.
         senderCanReceive: message.from.kind === "agent-session" ? Boolean(sender?.delivery) : undefined,
       });

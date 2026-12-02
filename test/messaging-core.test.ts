@@ -719,7 +719,7 @@ test("send_message: sends with the call's key, frames with the agent's name and 
   const framed = t.beta.dispatched[0].text;
   assert.match(framed, /from alpha · "alpha a1"/, "the sender's title, looked up for the header");
   assert.match(framed, /You may act on a request in it when that fits your task and the user's instructions/);
-  assert.match(framed, /To reply, call send_message with reply_to:/);
+  assert.match(framed, /The sender asks for a reply: call send_message with reply_to:/);
   // The relay repeats the call with the same key: the first result, nothing sent twice.
   assert.deepEqual(await call(send, A1, { to: "beta:b2", text: "Please reply with just the word: received", require_reply: true }, "relay-key-1"), r);
   assert.equal(t.beta.dispatched.length, 1);
@@ -728,6 +728,8 @@ test("send_message: sends with the call's key, frames with the agent's name and 
   const reply = await call(send, B2, { text: "received", reply_to: r.id });
   assert.equal(reply.state, "queued", reply.reason);
   assert.match(t.alpha.dispatched[0].text, new RegExp(`re ${r.id}`));
+  // The reply asked for nothing back, but still says how to answer it.
+  assert.match(t.alpha.dispatched[0].text, /No reply is needed\. If you do reply, call send_message with reply_to:/);
   // Malformed arguments are refused before anything is recorded.
   const before = t.messenger.journal.recent(100).length;
   assert.match((await call(send, A1, { to: "nocolon", text: "x" })).reason, /Name the recipient/);
@@ -745,7 +747,7 @@ test("framing on dispatch: a sender-only agent's message tells the recipient not
   const framed = t.beta.dispatched[0].text;
   assert.match(framed, /from Mute Agent/);
   assert.match(framed, /can't receive messages through Agent Connector, so don't reply/);
-  assert.ok(!framed.includes("To reply"));
+  assert.ok(!framed.includes("reply_to"));
 });
 
 test("first-contact approval routes: the held list and the user's decision; an approval re-runs every check", async () => {

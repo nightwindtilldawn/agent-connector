@@ -14,8 +14,10 @@ export interface FrameInput {
   fromTitle: string | null;
   replyTo?: string | null;
   text: string;
-  /** How the recipient's client names the reply tool; omitted when no reply is asked for. */
+  /** How the recipient's client names the reply tool. */
   replyTool?: string;
+  /** The sender asked for an answer. Without it, the reply line still says how to reply, should the recipient want to. */
+  requireReply?: boolean;
   /** False when the sender's agent can't receive messages (a sender-only agent): the recipient is told not to reply. */
   senderCanReceive?: boolean;
 }
@@ -64,7 +66,15 @@ export function frame(input: FrameInput, header = DEFAULT_HEADER): string {
     .replace("{re}", input.replyTo ? ` · re ${input.replyTo}` : "");
   const lines = [head, PREAMBLE, opening(input.id), escapeBody(input.text.replace(/\r\n?/g, "\n")), closing(input.id)];
   if (input.senderCanReceive === false) lines.push(NO_REPLIES);
-  // Live finding (milestone 4): asked to "reply", Codex answered in its own chat, which the sender never sees.
-  else if (input.replyTool) lines.push(`To reply, call ${input.replyTool} with reply_to: "${input.id}". An answer written only here doesn't reach the sender.`);
+  // Live finding (milestone 4): asked to "reply", Codex answered in its own chat, which the sender never sees. So
+  // every message that can be answered says how, asked for or not.
+  else if (input.replyTool) {
+    const how = `call ${input.replyTool} with reply_to: "${input.id}"`;
+    lines.push(
+      input.requireReply
+        ? `The sender asks for a reply: ${how}. An answer written only here doesn't reach the sender.`
+        : `No reply is needed. If you do reply, ${how}; an answer written only here doesn't reach the sender.`,
+    );
+  }
   return lines.join("\n");
 }

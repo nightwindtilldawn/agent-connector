@@ -7,7 +7,21 @@ import { api, type HeldMessage } from "./api.ts";
 
 const who = (e: HeldMessage["from"]) => ("agent" in e ? `${e.agentName} · ${e.sessionId.slice(0, 8)}` : e.kind);
 
-export function HeldMessageCard({ message }: { message: HeldMessage }) {
+/**
+ * `refused`: Allow was clicked but the re-check refused it. The message has left the held list by then, so the
+ * parent keeps the card (and its reason) until the user dismisses it.
+ */
+export function HeldMessageCard({
+  message,
+  refused,
+  onRefused,
+  onDismiss,
+}: {
+  message: HeldMessage;
+  refused?: string;
+  onRefused?: (reason: string) => void;
+  onDismiss?: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const decide = async (choice: "approve" | "decline") => {
@@ -15,8 +29,8 @@ export function HeldMessageCard({ message }: { message: HeldMessage }) {
     setError(null);
     try {
       const r = await api.decideHeld(message.id, choice);
-      // Allowed but refused on the re-check (e.g. access revoked meanwhile): say why.
-      if (choice === "approve" && r.state === "denied") setError(r.reason ?? "It couldn't be sent.");
+      // Allowed but refused on the re-check (e.g. access revoked meanwhile): say why, and keep saying it.
+      if (choice === "approve" && r.state === "denied") onRefused?.(r.reason ?? "It couldn't be sent.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -34,22 +48,37 @@ export function HeldMessageCard({ message }: { message: HeldMessage }) {
           {from} → {to}
         </span>
       </div>
-      <p className="muted">First message between these two sessions. Allow it to send it and let them message each other from now on.</p>
+      {refused === undefined && (
+        <p className="muted">
+          First message between these two sessions. Allow it to send it and let them message each other from now on.
+          {message.expiresAt !== null &&
+            ` Declined on its own at ${new Date(message.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} if you don't answer.`}
+        </p>
+      )}
       {message.text && <pre className="card-detail">{message.text}</pre>}
-      {error && (
+      {(refused ?? error) && (
         <div className="card-error" role="alert">
-          {error}
+          {refused !== undefined ? `Allowed, but not sent: ${refused}` : error}
         </div>
       )}
-      <div className="card-actions">
-        <button type="button" disabled={busy} className="deny" onClick={() => decide("decline")}>
-          Decline
-        </button>
-        <span className="spacer" />
-        <button type="button" disabled={busy} className="primary" onClick={() => decide("approve")}>
-          Allow
-        </button>
-      </div>
+      {refused !== undefined ? (
+        <div className="card-actions">
+          <span className="spacer" />
+          <button type="button" onClick={onDismiss}>
+            Dismiss
+          </button>
+        </div>
+      ) : (
+        <div className="card-actions">
+          <button type="button" disabled={busy} className="deny" onClick={() => decide("decline")}>
+            Decline
+          </button>
+          <span className="spacer" />
+          <button type="button" disabled={busy} className="primary" onClick={() => decide("approve")}>
+            Allow
+          </button>
+        </div>
+      )}
     </section>
   );
 }
