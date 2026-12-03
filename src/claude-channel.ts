@@ -5,7 +5,7 @@
 // A request to stop the running turn is left under stops/<session>/; a plugin
 // that can act on it says so in its check-in (`features: ["stop"]`).
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, renameSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** A session that has not checked in for this long is not running the plugin. */
@@ -21,6 +21,18 @@ export interface ReplyStatus {
   id: string;
   state: ReplyState;
   reason?: string;
+}
+
+/** Absence is normal after cleanup. Permission errors and partial writes must remain retryable. */
+function readPrompt(path: string) {
+  try {
+    const prompt = JSON.parse(readFileSync(path, "utf8"));
+    if (!prompt || typeof prompt !== "object" || Array.isArray(prompt)) throw new Error("Unreadable channel prompt.");
+    return prompt;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
 const validId = (s: string) => /^[\w-]{1,128}$/.test(s);
@@ -127,7 +139,9 @@ export class ClaudeChannel {
   status(sessionId: string, id: string): ReplyStatus | undefined {
     if (!validId(sessionId) || !validId(id)) return undefined;
     try {
-      const v = JSON.parse(readFileSync(join(this.dir, "prompts", sessionId, `${id}.json`), "utf8"));
+      const path = join(this.dir, "prompts", sessionId, id + ".json");
+      const v = readPrompt(path) ?? readPrompt(path + ".purging");
+      if (!v) return undefined;
       if (v.refused !== undefined) return { id, state: "refused", reason: plainReason(String(v.refused)) };
       if (v.startedAt !== undefined) return { id, state: "started" };
       if (v.takenAt !== undefined) return { id, state: "taken" };
@@ -138,42 +152,42 @@ export class ClaudeChannel {
   }
 
   /**
-   * The user's purge (docs/stage-7-design.md §7.9): removes the text of these prompts wherever it's still kept. The
-   * plugin drops a prompt's text when it claims it, so only unclaimed prompts hold any; each is settled as refused
-   * (the shape the plugin writes for an expired one), so it's never sent. Returns how many held text.
-   *
-   * Known edge: the plugin claims a prompt by rewriting its file. If it claims one between this read and write, the
-   * file is overwritten as refused though Claude Code took it, and the journal shows `failed` for a message that
-   * arrived. The text is gone either way (no privacy cost); only the delivery record is pessimistic.
+   * Detach the payload before inspecting it. A plugin with a copy in memory can still publish
+   * a receipt at the original path. Never overwrite it or turn deletion into a refusal.
    */
-  purge(ids: string[], now = Date.now()): number {
-    const wanted = new Set(ids.filter(validId).map((id) => `${id}.json`));
-    let cleared = 0;
-    let sessions: string[] = [];
-    try {
-      sessions = readdirSync(join(this.dir, "prompts"));
-    } catch {
-      return 0; // no prompts folder yet
-    }
-    for (const session of sessions) {
-      let names: string[] = [];
-      try {
-        names = readdirSync(join(this.dir, "prompts", session));
-      } catch {
-        continue;
-      }
-      for (const name of names) {
-        if (!wanted.has(name)) continue;
-        const path = join(this.dir, "prompts", session, name);
+  purge(sessionId: string, id: string): void {
+    if (!validId(sessionId) || !validId(id)) throw new Error("Invalid channel cleanup target.");
+    const path = join(this.dir, "prompts", sessionId, id + ".json");
+    const detached = path + ".purging";
+    // Finish an interrupted cleanup first. Only the engine writes the detached file.
+    const finish = (prompt: Record<string, unknown>) => {
+      if (prompt.startedAt !== undefined || prompt.refused !== undefined || prompt.takenAt !== undefined) {
+        const receipt = { id, at: prompt.at, takenAt: prompt.takenAt, startedAt: prompt.startedAt, refused: prompt.refused, expiresAt: prompt.expiresAt };
+        const temp = detached + ".receipt";
+        writeFileSync(temp, JSON.stringify(receipt));
         try {
-          const v = JSON.parse(readFileSync(path, "utf8"));
-          if (typeof v.text !== "string") continue;
-          writeFileSync(path, JSON.stringify({ id: v.id, at: v.at, takenAt: now, refused: "Removed by the user's purge before Claude Code took it." }));
-          cleared++;
-        } catch {} // gone already
+          // Install a complete receipt only when the runtime hasn't already published a newer one.
+          linkSync(temp, path);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        } finally {
+          rmSync(temp, { force: true });
+        }
       }
+      rmSync(detached);
+    };
+    const previous = readPrompt(detached);
+    if (previous) finish(previous);
+    if (typeof readPrompt(path)?.text !== "string") return;
+    try {
+      renameSync(path, detached);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
     }
-    return cleared;
+    // The claim may have won the race between the first read and the rename.
+    finish(readPrompt(detached));
+    if (typeof readPrompt(path)?.text === "string") throw new Error("Channel cleanup needs a retry.");
   }
 
   /** Removes settled prompt files and check-ins of sessions long gone. */
@@ -187,6 +201,7 @@ export class ClaudeChannel {
       for (const session of readdirSync(join(this.dir, "prompts"))) {
         const folder = join(this.dir, "prompts", session);
         for (const name of readdirSync(folder)) {
+          if (!name.endsWith(".json")) continue;
           const path = join(folder, name);
           try {
             const v = JSON.parse(readFileSync(path, "utf8"));

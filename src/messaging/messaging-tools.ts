@@ -105,6 +105,7 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
       return deps.messenger.send({
         from: p,
         presenter: sessionKey(p),
+        originIntegration: call.integration ?? p.agent,
         idempotencyKey: call.idempotencyKey,
         to: recipient ?? null,
         text: text as string,

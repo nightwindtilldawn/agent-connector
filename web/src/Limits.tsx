@@ -1,6 +1,7 @@
 // Plan limits: how much of each agent's usage windows is spent and when they
 // reset. A compact meter for the top bar, and the full panel.
 import { useState } from "react";
+import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, timeAgo, type QuotaReading, type QuotaWindow } from "./api.ts";
 
 /**
@@ -31,17 +32,22 @@ export function resetsIn(at: number | null): string {
   return "in " + (d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`);
 }
 
-function Bar({ w }: { w: QuotaWindow }) {
+function Bar({ w, inspector }: { w: QuotaWindow; inspector: boolean }) {
+  const used = Math.round(w.usedPercent);
+  const contribution = inspector && w.id.startsWith("product:");
   return (
     <div className="limit">
       <div className="limit-head">
         <span>{w.name}</span>
-        <strong>{Math.round(w.usedPercent)}%</strong>
+        <strong>
+          {used}%{inspector && (contribution ? " of shared credits" : " used")}
+        </strong>
       </div>
       <div className="meter" role="meter" aria-valuenow={w.usedPercent} aria-valuemin={0} aria-valuemax={100} aria-label={w.name}>
-        <span className={level(w.usedPercent)} style={{ width: `${w.usedPercent}%` }} />
+        <span className={contribution ? "low" : level(w.usedPercent)} style={{ width: `${w.usedPercent}%` }} />
       </div>
-      {w.resetAt && (
+      {inspector && !contribution && <span className="limit-reset">{100 - used}% remaining</span>}
+      {w.resetAt != null && (
         <div className="limit-reset" title={new Date(w.resetAt).toLocaleString()}>
           Resets {resetsIn(w.resetAt)}
         </div>
@@ -86,7 +92,19 @@ export function LimitChips({ quotas }: { quotas: QuotaReading[] }) {
   );
 }
 
-export function LimitsPanel({ quotas, onChange }: { quotas: QuotaReading[]; onChange: (q: QuotaReading[]) => void }) {
+export function LimitsPanel({
+  quotas,
+  onChange,
+  inspector = false,
+  loading = false,
+  unavailable = false,
+}: {
+  quotas: QuotaReading[];
+  onChange: (q: QuotaReading[]) => void;
+  inspector?: boolean;
+  loading?: boolean;
+  unavailable?: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refresh = async () => {
@@ -103,23 +121,28 @@ export function LimitsPanel({ quotas, onChange }: { quotas: QuotaReading[]; onCh
   return (
     <section className="limits pad">
       <div className="limits-title">
-        <h3 className="group">Plan limits</h3>
+        <h3 className="group">{inspector ? "Provider usage" : "Plan limits"}</h3>
         <button className="link" disabled={busy} onClick={refresh}>
           {busy ? "Reading…" : "Refresh"}
         </button>
       </div>
-      {!quotas.length && <p className="muted small">Reading limits…</p>}
+      {!quotas.length && (
+        <p className="muted small">
+          {!inspector || loading || busy ? "Reading limits…" : unavailable ? "Could not load plan limits." : "No plan limits available."}
+        </p>
+      )}
       {quotas.map((q) => (
         <div key={q.agent} className="limits-agent">
           <div className="limits-who">
-            <span className="dot" style={{ background: AGENTS[q.agent]?.color }} />
+            {inspector ? <AgentLogo agent={q.agent} size={18} /> : <span className="dot" style={{ background: AGENTS[q.agent]?.color }} />}
             <strong>{quotaName(q.agent)}</strong>
             {/* The plan, unless the heading already says it. */}
             {q.account?.plan && !quotaName(q.agent).startsWith(q.account.plan) && <span className="plan">{q.account.plan}</span>}
           </div>
           {q.windows.map((w) => (
-            <Bar key={w.id} w={w} />
+            <Bar key={w.id} w={w} inspector={inspector} />
           ))}
+          {inspector && !!q.balances?.length && <small className="muted">Balance</small>}
           {q.balances?.map((b) => (
             <div key={b.id} className="limit-head balance">
               <span>{b.label}</span>
@@ -127,7 +150,10 @@ export function LimitsPanel({ quotas, onChange }: { quotas: QuotaReading[]; onCh
             </div>
           ))}
           {q.notice && <p className="muted small">{q.notice}</p>}
-          {q.error && <p className="limits-error small">{q.windows.length ? `Showing older numbers. ${q.error}` : q.error}</p>}
+          {q.error && (
+            <p className="limits-error small">{q.windows.length || (inspector && q.balances?.length) ? `Showing older numbers. ${q.error}` : q.error}</p>
+          )}
+          {inspector && !q.windows.length && !q.balances?.length && !q.notice && !q.error && <p className="muted small">Usage unavailable</p>}
           {q.observedAt && (
             <p className="muted small" title={q.source}>
               Checked {timeAgo(q.observedAt)}

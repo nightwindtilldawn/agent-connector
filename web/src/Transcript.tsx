@@ -1,3 +1,4 @@
+import { transcriptFrame } from "./transcriptFrame.ts";
 // The conversation as one transcript: the user's words as compact blocks, the
 // assistant's as Markdown, and the work in between as activity groups — runs
 // of tool calls summed up in a line ("Ran 3 commands, edited 2 files"),
@@ -370,12 +371,28 @@ export function Transcript({
     <>
       {nodesOf(items, live, mode, measured).map((n) => {
         switch (n.kind) {
-          case "user":
+          case "user": {
+            const framed = transcriptFrame(n.item.text ?? "");
+            if (framed)
+              return (
+                <article key={n.item.id} className="card transcript-message">
+                  <header className="card-head">
+                    <span className="card-kind">Agent Connector frame</span>
+                    <strong>{framed.sender}</strong>
+                  </header>
+                  <pre className="card-detail">{framed.body}</pre>
+                  <details>
+                    <summary>Original frame · {framed.id}</summary>
+                    <pre className="card-detail">{n.item.text}</pre>
+                  </details>
+                </article>
+              );
             return (
               <div key={n.item.id} className="t-user">
                 {n.item.text}
               </div>
             );
+          }
           case "text":
             return (
               <div key={n.item.id} className="t-assistant">

@@ -172,6 +172,11 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return data;
 }
 
+export const messaging = {
+  get: <T>(route: string, signal?: AbortSignal) => get<T>("/api/v1/messaging/" + route, signal),
+  post: <T>(route: string, body: unknown = {}) => post<T>("/api/v1/messaging/" + route, body),
+};
+
 export const api = {
   sessions: () => get<Session[]>("/api/sessions"),
   session: async (key: string, signal: AbortSignal): Promise<Session | null> => {
@@ -209,6 +214,11 @@ export const api = {
 export function subscribe(onChange: () => void): () => void {
   // An event stream can't send headers: the bind value goes in its address (to this engine only).
   const source = new EventSource(`/api/stream?bind=${bindValue()}`);
+  // EventSource cannot expose the HTTP status. Recheck the credential when the stream closes,
+  // including when another workbench has just signed out all browsers.
+  source.addEventListener("error", () => {
+    void signedIn().catch(() => {});
+  });
   source.addEventListener("open", onChange);
   source.addEventListener("change", onChange);
   return () => source.close();

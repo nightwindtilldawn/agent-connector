@@ -977,9 +977,9 @@ machine; committed / merged = in git on a branch / on `main`):
 | 2. Agent API, binding and grants, credentials, projects, session view | **done**: workbench authentication, grant lifecycle and the approved limits, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, shared process evidence, canonical project identity, projects, directions, pairs and the session view. Implemented, tested, independently reviewed (its blocker and contract findings fixed, re-review clean), checked live (`whoami` from Claude Code and Codex after an app restart), merged (PR #34, `67bf3c7`) and released in **0.4.2** (2026-12-02) |
 | 3. Messaging core | **done**: implemented, tested (`test/messaging-core.test.ts`: the automated §12 core cases, review regressions, boundaries and privacy), independently reviewed in three rounds with every finding fixed, merged (PR #36, `87cace7`, 2026-12-02). Not released (Unreleased, for 0.5.0). Workbench routes for policy, exchanges and purge come with milestone 6 |
 | 4. Tools | **done**: implemented, tested, independently reviewed (PR #39, no blockers, follow-ups fixed), checked live (Claude Code → Codex → Claude Code, first-contact approval, default-deny tool authorization, no reply to a message that asks for none; `experiments/participation-skill/`), merged (PR #39, `d2418c2`, 2026-12-02). Codex replies through `send_message` with the user-approved project bootstrap (§15, supported setup), which isn't a requirement for other harnesses. Not released (Unreleased, for 0.5.0) |
-| 5. Registry refactor | **Implemented** on `stage7-m5`. Independent Codex and Claude Code reviews found no blockers. The ongoing Claude Code session received the live review request and answered in its own chat. Its loaded tool set lacked `send_message`, so the user relayed the answer. After review fixes, all 253 tests and the web build passed. The session view matched the running workbench on 60 sessions across six integrations. The installed Codex app-server accepted a workbench reply to a disposable thread. DeepSeek and Antigravity were included in the live session comparison. Their reply delivery was exercised with plugin and sidecar fixtures only. |
+| 5. Registry refactor | **Merged** in [PR #40](https://github.com/nightwindtilldawn/agent-connector/pull/40) at `293b922` after Windows CI and independent review passed. Independent Codex and Claude Code reviews found no blockers. The ongoing Claude Code session received the live review request and answered in its own chat. Its loaded tool set lacked `send_message`, so the user relayed the answer. After review fixes, all 253 tests and the web build passed. The session view matched the running workbench on 60 sessions across six integrations. The installed Codex app-server accepted a workbench reply to a disposable thread. DeepSeek and Antigravity were included in the live session comparison. Their reply delivery was exercised with plugin and sidecar fixtures only. |
 | *Grok CLI* (Codex, alongside) | whoami-only foundation **merged** (PR #37, `21b37a5`): identity resolver, opt-in HTTPS relay, installer. Grok declares only `whoami`; its **sender phase** (declare the messaging tools, three live checks) is pending. [grok-cli-integration.md](grok-cli-integration.md) |
-| 6. Workbench and Settings | not started |
+| 6. Workbench and Settings | Implemented on `codex/stage7-m6`. Independently reviewed and verified in the Electron workbench in light and dark modes. Merge approval pending. |
 | 7. Acceptance tests, docs and release | not started |
 
 1. **Harness verification: identity, one delivery, restart accounting (Claude Code and Codex).** The relay
@@ -1018,14 +1018,22 @@ machine; committed / merged = in git on a branch / on `main`):
    DeepSeek and Antigravity; server routes and the reply box use capabilities; all visibility rules in
    `SessionSource`s; `AgentId` a string. *Done when* workbench replies and the session list work exactly as
    before, with no reply-path or visibility code branching on agent ids.
-6. **Workbench and Settings.** *Entry gate* (the user, 2026-12-02): before purge and Send again are exposed,
-   revisit delivery-state ambiguity (e.g. a prompt claimed at the moment purge settles it shows `failed` though
-   it arrived; documented in `ClaudeChannel.purge`), partial cleanup failures (a delivery's purge that fails
-   after the journal was cleared), and the duplicate-send risk of Send again.
+6. **Workbench and Settings.** The user adopted these requirements for purge and Send Again on 2026-12-02.
+
+   - Purge deletes local content. Preserve confirmed delivery evidence and keep a racing or ambiguous handoff uncertain until runtime evidence settles it. A held message whose text was purged can no longer be released.
+   - Report journal deletion and outstanding channel cleanup separately. Keep enough metadata to retry failed cleanup after a restart without keeping message text. The UI must disclose that external transcripts and provider-held copies cannot be recalled.
+   - An idempotent request retry returns the original record and consumes no new budget. Explicit **Send Again** requires a warning that the recipient might receive the message or execute the request twice. Each intentional resend gets a new message ID linked through `resend_of`. Retrying that same action with the same request key must not dispatch twice.
+   - Fetch resend content from the original journal record and check it again at acceptance. Once purged, it cannot be reconstructed from a request body, transcript, client cache or provider copy.
+   - Recheck current authorization and budgets before a resend. Preserve the original sender's restrictions, exchange limits, project and pair rules, access revocations, wake policy and audit attribution. Only the authenticated workbench may invoke the user controls. Keep audit entries free of message text.
+
    Messages list, approval cards rebuilt after restart, Stop / Extend / Send again (with its duplicate warning) /
    purge, Settings → Messaging (bounded defaults, projects, directions, agent
    access, workbench access: sign out browsers), framed messages in transcripts. *Done when* checked in the
    real app, light and dark.
+
+   **Verification.** The production Electron window and preload ran against an isolated engine with two fixture sessions. In both themes, the Messages page and Messaging settings kept the existing three columns. Reloading restored the approval card. The workbench exercised Allow, Extend, confirmed Send Again and Stop. An injected channel cleanup failure left one pending target. Retry cleared it. Signing out browsers removed the journal from an idle paired renderer while the desktop stayed signed in. Provider deliveries in this check were fixtures.
+
+   **Authorization and recovery.** New sends retain the admitting integration from the verified grant. Send Again checks that integration and the original sender, including current eligibility, project access and tool declarations. A legacy agent message without a recorded admitting integration remains readable within retention and cannot be resent. Recovery retries outstanding cleanup targets without clearing newer messages. Independent review found a stale-sender check, missing relay provenance and an idle browser sign-out issue. Regression tests and follow-up review verified the fixes.
 7. **Acceptance tests, docs and release.**
 
 **Required before the Stage 7 release**, beyond milestones 2–7: the hook's transitional old-token fallback removed (`hooks/claude-hook.mjs`); desktop-app sign-in and
@@ -1325,7 +1333,7 @@ a change goes through the Stage 7 branch.
   `Limiter`) are the extension points; neither names an agent. `Delivery.purge?(ids)` is optional, for a delivery
   that keeps prompt files.
 - Purge: each delivery that keeps prompt files implements `purge`; Claude Code's settles an unclaimed prompt as
-  refused without its text (the plugin drops the text when it claims one).
+  refused without its text (the plugin drops the text when it claims one). Milestone 6 revises this behavior so a purge cannot manufacture evidence of refusal.
 - Ledger schema 4 (`agent_exchanges`, `agent_exchange_participants`, `audit_log`, `agent_messages.accepted_at`);
   the policy file `messaging-policy.json` (`messaging-policy/1`, `src/messaging/policy.ts`).
 

@@ -133,8 +133,9 @@ export function start(ctx, channel, options = {}) {
     if (typeof controller?.prompt !== "function") return;
     const takenAt = now();
     // Claimed before it is submitted, so a reload never submits it twice.
-    write(file, { ...prompt, takenAt });
-    const became = (what) => quietly(() => write(file, { ...prompt, takenAt, ...what }));
+    const receipt = { id: prompt.id, at: prompt.at, expiresAt: prompt.expiresAt, takenAt };
+    write(file, receipt);
+    const became = (what) => quietly(() => write(file, { ...receipt, ...what }));
     const previous = queues.get(sessionId) ?? Promise.resolve();
     const next = previous
       .then(() =>
@@ -172,7 +173,7 @@ export function start(ctx, channel, options = {}) {
       pending.sort((a, b) => Number(a.prompt.at) - Number(b.prompt.at) || String(a.prompt.id).localeCompare(String(b.prompt.id)));
       for (const { file, prompt } of pending)
         quietly(() => {
-          if (typeof prompt.expiresAt === "number" && prompt.expiresAt <= now()) return write(file, { ...prompt, expiredAt: now(), refused: "expired" });
+          if (typeof prompt.expiresAt === "number" && prompt.expiresAt <= now()) return write(file, { id: prompt.id, at: prompt.at, expiredAt: now(), refused: "expired" });
           submit(agent.id, file, prompt);
         });
     }

@@ -11,6 +11,7 @@
 //               (the desktop app, `npm run open`), or a paired browser's
 //               session cookie together with its page's bind value
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { ensureSecret, keyMatches } from "./secret-file.ts";
@@ -57,6 +58,7 @@ export interface WorkbenchAuthOptions {
   pid?: number;
   instance: string;
   now?: () => number;
+  dataDir?: string;
 }
 
 /** What a browser page keeps in its own (port-scoped) storage and sends with each request: 32 random bytes, hex. */
@@ -67,11 +69,13 @@ export class WorkbenchAuth {
   readonly cookieName: string;
   private readonly bearer: string;
   private readonly secret: Buffer;
+  private epoch = "";
+  private readonly epochFile?: string;
   private readonly origins: Set<string>;
   private readonly now: () => number;
   private readonly codes = new Map<string, number>(); // code → expiry
 
-  constructor({ key, port, pid = process.pid, instance, now = Date.now }: WorkbenchAuthOptions) {
+  constructor({ key, port, pid = process.pid, instance, dataDir, now = Date.now }: WorkbenchAuthOptions) {
     // The app and `npm run open` present a bearer derived from the key and this run, never the key itself: one sent
     // to whatever holds the port after this engine is gone is worthless to it, and to any later run, even one that
     // Windows gives the same pid (the instance id is random per run).
@@ -82,6 +86,25 @@ export class WorkbenchAuth {
     this.origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
     this.cookieName = `ac_workbench_${port}`;
     this.now = now;
+    if (dataDir) {
+      this.epochFile = join(dataDir, "browser-session-generation");
+      try {
+        this.epoch = readFileSync(this.epochFile, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+  }
+
+  signOutBrowsers() {
+    const next = randomBytes(32).toString("hex");
+    if (this.epochFile) {
+      const temp = this.epochFile + ".tmp";
+      writeFileSync(temp, next, { mode: 0o600 });
+      renameSync(temp, this.epochFile);
+    }
+    this.epoch = next;
+    this.codes.clear();
   }
 
   /** Whether `origin` is this engine's own page. */
@@ -164,7 +187,7 @@ export class WorkbenchAuth {
   }
 
   private mac(body: string): string {
-    return createHmac("sha256", this.secret).update(body).digest("hex");
+    return createHmac("sha256", this.secret).update(this.epoch).update(body).digest("hex");
   }
 }
 

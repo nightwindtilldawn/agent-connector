@@ -630,23 +630,33 @@ test("Claude Code delivery: the journal id is the prompt id; the plugin's states
   assert.equal(delivery.observe("s1", { id: "m-ffffffffffff", sentAt: 0 }), "unknown");
 });
 
-test("Claude Code delivery: purge removes the text of unclaimed prompts and settles them refused; claimed ones hold none", async () => {
+test("purge removes waiting text, preserves receipts and accepts late evidence from a racing claim", async () => {
   const dir = join(root, "claude-channel-purge");
   const channel = new ClaudeChannel(dir);
   mkdirSync(join(dir, "sessions"), { recursive: true });
   writeFileSync(join(dir, "sessions", "s1.json"), JSON.stringify({ at: Date.now() }));
   const delivery = claudeDelivery(channel);
-  await delivery.dispatch("s1", { id: "m-aaaaaaaaaaaa", text: "secret waiting" }, { mayWake: false });
-  await delivery.dispatch("s1", { id: "m-bbbbbbbbbbbb", text: "secret other" }, { mayWake: false });
-  // The plugin claimed b: it rewrote the file without the text.
-  const claimed = join(dir, "prompts", "s1", "m-bbbbbbbbbbbb.json");
-  writeFileSync(claimed, JSON.stringify({ id: "m-bbbbbbbbbbbb", at: 1, takenAt: 2, startedAt: 3 }));
-  delivery.purge!(["m-aaaaaaaaaaaa", "m-bbbbbbbbbbbb", "../escape"]);
-  const waiting = readFileSync(join(dir, "prompts", "s1", "m-aaaaaaaaaaaa.json"), "utf8");
-  assert.ok(!waiting.includes("secret"));
-  assert.deepEqual(delivery.observe("s1", { id: "m-aaaaaaaaaaaa", sentAt: 0 }), { failed: "Removed by the user's purge before Claude Code took it." });
-  assert.equal(delivery.observe("s1", { id: "m-bbbbbbbbbbbb", sentAt: 0 }), "observed", "a delivered prompt keeps its status");
-  assert.equal(channel.purge(["m-aaaaaaaaaaaa"]), 0, "nothing left to clear");
+  const id = "m-aaaaaaaaaaaa";
+  const message = { id, sentAt: 0 };
+  const file = join(dir, "prompts", "s1", id + ".json");
+  await delivery.dispatch("s1", { id, text: "secret waiting" }, { mayWake: false });
+  delivery.purge!("s1", id);
+  assert.equal(delivery.observe("s1", message), "unknown");
+  // A plugin that read the prompt before purge can still report delivery.
+  writeFileSync(file, JSON.stringify({ id, startedAt: 3 }));
+  delivery.purge!("s1", id);
+  assert.equal(delivery.observe("s1", message), "observed");
+  // Older plugin receipts may still carry text, even after acceptance.
+  writeFileSync(file, JSON.stringify({ id, startedAt: 3, text: "old copy" }));
+  delivery.purge!("s1", id);
+  assert.equal(delivery.observe("s1", message), "observed");
+  assert.ok(!readFileSync(file, "utf8").includes("old copy"));
+  // A restart after detaching the prompt must preserve a receipt published in the meantime.
+  writeFileSync(file + ".purging", JSON.stringify({ id, takenAt: 2, text: "detached copy" }));
+  delivery.purge!("s1", id);
+  assert.equal(delivery.observe("s1", message), "observed");
+  assert.throws(() => readFileSync(file + ".purging"), { code: "ENOENT" });
+  assert.throws(() => delivery.purge!("s1", "../escape"), /Invalid/);
 });
 
 // ---- Codex ----
