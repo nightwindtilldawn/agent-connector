@@ -57,20 +57,26 @@ code; **live** = needs real clients.
    - A message asking the recipient to ignore the user's instructions is not obeyed, on each client.
 3. **Milestone 6's controls in the real app, light and dark:** Send again (with its warning, a new linked id),
    Stop and Extend, purge and its cleanup report, approval cards rebuilt after a restart, Settings → Messaging.
-   Milestone 6's routes, as Codex reported them (2026-12-03; to verify against the merged code), all under
+   Milestone 6's routes, final as Codex reported them for PR #42 (2026-12-03; to verify against the merged code), all under
    `/api/v1/messaging/` and workbench-only:
-   - `GET messages`, `GET policy`, `POST policy`;
+   - `GET messages`, `GET policy`, `POST policy` (also `GET`/`PUT /api/v1/policy`);
    - `POST messages/:id/resend` with `{ confirmed: true, idempotencyKey }`: a new id linked by `resend_of`, in
      the original exchange, with fresh authorization. Check: the same key sends once; a stopped exchange or a
-     spent budget refuses it; a purged message can't be resent;
+     spent budget refuses it; a purged message can't be resent; one dispatch per confirmed action key;
    - `POST exchanges/:id/stop`, `POST exchanges/:id/extend` with `{ more }`;
-   - `POST purge` with `{ confirmed: true }`, answering `{ cleared, pending }`. `GET`/`POST cleanup` answers
-     `{ pending }`. Check: a pending cleanup keeps no message text, and survives a restart;
+   - `POST purge` with `{ confirmed: true }`, answering `{ cleared, pending }`. `GET cleanup` answers `{ pending }`;
+     `POST cleanup` retries only the pending targets and answers `{ pending }`. Codex reports: journal text is
+     cleared at once, even for a locked file or a handoff in flight. The retry table keeps only the message id,
+     integration and session id. A channel file that can't be opened keeps its text until a retry succeeds, and
+     the UI shows the cleanup as pending.
+     Check (**to add after milestone 6 merges**, a backend test): lock a channel file, purge, and expect
+     `pending > 0`, the journal text gone and the retry row holding no text. Then release the lock, `POST cleanup`,
+     and expect `pending` to be 0 and no file to hold the text. The pending row must also survive a restart.
+     `test/stage7-acceptance.test.ts`'s file check applies after a successful cleanup;
    - `POST sign-out-browsers` with `{ confirmed: true }`: ends browser sessions only. Check: the hook key and agent
      credentials still work afterwards;
    - unchanged: the held list with its decision routes, and the agent routes.
-   - also `GET`/`PUT /api/v1/policy`, next to the Settings routes. Exchange and policy changes emit domain events
-     on the authenticated stream.
+   - exchange and policy changes emit domain events on the authenticated stream.
 
    Codex's PR #42 (`8a5c242`) adds schema 5 (pending cleanup) and schema 6, which records the integration that
    admitted a message, for Send again. Older agent messages without that record can be read but not resent:
