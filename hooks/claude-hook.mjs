@@ -46,6 +46,8 @@ try {
 } catch {
   quit("engine not running"); // the engine has never run, or is not running
 }
+// Every engine since Stage 7 milestone 2 publishes a hook key; one without is too old to answer.
+if (typeof server?.hookKey !== "string" || !server.hookKey) quit("no hook key: engine too old, restart it");
 
 const chunks = [];
 process.stdin.on("data", (c) => chunks.push(c));
@@ -63,8 +65,6 @@ process.stdin.on("end", () => {
       headers: {
         "content-type": "application/json",
         "x-hook-key": server.hookKey,
-        // An engine started before the hook key (Stage 7 milestone 2) still checks its old token: only until it restarts.
-        ...(typeof server.token === "string" && !server.hookKey ? { "x-agent-connector": server.token } : {}),
         "content-length": body.length,
       },
     },

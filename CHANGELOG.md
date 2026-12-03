@@ -77,6 +77,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   or injected message), that reply made the new turn partial. Only the turn's own calls count now. Turns already
   recorded keep their label.
 
+### Removed
+
+- **The permission hook's old-token fallback.** It let hooks reach an engine started before 0.4.2's hook key;
+  every engine since publishes the key. Against an older engine the hook now leaves without an answer (and says
+  so in `hook.log`), so Claude Code and Codex ask in their own terminal. Restart such an engine to use the
+  workbench's approval cards again.
+
 ### Planned
 
 - **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
