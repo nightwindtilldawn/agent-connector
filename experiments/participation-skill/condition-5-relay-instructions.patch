@@ -1,0 +1,25 @@
+diff --git a/src/relay/relay.ts b/src/relay/relay.ts
+index 11199cb..266c157 100644
+--- a/src/relay/relay.ts
++++ b/src/relay/relay.ts
+@@ -169,8 +169,19 @@ export class RelayClient {
+   }
+ }
+ 
++// EXPERIMENT (participation-skill, condition 5; uncommitted): MCP server instructions from a file in the data
++// folder, sent only while that file exists. Not part of milestone 4.
++function experimentInstructions(): string | undefined {
++  try {
++    return readFileSync(join(dataDirOf(process.env), "experiment-relay-instructions.md"), "utf8").trim() || undefined;
++  } catch {
++    return undefined;
++  }
++}
++
+ export function relayServer(client: RelayClient, context: (meta: Record<string, unknown> | undefined) => Record<string, unknown> | undefined = (meta) => meta) {
+-  const server = new Server({ name: "agent-connector", version: "0.1.0" }, { capabilities: { tools: {} } });
++  const instructions = experimentInstructions();
++  const server = new Server({ name: "agent-connector", version: "0.1.0" }, { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}) });
+   server.setRequestHandler(ListToolsRequestSchema, async () => ({
+     tools: (await client.listTools()) as any,
+   }));

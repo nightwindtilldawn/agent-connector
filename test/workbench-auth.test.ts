@@ -165,6 +165,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/sessions/claude%3As1/changes",
       "/api/sessions/claude%3As1/reply/abc",
       "/api/v1/messages",
+      "/api/v1/messages/held",
       "/api/v1/sessions/claude%3As1/stop/abc",
       "/api/v1/workbench/session",
       "/api/v1/messaging/access",
@@ -179,6 +180,8 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/sessions/claude%3As1/reply",
       "/api/v1/sessions/claude%3As1/stop",
       "/api/v1/dev/messages",
+      "/api/v1/messages/m-0123456789ab/approve",
+      "/api/v1/messages/m-0123456789ab/decline",
       "/api/quotas/refresh",
       "/api/hooks/claude",
       "/api/v1/workbench/pair-codes",
@@ -209,6 +212,9 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       // An agent can't revoke, restore, register or approve anything: those are workbench actions.
       const revoke = JSON.stringify({ action: "restore", session: "claude:s1" });
       assert.equal((await raw(port, "POST", "/api/v1/messaging/access", { ...headers, ...origin }, revoke)).status, 401);
+      // Nor approve its own held message.
+      assert.equal((await raw(port, "POST", "/api/v1/messages/m-0123456789ab/approve", { ...headers, ...origin })).status, 401);
+      assert.equal((await raw(port, "GET", "/api/v1/messages/held", headers)).status, 401);
       assert.equal(
         (await raw(port, "POST", "/api/v1/messaging/pairs", { ...headers, ...origin }, JSON.stringify({ action: "approve", a: "claude:a", b: "codex:b" })))
           .status,

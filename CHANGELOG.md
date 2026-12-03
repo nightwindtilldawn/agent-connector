@@ -13,8 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- **Stage 7, milestone 3: the messaging core** (`docs/stage-7-design.md` §7.4–§7.6, §7.9; on `stage7-m3`, not yet
-  reviewed). What decides whether an agent's message goes out. **Agents still can't message each other:** the
+- **Stage 7, milestone 3: the messaging core** (`docs/stage-7-design.md` §7.4–§7.6, §7.9; independently
+  reviewed, merged in PR #36). What decides whether an agent's message goes out. **Agents still can't message each other:** the
   tools they'd use (`send_message`, `list_sessions`) come in milestone 4.
   - **The dispatch transaction:** idempotency first (a retry gets its first answer whatever changed since), then
     every guard against current state, then the limiters, in one SQLite transaction. A denial or a hold is
@@ -28,7 +28,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     the transaction; when one refuses, every reservation is rolled back.
   - **What an agent can make Agent Connector record is bounded** (from the independent review): a denied request
     keeps its reason but never its text, only one message per sender and recipient waits for approval at a time,
-    and a session's requests of any outcome are capped per minute. A held message that ends unsent drops its text.
+    and a session's requests of any outcome are capped per minute (12, or twice the send rate if that is higher). A held message that ends unsent drops its text.
   - **Only an identified sender gets anything recorded:** an unidentified, under-trusted, revoked or mismatched
     caller, or a malformed request, is refused before anything is written; a session can only present, and read
     back, its own requests.
@@ -47,10 +47,38 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     by default), each held within its bounds even when the file is edited by hand; changes outside the bounds
     are refused with the reason.
   - Ledger migration 4: exchanges, participants, the audit log, and when each message was accepted.
+- **Stage 7, milestone 4: the messaging tools** (in progress on `stage7-m4`; not yet checked live or reviewed).
+  - `list_sessions`: the sessions an agent may message (its own marked), each with whether it can receive now;
+    no folders shown.
+  - `send_message`: to a session from that list, or a reply by `reply_to` alone; with `require_reply` to ask for
+    an answer. Returns at once: queued, held for the user, or denied with the reason.
+  - **Framing reworded:** a message says it comes from another agent, not the user, and that a request in it may
+    be acted on when it fits the recipient's task and the user's instructions, which always come first. A message
+    from an agent that can't receive replies says so. Recipients see the sender as "Claude Code" or "Codex".
+  - **First-contact approval:** a card at the top of the workbench for each message waiting for you (who wrote to
+    whom, the text, Allow / Decline). Allowing runs every check again before it's sent.
+  - **Tools per agent, default-deny:** each agent declares the tools it may use, and the engine enforces it on
+    every call (the list a relay gets is only advisory). An agent that declares nothing gets no tools. Claude Code
+    and Codex can use `whoami`, `list_sessions` and `send_message`; Grok stays `whoami`-only until its sender phase.
 
 - Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
 
+### Fixed
+
+- **Codex replied in its own chat instead of to the sender** (milestone 4 live test). Codex has a built-in
+  `send_message` for its sub-agents, so the reply line now names Agent Connector's tool as Codex sees it
+  (`mcp__agent_connector__send_message`), and says an answer written only in the chat doesn't reach the sender.
+  Every message from an agent now says how to reply, even when no reply was asked for, before the message text
+  rather than after it, and says plainly that an answer written in the chat is not delivered. If you Allow a held
+  message and it's refused on the re-check, the card keeps the reason until you dismiss it; a held card also
+  shows when it will be declined on its own.
+
 ### Planned
+
+- **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
+  built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
+  agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The
+  participation experiment becomes the basis for conformance tests. The engine stays authoritative.
 
 - Grok CLI one-way sending through the shared M4 tools, pending live checks for delivery, reply refusal before budget reservation, and duplicate prevention on retry.
 

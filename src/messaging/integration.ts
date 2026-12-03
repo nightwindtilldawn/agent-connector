@@ -97,6 +97,8 @@ export interface Delivery {
   dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false }): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
+  /** How this client names Agent Connector's send_message tool, for the reply line (§7.10); default "send_message". */
+  replyTool?: string;
   /** For a delivery that keeps prompt files: removes its copies of these messages' text (the user's purge, §7.9). */
   purge?(messageIds: string[]): void;
 }
@@ -122,16 +124,19 @@ export interface StopStatus {
 
 export interface AgentIntegration {
   id: string;
+  /** The agent as the user knows it ("Codex"), shown to recipients; defaults to the id. */
+  name?: string;
   identity?: IdentityResolver;
   sessions?: SessionSource;
   delivery?: Delivery;
   interrupt?: Interrupt;
-  /** Tools qualified for this integration. Omitted uses the shared catalog; an empty list enables none. */
+  /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
 }
 
-export function toolAllowed(integration: AgentIntegration, name: string): boolean {
-  return integration.tools === undefined || integration.tools.includes(name);
+/** Whether an integration declared a tool. The only place declarations are read; a missing declaration allows nothing. */
+export function toolAllowed(integration: AgentIntegration | undefined, name: string): boolean {
+  return integration?.tools?.includes(name) ?? false;
 }
 
 /** The integrations the engine knows, registered at start (src/main.ts). */

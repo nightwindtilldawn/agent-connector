@@ -10,11 +10,13 @@ import {
   type Summary,
   type Hooks,
   type PendingRequest,
+  type HeldMessage,
   type QuotaReading,
 } from "./api.ts";
 import { LimitsPanel } from "./Limits.tsx";
 import { ConversationPane } from "./ConversationPane.tsx";
 import { RequestCard } from "./RequestCard.tsx";
+import { HeldMessageCard } from "./HeldMessageCard.tsx";
 import { watchQuery } from "./watchQuery.ts";
 import { pageTitle, waitingList } from "./waiting.ts";
 import { Sidebar } from "./Sidebar.tsx";
@@ -109,6 +111,10 @@ export function App() {
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [requests, setRequests] = useState<PendingRequest[]>([]);
+  const [held, setHeld] = useState<HeldMessage[]>([]);
+  // Held messages the user allowed but the re-check refused: kept, with the reason, until dismissed.
+  const [refused, setRefused] = useState<Array<{ message: HeldMessage; reason: string }>>([]);
+  const shownRefused = refused.filter((r) => !held.some((m) => m.id === r.message.id));
   const [hooks, setHooks] = useState<Hooks | null>(null);
   const [quotas, setQuotas] = useState<QuotaReading[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -127,8 +133,9 @@ export function App() {
     () =>
       watchQuery(
         changes,
-        () => Promise.all([api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.quotas().catch(() => [])]),
-        ([s, t, r, h, q]) => {
+        () => Promise.all([api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.quotas().catch(() => []), api.held().catch(() => [])]),
+        ([s, t, r, h, q, m]) => {
+          setHeld(m);
           setQuotas(q);
           setSessions(s);
           setToday(t);
@@ -230,6 +237,25 @@ export function App() {
       />
 
       <main className="conversation">
+        {held.length + shownRefused.length > 0 && (
+          <div className="pad held-messages">
+            {held.map((m) => (
+              <HeldMessageCard
+                key={m.id}
+                message={m}
+                onRefused={(reason) => setRefused((r) => [...r.filter((x) => x.message.id !== m.id), { message: m, reason }])}
+              />
+            ))}
+            {shownRefused.map((r) => (
+              <HeldMessageCard
+                key={r.message.id}
+                message={r.message}
+                refused={r.reason}
+                onDismiss={() => setRefused((all) => all.filter((x) => x.message.id !== r.message.id))}
+              />
+            ))}
+          </div>
+        )}
         {statsOpen ? (
           <StatsPage changes={changes} onOpen={(key) => select(key)} />
         ) : current ? (

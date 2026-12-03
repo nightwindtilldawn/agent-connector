@@ -36,6 +36,8 @@ import { AgentAccess } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
 import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
+import { listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
+import { SessionView } from "./messaging/session-view.ts";
 import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
@@ -57,7 +59,8 @@ const access = new AgentAccess(db);
 const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);
 const messenger = new Messenger(db, integrations, { projects, access, policy: () => policy.get() });
-const tools = new AgentTools().register(whoamiTool);
+const toolDeps = { messenger, view: new SessionView(integrations, projects, access), integrations, policy: () => policy.get() };
+const tools = new AgentTools().register(whoamiTool).register(listSessionsTool(toolDeps)).register(sendMessageTool(toolDeps));
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
 // Expired grants and empty rate windows go on a timer, not only when presented again.

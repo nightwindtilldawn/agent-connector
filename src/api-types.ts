@@ -40,6 +40,18 @@ export interface Question {
   multiSelect: boolean;
 }
 
+/** A message between agents held for the user's first-contact approval (GET /api/v1/messages/held). */
+export interface HeldMessageView {
+  id: string;
+  from: { agent: string; agentName: string; sessionId: string } | { kind: string };
+  to: { agent: string; agentName: string; sessionId: string };
+  text: string | null;
+  reason: string | null;
+  requireReply: boolean;
+  createdAt: number;
+  expiresAt: number | null;
+}
+
 export interface RequestView {
   id: string;
   agent: string;

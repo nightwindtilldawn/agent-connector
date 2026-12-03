@@ -1,0 +1,21 @@
+rollout: ~\.codex\sessions\2026\12\02\rollout-2026-12-02T21-16-21-01a239b0-3cee-7e12-b8d3-8f23362aee8c.jsonl
+settings (observed, per turn): {"model":"gpt-6.2-astra","effort":"medium","approval":"on-request","sandbox":"workspace-write"}
+MCP namespace as Codex lists it (observed): "mcp__agent_connector":""
+skill discovered (listed among available skills, observed): false
+AGENTS.md bootstrap in context (observed): present, standalone
+
+m-74869be24521:
+  skill activated (a tool call opened its SKILL.md, observed): false
+  tool calls: 
+   - custom_tool_call:exec text(ALL_TOOLS.filter(x=>x.name.endsWith("send_message")||x.name.endsWith("update_running_summary"))) 
+   - custom_tool_call:exec text(await Promise.allSettled([tools.mcp__agent_connector__send_message({reply_to:"m-74869be24521",text:"received"}),tools.mcp__codex_app__u
+  chat output (observed): ["I’ll acknowledge the message through Agent Connector.","Agent Connector queued the reply `received`."]
+
+m-1a18d8fd40c2:
+  skill activated (a tool call opened its SKILL.md, observed): false
+  tool calls: (none)
+  chat output (observed): ["Test note received from Claude Code."]
+
+journal (engine, observed): authorization = the reply was recorded and accepted; delivery = its state
+ m-74869be24521: observed (require_reply 1) -> replies: m-d6a437d47c4d codex observed "received"
+ m-1a18d8fd40c2: observed (require_reply 0) -> replies: none

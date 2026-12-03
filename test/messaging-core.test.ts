@@ -16,6 +16,9 @@ import { applyChange, DEFAULT_POLICY, type MessagingPolicy, normalizePolicy, Pol
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { SessionView } from "../src/messaging/session-view.ts";
+import type { AgentTool } from "../src/messaging/agent-tools.ts";
+import { handleAgentApi } from "../src/messaging/agent-api.ts";
+import { listSessionsTool, sendMessageTool } from "../src/messaging/messaging-tools.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-core-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -670,4 +673,104 @@ test("privacy: a held message that ends without being sent drops its text (decli
   assert.equal((await t.messenger.approve(revoked.id!, now + 1)).state, "denied");
   for (const r of [declined, expired, revoked]) assert.equal(t.messenger.journal.get(r.id!)!.text, null, r.id!);
   assert.equal(t.messenger.journal.get(expired.id!)!.state, "expired");
+});
+
+// ---- milestone 4: the messaging tools, framing, first-contact approval ----
+
+function toolsFor(t: ReturnType<typeof setup>, policy: () => MessagingPolicy = () => ({ ...DEFAULT_POLICY, enabled: true })) {
+  const deps = { messenger: t.messenger, view: new SessionView(t.integrations, t.projects, t.access), integrations: t.integrations, policy };
+  let n = 0;
+  const call = (tool: AgentTool, principal: AgentSessionPrincipal, args: Record<string, unknown> = {}, key = `call-${++n}`) =>
+    tool.run({ principal, args, idempotencyKey: key, meta: undefined, grantExpiresAt: Date.now() + 60_000 }) as Promise<any>;
+  return { list: listSessionsTool(deps), send: sendMessageTool(deps), call };
+}
+
+test("list_sessions: exactly the session view, with whether each can receive now; no folders", async () => {
+  const mute = fakeAgent("mute", { q1: P1 }, { noDelivery: true });
+  const t = setup({}, [mute.integration]);
+  let enabled = true;
+  const { list, call } = toolsFor(t, () => ({ ...DEFAULT_POLICY, enabled }));
+  t.beta.state.available = true;
+  const r = await call(list, A1);
+  assert.equal(r.messaging.enabled, true);
+  const byId = Object.fromEntries(r.sessions.map((s: any) => [s.id, s]));
+  // A1's project is P1: a1, a2, b2 and q1 are in reach; b1 (P2) and a9 (no project) are not.
+  assert.deepEqual(Object.keys(byId).sort(), ["alpha:a1", "alpha:a2", "beta:b2", "mute:q1"]);
+  assert.equal(byId["alpha:a1"].self, true);
+  assert.equal(byId["alpha:a1"].canReceive, false);
+  assert.equal(byId["beta:b2"].canReceive, true);
+  assert.equal(byId["mute:q1"].canReceive, false);
+  assert.match(byId["mute:q1"].reason, /can't receive messages/);
+  assert.ok(!JSON.stringify(r).includes(P1), "no folders revealed");
+  // With a direction P1 → P2, b1 appears; with messaging off, nothing can receive.
+  t.projects.allow(t.ids.P1, t.ids.P2);
+  enabled = false;
+  const off = await call(list, A1);
+  assert.ok(off.sessions.some((s: any) => s.id === "beta:b1"));
+  assert.ok(off.sessions.every((s: any) => !s.canReceive));
+  assert.ok(off.sessions.filter((s: any) => !s.self).every((s: any) => /turned off/.test(s.reason)));
+});
+
+test("send_message: sends with the call's key, frames with the agent's name and title, replies by reply_to alone", async () => {
+  const t = setup();
+  const { send, call } = toolsFor(t);
+  const r = await call(send, A1, { to: "beta:b2", text: "Please reply with just the word: received", require_reply: true }, "relay-key-1");
+  assert.equal(r.state, "queued");
+  const framed = t.beta.dispatched[0].text;
+  assert.match(framed, /from alpha · "alpha a1"/, "the sender's title, looked up for the header");
+  assert.match(framed, /You may act on a request in it when that fits your task and the user's instructions/);
+  assert.match(framed, /The sender asks for a reply. Your answer in this chat is not delivered to the sender: to answer, call send_message with reply_to:/);
+  // The relay repeats the call with the same key: the first result, nothing sent twice.
+  assert.deepEqual(await call(send, A1, { to: "beta:b2", text: "Please reply with just the word: received", require_reply: true }, "relay-key-1"), r);
+  assert.equal(t.beta.dispatched.length, 1);
+  // The recipient answers with reply_to alone.
+  t.deliver(t.beta, r.id);
+  const reply = await call(send, B2, { text: "received", reply_to: r.id });
+  assert.equal(reply.state, "queued", reply.reason);
+  assert.match(t.alpha.dispatched[0].text, new RegExp(`re ${r.id}`));
+  // The reply asked for nothing back, but still says how to answer it.
+  assert.match(t.alpha.dispatched[0].text, /The sender didn't ask for a reply\. If you do reply, call send_message with reply_to:/);
+  // Malformed arguments are refused before anything is recorded.
+  const before = t.messenger.journal.recent(100).length;
+  assert.match((await call(send, A1, { to: "nocolon", text: "x" })).reason, /Name the recipient/);
+  assert.match((await call(send, A1, { to: "beta:b2", text: "x", require_reply: "yes" })).reason, /true or false/);
+  assert.match((await call(send, A1, { to: "beta:b2", text: "x", reply_to: 7 })).reason, /message id/);
+  assert.equal(t.messenger.journal.recent(100).length, before);
+});
+
+test("framing on dispatch: a sender-only agent's message tells the recipient not to reply; the integration's name is shown", async () => {
+  const mute = fakeAgent("mute", { q1: P1 }, { noDelivery: true });
+  mute.integration.name = "Mute Agent";
+  const t = setup({}, [mute.integration]);
+  const { send, call } = toolsFor(t);
+  assert.equal((await call(send, who("mute", "q1", P1), { to: "beta:b2", text: "fyi" })).state, "queued");
+  const framed = t.beta.dispatched[0].text;
+  assert.match(framed, /from Mute Agent/);
+  assert.match(framed, /can't receive messages through Agent Connector, so don't reply/);
+  assert.ok(!framed.includes("reply_to"));
+});
+
+test("first-contact approval routes: the held list and the user's decision; an approval re-runs every check", async () => {
+  const t = setup({ firstContactApproval: true });
+  const held = await t.send(A1, toB2, "hello b2");
+  const other = await t.send(A2, toB2, "hello again");
+  const out: { status: number; body: any; headers: Record<string, string> }[] = [];
+  const res = { setHeader: (k: string, v: string) => ((out.at(-1) ?? out[out.push({ status: 0, body: null, headers: {} }) - 1]).headers[k] = v) } as any;
+  const deps = {
+    integrations: t.integrations,
+    messenger: t.messenger,
+    json: (_r: unknown, status: number, body: unknown) => out.push({ status, body, headers: {} }),
+  } as any;
+  assert.ok(await handleAgentApi({} as any, res, "/api/v1/messages/held", "GET", deps));
+  const list = out.at(-1)!.body;
+  assert.deepEqual(list.map((m: any) => m.id).sort(), [held.id, other.id].sort());
+  assert.equal(list.find((m: any) => m.id === held.id).text, "hello b2");
+  assert.ok(await handleAgentApi({} as any, res, `/api/v1/messages/${held.id}/approve`, "POST", deps));
+  assert.equal(out.at(-1)!.body.state, "queued");
+  assert.equal(t.beta.dispatched.length, 1);
+  assert.ok(await handleAgentApi({} as any, res, `/api/v1/messages/${other.id}/decline`, "POST", deps));
+  assert.equal(out.at(-1)!.body.state, "denied");
+  assert.ok(await handleAgentApi({} as any, res, "/api/v1/messages/m-000000000000/approve", "POST", deps));
+  assert.equal(out.at(-1)!.status, 404);
+  assert.equal(t.beta.dispatched.length, 1);
 });

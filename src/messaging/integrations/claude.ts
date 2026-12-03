@@ -14,6 +14,7 @@
 //
 // Delivery: the plugin's channel (src/claude-channel.ts). The journal id is the
 // prompt id; the plugin records taking and submitting it, inside Claude Code.
+import { claudeToolName } from "../../relay/names.ts";
 import { claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
 import { HELD_AFTER_STOP_NOTE, type ClaudeChannel } from "../../claude-channel.ts";
 import type { AgentIntegration, CallContext, Delivery, IdentityResolver, Interrupt, Resolution, SessionSource, Unavailable } from "../integration.ts";
@@ -170,6 +171,8 @@ export function claudeDelivery(channel: ClaudeChannel): Delivery {
     purge(ids) {
       channel.purge(ids);
     },
+    // Claude Code names a plugin's MCP tools mcp__plugin_<plugin>_<server>__<tool>.
+    replyTool: claudeToolName("send_message"),
   };
 }
 
@@ -191,6 +194,8 @@ export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
 
 export const claudeIntegration = (channel: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
+  name: "Claude Code",
+  tools: ["whoami", "list_sessions", "send_message"],
   identity: claudeIdentity(deps),
   sessions: claudeSessions(deps?.sessions),
   delivery: claudeDelivery(channel),

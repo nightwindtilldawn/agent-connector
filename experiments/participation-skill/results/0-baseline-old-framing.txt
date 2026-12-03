@@ -1,0 +1,13 @@
+rollout: ~\.codex\archived_sessions\rollout-2026-12-02T19-11-25-01a2393d-de96-7841-bd13-4c8c19d2d9ec.jsonl
+settings (observed, per turn): {"model":"gpt-6.2-astra","effort":"medium","approval":"on-request","sandbox":"workspace-write"}
+MCP namespace as Codex lists it (observed): "mcp__agent_connector":""
+skill discovered (listed among available skills, observed): false
+AGENTS.md bootstrap in context (observed): absent
+
+m-391c914abe63:
+  skill activated (a tool call opened its SKILL.md, observed): false
+  tool calls: (none)
+  chat output (observed): ["received"]
+
+journal (engine, observed): authorization = the reply was recorded and accepted; delivery = its state
+ m-391c914abe63: observed (require_reply 1) -> replies: none

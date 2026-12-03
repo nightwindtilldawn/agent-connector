@@ -195,7 +195,9 @@ connector call", "Outgoing messaging available", "Incoming messaging unavailable
 - **Return channel rule (generic):** a `send_message` with `require_reply: true` is refused **before any budget
   is reserved or anything dispatched** unless the engine can deliver a reply to the sender's own session in that
   exchange (the sender's integration has a working delivery route to it, and the reply would be authorized). The
-  rule is a guard in the dispatch transaction (proposed row in stage-7-design §7.5), not a Grok exception.
+  rule is a guard in the dispatch transaction (stage-7-design §7.5, approved and built in milestone 3), not a
+  Grok exception. The tool contracts Grok's live tests call are in stage-7-design §15 ("Messaging tool contracts
+  of milestone 4").
 - A recipient's `reply_to` a message from a sender-only session is refused for the same reason.
 - The framed message tells the recipient when the sender can't receive replies (P), so agents don't promise one.
 - Agent Connector never creates another session to receive a reply.
