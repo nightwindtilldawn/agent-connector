@@ -69,6 +69,17 @@ code; **live** = needs real clients.
    - `POST sign-out-browsers` with `{ confirmed: true }`: ends browser sessions only. Check: the hook key and agent
      credentials still work afterwards;
    - unchanged: the held list with its decision routes, and the agent routes.
+   - also `GET`/`PUT /api/v1/policy`, next to the Settings routes. Exchange and policy changes emit domain events
+     on the authenticated stream.
+
+   Codex's PR #42 (`8a5c242`) adds schema 5 (pending cleanup) and schema 6, which records the integration that
+   admitted a message, for Send again. Older agent messages without that record can be read but not resent:
+   check that refusal. Codex reports Electron light and dark, approvals, resend, partial cleanup with retry, and
+   idle-browser sign-out passing in an isolated fixture instance. Final acceptance repeats them in the real app,
+   with real sessions.
+
+   A preliminary run on 2026-12-03 merged PR #42 with this branch (only §11 of the design conflicted, as text):
+   `npm run check` passed 265/265, including this map's two gap tests against milestone 6's purge.
 
    Every one of these must answer 401 without a workbench credential (the route-table test), and refuse the hook
    key, the agent key and a grant.
