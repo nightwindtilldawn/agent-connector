@@ -165,3 +165,23 @@ test("message rows and session filters distinguish duplicate titles and unlisted
   assert.deepEqual([...people.values()].map(name), ["Review (1)", "Review (2)", "Claude Code session (1)", "Claude Code session (2)"]);
   assert.equal(ambiguous.size, 4);
 });
+
+test("only runtime-observed delivery uses an icon alone in the inbox", async () => {
+  const { DeliveryStatus } = await vite.ssrLoadModule("/src/Messages.tsx");
+  const render = (state: string, compact: boolean) => renderToStaticMarkup(createElement(DeliveryStatus, { state, compact }));
+  const delivered = render("observed", true);
+  assert.match(delivered, /class="sr-only">Delivered</);
+  assert.match(delivered, /The recipient runtime recorded this message/);
+  assert.match(render("observed", false), /<span>Delivered<\/span>/);
+  for (const [state, label] of Object.entries({
+    held: "Needs approval",
+    accepted: "Accepted",
+    queued: "Queued",
+    failed: "Failed",
+    uncertain: "Uncertain",
+    denied: "Denied",
+    expired: "Expired",
+  })) {
+    assert.ok(render(state, true).includes("<span>" + label + "</span>"), state);
+  }
+});

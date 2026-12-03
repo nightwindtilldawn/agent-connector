@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkbenchMessage as Entry, MessageState } from "../../src/messaging/workbench-types.ts";
 import { AGENTS, api, messaging, type HeldMessage, type Session } from "./api.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
@@ -30,10 +30,33 @@ const evidence: Record<MessageState, string> = {
 };
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
-function Status({ state }: { state: MessageState }) {
+const statusPaths: Record<MessageState, string> = {
+  observed: "m1.5 8 3 3 7-8 M8 10l1.5 1.5 5-6",
+  held: "M5 4v8 M11 4v8",
+  queued: "M8 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12 M8 4.5V8l2.5 1.5",
+  accepted: "M2 8h11 M9 4l4 4-4 4",
+  failed: "M3 3l10 10 M13 3 3 13",
+  uncertain: "M5.5 5.5a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2.5 M8 12.5v.2",
+  denied: "M8 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12 M4 12l8-8",
+  expired: "M4 2h8 M4 14h8 M5 2v2c0 2 2 3 3 4 1-1 3-2 3-4V2 M5 14v-2c0-2 2-3 3-4 1 1 3 2 3 4v2",
+};
+export function DeliveryStatus({ state, compact = false }: { state: MessageState; compact?: boolean }) {
   return (
-    <span className="msg-status" data-state={state}>
-      {labels[state]}
+    <span className="msg-status" data-state={state} title={labels[state] + " · " + evidence[state]}>
+      <svg
+        aria-hidden="true"
+        width="14"
+        height="14"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d={statusPaths[state]} />
+      </svg>
+      <span className={compact && state === "observed" ? "sr-only" : undefined}>{labels[state]}</span>
     </span>
   );
 }
@@ -47,14 +70,14 @@ function Mark({ p, size = 18 }: { p: Participant; size?: number }) {
   );
 }
 
-function SessionTitle({ p, title, open }: { p: Participant; title: string; open: (key: string) => void }) {
+function SessionTitle({ p, title, open, showAddress }: { p: Participant; title: string; open: (key: string) => void; showAddress?: boolean }) {
   if (!("agent" in p)) return <span className="msg-session-name">{title}</span>;
   const key = address(p);
   return (
     <a
       className="msg-session-name"
       href={"?session=" + encodeURIComponent(key)}
-      title={title}
+      title={showAddress ? title + " · " + key : title}
       aria-label={`Open ${agentName(p)} session ${title}`}
       onClick={(e) => {
         if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
@@ -232,27 +255,33 @@ export function MessagesPage({
                     <button
                       className="msg-row-pick"
                       type="button"
+                      title={labels[m.state] + " · " + evidence[m.state]}
                       aria-pressed={active?.id === m.id}
                       onClick={() => pick(m)}
                       aria-label={`Message from ${name(m.from)} to ${name(m.to)}, ${clock.format(m.createdAt)}, ${labels[m.state]}. ${(m.text ?? "Content unavailable").slice(0, 110)}`}
                     />
-                    <div className="msg-route">
-                      {[m.from, m.to].map((p, index) => (
-                        <div className="msg-endpoint" key={index}>
-                          {index === 1 && (
-                            <span className="msg-arrow" aria-label="to">
-                              →
-                            </span>
-                          )}
-                          <Mark p={p} />
-                          {"agent" in p && <small className="msg-agent-name">{agentName(p)}</small>}
-                          <SessionTitle p={p} title={name(p)} open={(key) => openSession(key, m.id)} />
-                        </div>
-                      ))}
+                    <div className="msg-origin msg-agent">
+                      <Mark p={m.from} />
+                      <strong>{agentName(m.from)}</strong>
+                    </div>
+                    <span className="msg-arrow" aria-label="to">
+                      →
+                    </span>
+                    <div className="msg-destination msg-agent">
+                      <Mark p={m.to} />
+                      <strong>{agentName(m.to)}</strong>
                     </div>
                     <time dateTime={new Date(m.createdAt).toISOString()}>{clock.format(m.createdAt)}</time>
-                    <span className="msg-preview">{m.text?.trim() || "Content unavailable"}</span>
-                    <Status state={m.state} />
+                    <div className="msg-origin-title">
+                      <SessionTitle p={m.from} title={name(m.from)} open={(key) => openSession(key, m.id)} />
+                    </div>
+                    <div className="msg-destination-title">
+                      <SessionTitle p={m.to} title={name(m.to)} open={(key) => openSession(key, m.id)} />
+                    </div>
+                    <div className="msg-snippet">
+                      <span className="msg-preview">{m.text?.trim() || "Content unavailable"}</span>
+                      <DeliveryStatus state={m.state} compact />
+                    </div>
                   </div>
                 </div>
               );
@@ -293,6 +322,47 @@ export function MessagesPage({
   );
 }
 
+function MessageContent({ text }: { text: string | null }) {
+  const preview = useRef<HTMLParagraphElement>(null);
+  const reader = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const node = preview.current;
+    if (!node) return;
+    const measure = () => setClipped(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text]);
+  return (
+    <div className="msg-content">
+      <p className="msg-body" ref={preview}>
+        {text ?? "Content unavailable"}
+      </p>
+      {text !== null && clipped && (
+        <>
+          <button className="msg-link" aria-haspopup="dialog" onClick={() => reader.current?.showModal()}>
+            Read full message
+          </button>
+          <dialog ref={reader} className="msg-reader" aria-labelledby={title}>
+            <header>
+              <h2 id={title}>Full message</h2>
+              <button className="msg-link" onClick={() => reader.current?.close()}>
+                Close
+              </button>
+            </header>
+            <p tabIndex={0} aria-label="Message text">
+              {text}
+            </p>
+          </dialog>
+        </>
+      )}
+    </div>
+  );
+}
+
 function MessageDetails({
   m,
   rows,
@@ -318,6 +388,15 @@ function MessageDetails({
   const [busy, setBusy] = useState(false);
 
   const [more, setMore] = useState("1");
+  const [editingBudget, setEditingBudget] = useState(false);
+  const extendButton = useRef<HTMLButtonElement>(null);
+  const restoreBudgetFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!editingBudget && !busy && restoreBudgetFocus.current) {
+      extendButton.current?.focus();
+      restoreBudgetFocus.current = false;
+    }
+  }, [editingBudget, busy]);
   const [stopPrompt, setStopPrompt] = useState(false);
   const run = async (action: "approve" | "decline" | "stop" | "extend" | "resend") => {
     setBusy(true);
@@ -356,6 +435,11 @@ function MessageDetails({
         setConfirm(false);
       } else {
         await messaging.post("exchanges/" + m.exchangeId + "/" + action, { more: Number(more) });
+        if (action === "extend") {
+          restoreBudgetFocus.current = true;
+          setEditingBudget(false);
+          setMore("1");
+        }
         notify(action === "extend" ? "Exchange extended." : "Exchange stopped.");
       }
       refresh();
@@ -392,22 +476,24 @@ function MessageDetails({
             <div key={i}>
               <Mark p={p} size={21} />
               <div>
-                <small>
-                  {i === 0 ? "From" : "To"} · {agentName(p)}
-                </small>
-                <SessionTitle p={p} title={name(p)} open={openSession} />
-                {ambiguous.has(address(p)) && <small className="msg-identity">{address(p)}</small>}
+                <div className="msg-party-heading">
+                  <small>{i === 0 ? "From" : "To"}</small>
+                  <strong>{agentName(p)}</strong>
+                </div>
+                <SessionTitle p={p} title={name(p)} open={openSession} showAddress={ambiguous.has(address(p))} />
               </div>
             </div>
           ))}
         </div>
-        <p className="msg-body">{m.text ?? "Content unavailable"}</p>
         <div className="msg-evidence">
-          <Status state={m.state} />
-          <time title={new Date(m.updatedAt).toLocaleString()}>Updated {clock.format(m.updatedAt)}</time>
+          <DeliveryStatus state={m.state} />
+          <time dateTime={new Date(m.updatedAt).toISOString()} title={new Date(m.updatedAt).toLocaleString()}>
+            {clock.format(m.updatedAt)}
+          </time>
         </div>
         <p className="msg-note">{evidence[m.state]}</p>
         {m.reason && <p className="msg-note">{m.reason}</p>}
+        <MessageContent text={m.text} />
         {m.state === "held" && (
           <>
             <p className="msg-note">
@@ -477,25 +563,51 @@ function MessageDetails({
             )}
             {m.exchange.state !== "stopped" && (
               <div className="msg-exchange-actions">
-                <form
-                  className="msg-controls msg-add-sends"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!busy) void run("extend");
+                <button
+                  className="msg-link"
+                  disabled={busy}
+                  aria-expanded={editingBudget}
+                  ref={extendButton}
+                  onClick={() => {
+                    setEditingBudget(!editingBudget);
+                    setMore("1");
+                    setStopPrompt(false);
                   }}
                 >
-                  <input
-                    type="number"
-                    aria-label="Additional agent sends"
-                    required
-                    min={1}
-                    max={50}
-                    step={1}
-                    value={more}
-                    onChange={(e) => setMore(e.target.value)}
-                  />
-                  <button disabled={busy}>Add to budget</button>
-                </form>
+                  Extend budget
+                </button>
+                {editingBudget && (
+                  <form
+                    className="msg-controls msg-add-sends"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!busy) void run("extend");
+                    }}
+                  >
+                    <input
+                      autoFocus
+                      type="number"
+                      aria-label="Additional agent sends"
+                      required
+                      min={1}
+                      max={50}
+                      step={1}
+                      value={more}
+                      onChange={(e) => setMore(e.target.value)}
+                    />
+                    <button disabled={busy}>Add to budget</button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setEditingBudget(false);
+                        extendButton.current?.focus();
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                )}
                 {stopPrompt ? (
                   <div className="msg-stop-confirm">
                     <p className="msg-note">Stopping this exchange blocks future sends in it.</p>
@@ -509,7 +621,14 @@ function MessageDetails({
                     </div>
                   </div>
                 ) : (
-                  <button className="msg-stop" disabled={busy} onClick={() => setStopPrompt(true)}>
+                  <button
+                    className="msg-stop"
+                    disabled={busy}
+                    onClick={() => {
+                      setStopPrompt(true);
+                      setEditingBudget(false);
+                    }}
+                  >
                     Stop exchange…
                   </button>
                 )}
