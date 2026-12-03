@@ -19,6 +19,7 @@ import {
   type RefObject,
 } from "react";
 import { AGENTS, formatTokens, projectName, timeAgo, type Session } from "./api.ts";
+import { ResizeHandle } from "./ResizeHandle.tsx";
 import { sortGesture } from "./sortable.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 
@@ -686,7 +687,7 @@ export function Sidebar({
         )}
       </div>
       {footer && <div className="side-foot">{footer}</div>}
-      <ResizeHandle width={prefs.width} onWidth={(w) => setPrefs((p) => ({ ...p, width: clampWidth(w) }))} />
+      <ResizeHandle width={prefs.width} bounds={WIDTH} onWidth={(w) => setPrefs((p) => ({ ...p, width: clampWidth(w) }))} />
       {live}
       {undoToast}
     </nav>
@@ -728,59 +729,6 @@ function UndoToast({ text, detail, onUndo, onClose }: { text: string; detail: st
         ✕
       </button>
     </div>
-  );
-}
-
-// ---- The edge handle ----
-
-function ResizeHandle({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {
-  const start = useRef<{ x: number; w: number } | null>(null);
-  const stop = () => {
-    start.current = null;
-    document.documentElement.classList.remove("resizing");
-  };
-  return (
-    <div
-      className="side-resize"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Resize sidebar"
-      aria-valuemin={WIDTH.min}
-      aria-valuemax={WIDTH.max}
-      aria-valuenow={width}
-      tabIndex={0}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        start.current = { x: e.clientX, w: width };
-        document.documentElement.classList.add("resizing");
-      }}
-      onPointerMove={(e) => {
-        if (start.current) onWidth(start.current.w + e.clientX - start.current.x);
-      }}
-      onPointerUp={(e) => {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-        stop();
-      }}
-      onLostPointerCapture={stop}
-      onDoubleClick={() => onWidth(WIDTH.reset)}
-      onKeyDown={(e) => {
-        const to =
-          e.key === "ArrowLeft"
-            ? width - WIDTH.step
-            : e.key === "ArrowRight"
-              ? width + WIDTH.step
-              : e.key === "Home"
-                ? WIDTH.min
-                : e.key === "End"
-                  ? WIDTH.max
-                  : null;
-        if (to === null) return;
-        e.preventDefault();
-        onWidth(to);
-      }}
-    />
   );
 }
 

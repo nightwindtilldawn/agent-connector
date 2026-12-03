@@ -41,6 +41,19 @@ const { RequestCard } = await vite.ssrLoadModule("/src/RequestCard.tsx");
 const { Transcript } = await vite.ssrLoadModule("/src/Transcript.tsx");
 const { SessionFooter } = await vite.ssrLoadModule("/src/ReplyBox.tsx");
 
+test("right panel bounds reserve the center after accounting for the sidebar", async () => {
+  const { rightPanelBounds } = await vite.ssrLoadModule("/src/ResizeHandle.tsx");
+  const wide = rightPanelBounds(1400 - 300);
+  assert.deepEqual([wide.min, wide.reset, wide.max], [220, 300, 560]);
+  assert.equal(rightPanelBounds(960 - 300).max, 340);
+  for (const sidebar of [48, 300, 480]) {
+    const room = 720 - sidebar;
+    const { min, max } = rightPanelBounds(room);
+    assert.ok(min > 0 && min < max);
+    assert.ok(room - max >= Math.min(320, room / 2));
+  }
+});
+
 test("the reply footer keeps each harness's composer, queue and offline notes", async () => {
   const { openDb } = await import("../src/db.ts");
   const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");

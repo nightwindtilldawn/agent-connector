@@ -19,7 +19,8 @@ import { RequestCard } from "./RequestCard.tsx";
 import { HeldMessageCard } from "./HeldMessageCard.tsx";
 import { watchQuery } from "./watchQuery.ts";
 import { pageTitle, waitingList } from "./waiting.ts";
-import { Sidebar, useSidebarPreferences } from "./Sidebar.tsx";
+import { Sidebar, useSidebarPreferences, WIDTH } from "./Sidebar.tsx";
+import { RightPanelDivider } from "./ResizeHandle.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 import { UpdateNotice } from "./UpdateNotice.tsx";
@@ -245,6 +246,7 @@ export function App() {
         onSelect={selectFromSidebar}
       />
 
+      <RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} />
       {view === "messages" ? (
         <MessagesPage
           onOpenSession={select}

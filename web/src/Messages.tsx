@@ -491,7 +491,6 @@ function MessageDetails({
             {clock.format(m.updatedAt)}
           </time>
         </div>
-        <p className="msg-note">{evidence[m.state]}</p>
         {m.reason && <p className="msg-note">{m.reason}</p>}
         <MessageContent text={m.text} />
         {m.state === "held" && (
@@ -543,7 +542,7 @@ function MessageDetails({
         {m.exchange ? (
           <>
             <div className="msg-budget">
-              <span>Agent sends</span>
+              <span>Messages used</span>
               <strong>
                 {m.exchange.used} / {m.exchange.budget}
               </strong>
@@ -650,6 +649,7 @@ function MessageDetails({
             Created: new Date(m.createdAt).toLocaleString(),
             Updated: new Date(m.updatedAt).toLocaleString(),
             State: m.state,
+            Evidence: evidence[m.state],
             Receipt: m.receipt,
             "Reply to": m.replyTo,
             "Resend of": m.resendOf,
