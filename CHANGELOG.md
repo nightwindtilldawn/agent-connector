@@ -72,6 +72,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   rather than after it, and says plainly that an answer written in the chat is not delivered. If you Allow a held
   message and it's refused on the re-check, the card keeps the reason until you dismiss it; a held card also
   shows when it will be declined on its own.
+- **Turns wrongly marked "partial" in Observed file changes.** A turn counted as seen late when any model call
+  landed from one second before its start; when a new prompt follows the last reply within milliseconds (a queued
+  or injected message), that reply made the new turn partial. Only the turn's own calls count now. Turns already
+  recorded keep their label.
 
 ### Planned
 
