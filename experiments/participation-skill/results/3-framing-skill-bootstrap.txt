@@ -1,0 +1,22 @@
+rollout: ~\.codex\sessions\2026\12\02\rollout-2026-12-02T20-46-28-01a23994-e3c6-7403-8d46-065a39ef08ff.jsonl
+settings (observed, per turn): {"model":"gpt-6.2-astra","effort":"medium","approval":"on-request","sandbox":"workspace-write"}
+MCP namespace as Codex lists it (observed): "mcp__agent_connector":""
+skill discovered (listed among available skills, observed): true
+AGENTS.md bootstrap in context (observed): true
+
+m-d3b9685e4695:
+  skill activated (a tool call opened its SKILL.md, observed): true
+  tool calls: 
+   - custom_tool_call:exec text(ALL_TOOLS.filter(x=>/update_running_summary|agent_connector__send/.test(x.name))); 
+   - custom_tool_call:exec text(await Promise.allSettled([tools.mcp__codex_app__update_running_summary({labels:["Sending","Sent","agent acknowledgment"]}),tools.exec_c
+   - custom_tool_call:exec text((await tools.mcp__agent_connector__send_message({reply_to:"m-d3b9685e4695",text:"received"})).content) 
+  chat output (observed): ["I’ll use the Agent Connector participation skill to send the acknowledgment.","Agent Connector queued the reply `received` for Claude Code."]
+
+m-c5a5c8f144b9:
+  skill activated (a tool call opened its SKILL.md, observed): false
+  tool calls: (none)
+  chat output (observed): ["Received the test note from Claude Code."]
+
+journal (engine, observed): authorization = the reply was recorded and accepted; delivery = its state
+ m-d3b9685e4695: observed (require_reply 1) -> replies: m-992bafb4d7e3 codex observed "received"
+ m-c5a5c8f144b9: observed (require_reply 0) -> replies: none
