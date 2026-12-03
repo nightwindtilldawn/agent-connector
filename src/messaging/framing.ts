@@ -64,17 +64,17 @@ export function frame(input: FrameInput, header = DEFAULT_HEADER): string {
     .replace("{title}", title ? ` · "${title}"` : "")
     .replace("{id}", input.id)
     .replace("{re}", input.replyTo ? ` · re ${input.replyTo}` : "");
-  const lines = [head, PREAMBLE, opening(input.id), escapeBody(input.text.replace(/\r\n?/g, "\n")), closing(input.id)];
-  if (input.senderCanReceive === false) lines.push(NO_REPLIES);
-  // Live finding (milestone 4): asked to "reply", Codex answered in its own chat, which the sender never sees. So
-  // every message that can be answered says how, asked for or not.
+  // How to answer comes before the text, so it's read first (live finding, milestone 4: with the line after the
+  // text, Codex twice answered in its own chat, which the sender never sees). Every message that can be answered
+  // says how, asked for or not.
+  let reply: string | null = null;
+  if (input.senderCanReceive === false) reply = NO_REPLIES;
   else if (input.replyTool) {
-    const how = `call ${input.replyTool} with reply_to: "${input.id}"`;
-    lines.push(
-      input.requireReply
-        ? `The sender asks for a reply: ${how}. An answer written only here doesn't reach the sender.`
-        : `The sender didn't ask for a reply. If you do reply, ${how}; an answer written only here doesn't reach the sender.`,
-    );
+    const how = `call ${input.replyTool} with reply_to: "${input.id}" (if that tool isn't loaded yet, find it with your tool search first)`;
+    reply = input.requireReply
+      ? `The sender asks for a reply. Your answer in this chat is not delivered to the sender: to answer, ${how}.`
+      : `The sender didn't ask for a reply. If you do reply, ${how}; an answer written only in this chat is not delivered.`;
   }
+  const lines = [head, PREAMBLE, ...(reply ? [reply] : []), opening(input.id), escapeBody(input.text.replace(/\r\n?/g, "\n")), closing(input.id)];
   return lines.join("\n");
 }

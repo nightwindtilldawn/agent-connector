@@ -1273,8 +1273,9 @@ Grok's G2 live tests call. Both tools need `routing` trust (§7.1) and reach the
 - `AgentIntegration.name?` (shown to recipients, e.g. "Codex"; defaults to the id) and `Delivery.replyTool?`
   (how that client names `send_message`, used in the reply line; defaults to a generic wording) are optional
   additions; a Grok integration sets `name` and has no `delivery`.
-- Framing (§7.10) gains the reworded preamble and a last line. When the sender's agent can't receive messages, it
-  says so, so the recipient doesn't promise a reply. Otherwise a message from an agent always says how to reply
+- Framing (§7.10) gains the reworded preamble and a reply line, placed before the text so it's read first. When
+  the sender's agent can't receive messages, it says so, so the recipient doesn't promise a reply. Otherwise a
+  message from an agent always says how to reply
   (the recipient client's name for `send_message`, from `src/relay/names.ts`, with `reply_to`), whether or not a
   reply was asked for, and that an answer written only in the recipient's own chat doesn't reach the sender (a
   live finding: Codex has a built-in `send_message` of its own). A message the user wrote has no reply line.
