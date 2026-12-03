@@ -84,6 +84,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     does, before you confirm. Remove, revoke, reset and purge each ask in place first.
   - **Signed-in browsers** (sign out every paired browser) moved to General → Security: it isn't about
     messaging.
+  - **Colours from the new theme spec** (`docs/ui-color-theme-spec.md`, proposed v1.0). Its roles are defined
+    once per theme in the existing Light / Dark / System setup and used throughout Settings:
+    - one blue accent for selection, switches and the primary button;
+    - amber for warnings, red for destructive actions and errors, each with a text cue;
+    - visible boundaries on inputs and buttons;
+    - a high-contrast fallback.
+
+    The other screens keep their colours until they move over. `test/theme-contrast.test.ts` checks that the
+    stylesheet matches the spec's values and that the pairs Settings draws meet WCAG 2.2 AA contrast.
 
 ### Fixed
 
