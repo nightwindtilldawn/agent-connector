@@ -11,13 +11,13 @@ export function rightPanelBounds(available: number) {
   return { min: Math.min(220, Math.floor(room * 0.4)), max, reset: DEFAULT_WIDTH, step: 16 };
 }
 
-export function RightPanelDivider({ sidebarWidth }: { sidebarWidth: number }) {
+export function RightPanelDivider({ sidebarWidth, defaultWidth = DEFAULT_WIDTH }: { sidebarWidth: number; defaultWidth?: number }) {
   const [preferred, setPreferred] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(RIGHT_WIDTH_KEY));
       if (Number.isInteger(saved) && saved > 0 && saved <= MAX_WIDTH) return saved;
     } catch {} // Storage can be unavailable in a browser.
-    return DEFAULT_WIDTH;
+    return defaultWidth;
   });
   const [viewport, setViewport] = useState(() => document.documentElement.clientWidth);
   useLayoutEffect(() => {
@@ -42,7 +42,7 @@ export function RightPanelDivider({ sidebarWidth }: { sidebarWidth: number }) {
       rightPanel
       width={width}
       bounds={bounds}
-      onReset={() => save(DEFAULT_WIDTH)}
+      onReset={() => save(defaultWidth)}
       onWidth={(value) => {
         const next = clamp(value);
         if (next !== width) save(next);

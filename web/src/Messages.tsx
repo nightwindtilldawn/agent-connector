@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkbenchMessage as Entry, MessageState } from "../../src/messaging/workbench-types.ts";
 import { AGENTS, api, messaging, type HeldMessage, type Session } from "./api.ts";
+import { CopyButton, Markdown } from "./markdown.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
@@ -65,7 +66,7 @@ function Mark({ p, size = 18 }: { p: Participant; size?: number }) {
     <AgentLogo agent={p.agent} size={size} />
   ) : (
     <span className="msg-person" aria-label={agentName(p)}>
-      Y
+      {agentName(p).slice(0, 1).toUpperCase()}
     </span>
   );
 }
@@ -120,6 +121,7 @@ export function MessagesPage({
   changes,
   sessions,
   aliases,
+  divider,
   planLimits,
   onOpenSession,
   onRefused,
@@ -128,6 +130,7 @@ export function MessagesPage({
   changes: EventTarget;
   sessions: Session[];
   aliases: Record<string, { name?: string }>;
+  divider: ReactNode;
   planLimits: ReactNode;
   onOpenSession: (key: string) => void;
   onRefused: (message: HeldMessage, reason: string) => void;
@@ -139,6 +142,11 @@ export function MessagesPage({
   const [selected, setSelected] = useState<string | null>(() => window.history.state?.messageList?.selected ?? null);
   const [session, setSession] = useState<string>(() => window.history.state?.messageList?.session ?? "");
   const [state, setState] = useState<string>(() => window.history.state?.messageList?.state ?? "");
+  const journal = useRef<HTMLElement>(null);
+  const inspector = useRef<HTMLElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const showInspectorButton = useRef<HTMLButtonElement>(null);
+  const [inspecting, setInspecting] = useState(false);
   const [panel, setPanel] = useState<"details" | "limits">("details");
   useEffect(
     () =>
@@ -172,29 +180,62 @@ export function MessagesPage({
     setSelected(m.id);
     setPanel("details");
   };
+  useLayoutEffect(() => {
+    if (inspector.current) inspector.current.scrollTop = 0;
+  }, [active?.id, panel]);
+  const inspect = (focusDetails = false) => {
+    setInspecting(true);
+    requestAnimationFrame(() => {
+      if (back.current?.offsetWidth) back.current.focus();
+      else if (focusDetails) inspector.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+    });
+  };
+  const returnToList = () => {
+    setInspecting(false);
+    requestAnimationFrame(() => (journal.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ?? showInspectorButton.current)?.focus());
+  };
   const openSession = (key: string, messageId: string) => {
     window.history.replaceState({ ...window.history.state, messageList: { selected: messageId, session, state } }, "");
     onOpenSession(key);
   };
   const held = rows?.filter((m) => m.state === "held").length ?? 0;
-  return (
+  const feedback = (
     <>
+      {refusedNotices}
+      {notice && (
+        <div className="msg-feedback" role="status">
+          {notice}{" "}
+          <button className="msg-link" onClick={() => setNotice("")}>
+            Dismiss
+          </button>
+        </div>
+      )}
+    </>
+  );
+  return (
+    <div className="msg-layout" data-inspecting={inspecting}>
+      {divider}
       <main className="conversation msg-workbench">
         <header className="msg-header">
           <div className="msg-heading">
             <h2>Messages</h2>
-            {held > 0 && (
-              <button
-                className="msg-pending"
-                onClick={() => {
-                  setState("held");
-                  setSession("");
-                  setPanel("details");
-                }}
-              >
-                {held} awaiting approval
+            <div className="msg-heading-actions">
+              <button className="set-button msg-narrow" ref={showInspectorButton} onClick={() => inspect(true)}>
+                Inspector
               </button>
-            )}
+              {held > 0 && (
+                <button
+                  className="msg-pending"
+                  onClick={() => {
+                    setState("held");
+                    setSession("");
+                    setPanel("details");
+                  }}
+                >
+                  {held} awaiting approval
+                </button>
+              )}
+            </div>
           </div>
           <div className="msg-filters">
             <select value={session} aria-label="Filter by session" onChange={(e) => setSession(e.target.value)}>
@@ -229,20 +270,16 @@ export function MessagesPage({
               </button>
             )}
           </div>
-          {refusedNotices}
-          {notice && (
-            <div className="msg-feedback" role="status">
-              {notice}{" "}
-              <button className="msg-link" onClick={() => setNotice("")}>
-                Dismiss
-              </button>
-            </div>
-          )}
+          {feedback}
         </header>
-        <section className="msg-journal" aria-label="Message journal">
+        <section ref={journal} className="msg-journal" aria-label="Message journal">
           {error && <p role="alert">{error}</p>}
           {rows === null ? (
-            <p className="muted">Loading messages…</p>
+            !error && (
+              <p className="muted" role="status">
+                Loading messages…
+              </p>
+            )
           ) : !visible.length ? (
             <p className="muted">{rows.length ? "No messages match these filters." : "No messages yet."}</p>
           ) : (
@@ -257,31 +294,48 @@ export function MessagesPage({
                       type="button"
                       title={labels[m.state] + " · " + evidence[m.state]}
                       aria-pressed={active?.id === m.id}
-                      onClick={() => pick(m)}
+                      onClick={(event) => {
+                        pick(m);
+                        inspect(event.detail === 0);
+                      }}
+                      onKeyDown={(event) => {
+                        const index =
+                          event.key === "ArrowDown"
+                            ? i + 1
+                            : event.key === "ArrowUp"
+                              ? i - 1
+                              : event.key === "Home"
+                                ? 0
+                                : event.key === "End"
+                                  ? visible.length - 1
+                                  : null;
+                        if (index === null || event.altKey || event.metaKey || event.ctrlKey) return;
+                        event.preventDefault();
+                        const target = Math.max(0, Math.min(visible.length - 1, index));
+                        pick(visible[target]);
+                        journal.current?.querySelectorAll<HTMLButtonElement>(".msg-row-pick")[target]?.focus();
+                      }}
                       aria-label={`Message from ${name(m.from)} to ${name(m.to)}, ${clock.format(m.createdAt)}, ${labels[m.state]}. ${(m.text ?? "Content unavailable").slice(0, 110)}`}
                     />
-                    <div className="msg-origin msg-agent">
-                      <Mark p={m.from} />
-                      <strong>{agentName(m.from)}</strong>
-                    </div>
-                    <span className="msg-arrow" aria-label="to">
-                      →
-                    </span>
-                    <div className="msg-destination msg-agent">
-                      <Mark p={m.to} />
-                      <strong>{agentName(m.to)}</strong>
+                    <div className="msg-route">
+                      <span className="msg-agent">
+                        <Mark p={m.from} size={15} />
+                        {agentName(m.from)}
+                      </span>
+                      <span aria-label="to">→</span>
+                      <span className="msg-agent">
+                        <Mark p={m.to} size={15} />
+                        {agentName(m.to)}
+                      </span>
                     </div>
                     <time dateTime={new Date(m.createdAt).toISOString()}>{clock.format(m.createdAt)}</time>
-                    <div className="msg-origin-title">
+                    <span className="msg-preview">{m.text?.trim() || "Content unavailable"}</span>
+                    <div className="msg-context">
                       <SessionTitle p={m.from} title={name(m.from)} open={(key) => openSession(key, m.id)} />
-                    </div>
-                    <div className="msg-destination-title">
+                      <span aria-label="to">→</span>
                       <SessionTitle p={m.to} title={name(m.to)} open={(key) => openSession(key, m.id)} />
                     </div>
-                    <div className="msg-snippet">
-                      <span className="msg-preview">{m.text?.trim() || "Content unavailable"}</span>
-                      <DeliveryStatus state={m.state} compact />
-                    </div>
+                    <DeliveryStatus state={m.state} compact />
                   </div>
                 </div>
               );
@@ -290,75 +344,94 @@ export function MessagesPage({
           {rows && rows.length >= 100 && <p className="muted">Showing the latest 100 messages and outstanding approvals.</p>}
         </section>
       </main>
-      <aside className="details msg-inspector">
+      <aside ref={inspector} className="details msg-inspector" aria-label="Message inspector">
         <nav aria-label="Message sidebar">
-          <button aria-pressed={panel === "details"} onClick={() => setPanel("details")}>
-            Details
+          <button className="msg-narrow" ref={back} onClick={returnToList}>
+            ← Messages
           </button>
-          <button aria-pressed={panel === "limits"} onClick={() => setPanel("limits")}>
-            Plan limits
-          </button>
+          <div role="tablist" aria-label="Inspector views">
+            {(["details", "limits"] as const).map((tab) => (
+              <button
+                key={tab}
+                role="tab"
+                id={"msg-tab-" + tab}
+                aria-controls={"msg-panel-" + tab}
+                aria-selected={panel === tab}
+                tabIndex={panel === tab ? 0 : -1}
+                onClick={() => setPanel(tab)}
+                onKeyDown={(e) => {
+                  let next: typeof tab;
+                  if (e.key === "Home") next = "details";
+                  else if (e.key === "End") next = "limits";
+                  else if (e.key === "ArrowLeft" || e.key === "ArrowRight") next = tab === "details" ? "limits" : "details";
+                  else return;
+                  e.preventDefault();
+                  setPanel(next);
+                  document.getElementById("msg-tab-" + next)?.focus();
+                }}
+              >
+                {tab === "details" ? "Details" : "Plan limits"}
+              </button>
+            ))}
+          </div>
         </nav>
-        {panel === "limits" ? (
-          planLimits
-        ) : active && rows ? (
-          <MessageDetails
-            openSession={(key) => openSession(key, active.id)}
-            ambiguous={ambiguous}
-            onRefused={onRefused}
-            notify={(msg) => setNotice(msg ? name(active.from) + " → " + name(active.to) + " · " + msg : "")}
-            key={active.id}
-            m={active}
-            rows={rows}
-            name={name}
-            pick={pick}
-            refresh={() => changes.dispatchEvent(new Event("change"))}
-          />
-        ) : (
-          <p className="muted pad">Select a message to see its details.</p>
-        )}
+        <div className="msg-mobile-feedback">
+          {feedback}
+          {error && <p role="alert">{error}</p>}
+        </div>
+        <div id="msg-panel-limits" role="tabpanel" aria-labelledby="msg-tab-limits" hidden={panel !== "limits"}>
+          {panel === "limits" && planLimits}
+        </div>
+        <div id="msg-panel-details" role="tabpanel" aria-labelledby="msg-tab-details" hidden={panel !== "details"}>
+          {panel === "details" &&
+            (active && rows ? (
+              <MessageDetails
+                openSession={(key) => openSession(key, active.id)}
+                ambiguous={ambiguous}
+                onRefused={onRefused}
+                notify={(msg) => setNotice(msg ? name(active.from) + " → " + name(active.to) + " · " + msg : "")}
+                key={active.id}
+                m={active}
+                rows={rows}
+                name={name}
+                pick={pick}
+                refresh={() => changes.dispatchEvent(new Event("change"))}
+              />
+            ) : (
+              <p className="muted pad">Select a message to see its details.</p>
+            ))}
+        </div>
       </aside>
-    </>
+    </div>
   );
 }
 
-function MessageContent({ text }: { text: string | null }) {
-  const preview = useRef<HTMLParagraphElement>(null);
+export function MessageContent({ text }: { text: string | null }) {
   const reader = useRef<HTMLDialogElement>(null);
   const title = useId();
-  const [clipped, setClipped] = useState(false);
-  useLayoutEffect(() => {
-    const node = preview.current;
-    if (!node) return;
-    const measure = () => setClipped(node.scrollHeight > node.clientHeight + 1);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [text]);
+  if (text === null) return <p className="msg-note">Content unavailable</p>;
   return (
     <div className="msg-content">
-      <p className="msg-body" ref={preview}>
-        {text ?? "Content unavailable"}
-      </p>
-      {text !== null && clipped && (
-        <>
-          <button className="msg-link" aria-haspopup="dialog" onClick={() => reader.current?.showModal()}>
-            Read full message
+      <div className="msg-body">
+        <Markdown text={text} />
+      </div>
+      <div className="msg-reading-actions">
+        <CopyButton text={text} label="Copy message" />
+        <button className="copy-button" aria-haspopup="dialog" onClick={() => reader.current?.showModal()}>
+          Expand
+        </button>
+      </div>
+      <dialog ref={reader} className="msg-reader" aria-labelledby={title}>
+        <header>
+          <h2 id={title}>Message</h2>
+          <button className="set-button" onClick={() => reader.current?.close()}>
+            Close
           </button>
-          <dialog ref={reader} className="msg-reader" aria-labelledby={title}>
-            <header>
-              <h2 id={title}>Full message</h2>
-              <button className="msg-link" onClick={() => reader.current?.close()}>
-                Close
-              </button>
-            </header>
-            <p tabIndex={0} aria-label="Message text">
-              {text}
-            </p>
-          </dialog>
-        </>
-      )}
+        </header>
+        <div className="msg-body" tabIndex={0}>
+          <Markdown text={text} />
+        </div>
+      </dialog>
     </div>
   );
 }
@@ -466,11 +539,13 @@ function MessageDetails({
   };
   const parties = [m.from, m.to];
   const additional = m.exchange?.participants.filter((p) => !parties.some((e) => address(e) === address(p))) ?? [];
+  const exchangeHeading = useRef<HTMLHeadingElement>(null);
+  const longBody = !!m.text && (m.text.length > 600 || m.text.split("\n").length > 8);
   const canAttemptAgain = m.text !== null && (m.state === "failed" || m.state === "uncertain");
   return (
     <div className="msg-detail-body">
       <section>
-        <h2>Message details</h2>
+        <h2 className="sr-only">Message details</h2>
         <div className="msg-parties">
           {parties.map((p, i) => (
             <div key={i}>
@@ -492,43 +567,38 @@ function MessageDetails({
           </time>
         </div>
         {m.reason && <p className="msg-note">{m.reason}</p>}
-        <MessageContent text={m.text} />
         {m.state === "held" && (
           <>
             <p className="msg-note">
               Allow approves future contact between these sessions.{m.expiresAt ? " Expires at " + clock.format(m.expiresAt) + "." : ""}
             </p>
             <div className="msg-controls">
-              <button disabled={busy} onClick={() => run("approve")}>
+              <button className="set-button" disabled={busy} onClick={() => run("approve")}>
                 Allow
               </button>
-              <button className="msg-danger" disabled={busy} onClick={() => run("decline")}>
+              <button className="set-button msg-danger" disabled={busy} onClick={() => run("decline")}>
                 Decline
               </button>
             </div>
           </>
         )}
-        {m.requireReply && <p className="msg-note">Reply requested</p>}
-        {m.replyTo && related("In reply to", m.replyTo)}
-        {m.resendOf && related("Sent again from", m.resendOf)}
-        {rows.filter((r) => r.replyTo === m.id || r.resendOf === m.id).map((r) => related(r.resendOf === m.id ? "New attempt" : "Reply", r.id))}
         {canAttemptAgain &&
           (m.resendOriginKnown ? (
             confirm ? (
               <div className="message-confirm">
                 <p>The recipient may receive this twice or execute the request twice.</p>
                 <div className="msg-controls">
-                  <button disabled={busy} onClick={() => run("resend")}>
+                  <button className="set-button" disabled={busy} onClick={() => run("resend")}>
                     Confirm Send Again
                   </button>
-                  <button disabled={busy} onClick={() => setConfirm(false)}>
+                  <button className="set-button" disabled={busy} onClick={() => setConfirm(false)}>
                     Cancel
                   </button>
                 </div>
               </div>
             ) : (
               <div className="msg-controls">
-                <button disabled={busy} onClick={() => setConfirm(true)}>
+                <button className="set-button" disabled={busy} onClick={() => setConfirm(true)}>
                   Send Again
                 </button>
               </div>
@@ -536,9 +606,27 @@ function MessageDetails({
           ) : (
             <p className="msg-note">The original relay was not recorded. Send Again is unavailable.</p>
           ))}
+        {longBody && (
+          <button
+            className="msg-link msg-jump"
+            onClick={() => {
+              exchangeHeading.current?.focus({ preventScroll: true });
+              exchangeHeading.current?.scrollIntoView({ block: "start" });
+            }}
+          >
+            Go to exchange
+          </button>
+        )}
+        <MessageContent text={m.text} />
+        {m.requireReply && <p className="msg-note">Reply requested</p>}
+        {m.replyTo && related("In reply to", m.replyTo)}
+        {m.resendOf && related("Sent again from", m.resendOf)}
+        {rows.filter((r) => r.replyTo === m.id || r.resendOf === m.id).map((r) => related(r.resendOf === m.id ? "New attempt" : "Reply", r.id))}
       </section>
       <section>
-        <h2>Exchange details</h2>
+        <h2 ref={exchangeHeading} tabIndex={-1}>
+          Exchange
+        </h2>
         {m.exchange ? (
           <>
             <div className="msg-budget">
@@ -563,7 +651,7 @@ function MessageDetails({
             {m.exchange.state !== "stopped" && (
               <div className="msg-exchange-actions">
                 <button
-                  className="msg-link"
+                  className="set-button"
                   disabled={busy}
                   aria-expanded={editingBudget}
                   ref={extendButton}
@@ -594,9 +682,12 @@ function MessageDetails({
                       value={more}
                       onChange={(e) => setMore(e.target.value)}
                     />
-                    <button disabled={busy}>Add to budget</button>
+                    <button className="set-button" disabled={busy}>
+                      Add to budget
+                    </button>
                     <button
                       type="button"
+                      className="set-button"
                       disabled={busy}
                       onClick={() => {
                         setEditingBudget(false);
@@ -611,17 +702,17 @@ function MessageDetails({
                   <div className="msg-stop-confirm">
                     <p className="msg-note">Stopping this exchange blocks future sends in it.</p>
                     <div className="msg-controls">
-                      <button className="msg-danger" disabled={busy} onClick={() => run("stop")}>
+                      <button className="set-button msg-danger-confirm" disabled={busy} onClick={() => run("stop")}>
                         Confirm stop
                       </button>
-                      <button disabled={busy} onClick={() => setStopPrompt(false)}>
+                      <button className="set-button" disabled={busy} onClick={() => setStopPrompt(false)}>
                         Cancel
                       </button>
                     </div>
                   </div>
                 ) : (
                   <button
-                    className="msg-stop"
+                    className="set-button msg-stop"
                     disabled={busy}
                     onClick={() => {
                       setStopPrompt(true);

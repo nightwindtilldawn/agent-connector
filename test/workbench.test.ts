@@ -41,6 +41,42 @@ const { RequestCard } = await vite.ssrLoadModule("/src/RequestCard.tsx");
 const { Transcript } = await vite.ssrLoadModule("/src/Transcript.tsx");
 const { SessionFooter } = await vite.ssrLoadModule("/src/ReplyBox.tsx");
 
+test("the inspector displays the last Markdown block inline and purged content has no copy or expand action", async () => {
+  const { MessageContent } = await vite.ssrLoadModule("/src/Messages.tsx");
+  const text = "A paragraph.\n\n".repeat(80) + "\n\n```ts\n<constant>\n```\n\n**Final paragraph**";
+  const html = renderToStaticMarkup(createElement(MessageContent, { text }));
+  const inline = html.split("<dialog")[0];
+  assert.match(inline, /&lt;constant&gt;/);
+  assert.match(inline, /<strong>Final paragraph<\/strong>/);
+  assert.match(inline, /Copy message/);
+  const purged = renderToStaticMarkup(createElement(MessageContent, { text: null }));
+  assert.match(purged, /Content unavailable/);
+  assert.doesNotMatch(purged, /button|dialog/);
+});
+
+test("the limits inspector distinguishes shared credit contributions, balances and missing data", async () => {
+  const { LimitsPanel } = await vite.ssrLoadModule("/src/Limits.tsx");
+  const render = (props: object) => renderToStaticMarkup(createElement(LimitsPanel, { inspector: true, quotas: [], onChange() {}, ...props }));
+  const html = render({
+    quotas: [
+      {
+        agent: "other-provider",
+        windows: [
+          { id: "credits", name: "Shared credits", usedPercent: 90, resetAt: null },
+          { id: "product:cli", name: "of which CLI", usedPercent: 75, resetAt: null },
+        ],
+        balances: [{ id: "usd", label: "Wallet", amount: 5, currency: "USD" }],
+        error: "offline",
+      },
+    ],
+  });
+  for (const label of ["other-provider", "10% remaining", "75% of shared credits", "$5.00", "Showing older numbers."]) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /25% remaining/);
+  assert.match(render({ loading: true }), /Reading limits/);
+  assert.match(render({}), /No plan limits available/);
+  assert.match(render({ unavailable: true }), /Could not load plan limits/);
+});
+
 test("right panel bounds reserve the center after accounting for the sidebar", async () => {
   const { rightPanelBounds } = await vite.ssrLoadModule("/src/ResizeHandle.tsx");
   const wide = rightPanelBounds(1400 - 300);

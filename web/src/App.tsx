@@ -124,6 +124,7 @@ export function App() {
   const dismissRefusal = (id: string) => setRefused((all) => all.filter((x) => x.message.id !== id));
   const [hooks, setHooks] = useState<Hooks | null>(null);
   const [quotas, setQuotas] = useState<QuotaReading[]>([]);
+  const [quotaRead, setQuotaRead] = useState<"loading" | "available" | "unavailable">("loading");
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The category Settings opens on: the last one used, or Agents from an integration warning.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
@@ -140,10 +141,9 @@ export function App() {
     () =>
       watchQuery(
         changes,
-        () => Promise.all([api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.quotas().catch(() => []), api.held().catch(() => [])]),
-        ([s, t, r, h, q, m]) => {
+        () => Promise.all([api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.held().catch(() => [])]),
+        ([s, t, r, h, m]) => {
           setHeld(m);
-          setQuotas(q);
           setSessions(s);
           setToday(t);
           setRequests(r);
@@ -151,6 +151,23 @@ export function App() {
           setError(null);
         },
         () => setError("Cannot reach the engine. Is it running?"),
+      ),
+    [changes],
+  );
+
+  useEffect(
+    () =>
+      watchQuery(
+        changes,
+        () => api.quotas(),
+        (values) => {
+          setQuotas(values);
+          setQuotaRead("available");
+        },
+        () => {
+          setQuotas([]);
+          setQuotaRead("unavailable");
+        },
       ),
     [changes],
   );
@@ -246,9 +263,9 @@ export function App() {
         onSelect={selectFromSidebar}
       />
 
-      <RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} />
       {view === "messages" ? (
         <MessagesPage
+          divider={<RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} defaultWidth={420} />}
           onOpenSession={select}
           changes={changes}
           sessions={sessions}
@@ -262,10 +279,22 @@ export function App() {
               </button>
             </div>
           ))}
-          planLimits={<LimitsPanel quotas={quotas} onChange={setQuotas} />}
+          planLimits={
+            <LimitsPanel
+              inspector
+              loading={quotaRead === "loading"}
+              unavailable={quotaRead === "unavailable"}
+              quotas={quotas}
+              onChange={(values) => {
+                setQuotas(values);
+                setQuotaRead("available");
+              }}
+            />
+          }
         />
       ) : (
         <>
+          <RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} />
           <main className="conversation">
             {held.length + shownRefused.length > 0 && (
               <div className="pad held-messages">
