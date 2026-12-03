@@ -10,6 +10,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
 process.env.CODEX_HOME = join(root, "codex");
 
+const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { claude } = await import("../src/agents/claude.ts");
@@ -184,7 +185,8 @@ test("Codex: a thread archived in Codex leaves the list, and its tokens still co
   const { db, engine } = fresh();
   engine.discover();
   engine.poll();
-  const shown = () => listSessions(db, new Map(), new Set()).some((s) => s.sessionId === A);
+  const integrations = workbenchIntegrations(db);
+  const shown = () => listSessions(db, integrations, new Map(), new Set()).some((s) => s.sessionId === A);
   const counted = () => summary(db, 0).byAgent.find((a) => a.agent === "codex")?.total ?? 0;
   assert.equal(shown(), true);
   const before = counted();

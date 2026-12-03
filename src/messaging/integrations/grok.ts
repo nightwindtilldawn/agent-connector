@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import { grokExecutable, grokRows, grokSessionId } from "../../agents/grok-presence.ts";
 export { grokSessionId } from "../../agents/grok-presence.ts";
+import { grokTurnOpen } from "../../agents/grok.ts";
+import { openGrokSessions } from "../../live.ts";
 import { config } from "../../config.ts";
 import { processEvidence, STRICT_EVIDENCE_MS } from "../../live.ts";
 import { canonicalPath } from "../projects.ts";
@@ -49,6 +51,13 @@ export function grokIntegration(
   return {
     id: "grok",
     tools: ["whoami"],
+    workbench: {
+      state(id, file) {
+        if (!openGrokSessions().has(id)) return "closed";
+        return file && grokTurnOpen(file) ? "running" : "idle";
+      },
+      footer: (s) => (s.state === "closed" ? { kind: "ended", title: "Session ended · Grok CLI", resumeCli: "grok" } : undefined),
+    },
     sessions: { eligibility: qualify },
     identity: {
       grantContextKey: (c) => "grok:" + c.meta?.grokSessionId,

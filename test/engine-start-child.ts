@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { Requests } from "../src/requests.ts";
+import { Integrations } from "../src/messaging/integration.ts";
 import { startServer } from "../src/server.ts";
 
 const dataDir = process.env.CHILD_DATA ?? "";
@@ -14,6 +15,7 @@ const exitFile = process.env.CHILD_EXIT_FILE;
 const db = openDb(join(dataDir, "ledger.db"));
 const server = startServer({
   db,
+  integrations: new Integrations(),
   engine: new Engine(db, []),
   requests: new Requests(),
   webDir: dataDir,

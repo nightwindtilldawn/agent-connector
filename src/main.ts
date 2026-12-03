@@ -10,7 +10,6 @@ import { logToFile } from "./log-file.ts";
 import { claude } from "./agents/claude.ts";
 import { codex } from "./agents/codex.ts";
 import { superviseRelay } from "./relay/supervisor.ts";
-import { grokIntegration } from "./messaging/integrations/grok.ts";
 import { grok } from "./agents/grok.ts";
 import { deepseek } from "./agents/deepseek.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
@@ -28,9 +27,7 @@ import { codexQuota } from "./agents/codex-quota.ts";
 import { grokQuota } from "./agents/grok-quota.ts";
 import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
-import { Integrations } from "./messaging/integration.ts";
-import { claudeIntegration } from "./messaging/integrations/claude.ts";
-import { codexIntegration } from "./messaging/integrations/codex.ts";
+import { workbenchIntegrations } from "./messaging/integrations/index.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
@@ -52,9 +49,7 @@ const deepseekChannel = new ClaudeChannel(dshChannelDir());
 const antigravityChannel = new AntigravityChannel(join(config.dataDir, "antigravity-channel"), 60_000);
 // Agent messaging (Stage 7). The agents that take part, each with the capabilities it has; adding one is a
 // module and a line here (docs/stage-7-design.md §7).
-const grokWorkspace = db.prepare("SELECT cwd FROM sessions WHERE key = ? AND agent = 'grok' AND updated_at IS NOT NULL");
-const grokSender = grokIntegration((id) => (grokWorkspace.get("grok:" + id) as { cwd?: string } | undefined)?.cwd);
-const integrations = new Integrations().register(grokSender).register(claudeIntegration(channel)).register(codexIntegration(db));
+const integrations = workbenchIntegrations(db, { claude: channel, deepseek: deepseekChannel, antigravity: antigravityChannel });
 const access = new AgentAccess(db);
 const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);
@@ -70,7 +65,6 @@ setInterval(() => {
 }, GRANT_SWEEP_MS).unref();
 let agentKey = ensureAgentKey(config.dataDir);
 const messaging = {
-  integrations,
   grants,
   access,
   bindLimiter,
@@ -93,14 +87,12 @@ const quotas = new Quotas(
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const server = startServer({
   db,
+  integrations,
   engine,
   requests,
   webDir,
   dataDir: config.dataDir,
   port: config.port,
-  channel,
-  deepseekChannel,
-  antigravityChannel,
   quotas,
   messaging,
   workbenchKey: ensureWorkbenchKey(config.dataDir),

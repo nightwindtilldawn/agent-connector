@@ -28,6 +28,7 @@ const { installHook, removeHook, hookStatus, hookCommand, settingsPath } = await
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { Requests } = await import("../src/requests.ts");
+const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
 const { startServer } = await import("../src/server.ts");
 
 const bash = {
@@ -111,6 +112,7 @@ test("conversation links resolve older keys directly and keep Codex visibility r
   const port = await freePort();
   const server = startServer({
     db,
+    integrations: workbenchIntegrations(db),
     engine: new Engine(db, []),
     requests: new Requests(),
     webDir: root,
@@ -145,6 +147,7 @@ test("hook → engine → decision → hook output, and the safety checks", asyn
   const requests = new Requests();
   const server = startServer({
     db,
+    integrations: workbenchIntegrations(db),
     engine: new Engine(db, []),
     requests,
     webDir: join(root, "web"),
@@ -283,6 +286,7 @@ test("a request answered in the terminal: its card goes and the hook ends withou
   const requests = new Requests();
   const server = startServer({
     db,
+    integrations: workbenchIntegrations(db),
     engine: new Engine(db, []),
     requests,
     webDir: join(root, "web"),
@@ -347,7 +351,15 @@ test("the page and its files are served 'don't store': each build's new file nam
   writeFileSync(join(web, "assets", "main-abc123.js"), "console.log(1)");
   const db = openDb(":memory:");
   const port = await freePort();
-  const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: web, dataDir: join(root, "cache-links"), port });
+  const server = startServer({
+    db,
+    integrations: workbenchIntegrations(db),
+    engine: new Engine(db, []),
+    requests: new Requests(),
+    webDir: web,
+    dataDir: join(root, "cache-links"),
+    port,
+  });
   await new Promise((ok) => server.once("listening", ok));
   try {
     for (const path of ["/", "/assets/main-abc123.js", "/some/route"]) {

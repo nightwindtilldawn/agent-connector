@@ -1,19 +1,15 @@
 // What the workbench asks of the ledger.
 import { readText } from "./files.ts";
 import { openIn } from "./open-app.ts";
-import { codexExecutable } from "./agents/codex-hook-review.ts";
-
-/** Whether words can be queued for Codex threads (the codex program was found; tests turn it off). */
-const codexCanReceive = () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && codexExecutable() !== null;
+import type { Integrations } from "./messaging/integration.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import type { SessionView, TokenTotals } from "./api-types.ts";
 export type { SessionView, TokenTotals } from "./api-types.ts";
-import { stateFor, type ClaudeProcess } from "./live.ts";
+import { RECENT_MS, type ClaudeProcess } from "./live.ts";
 import type { ConversationItem } from "./agents/types.ts";
-import { codexImportedThreads, codexThreadHidden } from "./agents/codex.ts";
-import { antigravityConversation, antigravitySessions } from "./agents/antigravity.ts";
-import { grokBotConversation, grokBotSessions } from "./agents/grok-bot.ts";
+import { antigravityConversation } from "./agents/antigravity.ts";
+import { grokBotConversation } from "./agents/grok-bot.ts";
 
 const TOTALS = `
   COALESCE(SUM(input), 0) AS input,
@@ -40,6 +36,7 @@ const openIfReachable = (state: SessionView["state"], reachable: boolean) => (st
 /** `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. */
 export function listSessions(
   db: Db,
+  integrations: Integrations,
   claude: Map<string, ClaudeProcess>,
   waiting: Set<string>,
   limit = 300,
@@ -66,12 +63,15 @@ export function listSessions(
       models.set(m.session, m.model);
     }
   }
-  // Copies Codex Desktop imported from other agents stay hidden until used in Codex.
-  const imported = codexImportedThreads();
-  // Codex's reviewer threads, archived chats and untouched imported copies don't show (codexThreadHidden).
+  const visibility = new Map(integrations.all().map((i) => [i.id, i.workbench?.visibility?.()]));
   const fromLedger: SessionView[] = rows
-    .filter((r) => !(r.agent === "codex" && codexThreadHidden(r.session_id, r.file, totals(r).total > 0, imported)))
+    .filter((r) => visibility.get(r.agent)?.(r.session_id, r.file, totals(r).total > 0) ?? true)
     .map((r) => {
+      const integration = integrations.get(r.agent);
+      const checkedIn = reachable.has(r.key);
+      const state =
+        integration?.workbench?.state?.(r.session_id, r.file, r.updated_at, claude) ??
+        (r.updated_at && Date.now() - r.updated_at < RECENT_MS ? "running" : "closed");
       return {
         key: r.key,
         agent: r.agent,
@@ -83,27 +83,29 @@ export function listSessions(
         updatedAt: r.updated_at,
         // A card waiting for the user beats whatever the agent reports; a session
         // whose plugin checks in is open even when idle.
-        state: waiting.has(r.key) ? "waiting" : openIfReachable(stateFor(r.agent, r.session_id, r.updated_at, claude, r.file), reachable.has(r.key)),
-        // Codex threads take words through Codex's own queue whenever the codex program is here.
-        reachable: reachable.has(r.key) || (r.agent === "codex" && codexCanReceive()),
+        state: waiting.has(r.key) ? "waiting" : openIfReachable(state, checkedIn),
+        reachable: checkedIn || (integration?.replies?.canQueue?.() ?? false),
         model: models.get(r.key) ?? null,
         tokens: totals(r),
       };
     });
-  // Grok Bot's bots come from its own cache, not the ledger.
-  const bots = key === undefined || key.startsWith("grok-bot:") ? grokBotSessions(undefined, key?.slice("grok-bot:".length)) : [];
-  const desktop = key === undefined || key.startsWith("antigravity:") ? antigravitySessions(limit, key?.slice("antigravity:".length)) : [];
-  const desktopTotals = db.prepare(`SELECT ${TOTALS} FROM events e WHERE e.session = ?`);
-  const withUsage = desktop.map((s) => ({
-    ...s,
-    reachable: reachable.has(s.key),
-    model: models.get(s.key) ?? s.model,
-    tokens: totals(desktopTotals.get(s.key)),
-  }));
-  return [...fromLedger, ...bots, ...withUsage]
+  const usage = db.prepare(`SELECT ${TOTALS} FROM events e WHERE e.session = ?`);
+  const external: SessionView[] = [];
+  for (const { id, workbench } of integrations.all()) {
+    if (!workbench?.list || (key !== undefined && !key.startsWith(id + ":"))) continue;
+    for (const s of workbench.list(limit, key?.slice(id.length + 1))) {
+      if (s.agent !== id || (key !== undefined && s.key !== key)) continue;
+      external.push({
+        ...s,
+        reachable: reachable.has(s.key) || s.reachable,
+        ...(workbench.ledgerUsage && { model: models.get(s.key) ?? s.model, tokens: totals(usage.get(s.key)) }),
+      });
+    }
+  }
+  return [...fromLedger, ...external]
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     .slice(0, limit)
-    .map((s) => ({ ...s, openIn: openIn(s.agent, s.sessionId) }));
+    .map((s) => ({ ...s, reply: integrations.get(s.agent)?.workbench?.footer?.(s), openIn: openIn(s.agent, s.sessionId) }));
 }
 
 export interface Summary {

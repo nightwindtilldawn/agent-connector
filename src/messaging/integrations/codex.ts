@@ -14,8 +14,8 @@
 import { codexToolName } from "../../relay/names.ts";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { Db } from "../../db.ts";
-import { codexThreadHidden } from "../../agents/codex.ts";
-import { codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
+import { codexImportedThreads, codexIsReviewer, codexThreadHidden, codexTurnOpen } from "../../agents/codex.ts";
+import { CodexOutbox, codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
 
 const toOpen = (state: "open" | "closed" | "unknown") => (state === "unknown" ? "unknown" : state === "open");
 import { codexExecutable } from "../../agents/codex-hook-review.ts";
@@ -167,11 +167,38 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
   };
 }
 
-export const codexIntegration = (db: Db, deps?: CodexDeps): AgentIntegration => ({
-  id: "codex",
-  name: "Codex",
-  tools: ["whoami", "list_sessions", "send_message"],
-  identity: codexIdentity(db, deps),
-  sessions: codexSessions(db, deps),
-  delivery: codexDelivery(db, deps),
-});
+export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
+  const outbox = new CodexOutbox(deps?.enqueue);
+  return {
+    id: "codex",
+    name: "Codex",
+    tools: ["whoami", "list_sessions", "send_message"],
+    identity: codexIdentity(db, deps),
+    sessions: codexSessions(db, deps),
+    delivery: codexDelivery(db, deps),
+    replies: {
+      canQueue: () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && (deps?.canSend?.() ?? codexExecutable() !== null),
+      send(thread, text) {
+        const file = threadFile(db, thread) ?? undefined;
+        if (codexIsReviewer(file)) return { error: "This is Codex's approval reviewer, not a conversation: it takes no messages." };
+        return outbox.send(thread, text, file);
+      },
+      status: (thread, id) => outbox.status(thread, id),
+    },
+    workbench: {
+      visibility() {
+        const imported = codexImportedThreads();
+        return (id, file, used) => !codexThreadHidden(id, file, used, imported);
+      },
+      state(_id, file, at) {
+        const open = file ? codexTurnOpen(file) : null;
+        if (open === null) return undefined;
+        return open && Date.now() - at < 30 * 60_000 ? "running" : "closed";
+      },
+      footer: (s) =>
+        s.reachable
+          ? { kind: "composer", queuesWhileWorking: true }
+          : { kind: "readonly", title: "Read-only session · Codex isn't installed where Agent Connector can find it" },
+    },
+  };
+}

@@ -26,6 +26,7 @@ import type { AgentTools } from "./agent-tools.ts";
 import type { AgentAccess } from "./access.ts";
 import type { Projects } from "./projects.ts";
 import { MAX_PRESENTED_GRANTS, type BindLimiter, type Grants } from "./grants.ts";
+import { validIntegrationId } from "../agents/types.ts";
 import { toolAllowed, isUnavailable, type AgentIntegration, type CallContext, type Integrations, type Refusal, type Unavailable } from "./integration.ts";
 import { keyMatches } from "./agent-key.ts";
 import type { Messenger } from "./messenger.ts";
@@ -46,7 +47,7 @@ export interface AgentApiDeps {
 
 /** The call context from a request body and its connection. Everything in it is asserted by the caller. */
 function contextOf(req: IncomingMessage, body: any): CallContext | string {
-  if (typeof body?.integration !== "string" || !/^[\w-]{1,40}$/.test(body.integration)) return "Name the integration.";
+  if (!validIntegrationId(body?.integration)) return "Name the integration.";
   const meta = body.meta && typeof body.meta === "object" && !Array.isArray(body.meta) ? (body.meta as Record<string, unknown>) : undefined;
   const envSessionId = typeof body.envSessionId === "string" && body.envSessionId ? body.envSessionId : undefined;
   const clientPort = req.socket.remotePort;

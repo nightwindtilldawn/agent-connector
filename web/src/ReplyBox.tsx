@@ -243,7 +243,8 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
   const agent = AGENTS[session.agent];
   const short = agent?.short ?? session.agent;
   // Words wait for the turn only where the agent really holds them.
-  const queues = Boolean(working && agent?.queuesWhileWorking);
+  const composer = session.reply?.kind === "composer" ? session.reply : undefined;
+  const queues = Boolean(working && composer?.queuesWhileWorking);
   const ready = Boolean(text.trim()) && !busy && !held;
   const stopNote = held ? (
     <span className="composer-note" role="status">
@@ -266,7 +267,7 @@ export function ReplyBox({ session, working }: { session: Session; working?: boo
       </span>
     ) : sent ? (
       <span className={`composer-note ${sent.state === "refused" ? "error" : ""}`} role="status">
-        {session.agent === "antigravity" && sent.state === "taken" ? "Sending to Antigravity…" : NOTE[sent.state]}
+        {(sent.state === "taken" && composer?.takenNote) || NOTE[sent.state]}
         {sent.state === "refused" && sent.reason ? `: ${sent.reason}` : sent.state === "refused" ? "." : ""}
       </span>
     ) : queues ? (
@@ -398,71 +399,29 @@ function CopyAction({ text, label }: { text: string; label: string }) {
 
 /** Under every conversation: the composer when the session takes words now, else one line saying why not and what to do. */
 export function SessionFooter({ session, working }: { session: Session; working?: boolean }) {
-  const closed = session.state === "closed";
-  const name = AGENTS[session.agent]?.name ?? session.agent;
-  const open = session.openIn ? <OpenInApp session={session} /> : null;
-
-  // An ended Claude Code or Grok CLI session can be resumed from a terminal.
-  const ended = (title: string, cli: string) => {
-    const resume = `${session.cwd ? `cd ${psQuote(session.cwd)}; ` : ""}${cli} --resume ${session.sessionId}`;
+  const reply = session.reply;
+  if (reply?.kind === "composer" || (!reply && session.reachable)) return <ReplyBox key={session.key} session={session} working={working} />;
+  if (reply?.kind === "ended") {
+    const resume = `${session.cwd ? `cd ${psQuote(session.cwd)}; ` : ""}${reply.resumeCli} --resume ${session.sessionId}`;
     return (
-      <StateBar tone="ended" title={title} detailLabel="Show command" detail={<code className="state-code">{resume}</code>}>
+      <StateBar tone="ended" title={reply.title} detailLabel="Show command" detail={<code className="state-code">{resume}</code>}>
         <CopyAction text={resume} label="Copy resume command" />
       </StateBar>
     );
-  };
-
-  // Claude Code: running sessions take words through the plugin; an ended one can be resumed.
-  if (session.agent === "claude") {
-    if (closed) return ended("Session ended", "claude");
-    if (!session.reachable)
-      return (
-        <StateBar
-          tone="offline"
-          title="Not connected · the Agent Connector plugin isn't loaded in this session"
-          detailLabel="How to connect"
-          detail={
-            <>
-              Run <code>npm run plugin:install</code>, then start Claude Code again or type <code>/reload-plugins</code> in it.
-            </>
-          }
-        />
-      );
-    return <ReplyBox key={session.key} session={session} working={working} />;
   }
-  // DeepSeek Harness (plugin) and Codex (its queue): the composer while reachable.
-  if ((session.agent === "deepseek" || session.agent === "codex" || session.agent === "antigravity") && session.reachable) {
-    return <ReplyBox key={session.key} session={session} working={working} />;
-  }
-  if (session.agent === "deepseek")
-    return (
-      <StateBar tone="offline" title="Not open in DeepSeek Harness · open it there to reply from here">
-        {open}
-      </StateBar>
-    );
-  if (session.agent === "codex")
-    return (
-      <StateBar tone="readonly" title="Read-only session · Codex isn't installed where Agent Connector can find it">
-        {open}
-      </StateBar>
-    );
-  if (session.agent === "antigravity")
-    return (
-      <StateBar
-        tone="offline"
-        title="Antigravity reply helper is offline"
-        detailLabel="How to connect"
-        detail={
-          <>
-            Run <code>npm run antigravity:install</code>, then restart Antigravity Desktop.
-          </>
-        }
-      />
-    );
-  if (session.agent === "grok" && closed) return ended("Session ended · Grok CLI", "grok");
+  const help = reply?.help?.map((part, index) => {
+    if (typeof part === "string") return part;
+    // biome-ignore lint/suspicious/noArrayIndexKey: these are fixed positions within a sentence, and a command may repeat.
+    return <code key={index}>{part.code}</code>;
+  });
   return (
-    <StateBar tone="readonly" title={`Read-only session · ${name}`}>
-      {open}
+    <StateBar
+      tone={reply?.kind ?? "readonly"}
+      title={reply?.title ?? `Read-only session · ${AGENTS[session.agent]?.name ?? session.agent}`}
+      detailLabel="How to connect"
+      detail={help}
+    >
+      {!help && session.openIn && <OpenInApp session={session} />}
     </StateBar>
   );
 }

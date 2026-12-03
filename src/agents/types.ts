@@ -1,7 +1,12 @@
 // The shape every agent follows. An agent only describes its own files and
 // formats; the engine does the reading, storing and counting.
 
-export type AgentId = "claude" | "codex" | "deepseek" | "grok";
+export type AgentId = string;
+
+/** Integration ids are also the prefix of a session key and the relay's client name. */
+export function validIntegrationId(id: unknown): id is AgentId {
+  return typeof id === "string" && /^[\w-]{1,40}$/.test(id);
+}
 
 export interface Tokens {
   input: number; // uncached input

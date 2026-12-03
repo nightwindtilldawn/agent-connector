@@ -950,7 +950,8 @@ attacker. Stage 8 must add `verified` trust, with its threat model, before any a
 - Starting sessions, model choice, steering [new tools; optional `Delivery` methods].
 - Waking closed sessions for agent senders [`availability().needsWake` and a future policy].
 - DeepSeek Harness, Antigravity and Grok as messaging participants [one identity resolver and relay install each].
-  Grok CLI as a sender: [grok-cli-integration.md](grok-cli-integration.md).
+  Grok CLI as a sender: [grok-cli-integration.md](grok-cli-integration.md); its whoami-only foundation is
+  merged (PR #37), sending waits for its sender phase.
 - `verified` trust [a new evidence kind and resolver].
 - Task, project and team budgets [new `Limiter`s].
 - Roles, team leader, tasks [principals, guards, `correlationId`].
@@ -975,8 +976,9 @@ machine; committed / merged = in git on a branch / on `main`):
 | 1. Harness verification | implemented, tested, **verified live**, merged (PR #33, `8201878`) |
 | 2. Agent API, binding and grants, credentials, projects, session view | **done**: workbench authentication, grant lifecycle and the approved limits, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, shared process evidence, canonical project identity, projects, directions, pairs and the session view. Implemented, tested, independently reviewed (its blocker and contract findings fixed, re-review clean), checked live (`whoami` from Claude Code and Codex after an app restart), merged (PR #34, `67bf3c7`) and released in **0.4.2** (2026-12-02) |
 | 3. Messaging core | **done**: implemented, tested (`test/messaging-core.test.ts`: the automated §12 core cases, review regressions, boundaries and privacy), independently reviewed in three rounds with every finding fixed, merged (PR #36, `87cace7`, 2026-12-02). Not released (Unreleased, for 0.5.0). Workbench routes for policy, exchanges and purge come with milestone 6 |
-| 4. Tools | implemented, reviewed (PR #39, no blockers) and checked live on `stage7-m4`: Claude Code → Codex → Claude Code, with first-contact approval, default-deny tool authorization, and no reply to a message that asks for none (`experiments/participation-skill/`). Codex replies through `send_message` only with the participation bootstrap below; not merged |
-| 5. Registry refactor | not started (the `interrupt` capability is already on the registry) |
+| 4. Tools | **done**: implemented, tested, independently reviewed (PR #39, no blockers, follow-ups fixed), checked live (Claude Code → Codex → Claude Code, first-contact approval, default-deny tool authorization, no reply to a message that asks for none; `experiments/participation-skill/`), merged (PR #39, `d2418c2`, 2026-12-02). Codex replies through `send_message` with the user-approved project bootstrap (§15, supported setup), which isn't a requirement for other harnesses. Not released (Unreleased, for 0.5.0) |
+| 5. Registry refactor | **Implemented** on `stage7-m5`. Independent Codex and Claude Code reviews found no blockers. The ongoing Claude Code session received the live review request and answered in its own chat. Its loaded tool set lacked `send_message`, so the user relayed the answer. After review fixes, all 253 tests and the web build passed. The session view matched the running workbench on 60 sessions across six integrations. The installed Codex app-server accepted a workbench reply to a disposable thread. DeepSeek and Antigravity were included in the live session comparison. Their reply delivery was exercised with plugin and sidecar fixtures only. |
+| *Grok CLI* (Codex, alongside) | whoami-only foundation **merged** (PR #37, `21b37a5`): identity resolver, opt-in HTTPS relay, installer. Grok declares only `whoami`; its **sender phase** (declare the messaging tools, three live checks) is pending. [grok-cli-integration.md](grok-cli-integration.md) |
 | 6. Workbench and Settings | not started |
 | 7. Acceptance tests, docs and release | not started |
 
@@ -1251,8 +1253,8 @@ authorization); Codex owns the Grok integration, its HTTP transport, installatio
 session denial (`session-access.ts`, a marker file per session) and wired it into the agent API; the core
 version replaces it with the same behaviour, ported as tests (denial outlasts grant loss and rebinding, other
 sessions unaffected, restore lifts it), plus integration-wide revocation and restarts. The generic return-channel
-check (`require_reply` needs a sender that can receive) is deferred to milestone 3, with Grok's G2 acceptance
-tests.
+check (`require_reply` needs a sender that can receive) was built in milestone 3; Grok's G2 live tests come with
+its sender phase. Codex's foundation merged as PR #37 (whoami only).
 
 **Final shared contracts of milestone 2**, for integrations built elsewhere (Grok). Stable as of 2026-12-02; a
 change goes through the Stage 7 branch.
@@ -1308,7 +1310,7 @@ change goes through the Stage 7 branch.
 every call; `AgentApiDeps` has `access`, `bindLimiter` and `projects`. The generic return-channel check stays in
 milestone 3.
 
-**Shared contracts of milestone 3** (PR #36), for integrations built elsewhere (Grok). Stable once PR #36 merges;
+**Shared contracts of milestone 3** (PR #36), for integrations built elsewhere (Grok). Stable (PR #36 merged);
 a change goes through the Stage 7 branch.
 
 - `Messenger.send(SendRequest): Promise<SendResult>` (`src/messaging/messenger.ts`). `SendRequest` = `{ from,
@@ -1327,7 +1329,7 @@ a change goes through the Stage 7 branch.
 - Ledger schema 4 (`agent_exchanges`, `agent_exchange_participants`, `audit_log`, `agent_messages.accepted_at`);
   the policy file `messaging-policy.json` (`messaging-policy/1`, `src/messaging/policy.ts`).
 
-**Messaging tool contracts of milestone 4** (proposed 2026-12-02, on `stage7-m4`; stable once its PR merges). What
+**Messaging tool contracts of milestone 4** (stable: merged in PR #39, 2026-12-02). What
 Grok's G2 live tests call. Both tools need `routing` trust (§7.1) and reach the engine through the relay like
 `whoami`; the relay gives each call its idempotency key.
 

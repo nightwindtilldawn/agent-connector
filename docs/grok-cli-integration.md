@@ -1,8 +1,10 @@
 # Grok CLI integration: design and handoff
 
-**Revision 5 · December 2, 2026.** Independent review candidate on `codex/grok-sender`, rebased onto
-main at `87cace7` (merged M3, following M2 release v0.4.2). Section 11 is the current implementation
-and acceptance record. Earlier sections retain the design and the original live TUI evidence.
+**Revision 6 · December 2, 2026.** The whoami-only foundation is **merged** (PR #37, `21b37a5`, from
+`codex/grok-foundation`). Stage 7 milestone 4's messaging tools are merged too (PR #39, `d2418c2`), with
+default-deny tool authorization: Grok declares only `whoami`, so it can't send yet. The **sender phase** (Grok
+declares the messaging tools and passes its three live checks, §11) is the remaining work. Section 11 is the
+implementation and acceptance record; earlier sections keep the design and the original live TUI evidence.
 
 ## 1. Objective and scope
 
@@ -42,12 +44,12 @@ unqualified.
 | Grok CLI sessions, conversations, usage, titles | implemented (view-only) | `src/agents/grok.ts` |
 | Grok open-session check | implemented: an entry counts as open if its pid is alive. **No start-time or executable check**, so a stale entry whose pid was reused by another program counts as open | `grokOpenSessions()`, `src/agents/grok.ts:146-162`; used by `src/live.ts:105` |
 | Claude Code's equivalent check | implemented **with** a process start-time check against PID reuse | `src/live.ts:40-47` |
-| Identity resolver for Grok | not implemented | `src/messaging/integrations/` has `claude.ts`, `codex.ts` |
+| Identity resolver for Grok | implemented, merged (PR #37): routing trust, process and registry evidence | `src/messaging/integrations/grok.ts` |
 | Integrations with identity but no delivery | supported by the interface (`identity`, `delivery`, `interrupt` are each optional) | `src/messaging/integration.ts:66-70` |
 | Agent API, grants, `whoami` | implemented (milestone 1), stdio relay only | `src/messaging/agent-api.ts`, `grants.ts`, `src/relay/relay.ts` |
-| HTTP MCP transport | not implemented | — |
-| Messaging tools (`list_sessions`, `send_message`) | **not implemented** (Stage 7 milestones 3–4) | stage-7-design §11 |
-| Grant lifecycle hardening, canonical workspace identity, durable revocation | **not implemented** (rest of milestone 2) | stage-7-design §7.2–§7.3 |
+| HTTP MCP transport | implemented, merged (PR #37): opt-in supervised HTTPS relay, installation bearer | `src/relay/grok-http.ts`, `grok-tls.ts`, `supervisor.ts`, `src/grok-install.ts` |
+| Messaging tools (`list_sessions`, `send_message`) | implemented, merged (milestone 4, PR #39); **not enabled for Grok**: it declares only `whoami` until the sender phase | stage-7-design §15 |
+| Grant lifecycle hardening, canonical workspace identity, durable revocation | implemented, merged (PR #34), released in 0.4.2 | stage-7-design §7.2–§7.3 |
 | Workbench authentication | implemented, merged (PR #34), released in 0.4.2 | stage-7-design §7.11 |
 
 **Automated evidence.** At `02ea318`, `npm run check` passed typechecking and all 186 tests. Coverage includes
@@ -181,7 +183,7 @@ Tracked separately, never collapsed into one "connected" flag (a generic model, 
 | **Installed** | a valid configuration exists | the Grok config entry and installation key are present |
 | **Present** | a runtime session is detected and eligible | §5.2 checks |
 | **Bound** | the engine holds a live grant for it | grants |
-| **Capabilities** | what the integration can do | identity: yes; outgoing messaging: yes (once milestone 4's tools exist); incoming: no |
+| **Capabilities** | what the integration can do | identity: yes; outgoing messaging: yes, in the sender phase (milestone 4's tools exist; Grok must declare them); incoming: no |
 | **Authorized** | the requested operation is allowed now | guards at each call |
 
 **New configuration needs a new session** (E6). An integration can declare that installed configuration takes
@@ -249,8 +251,8 @@ header id), `src/messaging/agent-api.ts` (context from HTTP requests), `src/rela
 guards (milestone 3). Changes to these go through Claude Code's review on the Stage 7 branch line; Grok-only files
 (`src/messaging/integrations/grok.ts`, the Grok installer) are Codex's.
 
-**Branches:** rebase `codex/grok-sender` on `stage7-m2` (or `main` once PR #34 merges) before starting; keep
-Grok commits off `stage7-m2`; one PR per phase.
+**Branches:** each Grok phase branches from the latest `main` (the foundation merged as PR #37 from
+`codex/grok-foundation`); keep Grok commits off the Stage 7 milestone branches; one PR per phase.
 
 ## 9. Deferred capabilities
 
@@ -312,7 +314,9 @@ on every engine call. Default installations without a Grok TLS bearer do not sta
 declares only `whoami`. The engine applies the same predicate when listing tools and invoking one using a
 bound grant. Pre-bind discovery is scoped by the relay's integration hint; the hint grants no authority.
 Older unscoped queries receive the intersection for registered identity integrations. The updated relay
-sends its integration on discovery. Other integrations retain their existing catalog by default.
+sends its integration on discovery. *Superseded in milestone 4 (PR #39):* tool authorization is default-deny. An
+integration with no declaration gets no tools; Claude Code and Codex declare theirs explicitly. A call needs
+both the relay's and the principal's integration to declare the tool (stage-7-design §15).
 
 The installer only manages credentials and configuration. The authenticated M2 access control owns durable
 session and integration revocation, including ending existing grants before explicit restoration. Grok's
@@ -329,9 +333,10 @@ go to engine stderr and supervision backs off. Packaged Electron startup remains
 the qualification above used the native Windows Node engine.
 
 **M3 and M4 handoff.** M3 commit `87cace7` contains the shared return-channel guard. Grok provides no delivery
-adapter. A reply-required send must therefore fail upstream of budget reservation. M4's in-progress
-`list_sessions` and `send_message` belong to the shared registry and use the engine's normal policy, journal
-and idempotency path. When M4 is reviewed, reconcile the tool exposure and verify with disposable sessions:
+adapter. A reply-required send must therefore fail upstream of budget reservation. M4's `list_sessions` and
+`send_message` are merged (PR #39) in the shared registry and use the engine's normal policy, journal and
+idempotency path. **The sender phase:** add them to Grok's declared `tools` in `grok.ts` (and its relay's
+exposed list), then verify with disposable sessions:
 
 1. Observe a permitted one-way message in the recipient runtime and correlate it with the engine journal.
 2. Request a reply and verify refusal before any budget reservation or dispatch.
@@ -345,6 +350,9 @@ Keep keys, receipts, session IDs and probe configuration outside the repository.
 
 ## Revision history
 
+- **Revision 6 (2026-12-02, status update by the Stage 7 core owner).** Foundation merged (PR #37); M4 merged
+  with default-deny tool authorization (PR #39); §3's table, §11's catalog default and handoff brought up to
+  date. The evidence records are unchanged.
 - **Revision 5 (2026-12-02).** Rebased onto merged M2 and M3. Recorded TLS qualification, foundation review boundary, and pending M4 acceptance.
 - **Revision 4 (2026-12-02).** Addressed the Grok-specific independent review and recorded the remaining integration and transport security gates.
 - **Revision 3 (2026-12-02).** Recorded both live bindings on the supervised relay and closed the two-session acceptance check.

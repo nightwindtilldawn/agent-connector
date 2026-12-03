@@ -39,6 +39,35 @@ const vite = await createServer({ configFile: "web/vite.config.ts", appType: "cu
 after(() => vite.close());
 const { RequestCard } = await vite.ssrLoadModule("/src/RequestCard.tsx");
 const { Transcript } = await vite.ssrLoadModule("/src/Transcript.tsx");
+const { SessionFooter } = await vite.ssrLoadModule("/src/ReplyBox.tsx");
+
+test("the reply footer keeps each harness's composer, queue and offline notes", async () => {
+  const { openDb } = await import("../src/db.ts");
+  const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
+  const db = openDb(":memory:");
+  try {
+    const registry = workbenchIntegrations(db);
+    function footer(agent: string, reachable: boolean, state = "idle") {
+      const session = { key: agent + ":s", sessionId: "s", agent, reachable, state };
+      const reply = registry.get(agent)?.workbench?.footer?.(session as any);
+      return renderToStaticMarkup(createElement(SessionFooter, { session: { ...session, reply }, working: true }));
+    }
+    assert.match(footer("claude", false, "closed"), /Copy resume command/);
+    assert.match(footer("claude", false), /plugin isn&#x27;t loaded/);
+    assert.match(footer("claude", true), /Queue a follow-up/);
+    assert.match(footer("codex", true, "closed"), /Queue a follow-up/);
+    assert.match(footer("codex", false), /Codex isn&#x27;t installed/);
+    assert.match(footer("deepseek", true), /Queue a follow-up/);
+    assert.match(footer("deepseek", false), /Not open in DeepSeek Harness/);
+    assert.match(footer("antigravity", true, "closed"), /Reply to Antigravity…/);
+    assert.match(footer("antigravity", false), /Antigravity reply helper is offline/);
+    assert.match(footer("grok", false, "closed"), /Session ended · Grok CLI/);
+    assert.match(footer("grok-bot", false), /Read-only session · Grok Bot/);
+    assert.match(footer("fixture", true), /Reply to fixture/);
+  } finally {
+    db.close();
+  }
+});
 
 const request: RequestView = {
   id: "r1",

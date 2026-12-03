@@ -114,8 +114,10 @@ test("Antigravity sidecar delivers a workbench reply with literal arguments", { 
   await until(() => channel.canReach("test-session"));
   assert.equal(channel.canReach("other-session"), false);
   const prompt = 'Keep "quotes", café, & symbols.\nSecond line.';
-  const reply = channel.leave("test-session", prompt);
+  const journalId = "fixture-journal-id";
+  const reply = channel.leave("test-session", prompt, journalId);
   assert.ok("id" in reply);
+  assert.equal(reply.id, journalId);
   await until(() => channel.status("test-session", reply.id)?.state === "started");
   await delay(600); // another scan must not send the settled prompt again
   const deliveries = readFileSync(join(dir, "delivery.log"), "utf8")
