@@ -60,11 +60,19 @@ export async function handleMessagingWorkbench(
 
   const { messenger, policy } = deps;
   if (path === "/api/v1/messaging/messages" && method === "GET" && messenger) {
-    const messages: WorkbenchMessage[] = messenger.journal.recent(100).map(({ grantSession, idempotencyKey, originIntegration, ...message }) => ({
+    const exchanges = new Map<string, WorkbenchMessage["exchange"]>();
+    const details = (id: string) => {
+      if (!exchanges.has(id)) {
+        const exchange = messenger.exchanges.get(id);
+        exchanges.set(id, exchange ? { ...exchange, participants: messenger.exchanges.participants(id) } : null);
+      }
+      return exchanges.get(id) ?? null;
+    };
+    const messages: WorkbenchMessage[] = messenger.journal.workbenchRows().map(({ grantSession, idempotencyKey, originIntegration, ...message }) => ({
       ...message,
       resendOriginKnown: message.from.kind !== "agent-session" || !!originIntegration,
       from: message.from.kind === "agent-session" ? { agent: message.from.agent, sessionId: message.from.sessionId } : { kind: message.from.kind },
-      exchange: messenger.exchanges.get(message.exchangeId) ?? null,
+      exchange: details(message.exchangeId),
     }));
     return reply(200, messages);
   }

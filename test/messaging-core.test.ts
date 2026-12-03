@@ -915,3 +915,17 @@ test("first-contact approval routes: the held list and the user's decision; an a
   assert.equal(out.at(-1)!.status, 404);
   assert.equal(t.beta.dispatched.length, 1);
 });
+test("the Messages view keeps approvals older than the recent journal window", async () => {
+  const t = setup({ firstContactApproval: true });
+  const held = await t.send(A1, toB2, "approval still needed");
+  const original = t.messenger.journal.get(held.id!)!;
+  for (let i = 1; i <= 101; i++)
+    t.messenger.journal.insert({ ...original, id: "history-" + i, state: "observed", idempotencyKey: "history-" + i, createdAt: original.createdAt + i });
+  const rows = t.messenger.journal.workbenchRows();
+  assert.equal(rows.length, 101);
+  assert.equal(rows.at(-1)?.id, held.id);
+  assert.equal(rows[0].id, "history-101");
+  assert.ok(!rows.some((row) => row.id === "history-1"));
+  t.messenger.decline(held.id!);
+  assert.equal(t.messenger.journal.workbenchRows().length, 100);
+});

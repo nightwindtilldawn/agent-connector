@@ -29,7 +29,10 @@ export interface WorkbenchMessage {
   receipt: string | null;
   reason: string | null;
   exchangeId: string;
-  exchange: { state: "open" | "capped" | "stopped"; budget: number; used: number } | null;
+  createdAt: number;
+  expiresAt: number | null;
+  requireReply: boolean;
+  exchange: { participants: Array<{ agent: string; sessionId: string }>; state: "open" | "capped" | "stopped"; budget: number; used: number } | null;
   replyTo: string | null;
   resendOf: string | null;
   updatedAt: number;

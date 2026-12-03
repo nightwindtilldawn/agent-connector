@@ -66,7 +66,7 @@ function loadPrefs(): Prefs {
   }
 }
 
-function usePrefs() {
+export function useSidebarPreferences() {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   useEffect(() => {
     try {
@@ -312,6 +312,7 @@ interface Bar {
 }
 
 export function Sidebar({
+  arrangement,
   sessions,
   onlyOpen,
   setOnlyOpen,
@@ -321,6 +322,7 @@ export function Sidebar({
   onJumpToWaiting,
   footer,
 }: {
+  arrangement: ReturnType<typeof useSidebarPreferences>;
   sessions: Session[];
   onlyOpen: boolean;
   setOnlyOpen: (v: boolean) => void;
@@ -332,7 +334,7 @@ export function Sidebar({
   /** An optional foot for the column. */
   footer?: ReactNode;
 }) {
-  const { prefs, setPrefs, setBar, setSession } = usePrefs();
+  const { prefs, setPrefs, setBar, setSession } = arrangement;
   const nameOf = useCallback((s: Session) => prefs.sessions[s.key]?.name ?? s.title ?? "Untitled session", [prefs.sessions]);
 
   // Said to screen readers: picking up, moving and dropping.

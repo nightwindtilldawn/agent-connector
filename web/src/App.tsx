@@ -19,7 +19,7 @@ import { RequestCard } from "./RequestCard.tsx";
 import { HeldMessageCard } from "./HeldMessageCard.tsx";
 import { watchQuery } from "./watchQuery.ts";
 import { pageTitle, waitingList } from "./waiting.ts";
-import { Sidebar } from "./Sidebar.tsx";
+import { Sidebar, useSidebarPreferences } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 import { UpdateNotice } from "./UpdateNotice.tsx";
@@ -51,6 +51,7 @@ function linkedView() {
 }
 
 export function App() {
+  const arrangement = useSidebarPreferences();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [today, setToday] = useState<Summary | null>(null);
   const [selected, setSelected] = useState(linkedKey);
@@ -117,6 +118,9 @@ export function App() {
   // Held messages the user allowed but the re-check refused: kept, with the reason, until dismissed.
   const [refused, setRefused] = useState<Array<{ message: HeldMessage; reason: string }>>([]);
   const shownRefused = refused.filter((r) => !held.some((m) => m.id === r.message.id));
+  const rememberRefusal = (message: HeldMessage, reason: string) =>
+    setRefused((r) => [...r.filter((x) => x.message.id !== message.id), { message: { ...message, text: null }, reason }]);
+  const dismissRefusal = (id: string) => setRefused((all) => all.filter((x) => x.message.id !== id));
   const [hooks, setHooks] = useState<Hooks | null>(null);
   const [quotas, setQuotas] = useState<QuotaReading[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -233,6 +237,7 @@ export function App() {
       <UpdateNotice />
 
       <Sidebar
+        arrangement={arrangement}
         sessions={!listed && current ? [...sessions, current] : sessions}
         onlyOpen={onlyOpen}
         setOnlyOpen={setOnlyOpen}
@@ -240,50 +245,59 @@ export function App() {
         onSelect={selectFromSidebar}
       />
 
-      <main className="conversation">
-        {held.length + shownRefused.length > 0 && (
-          <div className="pad held-messages">
-            {held.map((m) => (
-              <HeldMessageCard
-                key={m.id}
-                message={m}
-                onRefused={(reason) => setRefused((r) => [...r.filter((x) => x.message.id !== m.id), { message: { ...m, text: null }, reason }])}
-              />
-            ))}
-            {shownRefused.map((r) => (
-              <HeldMessageCard
-                key={r.message.id}
-                message={r.message}
-                refused={r.reason}
-                onDismiss={() => setRefused((all) => all.filter((x) => x.message.id !== r.message.id))}
-              />
-            ))}
-          </div>
-        )}
-        {view === "messages" ? (
-          <MessagesPage changes={changes} approvals={held.map((m) => m.id)} />
-        ) : view === "stats" ? (
-          <StatsPage changes={changes} onOpen={(key) => select(key)} />
-        ) : current ? (
-          <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />
-        ) : selected ? (
-          <div className="pad">
-            <p className="muted" role="status">
-              {linked?.error ?? (cards.length ? "Waiting for session details…" : linked ? "This conversation is not available." : "Loading conversation…")}
-            </p>
-            {cards.map((card) => (
-              <RequestCard key={card.id} request={card} />
-            ))}
-          </div>
-        ) : (
-          <p className="muted pad">Pick a session.</p>
-        )}
-      </main>
+      {view === "messages" ? (
+        <MessagesPage
+          changes={changes}
+          sessions={sessions}
+          aliases={arrangement.prefs.sessions}
+          onRefused={rememberRefusal}
+          refusedNotices={shownRefused.map((r) => (
+            <div key={r.message.id} className="msg-feedback" role="alert">
+              Allowed, but not sent. {r.reason}{" "}
+              <button className="msg-link" onClick={() => dismissRefusal(r.message.id)}>
+                Dismiss
+              </button>
+            </div>
+          ))}
+          planLimits={<LimitsPanel quotas={quotas} onChange={setQuotas} />}
+        />
+      ) : (
+        <>
+          <main className="conversation">
+            {held.length + shownRefused.length > 0 && (
+              <div className="pad held-messages">
+                {held.map((m) => (
+                  <HeldMessageCard key={m.id} message={m} onRefused={(reason) => rememberRefusal(m, reason)} />
+                ))}
+                {shownRefused.map((r) => (
+                  <HeldMessageCard key={r.message.id} message={r.message} refused={r.reason} onDismiss={() => dismissRefusal(r.message.id)} />
+                ))}
+              </div>
+            )}
+            {view === "stats" ? (
+              <StatsPage changes={changes} onOpen={(key) => select(key)} />
+            ) : current ? (
+              <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />
+            ) : selected ? (
+              <div className="pad">
+                <p className="muted" role="status">
+                  {linked?.error ?? (cards.length ? "Waiting for session details…" : linked ? "This conversation is not available." : "Loading conversation…")}
+                </p>
+                {cards.map((card) => (
+                  <RequestCard key={card.id} request={card} />
+                ))}
+              </div>
+            ) : (
+              <p className="muted pad">Pick a session.</p>
+            )}
+          </main>
 
-      <aside className="details">
-        <LimitsPanel quotas={quotas} onChange={setQuotas} />
-        {current && <Details s={current} />}
-      </aside>
+          <aside className="details">
+            <LimitsPanel quotas={quotas} onChange={setQuotas} />
+            {current && <Details s={current} />}
+          </aside>
+        </>
+      )}
     </div>
   );
 }

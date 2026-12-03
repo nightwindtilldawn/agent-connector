@@ -167,6 +167,16 @@ export class Journal {
     ).map(fromRow);
   }
 
+  /** Keep outstanding approvals reachable even when they fall outside the latest 100 rows. */
+  workbenchRows(): JournalMessage[] {
+    return this.db
+      .prepare(`SELECT * FROM agent_messages WHERE state = 'held'
+      OR id IN (SELECT id FROM agent_messages ORDER BY created_at DESC, id DESC LIMIT 100)
+      ORDER BY created_at DESC, id DESC`)
+      .all()
+      .map(fromRow);
+  }
+
   recent(limit = 50): JournalMessage[] {
     return (this.db.prepare("SELECT * FROM agent_messages ORDER BY created_at DESC LIMIT ?").all(limit) as any[]).map(fromRow);
   }

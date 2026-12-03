@@ -154,3 +154,14 @@ test("a complete Agent Connector envelope displays a frame card and an incomplet
   assert.match(html, /Please review &lt;script&gt; literally/);
   assert.doesNotMatch(render(raw.slice(0, -3)), /transcript-message/);
 });
+test("message rows and session filters distinguish duplicate titles and unlisted sessions", async () => {
+  const { messageSessionNames } = await vite.ssrLoadModule("/src/Messages.tsx");
+  const people = new Map(["a", "b", "c", "d"].map((sessionId) => ["claude:" + sessionId, { agent: "claude", sessionId }]));
+  const sessions = [
+    { key: "claude:a", title: "Review" },
+    { key: "claude:b", title: "Different title" },
+  ];
+  const { name, ambiguous } = messageSessionNames(people, sessions, { "claude:b": { name: "Review" } });
+  assert.deepEqual([...people.values()].map(name), ["Review (1)", "Review (2)", "Claude Code session (1)", "Claude Code session (2)"]);
+  assert.equal(ambiguous.size, 4);
+});
