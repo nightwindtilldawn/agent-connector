@@ -63,6 +63,18 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
 
+### Changed
+
+- **Settings → Messaging, reorganized** (no capability removed, no backend change). The two main switches, Agent
+  messaging and Require first-contact approval, stay at the top. Everything else sits in three categories, each
+  with a one-line description and sections that open on demand:
+  - **Permissions:** projects and directions, approved session pairs, agent access.
+  - **Communication limits:** sends per exchange and per minute, message length, approval timeout. The current
+    values show without opening the section.
+  - **Data & privacy:** retention, then purge and cleanup. Cleanup opens on its own when some is pending.
+
+  **Signed-in browsers** (sign out every paired browser) moved to General → Security: it isn't about messaging.
+
 ### Fixed
 
 - **Codex replied in its own chat instead of to the sender** (milestone 4 live test). Codex has a built-in

@@ -12,7 +12,7 @@
 // agent's requests here too; nothing is approved on anyone's behalf.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
+import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
@@ -226,7 +226,57 @@ function General({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) => vo
         <Segmented value={theme} options={THEMES} onChange={setTheme} labelledBy="set-appearance" />
       </Row>
       <p className="set-foot">Appearance and conversation settings are saved in this browser.</p>
+      <h4 className="set-section">Security</h4>
+      <BrowserSignOut />
     </>
+  );
+}
+
+/** Ends every paired browser's workbench session. The desktop app, agents and approval hooks keep working. */
+function BrowserSignOut() {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const signOut = async () => {
+    setBusy(true);
+    setNotice("");
+    try {
+      await messaging.post("sign-out-browsers", { confirmed: true });
+      setNotice("Browsers signed out.");
+    } catch (e) {
+      setNotice((e as Error).message);
+    } finally {
+      setBusy(false);
+      setConfirming(false);
+    }
+  };
+  return (
+    <Row
+      id="set-browsers"
+      label="Signed-in browsers"
+      help={
+        <>
+          Sign out every browser paired with this workbench; each needs a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks
+          aren't affected.
+          {notice && <span role="status"> {notice}</span>}
+        </>
+      }
+    >
+      {confirming ? (
+        <span className="set-confirm">
+          <button className="set-button" disabled={busy} onClick={signOut}>
+            Confirm sign out
+          </button>
+          <button className="set-button" disabled={busy} onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </span>
+      ) : (
+        <button className="set-button" onClick={() => setConfirming(true)}>
+          Sign out browsers
+        </button>
+      )}
+    </Row>
   );
 }
 

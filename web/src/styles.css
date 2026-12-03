@@ -1198,3 +1198,10 @@ a.msg-session-name:hover, a.msg-session-name:focus-visible { color: var(--accent
   .msg-detail-body .msg-status { white-space: normal; max-width: 100%; }
   .msg-detail-body button { max-width: 100%; overflow-wrap: anywhere; }
 }
+.set-section { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 26px 0 0; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.set-confirm { display: inline-flex; gap: 6px; }
+.message-category { padding: 14px 0 4px; }
+.message-category h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.message-category > .set-help { margin: 2px 0 4px; }
+.message-category details:last-child { border-bottom: 0; }
+.messaging-settings .message-category summary { font-weight: 500; }
