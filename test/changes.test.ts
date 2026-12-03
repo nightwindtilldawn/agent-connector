@@ -156,6 +156,26 @@ test("the previous turn's last reply, just before a new prompt, doesn't make the
   assert.equal(turn.status, "complete");
 });
 
+test("the boundary: a call at the turn's start millisecond is the previous turn's; one a millisecond later is this turn's", async () => {
+  for (const [name, offset, expected] of [
+    ["ws-c3", 0, "complete"],
+    ["ws-c4", 1, "partial"],
+  ] as const) {
+    const ws = workspace(name);
+    const db = ledger(ws);
+    const tracker = new TurnChanges(db, new Engine(db, []), join(root, "data"));
+    trackers.push(tracker);
+    const t = Date.now() - 3000;
+    event(db, "claude:s1", t + offset); // finished before the engine took the baseline
+    tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: t });
+    await sleep(200);
+    writeFileSync(join(ws, "src", "new.ts"), "x\n");
+    tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() });
+    const [turn] = await stored(db, "claude:s1");
+    assert.equal(turn.status, expected, `a call ${offset} ms after the prompt`);
+  }
+});
+
 test("another session active in the same folder: shared, and files no tool call named aren't attributed", async () => {
   const ws = workspace("ws-d");
   const db = ledger(ws, true);
