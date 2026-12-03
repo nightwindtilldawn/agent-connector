@@ -58,6 +58,12 @@ export function useTheme() {
 
 import { MessagingSettings } from "./MessagingSettings.tsx";
 
+/** A subpage inside a Settings section: shown as "Section / Title" in the header, with a back button. */
+export interface Subpage {
+  title: string;
+  back: () => void;
+}
+
 export type SettingsSection = "messaging" | "general" | "conversations" | "notifications" | "agents";
 const SECTIONS: Array<[SettingsSection, string]> = [
   ["general", "General"],
@@ -88,6 +94,15 @@ export function SettingsDialog({
 }) {
   const dialog = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  // A section's subpage (Messaging's Session pairs, …): its title and the way back, shown in the fixed header.
+  const [sub, setSub] = useState<Subpage | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new section starts at its own top level
+  useEffect(() => setSub(null), [section]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each page starts scrolled to the top
+  useEffect(() => {
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [section, sub?.title]);
   useEffect(() => {
     if (!open) return;
     opener.current = document.activeElement;
@@ -163,16 +178,29 @@ export function SettingsDialog({
         </nav>
         <div className="settings-main">
           <div className="settings-head">
-            <h3>{title}</h3>
+            {sub ? (
+              <div className="settings-crumbs">
+                <button type="button" className="settings-back" onClick={sub.back} aria-label={`Back to ${title}`} title={`Back to ${title}`}>
+                  <span aria-hidden="true">‹</span>
+                </button>
+                <span className="settings-crumb-parent">{title}</span>
+                <span className="settings-crumb-sep" aria-hidden="true">
+                  /
+                </span>
+                <h3>{sub.title}</h3>
+              </div>
+            ) : (
+              <h3>{title}</h3>
+            )}
             <button className="icon-button" onClick={onClose} aria-label="Close settings" title="Close">
               ✕
             </button>
           </div>
-          <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`}>
+          <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`} ref={panel}>
             {section === "general" && <General theme={theme} setTheme={setTheme} />}
             {section === "conversations" && <Conversations />}
             {section === "notifications" && <Notifications />}
-            {section === "messaging" && <MessagingSettings />}
+            {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
             {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} />}
           </div>
         </div>
@@ -264,15 +292,15 @@ function BrowserSignOut() {
     >
       {confirming ? (
         <span className="set-confirm">
-          <button className="set-button" disabled={busy} onClick={signOut}>
+          <button type="button" className="set-button" disabled={busy} onClick={signOut}>
             Confirm sign out
           </button>
-          <button className="set-button" disabled={busy} onClick={() => setConfirming(false)}>
+          <button type="button" className="set-button" disabled={busy} onClick={() => setConfirming(false)}>
             Cancel
           </button>
         </span>
       ) : (
-        <button className="set-button" onClick={() => setConfirming(true)}>
+        <button type="button" className="set-button" onClick={() => setConfirming(true)}>
           Sign out browsers
         </button>
       )}

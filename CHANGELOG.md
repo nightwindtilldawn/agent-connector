@@ -65,15 +65,25 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
-- **Settings → Messaging, reorganized** (no capability removed, no backend change). The two main switches, Agent
-  messaging and Require first-contact approval, stay at the top. Everything else sits in three categories, each
-  with a one-line description and sections that open on demand:
-  - **Permissions:** projects and directions, approved session pairs, agent access.
-  - **Communication limits:** sends per exchange and per minute, message length, approval timeout. The current
-    values show without opening the section.
-  - **Data & privacy:** retention, then purge and cleanup. Cleanup opens on its own when some is pending.
-
-  **Signed-in browsers** (sign out every paired browser) moved to General → Security: it isn't about messaging.
+- **Settings redesigned, mainly Messaging** (UI only: same settings, routes, rules and saving behaviour).
+  - **The dialog:** a fixed header, a content area that scrolls on its own, and a refined sidebar marking the
+    open section.
+  - **Messaging overview:** the two main switches, Agent messaging and Require first-contact approval, act at
+    once, each with a short description. Below them, rows open subpages and summarize what's in each:
+    Permissions (projects and directions, session pairs, agent access), Limits, and Data & privacy. A subpage
+    has a back button and its place in the header ("Messaging / Session pairs").
+  - **Policy numbers** are grouped by purpose: communication limits, approval, message size, retention. Each
+    has its unit, its allowed range and the problem shown at the field. They stay drafts until **Save
+    changes**; **Discard** goes back. A footer that stays in view shows unsaved, saving, saved or the error,
+    and leaving the page with unsaved changes asks you to save or discard them first.
+  - **Session pairs and agent access** show each session's agent mark, agent name and title from the workbench's
+    session list, not its id. Sessions that are closed, hidden or no longer listed keep their records, marked
+    Closed or Not found. The full ids are under Details, with copy buttons. Both lists have search and an agent
+    filter that works for any agent, known or future.
+  - **Revoking** access opens a form: one session or every session of an agent, an optional reason, and what it
+    does, before you confirm. Remove, revoke, reset and purge each ask in place first.
+  - **Signed-in browsers** (sign out every paired browser) moved to General → Security: it isn't about
+    messaging.
 
 ### Fixed
 
