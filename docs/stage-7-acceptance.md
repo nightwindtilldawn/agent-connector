@@ -87,6 +87,17 @@ code; **live** = needs real clients.
    A preliminary run on 2026-12-03 merged PR #42 with this branch (only §11 of the design conflicted, as text):
    `npm run check` passed 265/265, including this map's two gap tests against milestone 6's purge.
 
+   Messages view (PR #42 at `2304eb4`):
+   - compact rows you can select, with session and state filters;
+   - the Details panel holds approvals, reply links, exchange controls and runtime evidence, with Plan limits as a
+     sibling tab;
+   - `GET messages` returns the latest 100, plus any older held approvals;
+   - `exchange.participants` is additive.
+
+   The `observed` state reads **Delivered**; the raw state is under Technical details. Check: a held approval
+   older than the latest 100 still appears and can be answered. Codex reports that tools, state transitions and
+   mutation contracts are unchanged.
+
    Every one of these must answer 401 without a workbench credential (the route-table test), and refuse the hook
    key, the agent key and a grant.
 4. **Release requirements** (§11): desktop-app sign-in and Open in browser checked live. The hook fallback is
