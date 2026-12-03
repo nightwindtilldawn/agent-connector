@@ -62,6 +62,8 @@ import { MessagingSettings } from "./MessagingSettings.tsx";
 export interface Subpage {
   title: string;
   back: () => void;
+  /** False while the page holds unsaved changes (the page then says so); leaving it is refused. */
+  canLeave?: () => boolean;
 }
 
 export type SettingsSection = "messaging" | "general" | "conversations" | "notifications" | "agents";
@@ -99,6 +101,21 @@ export function SettingsDialog({
   const [sub, setSub] = useState<Subpage | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new section starts at its own top level
   useEffect(() => setSub(null), [section]);
+  // Switching section or closing waits for a subpage with unsaved changes, as its back button does.
+  const subRef = useRef(sub);
+  subRef.current = sub;
+  const mayLeave = useCallback(() => subRef.current?.canLeave?.() ?? true, []);
+  const close = useCallback(() => {
+    if (mayLeave()) onClose();
+  }, [mayLeave, onClose]);
+  const choose = (s: SettingsSection) => {
+    if (s !== section && mayLeave()) onSection(s);
+  };
+  // A subpage's title takes the focus when it opens, so the keyboard and screen readers follow the page.
+  const subHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (sub?.title) subHeading.current?.focus();
+  }, [sub?.title]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each page starts scrolled to the top
   useEffect(() => {
     if (panel.current) panel.current.scrollTop = 0;
@@ -110,7 +127,7 @@ export function SettingsDialog({
     const keys = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        close();
       } else if (e.key === "Tab" && dialog.current) {
         // Keep Tab inside the dialog.
         const items = [
@@ -133,7 +150,7 @@ export function SettingsDialog({
       document.removeEventListener("keydown", keys);
       (opener.current as HTMLElement | null)?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open, close]);
   if (!open) return null;
   // Up/Down (and Home/End) move between categories, as in a list of tabs.
   const navKeys = (e: ReactKeyboardEvent) => {
@@ -150,12 +167,13 @@ export function SettingsDialog({
               : -1;
     if (to < 0) return;
     e.preventDefault();
+    if (!mayLeave()) return;
     onSection(SECTIONS[to][0]);
     requestAnimationFrame(() => dialog.current?.querySelector<HTMLElement>(`#settings-tab-${SECTIONS[to][0]}`)?.focus());
   };
   const title = SECTIONS.find(([s]) => s === section)?.[1] ?? "";
   return (
-    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
       <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
         <nav className="settings-nav" aria-label="Settings categories">
           <h2 id="settings-title">Settings</h2>
@@ -169,7 +187,7 @@ export function SettingsDialog({
                 aria-controls="settings-panel"
                 tabIndex={section === value ? 0 : -1}
                 className={section === value ? "on" : ""}
-                onClick={() => onSection(value)}
+                onClick={() => choose(value)}
               >
                 {label}
               </button>
@@ -187,12 +205,14 @@ export function SettingsDialog({
                 <span className="settings-crumb-sep" aria-hidden="true">
                   /
                 </span>
-                <h3>{sub.title}</h3>
+                <h3 ref={subHeading} tabIndex={-1} className="settings-sub-title">
+                  {sub.title}
+                </h3>
               </div>
             ) : (
               <h3>{title}</h3>
             )}
-            <button className="icon-button" onClick={onClose} aria-label="Close settings" title="Close">
+            <button type="button" className="icon-button" onClick={close} aria-label="Close settings" title="Close">
               ✕
             </button>
           </div>

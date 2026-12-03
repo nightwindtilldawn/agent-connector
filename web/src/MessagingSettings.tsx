@@ -102,10 +102,23 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
     const t = window.setTimeout(() => setNotice(null), 4000);
     return () => clearTimeout(t);
   }, [notice]);
+  // The overview row a subpage was opened from takes the focus back when you return.
+  const cameFrom = useRef<Page | null>(null);
   const open = useCallback((to: Page) => {
     setNotice(null);
     setHeld(false);
+    if (to !== "overview") cameFrom.current = to;
     setPage(to);
+  }, []);
+  useEffect(() => {
+    if (page !== "overview" || !cameFrom.current) return;
+    document.getElementById(`ms-open-${cameFrom.current}`)?.focus();
+    cameFrom.current = null;
+  }, [page]);
+  const canLeave = useCallback(() => {
+    if (!dirty.current) return true;
+    setHeld(true);
+    return false;
   }, []);
   useEffect(() => {
     onSubpage(
@@ -114,12 +127,12 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
         : {
             title: TITLES[page],
             back: () => {
-              if (dirty.current) setHeld(true);
-              else open("overview");
+              if (canLeave()) open("overview");
             },
+            canLeave,
           },
     );
-  }, [page, onSubpage, open]);
+  }, [page, onSubpage, open, canLeave]);
   useEffect(() => () => onSubpage(null), [onSubpage]);
   const onDirty = useCallback((d: boolean) => {
     dirty.current = d;
@@ -290,14 +303,21 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
       </div>
       <Group id="ms-permissions" title="Permissions" help="Who may message whom. Checked again before every message.">
         <NavRow
+          id="ms-open-projects"
           label="Projects and directions"
           summary={
             data.registered.length ? `${plural(data.registered.length, "project")} · ${plural(data.directions.length, "direction")}` : "No projects registered"
           }
           onOpen={() => open("projects")}
         />
-        <NavRow label="Session pairs" summary={data.pairs.length ? `${num(data.pairs.length)} approved` : "None approved"} onOpen={() => open("pairs")} />
         <NavRow
+          id="ms-open-pairs"
+          label="Session pairs"
+          summary={data.pairs.length ? `${num(data.pairs.length)} approved` : "None approved"}
+          onOpen={() => open("pairs")}
+        />
+        <NavRow
+          id="ms-open-access"
           label="Agent access"
           summary={data.revocations.length ? `${num(data.revocations.length)} revoked` : "No sessions or agents revoked"}
           tone={data.revocations.length ? "warn" : undefined}
@@ -306,6 +326,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
       </Group>
       <Group id="ms-limits" title="Limits">
         <NavRow
+          id="ms-open-limits"
           label="Communication limits, approval and size"
           summary={`${plural(p.exchangeBudget, "message")} per exchange · ${num(p.sendsPerMinute)} per minute · approvals wait ${plural(minutes, "minute")} · up to ${plural(p.maxChars, "character")}`}
           onOpen={() => open("limits")}
@@ -313,6 +334,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
       </Group>
       <Group id="ms-data" title="Data & privacy">
         <NavRow
+          id="ms-open-data"
           label="Retention, purge and cleanup"
           summary={`Text kept ${plural(p.contentRetentionDays, "day")} · records ${plural(p.metadataRetentionDays, "day")}${
             data.pending > 0 ? ` · ${plural(data.pending, "cleanup")} pending` : ""

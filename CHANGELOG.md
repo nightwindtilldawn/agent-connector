@@ -75,7 +75,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - **Policy numbers** are grouped by purpose: communication limits, approval, message size, retention. Each
     has its unit, its allowed range and the problem shown at the field. They stay drafts until **Save
     changes**; **Discard** goes back. A footer that stays in view shows unsaved, saving, saved or the error,
-    and leaving the page with unsaved changes asks you to save or discard them first.
+    and nothing leaves the page with unsaved changes until you save or discard them: not the back button, another
+    section, Escape, ✕ or a click outside Settings.
+  - **Keyboard:** opening a subpage moves the focus to its title; going back returns it to the row you opened.
   - **Session pairs and agent access** show each session's agent mark, agent name and title from the workbench's
     session list, not its id. Sessions that are closed, hidden or no longer listed keep their records, marked
     Closed or Not found. The full ids are under Details, with copy buttons. Both lists have search and an agent

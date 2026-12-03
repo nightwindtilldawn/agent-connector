@@ -69,9 +69,9 @@ export function SettingRow({ id, label, help, children }: { id: string; label: R
 export type Tone = "warn" | "danger" | "ok";
 
 /** A row that opens a subpage, with a one-line summary of what's there. */
-export function NavRow({ label, summary, tone, onOpen }: { label: string; summary?: ReactNode; tone?: Tone; onOpen: () => void }) {
+export function NavRow({ id, label, summary, tone, onOpen }: { id?: string; label: string; summary?: ReactNode; tone?: Tone; onOpen: () => void }) {
   return (
-    <button type="button" className="ms-nav-row" onClick={onOpen}>
+    <button type="button" id={id} className="ms-nav-row" onClick={onOpen}>
       <span className="ms-nav-text">
         <span className="ms-label">{label}</span>
         {summary && <span className={`ms-help ${tone ? `tone-${tone}` : ""}`}>{summary}</span>}
