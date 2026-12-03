@@ -4,6 +4,10 @@
 // Stage 8 adds capabilities (context injection, capture) here, without
 // changing the ones below.
 import type { AgentSessionPrincipal } from "./principal.ts";
+import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
+import type { ReplyStatus } from "../claude-channel.ts";
+import type { ClaudeProcess } from "../live.ts";
+import { validIntegrationId } from "../agents/types.ts";
 
 /** What the relay and the connection tell the engine about a call. Everything here is asserted, not proven. */
 export interface CallContext {
@@ -129,9 +133,30 @@ export interface AgentIntegration {
   identity?: IdentityResolver;
   sessions?: SessionSource;
   delivery?: Delivery;
+  replies?: WorkbenchReplies;
+  workbench?: WorkbenchSessionSource;
   interrupt?: Interrupt;
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
+}
+
+/** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
+export interface WorkbenchReplies {
+  send(sessionId: string, text: string): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
+  status(sessionId: string, id: string): ReplyStatus | undefined;
+  checkedIn?(): Set<string>;
+  canQueue?(): boolean;
+  tidy?(): void;
+}
+
+/** Workbench discovery and presentation are independent of the live sessions admitted by messaging. */
+export interface WorkbenchSessionSource {
+  /** Snapshot any external visibility evidence once per query. */
+  visibility?(): (id: string, file: string | null, used: boolean) => boolean;
+  state?(id: string, file: string | null, updatedAt: number, live: Map<string, ClaudeProcess>): LiveState | undefined;
+  list?(limit: number, id?: string): SessionView[];
+  ledgerUsage?: boolean;
+  footer?(session: SessionView): ReplyFooter | undefined;
 }
 
 /** Whether an integration declared a tool. The only place declarations are read; a missing declaration allows nothing. */
@@ -144,6 +169,7 @@ export class Integrations {
   private readonly byId = new Map<string, AgentIntegration>();
 
   register(integration: AgentIntegration): this {
+    if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
     this.byId.set(integration.id, integration);
     return this;

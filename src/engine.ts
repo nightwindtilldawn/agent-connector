@@ -6,6 +6,7 @@ import { closeSync, openSync, readSync } from "node:fs";
 import type { Db } from "./db.ts";
 import { isArchive, readText, statOrNull } from "./files.ts";
 import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
+import { validIntegrationId } from "./agents/types.ts";
 
 /** A turn's start or end, with the agent it belongs to ("turn" event). */
 export interface TurnEvent extends TurnMark {
@@ -30,7 +31,12 @@ export class Engine extends EventEmitter {
   constructor(db: Db, agents: Agent[]) {
     super();
     this.db = db;
-    this.agents = new Map(agents.map((a) => [a.id, a]));
+    this.agents = new Map();
+    for (const agent of agents) {
+      if (!validIntegrationId(agent.id)) throw new Error("Invalid agent id.");
+      if (this.agents.has(agent.id)) throw new Error(`Agent ${agent.id} is registered twice.`);
+      this.agents.set(agent.id, agent);
+    }
   }
 
   agent(id: string) {

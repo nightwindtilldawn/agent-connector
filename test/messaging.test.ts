@@ -740,6 +740,42 @@ test("Codex delivery: client id in, client_id in the log as evidence; no receipt
   assert.ok(!logHasClientId(live, "agent-connector:m-0123456789"), "a prefix of an id isn't the id");
 });
 
+test("a closed Codex conversation stays visible and accepts a user reply while agent eligibility refuses it", async () => {
+  const { listSessions } = await import("../src/queries.ts");
+  const { db, live, archivedId } = codexDb();
+  try {
+    const calls: Array<boolean | undefined> = [];
+    const integration = codexIntegration(db, {
+      threadOpen: () => false,
+      canSend: () => true,
+      enqueue: async (_thread, _words, _command, _wake, opts) => {
+        calls.push(opts?.mayWake);
+        return { messageId: "receipt", woke: opts?.mayWake === true };
+      },
+    });
+    const registry = new Integrations().register(integration);
+    const single = (id: string) => listSessions(db, registry, new Map(), new Set(), 1, new Set(), "codex:" + id);
+    assert.equal(single(T1)[0]?.state, "closed");
+    assert.deepEqual(single(archivedId), []);
+    assert.equal((await integration.sessions!.eligibility(T1)).ok, false);
+    assert.deepEqual(integration.delivery!.availability(T1), { ok: true, needsWake: true });
+    const reply = await integration.replies!.send(T1, "hello");
+    assert.ok("id" in reply);
+    assert.deepEqual(integration.replies!.status(T1, reply.id), { id: reply.id, state: "taken", reason: "Woke the thread in the Codex app" });
+    writeFileSync(live, JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "user_message", message: "hello" } }));
+    assert.equal(integration.replies!.status(T1, reply.id)?.state, "started");
+    assert.equal(integration.delivery!.observe(T1, { id: "some-other-id", sentAt: Date.now() }), "unknown");
+    const reviewerFile = live + ".reviewer";
+    writeFileSync(reviewerFile, JSON.stringify({ type: "session_meta", payload: { thread_source: "guardian_review" } }));
+    db.prepare("UPDATE sessions SET file = ? WHERE session_id = ?").run(reviewerFile, archivedId);
+    assert.deepEqual(single(archivedId), []);
+    assert.match(((await integration.replies!.send(archivedId, "hello")) as { error: string }).error, /approval reviewer/);
+    assert.deepEqual(calls, [true]);
+  } finally {
+    db.close();
+  }
+});
+
 // ---- relay ↔ engine ----
 
 function startAgentApi(
@@ -851,13 +887,24 @@ test("tool authorization is default-deny: discovery is advisory, invocation auth
   }
 });
 
-test("shipped declarations: Claude Code and Codex enable the messaging tools; Grok stays whoami-only", () => {
+test("shipped declarations keep tool permissions independent of reply channels", async () => {
   const db = openDb(":memory:");
   try {
     const messaging = ["whoami", "list_sessions", "send_message"];
     assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, messaging);
     assert.deepEqual(codexIntegration(db).tools, messaging);
     assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami"]);
+    const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
+    const { toolAllowed } = await import("../src/messaging/integration.ts");
+    const channel = new ClaudeChannel(join(root, "delivery-only"));
+    const registry = workbenchIntegrations(db, { deepseek: channel, antigravity: channel });
+    for (const id of ["antigravity", "deepseek"]) {
+      const integration = registry.get(id)!;
+      assert.ok(integration.delivery && integration.replies);
+      assert.equal(integration.identity, undefined);
+      assert.equal(integration.sessions, undefined);
+      for (const tool of messaging) assert.equal(toolAllowed(integration, tool), false);
+    }
   } finally {
     db.close();
   }

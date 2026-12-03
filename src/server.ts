@@ -26,16 +26,14 @@ import { parseClaudeRequest, type Decision } from "./agents/claude-requests.ts";
 import { HOOK_AGENTS, hookStatus, installHook, removeHook, type HookAgent } from "./hooks-install.ts";
 import { codexReviewerIsUser, parseCodexRequest } from "./agents/codex-requests.ts";
 import { TranscriptWatch } from "./agents/claude-settled.ts";
-import type { ClaudeChannel } from "./claude-channel.ts";
+import type { Integrations } from "./messaging/integration.ts";
 import type { Quotas } from "./quotas.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
-import { CodexOutbox } from "./agents/codex-send.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
 import { handleMessagingWorkbench } from "./messaging/workbench-api.ts";
 import { turnChangesOf } from "./turn-changes.ts";
-import { codexIsReviewer } from "./agents/codex.ts";
 import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.ts";
 import { keyMatches } from "./secret-file.ts";
 
@@ -139,15 +137,12 @@ export interface ServerOptions {
   webDir: string;
   dataDir: string;
   port: number;
-  /** The folder shared with the Claude Code plugin; without it, replies are off. */
-  channel?: ClaudeChannel;
-  /** The folder shared with the DeepSeek Harness plugin (same layout). */
-  deepseekChannel?: ClaudeChannel;
-  antigravityChannel?: ClaudeChannel;
+  /** The registry shared by the workbench and agent API for this engine run. */
+  integrations: Integrations;
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
-  messaging?: Omit<AgentApiDeps, "readBody" | "json"> & { resetAgentKey?: () => void };
+  messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & { resetAgentKey?: () => void };
   /** The workbench key; by default the one in the data folder (created when there's none). */
   workbenchKey?: string;
   /** This run's id (tests pass a known one; otherwise random). */
@@ -161,24 +156,24 @@ export function startServer({
   webDir,
   dataDir,
   port,
-  channel,
-  deepseekChannel,
-  antigravityChannel,
   quotas,
-  messaging,
+  messaging: messagingOptions,
+  integrations,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
 }: ServerOptions) {
-  // Each agent with a plugin to take replies, by the prefix of its sessions' keys.
-  const channels: Record<string, ClaudeChannel | undefined> = { claude: channel, deepseek: deepseekChannel, antigravity: antigravityChannel };
-  const channelFor = (key: string) => {
+  const messaging = messagingOptions && { ...messagingOptions, integrations };
+  const replyTarget = (key: string) => {
     const at = key.indexOf(":");
-    const ch = at > 0 ? channels[key.slice(0, at)] : undefined;
-    return ch ? { ch, id: key.slice(at + 1) } : undefined;
+    if (at <= 0) return undefined;
+    const replies = integrations.get(key.slice(0, at))?.replies;
+    return replies && { replies, id: key.slice(at + 1) };
   };
   const reachableKeys = () => {
     const out = new Set<string>();
-    for (const [agent, ch] of Object.entries(channels)) for (const id of ch?.reachable() ?? []) out.add(`${agent}:${id}`);
+    for (const { id, replies } of integrations.all()) {
+      for (const session of replies?.checkedIn?.() ?? []) out.add(id + ":" + session);
+    }
     return out;
   };
   // The workbench's credential, and the hook's: separate, so a hook (run inside every agent) holds no workbench power.
@@ -193,7 +188,6 @@ export function startServer({
       const interrupt = messaging?.integrations.get(s.key.slice(0, at))?.interrupt;
       return interrupt?.availability(s.key.slice(at + 1)).ok ? { ...s, canStop: true } : s;
     });
-  const codexOutbox = new CodexOutbox();
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   let live: Map<string, ClaudeProcess> = claudeProcesses();
   const streams = new Set<ServerResponse>();
@@ -257,7 +251,7 @@ export function startServer({
   setInterval(() => {
     live = claudeProcesses();
     reachable = reachableKeys();
-    if (ticks++ % 150 === 0) for (const ch of Object.values(channels)) ch?.tidy(); // every 5 minutes
+    if (ticks++ % 150 === 0) for (const integration of integrations.all()) integration.replies?.tidy?.(); // every 5 minutes
     const sig = JSON.stringify([[...live.values()].map((p) => [p.sessionId, p.status]).sort(), [...reachable].sort(), [...openGrokSessions()].sort()]);
     if (sig !== liveSig) {
       liveSig = sig;
@@ -320,7 +314,11 @@ export function startServer({
         )
           return;
         if (path === "/api/sessions") {
-          return json(res, 200, withStops(listSessions(db, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable)));
+          return json(
+            res,
+            200,
+            withStops(listSessions(db, integrations, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable)),
+          );
         }
         const session = /^\/api\/sessions\/([^/]+)$/.exec(path);
         if (session) {
@@ -330,7 +328,7 @@ export function startServer({
           } catch {
             return json(res, 400, { error: "invalid session key" });
           }
-          const [found] = withStops(listSessions(db, live, requests.waitingSessions(), 1, reachable, key));
+          const [found] = withStops(listSessions(db, integrations, live, requests.waitingSessions(), 1, reachable, key));
           return found ? json(res, 200, found) : json(res, 404, { error: "no such session" });
         }
         if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
@@ -361,8 +359,8 @@ export function startServer({
         const replied = /^\/api\/sessions\/([^/]+)\/reply\/([\w-]+)$/.exec(path);
         if (replied) {
           const key = decodeURIComponent(replied[1]);
-          const to = channelFor(key);
-          const status = key.startsWith("codex:") ? codexOutbox.status(key.slice("codex:".length), replied[2]) : to?.ch.status(to.id, replied[2]);
+          const to = replyTarget(key);
+          const status = to?.replies.status(to.id, replied[2]);
           return status ? json(res, 200, status) : json(res, 404, { error: "no such reply" });
         }
         const stopped = /^\/api\/v1\/sessions\/([^/]+)\/stop\/([\w-]+)$/.exec(path);
@@ -456,21 +454,11 @@ export function startServer({
           const { text } = await readBody(req);
           if (typeof text !== "string") return json(res, 400, { error: "Reply text must be a string." });
           if (!text.trim()) return json(res, 400, { error: "Nothing to send." });
-          // Codex: through Codex's own queue (the thread's next message).
-          if (key.startsWith("codex:")) {
-            const thread = key.slice("codex:".length);
-            const row = db.prepare("SELECT file FROM sessions WHERE key = ?").get(key) as { file?: string } | undefined;
-            if (codexIsReviewer(row?.file)) return json(res, 409, { error: "This is Codex's approval reviewer, not a conversation: it takes no messages." });
-            const sent = await codexOutbox.send(thread, text, row?.file);
-            if ("error" in sent) return json(res, 409, sent);
-            console.log(`[reply] queued ${text.length} characters for Codex thread ${thread.slice(0, 8)}`);
-            return json(res, 200, sent);
-          }
-          const to = channelFor(key);
+          const to = replyTarget(key);
           if (!to) return json(res, 400, { error: "This agent does not have a connected reply channel." });
-          const left = to.ch.leave(to.id, text);
+          const left = await to.replies.send(to.id, text);
           if ("error" in left) return json(res, 409, left);
-          console.log(`[reply] left ${text.length} characters for session ${key.slice(0, 20)}`);
+          console.log(`[reply] queued ${text.length} characters for session ${key.slice(0, 20)}`);
           return json(res, 200, left);
         }
         if (path === "/api/quotas/refresh") {

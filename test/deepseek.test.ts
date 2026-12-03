@@ -23,6 +23,7 @@ process.env.DSH_HOME ??= join(root, "dsh");
 
 const { deepseek, words } = await import("../src/agents/deepseek.ts");
 const { readYamlMaps, platformBalances, deepseekQuota, PLATFORM_BALANCE } = await import("../src/agents/deepseek-quota.ts");
+const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { listSessions, conversation } = await import("../src/queries.ts");
@@ -94,10 +95,11 @@ test("a session: title, model, one count per call, and the conversation without 
   const dir = workspace("session-a");
   writeFileSync(join(dir, "session.v4.jsonl"), sessionLines("session-a").join("\n") + "\n");
   const db = openDb(":memory:");
+  const integrations = workbenchIntegrations(db);
   const engine = new Engine(db, [deepseek]);
   engine.discover();
   engine.poll();
-  const [s] = listSessions(db, new Map(), new Set());
+  const [s] = listSessions(db, integrations, new Map(), new Set());
   assert.equal(s.key, "deepseek:session-a");
   assert.equal(s.title, "Model check");
   assert.equal(s.cwd, "C:\\work");
@@ -132,17 +134,18 @@ test("a compressed session reads the same, and compressing a read one counts not
   const text = sessionLines("session-b").join("\n") + "\n";
   writeFileSync(plain, text);
   const db = openDb(":memory:");
+  const integrations = workbenchIntegrations(db);
   const engine = new Engine(db, [deepseek]);
   engine.discover();
   engine.poll();
-  const before = listSessions(db, new Map(), new Set()).find((s) => s.sessionId === "session-b")!;
+  const before = listSessions(db, integrations, new Map(), new Set()).find((s) => s.sessionId === "session-b")!;
 
   // The Harness compresses the cold session in place.
   writeFileSync(plain + ".zstd", zstdCompressSync(Buffer.from(text)));
   rmSync(plain);
   engine.discover();
   engine.poll();
-  const after = listSessions(db, new Map(), new Set()).find((s) => s.sessionId === "session-b")!;
+  const after = listSessions(db, integrations, new Map(), new Set()).find((s) => s.sessionId === "session-b")!;
   assert.deepEqual(after.tokens, before.tokens);
   assert.equal(conversation(db, engine, after.key)!.length, 3); // read from the compressed copy
 });
@@ -155,10 +158,11 @@ test("a live session written as one zstd frame per write reads whole, and new fr
   const frames = (ls: string[]) => Buffer.concat(ls.map((l) => zstdCompressSync(Buffer.from(l))));
   writeFileSync(file, frames(lines.slice(0, 5)));
   const db = openDb(":memory:");
+  const integrations = workbenchIntegrations(db);
   const engine = new Engine(db, [deepseek]);
   engine.discover();
   engine.poll();
-  const first = listSessions(db, new Map(), new Set()).find((s) => s.sessionId === "session-d")!;
+  const first = listSessions(db, integrations, new Map(), new Set()).find((s) => s.sessionId === "session-d")!;
   assert.equal(first.tokens.calls, 0);
   assert.equal(conversation(db, engine, first.key)!.length, 1);
 
@@ -168,7 +172,7 @@ test("a live session written as one zstd frame per write reads whole, and new fr
   engine.poll();
   writeFileSync(file, Buffer.concat([frames(lines.slice(0, 5)), rest]));
   engine.poll();
-  const s = listSessions(db, new Map(), new Set()).find((x) => x.sessionId === "session-d")!;
+  const s = listSessions(db, integrations, new Map(), new Set()).find((x) => x.sessionId === "session-d")!;
   assert.equal(s.title, "Model check");
   assert.equal(s.tokens.calls, 2);
   assert.equal(s.tokens.output, 12 + 134);
@@ -196,10 +200,11 @@ test("a forked session leaves its parent's history out", () => {
   ];
   writeFileSync(join(dir, "session.v4.jsonl"), lines.join("\n") + "\n");
   const db = openDb(":memory:");
+  const integrations = workbenchIntegrations(db);
   const engine = new Engine(db, [deepseek]);
   engine.discover();
   engine.poll();
-  const s = listSessions(db, new Map(), new Set()).find((x) => x.sessionId === "session-c")!;
+  const s = listSessions(db, integrations, new Map(), new Set()).find((x) => x.sessionId === "session-c")!;
   assert.equal(s.tokens.calls, 1);
   assert.equal(s.tokens.output, 7);
 });

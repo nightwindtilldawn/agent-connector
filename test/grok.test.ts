@@ -19,6 +19,7 @@ process.env.GROK_HOME ??= join(root, "grok");
 process.env.DSH_HOME ??= join(root, "dsh");
 
 const { grok, grokOpenSessions, grokTurnOpen } = await import("../src/agents/grok.ts");
+const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { listSessions, conversation, joinChunks } = await import("../src/queries.ts");
@@ -66,10 +67,11 @@ writeFileSync(
 
 test("a Grok CLI session reads with its title, folder, model and turn tokens", () => {
   const db = openDb(":memory:");
+  const integrations = workbenchIntegrations(db);
   const engine = new Engine(db, [grok]);
   engine.discover();
   engine.poll();
-  const [s] = listSessions(db, new Map(), new Set());
+  const [s] = listSessions(db, integrations, new Map(), new Set());
   assert.equal(s.key, `grok:${ID}`);
   assert.equal(s.title, "What's in this folder contents"); // generated beats the first prompt
   assert.equal(s.cwd, CWD);
@@ -81,7 +83,7 @@ test("a Grok CLI session reads with its title, folder, model and turn tokens", (
   appendFileSync(updates, userMsg("and the tests?", "p2") + "\n" + done("p2", "e-400", { inputTokens: 1000, outputTokens: 10, cachedReadTokens: 0 }) + "\n");
   engine.poll();
   engine.poll();
-  const [again] = listSessions(db, new Map(), new Set());
+  const [again] = listSessions(db, integrations, new Map(), new Set());
   assert.equal(again.tokens.calls, 2);
   assert.equal(again.tokens.total, 65140 + 1010);
 
@@ -95,7 +97,7 @@ test("a Grok CLI session reads with its title, folder, model and turn tokens", (
       "\n",
   );
   engine.poll();
-  const [third] = listSessions(db, new Map(), new Set());
+  const [third] = listSessions(db, integrations, new Map(), new Set());
   assert.equal(third.tokens.total, 65140 + 1010 + 5020);
   assert.equal(third.tokens.cacheWrite, 1500);
   assert.equal(third.tokens.input, 22144 + 1000 + 500);

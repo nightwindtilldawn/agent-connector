@@ -20,6 +20,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { dataDirOf, readServerFile } from "../../app/engine.mjs";
+import { validIntegrationId } from "../agents/types.ts";
 import { MAX_PRESENTED_GRANTS } from "../messaging/grants.ts";
 
 export interface RelayOptions {
@@ -35,7 +36,7 @@ export function parseRelayArgs(argv: string[]): RelayOptions | string {
     return i >= 0 ? argv[i + 1] : undefined;
   };
   const client = get("--client");
-  if (!client || !/^[\w-]{1,40}$/.test(client)) return "Usage: relay.ts --client <integration> [--session-env <VARIABLE>]";
+  if (!validIntegrationId(client)) return "Usage: relay.ts --client <integration> [--session-env <VARIABLE>]";
   const sessionEnv = get("--session-env");
   if (sessionEnv !== undefined && !/^[A-Z_][A-Z0-9_]{0,63}$/i.test(sessionEnv)) return "--session-env must name an environment variable.";
   return { client, sessionEnv };

@@ -4,7 +4,7 @@
 // idempotency, restart recovery, retention and purge, and the policy file.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
@@ -19,6 +19,8 @@ import { SessionView } from "../src/messaging/session-view.ts";
 import type { AgentTool } from "../src/messaging/agent-tools.ts";
 import { handleAgentApi } from "../src/messaging/agent-api.ts";
 import { listSessionsTool, sendMessageTool } from "../src/messaging/messaging-tools.ts";
+import { ClaudeChannel } from "../src/claude-channel.ts";
+import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-core-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -684,6 +686,29 @@ function toolsFor(t: ReturnType<typeof setup>, policy: () => MessagingPolicy = (
     tool.run({ principal, args, idempotencyKey: key, meta: undefined, grantExpiresAt: Date.now() + 60_000 }) as Promise<any>;
   return { list: listSessionsTool(deps), send: sendMessageTool(deps), call };
 }
+
+test("send_message denies DeepSeek and Antigravity even with an available workbench channel", async (ctx) => {
+  const t = setup();
+  ctx.after(() => t.db.close());
+  const dir = folder("workbench-channel");
+  mkdirSync(join(dir, "sessions"));
+  writeFileSync(join(dir, "sessions", "open.json"), JSON.stringify({ at: Date.now() }));
+  const channel = new ClaudeChannel(dir);
+  const shipped = workbenchIntegrations(t.db, { deepseek: channel, antigravity: channel });
+  const { call, send, list } = toolsFor(t);
+  for (const agent of ["deepseek", "antigravity"]) {
+    const integration = shipped.get(agent)!;
+    t.integrations.register(integration);
+    assert.ok(integration.replies?.checkedIn?.().has("open"));
+    assert.deepEqual(integration.delivery?.availability("open"), { ok: true, needsWake: false });
+    const to = agent + ":open";
+    assert.ok(!(await call(list, A1)).sessions.some((s: { id: string }) => s.id === to));
+    const result = await call(send, A1, { to, text: "hello" });
+    assert.equal(result.state, "denied");
+    unreachable(t, result, /can't receive messages/);
+  }
+  assert.equal(existsSync(join(dir, "prompts")), false);
+});
 
 test("list_sessions: exactly the session view, with whether each can receive now; no folders", async () => {
   const mute = fakeAgent("mute", { q1: P1 }, { noDelivery: true });

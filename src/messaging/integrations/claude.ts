@@ -14,6 +14,7 @@
 //
 // Delivery: the plugin's channel (src/claude-channel.ts). The journal id is the
 // prompt id; the plugin records taking and submitting it, inside Claude Code.
+import { channelDelivery, channelReplies } from "../channel-delivery.ts";
 import { claudeToolName } from "../../relay/names.ts";
 import { claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
 import { HELD_AFTER_STOP_NOTE, type ClaudeChannel } from "../../claude-channel.ts";
@@ -151,29 +152,7 @@ export function claudeSessions(sessions: ClaudeSessionsSource = () => claudeSess
 }
 
 export function claudeDelivery(channel: ClaudeChannel): Delivery {
-  return {
-    availability(sessionId) {
-      return channel.canReach(sessionId)
-        ? { ok: true, needsWake: false }
-        : { ok: false, reason: "The session isn't running, or the Agent Connector plugin isn't loaded in it." };
-    },
-    async dispatch(sessionId, message) {
-      const left = channel.leave(sessionId, message.text, message.id);
-      return "error" in left ? { state: "refused", reason: left.error } : { state: "queued", receipt: left.id };
-    },
-    observe(sessionId, message) {
-      const status = channel.status(sessionId, message.receipt ?? message.id);
-      if (!status) return "unknown"; // the prompt file is gone: settled and tidied, or never written
-      if (status.state === "started") return "observed";
-      if (status.state === "refused") return { failed: status.reason ?? "Claude Code didn't take it." };
-      return "pending";
-    },
-    purge(ids) {
-      channel.purge(ids);
-    },
-    // Claude Code names a plugin's MCP tools mcp__plugin_<plugin>_<server>__<tool>.
-    replyTool: claudeToolName("send_message"),
-  };
+  return { ...channelDelivery(channel, "Claude Code"), replyTool: claudeToolName("send_message") };
 }
 
 /** Stopping a running turn: the plugin aborts it with Claude Code's own $.turn.abort, if it started before the request. */
@@ -192,12 +171,25 @@ export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
   };
 }
 
-export const claudeIntegration = (channel: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
+export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
   name: "Claude Code",
   tools: ["whoami", "list_sessions", "send_message"],
   identity: claudeIdentity(deps),
   sessions: claudeSessions(deps?.sessions),
-  delivery: claudeDelivery(channel),
-  interrupt: claudeInterrupt(channel),
+  workbench: {
+    state: (id, _file, _at, live) => live.get(id)?.status ?? "closed",
+    footer(s) {
+      if (s.state === "closed") return { kind: "ended", title: "Session ended", resumeCli: "claude" };
+      if (s.reachable) return { kind: "composer", queuesWhileWorking: true };
+      return {
+        kind: "offline",
+        title: "Not connected · the Agent Connector plugin isn't loaded in this session",
+        help: ["Run ", { code: "npm run plugin:install" }, ", then start Claude Code again or type ", { code: "/reload-plugins" }, " in it."],
+      };
+    },
+  },
+  replies: channel && channelReplies(channel),
+  delivery: channel && claudeDelivery(channel),
+  interrupt: channel && claudeInterrupt(channel),
 });

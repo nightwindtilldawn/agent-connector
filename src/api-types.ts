@@ -1,6 +1,11 @@
 // Public session and request types for clients of the local API.
 export type LiveState = "running" | "waiting" | "idle" | "closed";
 
+export type ReplyFooter =
+  | { kind: "composer"; queuesWhileWorking?: boolean; takenNote?: string }
+  | { kind: "ended"; title: string; resumeCli: string }
+  | { kind: "offline" | "readonly"; title: string; help?: Array<string | { code: string }> };
+
 export interface TokenTotals {
   input: number;
   output: number;
@@ -23,6 +28,7 @@ export interface SessionView {
   state: LiveState;
   /** The workbench can send a reply into this session. */
   reachable: boolean;
+  reply?: ReplyFooter;
   /** Whether the workbench can stop the turn the session is running now (its agent offers it; see Interrupt). */
   canStop?: boolean;
   /** The app that can be asked to show it, by name ("Codex"); null when none can. */

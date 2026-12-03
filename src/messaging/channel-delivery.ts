@@ -1,0 +1,34 @@
+import type { ClaudeChannel } from "../claude-channel.ts";
+import type { Delivery, WorkbenchReplies } from "./integration.ts";
+
+export function channelReplies(channel: ClaudeChannel): WorkbenchReplies {
+  return {
+    send: (id, text) => channel.leave(id, text),
+    status: (id, receipt) => channel.status(id, receipt),
+    checkedIn: () => channel.reachable(),
+    tidy: () => channel.tidy(),
+  };
+}
+
+/** The same channel with journal ids and runtime evidence for the delivery follower. */
+export function channelDelivery(channel: ClaudeChannel, name: string): Delivery {
+  return {
+    availability(sessionId) {
+      return channel.canReach(sessionId)
+        ? { ok: true, needsWake: false }
+        : { ok: false, reason: "The session isn't running, or the Agent Connector plugin isn't loaded in it." };
+    },
+    async dispatch(sessionId, message) {
+      const left = channel.leave(sessionId, message.text, message.id);
+      return "error" in left ? { state: "refused", reason: left.error } : { state: "queued", receipt: left.id };
+    },
+    observe(sessionId, message) {
+      const status = channel.status(sessionId, message.receipt ?? message.id);
+      if (!status) return "unknown";
+      if (status.state === "started") return "observed";
+      if (status.state === "refused") return { failed: status.reason ?? `${name} didn't take it.` };
+      return "pending";
+    },
+    purge: (ids) => channel.purge(ids),
+  };
+}

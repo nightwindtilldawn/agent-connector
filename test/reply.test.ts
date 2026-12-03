@@ -22,6 +22,7 @@ const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { Requests } = await import("../src/requests.ts");
 const { startServer } = await import("../src/server.ts");
+const { Integrations } = await import("../src/messaging/integration.ts");
 
 const SESSION = "0b6c2f1e-4a5d-4c3b-9e8f-1a2b3c4d5e6f";
 
@@ -102,7 +103,7 @@ test("the reply endpoint needs the key, checks the session, and reports status",
     webDir: join(root, "web"),
     dataDir: join(root, "data"),
     port,
-    channel,
+    integrations: (await import("../src/messaging/integrations/index.ts")).workbenchIntegrations(db, { claude: channel }),
     workbenchKey: WORKBENCH_KEY,
     instance: WORKBENCH_INSTANCE,
   });
@@ -142,5 +143,68 @@ test("the reply endpoint needs the key, checks the session, and reports status",
   } finally {
     server.close();
     server.closeAllConnections();
+  }
+});
+
+test("registered integration ids are unambiguous session-key prefixes", () => {
+  for (const id of ["", "bad:id", "two words", "a".repeat(41), undefined, 42]) {
+    assert.throws(() => new Integrations().register({ id: id as string }));
+  }
+  const registry = new Integrations().register({ id: "fixture-2" });
+  assert.equal(registry.get("fixture-2")?.id, "fixture-2");
+  assert.equal(registry.get("constructor"), undefined);
+  assert.throws(() => registry.register({ id: "fixture-2" }));
+  const db = openDb(":memory:");
+  try {
+    const reader = { id: "fixture-2", name: "Fixture", discover: () => [], parseLine() {} };
+    assert.equal(new Engine(db, [reader]).agent(reader.id), reader);
+    assert.throws(() => new Engine(db, [{ ...reader, id: "bad:id" }]));
+    assert.throws(() => new Engine(db, [reader, reader]));
+  } finally {
+    db.close();
+  }
+});
+
+test("a registered workbench channel serves raw replies and receipts without messaging tools or a live agent identity", async (t) => {
+  const { channelReplies } = await import("../src/messaging/channel-delivery.ts");
+  const dir = join(root, "custom-channel");
+  const db = openDb(":memory:");
+  const port = await freePort();
+  const integrations = new Integrations().register({ id: "fixture", replies: channelReplies(new ClaudeChannel(dir)) });
+  checkIn(dir, SESSION);
+  db.prepare("INSERT INTO sessions(key, agent, session_id, updated_at) VALUES (?, ?, ?, ?)").run("fixture:" + SESSION, "fixture", SESSION, 1);
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests: new Requests(),
+    webDir: root,
+    dataDir: join(root, "fixture-data"),
+    port,
+    integrations,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
+  await new Promise((ok) => server.once("listening", ok));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    db.close();
+  });
+  const base = `http://127.0.0.1:${port}/api/sessions`;
+  const [session] = await (await fetch(base, wb())).json();
+  assert.equal(session.key, "fixture:" + SESSION);
+  assert.equal(session.reachable, true);
+  assert.equal(session.state, "idle");
+  const url = base + "/" + encodeURIComponent(session.key) + "/reply";
+  const result = await fetch(url, wb({ method: "POST", body: JSON.stringify({ text: "  keep these words  " }) }));
+  assert.equal(result.status, 200);
+  const { id } = await result.json();
+  const file = JSON.parse(readFileSync(join(dir, "prompts", SESSION, id + ".json"), "utf8"));
+  assert.equal(file.text, "keep these words");
+  settle(dir, SESSION, id, { refused: "expired" });
+  assert.deepEqual(await (await fetch(url + "/" + id, wb())).json(), { id, state: "refused", reason: "expired" });
+  assert.equal((await fetch(base + "/fixture:another/reply/" + id, wb())).status, 404);
+  for (const prefix of ["unknown", "constructor"]) {
+    assert.equal((await fetch(base + "/" + prefix + ":another/reply", wb({ method: "POST", body: JSON.stringify({ text: "hi" }) }))).status, 400);
   }
 });

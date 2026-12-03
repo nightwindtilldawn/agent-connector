@@ -29,6 +29,7 @@ const { installHook, removeHook, hookStatus, hookCommand, settingsPath } = await
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { Requests } = await import("../src/requests.ts");
+const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
 const { startServer } = await import("../src/server.ts");
 const { DeepSeekAsks, parseAsk, deepseekResponse } = await import("../src/deepseek-asks.ts");
 const { DSH_PLUGIN_SOURCE } = await import("../src/dsh-plugin-install.ts");
@@ -111,6 +112,7 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
   const requests = new Requests();
   const server = startServer({
     db,
+    integrations: workbenchIntegrations(db),
     engine: new Engine(db, []),
     requests,
     webDir: join(root, "web"),

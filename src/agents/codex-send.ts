@@ -99,11 +99,17 @@ export async function codexEnqueue(
 export class CodexOutbox {
   private sent = new Map<string, { thread: string; text: string; at: number; file?: string; state: ReplyStatus["state"]; reason?: string }>();
 
+  private readonly enqueue: typeof codexEnqueue;
+
+  constructor(enqueue = codexEnqueue) {
+    this.enqueue = enqueue;
+  }
+
   async send(thread: string, text: string, file?: string, command?: string[], wake?: (url: string) => void): Promise<{ id: string } | { error: string }> {
     const words = text.trim();
     if (!words) return { error: "Nothing to send." };
     const at = Date.now();
-    const result = await codexEnqueue(thread, words, command, wake);
+    const result = await this.enqueue(thread, words, command, wake, { mayWake: true });
     if ("error" in result) return result;
     const id = randomUUID();
     this.sent.set(id, { thread, text: words, at, file, state: "taken", reason: result.woke ? "Woke the thread in the Codex app" : undefined });
