@@ -407,19 +407,38 @@ export function MessagesPage({
 }
 
 export function MessageContent({ text }: { text: string | null }) {
+  const body = useRef<HTMLDivElement>(null);
   const reader = useRef<HTMLDialogElement>(null);
+  const [clipped, setClipped] = useState(false);
   const title = useId();
+  useLayoutEffect(() => {
+    const node = body.current;
+    if (!node) return;
+    const measure = () => {
+      const { overflowX, overflowY } = getComputedStyle(node);
+      setClipped(
+        (node.scrollWidth > node.clientWidth && (overflowX === "hidden" || overflowX === "clip")) ||
+          (node.scrollHeight > node.clientHeight && (overflowY === "hidden" || overflowY === "clip")),
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text]);
   if (text === null) return <p className="msg-note">Content unavailable</p>;
   return (
     <div className="msg-content">
-      <div className="msg-body">
+      <div ref={body} className="msg-body">
         <Markdown text={text} />
       </div>
       <div className="msg-reading-actions">
         <CopyButton text={text} label="Copy message" />
-        <button className="copy-button" aria-haspopup="dialog" onClick={() => reader.current?.showModal()}>
-          Expand
-        </button>
+        {clipped && (
+          <button className="copy-button" aria-haspopup="dialog" onClick={() => reader.current?.showModal()}>
+            Expand
+          </button>
+        )}
       </div>
       <dialog ref={reader} className="msg-reader" aria-labelledby={title}>
         <header>

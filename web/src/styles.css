@@ -1201,7 +1201,8 @@ button.stats-row:hover .stats-bar { background: var(--panel); }
 }
 .msg-workbench { container-type: inline-size; background: var(--color-bg-canvas); }
 .msg-inspector { background: var(--color-bg-surface); border-color: var(--color-border-subtle); }
-.msg-layout .details-resize:hover::after, :root.resizing-right .msg-layout .details-resize::after { background: var(--color-border-strong); }
+.msg-layout .details-resize:hover::after { background: var(--color-accent-fill); }
+:root.resizing-right .msg-layout .details-resize::after { background: var(--color-border-strong); }
 .msg-layout .details-resize:focus-visible::after { background: var(--color-focus-ring); }
 .msg-layout :is(button,a,summary,select,input,[tabindex]):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .msg-header { flex: none; padding: 17px 20px 12px; }
@@ -1230,13 +1231,13 @@ button.stats-row:hover .stats-bar { background: var(--panel); }
 .msg-route { grid-area: route; flex-wrap: wrap; row-gap: 2px; font-size: 12px; color: var(--color-fg-secondary); line-height: 16px; }
 .msg-agent { color: var(--color-fg-secondary); font-weight: 600; overflow-wrap: anywhere; }
 .msg-context { grid-area: context; color: var(--color-fg-muted); font-size: 11px; line-height: 15px; }
-.msg-preview { grid-area: preview; font-size: 14px; font-weight: 500; line-height: 20px; color: var(--color-fg-primary); }
+.msg-preview { grid-area: preview; font-size: 14px; font-weight: 400; line-height: 20px; color: var(--color-fg-primary); }
 .msg-preview, .msg-session-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-session-name { display: block; width: fit-content; max-width: 100%; font-size: 12px; color: var(--color-accent-fg); }
 a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
-.msg-context .msg-session-name { width: auto; max-width: calc(50% - 12px); font-size: inherit; color: var(--color-fg-secondary); text-decoration-color: var(--color-border-control); }
-.msg-context a { position: relative; z-index: 2; }
-.msg-context a:hover { color: var(--color-accent-fg); text-decoration-color: currentColor; }
+.msg-context .msg-session-name { width: auto; max-width: calc(50% - 12px); font-size: inherit; color: var(--color-fg-secondary); }
+.msg-context a { position: relative; z-index: 2; text-decoration: none; }
+.msg-context a:is(:hover,:focus-visible) { color: var(--color-accent-fg); text-decoration: underline; }
 .msg-row time, .msg-evidence time { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--color-fg-muted); }
 .msg-row time { grid-area: time; justify-self: end; }
 .msg-row .msg-status { grid-area: status; justify-self: end; }

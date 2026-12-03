@@ -49,6 +49,7 @@ test("the inspector displays the last Markdown block inline and purged content h
   assert.match(inline, /&lt;constant&gt;/);
   assert.match(inline, /<strong>Final paragraph<\/strong>/);
   assert.match(inline, /Copy message/);
+  assert.doesNotMatch(inline, />Expand</);
   const purged = renderToStaticMarkup(createElement(MessageContent, { text: null }));
   assert.match(purged, /Content unavailable/);
   assert.doesNotMatch(purged, /button|dialog/);
