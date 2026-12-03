@@ -6,7 +6,8 @@ import { randomBytes } from "node:crypto";
 import type { Db } from "../db.ts";
 import type { Principal } from "./principal.ts";
 
-export type MessageState = "held" | "accepted" | "queued" | "observed" | "failed" | "uncertain" | "denied" | "expired";
+import type { MessageState } from "./workbench-types.ts";
+export type { MessageState } from "./workbench-types.ts";
 /** States the follower still watches. */
 export const IN_FLIGHT: MessageState[] = ["accepted", "queued"];
 
@@ -16,6 +17,7 @@ export interface JournalMessage {
   exchangeId: string;
   idempotencyKey: string;
   grantSession: string;
+  originIntegration?: string | null;
   from: Principal;
   to: { agent: string; sessionId: string };
   text: string | null;
@@ -43,6 +45,7 @@ function fromRow(r: any): JournalMessage {
     exchangeId: r.exchange_id,
     idempotencyKey: r.idempotency_key,
     grantSession: r.grant_session,
+    originIntegration: r.origin_integration ?? null,
     from: JSON.parse(r.from_principal),
     to: { agent: r.to_agent, sessionId: r.to_session },
     text: r.text ?? null,
@@ -88,8 +91,8 @@ export class Journal {
     this.db
       .prepare(
         `INSERT INTO agent_messages (id, schema, exchange_id, idempotency_key, grant_session, from_principal, from_agent, from_session,
-           to_agent, to_session, text, reply_to, resend_of, require_reply, state, reason, expires_at, accepted_at, created_at, updated_at)
-         VALUES (?, 'agent-message/1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           to_agent, to_session, text, reply_to, resend_of, require_reply, state, reason, expires_at, accepted_at, created_at, updated_at, origin_integration)
+         VALUES (?, 'agent-message/1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         m.id,
@@ -111,6 +114,7 @@ export class Journal {
         m.state === "accepted" ? m.createdAt : null,
         m.createdAt,
         m.createdAt,
+        m.originIntegration ?? null,
       );
     return this.get(m.id)!;
   }

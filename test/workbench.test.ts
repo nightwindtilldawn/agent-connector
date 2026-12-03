@@ -136,3 +136,21 @@ test("a long assistant message renders through its final Markdown paragraph", ()
   assert.ok(html.includes(words.trimEnd()));
   assert.match(html, /<strong>Final recommendation<\/strong>/);
 });
+import { frame } from "../src/messaging/framing.ts";
+test("a complete Agent Connector envelope displays a frame card and an incomplete envelope remains ordinary text", () => {
+  const id = "m-0123456789ab";
+  const raw = frame({
+    id,
+    fromAgent: "Codex",
+    fromTitle: "Workbench",
+    text: "Please review <script> literally.",
+    requireReply: true,
+    replyTool: "send_message",
+  });
+  const render = (text: string) => transcript([{ id: "entry", role: "user", text }], "default");
+  const html = render(raw);
+  assert.match(html, /Agent Connector frame/);
+  assert.match(html, /Original frame/);
+  assert.match(html, /Please review &lt;script&gt; literally/);
+  assert.doesNotMatch(render(raw.slice(0, -3)), /transcript-message/);
+});

@@ -17,7 +17,13 @@ import type { AccessSubject, AgentAccess } from "./access.ts";
 import type { Grants } from "./grants.ts";
 import type { Projects } from "./projects.ts";
 
+import type { WorkbenchMessage } from "./workbench-types.ts";
+import type { Messenger } from "./messenger.ts";
+import { POLICY_BOUNDS, type PolicyStore } from "./policy.ts";
+
 export interface MessagingWorkbenchDeps {
+  messenger?: Messenger;
+  policy?: PolicyStore;
   access: AgentAccess;
   grants: Grants;
   projects: Projects;
@@ -45,11 +51,59 @@ export async function handleMessagingWorkbench(
   deps: MessagingWorkbenchDeps,
 ): Promise<boolean> {
   const { access, grants, projects } = deps;
-  if (!path.startsWith("/api/v1/messaging/")) return false;
+  const policyRoute = path === "/api/v1/policy";
+  if (!policyRoute && !path.startsWith("/api/v1/messaging/")) return false;
   const reply = (status: number, body: unknown) => {
     deps.json(res, status, body);
     return true;
   };
+
+  const { messenger, policy } = deps;
+  if (path === "/api/v1/messaging/messages" && method === "GET" && messenger) {
+    const messages: WorkbenchMessage[] = messenger.journal.recent(100).map(({ grantSession, idempotencyKey, originIntegration, ...message }) => ({
+      ...message,
+      resendOriginKnown: message.from.kind !== "agent-session" || !!originIntegration,
+      from: message.from.kind === "agent-session" ? { agent: message.from.agent, sessionId: message.from.sessionId } : { kind: message.from.kind },
+      exchange: messenger.exchanges.get(message.exchangeId) ?? null,
+    }));
+    return reply(200, messages);
+  }
+  if ((policyRoute || path === "/api/v1/messaging/policy") && policy) {
+    if (method === "GET") return reply(200, policyRoute ? policy.get() : { policy: policy.get(), bounds: POLICY_BOUNDS });
+    if (method === (policyRoute ? "PUT" : "POST")) {
+      const result = policy.update(await deps.readBody(req));
+      if (!result.ok) return reply(400, { error: result.problems.join(" ") });
+      messenger?.audit.record({ kind: "user" }, "change-policy", null, "updated", null);
+      messenger?.emit("policy", { schema: "policy-event/1", type: "changed", at: Date.now() });
+      return reply(200, result.policy);
+    }
+  }
+  if (messenger) {
+    if (path === "/api/v1/messaging/cleanup") {
+      if (method === "GET") return reply(200, { pending: messenger.cleanupPending() });
+      if (method === "POST") {
+        const pending = messenger.retryCleanup();
+        messenger.audit.record({ kind: "user" }, "retry-cleanup", null, pending ? "partial" : "cleared", String(pending));
+        return reply(200, { pending });
+      }
+    }
+    if (path === "/api/v1/messaging/purge" && method === "POST") {
+      if ((await deps.readBody(req))?.confirmed !== true) return reply(400, { error: "Confirm clearing local message content." });
+      return reply(200, messenger.purge());
+    }
+    const resend = /^\/api\/v1\/messaging\/messages\/(m-[0-9a-f]{12})\/resend$/.exec(path);
+    if (resend && method === "POST") {
+      const body = await deps.readBody(req);
+      if (body?.confirmed !== true) return reply(400, { error: "Confirm possible duplicate delivery or execution." });
+      const result = await messenger.sendAgain(resend[1], body.idempotencyKey);
+      return reply(result.unavailable ? 503 : 200, result.unavailable ? { error: result.reason } : result);
+    }
+    const exchange = /^\/api\/v1\/messaging\/exchanges\/(m-[0-9a-f]{12})\/(stop|extend)$/.exec(path);
+    if (exchange && method === "POST") {
+      const ok = exchange[2] === "stop" ? messenger.stopExchange(exchange[1]) : messenger.extendExchange(exchange[1], (await deps.readBody(req))?.more);
+      return reply(ok ? 200 : 409, ok ? { ok } : { error: "The exchange cannot be changed." });
+    }
+  }
 
   if (path === "/api/v1/messaging/access") {
     if (method === "GET") return reply(200, { revocations: access.list() });

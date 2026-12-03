@@ -104,7 +104,7 @@ export interface Delivery {
   /** How this client names Agent Connector's send_message tool, for the reply line (§7.10); default "send_message". */
   replyTool?: string;
   /** For a delivery that keeps prompt files: removes its copies of these messages' text (the user's purge, §7.9). */
-  purge?(messageIds: string[]): void;
+  purge?(sessionId: string, messageId: string): void;
 }
 
 /**

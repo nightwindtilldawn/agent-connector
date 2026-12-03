@@ -1056,3 +1056,29 @@ button.stats-row:hover .stats-bar { background: var(--panel); }
 .signin-error { color: #c4372d; }
 :root[data-theme="dark"] .signin-error { color: #ff8a80; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .signin-error { color: #ff8a80; } }
+
+.message-page { overflow: auto; min-height: 0; }
+.message-page h2 { margin: 0 0 12px; font-size: 17px; }
+.journal-card, .transcript-message { margin: 0 0 8px; overflow-wrap: anywhere; }
+.journal-card, .transcript-message { border-left-color: var(--line); box-shadow: none; }
+.held-messages { max-height: 45%; overflow: auto; }
+.journal-card summary, .transcript-message summary, .messaging-settings summary { cursor: pointer; padding: 5px 0; }
+.journal-card .message-preview { color: var(--text); }
+.journal-card summary, .transcript-message summary { font-size: 12px; color: var(--muted); }
+.delivery-state { margin-left: auto; text-transform: capitalize; }
+.message-facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; font-size: 12px; }
+.message-facts dt { color: var(--muted); }
+.message-facts dd { margin: 0; }
+.message-actions, .messaging-settings form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0; }
+.message-actions input, .messaging-settings input[type=number] { width: 6em; }
+.message-confirm { padding: 6px 10px; background: var(--code); border-radius: 5px; }
+.messaging-settings { margin: 0; padding: 0; border: 0; min-width: 0; }
+.messaging-settings details { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.messaging-settings summary { font-weight: 600; }
+.messaging-settings form { align-items: end; }
+.messaging-settings form .set-row { width: 100%; }
+.messaging-settings form label:not(.set-row) { display: grid; gap: 3px; }
+.messaging-settings .set-row { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.messaging-settings button, .journal-card button, .messaging-settings select, .messaging-settings input:not([type=checkbox]), .message-actions input { color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; font: inherit; }
+.messaging-settings button, .journal-card button { cursor: pointer; }
+.messaging-settings button:disabled, .journal-card button:disabled { opacity: .55; }

@@ -65,6 +65,7 @@ setInterval(() => {
 }, GRANT_SWEEP_MS).unref();
 let agentKey = ensureAgentKey(config.dataDir);
 const messaging = {
+  policy,
   grants,
   access,
   bindLimiter,
@@ -160,6 +161,7 @@ function begin() {
   setInterval(() => engine.poll(), config.pollMs);
   // The delivery follower: settles messages from the recipients' own evidence; at start it reconciles
   // whatever a previous run left unsettled, never resending (docs/stage-7-design.md §7.6).
+  messenger.retryCleanup();
   const followed = messenger.follow();
   if (followed) console.log(`[messages] reconciled ${followed} message(s) left from before`);
   setInterval(() => messenger.follow(), 3000).unref();

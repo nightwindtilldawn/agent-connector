@@ -316,6 +316,8 @@ export function TopBar({
   onOpenSettings,
   onOpenStats,
   statsOpen = false,
+  onOpenMessages,
+  messagesOpen = false,
 }: {
   quotas: QuotaReading[];
   today: Summary | null;
@@ -327,6 +329,8 @@ export function TopBar({
   /** Opens the Statistics page in place of the conversation. */
   onOpenStats?: () => void;
   statsOpen?: boolean;
+  onOpenMessages?: () => void;
+  messagesOpen?: boolean;
 }) {
   // In the app this bar is the window's title bar (titlebar.ts): Windows' controls sit at its right end.
   const titleBar = useTitleBar();
@@ -354,6 +358,20 @@ export function TopBar({
     <header className={`topbar${titleBar ? " titlebar" : ""}`}>
       <div className="topbar-left">
         <span className="brand">Agent Connector</span>
+        {onOpenMessages && (
+          <button
+            className={`icon-button${messagesOpen ? " on" : ""}`}
+            aria-label="Messages"
+            title="Messages"
+            aria-pressed={messagesOpen}
+            onClick={onOpenMessages}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 4h18v13H9l-6 4z" />
+              <path d="M7 9h10M7 12h7" />
+            </svg>
+          </button>
+        )}
         {onOpenStats && (
           <button className={`icon-button${statsOpen ? " on" : ""}`} onClick={onOpenStats} aria-label="Statistics" aria-pressed={statsOpen} title="Statistics">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">

@@ -125,6 +125,24 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 5,
+    description: "Retryable local message cleanup",
+    up(db) {
+      db.exec(`CREATE TABLE message_purge_cleanup (
+        message_id TEXT PRIMARY KEY,
+        agent TEXT NOT NULL,
+        session_id TEXT NOT NULL
+      )`);
+    },
+  },
+  {
+    version: 6,
+    description: "Retain the admitting integration for workbench resend authorization",
+    up(db) {
+      db.exec("ALTER TABLE agent_messages ADD COLUMN origin_integration TEXT");
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

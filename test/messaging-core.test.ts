@@ -58,7 +58,7 @@ function fakeAgent(
       return state.next === "refused" ? { state: "refused", reason: "no" } : { state: "uncertain", reason: "maybe" };
     },
     observe: (_s, m) => evidence.get(m.id) ?? "pending",
-    purge: (ids) => purged.push(...ids),
+    purge: (_session, id) => purged.push(id),
   };
   const info = (sessionId: string) => ({ agent: id, sessionId, title: `${id} ${sessionId}`, workspace: sessions[sessionId] ?? null });
   const integration: AgentIntegration = {
@@ -517,6 +517,91 @@ test("acceptance: idempotency across availability and authorization changes: the
   assert.equal((await t.send(A1, toB1, "hi", { key: "three" })).state, "queued");
 });
 
+test("Send Again links a new message, rechecks access and spends budget once per explicit action", async () => {
+  const t = setup({ exchangeBudget: 2 });
+  t.alpha.integration.tools = ["send_message"];
+  t.beta.state.next = "uncertain";
+  const original = await t.send(A1, toB2, "retained words");
+  const id = original.id!;
+  const first = await t.messenger.sendAgain(id, "gesture-one");
+  assert.notEqual(first.id, id);
+  assert.equal(first.state, "uncertain");
+  assert.equal(t.messenger.journal.get(first.id!)?.resendOf, id);
+  assert.equal(t.messenger.journal.get(first.id!)?.exchangeId, id);
+  assert.equal(t.messenger.exchanges.get(id)?.used, 2);
+  assert.deepEqual(await t.messenger.sendAgain(id, "gesture-one"), first);
+  assert.match((await t.messenger.sendAgain(id, "gesture-two")).reason!, /used|budget/);
+  t.messenger.extendExchange(id, 2);
+  t.access.revoke({ kind: "session", agent: "alpha", sessionId: "a1" }, "user");
+  assert.equal((await t.messenger.sendAgain(id, "revoked")).state, "denied");
+  t.access.restore({ kind: "session", agent: "alpha", sessionId: "a1" });
+  t.alpha.integration.tools = [];
+  assert.equal((await t.messenger.sendAgain(id, "no-tool")).state, "denied");
+  t.messenger.purge();
+  assert.equal((await t.messenger.sendAgain(id, "purged")).state, "denied");
+  assert.equal(t.beta.dispatched.length, 2);
+  assert.ok(t.messenger.audit.recent().some((e) => e.action === "send-again" && e.actor.kind === "user"));
+});
+
+test("Send Again checks the original sender's current session and workspace", async () => {
+  const t = setup();
+  t.alpha.integration.tools = ["send_message"];
+  t.beta.state.next = "uncertain";
+  const m = await t.send(A1, toB2, "review request");
+  t.alpha.integration.sessions!.eligibility = () => ({ ok: false, reason: "Session closed." });
+  assert.equal((await t.messenger.sendAgain(m.id!, "closed")).state, "denied");
+  t.alpha.integration.sessions!.eligibility = () => ({ ok: true, session: { agent: "alpha", sessionId: "a1", workspace: LOOSE, title: "Moved" } });
+  assert.equal((await t.messenger.sendAgain(m.id!, "moved")).state, "denied");
+  assert.equal(t.beta.dispatched.length, 1);
+});
+
+test("resend and held release honor the relay integration that admitted the original send", async () => {
+  const relay = fakeAgent("bridge", { a1: P1 });
+  relay.integration.tools = ["send_message"];
+  const t = setup({}, [relay.integration]);
+  t.alpha.integration.tools = ["send_message"];
+  t.beta.state.next = "uncertain";
+  const original = await t.messenger.send({
+    from: A1,
+    to: toB2,
+    presenter: "alpha:a1",
+    originIntegration: "bridge",
+    idempotencyKey: "via-bridge",
+    text: "original",
+  });
+  const id = original.id!;
+  assert.equal(t.messenger.journal.get(id)?.originIntegration, "bridge");
+  t.access.revoke({ kind: "integration", integration: "bridge" }, "revoked");
+  assert.equal((await t.messenger.sendAgain(id, "revoked")).state, "denied");
+  t.access.restore({ kind: "integration", integration: "bridge" });
+  relay.integration.tools = [];
+  assert.equal((await t.messenger.sendAgain(id, "unlisted")).state, "denied");
+  relay.integration.tools = ["send_message"];
+  t.setPolicy({ firstContactApproval: true });
+  const held = await t.messenger.sendAgain(id, "hold");
+  assert.equal(held.state, "held");
+  t.access.revoke({ kind: "integration", integration: "bridge" }, "revoked");
+  assert.equal((await t.messenger.approve(held.id!)).state, "denied");
+  t.db.prepare("UPDATE agent_messages SET origin_integration=NULL WHERE id=?").run(id);
+  assert.match((await t.messenger.sendAgain(id, "legacy")).reason!, /older message/);
+  assert.equal(t.beta.dispatched.length, 1);
+});
+
+test("purge during resend eligibility cannot resurrect the original text", async () => {
+  const t = setup();
+  t.alpha.integration.tools = ["send_message"];
+  t.beta.state.next = "uncertain";
+  const original = await t.send(A1, toB2, "temporary");
+  const eligibility = t.beta.integration.sessions!.eligibility;
+  t.beta.integration.sessions!.eligibility = (s) => {
+    t.messenger.purge();
+    return eligibility(s);
+  };
+  assert.equal((await t.messenger.sendAgain(original.id!, "gesture")).state, "denied");
+  assert.equal(t.beta.dispatched.length, 1);
+  assert.ok(t.messenger.journal.recent().every((m) => m.text === null));
+});
+
 // ---- retention, purge, adapters ----
 
 test("acceptance: retention clears text after content retention and rows after metadata retention", async () => {
@@ -545,10 +630,41 @@ test("acceptance: purge removes text from the journal and each channel; held mes
   assert.equal(cleared, 2);
   assert.equal(t.messenger.journal.get(sent.id!)!.text, null);
   assert.equal(t.messenger.journal.get(held.id!)!.state, "denied");
-  assert.deepEqual(t.beta.purged.sort(), [sent.id, held.id].sort());
+  assert.deepEqual(t.beta.purged, [sent.id], "the held message was never dispatched");
   assert.equal(t.messenger.journal.recent().length, 2, "metadata stays until its retention");
   assert.equal((await t.messenger.approve(held.id!)).state, "denied");
   assert.ok(!JSON.stringify(t.messenger.audit.recent()).includes("secret"));
+});
+
+test("a partial purge retains cleanup work across restart and preserves a confirmed delivery", async () => {
+  const t = setup();
+  const sent = await t.send(A1, toB2, "private text", { key: "once" });
+  t.deliver(t.beta, sent.id!);
+  t.db.prepare("UPDATE agent_messages SET accepted_at = NULL WHERE id = ?").run(sent.id!); // pre-schema-4 receipt
+  const delivery = t.beta.integration.delivery!;
+  const cleanup = delivery.purge!;
+  delivery.purge = () => {
+    throw new Error("a channel file is locked");
+  };
+  assert.deepEqual(t.messenger.purge(), { cleared: 1, pending: 1 });
+  assert.equal(t.messenger.journal.get(sent.id!)!.state, "observed");
+  assert.equal(t.messenger.journal.get(sent.id!)!.text, null);
+  assert.equal(t.messenger.audit.recent()[0].outcome, "partial");
+  const retry = await t.send(A1, toB2, "private text", { key: "once" });
+  assert.equal(retry.id, sent.id);
+  assert.equal(t.beta.dispatched.length, 1);
+  assert.equal(t.messenger.journal.get(sent.id!)!.text, null);
+  delivery.purge = cleanup;
+  // Normal retention may remove even the journal metadata before the adapter recovers.
+  assert.equal(t.messenger.retain(Date.now() + 100 * DAY).removed, 1);
+  const restarted = new Messenger(t.db, t.integrations, { projects: t.projects, access: t.access });
+  assert.equal(restarted.cleanupPending(), 1);
+  const fresh = await t.send(A1, toB2, "newer content");
+  assert.equal(restarted.retryCleanup(), 0);
+  assert.equal(restarted.journal.get(fresh.id!)?.text, "newer content");
+  assert.deepEqual(t.beta.purged, [sent.id]);
+  assert.equal(restarted.retryCleanup(), 0);
+  assert.equal(t.beta.dispatched.length, 2);
 });
 
 test("acceptance: a new adapter without core changes: a test-only integration lists, receives and sends", async () => {

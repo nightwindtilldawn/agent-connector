@@ -24,6 +24,7 @@ import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 import { UpdateNotice } from "./UpdateNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
+import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
@@ -44,17 +45,18 @@ function linkedKey() {
 }
 
 /** The Statistics page is open (?view=stats), in place of a conversation. */
-function linkedStats() {
-  return new URL(window.location.href).searchParams.get("view") === "stats";
+function linkedView() {
+  const view = new URL(window.location.href).searchParams.get("view");
+  return view === "messages" || view === "stats" ? view : null;
 }
 
 export function App() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [today, setToday] = useState<Summary | null>(null);
   const [selected, setSelected] = useState(linkedKey);
-  const [statsOpen, setStatsOpen] = useState(linkedStats);
+  const [view, setView] = useState(linkedView);
   const select = useCallback((key: string | null, replace = false) => {
-    if (key !== linkedKey() || linkedStats()) {
+    if (key !== linkedKey() || linkedView()) {
       const url = new URL(window.location.href);
       if (key) url.searchParams.set("session", key);
       else url.searchParams.delete("session");
@@ -62,30 +64,30 @@ export function App() {
       if (replace) window.history.replaceState(window.history.state, "", url);
       else window.history.pushState(null, "", url);
     }
-    setStatsOpen(false);
+    setView(null);
     setSelected(key);
   }, []);
   // The sidebar's own pick when the page opens (`replace`) doesn't take over an open Statistics page; a click does.
   const selectFromSidebar = useCallback(
     (key: string | null, replace = false) => {
-      if (replace && linkedStats()) return;
+      if (replace && linkedView()) return;
       select(key, replace);
     },
     [select],
   );
-  const openStats = useCallback(() => {
-    if (linkedStats()) return;
+  const openView = useCallback((next: "messages" | "stats") => {
+    if (linkedView() === next) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
-    url.searchParams.set("view", "stats");
+    url.searchParams.set("view", next);
     window.history.pushState(null, "", url);
     setSelected(null);
-    setStatsOpen(true);
+    setView(next);
   }, []);
   useEffect(() => {
     const onPop = () => {
       setSelected(linkedKey());
-      setStatsOpen(linkedStats());
+      setView(linkedView());
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -212,8 +214,10 @@ export function App() {
         onJumpToWaiting={jumpToWaiting}
         hooks={hooks}
         onOpenSettings={openSettings}
-        onOpenStats={openStats}
-        statsOpen={statsOpen}
+        onOpenStats={() => openView("stats")}
+        statsOpen={view === "stats"}
+        onOpenMessages={() => openView("messages")}
+        messagesOpen={view === "messages"}
       />
       <SettingsDialog
         open={settingsOpen}
@@ -243,7 +247,7 @@ export function App() {
               <HeldMessageCard
                 key={m.id}
                 message={m}
-                onRefused={(reason) => setRefused((r) => [...r.filter((x) => x.message.id !== m.id), { message: m, reason }])}
+                onRefused={(reason) => setRefused((r) => [...r.filter((x) => x.message.id !== m.id), { message: { ...m, text: null }, reason }])}
               />
             ))}
             {shownRefused.map((r) => (
@@ -256,7 +260,9 @@ export function App() {
             ))}
           </div>
         )}
-        {statsOpen ? (
+        {view === "messages" ? (
+          <MessagesPage changes={changes} approvals={held.map((m) => m.id)} />
+        ) : view === "stats" ? (
           <StatsPage changes={changes} onOpen={(key) => select(key)} />
         ) : current ? (
           <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />

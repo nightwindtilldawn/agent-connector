@@ -52,11 +52,14 @@ test("a session checks in, takes words left for it once, and says when it ends",
   assert.equal(host.prompted[0].mode, "queue");
   assert.equal(host.prompted[0].sessionId, "session-1");
   assert.equal(channel.status("session-1", left.id)!.state, "started");
+  const receipt = (id: string) => JSON.parse(readFileSync(join(dir, "prompts", "session-1", id + ".json"), "utf8"));
+  assert.equal(receipt(left.id).text, undefined);
 
   const no = channel.leave("session-1", "no") as { id: string };
   p.tick();
   await settle();
   assert.deepEqual(channel.status("session-1", no.id), { id: no.id, state: "refused", reason: "busy" });
+  assert.equal(receipt(no.id).text, undefined);
 
   p.stop();
   assert.equal(channel.reachable().size, 0);

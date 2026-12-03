@@ -56,12 +56,15 @@ export function useTheme() {
   return [theme, setTheme] as const;
 }
 
-export type SettingsSection = "general" | "conversations" | "notifications" | "agents";
+import { MessagingSettings } from "./MessagingSettings.tsx";
+
+export type SettingsSection = "messaging" | "general" | "conversations" | "notifications" | "agents";
 const SECTIONS: Array<[SettingsSection, string]> = [
   ["general", "General"],
   ["conversations", "Conversations"],
   ["notifications", "Notifications"],
   ["agents", "Agents"],
+  ["messaging", "Messaging"],
 ];
 
 export function SettingsDialog({
@@ -95,9 +98,9 @@ export function SettingsDialog({
         onClose();
       } else if (e.key === "Tab" && dialog.current) {
         // Keep Tab inside the dialog.
-        const items = [...dialog.current.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), summary, [tabindex='0']")].filter(
-          (el) => el.offsetParent !== null,
-        );
+        const items = [
+          ...dialog.current.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex='0']"),
+        ].filter((el) => el.offsetParent !== null);
         if (!items.length) return;
         const first = items[0];
         const last = items[items.length - 1];
@@ -169,6 +172,7 @@ export function SettingsDialog({
             {section === "general" && <General theme={theme} setTheme={setTheme} />}
             {section === "conversations" && <Conversations />}
             {section === "notifications" && <Notifications />}
+            {section === "messaging" && <MessagingSettings />}
             {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} />}
           </div>
         </div>

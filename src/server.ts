@@ -32,6 +32,7 @@ import { antigravityDb } from "./agents/antigravity.ts";
 import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
+import type { PolicyStore } from "./messaging/policy.ts";
 import { handleMessagingWorkbench } from "./messaging/workbench-api.ts";
 import { turnChangesOf } from "./turn-changes.ts";
 import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.ts";
@@ -142,7 +143,7 @@ export interface ServerOptions {
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
-  messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & { resetAgentKey?: () => void };
+  messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & { resetAgentKey?: () => void; policy?: PolicyStore };
   /** The workbench key; by default the one in the data folder (created when there's none). */
   workbenchKey?: string;
   /** This run's id (tests pass a known one; otherwise random). */
@@ -178,7 +179,7 @@ export function startServer({
   };
   // The workbench's credential, and the hook's: separate, so a hook (run inside every agent) holds no workbench power.
   // `instance`, this run's id: public (server.json, /api/v1/engine), random, never repeated; the app's bearer is bound to it.
-  const auth = new WorkbenchAuth({ key: workbenchKey ?? ensureWorkbenchKey(dataDir), port, instance });
+  const auth = new WorkbenchAuth({ key: workbenchKey ?? ensureWorkbenchKey(dataDir), port, instance, dataDir });
   const hookKey = randomBytes(24).toString("hex");
   // Which running sessions the workbench can stop: asked of each agent's integration, never decided here.
   const withStops = (sessions: SessionView[]) =>
@@ -197,11 +198,12 @@ export function startServer({
   engine.on("change", notify);
   requests.on("change", notify);
   // Typed lifecycle events (message-event/1) for subscribers that react to them; existing views keep `change`.
-  messaging?.messenger.on("message", (event) => {
+  const domainEvent = (event: unknown) => {
     const data = JSON.stringify(event);
     for (const res of streams) res.write(`event: domain\ndata: ${data}\n\n`);
     notify();
-  });
+  };
+  for (const name of ["message", "exchange", "policy"]) messaging?.messenger.on(name, domainEvent);
   quotas?.on("change", notify);
   // Grok Bot's cache is read directly, not by the engine: say when it changes.
   let botSig: string | undefined;
@@ -301,7 +303,17 @@ export function startServer({
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
           // Agent access, projects, directions and pairs: the workbench's only (milestone 2).
-          if (messaging && (await handleMessagingWorkbench(req, res, path, method, { ...messaging, readBody, json }))) return;
+          if (path === "/api/v1/messaging/sign-out-browsers" && method === "POST") {
+            if ((await readBody(req))?.confirmed !== true) return json(res, 400, { error: "Confirm signing out browsers." });
+            auth.signOutBrowsers();
+            messaging?.messenger.audit.record({ kind: "user" }, "sign-out-browsers", null, "signed-out", null);
+            for (const stream of streams) stream.end();
+            return json(res, 200, { signedOut: true });
+          }
+          if (messaging && (await handleMessagingWorkbench(req, res, path, method, { ...messaging, readBody, json }))) {
+            if (method === "POST") notify();
+            return;
+          }
         }
       }
 
