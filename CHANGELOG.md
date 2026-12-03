@@ -63,6 +63,41 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
 
+### Changed
+
+- **Settings redesigned, mainly Messaging** (UI only: same settings, routes, rules and saving behaviour).
+  - **The dialog:** a fixed header, a content area that scrolls on its own, and a refined sidebar marking the
+    open section.
+  - **Messaging overview:** the two main switches, Agent messaging and Require first-contact approval, act at
+    once, each with a short description. Below them, rows open subpages and summarize what's in each:
+    Permissions (projects and directions, session pairs, agent access), Limits, and Data & privacy. A subpage
+    has a back button and its place in the header ("Messaging / Session pairs").
+  - **Policy numbers** are grouped by purpose: communication limits, approval, message size, retention. Each
+    has its unit, its allowed range and the problem shown at the field. They stay drafts until **Save
+    changes**; **Discard** goes back. A footer that stays in view shows unsaved, saving, saved or the error,
+    and nothing leaves the page with unsaved changes until you save or discard them: not the back button, another
+    section, Escape, ✕ or a click outside Settings.
+  - **Keyboard:** opening a subpage moves the focus to its title (announced, without a focus ring: it isn't a
+    control); going back returns it to the row you opened.
+  - **Session pairs and agent access** show each session's agent mark, agent name and title from the workbench's
+    session list, not its id. Sessions that are closed, hidden or no longer listed keep their records, marked
+    Closed or Not found. The full ids are under Details, with copy buttons. Both lists have search and an agent
+    filter that works for any agent, known or future.
+  - **Revoking** access opens a form: one session or every session of an agent, an optional reason, and what it
+    does, before you confirm. Remove, revoke, restore, reset and purge each ask in place first; a row's question
+    opens on its own line under the record.
+  - **Signed-in browsers** (sign out every paired browser) moved to General → Security: it isn't about
+    messaging.
+  - **Colours from the new theme spec** (`docs/ui-color-theme-spec.md`, proposed v1.0). Its roles are defined
+    once per theme in the existing Light / Dark / System setup and used throughout Settings:
+    - one blue accent for selection, switches and the primary button;
+    - amber for warnings, red for destructive actions and errors, each with a text cue;
+    - visible boundaries on inputs and buttons;
+    - a high-contrast fallback.
+
+    The other screens keep their colours until they move over. `test/theme-contrast.test.ts` checks that the
+    stylesheet matches the spec's values and that the pairs Settings draws meet WCAG 2.2 AA contrast.
+
 ### Fixed
 
 - **Codex replied in its own chat instead of to the sender** (milestone 4 live test). Codex has a built-in
