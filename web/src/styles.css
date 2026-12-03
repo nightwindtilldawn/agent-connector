@@ -487,12 +487,18 @@ span.attention-chip { cursor: default; }
 .modal.settings { width: min(880px, calc(100vw - 32px)); height: min(700px, calc(100vh - 12vh - 16px)); max-height: none; padding: 0; overflow: hidden; display: grid; grid-template-columns: 196px minmax(0, 1fr); }
 .settings-nav { border-right: 1px solid var(--color-border-subtle); padding: 14px 8px; display: flex; flex-direction: column; gap: 10px; background: var(--color-bg-sidebar); min-width: 0; }
 .settings-nav h2 { margin: 0; padding: 4px 12px 6px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
-.settings-nav [role=tablist] { display: flex; flex-direction: column; gap: 2px; }
-.settings-nav [role=tab] { position: relative; text-align: left; border: 0; background: none; color: var(--color-fg-primary); font: inherit; font-size: 13px; height: 32px; padding: 0 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+.settings-nav [role=tablist] { position: relative; display: flex; flex-direction: column; gap: 2px; }
+.settings-nav [role=tab] { position: relative; z-index: 1; text-align: left; border: 0; background: none; color: var(--color-fg-primary); font: inherit; font-size: 13px; height: 32px; padding: 0 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .settings-nav [role=tab]:hover { background: var(--color-bg-hover); }
-.settings-nav [role=tab].on { background: var(--color-bg-selected); font-weight: 600; }
-.settings-nav [role=tab].on:hover { background: var(--color-bg-selected-hover); }
-.settings-nav [role=tab].on::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--color-accent-fill); }
+.settings-nav [role=tab].on { font-weight: 600; }
+.settings-nav [role=tab].on:hover { background: none; }
+/* The selected background and accent bar: one element under the tabs, moved by Settings.tsx (useNavIndicator)
+   to the selected tab's place; it shows once placed, so it never slides in from the top. */
+.settings-nav-indicator { position: absolute; top: 0; left: 0; z-index: 0; border-radius: 6px; background: var(--color-bg-selected); pointer-events: none; visibility: hidden; will-change: transform; transition: transform 220ms cubic-bezier(0.2, 0, 0, 1), width 220ms cubic-bezier(0.2, 0, 0, 1), height 220ms cubic-bezier(0.2, 0, 0, 1), background-color 120ms linear; }
+.settings-nav-indicator[data-ready] { visibility: visible; }
+.settings-nav-indicator::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--color-accent-fill); }
+.settings-nav [role=tablist]:has(> [role=tab].on:hover) > .settings-nav-indicator { background: var(--color-bg-selected-hover); }
+@media (prefers-reduced-motion: reduce) { .settings-nav-indicator { transition: none; } }
 .settings-nav [role=tab]:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
 .settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .settings-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 0 12px 0 28px; border-bottom: 1px solid var(--color-border-subtle); }
@@ -1522,6 +1528,7 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 /* Windows high contrast: system colours, and the selection and switch state shown by outline, not fill alone. */
 @media (forced-colors: active) {
   .settings-nav [role=tab].on { outline: 2px solid Highlight; outline-offset: -2px; }
+  .settings-nav-indicator { display: none; }
   .modal.settings .switch { border: 1px solid ButtonText; }
   .modal.settings .switch .knob { forced-color-adjust: none; background: ButtonText; }
   .modal.settings .switch.on .knob { background: Highlight; }

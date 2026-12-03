@@ -77,6 +77,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     changes**; **Discard** goes back. A footer that stays in view shows unsaved, saving, saved or the error,
     and nothing leaves the page with unsaved changes until you save or discard them: not the back button, another
     section, Escape, ✕ or a click outside Settings.
+  - **Sliding selection:** the sidebar's selected background and accent bar are one indicator that slides to
+    the chosen section (220 ms, no overshoot). A quick second choice turns it around from where it is; content
+    changes at once, without waiting for it. Its place comes from the tabs themselves, so resizing, scaling
+    and the narrow row layout put it in place without sliding; with reduced motion it doesn't animate.
   - **Keyboard:** opening a subpage moves the focus to its title (announced, without a focus ring: it isn't a
     control); going back returns it to the row you opened.
   - **Session pairs and agent access** show each session's agent mark, agent name and title from the workbench's

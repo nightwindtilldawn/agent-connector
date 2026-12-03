@@ -10,7 +10,7 @@
 // "Receive approval requests" where a switch exists, what it can do here, and
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
@@ -75,6 +75,62 @@ const SECTIONS: Array<[SettingsSection, string]> = [
   ["messaging", "Messaging"],
 ];
 
+/**
+ * The selected category's background and accent bar: one element that slides to the selected tab. Its place
+ * and size are read from the tab itself, so they follow the layout (fonts, scaling, the narrow row layout).
+ * A change of section moves it with a CSS transition, which picks up from wherever it is when a newer change
+ * comes; a change of layout (resizing, scaling) puts it in place at once. Nothing waits for it.
+ */
+function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefObject<HTMLSpanElement | null>, open: boolean, section: string) {
+  const placed = useRef(false);
+  const place = useCallback(
+    (animate: boolean) => {
+      const bar = indicator.current;
+      const tab = list.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]");
+      if (!bar || !tab) return;
+      // offset* are layout positions within the list, untouched by transforms (the dialog's, or the bar's own).
+      const style = `translate(${tab.offsetLeft}px, ${tab.offsetTop}px)`;
+      if (!animate || !placed.current) {
+        bar.style.transition = "none";
+        bar.style.transform = style;
+        bar.style.width = `${tab.offsetWidth}px`;
+        bar.style.height = `${tab.offsetHeight}px`;
+        void bar.offsetWidth; // apply the jump before the transition comes back
+        bar.style.transition = "";
+        placed.current = true;
+        bar.dataset.ready = "";
+        return;
+      }
+      bar.style.transform = style;
+      bar.style.width = `${tab.offsetWidth}px`;
+      bar.style.height = `${tab.offsetHeight}px`;
+    },
+    [list, indicator],
+  );
+  useLayoutEffect(() => {
+    if (!open) {
+      placed.current = false;
+      return;
+    }
+    place(true);
+  }, [open, section, place]);
+  useEffect(() => {
+    if (!open || !list.current) return;
+    // The list resized (window, scaling, the narrow layout): jump. Only a tab resized (the selected one turns
+    // bold in the row layout): keep moving towards it.
+    const box = list.current;
+    let size = "";
+    const watch = new ResizeObserver(() => {
+      const now = `${box.clientWidth}x${box.clientHeight}`;
+      place(now === size);
+      size = now;
+    });
+    watch.observe(box);
+    for (const tab of box.querySelectorAll("[role=tab]")) watch.observe(tab);
+    return () => watch.disconnect();
+  }, [open, place, list]);
+}
+
 export function SettingsDialog({
   open,
   onClose,
@@ -97,6 +153,9 @@ export function SettingsDialog({
   const dialog = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const tabList = useRef<HTMLDivElement>(null);
+  const indicator = useRef<HTMLSpanElement>(null);
+  useNavIndicator(tabList, indicator, open, section);
   // A section's subpage (Messaging's Session pairs, …): its title and the way back, shown in the fixed header.
   const [sub, setSub] = useState<Subpage | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new section starts at its own top level
@@ -177,7 +236,8 @@ export function SettingsDialog({
       <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
         <nav className="settings-nav" aria-label="Settings categories">
           <h2 id="settings-title">Settings</h2>
-          <div role="tablist" aria-orientation="vertical" onKeyDown={navKeys}>
+          <div role="tablist" aria-orientation="vertical" onKeyDown={navKeys} ref={tabList}>
+            <span className="settings-nav-indicator" ref={indicator} aria-hidden="true" />
             {SECTIONS.map(([value, label]) => (
               <button
                 key={value}
