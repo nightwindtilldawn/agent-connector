@@ -77,13 +77,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     changes**; **Discard** goes back. A footer that stays in view shows unsaved, saving, saved or the error,
     and nothing leaves the page with unsaved changes until you save or discard them: not the back button, another
     section, Escape, ✕ or a click outside Settings.
-  - **Keyboard:** opening a subpage moves the focus to its title; going back returns it to the row you opened.
+  - **Keyboard:** opening a subpage moves the focus to its title (announced, without a focus ring: it isn't a
+    control); going back returns it to the row you opened.
   - **Session pairs and agent access** show each session's agent mark, agent name and title from the workbench's
     session list, not its id. Sessions that are closed, hidden or no longer listed keep their records, marked
     Closed or Not found. The full ids are under Details, with copy buttons. Both lists have search and an agent
     filter that works for any agent, known or future.
   - **Revoking** access opens a form: one session or every session of an agent, an optional reason, and what it
-    does, before you confirm. Remove, revoke, reset and purge each ask in place first.
+    does, before you confirm. Remove, revoke, restore, reset and purge each ask in place first; a row's question
+    opens on its own line under the record.
   - **Signed-in browsers** (sign out every paired browser) moved to General → Security: it isn't about
     messaging.
   - **Colours from the new theme spec** (`docs/ui-color-theme-spec.md`, proposed v1.0). Its roles are defined

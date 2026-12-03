@@ -336,16 +336,19 @@ export function AccessPage({ data, sessions, act, busy }: { data: PermissionData
                     </span>
                   )}
                 </span>
-                <button
-                  type="button"
-                  className="ms-button"
+                <Confirm
+                  label="Restore"
+                  question={
+                    r.who
+                      ? `Restore access for ${sessionTitle(r.who)}? It can use Agent Connector again at once.`
+                      : `Restore access for every ${providerName(r.agentId)} session? They can use Agent Connector again at once.`
+                  }
+                  confirmLabel="Restore access"
                   disabled={busy}
-                  onClick={() =>
+                  onConfirm={() =>
                     act("access", { action: "restore", ...(r.subject.kind === "session" ? { session: r.id } : { integration: r.id }) }, "Access restored.")
                   }
-                >
-                  Restore
-                </button>
+                />
               </div>
               <TechnicalDetails rows={[[r.who ? "Session" : "Agent", r.id]]} />
             </li>

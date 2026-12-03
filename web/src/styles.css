@@ -1362,8 +1362,9 @@ a.msg-session-name:hover, a.msg-session-name:focus-visible { color: var(--accent
 .settings-back:active { background: var(--color-bg-pressed); }
 .settings-back:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 .settings-sub-title { border-radius: 4px; }
-.settings-sub-title:focus { outline: none; }
-.settings-sub-title:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+/* The title takes the focus only so a screen reader announces the page; it isn't a control, so no ring
+   (Chromium shows one even after a mouse click, because the row that was clicked is gone). */
+.settings-sub-title:focus, .settings-sub-title:focus-visible { outline: none; }
 .settings-crumb-parent { flex: none; font-size: 13px; color: var(--color-fg-secondary); }
 .settings-crumb-sep { flex: none; color: var(--color-fg-muted); font-size: 13px; }
 .set-section { font-size: 11.5px; font-weight: 600; color: var(--color-fg-secondary); text-transform: uppercase; letter-spacing: .04em; margin: 26px 0 0; padding-bottom: 6px; border-bottom: 1px solid var(--color-border-subtle); }
@@ -1444,6 +1445,10 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .ms-item-block { display: block; }
 .ms-item-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .ms-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+/* A row's question opens on its own line under the record, so the record keeps its width. */
+:is(.ms-item, .ms-item-row):has(> .ms-confirm) { flex-wrap: wrap; row-gap: 8px; }
+:is(.ms-item, .ms-item-row) > .ms-confirm { flex: 1 0 100%; }
+:is(.ms-item, .ms-item-row) > .ms-confirm .ms-confirm-text { margin-right: auto; }
 .ms-path { font-size: 12px; color: var(--color-fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ms-route { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; font-weight: 600; }
 .ms-route > span:not(.ms-arrow) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
