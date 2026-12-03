@@ -799,8 +799,9 @@ its proxy presents the engine's origin for that page only. Resetting: delete `wo
 engine (a Settings button, "sign out all browsers", comes with milestone 6's access controls).
 
 **Upgrading.** The new app can't use an engine started before this change: stop that engine once (quit the old app,
-or end its `node` process). Hooks keep working against it until then (they send its old token when
-`server.json` has no hook key; removed before the release).
+or end its `node` process). Hooks send only the hook key: against such an engine
+they leave without an answer, and the agent asks in its own terminal (the old-token fallback was removed in
+milestone 7's preparation).
 
 **Independent security review (2026-12-02).** A separate reviewer, with no part in writing the code, examined
 `0dcc175` adversarially (path tricks, credential climbing, cross-site requests, the app's header injection,
@@ -980,7 +981,7 @@ machine; committed / merged = in git on a branch / on `main`):
 | 5. Registry refactor | **Implemented** on `stage7-m5`. Independent Codex and Claude Code reviews found no blockers. The ongoing Claude Code session received the live review request and answered in its own chat. Its loaded tool set lacked `send_message`, so the user relayed the answer. After review fixes, all 253 tests and the web build passed. The session view matched the running workbench on 60 sessions across six integrations. The installed Codex app-server accepted a workbench reply to a disposable thread. DeepSeek and Antigravity were included in the live session comparison. Their reply delivery was exercised with plugin and sidecar fixtures only. |
 | *Grok CLI* (Codex, alongside) | whoami-only foundation **merged** (PR #37, `21b37a5`): identity resolver, opt-in HTTPS relay, installer. Grok declares only `whoami`; its **sender phase** (declare the messaging tools, three live checks) is pending. [grok-cli-integration.md](grok-cli-integration.md) |
 | 6. Workbench and Settings | not started |
-| 7. Acceptance tests, docs and release | not started |
+| 7. Acceptance tests, docs and release | **preparation** on `stage7-m7`: every §12 case mapped to its evidence ([stage-7-acceptance.md](stage-7-acceptance.md)), two gaps closed with independent tests, the hook's old-token fallback removed. Final acceptance runs on the integrated code after milestone 6 merges, with the live checks |
 
 1. **Harness verification: identity, one delivery, restart accounting (Claude Code and Codex).** The relay
    (SDK) with a `whoami` tool and a minimal bind; the minimal journal; `Delivery` with `observe` for both; one
@@ -1028,7 +1029,7 @@ machine; committed / merged = in git on a branch / on `main`):
    real app, light and dark.
 7. **Acceptance tests, docs and release.**
 
-**Required before the Stage 7 release**, beyond milestones 2–7: the hook's transitional old-token fallback removed (`hooks/claude-hook.mjs`); desktop-app sign-in and
+**Required before the Stage 7 release**, beyond milestones 2–7: the hook's transitional old-token fallback removed (`hooks/claude-hook.mjs`; done on `stage7-m7`); desktop-app sign-in and
 Open in browser checked live; the live acceptance test (§12) passed; README, CHANGELOG and these documents
 brought up to date.
 
@@ -1246,10 +1247,19 @@ before changing anything. All but the last were confirmed; each fix is proportio
 | Canonical identity: case-sensitive folders, overlapping roots | valid, and it changed the design: case-folding would merge `Foo` and `foo` | exact comparison of on-disk paths; deepest boundary wins; precedence written down; tested on the real file system (§7.3) |
 | The event stream's sign-in lifetime | confirmed: checked once at connect | documented, with milestone 6's requirement to close streams on revocation (§7.11) |
 
-**Ownership (the user's decision, 2026-12-02).** Claude Code owns the shared Stage 7 infrastructure (grant
-lifecycle, persistent revocation, per-call eligibility, identity contracts, canonical project identity,
-authorization); Codex owns the Grok integration, its HTTP transport, installation and Grok tests
-([grok-cli-integration.md](grok-cli-integration.md) §8). Codex's branch `codex/grok-sender` had built a durable
+**Responsibilities are assigned per task, not per provider** (the user's decision, 2026-12-03, replacing the
+2026-12-02 split by provider):
+- **The user** keeps final authority over the architecture and every merge.
+- **Codex:** milestone 6's implementation; the Grok integration, its HTTP transport, installation and Grok tests
+  ([grok-cli-integration.md](grok-cli-integration.md) §8). Grok's sender acceptance isn't part of the Stage 7
+  release gate unless the user agrees otherwise.
+- **Claude Code:** shared architecture coordination (the core contracts below), milestone 7's acceptance
+  preparation, and removing the hook's legacy credential fallback.
+- **Independent review** stays separate from implementation: whoever wrote a change doesn't review it.
+
+Earlier work by the same split: Claude Code built milestones 1–4's shared core (grant lifecycle, persistent
+revocation, per-call eligibility, identity contracts, canonical project identity, authorization); Codex built
+milestone 5 and the Grok foundation. Codex's branch `codex/grok-sender` had built a durable
 session denial (`session-access.ts`, a marker file per session) and wired it into the agent API; the core
 version replaces it with the same behaviour, ported as tests (denial outlasts grant loss and rebinding, other
 sessions unaffected, restore lifts it), plus integration-wide revocation and restarts. The generic return-channel
