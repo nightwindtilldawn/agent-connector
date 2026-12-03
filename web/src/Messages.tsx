@@ -47,6 +47,26 @@ function Mark({ p, size = 18 }: { p: Participant; size?: number }) {
   );
 }
 
+function SessionTitle({ p, title, open }: { p: Participant; title: string; open: (key: string) => void }) {
+  if (!("agent" in p)) return <span className="msg-session-name">{title}</span>;
+  const key = address(p);
+  return (
+    <a
+      className="msg-session-name"
+      href={"?session=" + encodeURIComponent(key)}
+      title={title}
+      aria-label={`Open ${agentName(p)} session ${title}`}
+      onClick={(e) => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        open(key);
+      }}
+    >
+      {title}
+    </a>
+  );
+}
+
 /** Visible names use sidebar aliases. Repeated titles get distinct labels in the list and filters. */
 export function messageSessionNames(people: Map<string, Participant>, sessions: Session[], aliases: Record<string, { name?: string }>) {
   const titles = new Map(sessions.map((s) => [s.key, s.title]));
@@ -78,6 +98,7 @@ export function MessagesPage({
   sessions,
   aliases,
   planLimits,
+  onOpenSession,
   onRefused,
   refusedNotices,
 }: {
@@ -85,15 +106,16 @@ export function MessagesPage({
   sessions: Session[];
   aliases: Record<string, { name?: string }>;
   planLimits: ReactNode;
+  onOpenSession: (key: string) => void;
   onRefused: (message: HeldMessage, reason: string) => void;
   refusedNotices: ReactNode;
 }) {
   const [rows, setRows] = useState<Entry[] | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
-  const [session, setSession] = useState("");
-  const [state, setState] = useState("");
+  const [selected, setSelected] = useState<string | null>(() => window.history.state?.messageList?.selected ?? null);
+  const [session, setSession] = useState<string>(() => window.history.state?.messageList?.session ?? "");
+  const [state, setState] = useState<string>(() => window.history.state?.messageList?.state ?? "");
   const [panel, setPanel] = useState<"details" | "limits">("details");
   useEffect(
     () =>
@@ -126,6 +148,10 @@ export function MessagesPage({
     if (session && address(m.from) !== session && address(m.to) !== session) setSession("");
     setSelected(m.id);
     setPanel("details");
+  };
+  const openSession = (key: string, messageId: string) => {
+    window.history.replaceState({ ...window.history.state, messageList: { selected: messageId, session, state } }, "");
+    onOpenSession(key);
   };
   const held = rows?.filter((m) => m.state === "held").length ?? 0;
   return (
@@ -202,20 +228,32 @@ export function MessagesPage({
               return (
                 <div key={m.id}>
                   {(!i || date.format(visible[i - 1].createdAt) !== day) && <h3 className="msg-date">{day === date.format(Date.now()) ? "Today" : day}</h3>}
-                  <button type="button" className="msg-row" aria-pressed={active?.id === m.id} onClick={() => pick(m)}>
-                    <span className="msg-route">
-                      <Mark p={m.from} />
-                      <strong title={name(m.from)}>{name(m.from)}</strong>
-                      <span className="msg-arrow" aria-label="to">
-                        →
-                      </span>
-                      <Mark p={m.to} />
-                      <span title={name(m.to)}>{name(m.to)}</span>
-                    </span>
+                  <div className="msg-row" data-selected={active?.id === m.id}>
+                    <button
+                      className="msg-row-pick"
+                      type="button"
+                      aria-pressed={active?.id === m.id}
+                      onClick={() => pick(m)}
+                      aria-label={`Message from ${name(m.from)} to ${name(m.to)}, ${clock.format(m.createdAt)}, ${labels[m.state]}. ${(m.text ?? "Content unavailable").slice(0, 110)}`}
+                    />
+                    <div className="msg-route">
+                      {[m.from, m.to].map((p, index) => (
+                        <div className="msg-endpoint" key={index}>
+                          {index === 1 && (
+                            <span className="msg-arrow" aria-label="to">
+                              →
+                            </span>
+                          )}
+                          <Mark p={p} />
+                          {"agent" in p && <small className="msg-agent-name">{agentName(p)}</small>}
+                          <SessionTitle p={p} title={name(p)} open={(key) => openSession(key, m.id)} />
+                        </div>
+                      ))}
+                    </div>
                     <time dateTime={new Date(m.createdAt).toISOString()}>{clock.format(m.createdAt)}</time>
                     <span className="msg-preview">{m.text?.trim() || "Content unavailable"}</span>
                     <Status state={m.state} />
-                  </button>
+                  </div>
                 </div>
               );
             })
@@ -236,6 +274,7 @@ export function MessagesPage({
           planLimits
         ) : active && rows ? (
           <MessageDetails
+            openSession={(key) => openSession(key, active.id)}
             ambiguous={ambiguous}
             onRefused={onRefused}
             notify={(msg) => setNotice(msg ? name(active.from) + " → " + name(active.to) + " · " + msg : "")}
@@ -263,7 +302,9 @@ function MessageDetails({
   notify,
   onRefused,
   ambiguous,
+  openSession,
 }: {
+  openSession: (key: string) => void;
   ambiguous: Set<string>;
   notify: (message: string) => void;
   onRefused: (message: HeldMessage, reason: string) => void;
@@ -277,6 +318,7 @@ function MessageDetails({
   const [busy, setBusy] = useState(false);
 
   const [more, setMore] = useState("1");
+  const [stopPrompt, setStopPrompt] = useState(false);
   const run = async (action: "approve" | "decline" | "stop" | "extend" | "resend") => {
     setBusy(true);
     notify("");
@@ -353,15 +395,13 @@ function MessageDetails({
                 <small>
                   {i === 0 ? "From" : "To"} · {agentName(p)}
                 </small>
-                <strong>{name(p)}</strong>
+                <SessionTitle p={p} title={name(p)} open={openSession} />
                 {ambiguous.has(address(p)) && <small className="msg-identity">{address(p)}</small>}
               </div>
             </div>
           ))}
         </div>
-        <p className="msg-body" tabIndex={m.text && m.text.length > 500 ? 0 : undefined}>
-          {m.text ?? "Content unavailable"}
-        </p>
+        <p className="msg-body">{m.text ?? "Content unavailable"}</p>
         <div className="msg-evidence">
           <Status state={m.state} />
           <time title={new Date(m.updatedAt).toLocaleString()}>Updated {clock.format(m.updatedAt)}</time>
@@ -377,7 +417,7 @@ function MessageDetails({
               <button disabled={busy} onClick={() => run("approve")}>
                 Allow
               </button>
-              <button disabled={busy} onClick={() => run("decline")}>
+              <button className="msg-danger" disabled={busy} onClick={() => run("decline")}>
                 Decline
               </button>
             </div>
@@ -430,22 +470,49 @@ function MessageDetails({
                 {additional.map((p) => (
                   <span key={address(p)}>
                     <Mark p={p} />
-                    {name(p)}
+                    <SessionTitle p={p} title={name(p)} open={openSession} />
                   </span>
                 ))}
               </div>
             )}
             {m.exchange.state !== "stopped" && (
-              <div className="msg-controls">
-                <label>
-                  Add <input type="number" aria-label="Additional agent sends" min={1} max={50} value={more} onChange={(e) => setMore(e.target.value)} />
-                </label>
-                <button disabled={busy || !Number.isInteger(Number(more)) || Number(more) < 1 || Number(more) > 50} onClick={() => run("extend")}>
-                  Extend
-                </button>
-                <button disabled={busy} onClick={() => run("stop")}>
-                  Stop exchange
-                </button>
+              <div className="msg-exchange-actions">
+                <form
+                  className="msg-controls msg-add-sends"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!busy) void run("extend");
+                  }}
+                >
+                  <input
+                    type="number"
+                    aria-label="Additional agent sends"
+                    required
+                    min={1}
+                    max={50}
+                    step={1}
+                    value={more}
+                    onChange={(e) => setMore(e.target.value)}
+                  />
+                  <button disabled={busy}>Add to budget</button>
+                </form>
+                {stopPrompt ? (
+                  <div className="msg-stop-confirm">
+                    <p className="msg-note">Stopping this exchange blocks future sends in it.</p>
+                    <div className="msg-controls">
+                      <button className="msg-danger" disabled={busy} onClick={() => run("stop")}>
+                        Confirm stop
+                      </button>
+                      <button disabled={busy} onClick={() => setStopPrompt(false)}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button className="msg-stop" disabled={busy} onClick={() => setStopPrompt(true)}>
+                    Stop exchange…
+                  </button>
+                )}
               </div>
             )}
           </>

@@ -247,6 +247,7 @@ export function App() {
 
       {view === "messages" ? (
         <MessagesPage
+          onOpenSession={select}
           changes={changes}
           sessions={sessions}
           aliases={arrangement.prefs.sessions}
