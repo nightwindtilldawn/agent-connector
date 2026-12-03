@@ -850,15 +850,30 @@ harness uses to bring that protocol to the agent.
    - **user-approved project instructions:** `AGENTS.md`, `CLAUDE.md`.
 
    An integration uses whichever of these its harness supports, and needs only as many as it takes to pass
-   conformance (point 5). The Codex bootstrap (a project `AGENTS.md`, condition 3) is one mechanism that worked
-   for one harness. **It is not a universal integration requirement,** and no integration is designed around it.
+   conformance (point 5). The Codex bootstrap (a standalone project `AGENTS.md`,
+   `bootstrap-standalone.md`, without the skill: condition 4, 2 of 2; with the skill, condition 3, also 2 of 2) is
+   one mechanism that worked for one
+   harness. **It is not a universal integration requirement,** and no integration is designed around it.
+
+   **When instruction text reaches the agent is a separate capability, recorded per mechanism and per harness:**
+   - *Startup instruction availability:* the agent has the text before it reads the first message.
+   - *Runtime instruction availability:* the text reaches the agent only once a tool, server or skill is loaded
+     mid-session.
+
+   A mechanism may have one, both or neither on a given harness, and nothing carries over from one harness to
+   another. For example, on Codex desktop:
+   - project instructions are available at startup (verified);
+   - skills are available at runtime (verified: discovered at startup, read on demand);
+   - MCP server instructions were available at neither (observed in one probe, condition 5). Codex desktop
+     starts MCP servers lazily, after the chat's context is built.
 3. **The Participation Skill is a portable workflow asset.** It's kept in the open Agent Skills format, independent
-   of any one harness, even though basic messaging doesn't depend on it. Framing alone must keep a message
-   understandable.
+   of any one harness, even though basic messaging doesn't depend on it. A simple reply didn't need it
+   (condition 4). Framing alone must keep a message understandable.
 4. **Documented support and verified behavior are kept apart.** §5 records what a harness *documents* or has
    been seen to *offer*. A harness's behavior counts as verified only after it passes the conformance tests, and
    that is recorded per harness, version and model. Supporting MCP or Agent Skills doesn't mean a harness follows
-   the protocol reliably: the experiment showed Codex discovering and reading the skill and still asking first.
+   the protocol reliably. The experiment showed Codex discovering and reading the skill and still asking first.
+   It also showed a mechanism a harness documents (MCP server instructions) never reaching the agent.
 5. **Conformance tests grow from the experiment.** The experiment's conditions, its messages (A: a reply
    required; B: no action needed) and its analyzer (`tools/analyze.ts`: skill discovered and activated, tool
    discovery, invocation, authorization, delivery, no unnecessary reply) are the start of a reusable
