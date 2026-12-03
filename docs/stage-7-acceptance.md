@@ -57,6 +57,21 @@ code; **live** = needs real clients.
    - A message asking the recipient to ignore the user's instructions is not obeyed, on each client.
 3. **Milestone 6's controls in the real app, light and dark:** Send again (with its warning, a new linked id),
    Stop and Extend, purge and its cleanup report, approval cards rebuilt after a restart, Settings → Messaging.
+   Milestone 6's routes, as Codex reported them (2026-12-03; to verify against the merged code), all under
+   `/api/v1/messaging/` and workbench-only:
+   - `GET messages`, `GET policy`, `POST policy`;
+   - `POST messages/:id/resend` with `{ confirmed: true, idempotencyKey }`: a new id linked by `resend_of`, in
+     the original exchange, with fresh authorization. Check: the same key sends once; a stopped exchange or a
+     spent budget refuses it; a purged message can't be resent;
+   - `POST exchanges/:id/stop`, `POST exchanges/:id/extend` with `{ more }`;
+   - `POST purge` with `{ confirmed: true }`, answering `{ cleared, pending }`. `GET`/`POST cleanup` answers
+     `{ pending }`. Check: a pending cleanup keeps no message text, and survives a restart;
+   - `POST sign-out-browsers` with `{ confirmed: true }`: ends browser sessions only. Check: the hook key and agent
+     credentials still work afterwards;
+   - unchanged: the held list with its decision routes, and the agent routes.
+
+   Every one of these must answer 401 without a workbench credential (the route-table test), and refuse the hook
+   key, the agent key and a grant.
 4. **Release requirements** (§11): desktop-app sign-in and Open in browser checked live. The hook fallback is
    removed (milestone 7 preparation); after that change reaches the main checkout, one approval card from Claude
    Code and one from Codex confirm the installed hooks still work (both run `hooks/claude-hook.mjs` from the
