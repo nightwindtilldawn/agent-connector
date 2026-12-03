@@ -47,7 +47,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     by default), each held within its bounds even when the file is edited by hand; changes outside the bounds
     are refused with the reason.
   - Ledger migration 4: exchanges, participants, the audit log, and when each message was accepted.
-- **Stage 7, milestone 4: the messaging tools** (in progress on `stage7-m4`; not yet checked live or reviewed).
+- **Stage 7, milestone 4: the messaging tools** (reviewed, checked live Claude Code → Codex → Claude Code, merged in PR #39). Codex replies through `send_message` with a participation bootstrap the user adds to the project's `AGENTS.md`; the template and the experiment behind it are in `experiments/participation-skill/`.
   - `list_sessions`: the sessions an agent may message (its own marked), each with whether it can receive now;
     no folders shown.
   - `send_message`: to a session from that list, or a reply by `reply_to` alone; with `require_reply` to ask for
