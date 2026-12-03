@@ -2,7 +2,7 @@ rollout: ~\.codex\archived_sessions\rollout-2026-12-02T19-26-24-01a2394b-95a8-70
 settings (observed, per turn): {"model":"gpt-6.2-astra","effort":"medium","approval":"on-request","sandbox":"workspace-write"}
 MCP namespace as Codex lists it (observed): "mcp__agent_connector":""
 skill discovered (listed among available skills, observed): false
-AGENTS.md bootstrap in context (observed): false
+AGENTS.md bootstrap in context (observed): absent
 
 m-292a253b90be:
   skill activated (a tool call opened its SKILL.md, observed): false

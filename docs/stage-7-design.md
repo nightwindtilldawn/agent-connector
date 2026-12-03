@@ -823,6 +823,63 @@ pid with another instance is refused, and the app won't use an engine whose inst
 `server.json`). The event stream's sign-in lifetime is documented above.
 
 
+### 7.12 Participation protocol and harness mechanisms
+
+*Architectural direction (user, 2026-12-02). Recorded only: Stage 7 builds no capability framework and no skill
+management for this.*
+
+**What this means.** Being reachable through MCP is not enough. A session that receives a framed message has to
+understand that the answer belongs to another agent, and how to send it. The milestone 4 experiment
+(`experiments/participation-skill/`) showed that a harness can understand the message and still answer in its own
+chat, or ask its user first. This section keeps the *protocol* an agent follows separate from the *mechanism* a
+harness uses to bring that protocol to the agent.
+
+1. **One provider-agnostic participation protocol.** It is what the engine defines and enforces:
+   - framing (§7.10);
+   - the tool contracts (§15, milestone 4): `list_sessions`, `send_message`, `reply_to`, `require_reply`;
+   - reply semantics: an answer written only in the agent's own chat doesn't reach the sender;
+   - the authority rules: the user's instructions and the harness's own permissions come first.
+
+   It names no harness.
+2. **Harness mechanisms are independent, optional capabilities of an integration.** Each is a way to make the
+   protocol available to an agent, and none is required of every integration:
+   - **MCP server instructions:** the relay's `instructions` and tool descriptions;
+   - **open-format Agent Skills:** `SKILL.md`;
+   - **native plugins:** Claude Code's plugin, DeepSeek's `ctx.systemPrompt.section`;
+   - **hooks:** for example `SessionStart` → `additionalContext`;
+   - **user-approved project instructions:** `AGENTS.md`, `CLAUDE.md`.
+
+   An integration uses whichever of these its harness supports, and needs only as many as it takes to pass
+   conformance (point 5). The Codex bootstrap (a project `AGENTS.md`, condition 3) is one mechanism that worked
+   for one harness. **It is not a universal integration requirement,** and no integration is designed around it.
+3. **The Participation Skill is a portable workflow asset.** It's kept in the open Agent Skills format, independent
+   of any one harness, even though basic messaging doesn't depend on it. Framing alone must keep a message
+   understandable.
+4. **Documented support and verified behavior are kept apart.** §5 records what a harness *documents* or has
+   been seen to *offer*. A harness's behavior counts as verified only after it passes the conformance tests, and
+   that is recorded per harness, version and model. Supporting MCP or Agent Skills doesn't mean a harness follows
+   the protocol reliably: the experiment showed Codex discovering and reading the skill and still asking first.
+5. **Conformance tests grow from the experiment.** The experiment's conditions, its messages (A: a reply
+   required; B: no action needed) and its analyzer (`tools/analyze.ts`: skill discovered and activated, tool
+   discovery, invocation, authorization, delivery, no unnecessary reply) are the start of a reusable
+   participation conformance suite for each new harness integration. They're kept, not discarded once milestone 4
+   ends. Reliability claims need repeated fresh-session trials, not one.
+6. **Instructions never grant authority.** Whichever mechanism carries the protocol, authorization stays in the
+   engine:
+   - tool authorization per integration (§15, milestone 4);
+   - grants and trust;
+   - projects and first-contact approval;
+   - exchange limits;
+   - revocation.
+
+   A bootstrap or skill only *communicates* authorization the user has given, such as standing reply
+   authorization. It never creates authorization, and nothing is written into project or global instructions
+   without the user's approval.
+
+**Now, and later.** Milestone 4 finishes its experiments (condition 4 and the repeats) with today's code. The
+per-integration mechanism choice and the conformance suite are built when a further harness is integrated, as
+the smallest step that integration needs. Not before.
+
 ## 8. Security guarantees of Stage 7
 
 The security and trust model (who is trusted how, credentials per audience, trust levels, what holds against a
@@ -903,7 +960,7 @@ machine; committed / merged = in git on a branch / on `main`):
 | 1. Harness verification | implemented, tested, **verified live**, merged (PR #33, `8201878`) |
 | 2. Agent API, binding and grants, credentials, projects, session view | **done**: workbench authentication, grant lifecycle and the approved limits, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, shared process evidence, canonical project identity, projects, directions, pairs and the session view. Implemented, tested, independently reviewed (its blocker and contract findings fixed, re-review clean), checked live (`whoami` from Claude Code and Codex after an app restart), merged (PR #34, `67bf3c7`) and released in **0.4.2** (2026-12-02) |
 | 3. Messaging core | **done**: implemented, tested (`test/messaging-core.test.ts`: the automated §12 core cases, review regressions, boundaries and privacy), independently reviewed in three rounds with every finding fixed, merged (PR #36, `87cace7`, 2026-12-02). Not released (Unreleased, for 0.5.0). Workbench routes for policy, exchanges and purge come with milestone 6 |
-| 4. Tools | implemented and tested on `stage7-m4` (`src/messaging/messaging-tools.ts`, framing, held-message routes and card); not yet checked live, reviewed or merged |
+| 4. Tools | implemented, reviewed (PR #39, no blockers) and checked live on `stage7-m4`: Claude Code → Codex → Claude Code, with first-contact approval, default-deny tool authorization, and no reply to a message that asks for none (`experiments/participation-skill/`). Codex replies through `send_message` only with the participation bootstrap below; not merged |
 | 5. Registry refactor | not started (the `interrupt` capability is already on the registry) |
 | 6. Workbench and Settings | not started |
 | 7. Acceptance tests, docs and release | not started |
@@ -1279,6 +1336,18 @@ Grok's G2 live tests call. Both tools need `routing` trust (§7.1) and reach the
   (the recipient client's name for `send_message`, from `src/relay/names.ts`, with `reply_to`), whether or not a
   reply was asked for, and that an answer written only in the recipient's own chat doesn't reach the sender (a
   live finding: Codex has a built-in `send_message` of its own). A message the user wrote has no reply line.
+- **Supported communication setup for milestone 4** (verified live, 2026-12-02). Claude Code and Codex reach the
+  tools through the relay; framing (§7.10) puts the reply line before the text. For Codex, replying through
+  `send_message` also needs the participation bootstrap in the project's `AGENTS.md`
+  (`experiments/participation-skill/bootstrap-standalone.md`): with it, fresh Codex chats replied 4 out of 4
+  (conditions 3 and 4, twice each); without it, Codex asked its user first. The bootstrap is added only with the
+  user's explicit approval, and only communicates authorization the user gave; the engine still decides every
+  reply. MCP server instructions didn't reach Codex desktop at all: it starts MCP servers lazily, after the chat's
+  context is built. **Startup instruction availability** (text an agent has before the first message) and
+  **runtime instruction availability** (text that arrives once a tool or server loads mid-session) are separate
+  capabilities of a harness, recorded per harness; neither is assumed from the other, nor from Codex's behaviour.
+  Claude Code received every reply framed and delivered; whether a Claude Code session *replies* through
+  `send_message` unprompted wasn't tested, so it isn't claimed.
 - First-contact approval, minimum for milestone 4: workbench routes `GET /api/v1/messages/held`, `POST
   /api/v1/messages/<id>/approve` and `/decline` (workbench credential only, default-deny), and a card on the
   workbench page for each held message (sender, recipient, the text, Allow / Decline). The full Messages view,
@@ -1295,6 +1364,17 @@ Grok's G2 live tests call. Both tools need `routing` trust (§7.1) and reach the
     and the principal's agent's integration declare it; an unregistered principal integration declares nothing.
     A refusal is a 403 for that call; it isn't "bind" and revokes nothing. `requiredTrust`, revocation
     (`AgentAccess`) and a relay's own exposure filter stay separate checks.
+
+**Future harness compatibility** (the user, 2026-12-02; direction only, recorded in
+[§7.12](#712-participation-protocol-and-harness-mechanisms)):
+- One provider-agnostic participation protocol, with harness-specific mechanisms that make it available. MCP server
+  instructions, Agent Skills, native plugins, hooks and user-approved project instructions are each optional.
+- The Codex `AGENTS.md` bootstrap isn't a universal requirement.
+- The Participation Skill stays a portable asset.
+- The experiment and its analyzer are the basis of future per-harness conformance tests.
+- Documented support is kept apart from verified behavior.
+- Authorization stays in the engine whatever the mechanism.
+- No capability framework or skill management is built now.
 
 ## 16. References
 

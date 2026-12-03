@@ -75,6 +75,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
+- **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
+  built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
+  agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The
+  participation experiment becomes the basis for conformance tests. The engine stays authoritative.
+
 - Grok CLI one-way sending through the shared M4 tools, pending live checks for delivery, reply refusal before budget reservation, and duplicate prevention on retry.
 
 - **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at

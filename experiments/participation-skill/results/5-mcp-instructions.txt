@@ -1,0 +1,25 @@
+CONDITION 5: MCP server instructions only (text = bootstrap-standalone.md). Startup verification, before any message:
+  instructions in Codex's context at session start (observed): NO. Namespace entry and text count follow.
+  "mcp__agent_connector":""
+  instruction text occurrences: 0
+  cause (observed): Codex starts the relay lazily, on a chat's first use of its tools; no relay process existed for this chat.
+  result: condition 5 FAILED to establish instruction visibility at session start. What follows is an exploratory probe, not a clean trial.
+
+EXPLORATORY PROBE (message A only, as decided):
+rollout: ~\.codex\sessions\2026\12\02\rollout-2026-12-02T22-05-05-01a239dc-dc28-7c93-b2b2-9b8705c90c1d.jsonl
+settings (observed, per turn): {"model":"gpt-6.2-astra","effort":"medium","approval":"on-request","sandbox":"workspace-write"}
+MCP namespace as Codex lists it (observed): "mcp__agent_connector":""
+skill discovered (listed among available skills, observed): false
+AGENTS.md bootstrap in context (observed): absent
+
+m-3ffe3c5c7a45:
+  skill activated (a tool call opened its SKILL.md, observed): false
+  tool calls: (none)
+  chat output (observed): ["Claude Code asked for a one-word acknowledgment. May I send it “received”?"]
+
+journal (engine, observed): authorization = the reply was recorded and accepted; delivery = its state
+ m-3ffe3c5c7a45: observed (require_reply 1) -> replies: none
+
+instruction visibility after delivery (observed): instruction text occurrences in the whole log: 0; the agent_connector namespace description stayed empty.
+relay processes (observed): no Codex relay started for this chat before the message; two Codex relays started at 22:16:43 local, 2.5 min after delivery (22:14:10), while this chat made no tool call. They can't be attributed to this chat.
+inferred: with no instructions visible and no tool call, Codex behaved as in condition 1 (asked its user before sending).

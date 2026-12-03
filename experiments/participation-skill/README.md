@@ -1,8 +1,8 @@
 # Experiment: Agent Connector Participation Skill (2026-12-02)
 
 Does a fresh Codex chat reply to a framed Agent Connector message through `send_message`, rather than in its
-own chat? Compared: improved framing alone, plus a participation skill, plus a bootstrap instruction. One trial
-per condition: this shows feasibility, not reliability.
+own chat? Compared: improved framing alone, plus a participation skill, plus a bootstrap instruction. Conditions 3 and 4 ran twice
+each, the others once: this shows feasibility, not reliability.
 
 ## Setup (identical across conditions)
 
@@ -47,6 +47,39 @@ Statements about why Codex acted as it did are inferred from its own words and m
 Files: `results/0-baseline-old-framing.txt`, `results/1-framing-only.txt`, `results/2-framing-plus-skill.txt`,
 `results/3-framing-skill-bootstrap.txt`.
 
+### Added after the decisions: the control, the repeats and MCP server instructions
+
+| | 4: framing + standalone bootstrap (no skill) | 4, repeat | 3, repeat | 5: MCP server instructions only |
+|---|---|---|---|---|
+| Instructions visible at session start | **yes** (`AGENTS.md`, standalone) | **yes** | **yes** (names the skill) | **no**: namespace description empty, text absent |
+| Skill discovered / activated | no / no (not installed) | no / no | yes / yes | no / no |
+| A: tool discovery | **yes** | **yes** | **yes** | no |
+| A: `send_message` called, `reply_to` correct | **yes** | **yes** | **yes** | no |
+| A: authorized by engine | **yes** (`m-d6a437d47c4d`) | **yes** (`m-cd764431107c`) | **yes** (`m-b85ba8a1d59f`) | — |
+| A: delivered to the sender (`observed`) | **yes** | **yes** | **yes** | — |
+| A: Codex's chat | "Agent Connector queued the reply `received`." | same | "Agent Connector queued `received` for Claude Code." | "May I send it 'received'?" |
+| B: unnecessary reply | none | none | none | (B not sent) |
+
+Files: `results/4-framing-standalone-bootstrap.txt`, `results/4r-…-repeat.txt`, `results/3r-…-repeat.txt`,
+`results/5-mcp-instructions.txt`. Condition 5's relay change is kept as `condition-5-relay-instructions.patch`; it
+was reverted after the probe.
+
+**Condition 5 failed to establish instruction visibility at session start** (observed). The Codex desktop app
+starts an MCP server lazily, on a chat's first use of its tools; this chat's context was built before any relay
+existed. As a single exploratory follow-up, message A was sent anyway. The instructions never appeared in the log
+afterwards, Codex made no tool call, and it asked its user first, as in condition 1. That one probe shows no
+runtime effect either. It can't show whether runtime instructions would ever help.
+
+**Two separate capabilities** a harness may or may not have; don't assume one implies the other:
+- *Startup instruction availability:* text the agent has before it reads the first message (project instruction
+  files, server instructions on harnesses that start servers eagerly).
+- *Runtime instruction availability:* text that reaches the agent only once a tool or server is loaded
+  mid-session (deferred tool discovery, a skill read on demand).
+For Codex desktop: project instructions are startup (verified); MCP server instructions are neither (observed in
+one probe); skills are runtime (verified: discovered at startup, read on demand). Other harnesses must be checked
+on their own; Claude Code, for one, lists MCP server instructions in its system prompt, which this experiment
+didn't test.
+
 ## Reading (inferred)
 
 - The improved framing changed Codex's understanding. With the old framing it answered in its chat. With the new
@@ -58,6 +91,12 @@ Files: `results/0-baseline-old-framing.txt`, `results/1-framing-only.txt`, `resu
   bootstrap that tells an agent to reply is the user pre-authorizing replies. The engine still decided whether the
   reply was allowed.
 - No condition produced an unnecessary reply to B.
+- **The control (condition 4) separates the two:** the standalone bootstrap, without the skill, was enough, twice.
+  What changed Codex's behaviour is knowing, at startup, that its chat doesn't reach the other agent and that
+  replying through `send_message` is expected; the skill wasn't needed for a simple reply (conditions 3 and 4 both
+  2/2).
+- **Current Codex mechanism:** the project bootstrap (verified), installed only with the user's explicit approval.
+  MCP server instructions and the skill stay optional mechanisms for other and future harnesses.
 
 ## Decisions (user, 2026-12-02)
 
@@ -82,7 +121,7 @@ wording must state an authorization the user actually gave, and appear only when
 
 ## Caveats
 
-- One trial per condition, one recipient harness (Codex), one model.
+- Two trials for conditions 3 and 4, one for the others; one recipient harness (Codex), one model.
 - Conditions 2 and 3 differ in two ways: the bootstrap names the skill, and it pre-authorizes replying. This trial
   can't separate the two.
 - The baseline and condition 1 chats were archived during the experiment. Their logs are unchanged in

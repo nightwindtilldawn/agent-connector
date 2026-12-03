@@ -29,7 +29,12 @@ console.log("MCP namespace as Codex lists it (observed):", mcp);
 const listed = lines.some((j) => j.payload?.type === "message" && j.payload.role !== "assistant" && JSON.stringify(j.payload.content ?? "").includes("agent-connector-participation:"))
   || /- agent-connector-participation:/.test(text);
 console.log("skill discovered (listed among available skills, observed):", listed);
-console.log("AGENTS.md bootstrap in context (observed):", /use the\s+`agent-connector-participation`\s+skill/i.test(text.replace(/\\n/g, " ")));
+// The bootstrap: an "## Agent Connector" section in the project instructions Codex loaded (<INSTRUCTIONS>), and
+// which variant: naming the skill (condition 3) or standalone (condition 4).
+const flat = text.replace(/\\n/g, " ");
+const section = flat.match(/<INSTRUCTIONS>[^<]*?## Agent Connector(.*?)<\/INSTRUCTIONS>/)?.[1];
+const variant = section === undefined ? "absent" : /agent-connector-participation/.test(section) ? "present, names the skill" : "present, standalone";
+console.log("AGENTS.md bootstrap in context (observed):", variant);
 for (const id of ids) {
   const at = lines.findIndex((j) => j.payload?.type === "message" && j.payload.role === "user" && JSON.stringify(j.payload.content).includes(`msg ${id}`));
   if (at < 0) { console.log(`${id}: not seen by the model`); continue; }
