@@ -1200,7 +1200,9 @@ button.stats-row:hover .stats-bar { background: var(--panel); }
   color: var(--color-fg-primary);
 }
 .msg-workbench { container-type: inline-size; background: var(--color-bg-canvas); }
-.msg-inspector { background: var(--color-bg-surface); border-color: var(--color-border-subtle); }
+.msg-inspector { display: flex; flex-direction: column; overflow: clip; background: var(--color-bg-surface); border-color: var(--color-border-subtle); }
+.msg-inspector > [role=tabpanel]:not([hidden]) { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.msg-inspector-scroll { min-height: 0; overflow: auto; }
 .msg-layout .details-resize:hover::after { background: var(--color-accent-fill); }
 :root.resizing-right .msg-layout .details-resize::after { background: var(--color-border-strong); }
 .msg-layout .details-resize:focus-visible::after { background: var(--color-focus-ring); }
@@ -1248,21 +1250,22 @@ a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
 .msg-status[data-state=held] { color: var(--color-warning-fg); }
 .msg-status[data-state=uncertain] { color: var(--color-info-fg); }
 .msg-person { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--color-bg-inset); font-size: 11px; }
-.msg-inspector nav { display: flex; flex-wrap: wrap; gap: 0 16px; padding: 0 16px; border-bottom: 1px solid var(--color-border-subtle); background: var(--color-bg-surface); position: sticky; top: 0; z-index: 2; }
+.msg-inspector nav { display: flex; flex: none; flex-wrap: wrap; gap: 0 16px; padding: 0 16px; border-bottom: 1px solid var(--color-border-subtle); background: var(--color-bg-surface); }
 .msg-inspector [role=tablist] { display: flex; flex-wrap: wrap; column-gap: 16px; }
 .msg-inspector nav button { border: 0; border-bottom: 2px solid transparent; padding: 11px 2px 9px; cursor: pointer; background: transparent; font: inherit; font-size: 12px; color: var(--color-fg-secondary); }
 .msg-inspector nav button:hover { background: var(--color-bg-hover); }
 .msg-inspector nav button[aria-selected=true] { border-color: var(--color-accent-fill); color: var(--color-fg-primary); font-weight: 600; }
-.msg-layout nav button:focus-visible { outline-offset: -3px; }
+.msg-layout nav button:focus-visible, .msg-layout .msg-inspector-scroll:focus-visible { outline-offset: -3px; }
 .msg-detail-body { font-size: 13px; overflow-wrap: anywhere; }
 .msg-detail-body section, .msg-technical { padding: 16px; border-bottom: 1px solid var(--color-border-subtle); }
+.msg-detail-body section:first-of-type { display: flow-root; padding-top: 0; }
 .msg-detail-body h2, .msg-reader h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
-.msg-parties { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+.msg-parties { display: grid; flex: none; grid-template-columns: minmax(0,1fr); gap: 8px; padding: 16px 16px 6px; font-size: 13px; }
 .msg-parties > div { display: flex; align-items: flex-start; gap: 8px; }
 .msg-parties > div > div { min-width: 0; }
 .msg-party-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
 .msg-party-heading small, .msg-other small, .msg-technical dt { color: var(--color-fg-muted); font-size: 11px; }
-.msg-evidence { gap: 6px; margin: 12px 0; }
+.msg-evidence { gap: 6px; margin: 6px 0 12px; }
 .msg-evidence time { border-left: 1px solid var(--color-border-subtle); padding-left: 6px; }
 .msg-body { user-select: text; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .msg-body p, .msg-body h4, .msg-body li { white-space: pre-wrap; }
@@ -1317,7 +1320,6 @@ a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
 .msg-inspector .meter .high { background: var(--color-danger-fg); }
 .msg-inspector .limits-error { color: var(--color-danger-fg); }
 .msg-narrow, .msg-mobile-feedback { display: none; }
-.msg-detail-body h2[tabindex] { scroll-margin-top: 56px; }
 .msg-mobile-feedback:not(:empty) { padding-inline: 12px; }
 @container message-layout (max-width: 550px) {
   .msg-layout > :is(.msg-workbench,.msg-inspector) { grid-column: 1 / -1; }
@@ -1329,7 +1331,7 @@ a.msg-session-name { text-decoration: underline; text-underline-offset: 2px; }
   .msg-header { padding-inline: 10px; }
   .msg-journal { padding-inline: 4px; }
   .msg-filters { gap: 4px; }
-  .msg-detail-body section, .msg-technical { padding-inline: 12px; }
+  .msg-parties, .msg-detail-body section, .msg-technical { padding-inline: 12px; }
 }
 @media (forced-colors: active) {
   .msg-row[data-selected=true] { border-inline-start: 3px solid Highlight; }

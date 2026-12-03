@@ -180,9 +180,6 @@ export function MessagesPage({
     setSelected(m.id);
     setPanel("details");
   };
-  useLayoutEffect(() => {
-    if (inspector.current) inspector.current.scrollTop = 0;
-  }, [active?.id, panel]);
   const inspect = (focusDetails = false) => {
     setInspecting(true);
     requestAnimationFrame(() => {
@@ -211,6 +208,12 @@ export function MessagesPage({
         </div>
       )}
     </>
+  );
+  const mobileFeedback = (
+    <div className="msg-mobile-feedback">
+      {feedback}
+      {error && <p role="alert">{error}</p>}
+    </div>
   );
   return (
     <div className="msg-layout" data-inspecting={inspecting}>
@@ -375,30 +378,40 @@ export function MessagesPage({
             ))}
           </div>
         </nav>
-        <div className="msg-mobile-feedback">
-          {feedback}
-          {error && <p role="alert">{error}</p>}
-        </div>
         <div id="msg-panel-limits" role="tabpanel" aria-labelledby="msg-tab-limits" hidden={panel !== "limits"}>
-          {panel === "limits" && planLimits}
+          {panel === "limits" && (
+            <div className="msg-inspector-scroll" role="region" aria-label="Plan usage" tabIndex={0}>
+              {mobileFeedback}
+              {planLimits}
+            </div>
+          )}
         </div>
         <div id="msg-panel-details" role="tabpanel" aria-labelledby="msg-tab-details" hidden={panel !== "details"}>
           {panel === "details" &&
             (active && rows ? (
-              <MessageDetails
-                openSession={(key) => openSession(key, active.id)}
-                ambiguous={ambiguous}
-                onRefused={onRefused}
-                notify={(msg) => setNotice(msg ? name(active.from) + " → " + name(active.to) + " · " + msg : "")}
-                key={active.id}
-                m={active}
-                rows={rows}
-                name={name}
-                pick={pick}
-                refresh={() => changes.dispatchEvent(new Event("change"))}
-              />
+              <>
+                <MessageParties m={active} name={name} ambiguous={ambiguous} openSession={(key) => openSession(key, active.id)} />
+                <MessageDetails
+                  mobileFeedback={mobileFeedback}
+                  openSession={(key) => openSession(key, active.id)}
+                  onRefused={onRefused}
+                  notify={(msg) => setNotice(msg ? name(active.from) + " → " + name(active.to) + " · " + msg : "")}
+                  key={active.id}
+                  m={active}
+                  rows={rows}
+                  name={name}
+                  pick={(message) => {
+                    pick(message);
+                    inspector.current?.querySelector<HTMLButtonElement>("#msg-tab-details")?.focus({ preventScroll: true });
+                  }}
+                  refresh={() => changes.dispatchEvent(new Event("change"))}
+                />
+              </>
             ) : (
-              <p className="muted pad">Select a message to see its details.</p>
+              <div className="msg-inspector-scroll">
+                {mobileFeedback}
+                <p className="muted pad">Select a message to see its details.</p>
+              </div>
             ))}
         </div>
       </aside>
@@ -455,7 +468,28 @@ export function MessageContent({ text }: { text: string | null }) {
   );
 }
 
+function MessageParties({ m, name, ambiguous, openSession }: { m: Entry; name: NameOf; ambiguous: Set<string>; openSession: (key: string) => void }) {
+  return (
+    <header className="msg-parties">
+      <h2 className="sr-only">Message details</h2>
+      {[m.from, m.to].map((p, i) => (
+        <div key={i}>
+          <Mark p={p} size={21} />
+          <div>
+            <div className="msg-party-heading">
+              <small>{i === 0 ? "From" : "To"}</small>
+              <strong>{agentName(p)}</strong>
+            </div>
+            <SessionTitle p={p} title={name(p)} open={openSession} showAddress={ambiguous.has(address(p))} />
+          </div>
+        </div>
+      ))}
+    </header>
+  );
+}
+
 function MessageDetails({
+  mobileFeedback,
   m,
   rows,
   name,
@@ -463,11 +497,10 @@ function MessageDetails({
   refresh,
   notify,
   onRefused,
-  ambiguous,
   openSession,
 }: {
+  mobileFeedback: ReactNode;
   openSession: (key: string) => void;
-  ambiguous: Set<string>;
   notify: (message: string) => void;
   onRefused: (message: HeldMessage, reason: string) => void;
   m: Entry;
@@ -562,23 +595,9 @@ function MessageDetails({
   const longBody = !!m.text && (m.text.length > 600 || m.text.split("\n").length > 8);
   const canAttemptAgain = m.text !== null && (m.state === "failed" || m.state === "uncertain");
   return (
-    <div className="msg-detail-body">
+    <div className="msg-detail-body msg-inspector-scroll" role="region" aria-label="Message content and exchange" tabIndex={0}>
+      {mobileFeedback}
       <section>
-        <h2 className="sr-only">Message details</h2>
-        <div className="msg-parties">
-          {parties.map((p, i) => (
-            <div key={i}>
-              <Mark p={p} size={21} />
-              <div>
-                <div className="msg-party-heading">
-                  <small>{i === 0 ? "From" : "To"}</small>
-                  <strong>{agentName(p)}</strong>
-                </div>
-                <SessionTitle p={p} title={name(p)} open={openSession} showAddress={ambiguous.has(address(p))} />
-              </div>
-            </div>
-          ))}
-        </div>
         <div className="msg-evidence">
           <DeliveryStatus state={m.state} />
           <time dateTime={new Date(m.updatedAt).toISOString()} title={new Date(m.updatedAt).toLocaleString()}>
