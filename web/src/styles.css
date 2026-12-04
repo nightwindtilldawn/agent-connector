@@ -481,7 +481,7 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .topbar .brand { font-size: 15px; white-space: nowrap; }
 .icon-button { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: none; color: var(--muted); cursor: pointer; font: inherit; flex: none; }
 .icon-button:hover { background: var(--code); color: var(--text); }
-.icon-button:focus-visible, .ring:focus-visible, .attention-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.icon-button:focus-visible, .attention-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rings { display: flex; align-items: center; gap: 14px; margin-left: 14px; padding-left: 16px; border-left: 1px solid var(--line); min-width: 0; flex: 1 1 0; }
 /* Rings that don't fit (TopBar.tsx RingRow): measured, never clipped, so their cards open in full. */
 .ring-slot { display: inline-flex; flex: none; }
@@ -515,11 +515,14 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .topbar.titlebar .rings::before {
   content: ""; position: absolute; left: 0; top: 50%; height: 22px; transform: translateY(-50%); border-left: 1px solid var(--line);
 }
-.topbar.titlebar .ring { padding: 2px 6px 2px 3px; }
+.topbar.titlebar .ring-hit { padding: 2px 6px 2px 3px; }
 .topbar.titlebar .rings-more-button { height: 28px; border-radius: 6px; }
-.topbar.titlebar :is(button, a, input, select, .ring, .rings-more-menu, .attention-chip, [tabindex]) { -webkit-app-region: no-drag; app-region: no-drag; }
-.ring { position: relative; display: inline-flex; align-items: center; gap: 6px; border-radius: 8px; padding: 3px 6px; cursor: default; flex: none; outline: none; transition: background 120ms; }
-.ring:hover, .ring:focus-visible { background: var(--code); }
+.topbar.titlebar :is(button, a, input, select, .ring, .ring-tip, .ring-popover, .rings-more-menu, .attention-chip, [tabindex]) { -webkit-app-region: no-drag; app-region: no-drag; }
+.ring { position: relative; display: inline-flex; flex: none; }
+/* The ring itself is a button: hover or focus shows a short summary, a click opens the details. */
+.ring-hit { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 8px; padding: 3px 6px; margin: 0; background: none; color: inherit; font: inherit; flex: none; transition: background 120ms; }
+.ring-hit:hover, .ring-hit[aria-expanded="true"] { background: var(--color-bg-hover); }
+.ring-hit:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 .ring-art { position: relative; display: inline-grid; place-items: center; }
 .ring-art svg { position: absolute; inset: 0; }
 .ring-track { fill: none; stroke: var(--code); stroke-width: 3; }
@@ -527,6 +530,10 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .ring-fill.low { stroke: #30a46c; }
 .ring-fill.mid { stroke: #f5a524; }
 .ring-fill.high { stroke: #e5484d; }
+/* A balance against its own currency's reference: progress, not a warning (no threshold is defined for money). */
+.ring-fill.balance { stroke: var(--color-accent-fill); }
+/* No reference to measure against, or the chosen currency isn't reported now: a dashed, empty ring. */
+.ring-track.unknown { stroke: var(--color-border-control); stroke-width: 1.5; stroke-dasharray: 2 3; }
 .ring-value { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .ring-value.low { color: #30a46c; }
 .ring-value.mid { color: #f5a524; }
@@ -658,6 +665,62 @@ span.attention-chip { cursor: default; }
 .hovercard.align-end::before { right: 18px; }
 @media (prefers-reduced-motion: no-preference) { .hovercard { animation: card-in 120ms ease-out; } }
 @keyframes card-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* ---- A ring's tooltip (hover or focus) and details (click) ---- */
+.ring-tip {
+  position: absolute; top: calc(100% + 8px); z-index: 50; width: max-content; max-width: 260px;
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px;
+  background: var(--color-bg-raised); color: var(--color-fg-primary); border: 1px solid var(--color-border-subtle);
+  box-shadow: 0 8px 24px #00000030; font-size: 12px; line-height: 1.4; text-align: left; pointer-events: none;
+}
+.ring-tip[hidden] { display: none; }
+.ring-tip.align-start { left: 0; }
+.ring-tip.align-end { right: 0; }
+.ring-tip.up { top: auto; bottom: calc(100% + 8px); }
+.ring-tip span { color: var(--color-fg-secondary); font-variant-numeric: tabular-nums; }
+.ring-tip .ring-tip-hint { color: var(--color-fg-muted); font-size: 11px; }
+.ring-popover { width: 300px; max-height: calc(100vh - 64px); overflow-y: auto; background: var(--color-bg-raised); color: var(--color-fg-primary); border-color: var(--color-border-subtle); }
+.ring-popover::before { background: var(--color-bg-raised); border-color: var(--color-border-subtle); }
+/* The details take focus only so the keyboard can reach their controls; each control shows its own focus ring. */
+.ring-popover:focus { outline: none; }
+.ring-popover .hc-muted, .ring-popover .hc-foot { color: var(--color-fg-muted); }
+.ring-popover .hc-foot strong { color: var(--color-fg-primary); }
+.ring-popover .hc-section { border-top-color: var(--color-border-subtle); }
+.ring-popover .hc-foot { border-top-color: var(--color-border-subtle); }
+.ring-popover .hc-error { color: var(--color-danger-fg); }
+.bp-close { margin-left: auto; display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--color-fg-secondary); }
+.ring-popover .plan + .bp-close { margin-left: 4px; }
+.bp-close:hover { background: var(--color-bg-hover); color: var(--color-fg-primary); }
+.bp-close:active { background: var(--color-bg-pressed); }
+.bp-close:focus-visible, .bp-link:focus-visible, .bp-choice input:focus-visible, .bp-toggle :is(input, select):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.bp-currency { display: flex; flex-direction: column; gap: 6px; }
+.bp-currency + .bp-currency { padding-top: 8px; border-top: 1px dashed var(--color-border-subtle); }
+.bp-currency-head { display: flex; align-items: center; gap: 8px; }
+.bp-code, .bp-title { font-weight: 600; color: var(--color-fg-primary); }
+.bp-tag { padding: 0 6px; border-radius: 999px; background: var(--color-bg-selected); color: var(--color-accent-fg); font-size: 11px; line-height: 18px; }
+.bp-pool { display: flex; flex-direction: column; gap: 2px; }
+.bp-pool .hc-row span, .bp-spend .hc-row > span:first-child { color: var(--color-fg-secondary); }
+.bp-spend { display: flex; flex-direction: column; gap: 2px; }
+.bp-spend .bp-code { font-size: 11px; color: var(--color-fg-secondary); }
+.bp-sub { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; color: var(--color-fg-muted); font-size: 11px; }
+.bp-figures { display: inline-flex; align-items: baseline; gap: 8px; }
+.bp-approx, .bp-muted { color: var(--color-fg-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.bp-note { margin: 0; color: var(--color-fg-muted); font-size: 11px; }
+.bp-link { flex: none; border: 0; padding: 0 2px; background: none; color: var(--color-accent-fg); font: inherit; text-decoration: underline; text-underline-offset: 2px; border-radius: 3px; }
+.bp-link:disabled { color: var(--color-fg-disabled); cursor: default; }
+.bp-choice { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; border: 0; }
+.bp-choice legend { padding: 0; margin-bottom: 4px; color: var(--color-fg-secondary); }
+.bp-choice label, .bp-toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--color-fg-primary); }
+.bp-choice input, .bp-toggle input { margin: 0; accent-color: var(--color-accent-fill); }
+.bp-toggle { flex-wrap: wrap; }
+.bp-toggle select { font: inherit; padding: 1px 4px; border-radius: 5px; border: 1px solid var(--color-border-control); background: var(--color-bg-surface); color: var(--color-fg-primary); }
+.bp-toggle select:disabled { color: var(--color-fg-disabled); background: var(--color-bg-disabled); }
+@media (forced-colors: active) {
+  .ring-fill.balance { stroke: Highlight; }
+  .ring-track.unknown { stroke: CanvasText; }
+  .ring-tip, .ring-popover { border: 1px solid CanvasText; }
+  .bp-tag { border: 1px solid CanvasText; }
+}
 .hc-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .hc-head .plan { margin-left: auto; }
 .hc-section { display: flex; flex-direction: column; gap: 9px; padding-top: 10px; border-top: 1px solid var(--line); }

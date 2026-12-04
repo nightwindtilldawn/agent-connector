@@ -209,7 +209,7 @@ test("a forked session leaves its parent's history out", () => {
   assert.equal(s.tokens.output, 7);
 });
 
-test("the Platform balance: the Harness's sign-in, its wallets, granted ones only while positive", async () => {
+test("the Platform balance: the Harness's sign-in and every listed wallet, a listed zero included", async () => {
   const yaml = [
     "version: 1",
     "records:",
@@ -243,8 +243,10 @@ test("the Platform balance: the Harness's sign-in, its wallets, granted ones onl
     },
   };
   assert.deepEqual(platformBalances(body), [
-    { id: "normal:CNY", label: "Topped-up balance", amount: 12.5, currency: "CNY" },
-    { id: "bonus:USD", label: "Granted balance", amount: 10, currency: "USD" },
+    { id: "normal:CNY", label: "Topped-up balance", amount: 12.5, currency: "CNY", pool: "normal" },
+    // A granted wallet listed at zero is a confirmed zero, kept: dropping it would read as "not reported".
+    { id: "bonus:CNY", label: "Granted balance", amount: 0, currency: "CNY", pool: "bonus" },
+    { id: "bonus:USD", label: "Granted balance", amount: 10, currency: "USD", pool: "bonus" },
   ]);
   assert.throws(() => platformBalances({ code: 40003 }), /no longer accepted/);
   // A CNY account: the Platform also lists an empty USD wallet, first.
@@ -261,9 +263,10 @@ test("the Platform balance: the Harness's sign-in, its wallets, granted ones onl
       },
     },
   };
+  // Every topped-up wallet is kept, the empty one too: the toolbar's chosen currency must not vanish when it empties.
   assert.deepEqual(
     platformBalances(cny).map((b) => b.id),
-    ["normal:CNY", "bonus:CNY"],
+    ["normal:USD", "normal:CNY", "bonus:CNY"],
   );
   const empty = {
     code: 0,
@@ -280,8 +283,12 @@ test("the Platform balance: the Harness's sign-in, its wallets, granted ones onl
   };
   assert.deepEqual(
     platformBalances(empty).map((b) => b.id),
-    ["normal:USD"],
+    ["normal:USD", "normal:CNY"],
   );
+  // Whatever currency the Platform reports is read as reported; none is assumed.
+  const wallet = (currency: unknown) => ({ code: 0, data: { biz_code: 0, biz_data: { normal_wallets: [{ currency, balance: "3" }], bonus_wallets: [] } } });
+  assert.deepEqual(platformBalances(wallet("EUR")), [{ id: "normal:EUR", label: "Topped-up balance", amount: 3, currency: "EUR", pool: "normal" }]);
+  for (const bad of ["cny", "YUAN", "", null, 5]) assert.throws(() => platformBalances(wallet(bad)), /unsupported amount or currency/);
 
   mkdirSync(join(root, "dsh"), { recursive: true });
   writeFileSync(join(root, "dsh", ".credentials.yaml"), yaml);
@@ -291,7 +298,10 @@ test("the Platform balance: the Harness's sign-in, its wallets, granted ones onl
     return new Response(JSON.stringify(body), { status: 200 });
   }) as unknown as typeof fetch;
   const r = (await deepseekQuota(fake).read())!;
-  assert.equal(r.balances!.length, 2);
+  assert.equal(r.balances!.length, 3);
+  // The account is the sign-in: a digest, never the token itself.
+  assert.match(r.account!.id!, /^sign-in:[0-9a-f]{16}$/);
+  assert.ok(!r.account!.id!.includes("tok-123"));
   assert.equal(sent.length, 1);
   assert.equal(sent[0].url, PLATFORM_BALANCE);
   assert.equal(sent[0].headers["x-dsh-auth-token"], "tok-123");

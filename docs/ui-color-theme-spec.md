@@ -6,7 +6,9 @@ This document defines the shared color contract for Agent Connector. It applies 
 
 > **Implementation status:** the tokens in §2 are defined once per theme in `web/src/styles.css` (in the existing
 > `:root` / `data-theme` / `prefers-color-scheme` blocks) and checked by `test/theme-contrast.test.ts`.
-> **Settings** uses them. The other screens still use the older variables and move over separately.
+> **Settings** uses them, and so do the toolbar rings' tooltip and details and the balance ring (`accent-fill` on
+> the ring, no warning colors, since money has no defined threshold). The other screens still use the older
+> variables and move over separately.
 
 ## 1. Design principles
 
