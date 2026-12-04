@@ -34,7 +34,15 @@ export interface SessionView {
   /** The app that can be asked to show it, by name ("Codex"); null when none can. */
   openIn?: string | null;
   model: string | null;
+  /** This session's own usage only: a subordinate session's calls are counted on it, never on its owner too. */
   tokens: TokenTotals;
+  /**
+   * Set when a harness started this session to work for another (a subordinate agent): the owner's key, or null
+   * when the owner isn't known. Absent for every other session, forks and reviewer threads included.
+   */
+  parentKey?: string | null;
+  /** A subordinate session's role as its harness names it (each null when not said); absent when nothing is known. */
+  role?: { task: string | null; nickname: string | null };
 }
 
 export type RequestKind = "permission" | "question" | "plan";

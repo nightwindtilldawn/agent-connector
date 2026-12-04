@@ -406,6 +406,41 @@ own rules); the view leaves out sessions whose access the user revoked and every
 caller's project doesn't reach, **before** anything is revealed, and marks the caller's own session. Nothing is
 cached, so a removed direction or a revocation applies at the next call.
 
+**Subordinate sessions** (adopted 2026-12-03, from the user's review; `src/session-hierarchy.ts`, schema
+version 7). A session a harness started to work for another session (a sub-agent: Codex's spawned threads) is
+recorded with its owner, from the agent's own log (`SessionUpdate.parent`, stored as the owner's session key, or
+`''` when the log says it's subordinate but not of whom). A fork and a reviewer thread are not subordinate;
+Claude Code's subagents aren't sessions at all (their usage is folded into the session that started them). A
+subordinate session **never takes part in messaging**, as sender or recipient, whatever its identity evidence:
+the `Integrations` registry guards every integration's `SessionSource` (so bind, every call, `list_sessions` and
+recipient checks refuse it, and a live grant ends at the next call), and the messenger refuses it as a sender.
+Nothing is redirected to the owner. This is a messaging-capability rule only: visibility in the workbench (it's
+nested under its owner in the sidebar) and the user's access controls are unchanged. A future change that lets
+sub-agents take part, or shows other harnesses' native subagents as sessions, decides that explicitly.
+- *Three places, never two* (the user's final review, 2026-12-03). For an agent whose logs say whether each
+  session is subordinate (`Agent.reportsOwnership`: Codex, in every rollout's first record), a session is
+  confirmed top-level, confirmed subordinate (owner known or `''`), or **not classified**: its log hasn't been
+  read since schema 8, is gone or unreadable, or the lookup failed. Not classified is `Unavailable` (503,
+  Retry-After, nothing revoked), never a grant; but the session source is still asked, and its refusal (no such
+  session, not visible) is the answer, so a mistyped id is refused rather than "try again" for ever. A Codex subagent marker in a form not
+  understood is subordinate with an unknown owner; Codex's own `review` and `compact` threads and the approval
+  reviewer are not subordinate.
+- *Read at the final boundary.* Besides the guarded `SessionSource` (asked before and again after the source's
+  own asynchronous check), the messenger reads both participants' place again inside the transaction that writes
+  a send, a held message's release or a Send Again, after every check that waited. A sender that isn't top-level
+  then writes nothing; a recipient refused then is refused in the same words as any unreachable session.
+- *Production requires it:* the engine doesn't start messaging without the ledger's owners
+  (`Integrations.checksOwnership`); test fixtures may build a registry without them.
+- *The user's own replies* to a sub-agent, typed in the workbench where the harness takes them
+  (`WorkbenchReplies`), stay allowed: they aren't agent-to-agent messaging. Nothing typed to a sub-agent goes to
+  its owner.
+- *A pair approval* the user gives on a held message stays the user's decision, recorded even when the message
+  itself is then refused (a participant became subordinate since the hold).
+- *Upgrading to schemas 7 and 8* (8 adds `sessions.classified`; separate, so a ledger already at 7 from this
+  branch gets it) reads every Codex rollout again, archived ones too, in the first poll, before the
+  engine answers requests: a one-time start-up delay roughly as long as reading that history for the first time.
+  Usage is keyed per call, so nothing is counted twice.
+
 **Records and controls** (schema version 3): registered folders, directions (with `replies`) and pair approvals
 are ledger tables; the workbench manages them, and agent access, through `/api/v1/messaging/*`
 (`src/messaging/workbench-api.ts`), which only a workbench credential reaches. Settings shows them in
@@ -1410,6 +1445,15 @@ Grok's G2 live tests call. Both tools need `routing` trust (§7.1) and reach the
 - Documented support is kept apart from verified behavior.
 - Authorization stays in the engine whatever the mechanism.
 - No capability framework or skill management is built now.
+
+**Handoff to milestone 7: PR #43, session hierarchy** (2026-12-03, Claude Code; through this document, not by
+contacting Codex). PR #43 adds ledger schemas 7 and 8 (`sessions.parent`, `role_task`, `role_nickname`,
+`classified`; a one-time re-read of Codex rollouts), the subordinate-session exclusion from agent messaging (§7.3,
+"Subordinate sessions"), and the sidebar's session hierarchy. It changes no M7 contract: `new Integrations()`
+without owners still works for fixtures, and `SessionView` only gains optional fields. If PR #43 is part of
+0.5.0, M7's final acceptance must run on the integrated revision (M7 with PR #43 merged), not on either branch
+alone. Its only textual conflict with `codex/m7-integration` is the CHANGELOG's Unreleased section: resolve it by
+keeping both sets of entries. M7 stays the priority; the sidebar refinements don't hold up its release.
 
 ## 16. References
 

@@ -143,6 +143,41 @@ export const MIGRATIONS: Migration[] = [
       db.exec("ALTER TABLE agent_messages ADD COLUMN origin_integration TEXT");
     },
   },
+  {
+    version: 7,
+    description: "Session hierarchy: the owner of a subordinate agent session",
+    up(db) {
+      db.exec(`
+        -- The owning session's key ("<agent>:<id>"), or '' when the session is subordinate to an unknown owner.
+        -- NULL: not a subordinate session. Set from the agent's own log (src/session-hierarchy.ts).
+        ALTER TABLE sessions ADD COLUMN parent TEXT;
+        -- A subordinate session's role as its harness names it (each NULL when not said).
+        ALTER TABLE sessions ADD COLUMN role_task TEXT;
+        ALTER TABLE sessions ADD COLUMN role_nickname TEXT;
+        CREATE INDEX sessions_parent ON sessions(parent);
+        -- Codex names a spawned thread's owner in the rollout's first line, already read: read those files again.
+        -- Usage is keyed per call, so nothing is counted twice; turn marks from history are ignored.
+        UPDATE files SET offset = 0, size = 0, mtime = 0, state = '{}' WHERE agent = 'codex';
+      `);
+    },
+  },
+  {
+    // Separate from 7 so a ledger already at 7 (from this branch before it merged) gets it too.
+    version: 8,
+    description: "Session hierarchy: whether a session's log has said if it's subordinate",
+    up(db) {
+      // 1 once the agent's log has said whether the session is subordinate (only some agents say:
+      // Agent.reportsOwnership). Until then messaging treats it as not classified (src/session-hierarchy.ts).
+      // A development ledger may have it already (an earlier commit of this branch added it under 7).
+      const columns = db.prepare("PRAGMA table_info(sessions)").all() as { name: string }[];
+      if (!columns.some((c) => c.name === "classified")) db.exec("ALTER TABLE sessions ADD COLUMN classified INTEGER NOT NULL DEFAULT 0");
+      db.exec(`
+        -- Codex says it in each rollout's first line: read them again. The first poll after upgrading reads every
+        -- Codex rollout (archived ones too) before the engine answers requests; nothing is counted twice.
+        UPDATE files SET offset = 0, size = 0, mtime = 0, state = '{}' WHERE agent = 'codex';
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

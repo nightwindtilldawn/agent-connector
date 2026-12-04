@@ -338,6 +338,52 @@ test("per-call eligibility: a session that ends or becomes hidden loses its gran
   }
 });
 
+test("subordinate sessions: a discoverable identity earns no messaging authority; becoming subordinate ends a grant", async () => {
+  const dataDir = join(root, "subordinate-data");
+  mkdirSync(dataDir, { recursive: true });
+  const owners = new Map<string, string | { ok: false; unavailable: true; reason: string }>([["gamma:kid", "gamma:boss"]]);
+  // The identity resolver accepts any session it's told about, and the source calls every session live.
+  const gamma: AgentIntegration = {
+    id: "gamma",
+    tools: ["whoami"],
+    identity: {
+      resolve: async (ctx) => ({ ok: true, principal: principal("gamma", ctx.envSessionId!) }),
+      stillMatches: (p, _a, ctx) => ctx.envSessionId === p.sessionId,
+      grantContextKey: () => "gamma",
+    },
+    sessions: { eligibility: async (id) => ({ ok: true, session: { agent: "gamma", sessionId: id, title: null, workspace: null } }) },
+  };
+  const grants = new Grants();
+  const integrations = new Integrations({ ownerOf: (agent, id) => owners.get(`${agent}:${id}`) }).register(gamma);
+  const api = await startAgentApi(integrations, grants, dataDir);
+  try {
+    const kid = await new RelayClient({ client: "gamma", sessionEnv: "S" }, { AGENT_CONNECTOR_DATA: dataDir, S: "kid" }).call("whoami", {}, undefined);
+    assert.ok(!kid.ok && /subordinate agent/.test(String(kid.result)), "refused at bind");
+    assert.equal(grants.size, 0);
+    const boss = new RelayClient({ client: "gamma", sessionEnv: "S" }, { AGENT_CONNECTOR_DATA: dataDir, S: "boss" });
+    assert.ok((await boss.call("whoami", {}, undefined)).ok, "its owner binds as usual");
+    assert.equal(grants.size, 1);
+    // Its place can't be told now (say, its log isn't classified yet): this call answers 503; the grant stays.
+    owners.set("gamma:boss", { ok: false, unavailable: true, reason: "Whether that session is a subordinate agent isn't known yet." });
+    const unknown = await boss.call("whoami", {}, undefined);
+    assert.ok(!unknown.ok && /isn't known yet.*Try again shortly/.test(String(unknown.result)), String(unknown.result));
+    assert.equal(grants.size, 1, "unavailable revokes nothing");
+    const stranger = new RelayClient({ client: "gamma", sessionEnv: "S" }, { AGENT_CONNECTOR_DATA: dataDir, S: "new" });
+    owners.set("gamma:new", { ok: false, unavailable: true, reason: "Whether that session is a subordinate agent isn't known yet." });
+    assert.ok(!(await stranger.call("whoami", {}, undefined)).ok, "an unclassified session isn't granted");
+    assert.equal(grants.size, 1);
+    owners.delete("gamma:boss");
+    assert.ok((await boss.call("whoami", {}, undefined)).ok, "classified as not subordinate: the same grant works");
+    // The ledger learns the session is subordinate (say, its log is read further): the next call ends its grant.
+    owners.set("gamma:boss", "");
+    const after = await boss.call("whoami", {}, undefined);
+    assert.ok(!after.ok && /subordinate agent/.test(String(after.result)));
+    assert.equal(grants.size, 0, "the grant is revoked");
+  } finally {
+    api.close();
+  }
+});
+
 test("temporarily unavailable: 503 with Retry-After, the grant kept, no rebinding; the same grant works after recovery", async () => {
   const dataDir = join(root, "unavailable-data");
   mkdirSync(dataDir, { recursive: true });

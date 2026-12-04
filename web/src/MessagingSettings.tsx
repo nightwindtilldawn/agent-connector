@@ -1,239 +1,525 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+// Settings → Messaging: two switches that act at once, then subpages for what
+// needs more room (permissions, limits, data and privacy), each opened from
+// the overview and left by the header's back button. The policy's numbers are
+// saved explicitly, a page at a time, through the same policy route as before;
+// everything else goes through the existing messaging routes unchanged.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MessagingPolicy } from "../../src/messaging/workbench-types.ts";
-import { messaging } from "./api.ts";
+import { api, messaging, type Session } from "./api.ts";
+import { AccessPage, type Act, type PermissionData, PairsPage, ProjectsPage } from "./MessagingPermissions.tsx";
+import type { Subpage } from "./Settings.tsx";
+import { Confirm, Group, NavRow, SettingRow, Switch, type Tone } from "./settingsParts.tsx";
 
-type Controls = {
-  policy: MessagingPolicy;
-  bounds: Record<Exclude<keyof MessagingPolicy, "schema" | "enabled" | "firstContactApproval">, { min: number; max: number }>;
+type PolicyKey = Exclude<keyof MessagingPolicy, "schema" | "enabled" | "firstContactApproval">;
+type Controls = { policy: MessagingPolicy; bounds: Record<PolicyKey, { min: number; max: number }> };
+
+/** Each number as the user sets it: its unit, its scale from the stored value, and what it does. */
+const FIELDS: Record<PolicyKey, { label: string; help: string; unit: string; scale: number; whole: boolean }> = {
+  exchangeBudget: {
+    label: "Messages per exchange",
+    help: "An exchange stops after this many agent messages. You can extend one from Messages.",
+    unit: "messages",
+    scale: 1,
+    whole: true,
+  },
+  sendsPerMinute: {
+    label: "Send rate",
+    help: "How many messages one session may send in a minute. More are refused until the minute passes.",
+    unit: "per minute",
+    scale: 1,
+    whole: true,
+  },
+  heldExpiryMs: {
+    label: "Approval timeout",
+    help: "A message waiting for your approval is declined after this long.",
+    unit: "minutes",
+    scale: 60_000,
+    whole: false,
+  },
+  maxChars: {
+    label: "Maximum length",
+    help: "Longer messages are refused. A recipient's agent may accept less.",
+    unit: "characters",
+    scale: 1,
+    whole: true,
+  },
+  contentRetentionDays: {
+    label: "Keep message text",
+    help: "Message text is cleared after this many days.",
+    unit: "days",
+    scale: 1,
+    whole: true,
+  },
+  metadataRetentionDays: {
+    label: "Keep delivery records",
+    help: "Who sent what to whom, when, and what happened, without the text. At least as long as the text.",
+    unit: "days",
+    scale: 1,
+    whole: true,
+  },
 };
-const labels: Record<keyof Controls["bounds"], string> = {
-  exchangeBudget: "Agent sends per exchange",
-  sendsPerMinute: "Sends per session per minute",
-  heldExpiryMs: "Approval timeout (minutes)",
-  contentRetentionDays: "Keep content (days)",
-  metadataRetentionDays: "Keep metadata (days)",
-  maxChars: "Characters per message",
+
+type Page = "overview" | "projects" | "pairs" | "access" | "limits" | "data";
+const TITLES: Record<Exclude<Page, "overview">, string> = {
+  projects: "Projects and directions",
+  pairs: "Session pairs",
+  access: "Agent access",
+  limits: "Limits",
+  data: "Data & privacy",
 };
+
 const read = async () => {
-  const [controls, projects, pairs, access, cleanup] = await Promise.all([
+  const [controls, projects, pairs, access, cleanup, sessions] = await Promise.all([
     messaging.get<Controls>("policy"),
-    messaging.get<{ registered: Array<{ root: string; display: string }>; directions: Array<{ from: string; to: string; replies: boolean }> }>("projects"),
-    messaging.get<{ pairs: Array<{ a: string; b: string }> }>("pairs"),
-    messaging.get<{ revocations: Array<{ subject: { kind: "session"; agent: string; sessionId: string } | { kind: "integration"; integration: string } }> }>(
-      "access",
-    ),
+    messaging.get<Pick<PermissionData, "registered" | "directions">>("projects"),
+    messaging.get<Pick<PermissionData, "pairs">>("pairs"),
+    messaging.get<Pick<PermissionData, "revocations">>("access"),
     messaging.get<{ pending: number }>("cleanup"),
+    // The workbench's own session list, to name the sessions a record holds; without it, records still show.
+    api.sessions().catch(() => [] as Session[]),
   ]);
-  return { ...controls, ...projects, ...pairs, ...access, ...cleanup };
+  return { ...controls, ...projects, ...pairs, ...access, ...cleanup, sessions };
 };
+type Data = Awaited<ReturnType<typeof read>>;
 
-export function MessagingSettings() {
-  const [data, setData] = useState<Awaited<ReturnType<typeof read>> | null>(null);
+const num = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
+
+export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null) => void }) {
+  const [data, setData] = useState<Data | null>(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null);
+  const [page, setPage] = useState<Page>("overview");
+  // A page with unsaved numbers keeps you on it until they're saved or discarded.
+  const dirty = useRef(false);
+  const [held, setHeld] = useState(false);
   const load = useCallback(async () => setData(await read()), []);
   useEffect(() => {
-    load().catch((e) => setNotice(e.message));
+    load().catch((e) => setNotice({ tone: "danger", text: e.message }));
   }, [load]);
-  const act = async (route: string, body: unknown, success: string) => {
+  useEffect(() => {
+    if (notice?.tone !== "ok") return;
+    const t = window.setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
+  // The overview row a subpage was opened from takes the focus back when you return.
+  const cameFrom = useRef<Page | null>(null);
+  const open = useCallback((to: Page) => {
+    setNotice(null);
+    setHeld(false);
+    if (to !== "overview") cameFrom.current = to;
+    setPage(to);
+  }, []);
+  useEffect(() => {
+    if (page !== "overview" || !cameFrom.current) return;
+    document.getElementById(`ms-open-${cameFrom.current}`)?.focus();
+    cameFrom.current = null;
+  }, [page]);
+  const canLeave = useCallback(() => {
+    if (!dirty.current) return true;
+    setHeld(true);
+    return false;
+  }, []);
+  useEffect(() => {
+    onSubpage(
+      page === "overview"
+        ? null
+        : {
+            title: TITLES[page],
+            back: () => {
+              if (canLeave()) open("overview");
+            },
+            canLeave,
+          },
+    );
+  }, [page, onSubpage, open, canLeave]);
+  useEffect(() => () => onSubpage(null), [onSubpage]);
+  const onDirty = useCallback((d: boolean) => {
+    dirty.current = d;
+    if (!d) setHeld(false);
+  }, []);
+
+  const act: Act = async (route, body, success) => {
     setBusy(true);
-    setNotice("");
+    setNotice(null);
     try {
       const result = await messaging.post<{ pending?: number; cleared?: number }>(route, body);
-      setConfirm("");
-      setNotice(
-        result.pending === undefined
-          ? success
-          : (result.cleared === undefined ? "" : result.cleared + " journal copies cleared. ") + result.pending + " local channel cleanups pending.",
-      );
+      setNotice({
+        tone: result.pending ? "warn" : "ok",
+        text:
+          result.pending === undefined
+            ? success
+            : `${result.cleared === undefined ? "" : `${plural(result.cleared, "message")} cleared. `}${
+                result.pending ? `${plural(result.pending, "local copy", "local copies")} still to remove.` : "Nothing left to remove."
+              }`,
+      });
       await load();
+      return true;
     } catch (e) {
-      setNotice((e as Error).message);
+      setNotice({ tone: "danger", text: (e as Error).message });
+      return false;
     } finally {
       setBusy(false);
     }
   };
-  const form = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    return Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
-  };
+
   if (!data)
     return (
-      <p role="status">
-        {notice || "Loading messaging settings…"} {notice && <button onClick={() => load().catch((e) => setNotice(e.message))}>Retry</button>}
-      </p>
-    );
-  const confirmAction = (route: string, label: string, note: string) =>
-    confirm === route ? (
-      <div className="message-confirm">
-        <p>{note}</p>
-        <button onClick={() => act(route, { confirmed: true }, label + " complete.")}>Confirm {label}</button>{" "}
-        <button onClick={() => setConfirm("")}>Cancel</button>
+      <div className="ms-page">
+        <p role="status" className={notice ? "ms-notice tone-danger" : "ms-help"}>
+          {notice?.text ?? "Loading messaging settings…"}{" "}
+          {notice && (
+            <button type="button" className="ms-button" onClick={() => load().catch((e) => setNotice({ tone: "danger", text: e.message }))}>
+              Retry
+            </button>
+          )}
+        </p>
       </div>
-    ) : (
-      <button onClick={() => setConfirm(route)}>{label}</button>
     );
-  return (
-    <fieldset className="messaging-settings" disabled={busy}>
-      <label className="set-row">
-        <span>Agent messaging</span>
-        <input type="checkbox" checked={data.policy.enabled} onChange={(e) => act("policy", { enabled: e.target.checked }, "Messaging policy saved.")} />
-      </label>
-      <label className="set-row">
-        <span>Require approval for first contact</span>
-        <input
-          type="checkbox"
-          checked={data.policy.firstContactApproval}
-          onChange={(e) => act("policy", { firstContactApproval: e.target.checked }, "Approval policy saved.")}
-        />
-      </label>
-      <details>
-        <summary>Limits and retention</summary>
-        <form
-          key={JSON.stringify(data.policy)}
-          onSubmit={(e) => {
-            const fields = form(e);
-            const change: Record<string, number> = {};
-            for (const key of Object.keys(labels) as Array<keyof typeof labels>) {
-              const value = Number(fields[key]) * (key === "heldExpiryMs" ? 60000 : 1);
-              if (value !== data.policy[key]) change[key] = value;
+
+  const p = data.policy;
+  const status = notice && (
+    <p className={`ms-notice tone-${notice.tone}`} role={notice.tone === "danger" ? "alert" : "status"}>
+      {notice.text}
+    </p>
+  );
+  const policyPage = (groups: Array<{ id: string; title: string; help: string; keys: PolicyKey[] }>) => (
+    <PolicyForm
+      key={groups[0].id}
+      groups={groups}
+      policy={p}
+      bounds={data.bounds}
+      held={held}
+      onDirty={onDirty}
+      save={(change) => act("policy", change, "Saved.")}
+    />
+  );
+
+  if (page === "projects")
+    return (
+      <>
+        {status}
+        <ProjectsPage data={data} act={act} busy={busy} />
+      </>
+    );
+  if (page === "pairs")
+    return (
+      <>
+        {status}
+        <PairsPage data={data} sessions={data.sessions} act={act} busy={busy} />
+      </>
+    );
+  if (page === "access")
+    return (
+      <>
+        {status}
+        <AccessPage data={data} sessions={data.sessions} act={act} busy={busy} />
+      </>
+    );
+  if (page === "limits")
+    return (
+      <>
+        {status}
+        {policyPage(LIMIT_GROUPS)}
+      </>
+    );
+  if (page === "data")
+    return (
+      <>
+        {status}
+        {policyPage(RETENTION_GROUPS)}
+        <div className="ms-page ms-page-tail">
+          <Group
+            id="ms-purge"
+            title="Purge message text"
+            help="Clears the text of every message kept here now, and declines approvals still waiting. Delivery records stay. Copies in agents' own transcripts, or held by their providers, can't be recalled."
+          >
+            <div className="ms-actions start">
+              <Confirm
+                label="Purge message text…"
+                question="Clear all retained message text now? This can't be undone."
+                confirmLabel="Purge"
+                danger
+                disabled={busy}
+                onConfirm={() => act("purge", { confirmed: true }, "Message text purged.")}
+              />
+            </div>
+          </Group>
+          <Group
+            id="ms-cleanup"
+            title="Cleanup"
+            tone={data.pending > 0 ? "warn" : undefined}
+            help={
+              data.pending > 0
+                ? `${plural(data.pending, "local copy", "local copies")} of purged text couldn't be removed yet, usually because a file was in use. The text is already gone from the journal; retry once the agent has let go of the file.`
+                : "Nothing pending: every local copy of purged text has been removed."
             }
-            act("policy", change, "Limits saved.");
-          }}
+          >
+            {data.pending > 0 && (
+              <div className="ms-actions start">
+                <button type="button" className="ms-button" disabled={busy} onClick={() => act("cleanup", {}, "Cleanup retried.")}>
+                  Retry cleanup
+                </button>
+              </div>
+            )}
+          </Group>
+        </div>
+      </>
+    );
+
+  const minutes = p.heldExpiryMs / 60_000;
+  return (
+    <div className="ms-page">
+      {status}
+      <div className="ms-rows">
+        <SettingRow
+          id="ms-enabled"
+          label="Agent messaging"
+          help="Agent sessions can send each other messages, within the permissions and limits below. Off: every agent send is refused."
         >
-          {(Object.keys(labels) as Array<keyof typeof labels>).map((key) => {
-            const scale = key === "heldExpiryMs" ? 60000 : 1;
+          <Switch
+            checked={p.enabled}
+            labelledBy="ms-enabled"
+            describedBy="ms-enabled-help"
+            disabled={busy}
+            onChange={(on) => act("policy", { enabled: on }, on ? "Agent messaging is on." : "Agent messaging is off.")}
+          />
+        </SettingRow>
+        <SettingRow
+          id="ms-first-contact"
+          label="Require first-contact approval"
+          help="The first message between two sessions waits for you to allow it. Allowed pairs are listed under Session pairs."
+        >
+          <Switch
+            checked={p.firstContactApproval}
+            labelledBy="ms-first-contact"
+            describedBy="ms-first-contact-help"
+            disabled={busy}
+            onChange={(on) =>
+              act("policy", { firstContactApproval: on }, on ? "First contact now needs your approval." : "First contact no longer needs approval.")
+            }
+          />
+        </SettingRow>
+      </div>
+      <Group id="ms-permissions" title="Permissions" help="Who may message whom. Checked again before every message.">
+        <NavRow
+          id="ms-open-projects"
+          label="Projects and directions"
+          summary={
+            data.registered.length ? `${plural(data.registered.length, "project")} · ${plural(data.directions.length, "direction")}` : "No projects registered"
+          }
+          onOpen={() => open("projects")}
+        />
+        <NavRow
+          id="ms-open-pairs"
+          label="Session pairs"
+          summary={data.pairs.length ? `${num(data.pairs.length)} approved` : "None approved"}
+          onOpen={() => open("pairs")}
+        />
+        <NavRow
+          id="ms-open-access"
+          label="Agent access"
+          summary={data.revocations.length ? `${num(data.revocations.length)} revoked` : "No sessions or agents revoked"}
+          tone={data.revocations.length ? "warn" : undefined}
+          onOpen={() => open("access")}
+        />
+      </Group>
+      <Group id="ms-limits" title="Limits">
+        <NavRow
+          id="ms-open-limits"
+          label="Communication limits, approval and size"
+          summary={`${plural(p.exchangeBudget, "message")} per exchange · ${num(p.sendsPerMinute)} per minute · approvals wait ${plural(minutes, "minute")} · up to ${plural(p.maxChars, "character")}`}
+          onOpen={() => open("limits")}
+        />
+      </Group>
+      <Group id="ms-data" title="Data & privacy">
+        <NavRow
+          id="ms-open-data"
+          label="Retention, purge and cleanup"
+          summary={`Text kept ${plural(p.contentRetentionDays, "day")} · records ${plural(p.metadataRetentionDays, "day")}${
+            data.pending > 0 ? ` · ${plural(data.pending, "cleanup")} pending` : ""
+          }`}
+          tone={data.pending > 0 ? "warn" : undefined}
+          onOpen={() => open("data")}
+        />
+      </Group>
+    </div>
+  );
+}
+
+type FormGroup = { id: string; title: string; help: string; keys: PolicyKey[] };
+const LIMIT_GROUPS: FormGroup[] = [
+  {
+    id: "ms-communication",
+    title: "Communication limits",
+    help: "How much agents can send. Every limit is checked before a message goes out.",
+    keys: ["exchangeBudget", "sendsPerMinute"],
+  },
+  { id: "ms-approval", title: "Approval", help: "Messages that wait for you at first contact.", keys: ["heldExpiryMs"] },
+  { id: "ms-size", title: "Message size", help: "The longest message an agent may send.", keys: ["maxChars"] },
+];
+const RETENTION_GROUPS: FormGroup[] = [
+  {
+    id: "ms-retention",
+    title: "Retention",
+    help: "How long Agent Connector keeps messages on this PC. Older ones are cleared once a day.",
+    keys: ["contentRetentionDays", "metadataRetentionDays"],
+  },
+];
+
+/**
+ * Some of the policy's numbers, grouped by purpose, saved together: they're drafts until Save, with Discard to
+ * go back, the problems shown at each field, and a footer that stays in view while anything is unsaved.
+ */
+function PolicyForm({
+  groups,
+  policy,
+  bounds,
+  held,
+  onDirty,
+  save,
+}: {
+  groups: FormGroup[];
+  policy: MessagingPolicy;
+  bounds: Controls["bounds"];
+  held: boolean;
+  onDirty: (dirty: boolean) => void;
+  save: (change: Partial<Record<PolicyKey, number>>) => Promise<boolean>;
+}) {
+  const keys = useMemo(() => groups.flatMap((g) => g.keys), [groups]);
+  const stored = useCallback((k: PolicyKey) => String(Math.round((policy[k] / FIELDS[k].scale) * 100) / 100), [policy]);
+  const fresh = useCallback(() => Object.fromEntries(keys.map((k) => [k, stored(k)])) as Record<PolicyKey, string>, [keys, stored]);
+  const [draft, setDraft] = useState(fresh);
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const changed = keys.filter((k) => draft[k] !== stored(k));
+  const dirty = changed.length > 0;
+  // A policy changed elsewhere refreshes the fields you haven't touched.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the stored policy changes
+  useEffect(() => {
+    if (!dirty) setDraft(fresh());
+  }, [policy]);
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+  useEffect(() => () => onDirty(false), [onDirty]);
+  useEffect(() => {
+    if (state !== "saved") return;
+    const t = window.setTimeout(() => setState("idle"), 2500);
+    return () => clearTimeout(t);
+  }, [state]);
+
+  const problem = (k: PolicyKey): string | null => {
+    const raw = draft[k].trim();
+    const f = FIELDS[k];
+    if (!raw) return "Enter a value.";
+    const v = Number(raw);
+    if (!Number.isFinite(v)) return "Enter a number.";
+    if (f.whole && !Number.isInteger(v)) return "Use a whole number.";
+    const scaled = v * f.scale;
+    if (Math.abs(scaled - Math.round(scaled)) > 1e-6) return "Too precise.";
+    const b = bounds[k];
+    if (Math.round(scaled) < b.min || Math.round(scaled) > b.max) return `Between ${num(b.min / f.scale)} and ${num(b.max / f.scale)}.`;
+    if (k === "metadataRetentionDays") {
+      const text = keys.includes("contentRetentionDays") ? Number(draft.contentRetentionDays) : policy.contentRetentionDays;
+      if (Number.isFinite(text) && v < text) return "Can't be shorter than message text.";
+    }
+    return null;
+  };
+  const invalid = keys.some((k) => problem(k));
+  const submit = async () => {
+    if (!dirty || invalid) return;
+    setState("saving");
+    const change = Object.fromEntries(changed.map((k) => [k, Math.round(Number(draft[k]) * FIELDS[k].scale)]));
+    setState((await save(change)) ? "saved" : "error");
+  };
+
+  return (
+    <form
+      className="ms-page ms-form"
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      {groups.map((g) => (
+        <Group key={g.id} id={g.id} title={g.title} help={g.help}>
+          {g.keys.map((k) => {
+            const f = FIELDS[k];
+            const id = `ms-field-${k}`;
+            const issue = problem(k);
             return (
-              <label key={key} className="set-row">
-                {labels[key]}
-                <input
-                  required
-                  type="number"
-                  name={key}
-                  step={key === "heldExpiryMs" ? "any" : 1}
-                  min={data.bounds[key].min / scale}
-                  max={data.bounds[key].max / scale}
-                  defaultValue={data.policy[key] / scale}
-                />
-              </label>
+              <div key={k} className={`ms-row ms-number ${issue ? "invalid" : ""}`}>
+                <div className="ms-row-text">
+                  <label className="ms-label" htmlFor={id}>
+                    {f.label}
+                  </label>
+                  <div className="ms-help" id={`${id}-help`}>
+                    {f.help}
+                  </div>
+                  {issue && (
+                    <div className="ms-field-error" id={`${id}-error`}>
+                      {issue}
+                    </div>
+                  )}
+                </div>
+                <div className="ms-row-control ms-unit-input">
+                  <input
+                    id={id}
+                    className="ms-input ms-num"
+                    inputMode={f.whole ? "numeric" : "decimal"}
+                    value={draft[k]}
+                    aria-invalid={!!issue}
+                    aria-describedby={`${id}-help${issue ? ` ${id}-error` : ""} ${id}-range`}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setDraft((d) => ({ ...d, [k]: value }));
+                      if (state !== "saving") setState("idle");
+                    }}
+                  />
+                  <span className="ms-unit">{f.unit}</span>
+                  <span className="ms-range" id={`${id}-range`}>
+                    {num(bounds[k].min / f.scale)}–{num(bounds[k].max / f.scale)}
+                  </span>
+                </div>
+              </div>
             );
           })}
-          <button>Save limits</button>
-        </form>
-      </details>
-      <details>
-        <summary>Projects and directions</summary>
-        {data.registered.map((p) => (
-          <div className="set-row" key={p.root}>
-            <span>{p.display}</span>
-            <button onClick={() => act("projects", { action: "unregister", path: p.root }, "Project removed.")}>Remove</button>
-          </div>
-        ))}
-        <form onSubmit={(e) => act("projects", { action: "register", ...form(e) }, "Project registered.")}>
-          <label>
-            Project folder
-            <input required name="path" placeholder="Absolute folder path" />
-          </label>
-          <button>Register project</button>
-        </form>
-        {data.directions.map((d) => (
-          <div className="set-row" key={JSON.stringify([d.from, d.to])}>
-            <span>
-              {d.from} → {d.to}
-              {d.replies ? " · replies allowed" : ""}
+        </Group>
+      ))}
+      {(dirty || state !== "idle") && (
+        <div className={`ms-footer ${held ? "held" : ""}`}>
+          <span className="ms-footer-status" role={state === "error" ? "alert" : "status"}>
+            {state === "saving"
+              ? "Saving…"
+              : state === "saved"
+                ? "Saved."
+                : state === "error"
+                  ? "Not saved: see the message above."
+                  : held
+                    ? "Save or discard your changes first."
+                    : invalid
+                      ? "Fix the highlighted values to save."
+                      : plural(changed.length, "unsaved change")}
+          </span>
+          {dirty && (
+            <span className="ms-actions">
+              <button
+                type="button"
+                className="ms-button"
+                disabled={state === "saving"}
+                onClick={() => {
+                  setDraft(fresh());
+                  setState("idle");
+                }}
+              >
+                Discard
+              </button>
+              <button type="submit" className="ms-button primary" disabled={state === "saving" || invalid}>
+                {state === "saving" ? "Saving…" : "Save changes"}
+              </button>
             </span>
-            <button onClick={() => act("directions", { ...d, action: "remove" }, "Direction removed.")}>Remove</button>
-          </div>
-        ))}
-        <form
-          onSubmit={(e) => {
-            const f = form(e);
-            act("directions", { ...f, action: "allow", replies: f.replies === "on" }, "Direction allowed.");
-          }}
-        >
-          <label>
-            From project
-            <input required name="from" list="message-projects" />
-          </label>
-          <label>
-            To project
-            <input required name="to" list="message-projects" />
-          </label>
-          <datalist id="message-projects">
-            {data.registered.map((p) => (
-              <option key={p.root} value={p.root} />
-            ))}
-          </datalist>
-          <label>
-            <input type="checkbox" name="replies" defaultChecked /> Allow replies
-          </label>
-          <button>Allow direction</button>
-        </form>
-      </details>
-      <details>
-        <summary>Session pairs and agent access</summary>
-        {data.pairs.map((p) => (
-          <div className="set-row" key={JSON.stringify([p.a, p.b])}>
-            <span>
-              {p.a} ↔ {p.b}
-            </span>
-            <button onClick={() => act("pairs", { ...p, action: "revoke" }, "Pair approval removed.")}>Revoke approval</button>
-          </div>
-        ))}
-        <form onSubmit={(e) => act("pairs", { action: "approve", ...form(e) }, "Pair approved.")}>
-          <label>
-            First session
-            <input name="a" required placeholder="agent:session" />
-          </label>
-          <label>
-            Second session
-            <input name="b" required placeholder="agent:session" />
-          </label>
-          <button>Approve pair</button>
-        </form>
-        {data.revocations.map(({ subject }) => {
-          const s = subject.kind === "integration" ? { integration: subject.integration } : { session: subject.agent + ":" + subject.sessionId };
-          const name = Object.values(s)[0];
-          return (
-            <div className="set-row" key={name}>
-              <span>{name} · revoked</span>
-              <button onClick={() => act("access", { action: "restore", ...s }, "Access restored.")}>Restore</button>
-            </div>
-          );
-        })}
-        <form
-          onSubmit={(e) => {
-            const f = form(e);
-            act("access", { action: "revoke", [f.kind]: f.subject }, "Access revoked.");
-          }}
-        >
-          <label>
-            Revoke access for
-            <select name="kind">
-              <option value="session">Session</option>
-              <option value="integration">Integration</option>
-            </select>
-          </label>
-          <label>
-            Identifier
-            <input name="subject" required placeholder="agent:session or integration" />
-          </label>
-          <button>Revoke access</button>
-        </form>
-        {confirmAction("access/reset", "Reset agent access", "This replaces the agent key and ends every active grant.")}
-      </details>
-      <details>
-        <summary>Workbench access</summary>
-        {confirmAction("sign-out-browsers", "Sign out browsers", "All paired browsers will need a fresh sign-in link from the desktop app.")}
-      </details>
-      <details open={data.pending > 0 || undefined}>
-        <summary>Message cleanup{data.pending > 0 ? " · " + data.pending + " pending" : ""}</summary>
-        <p>Clears local message content and declines pending approvals. External transcripts and provider-held copies cannot be recalled.</p>
-        {confirmAction("purge", "Purge local content", "Clear retained text for all messages? Delivery records are kept.")}
-        {data.pending > 0 && <button onClick={() => act("cleanup", {}, "Cleanup retried.")}>Retry pending cleanup</button>}
-      </details>
-      {notice && <p role="status">{notice}</p>}
-    </fieldset>
+          )}
+        </div>
+      )}
+    </form>
   );
 }

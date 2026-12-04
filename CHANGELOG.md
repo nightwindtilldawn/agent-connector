@@ -17,6 +17,43 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   Select a message to follow a reply, extend or stop the exchange, or confirm **Send Again**.
   **Settings → Messaging** manages project directions, agent access, limits, retention and local content cleanup.
 
+- **Session hierarchy: sub-agents under the session that owns them.** A session a harness started to work for
+  another (today: Codex's spawned threads, which showed as a row of "Untitled session"s) now records its owner,
+  from the agent's own log, through a provider-independent `parent` reference (`src/session-hierarchy.ts`,
+  ledger schema version 7, which reads Codex's logs again once).
+  - **Sidebar:** a sub-agent sits under its owner, in the owner's project bar, to any depth, on a thin guide line;
+    folded by default. A disclosure on the row's leading edge folds and unfolds; the row itself opens the session.
+    The owner's row shows the total of sub-agent sessions under it (every depth, whatever their state); folded, it
+    also shows how many below need you, and an outlined marker when the open session is among them (folding never
+    changes which session is open; opening one directly unfolds its owners). Sub-agents keep the order they were
+    started in, so rows don't move as updates arrive. A sub-agent with its owner's provider has a smaller mark;
+    a provider the registry doesn't know gets the neutral mark and its name in words. States come only from the
+    engine's live state: running and idle stay the mark's quiet dot, "Needs you" (warning colours) marks an
+    approval or question, an unrecognised state shows "?" and is said as unknown; failed, completed and stopped
+    aren't shown, as nothing in the model reports them. A sub-agent whose owner isn't listed, or a broken chain of
+    owners, shows as an ordinary row; nothing is lost or shown twice. Hiding a session hides its sub-agents;
+    "Open sessions only" keeps an owner (in a quieter colour) while one of its sub-agents shows. Semantic theme
+    tokens only, both themes, forced colours, reduced motion.
+    Collapsed to the rail, a project's flyout lists its sub-agents under their owner, and the project's icon is
+    marked when the open session is one of them. Hiding the open session, or a folded owner or project holding it,
+    moves the selection on.
+  - **Names:** a sub-agent's task leads and its nickname follows ("Repo assessment · Lovelace"), from the role
+    its harness records (`role` on the session list, additive); without a task, its original title. Rows side by
+    side that would read the same get the end of their session id. A name given in the agent, and your own rename
+    in the sidebar, still win; the full label is the row's accessible name and tooltip.
+  - **Messaging:** sub-agents never send or receive agent messages, even when their own identity can be
+    established; enforced in the engine (every session source, bind, every call, and the messenger), not the page.
+    Nothing is redirected to the owner. A Codex session whose log hasn't said whether it's a sub-agent yet (not
+    read since the upgrade, gone, unreadable) is "try again shortly" (503), never allowed, unless Codex itself
+    refuses it (a mistyped id is refused); both participants are
+    checked again at the moment a send, a release or a Send Again is written. Your own replies typed to a
+    sub-agent in the workbench still go to it.
+  - **Upgrade:** the ledger goes to schema 8 (7: owners and roles; 8: whether each session's log has said); the
+    first start reads every Codex log again once (archived ones
+    too) before it answers, so that start takes longer. Nothing is counted twice.
+  - **Usage:** each session counts its own calls only; an owner's total doesn't include its sub-agents'. Forks,
+    Codex's reviewer threads and Claude Code's subagents (still folded into their session) are unchanged.
+
 - **Stage 7, milestone 3: the messaging core** (`docs/stage-7-design.md` §7.4–§7.6, §7.9; independently
   reviewed, merged in PR #36). What decides whether an agent's message goes out. **Agents still can't message each other:** the
   tools they'd use (`send_message`, `list_sessions`) come in milestone 4.
@@ -66,6 +103,45 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     and Codex can use `whoami`, `list_sessions` and `send_message`; Grok stays `whoami`-only until its sender phase.
 
 - Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
+
+### Changed
+
+- **Settings redesigned, mainly Messaging** (UI only: same settings, routes, rules and saving behaviour).
+  - **The dialog:** a fixed header, a content area that scrolls on its own, and a refined sidebar marking the
+    open section.
+  - **Messaging overview:** the two main switches, Agent messaging and Require first-contact approval, act at
+    once, each with a short description. Below them, rows open subpages and summarize what's in each:
+    Permissions (projects and directions, session pairs, agent access), Limits, and Data & privacy. A subpage
+    has a back button and its place in the header ("Messaging / Session pairs").
+  - **Policy numbers** are grouped by purpose: communication limits, approval, message size, retention. Each
+    has its unit, its allowed range and the problem shown at the field. They stay drafts until **Save
+    changes**; **Discard** goes back. A footer that stays in view shows unsaved, saving, saved or the error,
+    and nothing leaves the page with unsaved changes until you save or discard them: not the back button, another
+    section, Escape, ✕ or a click outside Settings.
+  - **Sliding selection:** the sidebar's selected background and accent bar are one indicator that slides to
+    the chosen section (220 ms, no overshoot). A quick second choice turns it around from where it is; content
+    changes at once, without waiting for it. Its place comes from the tabs themselves, so resizing, scaling
+    and the narrow row layout put it in place without sliding; with reduced motion it doesn't animate.
+  - **Keyboard:** opening a subpage moves the focus to its title (announced, without a focus ring: it isn't a
+    control); going back returns it to the row you opened.
+  - **Session pairs and agent access** show each session's agent mark, agent name and title from the workbench's
+    session list, not its id. Sessions that are closed, hidden or no longer listed keep their records, marked
+    Closed or Not found. The full ids are under Details, with copy buttons. Both lists have search and an agent
+    filter that works for any agent, known or future.
+  - **Revoking** access opens a form: one session or every session of an agent, an optional reason, and what it
+    does, before you confirm. Remove, revoke, restore, reset and purge each ask in place first; a row's question
+    opens on its own line under the record.
+  - **Signed-in browsers** (sign out every paired browser) moved to General → Security: it isn't about
+    messaging.
+  - **Colours from the new theme spec** (`docs/ui-color-theme-spec.md`, proposed v1.0). Its roles are defined
+    once per theme in the existing Light / Dark / System setup and used throughout Settings:
+    - one blue accent for selection, switches and the primary button;
+    - amber for warnings, red for destructive actions and errors, each with a text cue;
+    - visible boundaries on inputs and buttons;
+    - a high-contrast fallback.
+
+    The other screens keep their colours until they move over. `test/theme-contrast.test.ts` checks that the
+    stylesheet matches the spec's values and that the pairs Settings draws meet WCAG 2.2 AA contrast.
 
 ### Fixed
 

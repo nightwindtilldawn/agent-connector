@@ -12,6 +12,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -22,8 +23,20 @@ import { AGENTS, formatTokens, projectName, timeAgo, type Session } from "./api.
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { sortGesture } from "./sortable.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
-
-const STATE_LABEL: Record<Session["state"], string> = { running: "Running", waiting: "Waiting for you", idle: "Idle", closed: "Closed" };
+import {
+  ancestorsOf,
+  byStart,
+  descendantCount,
+  distinctLabels,
+  nextShown,
+  withDepth,
+  pruneTree,
+  rowLabel,
+  rowState,
+  sessionTree,
+  withoutSubtrees,
+  type RowLabel,
+} from "./sessionTree.ts";
 
 // ---- Remembered arrangement ----
 
@@ -37,6 +50,8 @@ interface BarPref {
 interface SessionPref {
   name?: string;
   hidden?: boolean;
+  /** Its subordinate sessions (sub-agents) are shown; they're folded until the user opens them. */
+  expanded?: boolean;
 }
 interface Prefs {
   width: number;
@@ -248,56 +263,137 @@ function RenameField({ initial, label, onDone }: { initial: string; label: strin
 
 interface RowProps {
   s: Session;
-  name: string;
+  /** What the row reads: its primary label, and what tells it apart. */
+  label: RowLabel;
   active: boolean;
   onSelect: () => void;
   onKeyDown?: (e: ReactKeyboardEvent<HTMLButtonElement>) => void;
   /** Rename and delete, in the expanded column (not in flyouts). */
   edit?: {
     renaming: boolean;
+    initial: string;
     onRename: () => void;
     onRenamed: (name: string | null) => void;
     onDelete: () => void;
   };
   /** A press that may become a drag within its bar. */
   onPointerDown?: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  /** Keep the disclosure column, so rows in one list line up whether or not they have sub-agents. */
+  slot?: boolean;
+  /** Its sub-agents: the total under it, whether they're shown, how many need the user, and whether the open session is among them. */
+  branch?: { total: number; open: boolean; attention: number; holdsCurrent: boolean; controls: string; onToggle: () => void };
+  /** A sub-agent: its owner's name, and whether its provider is the owner's (then its mark is smaller). */
+  owner?: { name: string; sameProvider: boolean };
+  /** Shown only so a sub-agent that matches the filter keeps its place. */
+  context?: boolean;
 }
 
-function Row({ s, name, active, onSelect, onKeyDown, edit, onPointerDown }: RowProps) {
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot, branch, owner, context }: RowProps) {
   const renaming = !!edit?.renaming;
-  const original = s.title ?? "Untitled session";
+  const state = rowState(s.state);
+  const provider = AGENTS[s.agent]?.name ?? s.agent;
+  const known = !!AGENTS[s.agent];
+  const text = [label.primary, label.secondary, label.tag].filter(Boolean).join(" · ");
+  const hidden = branch && !branch.open ? branch.attention : 0;
+  // Everything the row shows, in words: the accessible name and the first lines of the tooltip.
+  const full = [
+    text,
+    owner ? `${provider} sub-agent of ${owner.name}` : provider,
+    state.label,
+    branch && `${plural(branch.total, "sub-agent session")} in total`,
+    hidden > 0 && `${plural(hidden, "sub-agent")} below need${hidden === 1 ? "s" : ""} you`,
+    branch?.holdsCurrent && !branch.open && "contains the open session",
+    context && "shown for its sub-agents",
+  ]
+    .filter(Boolean)
+    .join(", ");
   const tip = [
-    name !== original ? `${name} (${original})` : name,
-    `${AGENTS[s.agent]?.name ?? s.agent} · ${STATE_LABEL[s.state]} · ${timeAgo(s.updatedAt)} · ${AGENTS[s.agent]?.tokens === false ? "Token usage unavailable" : `${formatTokens(s.tokens.total)} tokens`}`,
+    full,
+    `${timeAgo(s.updatedAt)} · ${AGENTS[s.agent]?.tokens === false ? "Token usage unavailable" : `${formatTokens(s.tokens.total)} tokens`}`,
   ].join("\n");
+  // The mark's dot says running or idle; needing the user gets words instead, and an unknown state a "?".
+  const dot = state.kind === "running" || state.kind === "idle" ? state.kind : undefined;
+  const mark = <AgentLogo agent={s.agent} size={owner?.sameProvider ? 14 : 18} status={dot} label={provider} />;
+  const classes = ["row-wrap", active && "active", branch?.holdsCurrent && !branch.open && "holds-current", owner && "sub", context && "context"];
   return (
-    <div data-key={s.key} data-sort-id={s.key} className={`row-wrap ${active ? "active" : ""}`} onPointerDown={renaming ? undefined : onPointerDown}>
+    <div data-key={s.key} className={classes.filter(Boolean).join(" ")} onPointerDown={renaming ? undefined : onPointerDown}>
       {onPointerDown && !renaming && (
         <span className="grip" aria-hidden="true">
           ⠿
         </span>
       )}
+      {branch ? (
+        <button
+          className="disclosure"
+          aria-expanded={branch.open}
+          aria-controls={branch.open ? branch.controls : undefined}
+          aria-label={`${branch.open ? "Collapse" : "Expand"} ${text}: ${plural(branch.total, "sub-agent session")}${branch.holdsCurrent && !branch.open ? ", contains the open session" : ""}`}
+          title={`${branch.open ? "Hide" : "Show"} ${plural(branch.total, "sub-agent session")}`}
+          data-no-drag
+          onClick={branch.onToggle}
+        >
+          <span className="chev" aria-hidden="true">
+            ▸
+          </span>
+        </button>
+      ) : (
+        slot && <span className="disclosure-slot" aria-hidden="true" />
+      )}
       {renaming ? (
         <div className="row renaming">
-          <AgentLogo agent={s.agent} size={18} status={s.state} />
-          <RenameField initial={name} label="Session name" onDone={edit!.onRenamed} />
+          {mark}
+          <RenameField initial={edit!.initial} label="Session name" onDone={edit!.onRenamed} />
         </div>
       ) : (
         <button
           className={`row ${active ? "active" : ""}`}
           aria-current={active ? "true" : undefined}
+          aria-label={full}
           aria-keyshortcuts={onPointerDown ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
           title={tip}
           onClick={onSelect}
           onKeyDown={onKeyDown}
         >
-          <AgentLogo agent={s.agent} size={18} status={s.state} />
-          <span className="row-title">{name}</span>
-          {/* Only what needs the user gets words; running and idle are the logo's dot. */}
-          {s.state === "waiting" && <span className="waiting-pill">waiting</span>}
+          {mark}
+          <span className="row-title">
+            <span className="row-primary">{label.primary}</span>
+            {label.secondary && <span className="row-secondary">{label.secondary}</span>}
+            {label.tag && <span className="row-tag">{label.tag}</span>}
+            {/* A provider the registry doesn't know: its neutral mark, and its name in words. */}
+            {!known && <span className="row-provider">{s.agent}</span>}
+          </span>
+          {state.kind === "unknown" && (
+            <span className="state-unknown" aria-hidden="true">
+              ?
+            </span>
+          )}
+          {state.kind === "attention" && (
+            <span className="attention-pill" aria-hidden="true">
+              Needs you
+            </span>
+          )}
+          {hidden > 0 && (
+            <span className="attention-pill summary" aria-hidden="true">
+              <span className="attention-icon">!</span>
+              {hidden}
+            </span>
+          )}
+          {branch && (
+            <span className="sub-total" aria-hidden="true">
+              <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+                <path d="M3 3.5v6h4M3 6h4" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                <circle cx="3" cy="2.5" r="1.6" fill="currentColor" />
+                <circle cx="9" cy="6" r="1.6" fill="currentColor" />
+                <circle cx="9" cy="9.5" r="1.6" fill="currentColor" />
+              </svg>
+              {branch.total}
+            </span>
+          )}
         </button>
       )}
-      {edit && !renaming && <ItemMenu label={name} onRename={edit.onRename} onDelete={edit.onDelete} />}
+      {edit && !renaming && <ItemMenu label={text} onRename={edit.onRename} onDelete={edit.onDelete} />}
     </div>
   );
 }
@@ -336,22 +432,51 @@ export function Sidebar({
   footer?: ReactNode;
 }) {
   const { prefs, setPrefs, setBar, setSession } = arrangement;
-  const nameOf = useCallback((s: Session) => prefs.sessions[s.key]?.name ?? s.title ?? "Untitled session", [prefs.sessions]);
+  // A row's words: the user's name for it, else a sub-agent's task, else its title; a sub-agent's nickname follows.
+  const labelOf = useCallback((s: Session) => rowLabel(s, prefs.sessions[s.key]?.name), [prefs.sessions]);
+  const nameOf = useCallback(
+    (s: Session) => {
+      const l = labelOf(s);
+      return [l.primary, l.secondary].filter(Boolean).join(" · ");
+    },
+    [labelOf],
+  );
 
   // Said to screen readers: picking up, moving and dropping.
   const [said, setSaid] = useState("");
   const announce = useCallback((text: string) => setSaid(text), []);
 
-  // Every project the engine knows, newest first, whatever the filter, and each one's sessions.
+  // Sub-agents sit under the session that owns them, in their owner's bar, whatever their own folder.
+  const tree = useMemo(() => sessionTree(sessions), [sessions]);
+  const byKey = useMemo(() => new Map(sessions.map((s) => [s.key, s])), [sessions]);
+  const ownersOf = useCallback((key: string) => ancestorsOf(tree, key), [tree]);
+  const barIdOf = useCallback(
+    (s: Session) => {
+      const top = ownersOf(s.key).at(-1);
+      return projectName((top ? byKey.get(top) : undefined)?.cwd ?? s.cwd);
+    },
+    [ownersOf, byKey],
+  );
+
+  // Every project the engine knows, newest first, whatever the filter, and each one's top-level sessions.
   const all = useMemo(() => {
     const byBar = new Map<string, Session[]>();
-    for (const s of sessions) {
+    for (const s of tree.roots) {
       const id = projectName(s.cwd);
       byBar.set(id, [...(byBar.get(id) ?? []), s]);
     }
     return byBar;
-  }, [sessions]);
+  }, [tree]);
   const known = useMemo(() => [...all.keys()], [all]);
+  // What's shown: hiding a session hides its sub-agents; the filter keeps an owner while a sub-agent of it shows.
+  // Sub-agents keep the order they were started in, so a row stays put as updates arrive.
+  const shown = useMemo(() => {
+    const t = pruneTree(
+      withoutSubtrees(tree, (s) => !!prefs.sessions[s.key]?.hidden),
+      (s) => !onlyOpen || s.state !== "closed",
+    );
+    return { ...t, children: new Map([...t.children].map(([k, list]) => [k, [...list].sort(byStart)])) };
+  }, [tree, prefs.sessions, onlyOpen]);
 
   // New projects join at the end; the order of the others stays as it was.
   useEffect(() => {
@@ -359,25 +484,45 @@ export function Sidebar({
     if (missing.length) setPrefs((p) => ({ ...p, order: [...p.order, ...missing.filter((id) => !p.order.includes(id))] }));
   }, [known, prefs.order, setPrefs]);
 
-  const visible = useCallback((s: Session) => !prefs.sessions[s.key]?.hidden && !prefs.bars[projectName(s.cwd)]?.hidden, [prefs.sessions, prefs.bars]);
+  const visible = useCallback(
+    (s: Session) => ![s.key, ...ownersOf(s.key)].some((k) => prefs.sessions[k]?.hidden) && !prefs.bars[barIdOf(s)]?.hidden,
+    [prefs.sessions, prefs.bars, ownersOf, barIdOf],
+  );
 
   const bars: Bar[] = useMemo(() => {
     const order = [...prefs.order, ...known.filter((id) => !prefs.order.includes(id))];
+    const top = new Set(shown.roots.map((s) => s.key));
     return order
       .filter((id) => all.has(id) && !prefs.bars[id]?.hidden)
       .map((id) => {
-        const list = inOrder(all.get(id)!, prefs.bars[id]?.order).filter((s) => !prefs.sessions[s.key]?.hidden && (!onlyOpen || s.state !== "closed"));
+        const list = inOrder(all.get(id)!, prefs.bars[id]?.order).filter((s) => top.has(s.key));
         return { id, name: prefs.bars[id]?.name ?? id, sessions: list, agents: [...new Set(list.map((s) => s.agent))], folded: !!prefs.bars[id]?.folded };
       })
       .filter((b) => b.sessions.length);
-  }, [all, onlyOpen, prefs, known]);
+  }, [all, shown, prefs, known]);
 
   const barOf = useCallback(
     (key: string | null) => {
-      const session = sessions.find((s) => s.key === key);
-      return session ? projectName(session.cwd) : null;
+      const session = key ? byKey.get(key) : undefined;
+      return session ? barIdOf(session) : null;
     },
-    [sessions],
+    [byKey, barIdOf],
+  );
+
+  // Rows shown side by side that would read the same get the end of their session id.
+  const labels = useMemo(() => {
+    const out = new Map<string, RowLabel>();
+    for (const list of [...bars.map((b) => b.sessions), ...shown.children.values()]) for (const [k, l] of distinctLabels(list, labelOf)) out.set(k, l);
+    return out;
+  }, [bars, shown, labelOf]);
+
+  /** For the rail's flyout: a bar's rows and every sub-agent shown under them, with how deep each sits. */
+  const railRows = useCallback((b: Bar) => withDepth(b.sessions, shown.children), [shown]);
+
+  /** A session and the sub-agents shown under it (unfolded), in the order they appear. */
+  const rowsUnder = useCallback(
+    (s: Session): Session[] => [s, ...(prefs.sessions[s.key]?.expanded ? (shown.children.get(s.key) ?? []).flatMap(rowsUnder) : [])],
+    [shown, prefs.sessions],
   );
 
   // The first session shown, once, when the page opens: the most recent one the user didn't hide.
@@ -399,8 +544,10 @@ export function Sidebar({
     if (!id) return;
     ownPick.current = selected;
     if (id && prefs.bars[id]?.folded) setBar(id, { folded: false });
+    // A sub-agent's owners unfold so its row is there.
+    for (const owner of ownersOf(selected)) if (!prefs.sessions[owner]?.expanded) setSession(owner, { expanded: true });
     requestAnimationFrame(() => scroller.current?.querySelector(sel(selected))?.scrollIntoView({ block: "nearest" }));
-  }, [selected, barOf, prefs.bars, setBar]);
+  }, [selected, barOf, prefs.bars, prefs.sessions, setBar, setSession, ownersOf]);
   const choose = useCallback(
     (key: string | null) => {
       ownPick.current = key;
@@ -465,17 +612,17 @@ export function Sidebar({
   /** After hiding `gone`, the session to select instead: the next shown, else the one before, else none. */
   const nextAfterHiding = (gone: (s: Session) => boolean) => {
     if (!selected) return undefined;
-    const flat = bars.flatMap((b) => b.sessions);
-    const at = flat.findIndex((s) => s.key === selected);
-    if (at < 0 || !gone(flat[at])) return undefined;
-    return [...flat.slice(at + 1), ...flat.slice(0, at).reverse()].find((s) => !gone(s))?.key ?? null;
+    const current = byKey.get(selected);
+    if (!current || !gone(current)) return undefined;
+    const flat = bars.flatMap((b) => (b.folded ? b.sessions : b.sessions.flatMap(rowsUnder)));
+    return nextShown(flat, [selected, ...ownersOf(selected)], gone);
   };
   // Hiding is undoable, so it happens at once and offers Undo (no confirm box).
   const [toast, setToast] = useState<{ id: number; text: string; detail: string; undo: () => void } | null>(null);
   const closeToast = useCallback(() => setToast(null), []);
   const hideBar = (bar: Bar) => {
     const was = selected;
-    const next = nextAfterHiding((s) => projectName(s.cwd) === bar.id);
+    const next = nextAfterHiding((s) => barIdOf(s) === bar.id);
     if (next !== undefined) choose(next);
     setBar(bar.id, { hidden: true });
     const n = bar.sessions.length;
@@ -491,13 +638,13 @@ export function Sidebar({
   };
   const hideSession = (s: Session) => {
     const was = selected;
-    const next = nextAfterHiding((x) => x.key === s.key);
+    const next = nextAfterHiding((x) => x.key === s.key || ownersOf(x.key).includes(s.key));
     if (next !== undefined) choose(next);
     setSession(s.key, { hidden: true });
     setToast({
       id: Date.now(),
       text: `Hidden "${nameOf(s)}"`,
-      detail: "The conversation isn't deleted.",
+      detail: shown.children.has(s.key) ? "The conversation isn't deleted. Its sub-agents are hidden with it." : "The conversation isn't deleted.",
       undo: () => {
         setSession(s.key, { hidden: false });
         if (next !== undefined) choose(was);
@@ -519,8 +666,81 @@ export function Sidebar({
   const hiddenBars = Object.entries(prefs.bars).filter(([, b]) => b.hidden);
   const hiddenSessions = Object.entries(prefs.sessions)
     .filter(([, p]) => p.hidden)
-    .map(([key, p]) => ({ key, name: p.name ?? sessions.find((s) => s.key === key)?.title ?? "Untitled session" }));
+    .map(([key, p]) => {
+      const s = byKey.get(key);
+      return { key, name: s ? nameOf(s) : (p.name ?? "Untitled session") };
+    });
   const hiddenCount = hiddenBars.length + hiddenSessions.length;
+
+  /**
+   * A session's row and, unfolded, its sub-agents' rows beneath it, indented, to any depth. Only top-level rows
+   * are reordered (sub-agents keep the order they were started in); a row drags with its sub-agents. Unfolding
+   * and opening are separate controls: the disclosure on the leading edge, and the row itself.
+   */
+  const node = (bar: Bar, s: Session, top: boolean, slot: boolean, owner?: Session): ReactNode => {
+    const kids = shown.children.get(s.key) ?? [];
+    const open = !!prefs.sessions[s.key]?.expanded;
+    const label = labels.get(s.key) ?? labelOf(s);
+    const subtree = `subagents-${s.key}`;
+    const kidsSlot = kids.some((k) => (shown.children.get(k.key)?.length ?? 0) > 0);
+    const under = (key: string, test: (x: Session) => boolean): number =>
+      (shown.children.get(key) ?? []).reduce((n, c) => n + (test(c) ? 1 : 0) + under(c.key, test), 0);
+    return (
+      <div key={s.key} className="session-node" data-sort-id={top ? s.key : undefined}>
+        <Row
+          s={s}
+          label={label}
+          active={s.key === selected}
+          onSelect={() => choose(s.key)}
+          onKeyDown={top ? rowKeys(bar, s) : undefined}
+          onPointerDown={
+            top
+              ? (e) =>
+                  sortGesture(e, s.key, {
+                    container: e.currentTarget.closest("section.bar"),
+                    items: ":scope > .session-node",
+                    scroller: scroller.current,
+                    label: (key) => nameOf(bar.sessions.find((x) => x.key === key) ?? s),
+                    onMove: (key, target, before) => moveSession(bar.id, key, target, before),
+                    announce,
+                  })
+              : undefined
+          }
+          slot={slot}
+          branch={
+            kids.length
+              ? {
+                  total: descendantCount(tree, s.key),
+                  open,
+                  attention: under(s.key, (x) => x.state === "waiting"),
+                  holdsCurrent: !!selected && ownersOf(selected).includes(s.key),
+                  controls: subtree,
+                  onToggle: () => setSession(s.key, { expanded: !open }),
+                }
+              : undefined
+          }
+          owner={owner && { name: nameOf(owner), sameProvider: owner.agent === s.agent }}
+          context={onlyOpen && s.state === "closed"}
+          edit={{
+            renaming: renaming === `session:${s.key}`,
+            initial: label.primary,
+            onRename: () => setRenaming(`session:${s.key}`),
+            onRenamed: (name) => {
+              setRenaming(null);
+              if (name) setSession(s.key, { name: name === rowLabel(s).primary ? undefined : name });
+              refocus.current = rowSel(s.key);
+            },
+            onDelete: () => hideSession(s),
+          }}
+        />
+        {open && kids.length > 0 && (
+          <div className="subtree" id={subtree} role="group" aria-label={`Sub-agents of ${nameOf(s)}`}>
+            {kids.map((k) => node(bar, k, false, kidsSlot, s))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // ---- The sliding selection box (expanded column) ----
   const box = useRef<HTMLSpanElement>(null);
@@ -552,7 +772,7 @@ export function Sidebar({
             {waiting}
           </button>
         )}
-        <Rail bars={bars} nameOf={nameOf} selected={selected} onSelect={choose} />
+        <Rail bars={bars} rowsOf={railRows} labelOf={(s) => labels.get(s.key) ?? labelOf(s)} selected={selected} onSelect={choose} />
         {live}
         {undoToast}
       </nav>
@@ -621,36 +841,14 @@ export function Sidebar({
                 {renaming !== `bar:${bar.id}` && <ItemMenu label={bar.name} onRename={() => setRenaming(`bar:${bar.id}`)} onDelete={() => hideBar(bar)} />}
               </div>
               {!bar.folded &&
-                bar.sessions.map((s) => (
-                  <Row
-                    key={s.key}
-                    s={s}
-                    name={nameOf(s)}
-                    active={s.key === selected}
-                    onSelect={() => choose(s.key)}
-                    onKeyDown={rowKeys(bar, s)}
-                    onPointerDown={(e) =>
-                      sortGesture(e, s.key, {
-                        container: e.currentTarget.parentElement,
-                        items: ":scope > .row-wrap",
-                        scroller: scroller.current,
-                        label: (key) => nameOf(bar.sessions.find((x) => x.key === key) ?? s),
-                        onMove: (key, target, before) => moveSession(bar.id, key, target, before),
-                        announce,
-                      })
-                    }
-                    edit={{
-                      renaming: renaming === `session:${s.key}`,
-                      onRename: () => setRenaming(`session:${s.key}`),
-                      onRenamed: (name) => {
-                        setRenaming(null);
-                        if (name) setSession(s.key, { name: name === (s.title ?? "Untitled session") ? undefined : name });
-                        refocus.current = rowSel(s.key);
-                      },
-                      onDelete: () => hideSession(s),
-                    }}
-                  />
-                ))}
+                bar.sessions.map((s) =>
+                  node(
+                    bar,
+                    s,
+                    true,
+                    bar.sessions.some((x) => shown.children.has(x.key)),
+                  ),
+                )}
             </section>
           ))}
         </div>
@@ -734,7 +932,20 @@ function UndoToast({ text, detail, onUndo, onClose }: { text: string; detail: st
 
 // ---- The rail and its flyouts ----
 
-function Rail({ bars, nameOf, selected, onSelect }: { bars: Bar[]; nameOf: (s: Session) => string; selected: string | null; onSelect: (key: string) => void }) {
+function Rail({
+  bars,
+  rowsOf,
+  labelOf,
+  selected,
+  onSelect,
+}: {
+  bars: Bar[];
+  /** A bar's rows with the sub-agents shown under them: the flyout has no disclosures, so it lists them all. */
+  rowsOf: (b: Bar) => { s: Session; depth: number }[];
+  labelOf: (s: Session) => RowLabel;
+  selected: string | null;
+  onSelect: (key: string) => void;
+}) {
   const [open, setOpen] = useState<{ id: string; top: number; left: number } | null>(null);
   const icons = useRef(new Map<string, HTMLButtonElement>());
   const flyout = useRef<HTMLDivElement>(null);
@@ -814,7 +1025,7 @@ function Rail({ bars, nameOf, selected, onSelect }: { bars: Bar[]; nameOf: (s: S
   return (
     <div className="rail-icons" role="list">
       {bars.map((b) => {
-        const hasSelected = b.sessions.some((s) => s.key === selected);
+        const hasSelected = rowsOf(b).some((r) => r.s.key === selected);
         const single = b.agents.length === 1 ? AGENTS[b.agents[0]] : undefined;
         return (
           <div role="listitem" key={b.id}>
@@ -882,9 +1093,15 @@ function Rail({ bars, nameOf, selected, onSelect }: { bars: Bar[]; nameOf: (s: S
           </div>
           <div className="flyout-rows" ref={list}>
             <span className="selection-box" ref={box} aria-hidden="true" />
-            {bar.sessions.map((s) => (
-              <Row key={s.key} s={s} name={nameOf(s)} active={s.key === selected} onSelect={() => onSelect(s.key)} onKeyDown={rowKeys} />
-            ))}
+            {rowsOf(bar).map(({ s, depth }) =>
+              depth ? (
+                <div key={s.key} className="flyout-sub" style={{ "--depth": depth } as CSSProperties}>
+                  <Row s={s} label={labelOf(s)} active={s.key === selected} onSelect={() => onSelect(s.key)} onKeyDown={rowKeys} />
+                </div>
+              ) : (
+                <Row key={s.key} s={s} label={labelOf(s)} active={s.key === selected} onSelect={() => onSelect(s.key)} onKeyDown={rowKeys} />
+              ),
+            )}
           </div>
         </div>
       )}
