@@ -151,8 +151,18 @@ export function claudeSessions(sessions: ClaudeSessionsSource = () => claudeSess
   };
 }
 
-export function claudeDelivery(channel: ClaudeChannel): Delivery {
-  return { ...channelDelivery(channel, "Claude Code"), replyTool: claudeToolName("send_message") };
+export function claudeDelivery(channel: ClaudeChannel, sessions: ClaudeSessionsSource = () => claudeSessionsVerified()): Delivery {
+  return {
+    ...channelDelivery(channel, "Claude Code"),
+    replyTool: claudeToolName("send_message"),
+    // Mid-turn by Claude Code's own registry: busy, or waiting on the user inside a turn (a permission prompt).
+    async turnActive(sessionId) {
+      const view = await viewOf(sessions);
+      const p = view.live.get(sessionId);
+      if (p) return p.status === "running" || p.status === "waiting";
+      return view.unavailable.has(sessionId) || view.incomplete ? "unknown" : false;
+    },
+  };
 }
 
 /** Stopping a running turn: the plugin aborts it with Claude Code's own $.turn.abort, if it started before the request. */
@@ -174,7 +184,7 @@ export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
 export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
   name: "Claude Code",
-  tools: ["whoami", "list_sessions", "send_message"],
+  tools: ["whoami", "list_sessions", "send_message", "get_replies"],
   identity: claudeIdentity(deps),
   sessions: claudeSessions(deps?.sessions),
   workbench: {
@@ -190,6 +200,6 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
     },
   },
   replies: channel && channelReplies(channel),
-  delivery: channel && claudeDelivery(channel),
+  delivery: channel && claudeDelivery(channel, deps?.sessions),
   interrupt: channel && claudeInterrupt(channel),
 });

@@ -60,6 +60,8 @@ export interface CodexDeps {
   threadOpen?: (thread: string) => boolean | "unknown";
   canSend?: () => boolean;
   enqueue?: typeof codexEnqueue;
+  /** Whether the rollout's last turn is open (codexTurnOpen); null when no turn event is in its tail. */
+  turnOpen?: (file: string) => boolean | null;
 }
 
 function threadFile(db: Db, thread: string): string | null {
@@ -157,6 +159,19 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
       if (/didn't answer|unclear/i.test(sent.error)) return { state: "uncertain", reason: sent.error };
       return { state: "refused", reason: sent.error };
     },
+    // Mid-turn by the rollout: its last task_started / task_complete / turn_aborted. A thread no app holds isn't.
+    turnActive(thread) {
+      if (!UUID.test(thread)) return false;
+      const held = deps.threadOpen ? deps.threadOpen(thread) : toOpen(codexThreadState(thread));
+      if (held === "unknown") return "unknown";
+      if (!held) return false;
+      const file = threadFile(db, thread);
+      if (!file) return "unknown";
+      // The lock held and the turn open is mid-turn, however long since the rollout was written (a long tool call):
+      // quiet time is no evidence the turn is over. A crashed Codex releases the lock, and that answers false.
+      const open = (deps.turnOpen ?? codexTurnOpen)(file);
+      return open === null ? "unknown" : open;
+    },
     observe(thread, message) {
       const file = threadFile(db, thread);
       if (!file) return "unknown";
@@ -172,7 +187,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
   return {
     id: "codex",
     name: "Codex",
-    tools: ["whoami", "list_sessions", "send_message"],
+    tools: ["whoami", "list_sessions", "send_message", "get_replies"],
     identity: codexIdentity(db, deps),
     sessions: codexSessions(db, deps),
     delivery: codexDelivery(db, deps),

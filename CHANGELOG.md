@@ -14,6 +14,23 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Added
 
 - The session inspector opens on **Plan** and shows native run checklists, their reported progress, revisions and linked conversation events. **Details** keeps session information, token usage and quota readings.
+- **Pull replies** (`docs/pull-replies-design.md`). An agent that waits inside its turn for an answer no longer
+  waits for nothing: Claude Code and Codex take an Agent Connector message only as their next prompt, once the
+  turn is over, so an answer was queued behind the very turn waiting for it. A request sent with
+  `reply_delivery: "pull"` has its answers wait as **Waiting for pickup** while the requesting session's turn
+  runs, and the new non-blocking `get_replies` tool hands them over. Once that turn is over, a waiting answer goes
+  as a message instead. Each answer goes one way only, decided by one compare-and-set in the journal, so it is
+  never delivered twice, including across restarts. Before handing over or sending, current permissions,
+  revocations, project directions, pair approvals and the answer's text are checked again. `get_replies` shows only
+  the caller's own requests' answers, never held or refused content and never a reason, and tells the agent to
+  stop checking after three answers with nothing new. Without `reply_delivery`, delivery is as before.
+
+### Changed
+
+- A reply may answer a message handed over by `get_replies` (`retrieved`) as well as one the recipient's runtime
+  recorded (`observed`). Ledger schema 9; an older Agent Connector refuses the newer ledger.
+- The participation skill and bootstrap templates (`experiments/participation-skill/`) say how and when to use
+  `get_replies`, and that waiting for an answer in a sleep loop never works.
 
 ### Planned
 

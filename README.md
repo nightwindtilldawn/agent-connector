@@ -203,6 +203,12 @@ the recipient. **Stop** prevents further sends on that exchange. Purging under *
 clears retained local content. Retry pending cleanup there if a channel file was busy. External
 transcripts and provider-held copies cannot be recalled.
 
+An answer normally arrives as the requesting session's next message, after its current turn. A session
+that keeps working in its turn and wants the answer there sends with `reply_delivery: "pull"` and checks
+with `get_replies`: while its turn runs the answer waits for it (**Waiting for pickup**), and once the turn
+is over it goes as a message instead. Each answer arrives one way only. See
+[the pull replies design](docs/pull-replies-design.md).
+
 ## Layout
 
 | Path | What it does |

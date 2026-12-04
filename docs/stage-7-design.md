@@ -631,6 +631,8 @@ Lifecycle: `held → accepted → queued → observed`, or `failed`, `uncertain`
     reason, and `self` for the caller's own session.
   - `send_message({ to?, text, reply_to?, require_reply? })` → `{ id, state, reason? }`. With `reply_to`, `to`
     may be left out (the reply goes to that message's sender).
+  - Later: `reply_delivery: "pull"` on `send_message` and the `get_replies` tool, for an agent that waits for an
+    answer inside its turn ([pull-replies-design.md](pull-replies-design.md)).
 - **Workbench API v1:** the journal, exchange actions (Stop, Extend, Send again), approvals, purge, project
   registration and directions, pair approvals, agent access (revoke, reset), and `GET/PUT /api/v1/policy`.
 

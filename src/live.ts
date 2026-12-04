@@ -260,21 +260,21 @@ interface RegistryEntry {
 }
 
 /** Claude Code's registry: one entry per session whose pid is alive (not yet checked against its start time). */
-function claudeRegistry(): RegistryEntry[] {
+function claudeRegistry(): RegistryEntry[] & { incomplete?: true } {
   const dir = join(config.claudeHome, "sessions");
   let names: string[];
   try {
     names = readdirSync(dir).filter((n) => n.endsWith(".json"));
   } catch {
-    return [];
+    return Object.assign([], { incomplete: true as const });
   }
-  const entries: RegistryEntry[] = [];
+  const entries: RegistryEntry[] & { incomplete?: true } = [];
   for (const name of names) {
     try {
       const v = JSON.parse(readFileSync(join(dir, name), "utf8"));
       if (typeof v.sessionId === "string" && typeof v.pid === "number" && alive(v.pid)) entries.push(v);
     } catch {
-      // a registry file being rewritten: read it next time
+      entries.incomplete = true; // a registry file being rewritten: read it next time
     }
   }
   return entries;
@@ -313,6 +313,8 @@ export interface ClaudeSessionsView {
   live: Map<string, ClaudeProcess>;
   /** Sessions whose process evidence is unavailable right now: neither running nor ended, as far as is known. */
   unavailable: Map<string, { pid: number; reason: string; retryAfterMs: number }>;
+  /** The registry couldn't be read whole (its folder, or a file being rewritten): a session's absence proves nothing. */
+  incomplete?: boolean;
 }
 
 /** Claude Code's sessions for identity and eligibility: waits for each process's evidence (bounded, shared). */
@@ -322,7 +324,7 @@ export async function claudeSessionsVerified(evidence: ProcessEvidence = process
     entries.filter((v) => typeof v.procStart === "string").map((v) => v.pid),
     STRICT_EVIDENCE_MS,
   );
-  const view: ClaudeSessionsView = { live: new Map(), unavailable: new Map() };
+  const view: ClaudeSessionsView = { live: new Map(), unavailable: new Map(), ...(entries.incomplete ? { incomplete: true } : {}) };
   for (const v of entries) {
     const e = found.get(v.pid);
     if (e?.kind === "unavailable") view.unavailable.set(v.sessionId, { pid: v.pid, reason: e.reason, retryAfterMs: e.retryAfterMs });

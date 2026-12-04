@@ -43,6 +43,10 @@ export interface DispatchFacts {
   sender?: Exclude<Eligibility, { unavailable: true }>;
   /** The sender's agent's delivery: the way back for a requested reply. */
   senderDelivery: Delivery | undefined;
+  /** How the message's direct replies should come back (docs/pull-replies-design.md); absent or null: native. */
+  replyDelivery?: unknown;
+  /** Whether the sender's agent may take pull replies: it declares get_replies and its delivery reports turns. */
+  senderCanPull?: boolean;
 }
 
 export interface GuardDeps {
@@ -167,7 +171,9 @@ export const exchangeOpen: Guard = {
     if (!caller || !same(parent.to, caller))
       return deny("There's no message with that id that this session can answer.", "Only the session a message was sent to can reply to it.");
     if (parent.from.kind !== "agent-session" || !same(parent.from, f.to)) return deny("A reply goes to the session that sent the message.");
-    if (parent.state !== "observed") return deny("The message being answered hasn't been confirmed as delivered, so it can't be answered yet.");
+    // Reached the caller: by its runtime's evidence, or handed over by get_replies (docs/pull-replies-design.md).
+    if (parent.state !== "observed" && parent.state !== "retrieved")
+      return deny("The message being answered hasn't been confirmed as delivered, so it can't be answered yet.");
     const exchange = deps.exchanges.get(parent.exchangeId);
     if (!exchange) return deny("The exchange no longer exists.");
     if (exchange.state === "stopped") return deny("The user stopped this exchange.");
@@ -227,6 +233,22 @@ export const pairApproval: Guard = {
   },
 };
 
+/**
+ * Pull replies (docs/pull-replies-design.md) are asked for only by an agent that can take them: it declares the
+ * get_replies tool and its delivery reports whether a session is mid-turn. Read from declarations, never by name.
+ */
+export const replyDelivery: Guard = {
+  id: "reply-delivery",
+  kind: "enforced",
+  check(f) {
+    const mode = f.replyDelivery ?? null;
+    if (mode === null || mode === "native") return allow;
+    if (mode !== "pull") return deny('reply_delivery must be "native" or "pull".');
+    if (!agentSender(f.from) || !f.senderCanPull) return deny("This session can't take pull replies: its agent doesn't offer get_replies.");
+    return allow;
+  },
+};
+
 /** Stage 7's guards, in the order their reasons are reported. */
 export const STAGE7_GUARDS: readonly Guard[] = [
   identifiedSender,
@@ -238,18 +260,20 @@ export const STAGE7_GUARDS: readonly Guard[] = [
   exchangeOpen,
   content,
   returnChannel,
+  replyDelivery,
   pairApproval,
 ];
 
 /** Runs every guard: the first deny wins over everything, then the first hold, else allow. */
-export function runGuards(guards: readonly Guard[], f: DispatchFacts, deps: GuardDeps): Verdict & { guard?: string } {
+export function runGuards(guards: readonly Guard[], f: DispatchFacts, deps: GuardDeps): Verdict & { guard?: string; failed?: true } {
   let held: (Verdict & { guard: string }) | null = null;
   for (const g of guards) {
     let v: Verdict;
     try {
       v = g.check(f, deps);
     } catch (error) {
-      v = deny(`A check failed: ${(error as Error).message}`); // a broken guard never lets a message through
+      // A broken guard never lets a message through; `failed` tells a caller that may try again later (a pull reply).
+      return { ...deny(`A check failed: ${(error as Error).message}`), guard: g.id, failed: true };
     }
     if (v.kind === "deny") return { ...v, guard: g.id };
     if (v.kind === "hold" && !held) held = { ...v, guard: g.id };

@@ -30,7 +30,8 @@ import { AgentAccess } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
 import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
-import { listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
+import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
+import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
 import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
@@ -54,7 +55,7 @@ const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);
 const messenger = new Messenger(db, integrations, { projects, access, policy: () => policy.get() });
 const toolDeps = { messenger, view: new SessionView(integrations, projects, access), integrations, policy: () => policy.get() };
-const tools = new AgentTools().register(whoamiTool).register(listSessionsTool(toolDeps)).register(sendMessageTool(toolDeps));
+const tools = new AgentTools().register(whoamiTool).register(listSessionsTool(toolDeps)).register(sendMessageTool(toolDeps)).register(getRepliesTool(toolDeps));
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
 // Expired grants and empty rate windows go on a timer, not only when presented again.
@@ -163,7 +164,13 @@ function begin() {
   messenger.retryCleanup();
   const followed = messenger.follow();
   if (followed) console.log(`[messages] reconciled ${followed} message(s) left from before`);
-  setInterval(() => messenger.follow(), 3000).unref();
+  // Pull replies (docs/pull-replies-design.md): a reply waiting for get_replies goes natively once its
+  // requester's turn is over. One pass at a time; a failed pass is simply tried again.
+  const followPulls = () => void messenger.followPulls().catch((error) => logOnce("messages:pull-fallback", "[messages] pull fallback pass failed", error));
+  setInterval(() => {
+    messenger.follow();
+    followPulls();
+  }, 3000).unref();
   // Antigravity's usage isn't in log lines: copied from its conversation files when they change.
   const antigravityRead = new Map<string, string>();
   const readAntigravity = () => {
