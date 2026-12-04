@@ -12,6 +12,7 @@
 // agent's requests here too; nothing is approved on anyone's behalf.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
@@ -66,13 +67,14 @@ export interface Subpage {
   canLeave?: () => boolean;
 }
 
-export type SettingsSection = "messaging" | "general" | "conversations" | "notifications" | "agents";
+export type SettingsSection = "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge";
 const SECTIONS: Array<[SettingsSection, string]> = [
   ["general", "General"],
   ["conversations", "Conversations"],
   ["notifications", "Notifications"],
   ["agents", "Agents"],
   ["messaging", "Messaging"],
+  ["knowledge", "Knowledge"],
 ];
 
 /**
@@ -136,6 +138,7 @@ export function SettingsDialog({
   onClose,
   section,
   onSection,
+  changes,
   theme,
   setTheme,
   hooks,
@@ -145,6 +148,7 @@ export function SettingsDialog({
   onClose: () => void;
   section: SettingsSection;
   onSection: (s: SettingsSection) => void;
+  changes: EventTarget;
   theme: Theme;
   setTheme: (t: Theme) => void;
   hooks: Hooks | null;
@@ -281,6 +285,7 @@ export function SettingsDialog({
             {section === "conversations" && <Conversations />}
             {section === "notifications" && <Notifications />}
             {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
+            {section === "knowledge" && <KnowledgeSettings changes={changes} />}
             {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} />}
           </div>
         </div>

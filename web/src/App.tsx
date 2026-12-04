@@ -285,6 +285,7 @@ export function App() {
         setTheme={setTheme}
         hooks={hooks}
         setHooks={setHooks}
+        changes={changes}
       />
       {error && <div className="error">{error}</div>}
       <UpdateNotice />

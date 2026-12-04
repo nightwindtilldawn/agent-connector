@@ -37,6 +37,8 @@ import { handleMessagingWorkbench } from "./messaging/workbench-api.ts";
 import { turnChangesOf } from "./turn-changes.ts";
 import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.ts";
 import { keyMatches } from "./secret-file.ts";
+import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
+import { OwnerCuration } from "./knowledge/curation.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -164,6 +166,8 @@ export function startServer({
   instance = randomBytes(16).toString("hex"),
 }: ServerOptions) {
   const messaging = messagingOptions && { ...messagingOptions, integrations };
+  const knowledge = new KnowledgeEnrollment(db);
+  const curation = new OwnerCuration(db, knowledge);
   const replyTarget = (key: string) => {
     const at = key.indexOf(":");
     if (at <= 0) return undefined;
@@ -303,6 +307,34 @@ export function startServer({
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
           // Agent access, projects, directions and pairs: the workbench's only (milestone 2).
+          if (path === "/api/v1/knowledge/enrollment") {
+            if (method === "GET") return json(res, 200, knowledge.view());
+            if (method === "POST") {
+              const body = await readBody(req);
+              try {
+                const result = knowledge.change(body);
+                notify();
+                return json(res, 200, result);
+              } catch (error) {
+                if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+                throw error;
+              }
+            }
+          }
+          if (path === "/api/v1/knowledge/records") {
+            try {
+              if (method === "GET")
+                return json(res, 200, curation.read(url.searchParams.get("enrollment") ?? "", url.searchParams.get("item"), url.searchParams.get("before")));
+              if (method === "POST") {
+                curation.change(await readBody(req));
+                notify();
+                return json(res, 200, { ok: true });
+              }
+            } catch (error) {
+              if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
           if (path === "/api/v1/messaging/sign-out-browsers" && method === "POST") {
             if ((await readBody(req))?.confirmed !== true) return json(res, 400, { error: "Confirm signing out browsers." });
             auth.signOutBrowsers();

@@ -178,6 +178,37 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 9,
+    description: "Owner enrollment for project knowledge",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS knowledge_enrollments (
+          id TEXT PRIMARY KEY,
+          root TEXT,
+          directory_identity TEXT,
+          enrolled_at INTEGER NOT NULL,
+          withdrawn_at INTEGER
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS knowledge_one_active ON knowledge_enrollments((1)) WHERE withdrawn_at IS NULL;
+        CREATE TABLE IF NOT EXISTS knowledge_revisions (
+          id TEXT PRIMARY KEY,
+          enrollment TEXT NOT NULL,
+          item TEXT NOT NULL,
+          predecessor TEXT,
+          digest TEXT,
+          body TEXT,
+          grounds TEXT,
+          observed_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS knowledge_item_history ON knowledge_revisions(enrollment, item, observed_at);
+        CREATE TRIGGER IF NOT EXISTS knowledge_registration_removed AFTER DELETE ON agent_project_folders BEGIN
+          UPDATE knowledge_enrollments SET withdrawn_at = CAST(unixepoch('subsec') * 1000 AS INTEGER), root = NULL, directory_identity = NULL
+          WHERE root = OLD.root AND withdrawn_at IS NULL;
+        END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

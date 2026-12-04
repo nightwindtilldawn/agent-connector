@@ -182,6 +182,8 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/sessions/claude%3As1/reply/abc",
       "/api/v1/messages",
       "/api/v1/messages/held",
+      "/api/v1/knowledge/enrollment",
+      "/api/v1/knowledge/records",
       "/api/v1/sessions/claude%3As1/stop/abc",
       "/api/v1/workbench/session",
       "/api/v1/messaging/policy",
@@ -194,6 +196,8 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     ];
     const writes = [
       "/api/requests/r1/decision",
+      "/api/v1/knowledge/records",
+      "/api/v1/knowledge/enrollment",
       "/api/sessions/claude%3As1/open",
       "/api/sessions/claude%3As1/reply",
       "/api/v1/sessions/claude%3As1/stop",
@@ -219,6 +223,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     for (const path of reads) assert.equal((await raw(port, "GET", path)).status, 401, `GET ${path}`);
     for (const path of writes) assert.equal((await raw(port, "POST", path, origin)).status, 401, `POST ${path}`);
     assert.equal((await raw(port, "GET", "/api/token", key)).status, 404, "no route hands out a credential");
+    assert.equal((await raw(port, "GET", "/api/v1/knowledge/enrollment", key)).status, 200);
 
     // Agent, grant and hook credentials, however presented, are not workbench credentials.
     const impostors: Record<string, string>[] = [

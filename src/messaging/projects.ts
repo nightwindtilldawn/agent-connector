@@ -183,7 +183,7 @@ export class Projects {
     return placement;
   }
 
-  private placeUncached(folder: string): Placement | null {
+  placeUncached(folder: string): Placement | null {
     const workspace = this.canonical(folder);
     if (!workspace) return null;
     // The deepest registered folder containing it. A registration is canonicalized again when matched: one that no
