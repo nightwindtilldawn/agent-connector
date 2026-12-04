@@ -73,14 +73,18 @@ Grok sender participation remains a separate phase.
 ## 0.5.0 candidate after PRs #43 and #44
 
 The first run used two real Claude Code sessions and one real Codex thread at `4150fd0`. The integration at
-`92cbb5f` includes main through `ef8695e`. The Windows suite passed 305/305 with zero skips after integration.
-The production web build passed. Test transcripts, local filesystem paths and credentials stay outside the repository.
+`92cbb5f` includes main through `ef8695e`. The combined engine and the production Electron renderer from
+`78019c7` ran against the dedicated test state. The local Windows suite passed 305/305 with zero skips.
+[Windows CI on the code candidate](https://github.com/nightwindtilldawn/agent-connector/actions/runs/47283982963)
+also passed lint, formatting, type checks, all 305 tests and the production web build. Test transcripts,
+database snapshots and credentials stay outside the repository.
 
 | Acceptance area | Impact and scope of evidence |
 |---|---|
 | Intentional identical sends, interrupted dispatch and recovery, reply framing, wake policy | Channel transports, framing, outbox observation, restart recovery and budget accounting are unchanged since the first run. Its real receipts and linked replies cover those mechanisms. New ownership checks apply before dispatch. |
-| Session eligibility | PR #43 adds ownership classification and rechecks both participants at admission and commit. The combined suite covers subordinate exclusion, unknown ownership, held release and resend after eligibility changes. |
-| Approvals and revocation | PR #43 groups sidebar rows under their owner. PR #44 moves pair and project direction controls into Messaging subpages. Approval transport and hook credentials are unchanged. |
-| Manual resend | The confirmation and linked-attempt model are unchanged. PR #43 adds current ownership checks to the existing authorization and budget checks. |
-| Purge and cleanup | PR #44 moves these controls into Messaging settings. Journal clearing, channel cleanup, retry and receipt preservation are unchanged. The combined suite exercises a content-bearing locked prompt. The earlier live lock covered a text-free receipt. |
+| Subordinate exclusion | PR #43 adds ownership classification. The isolated engine ingested a controlled Codex spawned-thread header. Its parent was visible in the workbench. Real Claude A listed both eligible Claude sessions and omitted the child. Its direct send to the child was denied for subordinate status (`m-6ae90b2dce2e`). The automated suite covers the sender side, unknown ownership and ownership changes at commit. |
+| Approval routing | With #43's sidebar grouping, a real Claude B Bash approval appeared when B was selected and was absent with A selected. Allow once in Electron returned Node v24.19.0 in B. The Codex permission hook and request route are unchanged from the original real Codex approval. |
+| Cross-project revocation | After removal of the A→B project direction, approving the genuine held send `m-d63add4db0eb` in the new workbench produced a denial. The journal recorded it and no recipient prompt was created. |
+| Manual resend | A Windows lock during a genuine handoff left `m-e7f349edd9a4` uncertain. Electron showed the duplicate warning. Confirming Send Again created exactly one linked attempt in its original exchange, `m-b8ee4c19d8ab`, observed by Claude B. The original remained uncertain. |
+| Purge and cleanup | In the new Data & retention page the recall warning and purge confirmation were shown, then cancelled to preserve the run. For a controlled text-free channel receipt, Electron reported one pending after retry under lock and zero after unlock. Another API retry returned zero. Receipt timestamps survived. The confirmation still posts the same confirmed purge request and the purge handler and journal implementation are unchanged. The confirmed 11-copy purge on real data at `4150fd0` and the combined Windows test for a content-bearing locked prompt cover deletion. |
 | Desktop pairing and sign-out | Engine discovery, pairing, route authorization and the Electron browser launch command are unchanged. The original live sign-in and browser launch still apply. The Windows suite exercises browser revocation with the other credential audiences intact. |
