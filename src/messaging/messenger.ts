@@ -27,7 +27,16 @@ import { AuditLog } from "./audit.ts";
 import { type Exchange, Exchanges } from "./exchanges.ts";
 import { frame } from "./framing.ts";
 import { type DispatchFacts, type Guard, type GuardDeps, identifiedSender, runGuards, STAGE7_GUARDS } from "./guards.ts";
-import { type DispatchResult, type Eligibility, type Integrations, isUnavailable, type Observation, toolAllowed, type Unavailable } from "./integration.ts";
+import {
+  type DispatchResult,
+  type Eligibility,
+  type Integrations,
+  isUnavailable,
+  type Observation,
+  type Refusal,
+  toolAllowed,
+  type Unavailable,
+} from "./integration.ts";
 import { Journal, type JournalMessage, type MessageState, newMessageId } from "./journal.ts";
 import { exchangeBudget, type Limiter, sessionRate } from "./limiters.ts";
 import { DEFAULT_POLICY, type MessagingPolicy, POLICY_BOUNDS } from "./policy.ts";
@@ -196,6 +205,25 @@ export class Messenger extends EventEmitter {
     }
   }
 
+  /**
+   * Both participants' place in the session hierarchy, read now (synchronously, so inside the transaction that
+   * writes the decision): undefined when both may take part, else which one doesn't and why. A participant already
+   * refused by its own source is left to that refusal (the guards deny it), so it's never turned into a "try again".
+   */
+  private placeNow(
+    from: Principal,
+    to: Endpoint,
+    refused: { sender?: boolean; recipient?: boolean } = {},
+  ): { who: "sender" | "recipient"; verdict: Refusal | Unavailable } | undefined {
+    if (from.kind === "agent-session" && !refused.sender) {
+      const sender = this.integrations.participation(from.agent, from.sessionId);
+      if (!sender.ok) return { who: "sender", verdict: sender };
+    }
+    if (refused.recipient) return undefined;
+    const recipient = this.integrations.participation(to.agent, to.sessionId);
+    return recipient.ok ? undefined : { who: "recipient", verdict: recipient };
+  }
+
   /** A session's eligibility from its agent's SessionSource; a lookup that throws is Unavailable. */
   private async eligibility(s: Endpoint): Promise<Eligibility | null> {
     const source = this.integrations.get(s.agent)?.sessions;
@@ -318,6 +346,11 @@ export class Messenger extends EventEmitter {
     if (req.from?.kind === "agent-session") {
       // Idempotency keys are the sender's own: a session can't present (or read back) another's requests.
       if (req.presenter !== `${req.from.agent}:${req.from.sessionId}`) return refuse("The request doesn't come from the session it names.");
+      // A subordinate agent session never sends, whatever grant or evidence it holds (src/session-hierarchy.ts);
+      // one not classified yet can't send now. Asked again where the message is written.
+      const place = this.integrations.participation(req.from.agent, req.from.sessionId);
+      if (isUnavailable(place)) return unavailableResult(place);
+      if (!place.ok) return refuse(place.reason);
     } else if (req.from?.kind === "user") {
       if (req.presenter !== "user") return refuse("The request doesn't come from the session it names.");
     } else return refuse("The sender isn't identified.");
@@ -393,6 +426,13 @@ export class Messenger extends EventEmitter {
     const decided = this.transaction((): Decision => {
       const earlier = this.journal.byIdempotencyKey(scope, req.idempotencyKey);
       if (earlier) return { message: earlier, changed: false };
+      // The final word on both participants' place, after every check that waited: nothing is written for a sender
+      // that's subordinate or not classified now, nor for a recipient that isn't classified now.
+      const placed = this.placeNow(req.from, to, { recipient: !recipient?.ok });
+      if (placed?.who === "sender") return { forNow: isUnavailable(placed.verdict) ? unavailableResult(placed.verdict) : refuse(placed.verdict.reason) };
+      // Said the same way for every session, as the recipient check above says it (project isolation).
+      if (placed && isUnavailable(placed.verdict))
+        return { forNow: unavailableResult({ ...placed.verdict, reason: "That session couldn't be checked now. Try again shortly." }) };
       if (original) {
         const current = this.journal.get(original.id);
         if (!current?.text || current.text !== req.text || !["failed", "uncertain"].includes(current.state))
@@ -431,7 +471,12 @@ export class Messenger extends EventEmitter {
         requireReply: message.requireReply,
         createdAt: now,
       };
-      const verdict = runGuards(this.guards, facts, this.deps);
+      // A recipient refused now is refused as any ineligible recipient is (the same words for every session).
+      const verdict = runGuards(
+        this.guards,
+        placed ? this.facts(message, placed.verdict as DispatchFacts["recipient"], { requiredTrust: req.requiredTrust, now, policy }) : facts,
+        this.deps,
+      );
       // A denial keeps its reason and metadata, never the text: only a held message needs it (to be released).
       const denied = (reason: string, why: string): Decision => {
         const m = this.journal.insert({ ...base, text: null, state: "denied", reason });
@@ -560,6 +605,15 @@ export class Messenger extends EventEmitter {
     const decided = this.transaction((): Decision => {
       const m = this.journal.get(id)!;
       if (m.state !== "held") return { message: m, changed: false };
+      // Both participants' place, read now: a held message never reaches or comes from a subordinate session; one
+      // not classified now stays held (503), unchanged.
+      const placed = this.placeNow(m.from, m.to, { sender: sender !== null && !sender.ok, recipient: !recipient?.ok });
+      if (placed && isUnavailable(placed.verdict))
+        return {
+          forNow: unavailableResult(
+            placed.who === "recipient" ? { ...placed.verdict, reason: "That session couldn't be checked now. Try again shortly." } : placed.verdict,
+          ),
+        };
       const currentFrom = sender?.ok && m.from.kind === "agent-session" ? { ...m.from, workspace: sender.session.workspace } : m.from;
       const facts = this.facts({ ...m, from: currentFrom }, recipient as DispatchFacts["recipient"], {
         sender: (sender ?? undefined) as DispatchFacts["sender"],
@@ -567,9 +621,19 @@ export class Messenger extends EventEmitter {
         policy,
       });
       const unavailable = m.resendOf && (this.exchanges.get(m.exchangeId)?.state !== "open" || this.resendAuthorization(m));
-      const verdict = unavailable
-        ? { kind: "deny" as const, guard: "resend", reason: "The exchange or sender no longer permits this resend.", detail: null }
-        : runGuards(this.guards, facts, this.deps);
+      // A participant refused now is refused as any ineligible sender or recipient is.
+      const placedFacts =
+        placed &&
+        this.facts({ ...m, from: currentFrom }, (placed.who === "recipient" ? placed.verdict : recipient) as DispatchFacts["recipient"], {
+          sender: (placed.who === "sender" ? placed.verdict : (sender ?? undefined)) as DispatchFacts["sender"],
+          now,
+          policy,
+        });
+      const verdict = placedFacts
+        ? runGuards(this.guards, placedFacts, this.deps)
+        : unavailable
+          ? { kind: "deny" as const, guard: "resend", reason: "The exchange or sender no longer permits this resend.", detail: null }
+          : runGuards(this.guards, facts, this.deps);
       if (verdict.kind === "deny") {
         this.journal.setState(id, "denied", { reason: verdict.reason, clearText: true, from: ["held"] }, now);
         this.audit.record(user, "release", id, "denied", `${verdict.guard}: ${verdict.detail ?? verdict.reason}`, now);

@@ -7,11 +7,8 @@ import { startServer } from "./server.ts";
 import { runningEngine } from "./server-file.ts";
 import { Requests } from "./requests.ts";
 import { logToFile } from "./log-file.ts";
-import { claude } from "./agents/claude.ts";
-import { codex } from "./agents/codex.ts";
+import { TRANSCRIPT_AGENTS } from "./agents/index.ts";
 import { superviseRelay } from "./relay/supervisor.ts";
-import { grok } from "./agents/grok.ts";
-import { deepseek } from "./agents/deepseek.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
 import { antigravityQuota } from "./agents/antigravity-quota.ts";
@@ -41,7 +38,7 @@ import { ensureWorkbenchKey } from "./workbench-auth.ts";
 
 logToFile(config.dataDir);
 const db = openDb(join(config.dataDir, "ledger.db"));
-const engine = new Engine(db, [claude, codex, grok, deepseek]);
+const engine = new Engine(db, TRANSCRIPT_AGENTS);
 const webDir = resolve(import.meta.dirname, "..", "dist", "web");
 const requests = new Requests();
 const channel = new ClaudeChannel(channelDir());
@@ -50,6 +47,8 @@ const antigravityChannel = new AntigravityChannel(join(config.dataDir, "antigrav
 // Agent messaging (Stage 7). The agents that take part, each with the capabilities it has; adding one is a
 // module and a line here (docs/stage-7-design.md §7).
 const integrations = workbenchIntegrations(db, { claude: channel, deepseek: deepseekChannel, antigravity: antigravityChannel });
+// Subordinate agent sessions never take part in messaging: no messaging without the ledger's session owners.
+if (!integrations.checksOwnership) throw new Error("Agent messaging needs the session owners from the ledger.");
 const access = new AgentAccess(db);
 const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);

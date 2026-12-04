@@ -264,6 +264,44 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .row-wrap .item-menu { margin-right: 4px; opacity: 0; transition: opacity 100ms; }
 .row-wrap:hover .item-menu, .row-wrap:focus-within .item-menu, .item-menu.open, .bar-head .item-menu { opacity: 1; }
 .row-wrap .item-menu-button { width: 24px; height: 24px; }
+/* Hierarchy: a disclosure on the leading edge unfolds a session's sub-agents (opening the session is the row
+   itself); unfolded, they hang off a thin guide under the disclosure. Semantic tokens only (docs/ui-color-theme-spec.md). */
+.disclosure, .disclosure-slot { flex: none; width: 18px; height: 22px; margin-left: 8px; }
+.disclosure { display: inline-grid; place-items: center; border: 0; padding: 0; background: none; color: var(--color-fg-secondary); border-radius: 5px; cursor: pointer; font: inherit; }
+.disclosure:hover { background: var(--color-bg-hover); color: var(--color-fg-primary); }
+.disclosure[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.row-wrap > .disclosure + .row, .row-wrap > .disclosure-slot + .row, .row-wrap > .disclosure + .row.renaming, .row-wrap > .disclosure-slot + .row.renaming { padding-left: 4px; }
+.subtree { margin-left: 23px; border-left: 1px solid var(--color-border-subtle); }
+.subtree .row-wrap { margin-left: 2px; }
+.subtree .row-wrap .row { padding-left: 8px; }
+.subtree .row-wrap > .disclosure, .subtree .row-wrap > .disclosure-slot { margin-left: 2px; }
+/* Labels: one line; the task leads, the nickname (or what tells duplicates apart) follows in a quieter colour and is
+   kept when the task is long. */
+.row-wrap .row-title { display: flex; align-items: baseline; gap: 5px; }
+/* The task keeps its room: the nickname gives way first (down to a hint), the duplicate tag never. */
+.row-primary { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-secondary, .row-provider { flex: 0 40 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-secondary); font-size: 12px; }
+.row-tag { flex: none; color: var(--color-fg-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.row-provider { font-style: italic; }
+/* A sub-agent's smaller mark gets a smaller status dot. */
+.row-wrap.sub .agent-logo[style*="14px"] .status-dot { width: 6px; height: 6px; top: -2px; right: -3px; box-shadow: 0 0 0 1.5px var(--color-bg-sidebar); }
+.row-wrap.active .row-secondary { font-weight: 400; }
+.row-wrap.context .row-primary { color: var(--color-fg-secondary); }
+/* A sub-agent with its owner's provider: a smaller mark, the same asset. */
+.row-wrap.sub .row { gap: 7px; }
+/* States: running and idle stay the mark's quiet dot; needing the user gets words; unknown is said as such. */
+.attention-pill { flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 999px; background: var(--color-warning-bg); color: var(--color-warning-fg); }
+.attention-icon { display: inline-grid; place-items: center; width: 11px; height: 11px; border-radius: 50%; border: 1.25px solid currentColor; font-size: 8px; line-height: 1; }
+.state-unknown { flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--color-border-control); color: var(--color-fg-secondary); font-size: 9px; font-weight: 600; }
+/* The total of sub-agent sessions under a row (not how many are active). */
+.sub-total { flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--color-fg-muted); padding: 0 2px; }
+/* A folded row that holds the open session: an outlined marker, distinct from the selection's filled box. */
+.row-wrap.holds-current::before { content: ""; position: absolute; left: 1px; top: 50%; width: 3px; height: 14px; transform: translateY(-50%); border-radius: 2px; background: var(--color-accent-fill); }
+.row-wrap.holds-current > .disclosure { color: var(--color-accent-fg); box-shadow: inset 0 0 0 1px var(--color-accent-fill); }
+.sidebar .disclosure:focus-visible, .sidebar .row:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.session-node.sort-lifted:has(> .row-wrap.active) { background: var(--color-bg-selected); }
+@media (prefers-reduced-motion: reduce) { .disclosure .chev { transition: none; } }
+@media (forced-colors: active) { .row-wrap.holds-current::before { background: Highlight; } .attention-pill, .state-unknown { border: 1px solid CanvasText; } }
 /* Reordering: a grip on hover; the picked-up item lifts while the others slide apart */
 .grip { position: absolute; left: 3px; top: 50%; transform: translateY(-50%); font-size: 11px; line-height: 1; color: var(--muted); opacity: 0; pointer-events: none; z-index: 2; transition: opacity 100ms; }
 .row-wrap:hover > .grip, .bar-head:hover > .grip { opacity: 0.7; }
@@ -271,7 +309,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .bar-head > .grip { left: 4px; }
 .sort-lifted { position: relative; z-index: 10; background: var(--panel); border-radius: 8px; box-shadow: 0 10px 28px #0000003d, 0 0 0 1px var(--line); cursor: grabbing; }
 .row-wrap.sort-lifted.active { background: var(--user); }
-.sort-lifted > .grip { opacity: 0.9; }
+.sort-lifted > .grip, .session-node.sort-lifted > .row-wrap > .grip { opacity: 0.9; }
 :root.sorting, :root.sorting * { cursor: grabbing !important; user-select: none !important; }
 :root.sorting .selection-box { opacity: 0 !important; transition: none !important; }
 :root.sorting .row-wrap.active:not(.sort-lifted) { background: var(--user); }
@@ -306,6 +344,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .flyout { position: fixed; z-index: 30; width: 300px; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px #0004; padding: 4px 0 6px; }
 .flyout-title { display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .flyout-rows { position: relative; }
+/* The flyout has no disclosures: sub-agents are listed under their owner, indented by depth. */
+.flyout-sub { padding-left: calc(var(--depth) * 14px); }
 .group { margin: 12px 12px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
 .row {
   display: flex; align-items: center; gap: 10px; width: 100%;
@@ -404,7 +444,6 @@ button.link:disabled { color: var(--muted); cursor: default; }
   .status-dot.running { animation: breathe 1.8s ease-in-out infinite; }
 }
 @keyframes breathe { 50% { opacity: 0.45; } }
-.waiting-pill { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #e5484d22; color: #e5484d; font-weight: 600; }
 
 /* ---- Top bar: name and settings, usage rings, then only what needs attention ---- */
 .topbar { gap: 16px; padding: 8px 16px; min-height: 52px; }

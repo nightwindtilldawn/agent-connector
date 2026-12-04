@@ -13,6 +13,43 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Session hierarchy: sub-agents under the session that owns them.** A session a harness started to work for
+  another (today: Codex's spawned threads, which showed as a row of "Untitled session"s) now records its owner,
+  from the agent's own log, through a provider-independent `parent` reference (`src/session-hierarchy.ts`,
+  ledger schema version 7, which reads Codex's logs again once).
+  - **Sidebar:** a sub-agent sits under its owner, in the owner's project bar, to any depth, on a thin guide line;
+    folded by default. A disclosure on the row's leading edge folds and unfolds; the row itself opens the session.
+    The owner's row shows the total of sub-agent sessions under it (every depth, whatever their state); folded, it
+    also shows how many below need you, and an outlined marker when the open session is among them (folding never
+    changes which session is open; opening one directly unfolds its owners). Sub-agents keep the order they were
+    started in, so rows don't move as updates arrive. A sub-agent with its owner's provider has a smaller mark;
+    a provider the registry doesn't know gets the neutral mark and its name in words. States come only from the
+    engine's live state: running and idle stay the mark's quiet dot, "Needs you" (warning colours) marks an
+    approval or question, an unrecognised state shows "?" and is said as unknown; failed, completed and stopped
+    aren't shown, as nothing in the model reports them. A sub-agent whose owner isn't listed, or a broken chain of
+    owners, shows as an ordinary row; nothing is lost or shown twice. Hiding a session hides its sub-agents;
+    "Open sessions only" keeps an owner (in a quieter colour) while one of its sub-agents shows. Semantic theme
+    tokens only, both themes, forced colours, reduced motion.
+    Collapsed to the rail, a project's flyout lists its sub-agents under their owner, and the project's icon is
+    marked when the open session is one of them. Hiding the open session, or a folded owner or project holding it,
+    moves the selection on.
+  - **Names:** a sub-agent's task leads and its nickname follows ("Repo assessment · Lovelace"), from the role
+    its harness records (`role` on the session list, additive); without a task, its original title. Rows side by
+    side that would read the same get the end of their session id. A name given in the agent, and your own rename
+    in the sidebar, still win; the full label is the row's accessible name and tooltip.
+  - **Messaging:** sub-agents never send or receive agent messages, even when their own identity can be
+    established; enforced in the engine (every session source, bind, every call, and the messenger), not the page.
+    Nothing is redirected to the owner. A Codex session whose log hasn't said whether it's a sub-agent yet (not
+    read since the upgrade, gone, unreadable) is "try again shortly" (503), never allowed, unless Codex itself
+    refuses it (a mistyped id is refused); both participants are
+    checked again at the moment a send, a release or a Send Again is written. Your own replies typed to a
+    sub-agent in the workbench still go to it.
+  - **Upgrade:** the ledger goes to schema 8 (7: owners and roles; 8: whether each session's log has said); the
+    first start reads every Codex log again once (archived ones
+    too) before it answers, so that start takes longer. Nothing is counted twice.
+  - **Usage:** each session counts its own calls only; an owner's total doesn't include its sub-agents'. Forks,
+    Codex's reviewer threads and Claude Code's subagents (still folded into their session) are unchanged.
+
 - **Stage 7, milestone 3: the messaging core** (`docs/stage-7-design.md` §7.4–§7.6, §7.9; independently
   reviewed, merged in PR #36). What decides whether an agent's message goes out. **Agents still can't message each other:** the
   tools they'd use (`send_message`, `list_sessions`) come in milestone 4.

@@ -8,6 +8,7 @@ import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 import type { ClaudeProcess } from "../live.ts";
 import { validIntegrationId } from "../agents/types.ts";
+import { guardSessions, type OwnerLookup, participation } from "../session-hierarchy.ts";
 
 /** What the relay and the connection tell the engine about a call. Everything here is asserted, not proven. */
 export interface CallContext {
@@ -164,9 +165,21 @@ export function toolAllowed(integration: AgentIntegration | undefined, name: str
   return integration?.tools?.includes(name) ?? false;
 }
 
-/** The integrations the engine knows, registered at start (src/main.ts). */
+/**
+ * The integrations the engine knows, registered at start (src/main.ts). Given the ledger's session owners, every
+ * session source is guarded so no subordinate agent session takes part in messaging (src/session-hierarchy.ts),
+ * whatever the integration's own source says.
+ */
 export class Integrations {
   private readonly byId = new Map<string, AgentIntegration>();
+  private readonly ownerOf?: OwnerLookup;
+  /** Each integration as handed out: the integration itself, except that its session source is always guarded. */
+  private readonly views = new WeakMap<AgentIntegration, AgentIntegration>();
+  private readonly guarded = new WeakMap<SessionSource, SessionSource>();
+
+  constructor(options: { ownerOf?: OwnerLookup } = {}) {
+    this.ownerOf = options.ownerOf;
+  }
 
   register(integration: AgentIntegration): this {
     if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
@@ -175,11 +188,46 @@ export class Integrations {
     return this;
   }
 
+  /** Whether this registry checks session owners: the engine refuses to start messaging without it (src/main.ts). */
+  get checksOwnership(): boolean {
+    return this.ownerOf !== undefined;
+  }
+
+  /**
+   * Whether the session may take part in agent messaging as far as the hierarchy goes, read now: a subordinate
+   * session is refused; one not yet classified (or a failed lookup) is Unavailable. Without an owner lookup (test
+   * fixtures), every session may.
+   */
+  participation(agent: string, sessionId: string): { ok: true } | Refusal | Unavailable {
+    return this.ownerOf ? participation(this.ownerOf, agent, sessionId) : { ok: true };
+  }
+
+  private guard(agent: string, source: SessionSource, ownerOf: OwnerLookup): SessionSource {
+    let g = this.guarded.get(source);
+    if (!g) this.guarded.set(source, (g = guardSessions(agent, source, ownerOf)));
+    return g;
+  }
+
+  /** Read through to the integration on every access, so a source swapped in later is guarded too. */
+  private view(integration: AgentIntegration): AgentIntegration {
+    const ownerOf = this.ownerOf;
+    if (!ownerOf) return integration;
+    let view = this.views.get(integration);
+    if (!view) {
+      view = new Proxy(integration, {
+        get: (target, key) => (key === "sessions" && target.sessions ? this.guard(target.id, target.sessions, ownerOf) : Reflect.get(target, key)),
+      });
+      this.views.set(integration, view);
+    }
+    return view;
+  }
+
   get(id: string): AgentIntegration | undefined {
-    return this.byId.get(id);
+    const integration = this.byId.get(id);
+    return integration && this.view(integration);
   }
 
   all(): AgentIntegration[] {
-    return [...this.byId.values()];
+    return [...this.byId.values()].map((i) => this.view(i));
   }
 }
