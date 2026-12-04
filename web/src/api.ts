@@ -104,6 +104,11 @@ export class ApiReadError extends Error {
   }
 }
 
+/** A network or temporary service failure can be retried with the same editor state. */
+export function isTransientReadError(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof ApiReadError && (error.status >= 500 || error.status === 408 || error.status === 429));
+}
+
 // Signing in (docs/stage-7-design.md §7.11). The desktop app signs its own windows in; a browser is signed in by
 // a session cookie the page never sees, which a one-time link (#pair=<code>) gives it. A 401 anywhere means
 // this page isn't signed in (any more): the page then says how to sign in.

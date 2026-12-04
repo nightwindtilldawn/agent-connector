@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { KnowledgeRevision } from "../../src/api-types.ts";
 import { Confirm } from "./settingsParts.tsx";
-import { api, ApiReadError } from "./api.ts";
+import { api, ApiReadError, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 
 export function OwnerRecords({ enrollment, changes }: { enrollment: string; changes: EventTarget }) {
@@ -45,8 +45,12 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
         setNextRecords(null);
         setRows([]);
         setHistory([]);
-        setBody("");
-        setGrounds("");
+        if (!isTransientReadError(failure)) {
+          setBody("");
+          setGrounds("");
+          setSelected(null);
+          setRetryId(crypto.randomUUID());
+        }
         setLoadError(
           (before || older) && failure instanceof ApiReadError && failure.status === 409
             ? "This page changed. Return to the latest page."
@@ -200,7 +204,7 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
           <button
             type="button"
             onClick={() => {
-              edit(null);
+              setOlder(undefined);
               setBefore(undefined);
               setVersion((v) => v + 1);
             }}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Confirm } from "./settingsParts.tsx";
-import { api } from "./api.ts";
+import { api, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { OwnerRecords } from "./OwnerRecords.tsx";
 import type { EnrollmentView } from "../../src/api-types.ts";
@@ -20,8 +20,8 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
         setView(v);
         setLoadError("");
       },
-      () => {
-        setView(null);
+      (failure) => {
+        if (!isTransientReadError(failure)) setView(null);
         setLoadError("Project enrollment could not be loaded.");
       },
     );
@@ -61,60 +61,62 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
     <section>
       <h4>Project enrollment</h4>
       <p>Select the local project for workbench curation. Agent access requires separate qualification.</p>
-      {view?.active ? (
-        <>
-          <p>
-            <strong>Enrolled project</strong>
-            <br />
-            {view.active.root}
-          </p>
-          {!view.active.available && <p role="status">The original project is unavailable. Withdraw the enrollment to choose a project again.</p>}
-          <Confirm
-            key={"withdraw-" + view.active.id}
-            label="Withdraw enrollment"
-            confirmLabel="Withdraw access"
-            question={`Withdraw access to ${view.active.root}? Revision text stays stored until you delete it.`}
-            disabled={busy}
-            onConfirm={change}
-          />
-          {view.active.available && <OwnerRecords changes={changes} key={view.active.id} enrollment={view.active.id} />}
-        </>
-      ) : (
-        view &&
-        (view.projects.length ? (
+      <div hidden={!!loadError}>
+        {view?.active ? (
           <>
-            <label>
-              Registered project{" "}
-              <select value={root} disabled={busy} onChange={(e) => setRoot(e.target.value)}>
-                <option value="">Choose a project</option>
-                {view.projects.map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
-              </select>
-            </label>{" "}
-            <button type="button" disabled={busy || !root} onClick={change}>
-              Enroll project
-            </button>
+            <p>
+              <strong>Enrolled project</strong>
+              <br />
+              {view.active.root}
+            </p>
+            {!view.active.available && <p role="status">The original project is unavailable. Withdraw the enrollment to choose a project again.</p>}
+            <Confirm
+              key={"withdraw-" + view.active.id}
+              label="Withdraw enrollment"
+              confirmLabel="Withdraw access"
+              question={`Withdraw access to ${view.active.root}? Revision text stays stored until you delete it.`}
+              disabled={busy}
+              onConfirm={change}
+            />
+            {view.active.available && <OwnerRecords changes={changes} key={view.active.id} enrollment={view.active.id} />}
           </>
         ) : (
-          <p>Register a local project in Messaging settings to make it available here.</p>
-        ))
-      )}
-      {view?.withdrawn.map((w) => (
-        <div key={w.id}>
-          <p>
-            {w.label ?? "Earlier enrollment"} · Withdrawn {new Date(w.withdrawnAt).toLocaleString()} · {w.id}
-          </p>
-          <Confirm
-            label="Delete retained revisions"
-            confirmLabel="Delete retained text"
-            question={`Delete all retained text, reasons and digests for ${w.label ?? w.id}? Revision IDs, links and timestamps remain.`}
-            disabled={busy}
-            danger
-            onConfirm={() => erase(w.id)}
-          />
-        </div>
-      ))}
+          view &&
+          (view.projects.length ? (
+            <>
+              <label>
+                Registered project{" "}
+                <select value={root} disabled={busy} onChange={(e) => setRoot(e.target.value)}>
+                  <option value="">Choose a project</option>
+                  {view.projects.map((p) => (
+                    <option key={p}>{p}</option>
+                  ))}
+                </select>
+              </label>{" "}
+              <button type="button" disabled={busy || !root} onClick={change}>
+                Enroll project
+              </button>
+            </>
+          ) : (
+            <p>Register a local project in Messaging settings to make it available here.</p>
+          ))
+        )}
+        {view?.withdrawn.map((w) => (
+          <div key={w.id}>
+            <p>
+              {w.label ?? "Earlier enrollment"} · Withdrawn {new Date(w.withdrawnAt).toLocaleString()} · {w.id}
+            </p>
+            <Confirm
+              label="Delete retained revisions"
+              confirmLabel="Delete retained text"
+              question={`Delete all retained text, reasons and digests for ${w.label ?? w.id}? Revision IDs, links and timestamps remain.`}
+              disabled={busy}
+              danger
+              onConfirm={() => erase(w.id)}
+            />
+          </div>
+        ))}
+      </div>
       {(loadError || error) && (
         <p role="alert">
           {loadError || error}{" "}

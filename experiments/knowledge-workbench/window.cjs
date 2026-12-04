@@ -41,9 +41,24 @@ app
     );
     await input(".owner-records textarea", "Revised synthetic observation");
     await input(".owner-records input", "Synthetic criterion changed", "HTMLInputElement");
+    await run(`const realFetch = window.fetch.bind(window);
+      window.failedRead = "/api/v1/knowledge/records";
+      window.fetch = (url, options) => window.failedRead && String(url).startsWith(window.failedRead) && !options?.method
+        ? Promise.resolve(new Response("", {status:503})) : realFetch(url, options);
+      void 0;`);
+    await wait("document.querySelector('.owner-records [role=alert]') && (" + button("Apply correction") + ").disabled");
+    await wait("document.querySelector('.owner-records textarea').value === 'Revised synthetic observation' && document.querySelector('.owner-records input').value === 'Synthetic criterion changed'");
+    await run("window.failedRead = ''; (" + button("Refresh latest") + ").click()");
+    await wait("!(" + button("Apply correction") + ").disabled");
+    await run("window.failedRead = '/api/v1/knowledge/enrollment'");
+    await wait("document.querySelector('.owner-records')?.closest('[hidden]')");
+    await run("window.failedRead = ''");
+    await wait("document.querySelector('.owner-records') && !document.querySelector('.owner-records').closest('[hidden]')");
+    await wait("document.querySelector('.owner-records textarea').value === 'Revised synthetic observation' && document.querySelector('.owner-records input').value === 'Synthetic criterion changed'");
+    await run("window.fetch = realFetch; void 0;");
     await click(button("Apply correction"));
     await wait("document.querySelector('.owner-records select')?.options[1]?.text==='Revised synthetic observation'");
-    await run("records.value=records.options[1].value;records.dispatchEvent(new Event('change',{bubbles:true}));");
+    await run("const refreshedRecords=document.querySelector('.owner-records select');refreshedRecords.value=refreshedRecords.options[1].value;refreshedRecords.dispatchEvent(new Event('change',{bubbles:true}));");
     await wait("document.querySelector('.owner-records summary')?.textContent.includes('2 shown')");
     await click(button("Withdraw enrollment"));
     await click(button("Cancel"));

@@ -25,6 +25,7 @@ const db = openDb(":memory:"),
 const project = join(dir, "synthetic-project");
 mkdirSync(project);
 new Projects(db).register(project);
+const engine = new Engine(db, []);
 const server = startServer({
   db,
   port,
@@ -32,11 +33,13 @@ const server = startServer({
   workbenchKey,
   dataDir: process.env.AGENT_CONNECTOR_DATA,
   integrations: new Integrations(),
-  engine: new Engine(db, []),
+  engine,
   requests: new Requests(),
   webDir: resolve("dist/web"),
 });
 await new Promise((r) => server.once("listening", r));
+// Exercise the same background refreshes a live workbench receives during a running session.
+const changes = setInterval(() => engine.emit("change"), 500);
 try {
   const origin = "http://127.0.0.1:" + port;
   const paired = await fetch(origin + "/api/v1/workbench/pair-codes", {
@@ -55,6 +58,7 @@ try {
   clearTimeout(killed);
   if (result !== 0) throw Error("UI acceptance failed");
 } finally {
+  clearInterval(changes);
   server.closeAllConnections();
   server.close();
   db.close();
