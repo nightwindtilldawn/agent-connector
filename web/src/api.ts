@@ -181,7 +181,7 @@ export const messaging = {
 
 export const api = {
   knowledgeRecords: (enrollment: string, item?: string, before?: string) =>
-    get<import("../../src/api-types.ts").KnowledgeRevision[]>(
+    get<import("../../src/api-types.ts").KnowledgePage>(
       "/api/v1/knowledge/records?" + new URLSearchParams({ enrollment, ...(item && { item }), ...(before && { before }) }),
     ),
   changeKnowledgeRecord: (data: {

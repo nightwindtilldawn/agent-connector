@@ -3,8 +3,13 @@ export type LiveState = "running" | "waiting" | "idle" | "closed";
 
 export interface EnrollmentView {
   projects: string[];
-  withdrawn: Array<{ id: string; withdrawnAt: number }>;
+  withdrawn: Array<{ id: string; label: string | null; withdrawnAt: number }>;
   active: { id: string; root: string; available: boolean } | null;
+}
+
+export interface KnowledgePage {
+  rows: KnowledgeRevision[];
+  next: string | null;
 }
 
 /** The immutable version of a source submitted explicitly by the workbench owner. */

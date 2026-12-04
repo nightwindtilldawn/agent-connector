@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import type { KnowledgeRevision } from "../../src/api-types.ts";
-import { api } from "./api.ts";
+import { Confirm } from "./settingsParts.tsx";
+import { api, ApiReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 
 export function OwnerRecords({ enrollment, changes }: { enrollment: string; changes: EventTarget }) {
   const [before, setBefore] = useState<string>();
   const [older, setOlder] = useState<string>();
   const [rows, setRows] = useState<KnowledgeRevision[]>([]);
+  const [nextRecords, setNextRecords] = useState<string | null>(null);
+  const [nextHistory, setNextHistory] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState("");
   const [history, setHistory] = useState<KnowledgeRevision[]>([]);
   const [selected, setSelected] = useState<KnowledgeRevision | null>(null);
   const [version, setVersion] = useState(0);
@@ -21,25 +25,33 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
       () =>
         Promise.all([
           api.knowledgeRecords(enrollment, undefined, before),
-          selected ? api.knowledgeRecords(enrollment, selected.item, older) : Promise.resolve([]),
+          selected ? api.knowledgeRecords(enrollment, selected.item, older) : Promise.resolve({ rows: [], next: null }),
         ]),
       ([list, revisions]) => {
-        setRows(list);
-        setHistory(revisions);
-        if (selected && !older && !revisions.length) {
+        setRows(list.rows);
+        setHistory(revisions.rows);
+        setNextRecords(list.next);
+        setNextHistory(revisions.next);
+        setLoadError("");
+        if (selected && !older && !revisions.rows.length) {
           setSelected(null);
           setBody("");
           setGrounds("");
           setRetryId(crypto.randomUUID());
         }
       },
-      () => {
+      (failure) => {
+        setNextHistory(null);
+        setNextRecords(null);
         setRows([]);
         setHistory([]);
-        setSelected(null);
         setBody("");
         setGrounds("");
-        setError("Project records are unavailable. Refresh the enrollment.");
+        setLoadError(
+          (before || older) && failure instanceof ApiReadError && failure.status === 409
+            ? "This page changed. Return to the latest page."
+            : "Project records are unavailable. Refresh the enrollment.",
+        );
       },
     );
   }, [changes, enrollment, version, selected, before, older]);
@@ -53,7 +65,7 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
     setRetryId(crypto.randomUUID());
   }
   async function save(deleting = false) {
-    if (busy || (deleting && (!selected || !window.confirm("Delete this record and its revision history?")))) return;
+    if (busy || (deleting && !selected)) return;
     setBusy(true);
     setError("");
     try {
@@ -88,12 +100,12 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
           Latest records
         </button>
       )}
-      {rows.length === 50 && (
+      {nextRecords && (
         <button
           type="button"
           onClick={() => {
             edit(null);
-            setBefore(rows.at(-1)?.id);
+            setBefore(nextRecords);
           }}
         >
           Older records
@@ -120,6 +132,7 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
           maxLength={4000}
           disabled={busy}
           onChange={(e) => {
+            setError("");
             setBody(e.target.value);
             setRetryId(crypto.randomUUID());
           }}
@@ -133,6 +146,7 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
             maxLength={500}
             disabled={busy}
             onChange={(e) => {
+              setError("");
               setGrounds(e.target.value);
               setRetryId(crypto.randomUUID());
             }}
@@ -140,13 +154,19 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
         </label>
       )}
       <div>
-        <button type="button" disabled={busy || !body.trim() || (!!selected && !grounds.trim())} onClick={() => save()}>
+        <button type="button" disabled={busy || !!loadError || !body.trim() || (!!selected && !grounds.trim())} onClick={() => save()}>
           {selected ? "Apply correction" : "Save submission"}
         </button>
         {selected && (
-          <button type="button" disabled={busy} onClick={() => save(true)}>
-            Delete record
-          </button>
+          <Confirm
+            key={selected.id}
+            label="Delete record"
+            confirmLabel="Delete text"
+            question="Delete the text, reasons and digests for all revisions? Revision IDs, links and timestamps remain."
+            danger
+            disabled={busy || !!loadError}
+            onConfirm={() => save(true)}
+          />
         )}
       </div>
       {(history.length > 0 || older) && (
@@ -157,8 +177,8 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
               Latest revisions
             </button>
           )}
-          {history.length === 50 && (
-            <button type="button" onClick={() => setOlder(history.at(-1)?.id)}>
+          {nextHistory && (
+            <button type="button" onClick={() => setOlder(nextHistory)}>
               Older revisions
             </button>
           )}
@@ -173,6 +193,21 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
             ))}
           </ol>
         </details>
+      )}
+      {loadError && (
+        <p role="alert">
+          {loadError}{" "}
+          <button
+            type="button"
+            onClick={() => {
+              edit(null);
+              setBefore(undefined);
+              setVersion((v) => v + 1);
+            }}
+          >
+            Refresh latest
+          </button>
+        </p>
       )}
       {error && <p role="alert">{error}</p>}
     </section>

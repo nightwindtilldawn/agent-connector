@@ -267,6 +267,33 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     grants.issue("claude", "relay-1", "claude", { kind: "agent-session", agent: "claude", sessionId: "s1", workspace: null, evidence: [], trust: "routing" });
     const post = (path: string, body: object) =>
       fetch(`${base}${path}`, { method: "POST", headers: { ...key, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const enrollPath = "/api/v1/knowledge/enrollment",
+      recordsPath = "/api/v1/knowledge/records";
+    assert.equal((await post(enrollPath, { action: "invalid" })).status, 409);
+    assert.equal((await post(recordsPath, { action: "submit" })).status, 409);
+    assert.equal((await fetch(base + recordsPath, { method: "DELETE", headers: key })).status, 404);
+    if (process.platform === "win32") {
+      const reg = messaging.projects.register(root);
+      assert.ok(reg.ok);
+      const enrollment = crypto.randomUUID(),
+        item = crypto.randomUUID();
+      assert.equal((await post(enrollPath, { action: "enroll", root: reg.root, id: enrollment })).status, 200);
+      assert.equal(
+        (await post(recordsPath, { action: "submit", id: item, item, enrollment, predecessor: null, body: "Example citation https://example.org/spec" }))
+          .status,
+        200,
+      );
+      const page = (await (await fetch(base + recordsPath + "?enrollment=" + enrollment, { headers: key })).json()) as {
+        rows: Array<{ id: string }>;
+        next: string | null;
+      };
+      assert.equal(page.rows[0].id, item);
+      assert.equal(page.next, null);
+      assert.equal((await post(enrollPath, { action: "withdraw", id: enrollment })).status, 200);
+      assert.equal((await fetch(base + recordsPath + "?enrollment=" + enrollment, { headers: key })).status, 409);
+      assert.equal((await post(enrollPath, { action: "erase", id: enrollment })).status, 200);
+    }
+
     assert.deepEqual(await (await post("/api/v1/messaging/access", { action: "revoke", session: "claude:s1", reason: "test" })).json(), {
       revoked: true,
       grantsEnded: 1,
