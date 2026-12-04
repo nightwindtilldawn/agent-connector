@@ -5,6 +5,8 @@ import type { AgentSessionPrincipal, TrustLevel } from "./principal.ts";
 
 export interface ToolCall {
   principal: AgentSessionPrincipal;
+  /** Integration that admitted the call, taken from the verified grant. */
+  integration?: string;
   args: Record<string, unknown>;
   /** The relay's key for this call: a repeated request with it must not act twice. */
   idempotencyKey: string;

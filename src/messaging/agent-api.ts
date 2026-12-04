@@ -278,7 +278,14 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       const args = body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments) ? body.arguments : {};
       // In flight: the grant isn't evicted or swept until the tool returns.
       const result = await grants.track(grant, () =>
-        tool.run({ principal: grant.principal, args, idempotencyKey, meta: context.meta, grantExpiresAt: grants.expiresAt(grant) }),
+        tool.run({
+          integration: grant.integration,
+          principal: grant.principal,
+          args,
+          idempotencyKey,
+          meta: context.meta,
+          grantExpiresAt: grants.expiresAt(grant),
+        }),
       );
       json(res, 200, { result });
       return true;

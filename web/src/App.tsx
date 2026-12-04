@@ -19,11 +19,13 @@ import { RequestCard } from "./RequestCard.tsx";
 import { HeldMessageCard } from "./HeldMessageCard.tsx";
 import { watchQuery } from "./watchQuery.ts";
 import { pageTitle, waitingList } from "./waiting.ts";
-import { Sidebar } from "./Sidebar.tsx";
+import { Sidebar, useSidebarPreferences, WIDTH } from "./Sidebar.tsx";
+import { RightPanelDivider } from "./ResizeHandle.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 import { UpdateNotice } from "./UpdateNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
+import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
@@ -44,17 +46,19 @@ function linkedKey() {
 }
 
 /** The Statistics page is open (?view=stats), in place of a conversation. */
-function linkedStats() {
-  return new URL(window.location.href).searchParams.get("view") === "stats";
+function linkedView() {
+  const view = new URL(window.location.href).searchParams.get("view");
+  return view === "messages" || view === "stats" ? view : null;
 }
 
 export function App() {
+  const arrangement = useSidebarPreferences();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [today, setToday] = useState<Summary | null>(null);
   const [selected, setSelected] = useState(linkedKey);
-  const [statsOpen, setStatsOpen] = useState(linkedStats);
+  const [view, setView] = useState(linkedView);
   const select = useCallback((key: string | null, replace = false) => {
-    if (key !== linkedKey() || linkedStats()) {
+    if (key !== linkedKey() || linkedView()) {
       const url = new URL(window.location.href);
       if (key) url.searchParams.set("session", key);
       else url.searchParams.delete("session");
@@ -62,30 +66,30 @@ export function App() {
       if (replace) window.history.replaceState(window.history.state, "", url);
       else window.history.pushState(null, "", url);
     }
-    setStatsOpen(false);
+    setView(null);
     setSelected(key);
   }, []);
   // The sidebar's own pick when the page opens (`replace`) doesn't take over an open Statistics page; a click does.
   const selectFromSidebar = useCallback(
     (key: string | null, replace = false) => {
-      if (replace && linkedStats()) return;
+      if (replace && linkedView()) return;
       select(key, replace);
     },
     [select],
   );
-  const openStats = useCallback(() => {
-    if (linkedStats()) return;
+  const openView = useCallback((next: "messages" | "stats") => {
+    if (linkedView() === next) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
-    url.searchParams.set("view", "stats");
+    url.searchParams.set("view", next);
     window.history.pushState(null, "", url);
     setSelected(null);
-    setStatsOpen(true);
+    setView(next);
   }, []);
   useEffect(() => {
     const onPop = () => {
       setSelected(linkedKey());
-      setStatsOpen(linkedStats());
+      setView(linkedView());
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -115,8 +119,12 @@ export function App() {
   // Held messages the user allowed but the re-check refused: kept, with the reason, until dismissed.
   const [refused, setRefused] = useState<Array<{ message: HeldMessage; reason: string }>>([]);
   const shownRefused = refused.filter((r) => !held.some((m) => m.id === r.message.id));
+  const rememberRefusal = (message: HeldMessage, reason: string) =>
+    setRefused((r) => [...r.filter((x) => x.message.id !== message.id), { message: { ...message, text: null }, reason }]);
+  const dismissRefusal = (id: string) => setRefused((all) => all.filter((x) => x.message.id !== id));
   const [hooks, setHooks] = useState<Hooks | null>(null);
   const [quotas, setQuotas] = useState<QuotaReading[]>([]);
+  const [quotaRead, setQuotaRead] = useState<"loading" | "available" | "unavailable">("loading");
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The category Settings opens on: the last one used, or Agents from an integration warning.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
@@ -133,10 +141,9 @@ export function App() {
     () =>
       watchQuery(
         changes,
-        () => Promise.all([api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.quotas().catch(() => []), api.held().catch(() => [])]),
-        ([s, t, r, h, q, m]) => {
+        () => Promise.all([api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.held().catch(() => [])]),
+        ([s, t, r, h, m]) => {
           setHeld(m);
-          setQuotas(q);
           setSessions(s);
           setToday(t);
           setRequests(r);
@@ -144,6 +151,23 @@ export function App() {
           setError(null);
         },
         () => setError("Cannot reach the engine. Is it running?"),
+      ),
+    [changes],
+  );
+
+  useEffect(
+    () =>
+      watchQuery(
+        changes,
+        () => api.quotas(),
+        (values) => {
+          setQuotas(values);
+          setQuotaRead("available");
+        },
+        () => {
+          setQuotas([]);
+          setQuotaRead("unavailable");
+        },
       ),
     [changes],
   );
@@ -212,8 +236,10 @@ export function App() {
         onJumpToWaiting={jumpToWaiting}
         hooks={hooks}
         onOpenSettings={openSettings}
-        onOpenStats={openStats}
-        statsOpen={statsOpen}
+        onOpenStats={() => openView("stats")}
+        statsOpen={view === "stats"}
+        onOpenMessages={() => openView("messages")}
+        messagesOpen={view === "messages"}
       />
       <SettingsDialog
         open={settingsOpen}
@@ -229,6 +255,7 @@ export function App() {
       <UpdateNotice />
 
       <Sidebar
+        arrangement={arrangement}
         sessions={!listed && current ? [...sessions, current] : sessions}
         onlyOpen={onlyOpen}
         setOnlyOpen={setOnlyOpen}
@@ -236,48 +263,73 @@ export function App() {
         onSelect={selectFromSidebar}
       />
 
-      <main className="conversation">
-        {held.length + shownRefused.length > 0 && (
-          <div className="pad held-messages">
-            {held.map((m) => (
-              <HeldMessageCard
-                key={m.id}
-                message={m}
-                onRefused={(reason) => setRefused((r) => [...r.filter((x) => x.message.id !== m.id), { message: m, reason }])}
-              />
-            ))}
-            {shownRefused.map((r) => (
-              <HeldMessageCard
-                key={r.message.id}
-                message={r.message}
-                refused={r.reason}
-                onDismiss={() => setRefused((all) => all.filter((x) => x.message.id !== r.message.id))}
-              />
-            ))}
-          </div>
-        )}
-        {statsOpen ? (
-          <StatsPage changes={changes} onOpen={(key) => select(key)} />
-        ) : current ? (
-          <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />
-        ) : selected ? (
-          <div className="pad">
-            <p className="muted" role="status">
-              {linked?.error ?? (cards.length ? "Waiting for session details…" : linked ? "This conversation is not available." : "Loading conversation…")}
-            </p>
-            {cards.map((card) => (
-              <RequestCard key={card.id} request={card} />
-            ))}
-          </div>
-        ) : (
-          <p className="muted pad">Pick a session.</p>
-        )}
-      </main>
+      {view === "messages" ? (
+        <MessagesPage
+          divider={<RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} defaultWidth={420} />}
+          onOpenSession={select}
+          changes={changes}
+          sessions={sessions}
+          aliases={arrangement.prefs.sessions}
+          onRefused={rememberRefusal}
+          refusedNotices={shownRefused.map((r) => (
+            <div key={r.message.id} className="msg-feedback" role="alert">
+              Allowed, but not sent. {r.reason}{" "}
+              <button className="msg-link" onClick={() => dismissRefusal(r.message.id)}>
+                Dismiss
+              </button>
+            </div>
+          ))}
+          planLimits={
+            <LimitsPanel
+              inspector
+              loading={quotaRead === "loading"}
+              unavailable={quotaRead === "unavailable"}
+              quotas={quotas}
+              onChange={(values) => {
+                setQuotas(values);
+                setQuotaRead("available");
+              }}
+            />
+          }
+        />
+      ) : (
+        <>
+          <RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} />
+          <main className="conversation">
+            {held.length + shownRefused.length > 0 && (
+              <div className="pad held-messages">
+                {held.map((m) => (
+                  <HeldMessageCard key={m.id} message={m} onRefused={(reason) => rememberRefusal(m, reason)} />
+                ))}
+                {shownRefused.map((r) => (
+                  <HeldMessageCard key={r.message.id} message={r.message} refused={r.reason} onDismiss={() => dismissRefusal(r.message.id)} />
+                ))}
+              </div>
+            )}
+            {view === "stats" ? (
+              <StatsPage changes={changes} onOpen={(key) => select(key)} />
+            ) : current ? (
+              <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />
+            ) : selected ? (
+              <div className="pad">
+                <p className="muted" role="status">
+                  {linked?.error ?? (cards.length ? "Waiting for session details…" : linked ? "This conversation is not available." : "Loading conversation…")}
+                </p>
+                {cards.map((card) => (
+                  <RequestCard key={card.id} request={card} />
+                ))}
+              </div>
+            ) : (
+              <p className="muted pad">Pick a session.</p>
+            )}
+          </main>
 
-      <aside className="details">
-        <LimitsPanel quotas={quotas} onChange={setQuotas} />
-        {current && <Details s={current} />}
-      </aside>
+          <aside className="details">
+            <LimitsPanel quotas={quotas} onChange={setQuotas} />
+            {current && <Details s={current} />}
+          </aside>
+        </>
+      )}
     </div>
   );
 }

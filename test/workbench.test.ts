@@ -41,6 +41,56 @@ const { RequestCard } = await vite.ssrLoadModule("/src/RequestCard.tsx");
 const { Transcript } = await vite.ssrLoadModule("/src/Transcript.tsx");
 const { SessionFooter } = await vite.ssrLoadModule("/src/ReplyBox.tsx");
 
+test("the inspector displays the last Markdown block inline and purged content has no copy or expand action", async () => {
+  const { MessageContent } = await vite.ssrLoadModule("/src/Messages.tsx");
+  const text = "A paragraph.\n\n".repeat(80) + "\n\n```ts\n<constant>\n```\n\n**Final paragraph**";
+  const html = renderToStaticMarkup(createElement(MessageContent, { text }));
+  const inline = html.split("<dialog")[0];
+  assert.match(inline, /&lt;constant&gt;/);
+  assert.match(inline, /<strong>Final paragraph<\/strong>/);
+  assert.match(inline, /Copy message/);
+  assert.doesNotMatch(inline, />Expand</);
+  const purged = renderToStaticMarkup(createElement(MessageContent, { text: null }));
+  assert.match(purged, /Content unavailable/);
+  assert.doesNotMatch(purged, /button|dialog/);
+});
+
+test("the limits inspector distinguishes shared credit contributions, balances and missing data", async () => {
+  const { LimitsPanel } = await vite.ssrLoadModule("/src/Limits.tsx");
+  const render = (props: object) => renderToStaticMarkup(createElement(LimitsPanel, { inspector: true, quotas: [], onChange() {}, ...props }));
+  const html = render({
+    quotas: [
+      {
+        agent: "other-provider",
+        windows: [
+          { id: "credits", name: "Shared credits", usedPercent: 90, resetAt: null },
+          { id: "product:cli", name: "of which CLI", usedPercent: 75, resetAt: null },
+        ],
+        balances: [{ id: "usd", label: "Wallet", amount: 5, currency: "USD" }],
+        error: "offline",
+      },
+    ],
+  });
+  for (const label of ["other-provider", "10% remaining", "75% of shared credits", "$5.00", "Showing older numbers."]) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /25% remaining/);
+  assert.match(render({ loading: true }), /Reading limits/);
+  assert.match(render({}), /No plan limits available/);
+  assert.match(render({ unavailable: true }), /Could not load plan limits/);
+});
+
+test("right panel bounds reserve the center after accounting for the sidebar", async () => {
+  const { rightPanelBounds } = await vite.ssrLoadModule("/src/ResizeHandle.tsx");
+  const wide = rightPanelBounds(1400 - 300);
+  assert.deepEqual([wide.min, wide.reset, wide.max], [220, 300, 560]);
+  assert.equal(rightPanelBounds(960 - 300).max, 340);
+  for (const sidebar of [48, 300, 480]) {
+    const room = 720 - sidebar;
+    const { min, max } = rightPanelBounds(room);
+    assert.ok(min > 0 && min < max);
+    assert.ok(room - max >= Math.min(320, room / 2));
+  }
+});
+
 test("the reply footer keeps each harness's composer, queue and offline notes", async () => {
   const { openDb } = await import("../src/db.ts");
   const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
@@ -135,4 +185,53 @@ test("a long assistant message renders through its final Markdown paragraph", ()
   const html = transcript([{ id: "long", role: "assistant", text: `${words}\n\n**Final recommendation**` }], "default");
   assert.ok(html.includes(words.trimEnd()));
   assert.match(html, /<strong>Final recommendation<\/strong>/);
+});
+import { frame } from "../src/messaging/framing.ts";
+test("a complete Agent Connector envelope displays a frame card and an incomplete envelope remains ordinary text", () => {
+  const id = "m-0123456789ab";
+  const raw = frame({
+    id,
+    fromAgent: "Codex",
+    fromTitle: "Workbench",
+    text: "Please review <script> literally.",
+    requireReply: true,
+    replyTool: "send_message",
+  });
+  const render = (text: string) => transcript([{ id: "entry", role: "user", text }], "default");
+  const html = render(raw);
+  assert.match(html, /Agent Connector frame/);
+  assert.match(html, /Original frame/);
+  assert.match(html, /Please review &lt;script&gt; literally/);
+  assert.doesNotMatch(render(raw.slice(0, -3)), /transcript-message/);
+});
+test("message rows and session filters distinguish duplicate titles and unlisted sessions", async () => {
+  const { messageSessionNames } = await vite.ssrLoadModule("/src/Messages.tsx");
+  const people = new Map(["a", "b", "c", "d"].map((sessionId) => ["claude:" + sessionId, { agent: "claude", sessionId }]));
+  const sessions = [
+    { key: "claude:a", title: "Review" },
+    { key: "claude:b", title: "Different title" },
+  ];
+  const { name, ambiguous } = messageSessionNames(people, sessions, { "claude:b": { name: "Review" } });
+  assert.deepEqual([...people.values()].map(name), ["Review (1)", "Review (2)", "Claude Code session (1)", "Claude Code session (2)"]);
+  assert.equal(ambiguous.size, 4);
+});
+
+test("only runtime-observed delivery uses an icon alone in the inbox", async () => {
+  const { DeliveryStatus } = await vite.ssrLoadModule("/src/Messages.tsx");
+  const render = (state: string, compact: boolean) => renderToStaticMarkup(createElement(DeliveryStatus, { state, compact }));
+  const delivered = render("observed", true);
+  assert.match(delivered, /class="sr-only">Delivered</);
+  assert.match(delivered, /The recipient runtime recorded this message/);
+  assert.match(render("observed", false), /<span>Delivered<\/span>/);
+  for (const [state, label] of Object.entries({
+    held: "Needs approval",
+    accepted: "Accepted",
+    queued: "Queued",
+    failed: "Failed",
+    uncertain: "Uncertain",
+    denied: "Denied",
+    expired: "Expired",
+  })) {
+    assert.ok(render(state, true).includes("<span>" + label + "</span>"), state);
+  }
 });

@@ -29,6 +29,6 @@ export function channelDelivery(channel: ClaudeChannel, name: string): Delivery 
       if (status.state === "refused") return { failed: status.reason ?? `${name} didn't take it.` };
       return "pending";
     },
-    purge: (ids) => channel.purge(ids),
+    purge: (sessionId, id) => channel.purge(sessionId, id),
   };
 }

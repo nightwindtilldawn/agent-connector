@@ -84,6 +84,23 @@ test("sessions: signed with the key, tied to the page's bind value, expire, surv
   assert.match(auth.cookie("v"), /^ac_workbench_4321=v; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
 });
 
+test("sign out browsers invalidates sessions across restart and unused links, preserving the app credential", () => {
+  const opts = { key: WORKBENCH_KEY, port: 4321, instance: INSTANCE, dataDir: mkdtempSync(join(root, "sign-out-")) };
+  const auth = new WorkbenchAuth(opts);
+  const bind = "a".repeat(64);
+  const cookie = auth.issueSession(bind);
+  const link = auth.issuePairCode();
+  auth.signOutBrowsers();
+  assert.equal(auth.redeemPairCode(link.code, bind), null);
+  const restarted = new WorkbenchAuth(opts);
+  assert.equal(restarted.verifySession(cookie, bind), null);
+  assert.ok(restarted.verifySession(auth.issueSession(bind), bind));
+  assert.deepEqual(
+    restarted.check({ headers: { authorization: "Bearer " + appBearer(opts.key, { pid: process.pid, instance: INSTANCE }) }, method: "GET" } as any),
+    { ok: true, via: "app" },
+  );
+});
+
 test("the app's bearer is derived from the key and the engine run: the key itself, another run's bearer, or a reused pid's, isn't accepted", () => {
   const run = { pid: 1234, instance: INSTANCE };
   const auth = new WorkbenchAuth({ key: WORKBENCH_KEY, port: 4321, ...run });
@@ -167,6 +184,8 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/messages/held",
       "/api/v1/sessions/claude%3As1/stop/abc",
       "/api/v1/workbench/session",
+      "/api/v1/messaging/policy",
+      "/api/v1/messaging/cleanup",
       "/api/v1/messaging/access",
       "/api/v1/messaging/projects",
       "/api/v1/messaging/pairs",
@@ -184,7 +203,14 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/quotas/refresh",
       "/api/hooks/claude",
       "/api/v1/workbench/pair-codes",
+      "/api/v1/messaging/policy",
+      "/api/v1/messaging/cleanup",
       "/api/v1/messaging/access",
+      "/api/v1/messaging/purge",
+      "/api/v1/messaging/sign-out-browsers",
+      "/api/v1/messaging/messages/m-0123456789ab/resend",
+      "/api/v1/messaging/exchanges/m-0123456789ab/extend",
+      "/api/v1/messaging/exchanges/m-0123456789ab/stop",
       "/api/v1/messaging/access/reset",
       "/api/v1/messaging/projects",
       "/api/v1/messaging/directions",

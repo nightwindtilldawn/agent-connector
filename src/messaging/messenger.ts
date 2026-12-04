@@ -27,7 +27,7 @@ import { AuditLog } from "./audit.ts";
 import { type Exchange, Exchanges } from "./exchanges.ts";
 import { frame } from "./framing.ts";
 import { type DispatchFacts, type Guard, type GuardDeps, identifiedSender, runGuards, STAGE7_GUARDS } from "./guards.ts";
-import { type DispatchResult, type Eligibility, type Integrations, isUnavailable, type Observation, type Unavailable } from "./integration.ts";
+import { type DispatchResult, type Eligibility, type Integrations, isUnavailable, type Observation, toolAllowed, type Unavailable } from "./integration.ts";
 import { Journal, type JournalMessage, type MessageState, newMessageId } from "./journal.ts";
 import { exchangeBudget, type Limiter, sessionRate } from "./limiters.ts";
 import { DEFAULT_POLICY, type MessagingPolicy, POLICY_BOUNDS } from "./policy.ts";
@@ -48,6 +48,7 @@ export interface SendRequest {
   from: Principal;
   /** Who presented the request: the grant's session key, or "user". Idempotency keys are per presenter. */
   presenter: string;
+  originIntegration?: string;
   idempotencyKey: string;
   /** The recipient; a reply may leave it out (it goes to the sender of the message it answers). */
   to?: Endpoint | null;
@@ -266,10 +267,52 @@ export class Messenger extends EventEmitter {
     return after && after.state === "capped" && before?.state !== "capped" ? after : undefined;
   }
 
-  async send(req: SendRequest, now = Date.now()): Promise<SendResult> {
+  send(req: SendRequest, now = Date.now()): Promise<SendResult> {
+    return this.sendRequest(req, now, req.presenter);
+  }
+
+  private resendAuthorization(m: JournalMessage): string | null {
+    if (m.from.kind !== "agent-session") return null;
+    if (!m.originIntegration) return "The admitting integration was not recorded for this older message.";
+    if (!toolAllowed(this.integrations.get(m.originIntegration), "send_message") || !toolAllowed(this.integrations.get(m.from.agent), "send_message"))
+      return "The original sender cannot use send_message.";
+    const allowed = this.deps.access.check(m.from, m.originIntegration);
+    return allowed.ok ? null : allowed.reason;
+  }
+
+  /** Only the workbench can request a separate attempt. Its key space is disjoint from every agent presenter. */
+  async sendAgain(id: string, key: string, now = Date.now()): Promise<SendResult> {
+    const scope = "workbench/resend/" + id;
+    const refuse = (reason: string): SendResult => {
+      this.audit.record({ kind: "user" }, "send-again", id, "denied", reason, now);
+      return { id: null, state: "denied", reason };
+    };
+    if (typeof key !== "string" || !key || key.length > MAX_KEY_LENGTH) return refuse("A request key is required.");
+    const previous = this.journal.byIdempotencyKey(scope, key);
+    if (previous) return resultOf(previous);
+    const original = this.journal.get(id);
+    if (!original?.text || !["failed", "uncertain"].includes(original.state))
+      return refuse("Only failed or uncertain messages with retained content can be sent again.");
+    const from = original.from;
+    const req = {
+      from,
+      presenter: from.kind === "agent-session" ? from.agent + ":" + from.sessionId : "user",
+      idempotencyKey: key,
+      to: original.to,
+      text: original.text,
+      replyTo: original.replyTo,
+      requireReply: original.requireReply,
+    };
+    return this.sendRequest(req, now, scope, original);
+  }
+
+  private async sendRequest(req: SendRequest, now: number, scope: string, original?: JournalMessage): Promise<SendResult> {
     // Malformed or unidentified requests are refused before anything is read or written: only an identified sender
     // (an agent session with the tool's trust and unrevoked access, or the user) can make the journal keep anything.
-    const refuse = (reason: string): SendResult => ({ id: null, state: "denied", reason });
+    const refuse = (reason: string): SendResult => {
+      if (original) this.audit.record({ kind: "user" }, "send-again", original.id, "denied", reason, now);
+      return { id: null, state: "denied", reason };
+    };
     if (typeof req.idempotencyKey !== "string" || !req.idempotencyKey || req.idempotencyKey.length > MAX_KEY_LENGTH)
       return refuse("The request has no valid idempotency key.");
     if (req.from?.kind === "agent-session") {
@@ -289,7 +332,7 @@ export class Messenger extends EventEmitter {
     if (identity.kind === "deny") return refuse(identity.reason);
 
     // 0. Idempotency before anything else.
-    const known = this.journal.byIdempotencyKey(req.presenter, req.idempotencyKey);
+    const known = this.journal.byIdempotencyKey(scope, req.idempotencyKey);
     if (known) return resultOf(known);
 
     const replyTo = typeof req.replyTo === "string" && req.replyTo ? req.replyTo : null;
@@ -320,6 +363,19 @@ export class Messenger extends EventEmitter {
       this.followOne(parent);
 
     // 1. Facts that need waiting.
+    if (original && req.from.kind === "agent-session") {
+      const denied = this.resendAuthorization(original);
+      if (denied) return refuse(denied);
+      if (original.originIntegration !== req.from.agent) {
+        const admitted = await this.eligibility({ agent: original.originIntegration!, sessionId: req.from.sessionId });
+        if (admitted && isUnavailable(admitted)) return unavailableResult(admitted);
+        if (!admitted?.ok) return refuse("The admitting integration no longer lists this session.");
+      }
+      const sender = await this.eligibility(req.from);
+      if (sender && isUnavailable(sender)) return unavailableResult(sender);
+      if (!sender?.ok) return refuse("The original sender is no longer eligible.");
+      req = { ...req, from: { ...req.from, workspace: sender.session.workspace }, fromTitle: sender.session.title };
+    }
     const recipient = await this.eligibility(to);
     if (recipient && isUnavailable(recipient)) {
       // Said the same way for every session, reachable or not (project isolation). The cause goes to the engine log,
@@ -335,8 +391,17 @@ export class Messenger extends EventEmitter {
     const message = { from: req.from, to, text: req.text, replyTo, requireReply: Boolean(req.requireReply) };
     const facts = this.facts(message, recipient as DispatchFacts["recipient"], { requiredTrust: req.requiredTrust, now, policy });
     const decided = this.transaction((): Decision => {
-      const earlier = this.journal.byIdempotencyKey(req.presenter, req.idempotencyKey);
+      const earlier = this.journal.byIdempotencyKey(scope, req.idempotencyKey);
       if (earlier) return { message: earlier, changed: false };
+      if (original) {
+        const current = this.journal.get(original.id);
+        if (!current?.text || current.text !== req.text || !["failed", "uncertain"].includes(current.state))
+          return { forNow: refuse("The original content or delivery state changed.") };
+        const denied = this.resendAuthorization(original);
+        if (denied) return { forNow: refuse(denied) };
+        const exchange = this.exchanges.get(original.exchangeId);
+        if (!exchange || exchange.state !== "open") return { forNow: refuse("The exchange is stopped or its budget is used.") };
+      }
       if (req.from.kind === "agent-session") {
         const { n } = this.db
           .prepare("SELECT COUNT(*) AS n FROM agent_messages WHERE from_agent = ? AND from_session = ? AND created_at > ?")
@@ -352,16 +417,17 @@ export class Messenger extends EventEmitter {
           };
       }
       const id = newMessageId();
-      const exchangeId = (replyTo && this.journal.get(replyTo)?.exchangeId) || id;
+      const exchangeId = original?.exchangeId || (replyTo && this.journal.get(replyTo)?.exchangeId) || id;
       const base = {
         id,
         exchangeId,
         idempotencyKey: req.idempotencyKey,
-        grantSession: req.presenter,
+        grantSession: scope,
+        originIntegration: original?.originIntegration ?? req.originIntegration ?? (req.from.kind === "agent-session" ? req.from.agent : null),
         from: req.from,
         to,
         replyTo,
-        resendOf: null,
+        resendOf: original?.id ?? null,
         requireReply: message.requireReply,
         createdAt: now,
       };
@@ -369,7 +435,7 @@ export class Messenger extends EventEmitter {
       // A denial keeps its reason and metadata, never the text: only a held message needs it (to be released).
       const denied = (reason: string, why: string): Decision => {
         const m = this.journal.insert({ ...base, text: null, state: "denied", reason });
-        this.audit.record(req.from, "send", id, "denied", why, now);
+        this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "denied", why, now);
         return { message: m, changed: true };
       };
       if (verdict.kind === "deny") {
@@ -384,7 +450,7 @@ export class Messenger extends EventEmitter {
           return denied(reason, `${verdict.guard}: ${reason}`);
         }
         const m = this.journal.insert({ ...base, text: req.text, state: "held", reason: verdict.reason, expiresAt: now + policy.heldExpiryMs });
-        this.audit.record(req.from, "send", id, "held", `${verdict.guard}: ${verdict.reason}`, now);
+        this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "held", `${verdict.guard}: ${verdict.reason}`, now);
         return { message: m, changed: true };
       }
       const before = this.exchanges.get(exchangeId);
@@ -392,7 +458,7 @@ export class Messenger extends EventEmitter {
       const refused = this.reserveAll(req.from, exchangeId, policy, now, () => {
         accepted = this.journal.insert({ ...base, text: req.text, state: "accepted" });
         this.recordParticipants(exchangeId, req.from, to);
-        this.audit.record(req.from, "send", id, "accepted", null, now);
+        this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", null, now);
       });
       if (refused) return denied(refused, refused);
       return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before) };
@@ -412,7 +478,10 @@ export class Messenger extends EventEmitter {
     this.emitState(d.message);
     if (d.capped) this.emitExchange("capped", d.capped);
     if (d.message.state !== "accepted" || this.dispatching.has(d.message.id)) return resultOf(d.message);
-    await this.dispatch(d.message, framing);
+    const current = this.journal.get(d.message.id)!;
+    if (current.text === null) {
+      this.settle(current.id, "failed", { reason: "Content was cleared before dispatch.", from: ["accepted"] });
+    } else await this.dispatch(current, framing);
     return resultOf(this.journal.get(d.message.id)!);
   }
 
@@ -482,16 +551,25 @@ export class Messenger extends EventEmitter {
       if (!sender) sender = { ok: false, reason: `${held.from.agent} sessions can't be checked.` };
     }
 
+    if (held.resendOf && held.from.kind === "agent-session" && held.originIntegration && held.originIntegration !== held.from.agent) {
+      const admitted = await this.eligibility({ agent: held.originIntegration, sessionId: held.from.sessionId });
+      if (admitted && isUnavailable(admitted)) return unavailableResult(admitted);
+      if (!admitted?.ok) sender = { ok: false, reason: "The admitting integration no longer lists this session." };
+    }
     const policy = this.currentPolicy();
     const decided = this.transaction((): Decision => {
       const m = this.journal.get(id)!;
       if (m.state !== "held") return { message: m, changed: false };
-      const facts = this.facts(m, recipient as DispatchFacts["recipient"], {
+      const currentFrom = sender?.ok && m.from.kind === "agent-session" ? { ...m.from, workspace: sender.session.workspace } : m.from;
+      const facts = this.facts({ ...m, from: currentFrom }, recipient as DispatchFacts["recipient"], {
         sender: (sender ?? undefined) as DispatchFacts["sender"],
         now,
         policy,
       });
-      const verdict = runGuards(this.guards, facts, this.deps);
+      const unavailable = m.resendOf && (this.exchanges.get(m.exchangeId)?.state !== "open" || this.resendAuthorization(m));
+      const verdict = unavailable
+        ? { kind: "deny" as const, guard: "resend", reason: "The exchange or sender no longer permits this resend.", detail: null }
+        : runGuards(this.guards, facts, this.deps);
       if (verdict.kind === "deny") {
         this.journal.setState(id, "denied", { reason: verdict.reason, clearText: true, from: ["held"] }, now);
         this.audit.record(user, "release", id, "denied", `${verdict.guard}: ${verdict.detail ?? verdict.reason}`, now);
@@ -624,28 +702,59 @@ export class Messenger extends EventEmitter {
     });
   }
 
-  /**
-   * The user's purge: message text removed everywhere Agent Connector keeps it. Held messages can't be sent without
-   * their text, so they're declined first; each delivery that keeps prompt files removes its copies. Metadata stays
-   * until its retention. A delivered message is still in the recipient's own transcript: purge can't reach that.
-   */
-  purge(now = Date.now()): { cleared: number } {
-    for (const m of this.journal.held()) {
-      if (this.journal.setState(m.id, "denied", { reason: "Purged before the user decided.", from: ["held"] }, now)) this.emitState(this.journal.get(m.id)!);
-    }
-    const ids = (this.db.prepare("SELECT id, to_agent FROM agent_messages WHERE text IS NOT NULL").all() as any[]).map((r) => ({
-      id: r.id,
-      agent: r.to_agent,
-    }));
-    const cleared = Number(this.db.prepare("UPDATE agent_messages SET text = NULL WHERE text IS NOT NULL").run().changes);
-    const byAgent = new Map<string, string[]>();
-    for (const { id, agent } of ids) byAgent.set(agent, [...(byAgent.get(agent) ?? []), id]);
-    for (const [agent, list] of byAgent) {
+  /** Purge journal content and retry outstanding channel work, including work from a previous run. */
+  purge(now = Date.now()): { cleared: number; pending: number } {
+    const held = this.journal.held();
+    const cleared = this.transaction(() => {
+      // Older ledgers can have a retained receipt or prompt after retention cleared the journal text.
+      // A target contains no message content and survives even if metadata retention removes the row.
+      // Rows written before schema 4 have no accepted_at, even after a handoff.
+      this.db.exec(`INSERT OR IGNORE INTO message_purge_cleanup(message_id, agent, session_id)
+        SELECT id, to_agent, to_session FROM agent_messages
+        WHERE accepted_at IS NOT NULL OR state IN ('accepted', 'queued', 'observed', 'uncertain', 'failed')`);
+      for (const m of held) this.journal.setState(m.id, "denied", { reason: "Purged before the user decided.", from: ["held"] }, now);
+      return Number(this.db.prepare("UPDATE agent_messages SET text = NULL WHERE text IS NOT NULL").run().changes);
+    });
+    for (const m of held) this.emitState(this.journal.get(m.id)!);
+    const pending = this.retryCleanup();
+    this.audit.record(
+      { kind: "user" },
+      "purge",
+      null,
+      pending ? "partial" : "purged",
+      `${cleared} journal copies cleared, ${pending} channel cleanups pending`,
+      now,
+    );
+    return { cleared, pending };
+  }
+
+  cleanupPending(): number {
+    return Number(this.db.prepare("SELECT COUNT(*) AS n FROM message_purge_cleanup").get()!.n);
+  }
+
+  retryCleanup(): number {
+    const targets = this.db.prepare("SELECT message_id, agent, session_id FROM message_purge_cleanup").all() as Array<{
+      message_id: string;
+      agent: string;
+      session_id: string;
+    }>;
+    const done = this.db.prepare("DELETE FROM message_purge_cleanup WHERE message_id = ?");
+    let pending = 0;
+    for (const target of targets) {
+      const delivery = this.integrations.get(target.agent)?.delivery;
+      // A missing adapter or an outstanding dispatch could still have a local copy.
+      if (!delivery || this.dispatching.has(target.message_id)) {
+        pending++;
+        continue;
+      }
       try {
-        this.integrations.get(agent)?.delivery?.purge?.(list);
-      } catch {} // the journal is cleared regardless
+        delivery.purge?.(target.session_id, target.message_id);
+      } catch {
+        pending++;
+        continue;
+      }
+      done.run(target.message_id);
     }
-    this.audit.record({ kind: "user" }, "purge", null, "purged", `${cleared} messages`, now);
-    return { cleared };
+    return pending;
   }
 }
