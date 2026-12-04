@@ -526,11 +526,15 @@ test("Claude messaging refuses a call during a partial registry read and recover
     assert.equal(bind.status, 200);
     const { grant, principal } = await bind.json();
     assert.equal(principal.trust, "corroborated");
-    view = partial;
+    view = { ...partial, unreadablePids: new Set([102]), live: available.live };
+    assert.equal((await post("bind")).status, 503, "an unreadable nearer ancestor prevents binding to the outer session");
+    view = { ...partial, unreadablePids: new Set([999]) };
+    assert.equal((await post("bind")).status, 403, "an unrelated unreadable file does not hide the caller's ancestry");
+    view = { ...partial, unreadablePids: new Set([session.pid]) };
     assert.equal((await post("bind")).status, 503);
     const fallback = await claude.identity!.resolve({ integration: "claude", envSessionId: session.sessionId });
     assert.ok(!fallback.ok && "unavailable" in fallback && fallback.unavailable);
-    for (const firstRead of [partial, available]) {
+    for (const firstRead of [view, available]) {
       // Exercise the identity check, then the separate eligibility read after identity succeeds.
       nextRead = firstRead;
       const result = await post("tools/whoami", grant);
@@ -540,7 +544,7 @@ test("Claude messaging refuses a call during a partial registry read and recover
     }
     view = available;
     assert.equal((await post("tools/whoami", grant)).status, 200);
-    view = { ...partial, incomplete: false };
+    view = { ...partial, unreadablePids: new Set([999]) };
     assert.equal((await post("tools/whoami", grant)).status, 401);
     assert.equal(grants.size, 0);
     view = available;

@@ -83,8 +83,9 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
             // A Claude Code above the caller whose process couldn't be checked now: no verdict either way.
             const u = unchecked.get(p);
             if (u) return unavailableSession(u);
+            if (view.unreadablePids?.has(p)) return partialRegistry;
           }
-          if (!found && view.incomplete) return partialRegistry;
+          if (!found && view.incomplete && !view.unreadablePids) return partialRegistry;
         }
       }
       if (found) {
@@ -130,7 +131,7 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
       if (live) return live.pid === pid;
       const u = view.unavailable.get(principal.sessionId);
       if (u) return u.pid === pid ? unavailableSession(u) : false;
-      if (!view.incomplete) return false;
+      if (!view.incomplete || (view.unreadablePids && !view.unreadablePids.has(pid))) return false;
       // A visible replacement after /clear settles this even when another registry file is unreadable.
       for (const entry of view.live.values()) if (entry.pid === pid) return false;
       return partialRegistry;

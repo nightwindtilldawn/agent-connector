@@ -259,8 +259,10 @@ interface RegistryEntry {
   cwd?: string;
 }
 
+type RegistryEntries = RegistryEntry[] & { incomplete?: true; unreadablePids?: Set<number> };
+
 /** Claude Code's registry: one entry per session whose pid is alive (not yet checked against its start time). */
-function claudeRegistry(): RegistryEntry[] & { incomplete?: true } {
+function claudeRegistry(): RegistryEntries {
   const dir = join(config.claudeHome, "sessions");
   let names: string[];
   try {
@@ -268,13 +270,21 @@ function claudeRegistry(): RegistryEntry[] & { incomplete?: true } {
   } catch {
     return Object.assign([], { incomplete: true as const });
   }
-  const entries: RegistryEntry[] & { incomplete?: true } = [];
+  const entries: RegistryEntries = [];
   for (const name of names) {
     try {
       const v = JSON.parse(readFileSync(join(dir, name), "utf8"));
-      if (typeof v.sessionId === "string" && typeof v.pid === "number" && alive(v.pid)) entries.push(v);
+      if (typeof v?.sessionId === "string" && typeof v.pid === "number") {
+        if (alive(v.pid)) entries.push(v);
+        continue;
+      }
     } catch {
-      entries.incomplete = true; // a registry file being rewritten: read it next time
+      // A live process may be rewriting its registry file.
+    }
+    const pid = Number(/^([1-9]\d*)\.json$/.exec(name)?.[1]);
+    if (Number.isSafeInteger(pid) && alive(pid)) {
+      entries.incomplete = true;
+      (entries.unreadablePids ??= new Set()).add(pid);
     }
   }
   return entries;
@@ -315,6 +325,8 @@ export interface ClaudeSessionsView {
   unavailable: Map<string, { pid: number; reason: string; retryAfterMs: number }>;
   /** The registry couldn't be read whole (its folder, or a file being rewritten): a session's absence proves nothing. */
   incomplete?: boolean;
+  /** Known affected processes for a partial file read. Absent when the whole directory was unreadable. */
+  unreadablePids?: ReadonlySet<number>;
 }
 
 /** Claude Code's sessions for identity and eligibility: waits for each process's evidence (bounded, shared). */
@@ -325,6 +337,7 @@ export async function claudeSessionsVerified(evidence: ProcessEvidence = process
     STRICT_EVIDENCE_MS,
   );
   const view: ClaudeSessionsView = { live: new Map(), unavailable: new Map(), ...(entries.incomplete ? { incomplete: true } : {}) };
+  if (entries.unreadablePids) view.unreadablePids = entries.unreadablePids;
   for (const v of entries) {
     const e = found.get(v.pid);
     if (e?.kind === "unavailable") view.unavailable.set(v.sessionId, { pid: v.pid, reason: e.reason, retryAfterMs: e.retryAfterMs });

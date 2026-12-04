@@ -109,6 +109,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     scaling, while resizing, as numbers update, with the keyboard, and with Windows' hit tests for dragging and
     the caption buttons.
 
+### Fixed
+
+- Claude Code messaging now asks the caller to retry when a partial registry read hides its session. Its existing
+  grant can resume after the registry recovers. A confirmed session change still revokes the grant.
+
 ### Planned
 
 - **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
@@ -276,8 +281,6 @@ Claude Code and Codex sessions can exchange permission-checked messages across h
 
 ### Fixed
 
-- Claude Code messaging now asks the caller to retry when a partial registry read hides its session. Its existing
-  grant can resume after the registry recovers. A confirmed session change still revokes the grant.
 - Local content cleanup records busy channel files for retry across restarts and preserves confirmed delivery
   evidence. M7 exercises this path through the workbench with a real Windows file lock.
 
