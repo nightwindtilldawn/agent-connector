@@ -19,7 +19,7 @@ import { openDb } from "../src/db.ts";
 import { migrate, SCHEMA_VERSION } from "../src/migrations.ts";
 import { cleanTitle, escapeBody, frame } from "../src/messaging/framing.ts";
 import { ancestry, connectionOwnerAsync, FreshRead, ownerFromNetstat, parseProcessTable, processTableAsync } from "../src/messaging/process-tree.ts";
-import { ProcessEvidence } from "../src/live.ts";
+import { ProcessEvidence, type ClaudeSessionsView } from "../src/live.ts";
 import { BindLimiter, Grants, type Grant, type IssueResult } from "../src/messaging/grants.ts";
 import { handleMessagingWorkbench } from "../src/messaging/workbench-api.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
@@ -497,6 +497,62 @@ test("Claude Code: a session whose process couldn't be checked now is unavailabl
   // An unknown session is still refused outright.
   assert.equal((await claudeSessions(source).eligibility("s-other")).ok, false);
   assert.ok(!("unavailable" in (await claudeSessions(source).eligibility("s-other"))));
+});
+
+test("Claude messaging refuses a call during a partial registry read and recovers the same grant", async () => {
+  const dataDir = join(root, "partial-registry");
+  mkdirSync(dataDir);
+  const session = { pid: 101, sessionId: "session-a", status: "idle" as const };
+  const available: ClaudeSessionsView = { live: new Map([[session.sessionId, session]]), unavailable: new Map() };
+  const partial: ClaudeSessionsView = { live: new Map(), unavailable: new Map(), incomplete: true };
+  let view = available;
+  let nextRead: ClaudeSessionsView | undefined;
+  const sessions = () => {
+    const result = nextRead ?? view;
+    nextRead = undefined;
+    return result;
+  };
+  const claude = claudeIntegration(undefined, { owner: () => 102, table: () => parseProcessTable("102 101 node.exe\n101 1 claude.exe"), sessions });
+  const grants = new Grants();
+  const api = await startAgentApi(new Integrations().register(claude), grants, dataDir);
+  try {
+    const post = (route: string, token?: string) =>
+      fetch(`http://127.0.0.1:${api.port}/api/v1/agent/${route}`, {
+        method: "POST",
+        headers: { "x-agent-key": ensureAgentKey(dataDir), "content-type": "application/json", ...(token ? { "x-agent-grants": token } : {}) },
+        body: JSON.stringify({ integration: "claude", relayId: "fixture" }),
+      });
+    const bind = await post("bind");
+    assert.equal(bind.status, 200);
+    const { grant, principal } = await bind.json();
+    assert.equal(principal.trust, "corroborated");
+    view = partial;
+    assert.equal((await post("bind")).status, 503);
+    const fallback = await claude.identity!.resolve({ integration: "claude", envSessionId: session.sessionId });
+    assert.ok(!fallback.ok && "unavailable" in fallback && fallback.unavailable);
+    for (const firstRead of [partial, available]) {
+      // Exercise the identity check, then the separate eligibility read after identity succeeds.
+      nextRead = firstRead;
+      const result = await post("tools/whoami", grant);
+      assert.equal(result.status, 503);
+      assert.ok(Number(result.headers.get("retry-after")) > 0);
+      assert.equal(grants.size, 1);
+    }
+    view = available;
+    assert.equal((await post("tools/whoami", grant)).status, 200);
+    view = { ...partial, incomplete: false };
+    assert.equal((await post("tools/whoami", grant)).status, 401);
+    assert.equal(grants.size, 0);
+    view = available;
+    const rebound = await post("bind");
+    assert.equal(rebound.status, 200);
+    const replacement = { ...session, sessionId: "session-b" };
+    view = { ...partial, live: new Map([[replacement.sessionId, replacement]]) };
+    assert.equal((await post("tools/whoami", (await rebound.json()).grant)).status, 401, "/clear observed despite an unrelated unreadable file");
+    assert.equal(grants.size, 0);
+  } finally {
+    api.close();
+  }
 });
 
 test("bind rate over the API: past the limit a bind is refused with 429 and Retry-After", async () => {

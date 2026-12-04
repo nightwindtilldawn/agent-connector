@@ -48,6 +48,7 @@ const unavailableSession = (u: { reason: string; retryAfterMs: number }): Unavai
 
 const lookupUnavailable: Unavailable = { ok: false, unavailable: true, reason: "The caller's process couldn't be looked up now.", retryAfterMs: 2000 };
 const untraced: Unavailable = { ok: false, unavailable: true, reason: "The caller's connection couldn't be traced to a process.", retryAfterMs: 2000 };
+const partialRegistry = unavailableSession({ reason: "the session registry could only be read in part", retryAfterMs: 2000 });
 
 export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver {
   const owner = deps.owner ?? connectionOwnerAsync;
@@ -83,6 +84,7 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
             const u = unchecked.get(p);
             if (u) return unavailableSession(u);
           }
+          if (!found && view.incomplete) return partialRegistry;
         }
       }
       if (found) {
@@ -102,6 +104,7 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
       const named = asserted ? view.live.get(asserted) : undefined;
       const unchecked = asserted ? view.unavailable.get(asserted) : undefined;
       if (!named && unchecked) return unavailableSession(unchecked);
+      if (asserted && !named && view.incomplete) return partialRegistry;
       if (named) {
         evidence.push({ kind: "client-asserted", source: "env:CLAUDE_CODE_SESSION_ID" });
         return {
@@ -123,9 +126,14 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
       const pid = typeof anchor?.claudePid === "number" ? anchor.claudePid : null;
       if (pid === null) return false;
       const view = await viewOf(sessions);
-      if (view.live.get(principal.sessionId)?.pid === pid) return true;
+      const live = view.live.get(principal.sessionId);
+      if (live) return live.pid === pid;
       const u = view.unavailable.get(principal.sessionId);
-      return u && u.pid === pid ? unavailableSession(u) : false;
+      if (u) return u.pid === pid ? unavailableSession(u) : false;
+      if (!view.incomplete) return false;
+      // A visible replacement after /clear settles this even when another registry file is unreadable.
+      for (const entry of view.live.values()) if (entry.pid === pid) return false;
+      return partialRegistry;
     },
 
     // Claude Code starts one relay per session (to confirm in milestone 1), so one grant per relay.
@@ -141,7 +149,8 @@ export function claudeSessions(sessions: ClaudeSessionsSource = () => claudeSess
       const p = view.live.get(sessionId);
       if (p) return { ok: true, session: { agent: "claude", sessionId, title: p.name ?? null, workspace: p.cwd ?? null } };
       const u = view.unavailable.get(sessionId);
-      return u ? unavailableSession(u) : { ok: false, reason: "That Claude Code session isn't running." };
+      if (u) return unavailableSession(u);
+      return view.incomplete ? partialRegistry : { ok: false, reason: "That Claude Code session isn't running." };
     },
     async list() {
       // Only sessions known to be running: one that couldn't be checked isn't listed this time.

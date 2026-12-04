@@ -276,6 +276,8 @@ Claude Code and Codex sessions can exchange permission-checked messages across h
 
 ### Fixed
 
+- Claude Code messaging now asks the caller to retry when a partial registry read hides its session. Its existing
+  grant can resume after the registry recovers. A confirmed session change still revokes the grant.
 - Local content cleanup records busy channel files for retry across restarts and preserves confirmed delivery
   evidence. M7 exercises this path through the workbench with a real Windows file lock.
 
