@@ -21,6 +21,7 @@ import { SessionView } from "../src/messaging/session-view.ts";
 import { ClaudeChannel } from "../src/claude-channel.ts";
 import { claudeIntegration } from "../src/messaging/integrations/claude.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
+import { codexTurnOpen } from "../src/agents/codex.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-pull-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -198,7 +199,7 @@ test("pull: a requester idle when the reply is accepted gets it natively at once
   assert.equal(got.replies.length, 1);
   assert.equal(got.replies[0].state, "queued");
   assert.equal(got.replies[0].text, undefined);
-  assert.match(got.replies[0].note, /next message/);
+  assert.match(got.replies[0].note, /after your turn ends/);
 });
 
 // 2: capability qualification, from declarations only.
@@ -609,6 +610,10 @@ test("pull: Claude Code is mid-turn when busy or waiting on the user; unknown wh
   assert.equal(await turn("idle"), false);
   assert.equal(await turn("gone"), false);
   assert.equal(await turn("unchecked"), "unknown");
+  // A registry read only in part (a file being rewritten): a session's absence proves nothing.
+  const partial = claudeIntegration(new ClaudeChannel(folder("claude-partial")), { sessions: () => ({ live, unavailable, incomplete: true }) });
+  assert.equal(await partial.delivery!.turnActive!("gone"), "unknown");
+  assert.equal(await partial.delivery!.turnActive!("idle"), false);
 });
 
 test("pull: Codex is mid-turn by its rollout; a thread no app holds isn't; no turn event or a stale open turn is unknown", async () => {
@@ -773,4 +778,118 @@ test("pull: polling never says stop while a reply is still waiting to be handed 
   }
   t.alpha.integration.sessions!.eligibility = eligibility;
   assert.match((await t.pull(A1, parent, now + 10)).replies[0].text!, /answer/);
+});
+
+// From Codex's review: every native path re-checks after its wait; one answer is decided in one transaction.
+
+test("pull: revoked while the idle requester's turn is looked up, the reply isn't sent", async () => {
+  const t = setup();
+  const parent = await t.request();
+  const g = gate();
+  t.alpha.state.turnGate = g.promise;
+  const pending = t.send(B2, null, "must not go", { replyTo: parent });
+  await new Promise((r) => setTimeout(r, 5));
+  t.access.revoke({ kind: "session", agent: "beta", sessionId: "b2" });
+  t.alpha.state.turnGate = null;
+  g.open();
+  const r = await pending;
+  assert.equal(t.alpha.dispatched.length, 0);
+  assert.equal(t.get(r.id!).state, "denied");
+  assert.equal(t.get(r.id!).text, null);
+});
+
+test("pull: a replier whose session can't be checked now isn't placed by its old workspace; decided once it can be", async () => {
+  const t = setup();
+  const parent = await t.request();
+  t.alpha.state.turn.a1 = true;
+  const reply = await t.send(B2, null, "answer", { replyTo: parent });
+  const eligibility = t.beta.integration.sessions!.eligibility;
+  t.beta.integration.sessions!.eligibility = async () => ({ ok: false, unavailable: true, reason: "lookup timed out", retryAfterMs: 1000 });
+  const got = await t.pull(A1, parent);
+  assert.equal(got.replies[0].text, undefined);
+  assert.equal(t.get(reply.id!).state, "retrievable");
+  t.alpha.state.turn.a1 = false;
+  await t.messenger.followPulls();
+  assert.equal(t.get(reply.id!).state, "retrievable", "nor sent natively");
+  t.beta.integration.sessions!.eligibility = eligibility;
+  await t.messenger.followPulls();
+  assert.equal(t.get(reply.id!).state, "queued");
+});
+
+test("pull: two replies, a purge while the second is looked up: neither text goes out", async () => {
+  const t = setup();
+  const parent = await t.request();
+  t.alpha.state.turn.a1 = true;
+  await t.send(B2, null, "first", { replyTo: parent });
+  await t.send(B2, null, "second", { replyTo: parent });
+  const g = gate();
+  let calls = 0;
+  const eligibility = t.beta.integration.sessions!.eligibility;
+  t.beta.integration.sessions!.eligibility = async (id) => {
+    if (++calls === 2) {
+      t.messenger.purge();
+      await g.promise;
+    }
+    return eligibility(id);
+  };
+  const pending = t.pull(A1, parent);
+  await new Promise((r) => setTimeout(r, 5));
+  g.open();
+  const got = await pending;
+  assert.ok(
+    got.replies.every((r) => r.text === undefined),
+    JSON.stringify(got.replies),
+  );
+});
+
+test("pull: the native claim keeps the reply's first acceptance time (no new rate charge)", async () => {
+  const t = setup();
+  const parent = await t.request();
+  t.alpha.state.turn.a1 = true;
+  const reply = await t.send(B2, null, "answer", { replyTo: parent });
+  const before = (t.db.prepare("SELECT accepted_at AS a FROM agent_messages WHERE id = ?").get(reply.id!) as { a: number }).a;
+  assert.ok(before > 0);
+  t.alpha.state.turn.a1 = false;
+  await t.messenger.followPulls(Date.now() + 60_000);
+  const afterAt = (t.db.prepare("SELECT accepted_at AS a FROM agent_messages WHERE id = ?").get(reply.id!) as { a: number }).a;
+  assert.equal(t.get(reply.id!).state, "queued");
+  assert.equal(afterAt, before);
+});
+
+test("pull: a reply handed over in a lost answer is listed again before older handed-over ones", async () => {
+  const t = setup({ exchangeBudget: 50, sendsPerMinute: 60 });
+  const parent = await t.request();
+  t.alpha.state.turn.a1 = true;
+  const ids: string[] = [];
+  for (let i = 0; i < 22; i++) {
+    const r = await t.send(B2, null, `answer ${i}`, { replyTo: parent });
+    if (r.id) ids.push(r.id);
+  }
+  assert.equal(ids.length, 22);
+  const now = Date.now();
+  await t.pull(A1, parent, now); // hands over the oldest 20
+  await t.pull(A1, parent, now + 1000); // hands over the rest: this answer is "lost"
+  const again = await t.pull(A1, parent, now + 2000);
+  const last = ids.at(-1)!;
+  assert.ok(
+    again.replies.some((r) => r.id === last && r.again),
+    "the lost one is shown again",
+  );
+});
+
+test("pull: Codex's turn is read past a long turn's output, and from what was appended since", async () => {
+  const { writeFileSync, appendFileSync } = await import("node:fs");
+  const file = join(folder("codex-long"), "rollout.jsonl");
+  const event = (type: string) => `{"type":"event_msg","payload":{"type":"${type}"}}
+`;
+  const noise = `{"type":"response_item","payload":{"text":"${"x".repeat(1000)}"}}
+`;
+  writeFileSync(file, event("task_complete") + event("task_started") + noise.repeat(600)); // ~600 KB after it
+  assert.equal(codexTurnOpen(file), true);
+  appendFileSync(file, noise.repeat(300));
+  assert.equal(codexTurnOpen(file), true, "nothing new: still open");
+  appendFileSync(file, event("task_complete"));
+  assert.equal(codexTurnOpen(file), false);
+  appendFileSync(file, noise.repeat(400));
+  assert.equal(codexTurnOpen(file), false);
 });

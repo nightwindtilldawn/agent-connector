@@ -1,7 +1,9 @@
 # Pull replies: ending the in-turn reply deadlock
 
 Status: **approved in principle by the user (2026-12-04)**; implemented on `claude/pull-replies`, revised after an
-independent code review (crash window, stale copies after waits, per-reply isolation, Codex quiet turns). Scope is
+independent code review (crash window, stale copies after waits, per-reply isolation, Codex quiet turns) and an
+independent Codex review (re-checks on every native path, one transaction per answer, unknown replier place,
+partial registry reads, long Codex turns, paging, rate accounting). Scope is
 deliberately narrow: it resolves the turn-level communication deadlock and nothing else. No scheduler, no automatic
 steering, no new database, nothing from Stage 8.
 
@@ -62,17 +64,21 @@ A direct reply to a pull request, addressed to the request's sender, is written 
 transaction itself** (guards and limiters as today), on every path to acceptance: a fresh send, a held reply the
 user approves, and Send again. Nothing waits between the commit and that state, so no crash can strand it.
 
-- Right after the commit the requester's turn is asked. **Not active** → compare-and-set `retrievable → accepted`
-  and dispatched natively at once from the journal's current row, as today.
+- Right after the commit the requester's turn is asked. **Not active** → the same guarded native claim as the
+  fallback (§2.5): re-checked against current permissions and content after the wait, then compare-and-set
+  `retrievable → accepted` and dispatched from the journal's current row.
 - **Active** or **unknown** → it stays `retrievable`. Nothing is dispatched.
 
 `Delivery.turnActive?(sessionId): boolean | "unknown"` is a new optional capability:
 
 - Claude Code: the registry's status `busy` or `waiting` (a permission prompt in the middle of a turn) → true;
-  `idle` → false; a session no longer running → false; the registry couldn't be read → "unknown".
+  `idle` → false; a session no longer running → false; its process couldn't be checked, or the registry couldn't be
+  read whole (its folder, or a file being rewritten) → "unknown".
 - Codex: the thread's writer lock not held → false (a crashed Codex releases it); otherwise the rollout's last
   `task_started` / `task_complete` / `turn_aborted` (`codexTurnOpen`) → true / false, however long the rollout has
-  been quiet (a long tool call is still mid-turn: quiet time is not evidence); no such event in the tail → "unknown".
+  been quiet (a long tool call is still mid-turn: quiet time is not evidence). The rollout is read from what was
+  appended since the last reading that found an event, otherwise backwards up to 16 MB, so a verbose turn's
+  `task_started` isn't lost; no such event within that → "unknown".
 
 ### 2.4 Exactly one delivery path
 
@@ -116,16 +122,21 @@ the caller's access isn't revoked, the session is still eligible), plus the hier
   another project) the answer is the same: "No message with that id was sent by this session." Nothing else is
   revealed.
 - Listed: replies with `reply_to = message_id`, addressed to the caller, from the session the request went to
-  (at most 20), in states `retrievable`, `retrieved`, `held`, `accepted`, `queued`, `observed`, `uncertain`. Never
+  (at most 20: those waiting first, then the most recently handed over, so one whose answer was lost is listed
+  again), in states `retrievable`, `retrieved`, `held`, `accepted`, `queued`, `observed`, `uncertain`. Never
   `denied`, `failed` or `expired` rows, and **never a reason** (reasons are written for the replier).
 - **Text only for `retrievable` and `retrieved`.** A `held` reply shows only "waiting for the user's approval"; a
   native one only its state and "it arrives as your next message".
-- **Retrieval** of a `retrievable` reply: re-check (§2.7) and, in one transaction, CAS `retrievable → retrieved`
-  and an audit entry `retrieve` (never text). A refusal → `denied`, text cleared, not listed.
+- **Retrieval** of a `retrievable` reply: the waiting lookups for every listed reply are made first; then **one
+  transaction** re-reads each row, re-checks it (§2.7), does the CAS `retrievable → retrieved` with an audit entry
+  `retrieve` (never text), and takes its text. Nothing in the answer comes from a copy read before a wait. A refusal
+  → `denied`, text cleared, not listed.
 - **Recovery** when the response was lost (a cancelled tool call, a dropped relay): a `retrieved` reply is
   returned again to the same session on any later call, after the same re-check and only while its text exists.
   It never starts a native delivery. A refused or purged recovery returns no text and leaves the state as it is.
-- The answer includes the request's own state (`queued` means the recipient hasn't started on it yet).
+- The answer includes the request's own state (`queued`: handed to the recipient's session, not yet seen in its
+  conversation; neither state says the recipient has answered). A native reply's note says only what is known
+  (`uncertain`: sent, arrival not confirmed).
 - **Bounded, non-blocking polling.** The engine never waits. After 3 answers in a row with nothing new for a
   message, the answer carries `stop: true`: "Nothing new. Continue independent work, or end your turn: a reply that
   comes after your turn ends arrives as your next message." It never says so while a reply is still waiting to be
@@ -135,7 +146,8 @@ the caller's access isn't revoked, the session is still eligible), plus the hier
 ### 2.7 What is re-checked before retrieval or fallback
 
 Eligibility of both sessions is gathered before the transaction (as `approve()` does), and the replier is placed in
-its **current** workspace; inside the transaction, both sessions' place in the hierarchy (`placeNow`) and the guards
+its **current** workspace. If the replier's session can't be checked now, nothing is decided (the reply waits): it
+is never placed by its old workspace on that account. A replier that has ended keeps its recorded place, as today; inside the transaction, both sessions' place in the hierarchy (`placeNow`) and the guards
 run against current state:
 
 | Guard | Retrieval | Native fallback | Why |
@@ -152,12 +164,13 @@ run against current state:
 | reply-delivery | — | — | concerns how answers **to the reply** come back, checked when the reply was accepted |
 | pair-approval | ✓ (hold = refusal) | ✓ (hold = refusal) | the user may have withdrawn the pair's approval |
 
-Limiters don't run again: the reply's budget was reserved when it was accepted.
+Limiters don't run again: the reply's budget was reserved when it was accepted, and the native claim keeps its first
+acceptance time, so a late fallback isn't charged to the sender's current minute.
 
 ### 2.8 Retention, purge, schema, events
 
-- `retain` treats `retrievable` as unsettled (its row and text are kept), and keeps the request a waiting reply
-  answers; `retrieved` follows content retention.
+- `retain` treats `retrievable` as unsettled (its row and text are kept), and keeps the request that a waiting or
+  still-recoverable reply answers; `retrieved` follows content retention.
 - Purge turns `retrievable` into `failed` ("Purged before it was retrieved.") and clears all text as today; a
   purged `retrieved` reply can't be recovered.
 - Migration 9 adds the column and an index on `reply_to`; an older Agent Connector refuses the newer ledger instead

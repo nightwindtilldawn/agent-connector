@@ -50,7 +50,8 @@ An answer normally arrives as your **next message, after your current turn ends*
   An answer it hands over won't also arrive as a message.
 - If `get_replies` says `stop`, or nothing has come and you're genuinely blocked, end your turn. An answer
   that comes after your turn ends arrives as your next message.
-- `get_replies` also shows your request's own state: `queued` means the recipient hasn't started on it yet.
+- `get_replies` also shows your request's own state: `queued` means it was handed to the recipient's session, with no
+  evidence yet that it reached the conversation; `observed` means it did. Neither says the recipient has answered.
 
 ## Reading results
 

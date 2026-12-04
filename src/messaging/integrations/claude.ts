@@ -160,7 +160,7 @@ export function claudeDelivery(channel: ClaudeChannel, sessions: ClaudeSessionsS
       const view = await viewOf(sessions);
       const p = view.live.get(sessionId);
       if (p) return p.status === "running" || p.status === "waiting";
-      return view.unavailable.has(sessionId) ? "unknown" : false;
+      return view.unavailable.has(sessionId) || view.incomplete ? "unknown" : false;
     },
   };
 }
