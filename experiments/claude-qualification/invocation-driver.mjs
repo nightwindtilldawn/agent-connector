@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { fixtureProfile } from "./fixture-harness.mjs";
+import { fixtureProfile, stopHarness } from "./fixture-harness.mjs";
 import { parentPrompt, sample, startScriptedModel } from "./scripted-model.mjs";
 
 function collect(message, stream) {
@@ -57,7 +57,8 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         type: "user", message: { role: "user", content: parentPrompt }, parent_tool_use_id: null, session_id: sessionId,
       }) + "\n");
       for await (const line of lines) {
-        const event = JSON.parse(line);
+        let event;
+        try { event = JSON.parse(line); } catch { throw new Error("The CLI returned an invalid event."); }
         collect(event, stream);
         if (event.type === "result") {
           resultSubtype = event.subtype;
@@ -76,11 +77,10 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
     throw new Error(`${error.message} Model steps: ${model.steps.join(", ") || "none"}. ${model.failure() || ""}`);
   } finally {
     clearTimeout(timeout);
-    if (child && child.exitCode === null && child.signalCode === null) {
-      if (!child.stdin.destroyed) child.stdin.end();
-      const killer = setTimeout(() => child.kill(), 1500);
-      try { await stopped; } finally { clearTimeout(killer); }
+    try {
+      if (child) await stopHarness(child, stopped);
+    } finally {
+      await model.close();
     }
-    await model.close();
   }
 }

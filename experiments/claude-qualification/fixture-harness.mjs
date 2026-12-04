@@ -15,9 +15,15 @@ async function closesWithin(closed, milliseconds) {
   }
 }
 
-/** Launch a disposable Windows Claude CLI using a private, freshly created root and an existing workspace.
- * The caller starts the observation endpoint, supplies the named stdio MCP peers, and owns cleanup of these directories.
- */
+/** Stop just this fixture CLI, including when an early process exit races with closing stdin. */
+export async function stopHarness(child, closed) {
+  if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
+  if (await closesWithin(closed, 3000)) return;
+  child.kill();
+  if (!(await closesWithin(closed, 3000))) throw new Error("The disposable Claude CLI did not exit.");
+}
+
+/** Prepare a private profile and explicit named MCP peers. The caller owns the temporary directory. */
 export async function fixtureProfile(root, peers) {
   const mcpServers = Object.create(null);
   if (!peers.length) throw new Error("The fixture requires at least one MCP peer.");
@@ -61,11 +67,5 @@ export async function startHarness({ root, workspace, sessionId, peers }) {
     throw new Error("Could not launch the disposable Claude CLI. Check that claude.exe is on PATH.");
   }
   let stopping;
-  async function shutdown() {
-    if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
-    if (await closesWithin(closed, 3000)) return;
-    child.kill();
-    if (!(await closesWithin(closed, 3000))) throw new Error("The disposable Claude CLI did not exit.");
-  }
-  return { pid: child.pid, configDir, stop: () => (stopping ??= shutdown()) };
+  return { pid: child.pid, configDir, stop: () => (stopping ??= stopHarness(child, closed)) };
 }
