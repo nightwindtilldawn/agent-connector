@@ -14,7 +14,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Added
 
 - Windows qualification fixtures now measure Claude MCP discovery and actual tool calls through a shared relay. The [invocation results](docs/stage-8a-invocation-attribution.md) document why project knowledge remains owner-only.
-
 - The session inspector opens on **Plan** and shows native run checklists, their reported progress, revisions and linked conversation events. **Details** keeps session information, token usage and quota readings.
 - **Pull replies** (`docs/pull-replies-design.md`; reviewed by Claude and Codex, checked live Codex → Claude Code
   and Claude Code → Claude Code, merged in PR #50, 2026-12-04). An agent that waits inside its turn for an answer no longer
