@@ -24,7 +24,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   revocations, project directions, pair approvals and the answer's text are checked again. `get_replies` shows only
   the caller's own requests' answers, never held or refused content and never a reason, and tells the agent to
   stop checking after three answers with nothing new. Without `reply_delivery`, delivery is as before.
-- **Balances in their own currencies.** Each provider-reported balance keeps its own reference, per account,
+- **Balances in their own currencies** (this and the balance entries below: merged in PR #48, 2026-12-04). Each
+  provider-reported balance keeps its own reference, per account,
   billing pool and currency (the highest amount seen, until you reset it). A balance-only ring (DeepSeek Harness)
   now fills with that currency's balance over its reference, so an exchange rate never moves a ring or resets a
   reference. When an account reports several currencies, the ring shows the one you choose (at first, the first
