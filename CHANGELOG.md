@@ -63,7 +63,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Balance history and exchange rates are saved crash-safely** (`balances.json`, `fx-rates.json`): written
   whole to a temporary file, flushed, then renamed. A file that can't be read is moved aside, not overwritten,
   and a failed save keeps the old file and is shown in the ring details.
-- **Top bar polish** (presentation only; billing, balance references, exchange rates and local-agent readings
+- **Top bar polish** (merged in PR #52, 2026-12-04; presentation only; billing, balance references, exchange rates and local-agent readings
   are unchanged). The bar keeps its layout: name and navigation, rings, empty space that moves the window, and
   Windows' controls. Its colours are now the spec's tokens (`docs/ui-color-theme-spec.md`).
   - **Every indicator shows what's remaining.** Each provider is one indicator (mark, ring, percentage), and
@@ -97,6 +97,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - **"2 waiting":** a compact button with a bell replaces the red "2 waiting for you" pill. It opens a list
     of what waits, most urgent first: the session's title and what it waits on, the same rows as the strip.
     Choosing one opens it. The list takes keyboard focus, and Escape returns to the button.
+    The list closes when the keyboard leaves it, as a ring's details do.
+  - **Escape, one layer at a time:** in a ring's details opened from "+N", Escape closes only those details
+    and returns to their ring; it used to close the whole "+N" list too and drop keyboard focus. Escape in the
+    list itself closes it and returns to "+N".
   - **Severity:** waiting approvals and questions, and a hook to update or trust, use warning. Danger is only
     for something broken (the approval hook's settings can't be read) and for a limit with 10% or less remaining. Each comes with
     an icon or a number, never colour alone. Rings, percentages, "+N" and the details all use the same colours.
