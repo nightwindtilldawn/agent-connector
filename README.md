@@ -220,8 +220,8 @@ transcripts and provider-held copies cannot be recalled.
 
 ## Status
 
-Stages 1–6 are done; Stage 7 (agent messaging) is in progress: its infrastructure (agent identity, reliable
-delivery, grants, revocation and projects) shipped in 0.4.2, and agents messaging each other comes in 0.5.0.
+Stages 1–6 are complete. Stage 7's messaging infrastructure shipped in 0.4.2. The 0.5.0 release candidate
+adds messaging between Claude Code and Codex, exchange controls, session hierarchy and Messaging settings.
 The stages, what each depends on and what comes
 after (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are in [docs/roadmap.md](docs/roadmap.md); the
 architecture they build is in [docs/architecture.md](docs/architecture.md); what changed in each version is in

@@ -19,7 +19,7 @@ aren't stages.
 | 4 | DeepSeek Harness, Grok CLI and Grok Bot (with their balances) | 1–3 | done |
 | 5 | The app: its window and tray, the screen-edge waiting strip, conversation links, one engine per data folder | 1–4 | done (0.4.0) |
 | 6 | Statistics: token usage by period, agent, model, project and session | 1 | done (0.4.1) |
-| **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **in progress**: milestones 1–2 (messaging infrastructure) released in 0.4.2; milestones 3–4 (agents messaging each other) merged, for 0.5.0. [stage-7-design.md](stage-7-design.md) |
+| **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **0.5.0 release candidate**. Milestones 1–2 shipped in 0.4.2. Milestones 3–6 are merged and M7 is in release review. [stage-7-design.md](stage-7-design.md) |
 | 8 | Shared memory and Dreaming | 7 | planned |
 | 9 | AI Coop | 7, 8 | planned |
 | later | Team Reflection | 9 | possible |

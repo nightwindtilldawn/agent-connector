@@ -1,6 +1,6 @@
 # Stage 7 acceptance map
 
-M7 integrates the preparation from `30fc5c2` (PR #41) with merged M6 at `7dc38a8` (PR #42).
+M7 integrates the preparation from `30fc5c2` (PR #41) with merged M6 at `7dc38a8` (PR #42). The release candidate also integrates main at `ef8695e` (PRs #43 and #44).
 The [release criteria](stage-7-design.md#12-acceptance-tests) still require real clients. “Covered” in
 the table means an automated regression ran. It does not certify a live provider or a 0.5.0 release.
 
@@ -66,6 +66,21 @@ the table means an automated regression ran. It does not certify a live provider
 | Live purge and cleanup recovery | Electron disclosed that external transcripts and provider copies cannot be recalled. Confirming the purge cleared 11 journal copies and reported one pending cleanup while Windows held a text-free Claude receipt open. All 12 original rows retained their metadata with null text. The pending target held only identifiers. After releasing the lock, Retry pending cleanup reported zero, and a second retry also returned zero. The observed delivery and original receipt timestamps survived. Send Again on the purged uncertain message was denied without creating another attempt. The automated Windows case above separately exercises a locked prompt containing text. |
 | Desktop sign-in and Open in browser | **Verified live on Windows, 3 December 2026.** A production Electron renderer obtained HTTP 200 for its authenticated session and sessions list. Running the Open in browser command launched the OS default browser, which redeemed its one-time link and received HTTP 200 for the authenticated session using its cookie. Only route, credential category, client category and status were recorded. The tray menu click itself was not exercised. |
 | Installed approval hooks | A real Codex `whoami` permission card was allowed once in the paired browser. The tool returned the correct thread and workspace. Claude B displayed a real `AskUserQuestion` card in Electron and reported the selected marker. A disposable project-local rule also prompted for exactly `node --version`. Its Bash permission card was allowed once through the authenticated workbench API and Claude B reported Node v24.19.0. |
-| Release | README includes relay setup and the optional project-local Codex bootstrap. Changes are recorded under Unreleased. Bump the version, date the changelog and publish 0.5.0 after the outstanding gates pass. |
+| Release | README includes relay setup and the optional project-local Codex bootstrap. The version and changelog are prepared for 0.5.0. Merge, tagging and publication await owner approval. |
 
 Grok sender participation remains a separate phase.
+
+## 0.5.0 candidate after PRs #43 and #44
+
+The first run used two real Claude Code sessions and one real Codex thread at `4150fd0`. The integration at
+`92cbb5f` includes main through `ef8695e`. The Windows suite passed 305/305 with zero skips after integration.
+The production web build passed. Test transcripts, local filesystem paths and credentials stay outside the repository.
+
+| Acceptance area | Impact and scope of evidence |
+|---|---|
+| Intentional identical sends, interrupted dispatch and recovery, reply framing, wake policy | Channel transports, framing, outbox observation, restart recovery and budget accounting are unchanged since the first run. Its real receipts and linked replies cover those mechanisms. New ownership checks apply before dispatch. |
+| Session eligibility | PR #43 adds ownership classification and rechecks both participants at admission and commit. The combined suite covers subordinate exclusion, unknown ownership, held release and resend after eligibility changes. |
+| Approvals and revocation | PR #43 groups sidebar rows under their owner. PR #44 moves pair and project direction controls into Messaging subpages. Approval transport and hook credentials are unchanged. |
+| Manual resend | The confirmation and linked-attempt model are unchanged. PR #43 adds current ownership checks to the existing authorization and budget checks. |
+| Purge and cleanup | PR #44 moves these controls into Messaging settings. Journal clearing, channel cleanup, retry and receipt preservation are unchanged. The combined suite exercises a content-bearing locked prompt. The earlier live lock covered a text-free receipt. |
+| Desktop pairing and sign-out | Engine discovery, pairing, route authorization and the Electron browser launch command are unchanged. The original live sign-in and browser launch still apply. The Windows suite exercises browser revocation with the other credential audiences intact. |
