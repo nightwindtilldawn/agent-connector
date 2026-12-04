@@ -1,0 +1,103 @@
+import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+
+export const sample = "mcp__observation__sample";
+export const parentPrompt = "Run the local connector observation fixture.";
+const childPrompt = "Return the local observation for fixture child one.";
+const secondChildPrompt = "Return the local observation for fixture child two.";
+
+const use = (id, name = sample, input = {}) => ({ type: "tool_use", id, name, input });
+const finished = () => [{ type: "text", text: "Fixture complete." }];
+
+// Fixed replies for one script. The caller provides no model, tools, completions or commands.
+function replyTo(request, steps, expected) {
+  const last = request.messages?.filter(m => m.role !== "system").at(-1);
+  if (last?.role !== "user") throw new Error("Expected a fixture user message.");
+  const blocks = typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content;
+  const results = blocks.filter(b => b.type === "tool_result");
+  const ids = new Set(results.map(b => b.tool_use_id));
+  if (results.some(b => b.is_error)) throw new Error("Claude reported an unsuccessful fixture tool result.");
+  const initial = marker => blocks.some(b => b.type === "text" && b.text.includes(marker));
+  const next = (name, content) => {
+    if (steps.includes(name)) throw new Error("Claude repeated a scripted model phase: " + name);
+    steps.push(name);
+    return content;
+  };
+  if (ids.has(expected.last)) return next("parent-done", finished());
+  if (ids.has(expected.delegate) && ids.has(expected.delegate2) && ids.has(expected.mixed)) {
+    if (!steps.includes("child-done") || !steps.includes("second-child-done")) throw new Error("Delegations returned before both children completed.");
+    return next("parent-after-child", [use(expected.last)]);
+  }
+  if (ids.has(expected.child)) return next("child-done", finished());
+  if (ids.has(expected.child2)) return next("second-child-done", finished());
+  if (ids.has(expected.batchA) && ids.has(expected.batchB)) {
+    if (!request.tools?.some(t => t.name === "Agent")) throw new Error("The Claude session did not offer Agent.");
+    const delegate = (id, prompt) => use(id, "Agent", { description: "Observe the disposable fixture", prompt, subagent_type: "fixture-child", run_in_background: false });
+    return next("parent-and-delegates", [use(expected.mixed), delegate(expected.delegate, childPrompt), delegate(expected.delegate2, secondChildPrompt)]);
+  }
+  if (ids.has(expected.first)) return next("parent-batch", [use(expected.batchA), use(expected.batchB)]);
+  if (initial(childPrompt)) return next("child", [use(expected.child)]);
+  if (initial(secondChildPrompt)) return next("second-child", [use(expected.child2)]);
+  if (initial(parentPrompt)) return next("parent-first", [use(expected.first)]);
+  throw new Error("Unexpected request to the scripted model.");
+}
+
+function sendMessage(response, request, content) {
+  const stop = content.some(b => b.type === "tool_use") ? "tool_use" : "end_turn";
+  const message = {
+    type: "message", id: "msg_" + randomUUID(), role: "assistant", model: request.model,
+    content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 },
+  };
+  if (!request.stream) {
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(message));
+    return;
+  }
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  const emit = (type, fields) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+  emit("message_start", { message: { ...message, content: [], stop_reason: null } });
+  for (const [index, block] of content.entries()) {
+    const tool = block.type === "tool_use";
+    emit("content_block_start", { index, content_block: tool ? { ...block, input: {} } : { type: "text", text: "" } });
+    emit("content_block_delta", { index, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) } : { type: "text_delta", text: block.text } });
+    emit("content_block_stop", { index });
+  }
+  emit("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 10 } });
+  emit("message_stop", {});
+  response.end();
+}
+
+/** Private loopback Messages fixture with a fresh token. No provider requests or network forwarding. */
+export async function startScriptedModel() {
+  const token = randomUUID();
+  const expected = Object.fromEntries(["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"]
+    .map(role => [role, "toolu_fixture_" + randomUUID().replaceAll("-", "")]));
+  const steps = [];
+  let failure;
+  const server = createServer(async (req, res) => {
+    if (req.method !== "POST" || req.headers["x-api-key"] !== token) return res.writeHead(403).end();
+    const path = req.url.split("?")[0];
+    if (path === "/v1/messages/count_tokens") return res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":10}');
+    if (path !== "/v1/messages") return res.writeHead(404).end();
+    try {
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 1024 * 1024) throw new Error("Fixture request exceeded the size limit.");
+        chunks.push(chunk);
+      }
+      const request = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      sendMessage(res, request, replyTo(request, steps, expected));
+    } catch (error) {
+      failure = error instanceof SyntaxError ? "Invalid fixture request." : error.message;
+      res.writeHead(400, { "content-type": "application/json" }).end('{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected fixture request"}}');
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    url: "http://127.0.0.1:" + server.address().port, token, steps, expected, failure: () => failure,
+    close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
+  };
+}

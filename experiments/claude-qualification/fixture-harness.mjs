@@ -18,7 +18,7 @@ async function closesWithin(closed, milliseconds) {
 /** Launch a disposable Windows Claude CLI using a private, freshly created root and an existing workspace.
  * The caller starts the observation endpoint, supplies the named stdio MCP peers, and owns cleanup of these directories.
  */
-export async function startHarness({ root, workspace, sessionId, peers }) {
+export async function fixtureProfile(root, peers) {
   const mcpServers = Object.create(null);
   if (!peers.length) throw new Error("The fixture requires at least one MCP peer.");
   for (const { name, file, args } of peers) {
@@ -42,6 +42,11 @@ export async function startHarness({ root, workspace, sessionId, peers }) {
     ANTHROPIC_BASE_URL: "http://127.0.0.1:0",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1",
   });
+  return { configDir, mcp, env };
+}
+
+export async function startHarness({ root, workspace, sessionId, peers }) {
+  const { configDir, mcp, env } = await fixtureProfile(root, peers);
   // Leaving stdin open permits normal MCP discovery. No prompt, SDK command or model request is submitted.
   const child = spawn("claude.exe", [
     "--bare", "--restricted", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcp,
