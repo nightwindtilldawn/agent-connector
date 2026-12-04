@@ -303,28 +303,38 @@ export function codexImportedThreads(home = config.codexHome): Set<string> {
  * changed: by size as well as time, since Windows doesn't move the modified
  * time of a file Codex keeps open while it appends.
  */
-const turns = new Map<string, { stamp: string; open: boolean | null }>();
+const turns = new Map<string, { stamp: string; size: number; open: boolean | null }>();
+const TURN_SCAN_CHUNK = 256 * 1024;
+const TURN_SCAN_MAX = 16 * 1024 * 1024;
 export function codexTurnOpen(file: string): boolean | null {
   const stat = statOrNull(file);
   if (!stat) return null;
   const stamp = `${stat.size}:${stat.mtimeMs}`;
   const known = turns.get(file);
   if (known?.stamp === stamp) return known.open;
+  // Only what was appended since a reading that found an event; otherwise backwards, chunk by chunk, up to a bound:
+  // a long turn can write far more than one chunk after its task_started.
+  const from = known && known.open !== null && known.size <= stat.size ? known.size : 0;
+  const floor = Math.max(from, stat.size - TURN_SCAN_MAX);
   let open: boolean | null = null;
   try {
-    const length = Math.min(stat.size, 256 * 1024);
     const fd = openSync(file, "r");
-    const buf = Buffer.alloc(length);
     try {
-      readSync(fd, buf, 0, length, stat.size - length);
+      for (let end = stat.size; end > floor && open === null; end -= TURN_SCAN_CHUNK) {
+        const start = Math.max(floor, end - TURN_SCAN_CHUNK);
+        const stop = Math.min(stat.size, end + 1024); // overlap, so an event across two chunks is read whole
+        const buf = Buffer.alloc(stop - start);
+        readSync(fd, buf, 0, buf.length, start);
+        const kinds = [...buf.toString("utf8").matchAll(/"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/g)];
+        const last = kinds.at(-1)?.[1];
+        if (last) open = last === "task_started";
+      }
     } finally {
       closeSync(fd);
     }
-    const kinds = [...buf.toString("utf8").matchAll(/"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/g)];
-    const last = kinds.at(-1)?.[1];
-    if (last) open = last === "task_started";
+    if (open === null && from > 0) open = known!.open; // nothing new since: the turn is as it was
   } catch {} // unreadable for now: the state stays unknown
-  turns.set(file, { stamp, open });
+  turns.set(file, { stamp, size: stat.size, open });
   return open;
 }
 

@@ -106,6 +106,12 @@ export interface Delivery {
   replyTool?: string;
   /** For a delivery that keeps prompt files: removes its copies of these messages' text (the user's purge, §7.9). */
   purge?(sessionId: string, messageId: string): void;
+  /**
+   * Whether the session is in the middle of a turn now, from its runtime's own state; "unknown" when that can't be
+   * told. A delivery that implements it lets its agent ask for pull replies (docs/pull-replies-design.md): a reply
+   * then waits for get_replies while the turn runs, and goes natively once the turn is over.
+   */
+  turnActive?(sessionId: string): boolean | "unknown" | Promise<boolean | "unknown">;
 }
 
 /**
