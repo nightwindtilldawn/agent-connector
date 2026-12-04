@@ -111,5 +111,9 @@ The owner authorized an initial independent Claude Code review through Agent Con
 | Event | Evidence and disposition |
 |---|---|
 | Design submitted for review, 4 December | Local commit `20517fefd83d40f45f591ec8c9018a7eca95d1e0`, design blob `ff2452eee67c3ec1898d6db0c9c5e7d56ffe7583`. The branch diff against `80f1183` contains this document alone. Local relative links and Git whitespace checks passed. |
-| Claude Code request | Agent Connector request `m-1bbce0cbc3e2` targeted the available Claude Code session. The connector held it for first-contact approval at submission. The request asks for an independence declaration, findings against the pinned document and released code, and a linked reply. Reviewer receipt, findings and disposition are pending. |
+| Claude Code request | Agent Connector request `m-1bbce0cbc3e2` targeted a reachable top-level reviewer candidate. The connector held it for first-contact approval at submission. The request specifies the pinned design, released evidence and review criteria. |
+| Scheduling | Agent Connector queued `m-a2c03ef3f65b`, clarifying that the reviewer may accept, defer to a safe checkpoint, or decline. It also clarified that the separate Run Plan inquiry reserved no review slot. Reciprocal reviews may proceed independently, with critical blockers first and earlier requests next. |
+| Reviewer response | Awaiting an explicit response and authorship disclosure. No acceptance, deferral or decline has been received in this chat as of the scheduling entry. |
+| Review findings | Pending a reviewer response tied to an exact design revision. |
+| Completion | Open. Record the disposition of findings, any revised SHA and the reviewer's recheck before claiming review closure. |
 | Owner decisions | The task-specific responsibility model is approved. D1–D4 remain proposals. The original pilot scorer assignment still stands. |

@@ -107,6 +107,22 @@ Direction:
 - Structured tasks: assignment, ownership, dependencies, acceptance criteria, completion evidence.
 - Workspace coordination, with isolation where needed.
 - Independent peer review; evidence-based disagreement resolution; explicit completion verification.
+- **Review intake.** A requester supplies an immutable revision, bounded scope and observable acceptance
+  criteria. The recipient reports any authorship or conflict and explicitly accepts, defers to a safe
+  checkpoint, or declines. A reachable session can have a full workload. A reservation or delivery
+  receipt cannot assign work. Track the original request across replies so a busy reviewer can respond
+  once at a safe checkpoint without repeated reminders or a change to messaging permissions.
+- **Competing reviews.** If two sessions request reviews from each other, either may review at a safe
+  checkpoint while its own request is pending. Prioritize a critical blocker, then the earlier request.
+  Continue work that has no review dependency. If neither session can independently review, seek another
+  eligible, uninvolved reviewer within existing permissions. Escalate unresolved material dependencies,
+  architecture choices and owner approvals.
+- **Review evidence.** Link each request and transport receipt to the recipient's actual response,
+  reviewed revision, findings, fix revision, any recheck and closure. Preserve deferrals, declines and
+  unresolved disagreements. A review finding, completed review and owner merge approval are separate events.
+  Acceptance examples include a busy recipient deferring without losing its assignment, reciprocal requests
+  making progress without circular waiting, and a queued request remaining unaccepted until a reply.
+  Use existing Agent Connector messages for this workflow today.
 - Task and team budgets; pause, stop, cancel and human intervention.
 - Orchestration strategies as an extension point.
 - A leader gains no system privilege ([architecture.md §4](architecture.md#4-concepts-kept-apart)).
