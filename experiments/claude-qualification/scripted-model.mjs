@@ -12,13 +12,13 @@ const finished = () => [{ type: "text", text: "Fixture complete." }];
 
 // Fixed replies for one script. The caller provides no model, tools, completions or commands.
 function replyTo(request, steps, expected) {
-  const last = request.messages?.filter(m => m.role !== "system").at(-1);
+  const last = request.messages?.filter((m) => m.role !== "system").at(-1);
   if (last?.role !== "user") throw new Error("Expected a fixture user message.");
   const blocks = typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content;
-  const results = blocks.filter(b => b.type === "tool_result");
-  const ids = new Set(results.map(b => b.tool_use_id));
-  if (results.some(b => b.is_error)) throw new Error("Claude reported an unsuccessful fixture tool result.");
-  const initial = marker => blocks.some(b => b.type === "text" && b.text.includes(marker));
+  const results = blocks.filter((b) => b.type === "tool_result");
+  const ids = new Set(results.map((b) => b.tool_use_id));
+  if (results.some((b) => b.is_error)) throw new Error("Claude reported an unsuccessful fixture tool result.");
+  const initial = (marker) => blocks.some((b) => b.type === "text" && b.text.includes(marker));
   const next = (name, content) => {
     if (steps.includes(name)) throw new Error("Claude repeated a scripted model phase: " + name);
     steps.push(name);
@@ -32,8 +32,9 @@ function replyTo(request, steps, expected) {
   if (ids.has(expected.child)) return next("child-done", finished());
   if (ids.has(expected.child2)) return next("second-child-done", finished());
   if (ids.has(expected.batchA) && ids.has(expected.batchB)) {
-    if (!request.tools?.some(t => t.name === "Agent")) throw new Error("The Claude session did not offer Agent.");
-    const delegate = (id, prompt) => use(id, "Agent", { description: "Observe the disposable fixture", prompt, subagent_type: "fixture-child", run_in_background: false });
+    if (!request.tools?.some((t) => t.name === "Agent")) throw new Error("The Claude session did not offer Agent.");
+    const delegate = (id, prompt) =>
+      use(id, "Agent", { description: "Observe the disposable fixture", prompt, subagent_type: "fixture-child", run_in_background: false });
     return next("parent-and-delegates", [use(expected.mixed), delegate(expected.delegate, childPrompt), delegate(expected.delegate2, secondChildPrompt)]);
   }
   if (ids.has(expected.first)) return next("parent-batch", [use(expected.batchA), use(expected.batchB)]);
@@ -44,10 +45,16 @@ function replyTo(request, steps, expected) {
 }
 
 function sendMessage(response, request, content) {
-  const stop = content.some(b => b.type === "tool_use") ? "tool_use" : "end_turn";
+  const stop = content.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn";
   const message = {
-    type: "message", id: "msg_" + randomUUID(), role: "assistant", model: request.model,
-    content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 },
+    type: "message",
+    id: "msg_" + randomUUID(),
+    role: "assistant",
+    model: request.model,
+    content,
+    stop_reason: stop,
+    stop_sequence: null,
+    usage: { input_tokens: 10, output_tokens: 10 },
   };
   if (!request.stream) {
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(message));
@@ -59,7 +66,10 @@ function sendMessage(response, request, content) {
   for (const [index, block] of content.entries()) {
     const tool = block.type === "tool_use";
     emit("content_block_start", { index, content_block: tool ? { ...block, input: {} } : { type: "text", text: "" } });
-    emit("content_block_delta", { index, delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) } : { type: "text_delta", text: block.text } });
+    emit("content_block_delta", {
+      index,
+      delta: tool ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) } : { type: "text_delta", text: block.text },
+    });
     emit("content_block_stop", { index });
   }
   emit("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 10 } });
@@ -70,8 +80,12 @@ function sendMessage(response, request, content) {
 /** Private loopback Messages fixture with a fresh token. No provider requests or network forwarding. */
 export async function startScriptedModel() {
   const token = randomUUID();
-  const expected = Object.fromEntries(["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"]
-    .map(role => [role, "toolu_fixture_" + randomUUID().replaceAll("-", "")]));
+  const expected = Object.fromEntries(
+    ["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"].map((role) => [
+      role,
+      "toolu_fixture_" + randomUUID().replaceAll("-", ""),
+    ]),
+  );
   const steps = [];
   let failure;
   const server = createServer(async (req, res) => {
@@ -91,13 +105,23 @@ export async function startScriptedModel() {
       sendMessage(res, request, replyTo(request, steps, expected));
     } catch (error) {
       failure = error instanceof SyntaxError ? "Invalid fixture request." : error.message;
-      res.writeHead(400, { "content-type": "application/json" }).end('{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected fixture request"}}');
+      res
+        .writeHead(400, { "content-type": "application/json" })
+        .end('{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected fixture request"}}');
     }
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return {
-    url: "http://127.0.0.1:" + server.address().port, token, steps, expected, failure: () => failure,
-    close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
+    url: "http://127.0.0.1:" + server.address().port,
+    token,
+    steps,
+    expected,
+    failure: () => failure,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      }),
   };
 }

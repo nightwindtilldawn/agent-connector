@@ -48,4 +48,4 @@ Run `node experiments/claude-qualification/discovery-check.mjs` with local Windo
 
 ## Next qualification decision
 
-Before issuing the first memory grant, establish the logical caller on an actual tool invocation through a shared relay, including an in-process subordinate. Demonstrate current project placement across a change during the same session and test D1 containment on the intended deployment. The second-harness handoff and pilot arm C remain pending.
+The [shared-relay invocation experiment](stage-8a-invocation-attribution.md) exercised actual top-level and subordinate calls. Logical caller evidence was incomplete at request time. Project knowledge remains owner-only. A future memory grant would require trustworthy per-invocation identity, current workspace authorization and D1 containment on the intended deployment. The second-harness handoff and pilot arm C remain pending.
