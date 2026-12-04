@@ -53,13 +53,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   reference. When an account reports several currencies, the ring shows the one you choose (at first, the first
   funded one), and that choice is kept: the ring never switches currency by itself. If that currency stops being
   reported, the ring shows it as missing instead of falling back to another.
+- **A wallet listed at zero is a confirmed zero; a wallet no longer listed is "not reported".** It keeps its
+  reference and history and counts as nothing in its ring, so its disappearance can't make the ring look fuller.
+  The details list it as not reported, with its last amount, and offer **Stop counting** to leave it out of the
+  ring. Listing it again counts it again.
 - **Ring details.** Hovering or focusing a ring shows its currency and a one-line summary. A click (or Enter)
-  opens the details: balances, references with Reset, spending seen per currency (today, 7 and 30 days), when the
-  numbers were checked, and the toolbar currency.
+  opens the details: balances, references with Reset, observed balance decreases per currency (today, 7 and 30
+  days), when the numbers were checked, and the toolbar currency. Decreases come from the kept history of every
+  pool of the account, listed now or not, and are labelled as decreases, not billed spending: expired credits,
+  refunds and adjustments count too, and a top-up between two checks hides what was spent in between.
 - **Optional approximate conversion** in the ring details, off by default. When turned on, the engine fetches
   the European Central Bank's euro reference rates and keeps each day's rates. Converted figures are marked
-  "≈" next to the original amount, and the rate date is shown. Spending is converted at each day's own rate,
-  never at today's. Amounts in different currencies are never added together. If the rates can't be fetched,
+  "≈" next to the original amount. A balance uses the latest rate, with its date. A period's decreases are
+  converted day by day at each day's own rate and then added, and the label names the range of rates used. Amounts in different currencies are never added together. If the rates can't be fetched,
   native amounts and the rings work as before.
 
 ### Changed
@@ -69,7 +75,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **DeepSeek Harness balances accept any currency code** the Platform reports (it used to accept only CNY and
   USD). Every topped-up wallet is kept, including empty ones, so a chosen currency doesn't disappear when its
   wallet empties. The Limits panel still hides empty wallets in other currencies. Balances are kept apart by
-  sign-in (a digest of the token, never the token), so signing in again starts the references afresh.
+  sign-in (a digest of the token, never the token). The Platform's answer names no account, so a new or
+  refreshed sign-in can't be confirmed to be the same account: it starts its own references and history, the
+  earlier sign-in's are kept apart (the details say so), and only the toolbar currency you chose carries over.
+- **Balance history and exchange rates are saved crash-safely** (`balances.json`, `fx-rates.json`): written
+  whole to a temporary file, flushed, then renamed. A file that can't be read is moved aside, not overwritten,
+  and a failed save keeps the old file and is shown in the ring details.
 
 ## [0.5.0] - 2026-12-04
 

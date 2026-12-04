@@ -209,7 +209,7 @@ test("a forked session leaves its parent's history out", () => {
   assert.equal(s.tokens.output, 7);
 });
 
-test("the Platform balance: the Harness's sign-in, its wallets, granted ones only while positive", async () => {
+test("the Platform balance: the Harness's sign-in and every listed wallet, a listed zero included", async () => {
   const yaml = [
     "version: 1",
     "records:",
@@ -244,6 +244,8 @@ test("the Platform balance: the Harness's sign-in, its wallets, granted ones onl
   };
   assert.deepEqual(platformBalances(body), [
     { id: "normal:CNY", label: "Topped-up balance", amount: 12.5, currency: "CNY", pool: "normal" },
+    // A granted wallet listed at zero is a confirmed zero, kept: dropping it would read as "not reported".
+    { id: "bonus:CNY", label: "Granted balance", amount: 0, currency: "CNY", pool: "bonus" },
     { id: "bonus:USD", label: "Granted balance", amount: 10, currency: "USD", pool: "bonus" },
   ]);
   assert.throws(() => platformBalances({ code: 40003 }), /no longer accepted/);
@@ -296,7 +298,7 @@ test("the Platform balance: the Harness's sign-in, its wallets, granted ones onl
     return new Response(JSON.stringify(body), { status: 200 });
   }) as unknown as typeof fetch;
   const r = (await deepseekQuota(fake).read())!;
-  assert.equal(r.balances!.length, 2);
+  assert.equal(r.balances!.length, 3);
   // The account is the sign-in: a digest, never the token itself.
   assert.match(r.account!.id!, /^sign-in:[0-9a-f]{16}$/);
   assert.ok(!r.account!.id!.includes("tok-123"));

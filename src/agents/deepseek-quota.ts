@@ -69,10 +69,9 @@ const amount = (v: unknown) => {
 
 /**
  * The wallets of a get_user_summary answer, each in the currency the Platform
- * reports (any ISO 4217 code). Every topped-up wallet is kept, an empty one
- * too: the Platform lists one per currency, and a wallet that empties must not
- * disappear from under the toolbar's chosen currency. Granted wallets show
- * only while positive.
+ * reports (any ISO 4217 code). Every listed wallet is kept, an empty one too:
+ * a listed zero is a confirmed zero, which is not the same as a wallet the
+ * Platform stopped listing (balances.ts keeps that apart).
  */
 export function platformBalances(body: any) {
   if (body?.code === 40003) throw new Error("DeepSeek Harness's sign-in is no longer accepted; sign in again in the Harness.");
@@ -89,7 +88,6 @@ export function platformBalances(body: any) {
       const currency = w?.currency;
       const value = amount(w?.balance);
       if (!isCurrency(currency) || value === undefined) throw new Error("DeepSeek Platform balance has an unsupported amount or currency.");
-      if (kind === "bonus" && value <= 0) continue;
       out.push({ id: `${kind}:${currency}`, label, amount: value, currency, pool: kind });
     }
   }

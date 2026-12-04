@@ -498,6 +498,14 @@ export function startServer({
           quotas.changed();
           return json(res, 200, quotas.list());
         }
+        if (path === "/api/balances/stop-counting" && quotas) {
+          const { key } = await readBody(req);
+          if (typeof key !== "string") return json(res, 400, { error: "key must be a string." });
+          const error = quotas.balances.stopCounting(key);
+          if (error) return json(res, 409, { error });
+          quotas.changed();
+          return json(res, 200, quotas.list());
+        }
         if (path === "/api/balances/reference" && quotas) {
           const { key } = await readBody(req);
           if (typeof key !== "string") return json(res, 400, { error: "key must be a string." });

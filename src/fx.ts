@@ -3,8 +3,8 @@
 // turns conversion on in the page, and never needed for a balance or a ring.
 // Each day's rates are kept in fx-rates.json, so spending on a past day keeps
 // that day's rate after it drops out of the ECB's 90-day file.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readJsonFile, writeJsonFile } from "./json-file.ts";
 
 export const ECB_RATES = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml";
 export const ECB_SOURCE = "European Central Bank euro reference rates";
@@ -59,11 +59,11 @@ export class FxRates {
   constructor(dataDir: string, fetchImpl: typeof fetch = fetch) {
     this.fetchImpl = fetchImpl;
     this.file = join(dataDir, "fx-rates.json");
-    try {
-      const v = JSON.parse(readFileSync(this.file, "utf8"));
-      if (v?.rates && typeof v.rates === "object") this.table = v.rates;
-      if (typeof v?.fetchedAt === "number") this.fetchedAt = v.fetchedAt;
-    } catch {} // none kept yet
+    // A corrupt file is moved aside (json-file.ts) and the rates are fetched again when asked.
+    const read = readJsonFile(this.file);
+    const v: any = read.state === "ok" ? read.value : null;
+    if (v?.rates && typeof v.rates === "object") this.table = v.rates;
+    if (typeof v?.fetchedAt === "number") this.fetchedAt = v.fetchedAt;
   }
 
   /** The rates from `since` (a day) on, fetched again when the kept ones are old. A failure keeps the old ones. */
@@ -92,9 +92,11 @@ export class FxRates {
       this.nextTry = now + FRESH_MS;
       this.error = undefined;
       try {
-        mkdirSync(join(this.file, ".."), { recursive: true });
-        writeFileSync(this.file, JSON.stringify({ fetchedAt: now, rates: this.table }));
-      } catch {} // kept in memory
+        writeJsonFile(this.file, { fetchedAt: now, rates: this.table });
+      } catch (e) {
+        // The rates are used from memory; past days' rates may be missing after a restart.
+        this.error = `Exchange rates couldn't be kept for later (${(e as Error).message}).`;
+      }
     } catch (e) {
       this.error = `Exchange rates couldn't be fetched (${(e as Error)?.message ?? e}).`;
       // Don't ask again on every page refresh while offline.

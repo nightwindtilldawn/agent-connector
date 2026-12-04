@@ -3,11 +3,12 @@
 // summaries only, and the page's money helpers. No real data folder is used.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BalanceBook, isCurrency, localDay, poolKey } from "../src/balances.ts";
 import { FxRates, parseEcb } from "../src/fx.ts";
+import { readJsonFile, writeJsonFile } from "../src/json-file.ts";
 import { Quotas, type QuotaReading } from "../src/quotas.ts";
 import { convertDays, convertOn, formatMoney, rateDay, shownBalances, spendingByCurrency, toolbarBalance } from "../web/src/money.ts";
 
@@ -30,6 +31,10 @@ function reading(at: number, wallets: Array<[pool: string, currency: string, amo
     ...(error ? { error } : {}),
   };
 }
+
+/** A pool's observed decreases in a decorated reading, by day. */
+const decreasesOf = (q: QuotaReading, key: string) => (q.decreases ?? []).filter((d) => d.key === key).map(({ day, amount }) => ({ day, amount }));
+const key = (pool: string, currency: string, account = "sign-in:a") => poolKey("deepseek", account, pool, currency);
 
 test("currency codes: any three-letter code the provider reports, nothing else", () => {
   for (const c of ["CNY", "USD", "EUR", "JPY", "XAU"]) assert.ok(isCurrency(c));
@@ -86,14 +91,14 @@ test("references: per account, pool and currency; the highest amount seen; spend
   const [cny, usd, bonus] = q.balances!;
   assert.equal(cny.key, poolKey("deepseek", "sign-in:a", "normal", "CNY"));
   assert.deepEqual(cny.reference, { amount: 150, setAt: T0 + DAY, how: "highest" });
-  assert.deepEqual(cny.spent, [
+  assert.deepEqual(decreasesOf(q, cny.key!), [
     { day: localDay(T0), amount: 20 },
     { day: localDay(T0 + DAY), amount: 30 },
   ]);
   assert.deepEqual(usd.reference?.amount, 0);
-  assert.deepEqual(usd.spent, []);
+  assert.deepEqual(decreasesOf(q, usd.key!), []);
   assert.deepEqual(bonus.reference, { amount: 5, setAt: T0, how: "first" });
-  assert.deepEqual(bonus.spent, [{ day: localDay(T0 + DAY), amount: 1 }]);
+  assert.deepEqual(decreasesOf(q, bonus.key!), [{ day: localDay(T0 + DAY), amount: 1 }]);
   // Another account keeps its own references, even in the same pool and currency.
   book.observe(reading(T0 + 3 * DAY, [["normal", "CNY", 10]], "sign-in:b"));
   const other = book.decorate(reading(T0 + 3 * DAY, [["normal", "CNY", 10]], "sign-in:b"));
@@ -110,7 +115,7 @@ test("failed or older readings don't count; references and spending survive a re
   book.observe(reading(T0 + 2000, [["normal", "CNY", 45]]));
   const again = new BalanceBook(where).decorate(reading(T0 + 2000, [["normal", "CNY", 45]]), T0 + 2000);
   assert.equal(again.balances![0].reference!.amount, 50);
-  assert.deepEqual(again.balances![0].spent, [{ day: localDay(T0), amount: 5 }]);
+  assert.deepEqual(decreasesOf(again, key("normal", "CNY")), [{ day: localDay(T0), amount: 5 }]);
   assert.equal(again.toolbarCurrency, "CNY");
 });
 
@@ -150,6 +155,7 @@ test("toolbar currency: the first funded one is kept, never switched by itself; 
     "CNY",
   );
   // CNY disappears from the reading altogether: still CNY, shown as missing.
+  book.observe(reading(T0 + 2000, [["normal", "USD", 9]]));
   const gone = book.decorate(reading(T0 + 2000, [["normal", "USD", 9]]));
   assert.equal(gone.toolbarCurrency, "CNY");
   const t = toolbarBalance(gone)!;
@@ -220,22 +226,15 @@ test("money formatting uses the reported code; an unknown code still shows", () 
 
 test("spending by currency: today, 7 and 30 days, never across currencies", () => {
   const now = Date.parse("2026-12-10T12:00:00");
+  const d = (k: string, currency: string, day: string, amount: number) => ({ key: k, pool: k, currency, day, amount });
   const s = spendingByCurrency(
     [
-      {
-        id: "a",
-        label: "",
-        amount: 0,
-        currency: "CNY",
-        spent: [
-          { day: "2026-12-10", amount: 2 },
-          { day: "2026-12-05", amount: 3 },
-          { day: "2026-11-20", amount: 4 },
-          { day: "2026-10-01", amount: 99 },
-        ],
-      },
-      { id: "b", label: "", amount: 0, currency: "CNY", spent: [{ day: "2026-12-10", amount: 1 }] },
-      { id: "c", label: "", amount: 0, currency: "USD", spent: [{ day: "2026-12-04", amount: 5 }] },
+      d("a", "CNY", "2026-12-10", 2),
+      d("a", "CNY", "2026-12-05", 3),
+      d("a", "CNY", "2026-11-20", 4),
+      d("a", "CNY", "2026-10-01", 99),
+      d("b", "CNY", "2026-12-10", 1),
+      d("c", "USD", "2026-12-04", 5),
     ],
     now,
   );
@@ -323,7 +322,7 @@ test("Quotas: a fresh reading's balances are counted and the list carries refere
   assert.equal(q.toolbarCurrency, "CNY");
   assert.equal(q.balances![0].reference!.amount, 30);
   assert.equal(
-    q.balances![0].spent!.reduce((s, x) => s + x.amount, 0),
+    q.decreases!.reduce((s, x) => s + x.amount, 0),
     5,
   );
   next = new Error("HTTP 502");
@@ -333,4 +332,243 @@ test("Quotas: a fresh reading's balances are counted and the list carries refere
   assert.match(q.error!, /502/);
   assert.equal(q.balances![0].amount, 25);
   assert.equal(q.balances![0].reference!.amount, 30);
+});
+
+// ---- PR #48 review: accounting and persistence ----
+
+test("a listed zero is a confirmed zero; a wallet that stops being listed is 'not reported' and can't make the ring fuller", () => {
+  const book = new BalanceBook(dir());
+  book.observe(
+    reading(T0, [
+      ["normal", "CNY", 60],
+      ["bonus", "CNY", 40],
+    ]),
+  );
+  // The granted wallet is spent to zero and still listed: a confirmed zero, its decrease kept.
+  const zero = reading(T0 + 1000, [
+    ["normal", "CNY", 60],
+    ["bonus", "CNY", 0],
+  ]);
+  book.observe(zero);
+  let q = book.decorate(zero, T0 + 1000);
+  let t = toolbarBalance(q)!;
+  assert.deepEqual([t.amount, t.reference, t.ratio, t.unreported], [60, 100, 0.6, 0]);
+  assert.deepEqual(
+    q.pools!.find((p) => p.pool === "bonus"),
+    {
+      key: key("bonus", "CNY"),
+      pool: "bonus",
+      currency: "CNY",
+      label: "bonus",
+      amount: 0,
+      seenAt: T0 + 1000,
+      reported: true,
+      retired: false,
+      reference: { amount: 40, setAt: T0, how: "first" },
+    },
+  );
+  // Now the provider stops listing it. Not zero, not dropped: the ring stays 60 / 100, not 60 / 60.
+  const gone = reading(T0 + 2000, [["normal", "CNY", 60]]);
+  assert.equal(book.observe(gone), true);
+  q = book.decorate(gone, T0 + 2000);
+  t = toolbarBalance(q)!;
+  assert.deepEqual([t.amount, t.reference, t.ratio, t.unreported, t.missing], [60, 100, 0.6, 1, false]);
+  const bonus = q.pools!.find((p) => p.pool === "bonus")!;
+  assert.deepEqual([bonus.reported, bonus.amount, bonus.seenAt], [false, 0, T0 + 1000]);
+  // Its history stays.
+  assert.deepEqual(decreasesOf(q, key("bonus", "CNY")), [{ day: localDay(T0), amount: 40 }]);
+  // Reset is refused for it (no current amount); a listed pool can't be "stopped counting".
+  assert.match(book.resetReference(key("bonus", "CNY"))!, /isn't reported/);
+  assert.match(book.stopCounting(key("normal", "CNY"))!, /isn't reported now/);
+  // The user stops counting it: the ring is then 60 / 60, and its history still stays.
+  assert.equal(book.stopCounting(key("bonus", "CNY")), null);
+  q = book.decorate(gone, T0 + 2000);
+  assert.equal(toolbarBalance(q)!.ratio, 1);
+  assert.equal(decreasesOf(q, key("bonus", "CNY")).length, 1);
+  // Listed again: counted again, and nothing is invented for the gap.
+  const back = reading(T0 + 3000, [
+    ["normal", "CNY", 60],
+    ["bonus", "CNY", 5],
+  ]);
+  book.observe(back);
+  q = book.decorate(back, T0 + 3000);
+  assert.deepEqual(
+    [q.pools!.find((p) => p.pool === "bonus")!.retired, q.pools!.find((p) => p.pool === "bonus")!.reported, toolbarBalance(q)!.ratio],
+    [false, true, 65 / 100],
+  );
+  assert.deepEqual(decreasesOf(q, key("bonus", "CNY")), [{ day: localDay(T0), amount: 40 }]);
+});
+
+test("an account with every wallet gone shows its kept currency as missing, not full or empty", () => {
+  const book = new BalanceBook(dir());
+  book.observe(reading(T0, [["normal", "CNY", 10]]));
+  const none = reading(T0 + 1000, []);
+  book.observe(none);
+  const q = book.decorate(none, T0 + 1000);
+  const t = toolbarBalance(q)!;
+  assert.deepEqual([t.currency, t.missing, t.ratio], ["CNY", true, null]);
+  assert.equal(q.pools![0].reported, false);
+});
+
+test("decreases come from the kept history, per account, pool, currency and local day, whatever is listed now", () => {
+  const book = new BalanceBook(dir());
+  const late = Date.parse("2026-12-01T23:30:00");
+  const early = Date.parse("2026-12-02T00:30:00");
+  book.observe(
+    reading(late - 1000, [
+      ["normal", "CNY", 50],
+      ["normal", "USD", 20],
+      ["bonus", "CNY", 10],
+    ]),
+  );
+  book.observe(
+    reading(late, [
+      ["normal", "CNY", 45],
+      ["normal", "USD", 18],
+      ["bonus", "CNY", 10],
+    ]),
+  );
+  // After midnight: the next decrease falls on the next local day.
+  book.observe(
+    reading(early, [
+      ["normal", "CNY", 44],
+      ["normal", "USD", 18],
+      ["bonus", "CNY", 7],
+    ]),
+  );
+  // Another sign-in, same pool and currency: kept apart.
+  book.observe(reading(early, [["normal", "CNY", 100]], "sign-in:b"));
+  book.observe(reading(early + 1000, [["normal", "CNY", 90]], "sign-in:b"));
+  // Only CNY topped-up is listed now; USD and granted CNY decreases still count.
+  const now = reading(early + 2000, [["normal", "CNY", 44]]);
+  book.observe(now);
+  const q = book.decorate(now, early + 2000);
+  assert.deepEqual(q.decreases, [
+    { key: key("normal", "CNY"), pool: "normal", currency: "CNY", day: "2026-12-01", amount: 5 },
+    { key: key("normal", "USD"), pool: "normal", currency: "USD", day: "2026-12-01", amount: 2 },
+    { key: key("bonus", "CNY"), pool: "bonus", currency: "CNY", day: "2026-12-02", amount: 3 },
+    { key: key("normal", "CNY"), pool: "normal", currency: "CNY", day: "2026-12-02", amount: 1 },
+  ]);
+  const s = spendingByCurrency(q.decreases!, early + 2000);
+  assert.deepEqual(
+    s.map((x) => [x.currency, x.today, x.week]),
+    [
+      ["CNY", 4, 9],
+      ["USD", 0, 2],
+    ],
+  );
+  // The other sign-in's 10 CNY is in neither.
+  assert.equal(book.decorate(reading(early + 1000, [["normal", "CNY", 90]], "sign-in:b"), early + 2000).decreases![0].amount, 10);
+});
+
+test("a rotated sign-in is a separate account: nothing merged, the history kept, the currency choice carried over", () => {
+  const where = dir();
+  const book = new BalanceBook(where);
+  book.observe(
+    reading(T0, [
+      ["normal", "USD", 5],
+      ["normal", "CNY", 50],
+    ]),
+  );
+  assert.equal(book.setToolbarCurrency("deepseek", "sign-in:a", "USD"), null);
+  book.observe(
+    reading(T0 + 1000, [
+      ["normal", "USD", 5],
+      ["normal", "CNY", 40],
+    ]),
+  );
+  // The Harness signs in again: a new token, so a new account id. Its balance may or may not be the same money.
+  const next = reading(
+    T0 + 2000,
+    [
+      ["normal", "USD", 5],
+      ["normal", "CNY", 40],
+    ],
+    "sign-in:new",
+  );
+  book.observe(next);
+  const q = new BalanceBook(where).decorate(next, T0 + 2000);
+  assert.equal(q.balances![1].reference!.amount, 40); // starts afresh, not 50
+  assert.equal(q.balances![1].reference!.how, "first");
+  assert.deepEqual(q.decreases, []);
+  assert.equal(q.otherSignIns, 1);
+  assert.equal(q.toolbarCurrency, "USD"); // the user's choice for this agent, as it's reported
+  // The earlier sign-in's history is still there under its own id.
+  const old = new BalanceBook(where).decorate(reading(T0 + 1000, [["normal", "CNY", 40]]), T0 + 2000);
+  assert.deepEqual(decreasesOf(old, key("normal", "CNY")), [{ day: localDay(T0), amount: 10 }]);
+});
+
+test("records are written whole; a corrupt file is moved aside, a failed save is reported and leaves the old file", () => {
+  const where = dir();
+  const file = join(where, "balances.json");
+  // Written whole, no temporary file left behind.
+  writeJsonFile(file, { a: 1 });
+  assert.deepEqual(readJsonFile(file), { state: "ok", value: { a: 1 } });
+  assert.deepEqual(readdirSync(where), ["balances.json"]);
+  assert.deepEqual(readJsonFile(join(where, "none.json")), { state: "missing" });
+
+  // A file cut short by a crash elsewhere: moved aside, not overwritten, and the page is told.
+  writeFileSync(file, '{"version":1,"pools":{"x"');
+  const book = new BalanceBook(where);
+  const q = book.decorate(reading(T0, [["normal", "CNY", 1]]));
+  assert.match(q.balanceRecordError!, /wasn't valid JSON.*kept as .*balances\.json\.corrupt-\d+.*References start again/);
+  const aside = readdirSync(where).find((f) => f.startsWith("balances.json.corrupt-"))!;
+  assert.equal(readFileSync(join(where, aside), "utf8"), '{"version":1,"pools":{"x"');
+  // The next reading saves a fresh, whole file.
+  book.observe(reading(T0, [["normal", "CNY", 1]]));
+  assert.equal((readJsonFile(file) as any).value.version, 1);
+
+  // A save that fails: the old file is left as it was, the numbers are kept in memory, and the page is told.
+  const blocked = dir();
+  mkdirSync(blocked);
+  writeFileSync(join(blocked, "balances.json"), JSON.stringify({ version: 1, pools: {}, toolbar: {} }));
+  const b2 = new BalanceBook(blocked);
+  // Make the target a directory so the rename over it fails.
+  rmSync(join(blocked, "balances.json"));
+  mkdirSync(join(blocked, "balances.json"));
+  b2.observe(reading(T0, [["normal", "CNY", 7]]));
+  const shown = b2.decorate(reading(T0, [["normal", "CNY", 7]]));
+  assert.match(shown.balanceRecordError!, /couldn't be saved/);
+  assert.equal(shown.balances![0].reference!.amount, 7);
+  assert.ok(!readdirSync(blocked).some((f) => f.endsWith(".tmp")));
+  // Saving works again: the message goes.
+  rmSync(join(blocked, "balances.json"), { recursive: true });
+  b2.observe(reading(T0 + 1000, [["normal", "CNY", 6]]));
+  assert.equal(b2.decorate(reading(T0 + 1000, [["normal", "CNY", 6]])).balanceRecordError, undefined);
+  assert.ok(existsSync(join(blocked, "balances.json")));
+});
+
+test("a corrupt rate file is moved aside and the rates are fetched again", async () => {
+  const where = dir();
+  mkdirSync(where);
+  writeFileSync(join(where, "fx-rates.json"), "{not json");
+  let calls = 0;
+  const fake = (async () => {
+    calls++;
+    return new Response(XML, { status: 200 });
+  }) as unknown as typeof fetch;
+  const r = await new FxRates(where, fake).get("2026-12-01", Date.parse("2026-12-04T18:00:00Z"));
+  assert.equal(calls, 1);
+  assert.equal(r.rates["2026-12-04"].USD, 1.1);
+  assert.ok(readdirSync(where).some((f) => f.startsWith("fx-rates.json.corrupt-")));
+  assert.equal((readJsonFile(join(where, "fx-rates.json")) as any).value.rates["2026-12-03"].CNY, 7);
+});
+
+test("a period converted day by day reports the range of rates used, not one rate", () => {
+  const rates = { "2026-12-03": { USD: 1, CNY: 7 }, "2026-12-04": { USD: 1.1, CNY: 7.7 } };
+  const c = convertDays(
+    rates,
+    [
+      { day: "2026-12-03", amount: 7 },
+      { day: "2026-12-04", amount: 7.7 },
+      { day: "2026-12-05", amount: 7.7 }, // a Saturday: Friday's rate
+    ],
+    "CNY",
+    "USD",
+    "2026-12-01",
+  )!;
+  assert.deepEqual([c.earliest, c.latest, c.rateDays], ["2026-12-03", "2026-12-04", 2]);
+  assert.ok(Math.abs(c.value - 3.2) < 1e-9); // 1 + 1.1 + 1.1: each day at its own rate
+  // One day only: one rate.
+  assert.deepEqual(convertDays(rates, [{ day: "2026-12-04", amount: 7.7 }], "CNY", "USD", "2026-12-04")!.rateDays, 1);
 });

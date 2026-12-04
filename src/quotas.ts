@@ -33,9 +33,9 @@ export interface QuotaReading {
   notice?: string;
   /**
    * Money left, for agents billed by balance rather than by usage windows: one
-   * per billing pool and currency, in the currency the provider reports.
-   * `pool` says which pool ("normal", "bonus"…); the engine adds `key`,
-   * `reference` and `spent` (balances.ts).
+   * per billing pool and currency, in the currency the provider reports. A
+   * listed zero is a confirmed zero. `pool` says which pool ("normal",
+   * "bonus"…); the engine adds `key` and `reference` (balances.ts).
    */
   balances?: Array<{
     id: string;
@@ -45,10 +45,27 @@ export interface QuotaReading {
     pool?: string;
     key?: string;
     reference?: { amount: number; setAt: number; how: "first" | "highest" | "user" };
-    spent?: Array<{ day: string; amount: number }>;
   }>;
   /** The currency this account's toolbar ring shows (balances.ts). */
   toolbarCurrency?: string;
+  /** Every pool this account has had, listed now or not (balances.ts). */
+  pools?: Array<{
+    key: string;
+    pool: string;
+    currency: string;
+    label: string;
+    amount: number;
+    seenAt: number;
+    reported: boolean;
+    retired: boolean;
+    reference: { amount: number; setAt: number; how: "first" | "highest" | "user" };
+  }>;
+  /** Observed balance decreases of every pool of this account, by local day, in each pool's currency (balances.ts). */
+  decreases?: Array<{ key: string; pool: string; currency: string; day: string; amount: number }>;
+  /** Other sign-ins of this agent with balance history kept apart (balances.ts). */
+  otherSignIns?: number;
+  /** The balance history couldn't be loaded or saved (balances.ts). */
+  balanceRecordError?: string;
   /** Why the last read failed; the windows shown are then older ones. */
   error?: string;
 }
@@ -122,7 +139,7 @@ export class Quotas extends EventEmitter {
     if (!reading) {
       if (!before) return;
       this.readings.delete(agent);
-    } else if (reading.error && !reading.windows.length && !reading.balances?.length && (before?.windows.length || before?.balances?.length)) {
+    } else if (reading.error && !reading.windows.length && !reading.balances && (before?.windows.length || before?.balances)) {
       // A failed read keeps the windows last seen, saying why they are old.
       this.readings.set(agent, { ...before, error: reading.error });
     } else {

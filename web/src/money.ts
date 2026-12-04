@@ -18,31 +18,40 @@ export const currenciesOf = (q: QuotaReading): string[] => [...new Set((q.balanc
 
 export interface ToolbarBalance {
   currency: string;
-  /** Pools in this currency (topped-up, granted…), each with its own reference. */
-  pools: Balance[];
+  /** Listed balance in this currency, all its pools together (topped-up, granted…). */
   amount: number;
+  /** The references of every pool counted in this currency, listed or not. */
   reference: number;
-  /** amount / reference, 0–1; null when there is no reference to measure against. */
+  /** amount / reference, 0–1; null when there is no reference, or no pool in this currency is listed now. */
   ratio: number | null;
   /** The chosen currency isn't in this reading: shown as such, never swapped for another. */
   missing: boolean;
+  /** Pools in this currency that weren't listed in the latest reading and still count: the ring is then a lower bound. */
+  unreported: number;
 }
 
 /**
- * What an account's ring shows: the balance in the kept toolbar currency over
- * that currency's reference. Pools in the same currency add up (same money,
- * same unit); other currencies never do. Without a kept choice (the engine
- * hasn't seen a reading yet) the first funded currency is shown.
+ * What an account's ring shows: the listed balance in the kept toolbar currency
+ * over the references of every pool in that currency the account has had. A
+ * pool that stops being listed keeps its reference (and adds nothing), so its
+ * disappearance can't make the ring look fuller; the user can stop counting it.
+ * Pools in the same currency add up (same money, same unit); other currencies
+ * never do. Without a kept choice the first funded currency is shown.
  */
 export function toolbarBalance(q: QuotaReading): ToolbarBalance | null {
-  const all = q.balances ?? [];
-  if (!all.length) return null;
-  const currency = q.toolbarCurrency ?? (all.find((b) => b.amount > 0) ?? all[0]).currency;
-  const pools = all.filter((b) => b.currency === currency);
-  const amount = pools.reduce((s, b) => s + b.amount, 0);
-  const reference = pools.reduce((s, b) => s + (b.reference?.amount ?? Math.max(0, b.amount)), 0);
-  const ratio = reference > 0 ? Math.max(0, Math.min(1, amount / reference)) : null;
-  return { currency, pools, amount, reference, ratio, missing: !pools.length };
+  const listed = q.balances ?? [];
+  const known = q.pools;
+  if (!listed.length && !known?.length) return null;
+  const currency = q.toolbarCurrency ?? (listed.find((b) => b.amount > 0) ?? listed[0] ?? known![0]).currency;
+  const pools = known
+    ? known.filter((p) => p.currency === currency && !p.retired).map((p) => ({ amount: p.amount, reference: p.reference.amount, reported: p.reported }))
+    : listed.filter((b) => b.currency === currency).map((b) => ({ amount: b.amount, reference: b.reference?.amount ?? Math.max(0, b.amount), reported: true }));
+  const shown = pools.filter((p) => p.reported);
+  const amount = shown.reduce((s, p) => s + p.amount, 0);
+  const reference = pools.reduce((s, p) => s + p.reference, 0);
+  const missing = !shown.length;
+  const ratio = !missing && reference > 0 ? Math.max(0, Math.min(1, amount / reference)) : null;
+  return { currency, amount, reference, ratio, missing, unreported: pools.length - shown.length };
 }
 
 /** A local day, "2026-12-04", `back` days before `at`. */
@@ -61,23 +70,28 @@ export interface Spending {
   days: Array<{ day: string; amount: number }>;
 }
 
-/** Observed decreases per currency: today, the last 7 and the last 30 days (today included). */
-export function spendingByCurrency(balances: Balance[], now = Date.now()): Spending[] {
+/**
+ * Observed balance decreases per currency: today, the last 7 and the last 30
+ * days (today included), from the stored history of every pool, listed now or
+ * not. Each currency on its own; days stay days.
+ */
+export function spendingByCurrency(decreases: NonNullable<QuotaReading["decreases"]>, now = Date.now()): Spending[] {
   const today = dayOf(now);
   const week = dayOf(now, 6);
   const month = dayOf(now, 29);
   const out = new Map<string, Spending>();
-  for (const b of balances) {
-    for (const s of b.spent ?? []) {
-      if (s.day < month) continue;
-      const c = out.get(b.currency) ?? { currency: b.currency, today: 0, week: 0, month: 0, days: [] };
-      if (s.day === today) c.today += s.amount;
-      if (s.day >= week) c.week += s.amount;
-      c.month += s.amount;
-      c.days.push(s);
-      out.set(b.currency, c);
-    }
+  for (const d of decreases) {
+    if (d.day < month) continue;
+    const c = out.get(d.currency) ?? { currency: d.currency, today: 0, week: 0, month: 0, days: [] };
+    if (d.day === today) c.today += d.amount;
+    if (d.day >= week) c.week += d.amount;
+    c.month += d.amount;
+    const same = c.days.find((x) => x.day === d.day);
+    if (same) same.amount += d.amount;
+    else c.days.push({ day: d.day, amount: d.amount });
+    out.set(d.currency, c);
   }
+  for (const c of out.values()) c.days.sort((x, y) => x.day.localeCompare(y.day));
   return [...out.values()];
 }
 
@@ -100,24 +114,29 @@ export function convertOn(rates: FxRates["rates"], amount: number, from: string,
   return { value: (amount / a) * b, rateDay: d };
 }
 
-/** Each day's spending at its own day's rate; null when any day has no rate. The latest rate day used comes back too. */
+/**
+ * A period's decreases, each day converted at that day's own ECB rate (or the
+ * working day before), then added: not one rate for the whole period. Null when
+ * any day has no rate. Says which rate days were used.
+ */
 export function convertDays(
   rates: FxRates["rates"],
   days: Array<{ day: string; amount: number }>,
   from: string,
   to: string,
   since: string,
-): { value: number; latest: string | null } | null {
+): { value: number; earliest: string | null; latest: string | null; rateDays: number } | null {
   let value = 0;
-  let latest: string | null = null;
+  const used = new Set<string>();
   for (const d of days) {
     if (d.day < since) continue;
     const c = convertOn(rates, d.amount, from, to, d.day);
     if (!c) return null;
     value += c.value;
-    if (!latest || c.rateDay > latest) latest = c.rateDay;
+    used.add(c.rateDay);
   }
-  return { value, latest };
+  const sorted = [...used].sort();
+  return { value, earliest: sorted[0] ?? null, latest: sorted.at(-1) ?? null, rateDays: sorted.length };
 }
 
 /**

@@ -64,13 +64,46 @@ function Meter({ w }: { w: QuotaWindow }) {
 const shortDay = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const REFERENCE_HOW = { first: "first amount seen", highest: "highest amount seen", user: "reset by you" } as const;
 
-/** "≈ $16.40", converted at the ECB rate of one day. */
-function Approx({ value, to, day }: { value: number; to: string; day: string }) {
+/** "≈ $16.40": converted at one day's ECB rate, or for a period at each day's own rate. */
+function Approx({ value, to, title }: { value: number; to: string; title: string }) {
   return (
-    <span className="bp-approx" title={`Approximate, at the ECB euro reference rate of ${shortDay(day)}`}>
+    <span className="bp-approx" title={title}>
       ≈ {formatMoney(value, to)}
     </span>
   );
+}
+
+const oneRate = (day: string) => `Approximate, at the ECB euro reference rate of ${shortDay(day)}`;
+/** A period's conversion: each day at its own rate, so the title names the range, not one rate. */
+function periodRates(c: { earliest: string | null; latest: string | null; rateDays: number }): string {
+  if (!c.earliest || !c.latest || c.rateDays <= 1) return oneRate(c.latest ?? c.earliest ?? "");
+  return `Approximate: each day converted at its own ECB euro reference rate (${c.rateDays} rates, ${shortDay(c.earliest)} to ${shortDay(c.latest)}), then added`;
+}
+
+/** One pool's line in the popover: listed now (from the reading) or kept from earlier (not reported). */
+interface PoolRow {
+  key?: string;
+  label: string;
+  currency: string;
+  amount: number;
+  reported: boolean;
+  retired: boolean;
+  seenAt?: number;
+  reference?: { amount: number; setAt: number; how: "first" | "highest" | "user" };
+}
+
+function poolRows(q: QuotaReading): PoolRow[] {
+  const listed: PoolRow[] = (q.balances ?? []).map((b) => ({
+    key: b.key,
+    label: b.label,
+    currency: b.currency,
+    amount: b.amount,
+    reported: true,
+    retired: false,
+    reference: b.reference,
+  }));
+  const gone: PoolRow[] = (q.pools ?? []).filter((p) => !p.reported).map((p) => ({ ...p, label: p.label }));
+  return [...listed, ...gone];
 }
 
 function BalancePopover({
@@ -101,16 +134,18 @@ function BalancePopover({
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const balances = q.balances ?? [];
+  const rows = poolRows(q);
   const toolbar = toolbarBalance(q);
   const currencies = currenciesOf(q);
-  const choices = toolbar?.missing ? [toolbar.currency, ...currencies] : currencies;
-  const spending = spendingByCurrency(balances);
+  const shownCurrencies = [...new Set(rows.map((r) => r.currency))];
+  const choices = toolbar?.missing && !currencies.includes(toolbar.currency) ? [toolbar.currency, ...currencies] : currencies;
+  const spending = spendingByCurrency(q.decreases ?? []);
   const today = dayOf(Date.now());
   const target = prefs.to ?? toolbar?.currency ?? currencies[0];
 
   // Rates only when the user asked for conversion; a failure leaves every native amount as it is.
   useEffect(() => {
-    if (!prefs.convert || !balances.length) return;
+    if (!prefs.convert || !rows.length) return;
     let live = true;
     api
       .fx(dayOf(Date.now(), 31))
@@ -119,7 +154,7 @@ function BalancePopover({
     return () => {
       live = false;
     };
-  }, [prefs.convert, balances.length]);
+  }, [prefs.convert, rows.length]);
 
   const act = async (run: () => Promise<unknown>) => {
     setSaving(true);
@@ -157,30 +192,49 @@ function BalancePopover({
         </div>
       )}
 
-      {balances.length > 0 && (
+      {rows.length > 0 && (
         <section className="hc-section" aria-label="Balances">
-          {currencies.map((c) => (
+          {shownCurrencies.map((c) => (
             <div key={c} className="bp-currency">
               <div className="bp-currency-head">
                 <span className="bp-code">{c}</span>
                 {toolbar?.currency === c && <span className="bp-tag">In toolbar</span>}
               </div>
-              {balances
+              {rows
                 .filter((b) => b.currency === c)
-                .map((b) => {
-                  const approx = rates && c !== target ? convertOn(rates, b.amount, c, target, today) : null;
+                .map((b, i) => {
+                  const approx = rates && c !== target && b.reported ? convertOn(rates, b.amount, c, target, today) : null;
                   return (
-                    <div key={b.id} className="bp-pool">
+                    <div key={b.key ?? `${b.label}-${i}`} className={`bp-pool${b.reported ? "" : " gone"}`}>
                       <div className="hc-row">
                         <span>{b.label}</span>
-                        <strong>{formatMoney(b.amount, c)}</strong>
+                        {b.reported ? <strong>{formatMoney(b.amount, c)}</strong> : <span className="bp-muted">Not reported</span>}
                       </div>
-                      {approx && (
+                      {!b.reported && (
                         <div className="bp-sub">
-                          <Approx value={approx.value} to={target} day={approx.rateDay} />
+                          <span>
+                            Last {formatMoney(b.amount, c)}
+                            {b.seenAt ? `, ${shortDay(dayOf(b.seenAt))}` : ""}. {b.retired ? "Left out of the ring." : "Still counted in the ring's reference."}
+                          </span>
+                          {b.key && !b.retired && (
+                            <button
+                              type="button"
+                              className="bp-link"
+                              disabled={saving}
+                              aria-label={`Stop counting ${b.label} ${c} in the ring`}
+                              onClick={() => act(() => api.stopCounting(b.key!))}
+                            >
+                              Stop counting
+                            </button>
+                          )}
                         </div>
                       )}
-                      {b.reference && (
+                      {approx && (
+                        <div className="bp-sub">
+                          <Approx value={approx.value} to={target} title={oneRate(approx.rateDay)} />
+                        </div>
+                      )}
+                      {b.reference && b.reported && (
                         <div className="bp-sub">
                           <span>
                             Reference {formatMoney(b.reference.amount, c)} · {REFERENCE_HOW[b.reference.how]}, {shortDay(dayOf(b.reference.setAt))}
@@ -203,6 +257,12 @@ function BalancePopover({
                 })}
             </div>
           ))}
+          {toolbar && !toolbar.missing && toolbar.unreported > 0 && (
+            <p className="bp-note">
+              The ring counts {toolbar.unreported === 1 ? "a balance" : `${toolbar.unreported} balances`} not reported now at nothing, against its reference, so
+              it may show less than you have.
+            </p>
+          )}
           {toolbar?.missing && (
             <p className="bp-note">
               No {toolbar.currency} balance is reported now. The toolbar keeps showing {toolbar.currency} until you choose another currency.
@@ -229,14 +289,14 @@ function BalancePopover({
         </section>
       )}
 
-      {balances.length > 0 && (
-        <section className="hc-section" aria-label="Spending">
+      {rows.length > 0 && (
+        <section className="hc-section" aria-label="Observed balance decreases">
           <div className="bp-currency-head">
-            <span className="bp-title">Spending seen</span>
+            <span className="bp-title">Balance decreases seen</span>
           </div>
           {spending.length === 0 && <p className="bp-note">No decrease seen yet.</p>}
           {spending.map((s) => (
-            <div key={s.currency} className="bp-spend" role="group" aria-label={`Spending in ${s.currency}`}>
+            <div key={s.currency} className="bp-spend" role="group" aria-label={`Balance decreases in ${s.currency}`}>
               <span className="bp-code">{s.currency}</span>
               {(
                 [
@@ -254,18 +314,21 @@ function BalancePopover({
                       {rates &&
                         s.currency !== target &&
                         amount > 0 &&
-                        (approx ? <Approx value={approx.value} to={target} day={approx.latest ?? since} /> : <span className="bp-muted">≈ no rate</span>)}
+                        (approx ? <Approx value={approx.value} to={target} title={periodRates(approx)} /> : <span className="bp-muted">≈ no rate</span>)}
                     </span>
                   </div>
                 );
               })}
             </div>
           ))}
-          <p className="bp-note">Decreases between checks on this computer. A top-up between two checks hides what was spent in between.</p>
+          <p className="bp-note">
+            How much the balances went down between checks on this computer, not a bill. Expired credits, refunds and adjustments count too, and a top-up
+            between two checks hides what was spent in between.
+          </p>
         </section>
       )}
 
-      {balances.length > 0 && (
+      {rows.length > 0 && (
         <section className="hc-section" aria-label="Approximate conversion">
           <label className="bp-toggle">
             <input type="checkbox" checked={prefs.convert} onChange={(e) => setMoneyPrefs({ convert: e.target.checked })} />
@@ -288,13 +351,20 @@ function BalancePopover({
               {fxError
                 ? `${fxError} Amounts stay in their own currencies.`
                 : fx
-                  ? `≈ figures use the ${fx.source} for each day's date${latestRateDay ? ` (latest ${shortDay(latestRateDay)})` : ""}. They are estimates, and amounts in different currencies are never added together.`
+                  ? `≈ figures are estimates from the ${fx.source}. A balance uses the latest rate${latestRateDay ? ` (${shortDay(latestRateDay)})` : ""}; a period's decreases are converted day by day, each at its own day's rate, then added. Amounts in different currencies are never added together.`
                   : "Loading exchange rates…"}
             </p>
           )}
         </section>
       )}
 
+      {q.balanceRecordError && <p className="hc-error">{q.balanceRecordError}</p>}
+      {!!q.otherSignIns && (
+        <p className="bp-note">
+          References and decreases are kept per sign-in. History from {q.otherSignIns === 1 ? "an earlier sign-in" : `${q.otherSignIns} earlier sign-ins`} isn't
+          included: a new sign-in can't be confirmed to be the same account.
+        </p>
+      )}
       {q.error && <p className="hc-error">{q.windows.length || balances.length ? `Showing older numbers. ${q.error}` : q.error}</p>}
       <div className="hc-foot">
         {used !== undefined && (
@@ -614,7 +684,7 @@ export function TopBar({
   // In the app this bar is the window's title bar (titlebar.ts): Windows' controls sit at its right end.
   const titleBar = useTitleBar();
   const shown = quotas
-    .filter((q) => q.windows.length || q.balances?.length)
+    .filter((q) => q.windows.length || q.balances?.length || q.pools?.length)
     .sort((a, b) => (ORDER.indexOf(a.agent) + 1 || 99) - (ORDER.indexOf(b.agent) + 1 || 99));
   // Limits nearly spent: worth a look before work stops.
   const nearly = shown.filter((q) => (fullest(q)?.usedPercent ?? 0) >= 90);

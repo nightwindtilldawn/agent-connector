@@ -156,6 +156,12 @@ A forked session leaves its parent's history out, and a retried call counts once
 DeepSeek Platform account's wallets, read with the sign-in the Harness keeps and sent only to
 platform.deepseek.com.
 
+Balances stay in the currencies the Platform reports. References and observed balance decreases are kept per
+sign-in, wallet and currency in `balances.json`. The Platform's answer doesn't name the account, so the
+sign-in identifies it: a digest of the token, never the token. A new or refreshed sign-in can't be confirmed to
+be the same account, so it starts its own references and history, and the earlier sign-in's are kept apart,
+never merged. The decreases are what this computer saw the balance go down between checks, not billed spending.
+
 Live sessions are written compressed too, one zstd frame per write; every frame is read.
 
 **Replying.** `npm run dsh-plugin:install` copies `deepseek-plugin/agent-connector.mjs` into the data folder
