@@ -1,13 +1,22 @@
 // Stage 7 milestone 7: automated acceptance cases (docs/stage-7-design.md §12) that no milestone's own tests
-// covered, written independently of the code under test. Both go through the real messenger and a real
+// covered. These go through the real messenger and a real
 // file-backed channel (the delivery Claude Code, DeepSeek and Antigravity share), not a stub.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { ClaudeChannel } from "../src/claude-channel.ts";
 import { openDb } from "../src/db.ts";
+import { Engine } from "../src/engine.ts";
+import { Requests } from "../src/requests.ts";
+import { startServer } from "../src/server.ts";
+import { BindLimiter, Grants } from "../src/messaging/grants.ts";
+import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { APP_BEARER, freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { channelDelivery } from "../src/messaging/channel-delivery.ts";
 import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
@@ -23,7 +32,7 @@ const SENDER = "11111111-1111-4111-8111-111111111111";
 const RECIPIENT = "22222222-2222-4222-8222-222222222222";
 
 /** A sender-only agent and a recipient on a real channel folder, both in one project; the recipient checked in. */
-function setup(policy: Partial<MessagingPolicy> = {}) {
+function setup(policy: Partial<MessagingPolicy> = {}, dbPath = ":memory:") {
   const dir = mkdtempSync(join(root, "case-"));
   const project = join(dir, "project");
   mkdirSync(project);
@@ -32,7 +41,7 @@ function setup(policy: Partial<MessagingPolicy> = {}) {
   writeFileSync(join(channelDir, "sessions", `${RECIPIENT}.json`), JSON.stringify({ at: Date.now() }));
   const channel = new ClaudeChannel(channelDir);
 
-  const db = openDb(":memory:");
+  const db = openDb(dbPath);
   const projects = new Projects(db);
   assert.ok(projects.register(project).ok);
   const session = (agent: string, sessionId: string) => ({ agent, sessionId, title: `${agent} session`, workspace: project });
@@ -76,7 +85,7 @@ function setup(policy: Partial<MessagingPolicy> = {}) {
     return out;
   };
   const promptText = (id: string) => JSON.parse(readFileSync(join(channelDir, "prompts", RECIPIENT, `${id}.json`), "utf8")).text as string;
-  return { db, messenger, events, send, files, promptText };
+  return { db, messenger, events, send, files, promptText, channelDir, integrations };
 }
 
 /** Everything the engine would write to its log while `run` runs: console output and stderr. */
@@ -175,4 +184,100 @@ test("§12 injection: a fake header, reply line and markers in a message arrive 
   // No other line anywhere could open or close a block.
   const markers = lines.filter((l) => /^\s*<<<\s*agent-message\b/i.test(l) || /^\s*agent-message\b.*>>>\s*$/i.test(l));
   assert.deepEqual(markers, [`<<<agent-message ${sent.id}`, `agent-message ${sent.id}>>>`]);
+});
+
+test("§12 purge: a Windows-locked prompt stays pending across a ledger reopen and the workbench retries only cleanup", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const dataDir = mkdtempSync(join(root, "locked-"));
+  const ledger = join(dataDir, "ledger.db");
+  const t = setup({}, ledger);
+  const marker = "private M7 lock fixture";
+
+  async function withWorkbench(db: typeof t.db, messenger: Messenger, run: (url: string) => Promise<void>) {
+    const port = await freePort();
+    const server = startServer({
+      db,
+      engine: new Engine(db, []),
+      requests: new Requests(),
+      webDir: dataDir,
+      dataDir,
+      port,
+      workbenchKey: WORKBENCH_KEY,
+      instance: WORKBENCH_INSTANCE,
+      integrations: t.integrations,
+      messaging: {
+        messenger,
+        projects: new Projects(db),
+        access: new AgentAccess(db),
+        grants: new Grants(),
+        bindLimiter: new BindLimiter(),
+        tools: new AgentTools(),
+        agentKey: () => "unused",
+      },
+    });
+    try {
+      await once(server, "listening");
+      await run("http://127.0.0.1:" + port + "/api/v1/messaging");
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    }
+  }
+
+  let id: string;
+  try {
+    const sent = await t.send(marker);
+    assert.equal(sent.state, "queued");
+    id = sent.id!;
+    const prompt = join(t.channelDir, "prompts", RECIPIENT, id + ".json");
+    const receipt = JSON.parse(readFileSync(prompt, "utf8"));
+    writeFileSync(prompt, JSON.stringify({ ...receipt, startedAt: Date.now() }));
+    t.messenger.follow();
+    assert.equal(t.messenger.journal.get(id)?.state, "observed");
+    await withWorkbench(t.db, t.messenger, async (url) => {
+      // FileShare.None denies reads and renames until the authenticated purge request returns.
+      const command = [
+        "$ErrorActionPreference = 'Stop'",
+        "$file = [IO.File]::Open($env:M7_PROMPT, 'Open', 'Read', 'None')",
+        "try { Invoke-RestMethod -Method Post -Uri $env:M7_PURGE -Headers @{Authorization=$env:M7_BEARER} -ContentType 'application/json' -Body '{\"confirmed\":true}' | ConvertTo-Json -Compress } finally { $file.Dispose() }",
+      ].join("\n");
+      const { stdout } = await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+        windowsHide: true,
+        timeout: 30_000,
+        env: { ...process.env, M7_PROMPT: prompt, M7_PURGE: url + "/purge", M7_BEARER: APP_BEARER },
+      });
+      assert.deepEqual(JSON.parse(stdout), { cleared: 1, pending: 1 });
+    });
+    assert.equal(t.messenger.journal.get(id)?.text, null);
+    assert.ok(t.promptText(id).includes(marker));
+    assert.deepEqual({ ...t.db.prepare("SELECT * FROM message_purge_cleanup").get() }, { message_id: id, agent: "recipient", session_id: RECIPIENT });
+  } finally {
+    t.db.close();
+  }
+
+  const db = openDb(ledger);
+  try {
+    const messenger = new Messenger(db, t.integrations, { projects: new Projects(db), access: new AgentAccess(db) });
+    await withWorkbench(db, messenger, async (url) => {
+      for (const [method, pending] of [
+        ["GET", 1],
+        ["POST", 0],
+        ["POST", 0],
+      ] as const) {
+        const response = await fetch(url + "/cleanup", wb({ method }));
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { pending });
+      }
+    });
+    assert.equal(messenger.journal.get(id)?.state, "observed");
+    assert.equal(messenger.journal.get(id)?.text, null);
+    const files = t.files();
+    assert.ok(files.every((f) => !f.text.includes(marker)));
+    const prompts = files.filter((f) => f.path.includes(join("prompts", RECIPIENT)));
+    assert.equal(prompts.length, 1);
+    assert.equal(JSON.parse(prompts[0].text).id, id);
+    assert.ok(JSON.parse(prompts[0].text).startedAt);
+  } finally {
+    db.close();
+  }
 });

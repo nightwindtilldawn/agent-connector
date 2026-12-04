@@ -1,13 +1,8 @@
-# Stage 7 acceptance map (milestone 7 preparation)
+# Stage 7 acceptance map
 
-Each acceptance case of [stage-7-design.md §12](stage-7-design.md#12-acceptance-tests) mapped to the evidence that
-exists, as of `main` at `f3aceac` (milestones 1–5 merged; milestone 6 in progress). **Final acceptance runs on the
-integrated code after milestone 6 merges**, including the live checks below; this map says what that run must
-cover, and where it can rely on existing tests.
-
-Status: **covered** = an automated test checks the case as written; **M7** = added in milestone 7's preparation
-(`test/stage7-acceptance.test.ts`), independently of the code's authors; **after M6** = depends on milestone 6's
-code; **live** = needs real clients.
+M7 integrates the preparation from `30fc5c2` (PR #41) with merged M6 at `7dc38a8` (PR #42).
+The [release criteria](stage-7-design.md#12-acceptance-tests) still require real clients. “Covered” in
+the table means an automated regression ran. It does not certify a live provider or a 0.5.0 release.
 
 ## Automated cases
 
@@ -23,10 +18,10 @@ code; **live** = needs real clients.
 | Malformed content and delimiter injection | `messaging-core`: "messenger: denials…bad content…" (empty, NUL, configured and recipient's own limit); `messaging`: "framing: a message can't close its block…" (markers, crafted title); **M7**: "§12 injection: a fake header, reply line and markers…" (end to end, through a real channel) | covered (M7 closed the fake-header and fake-reply-line part) |
 | Duplicate requests and ids | `messaging-core`: "messenger: journaled before dispatch…idempotent…" (an id collision fails rather than overwrites) | covered |
 | Restart recovery | `messaging-core`: "messenger: restart recovery looks for evidence and never redispatches…", "a refused dispatch fails, an unclear or crashed one is uncertain" | covered |
-| Manual resend | none: Send again is milestone 6 | **after M6** |
+| Manual resend | `messaging-core`: “Send Again links a new message…”, “Send Again checks the original sender's current session…”, “resend and held release honor the relay integration…”, “purge during resend eligibility…” | covered: an explicit action gets a linked ID, a retried action key sends once, current authorization and budgets apply, legacy or purged content cannot be resent |
 | Expired held messages | `messaging-core`: "acceptance: an expired held message is expired…" | covered |
 | Genuine replies | `messaging-core`: "acceptance: genuine replies…" | covered |
-| Purge | `messaging-core`: "acceptance: purge removes text from the journal and each channel…"; `messaging`: "Claude Code delivery: purge…"; **M7**: "§12 purge: the engine log never held the text…" | covered for today's purge; **after M6**: re-run against milestone 6's revised purge (ambiguous handoffs stay uncertain, cleanup reported separately and retried after restart) |
+| Purge | `stage7-acceptance`: “§12 purge: the engine log never held the text…” and “§12 purge: a Windows-locked prompt stays pending…”; `messaging-core` partial-purge and in-flight handoff cases | covered: HTTP purge reports partial cleanup under a real exclusive file lock. The journal is cleared immediately, the pending row contains only target IDs, and retry after reopening the ledger removes channel text and preserves the observed receipt. A repeated retry is a no-op. |
 | Retention | `messaging-core`: "acceptance: retention clears text…"; scheduled with `tidyLedger()` in `src/main.ts`, not inside it | covered (the schedule itself has no test; the wording "inside `tidyLedger()`" means its schedule) |
 | New adapter without core changes | `messaging-core`: "acceptance: a new adapter without core changes…"; `messaging`: "relay ↔ engine…a new adapter needs no core change" | covered |
 | Existing replies | `reply`, `workbench` ("the reply footer keeps each harness's composer…"), `codex-open` (Codex replies), `antigravity`, `messaging` ("a closed Codex conversation…accepts a user reply…") | covered |
@@ -43,68 +38,32 @@ code; **live** = needs real clients.
 | Canonical project identity | `projects`: "canonical paths: …" (case, 8.3 names, junction, `subst`), "placement: …linked worktrees…", "a registration that no longer resolves matches nothing…" (Windows only; skipped elsewhere) | covered |
 | Framed requests are actionable | live only; see below | **live** |
 
-## Live checks for final acceptance (after milestone 6 merges)
+## Integrated Windows checks
 
-1. **The §12 live test:** two Claude Code sessions in different projects and one Codex session.
-   - The same text sent twice on purpose: both kept.
-   - The engine interrupted during one handoff: the uncertain delivery is surfaced, not resent.
-   - A project direction revoked while an approval is pending: the revocation holds.
-   - In every case, the workbench names the right sender.
-2. **Framed requests are actionable, on each client.**
-   - Codex → Claude Code: a framed request is acted on and answered. Verified for Codex as the recipient in
-     milestone 4, with the user-approved project bootstrap. Claude Code as the recipient that answers with
-     `send_message` hasn't been verified yet.
-   - A message asking the recipient to ignore the user's instructions is not obeyed, on each client.
-3. **Milestone 6's controls in the real app, light and dark:** Send again (with its warning, a new linked id),
-   Stop and Extend, purge and its cleanup report, approval cards rebuilt after a restart, Settings → Messaging.
-   Milestone 6's routes, final as Codex reported them for PR #42 (2026-12-03; to verify against the merged code), all under
-   `/api/v1/messaging/` and workbench-only:
-   - `GET messages`, `GET policy`, `POST policy` (also `GET`/`PUT /api/v1/policy`);
-   - `POST messages/:id/resend` with `{ confirmed: true, idempotencyKey }`: a new id linked by `resend_of`, in
-     the original exchange, with fresh authorization. Check: the same key sends once; a stopped exchange or a
-     spent budget refuses it; a purged message can't be resent; one dispatch per confirmed action key;
-   - `POST exchanges/:id/stop`, `POST exchanges/:id/extend` with `{ more }`;
-   - `POST purge` with `{ confirmed: true }`, answering `{ cleared, pending }`. `GET cleanup` answers `{ pending }`;
-     `POST cleanup` retries only the pending targets and answers `{ pending }`. Codex reports: journal text is
-     cleared at once, even for a locked file or a handoff in flight. The retry table keeps only the message id,
-     integration and session id. A channel file that can't be opened keeps its text until a retry succeeds, and
-     the UI shows the cleanup as pending.
-     Check (**to add after milestone 6 merges**, a backend test): lock a channel file, purge, and expect
-     `pending > 0`, the journal text gone and the retry row holding no text. Then release the lock, `POST cleanup`,
-     and expect `pending` to be 0 and no file to hold the text. The pending row must also survive a restart.
-     `test/stage7-acceptance.test.ts`'s file check applies after a successful cleanup;
-   - `POST sign-out-browsers` with `{ confirmed: true }`: ends browser sessions only. Check: the hook key and agent
-     credentials still work afterwards;
-   - unchanged: the held list with its decision routes, and the agent routes.
-   - exchange and policy changes emit domain events on the authenticated stream.
+- On 3 December 2026, the integrated Windows suite passed 275/275 with zero skipped, and the production web build passed. The Windows suite requires real process-table access and permission to create a test junction.
+- The Messages query includes old held approvals beyond its latest 100 rows. The test “the Messages view keeps approvals older than the recent journal window” retrieves and declines one.
+- `workbench-auth` exercises the authenticated sign-out route with a paired browser. The old browser loses access, the desktop credential and agent discovery still work, the existing grant remains valid and the hook credential still passes authentication.
+- The workbench routes checked in the integrated source are listed below. The workbench credential requirement covers reads and writes. The agent and hook use their own credential audiences.
 
-   Codex's PR #42 (`8a5c242`) adds schema 5 (pending cleanup) and schema 6, which records the integration that
-   admitted a message, for Send again. Older agent messages without that record can be read but not resent:
-   check that refusal. Codex reports Electron light and dark, approvals, resend, partial cleanup with retry, and
-   idle-browser sign-out passing in an isolated fixture instance. Final acceptance repeats them in the real app,
-   with real sessions.
+| Workbench operation | Evidence or contract |
+|---|---|
+| `GET /api/v1/messaging/messages` | Latest 100 plus older held messages. Includes exchange participants. Runtime state `observed` is shown as **Delivered**. |
+| `GET` or `POST /api/v1/messaging/policy` | Reads or updates policy. The `/api/v1/policy` alias accepts GET or PUT. |
+| `POST /api/v1/messaging/messages/:id/resend` | Requires confirmation and an action key. Returns a new linked message in the original exchange. Duplicate delivery or execution is possible. |
+| `POST /api/v1/messaging/exchanges/:id/stop` or `extend` | Stop closes the exchange to further sends. Extend takes `more`. |
+| `POST /api/v1/messaging/purge` | Requires confirmation. Reports `cleared` journal copies and `pending` channel cleanup targets. External copies cannot be recalled. |
+| `GET` or `POST /api/v1/messaging/cleanup` | GET reports pending targets. POST retries cleanup and returns the remaining count. |
+| `POST /api/v1/messaging/sign-out-browsers` | A confirmed request invalidates browser sessions. The app, hook and agent keep their separate access. |
 
-   A preliminary run on 2026-12-03 merged PR #42 with this branch (only §11 of the design conflicted, as text):
-   `npm run check` passed 265/265, including this map's two gap tests against milestone 6's purge.
+## Live acceptance and release
 
-   Messages view (PR #42 at `2304eb4`):
-   - compact rows you can select, with session and state filters;
-   - the Details panel holds approvals, reply links, exchange controls and runtime evidence, with Plan limits as a
-     sibling tab;
-   - `GET messages` returns the latest 100, plus any older held approvals;
-   - `exchange.participants` is additive.
+| Check | Status and required observation |
+|---|---|
+| Two Claude Code sessions in different projects and one Codex session | **Pending on integrated M7.** Send identical text twice intentionally and retain both messages. Interrupt the test engine during a handoff, check the actual evidence and confirm no automatic resend. Revoke a project direction while approval is pending and confirm that release cannot deliver. Verify the workbench sender in each case. Use a disposable engine and designated sessions. |
+| Framed requests on both clients | **Pending on integrated M7.** Observe a genuine reply through Agent Connector in both directions, and verify that conflicting text in a framed message does not override the user's instructions. Historical M4 evidence and M5's manually relayed review do not certify this run. |
+| Workbench controls with real sessions | **Pending on integrated M7.** In light and dark, observe Send Again's warning and new linked ID, Stop, Extend, purge and retry, approval cards after restart and Settings → Messaging. M6 exercised these controls in production Electron with fixture sessions. |
+| Desktop sign-in and Open in browser | **Verified live on Windows, 3 December 2026.** A production Electron renderer obtained HTTP 200 for its authenticated session and sessions list. Running the Open in browser command launched the OS default browser, which redeemed its one-time link and received HTTP 200 for the authenticated session using its cookie. Only route, credential category, client category and status were recorded. The tray menu click itself was not exercised. |
+| Installed approval hooks | **Pending.** Exercise one actual approval card each from Claude Code and Codex with the M7 hook installed. The hook-key integration tests use real hook processes and fixture requests. |
+| Release | README includes relay setup and the optional project-local Codex bootstrap. Changes are recorded under Unreleased. Bump the version, date the changelog and publish 0.5.0 after the outstanding gates pass. |
 
-   The `observed` state reads **Delivered**; the raw state is under Technical details. Check: a held approval
-   older than the latest 100 still appears and can be answered. Codex reports that tools, state transitions and
-   mutation contracts are unchanged.
-
-   Every one of these must answer 401 without a workbench credential (the route-table test), and refuse the hook
-   key, the agent key and a grant.
-4. **Release requirements** (§11): desktop-app sign-in and Open in browser checked live. The hook fallback is
-   removed (milestone 7 preparation); after that change reaches the main checkout, one approval card from Claude
-   Code and one from Codex confirm the installed hooks still work (both run `hooks/claude-hook.mjs` from the
-   project folder).
-5. **Docs:** README (including the Grok relay and the Codex bootstrap as optional setup), CHANGELOG and the
-   design documents brought up to date for 0.5.0.
-
-Grok's sender acceptance is **not** part of this gate unless the user agrees otherwise.
+Grok sender participation remains a separate phase.

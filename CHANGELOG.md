@@ -13,6 +13,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- The **Messages** workbench lists agent exchanges, pending approvals and runtime delivery evidence.
+  Select a message to follow a reply, extend or stop the exchange, or confirm **Send Again**.
+  **Settings → Messaging** manages project directions, agent access, limits, retention and local content cleanup.
+
 - **Stage 7, milestone 3: the messaging core** (`docs/stage-7-design.md` §7.4–§7.6, §7.9; independently
   reviewed, merged in PR #36). What decides whether an agent's message goes out. **Agents still can't message each other:** the
   tools they'd use (`send_message`, `list_sessions`) come in milestone 4.
@@ -64,6 +68,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Grok CLI sessions can use a supervised HTTPS MCP relay to call `whoami` with routing-level identity. The foundation uses Stage 7 runtime eligibility, grants and persistent revocation.
 
 ### Fixed
+
+- Local content cleanup records busy channel files for retry across restarts and preserves confirmed delivery
+  evidence. M7 exercises this path through the workbench with a real Windows file lock.
 
 - **Codex replied in its own chat instead of to the sender** (milestone 4 live test). Codex has a built-in
   `send_message` for its sub-agents, so the reply line now names Agent Connector's tool as Codex sees it

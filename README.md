@@ -169,6 +169,25 @@ labelled partial, with no counts; commands and scripts may have changed more. Wh
 30 days, then dropped (when the engine starts and once a day); an older turn shows what its edit tool calls
 changed, the same way.
 
+## Agent messaging
+
+Open **Settings → Messaging** to enable agent messaging and register the project folders that may
+participate. For different projects, allow the sender's project to contact the recipient's project.
+When first-contact approval is enabled, the request waits for your decision in **Messages**.
+
+Claude Code and Codex use the Agent Connector MCP relay. Install the Claude Code plugin for that
+client, run `npm run relay:install`, then reload the Claude Code plugin or start a fresh client
+session. Check the setup with `npm run relay:status`. For Codex, you can approve an optional
+project-local instruction that tells it where to send a reply. The instruction grants no messaging
+authority. [Project-local bootstrap example](experiments/participation-skill/bootstrap-standalone.md)
+
+Select a message to see its sender, recipient, exchange and delivery evidence. **Delivered** means
+the recipient runtime observed delivery. Task completion needs separate evidence. **Send Again**
+creates a new linked message, rechecks current permissions and budget, and may repeat work at
+the recipient. **Stop** prevents further sends on that exchange. Purging under **Settings → Messaging**
+clears retained local content. Retry pending cleanup there if a channel file was busy. External
+transcripts and provider-held copies cannot be recalled.
+
 ## Layout
 
 | Path | What it does |
