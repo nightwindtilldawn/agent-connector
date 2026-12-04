@@ -10,9 +10,9 @@
 // "Receive approval requests" where a switch exists, what it can do here, and
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { api, type HookStatus, type Hooks, type Integrations } from "./api.ts";
+import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
@@ -58,6 +58,14 @@ export function useTheme() {
 
 import { MessagingSettings } from "./MessagingSettings.tsx";
 
+/** A subpage inside a Settings section: shown as "Section / Title" in the header, with a back button. */
+export interface Subpage {
+  title: string;
+  back: () => void;
+  /** False while the page holds unsaved changes (the page then says so); leaving it is refused. */
+  canLeave?: () => boolean;
+}
+
 export type SettingsSection = "messaging" | "general" | "conversations" | "notifications" | "agents";
 const SECTIONS: Array<[SettingsSection, string]> = [
   ["general", "General"],
@@ -66,6 +74,62 @@ const SECTIONS: Array<[SettingsSection, string]> = [
   ["agents", "Agents"],
   ["messaging", "Messaging"],
 ];
+
+/**
+ * The selected category's background and accent bar: one element that slides to the selected tab. Its place
+ * and size are read from the tab itself, so they follow the layout (fonts, scaling, the narrow row layout).
+ * A change of section moves it with a CSS transition, which picks up from wherever it is when a newer change
+ * comes; a change of layout (resizing, scaling) puts it in place at once. Nothing waits for it.
+ */
+function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefObject<HTMLSpanElement | null>, open: boolean, section: string) {
+  const placed = useRef(false);
+  const place = useCallback(
+    (animate: boolean) => {
+      const bar = indicator.current;
+      const tab = list.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]");
+      if (!bar || !tab) return;
+      // offset* are layout positions within the list, untouched by transforms (the dialog's, or the bar's own).
+      const style = `translate(${tab.offsetLeft}px, ${tab.offsetTop}px)`;
+      if (!animate || !placed.current) {
+        bar.style.transition = "none";
+        bar.style.transform = style;
+        bar.style.width = `${tab.offsetWidth}px`;
+        bar.style.height = `${tab.offsetHeight}px`;
+        void bar.offsetWidth; // apply the jump before the transition comes back
+        bar.style.transition = "";
+        placed.current = true;
+        bar.dataset.ready = "";
+        return;
+      }
+      bar.style.transform = style;
+      bar.style.width = `${tab.offsetWidth}px`;
+      bar.style.height = `${tab.offsetHeight}px`;
+    },
+    [list, indicator],
+  );
+  useLayoutEffect(() => {
+    if (!open) {
+      placed.current = false;
+      return;
+    }
+    place(true);
+  }, [open, section, place]);
+  useEffect(() => {
+    if (!open || !list.current) return;
+    // The list resized (window, scaling, the narrow layout): jump. Only a tab resized (the selected one turns
+    // bold in the row layout): keep moving towards it.
+    const box = list.current;
+    let size = "";
+    const watch = new ResizeObserver(() => {
+      const now = `${box.clientWidth}x${box.clientHeight}`;
+      place(now === size);
+      size = now;
+    });
+    watch.observe(box);
+    for (const tab of box.querySelectorAll("[role=tab]")) watch.observe(tab);
+    return () => watch.disconnect();
+  }, [open, place, list]);
+}
 
 export function SettingsDialog({
   open,
@@ -88,6 +152,33 @@ export function SettingsDialog({
 }) {
   const dialog = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const tabList = useRef<HTMLDivElement>(null);
+  const indicator = useRef<HTMLSpanElement>(null);
+  useNavIndicator(tabList, indicator, open, section);
+  // A section's subpage (Messaging's Session pairs, …): its title and the way back, shown in the fixed header.
+  const [sub, setSub] = useState<Subpage | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new section starts at its own top level
+  useEffect(() => setSub(null), [section]);
+  // Switching section or closing waits for a subpage with unsaved changes, as its back button does.
+  const subRef = useRef(sub);
+  subRef.current = sub;
+  const mayLeave = useCallback(() => subRef.current?.canLeave?.() ?? true, []);
+  const close = useCallback(() => {
+    if (mayLeave()) onClose();
+  }, [mayLeave, onClose]);
+  const choose = (s: SettingsSection) => {
+    if (s !== section && mayLeave()) onSection(s);
+  };
+  // A subpage's title takes the focus when it opens, so the keyboard and screen readers follow the page.
+  const subHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (sub?.title) subHeading.current?.focus();
+  }, [sub?.title]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each page starts scrolled to the top
+  useEffect(() => {
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [section, sub?.title]);
   useEffect(() => {
     if (!open) return;
     opener.current = document.activeElement;
@@ -95,7 +186,7 @@ export function SettingsDialog({
     const keys = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        close();
       } else if (e.key === "Tab" && dialog.current) {
         // Keep Tab inside the dialog.
         const items = [
@@ -118,7 +209,7 @@ export function SettingsDialog({
       document.removeEventListener("keydown", keys);
       (opener.current as HTMLElement | null)?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open, close]);
   if (!open) return null;
   // Up/Down (and Home/End) move between categories, as in a list of tabs.
   const navKeys = (e: ReactKeyboardEvent) => {
@@ -135,16 +226,18 @@ export function SettingsDialog({
               : -1;
     if (to < 0) return;
     e.preventDefault();
+    if (!mayLeave()) return;
     onSection(SECTIONS[to][0]);
     requestAnimationFrame(() => dialog.current?.querySelector<HTMLElement>(`#settings-tab-${SECTIONS[to][0]}`)?.focus());
   };
   const title = SECTIONS.find(([s]) => s === section)?.[1] ?? "";
   return (
-    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
       <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog}>
         <nav className="settings-nav" aria-label="Settings categories">
           <h2 id="settings-title">Settings</h2>
-          <div role="tablist" aria-orientation="vertical" onKeyDown={navKeys}>
+          <div role="tablist" aria-orientation="vertical" onKeyDown={navKeys} ref={tabList}>
+            <span className="settings-nav-indicator" ref={indicator} aria-hidden="true" />
             {SECTIONS.map(([value, label]) => (
               <button
                 key={value}
@@ -154,7 +247,7 @@ export function SettingsDialog({
                 aria-controls="settings-panel"
                 tabIndex={section === value ? 0 : -1}
                 className={section === value ? "on" : ""}
-                onClick={() => onSection(value)}
+                onClick={() => choose(value)}
               >
                 {label}
               </button>
@@ -163,16 +256,31 @@ export function SettingsDialog({
         </nav>
         <div className="settings-main">
           <div className="settings-head">
-            <h3>{title}</h3>
-            <button className="icon-button" onClick={onClose} aria-label="Close settings" title="Close">
+            {sub ? (
+              <div className="settings-crumbs">
+                <button type="button" className="settings-back" onClick={sub.back} aria-label={`Back to ${title}`} title={`Back to ${title}`}>
+                  <span aria-hidden="true">‹</span>
+                </button>
+                <span className="settings-crumb-parent">{title}</span>
+                <span className="settings-crumb-sep" aria-hidden="true">
+                  /
+                </span>
+                <h3 ref={subHeading} tabIndex={-1} className="settings-sub-title">
+                  {sub.title}
+                </h3>
+              </div>
+            ) : (
+              <h3>{title}</h3>
+            )}
+            <button type="button" className="icon-button" onClick={close} aria-label="Close settings" title="Close">
               ✕
             </button>
           </div>
-          <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`}>
+          <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`} ref={panel}>
             {section === "general" && <General theme={theme} setTheme={setTheme} />}
             {section === "conversations" && <Conversations />}
             {section === "notifications" && <Notifications />}
-            {section === "messaging" && <MessagingSettings />}
+            {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
             {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} />}
           </div>
         </div>
@@ -226,7 +334,57 @@ function General({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) => vo
         <Segmented value={theme} options={THEMES} onChange={setTheme} labelledBy="set-appearance" />
       </Row>
       <p className="set-foot">Appearance and conversation settings are saved in this browser.</p>
+      <h4 className="set-section">Security</h4>
+      <BrowserSignOut />
     </>
+  );
+}
+
+/** Ends every paired browser's workbench session. The desktop app, agents and approval hooks keep working. */
+function BrowserSignOut() {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const signOut = async () => {
+    setBusy(true);
+    setNotice("");
+    try {
+      await messaging.post("sign-out-browsers", { confirmed: true });
+      setNotice("Browsers signed out.");
+    } catch (e) {
+      setNotice((e as Error).message);
+    } finally {
+      setBusy(false);
+      setConfirming(false);
+    }
+  };
+  return (
+    <Row
+      id="set-browsers"
+      label="Signed-in browsers"
+      help={
+        <>
+          Sign out every browser paired with this workbench; each needs a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks
+          aren't affected.
+          {notice && <span role="status"> {notice}</span>}
+        </>
+      }
+    >
+      {confirming ? (
+        <span className="set-confirm">
+          <button type="button" className="set-button" disabled={busy} onClick={signOut}>
+            Confirm sign out
+          </button>
+          <button type="button" className="set-button" disabled={busy} onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </span>
+      ) : (
+        <button type="button" className="set-button" onClick={() => setConfirming(true)}>
+          Sign out browsers
+        </button>
+      )}
+    </Row>
   );
 }
 
