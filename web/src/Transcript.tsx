@@ -7,7 +7,7 @@ import { transcriptFrame } from "./transcriptFrame.ts";
 // it changed. Labels and icons come from toolView (one way for every agent);
 // counts only from diffs.ts (exact ones). Raw logs mode shows each call on its
 // own, under its own name, open.
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { ConversationItem, MeasuredFile, TurnChanges } from "./api.ts";
 import { countText, editDiff, type DiffLine, type EditDiff } from "./diffs.ts";
 import { Markdown } from "./markdown.tsx";
@@ -126,6 +126,8 @@ function StepDetails({ step }: { step: Step }) {
 }
 
 interface Disclosure {
+  jump?: string;
+  onJump?: () => void;
   /** Whether `id` is open; `byDefault` is how it starts. */
   isOpen: (id: string, byDefault: boolean) => boolean;
   toggle: (id: string, byDefault: boolean) => void;
@@ -133,6 +135,13 @@ interface Disclosure {
 
 function StepRow({ step, mode, d }: { step: Step; mode: DisplayMode; d: Disclosure }) {
   const id = step.item.id;
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (d.jump !== id || !button.current) return;
+    button.current.focus({ preventScroll: true });
+    button.current.scrollIntoView({ block: "center" });
+    d.onJump?.();
+  }, [d, id]);
   const byDefault = mode === "raw";
   const open = d.isOpen(id, byDefault);
   const tool = step.item.tool!;
@@ -142,6 +151,7 @@ function StepRow({ step, mode, d }: { step: Step; mode: DisplayMode; d: Disclosu
     <div className={`t-step ${open ? "open" : ""} ${step.failed ? "failed" : ""}`}>
       <button
         type="button"
+        ref={button}
         className={`t-row ${step.pending ? "pending" : ""}`}
         aria-expanded={open}
         onClick={() => d.toggle(id, byDefault)}
@@ -162,8 +172,11 @@ function StepRow({ step, mode, d }: { step: Step; mode: DisplayMode; d: Disclosu
 }
 
 function Activity({ node, mode, d }: { node: Extract<Node, { kind: "activity" }>; mode: DisplayMode; d: Disclosure }) {
-  if (node.steps.length === 1) return <StepRow step={node.steps[0]} mode={mode} d={d} />;
   const open = d.isOpen(node.id, node.ongoing);
+  useEffect(() => {
+    if (!open && node.steps.length > 1 && d.jump && node.steps.some((s) => s.item.id === d.jump)) d.toggle(node.id, node.ongoing);
+  }, [d, node, open]);
+  if (node.steps.length === 1) return <StepRow step={node.steps[0]} mode={mode} d={d} />;
   const failures = node.steps.filter((s) => s.failed);
   const summary = summarize(node.steps.map((s) => s.view));
   return (
@@ -354,6 +367,22 @@ function Counts({ text }: { text: string }) {
   );
 }
 
+function NativePlanEvent({ item, d }: { item: ConversationItem; d: Disclosure }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (d.jump !== item.id || !ref.current) return;
+    ref.current.focus({ preventScroll: true });
+    ref.current.scrollIntoView({ block: "center" });
+    d.onJump?.();
+  }, [d, item.id]);
+  return (
+    <div ref={ref} tabIndex={-1} className="t-panel" aria-label="Native plan event">
+      <strong>Native plan update</strong>
+      <pre className="t-pre">{item.text}</pre>
+    </div>
+  );
+}
+
 export function Transcript({
   items,
   live,
@@ -399,6 +428,8 @@ export function Transcript({
                 <Markdown text={n.item.text ?? ""} />
               </div>
             );
+          case "planEvent":
+            return <NativePlanEvent key={n.item.id} item={n.item} d={d} />;
           case "activity":
             return <Activity key={n.id} node={n} mode={mode} d={d} />;
           case "output": {

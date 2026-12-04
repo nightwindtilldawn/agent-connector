@@ -14,6 +14,8 @@ import {
   type QuotaReading,
 } from "./api.ts";
 import { LimitsPanel } from "./Limits.tsx";
+import { RunInspector } from "./RunPlan.tsx";
+import type { RunPlan } from "../../src/run-plan.ts";
 import { ConversationPane } from "./ConversationPane.tsx";
 import { RequestCard } from "./RequestCard.tsx";
 import { HeldMessageCard } from "./HeldMessageCard.tsx";
@@ -111,7 +113,16 @@ export function App() {
     };
   }, [selected, unseen]);
   /** The loaded conversation, with the session it belongs to (never shown for another). */
-  const [conv, setConv] = useState<{ key: string | null; items: ConversationItem[] }>({ key: null, items: [] });
+  const [conv, setConv] = useState<{ key: string | null; items: ConversationItem[]; plan: RunPlan | null; supported: boolean }>({
+    key: null,
+    items: [],
+    plan: null,
+    supported: false,
+  });
+  const [sourceJump, setSourceJump] = useState<{ key: string; run: string; id: string } | null>(null);
+  const [sourceView, setSourceView] = useState<{ request: NonNullable<typeof sourceJump>; items: ConversationItem[] | null } | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<"Plan" | "Details">("Plan");
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [requests, setRequests] = useState<PendingRequest[]>([]);
@@ -206,14 +217,38 @@ export function App() {
   const linked = lookup?.key === selected ? lookup : null;
   const current = listed ?? linked?.session;
   const currentKey = current?.key;
+  const jump = sourceJump && sourceJump.key === currentKey && sourceJump.run === conv.plan?.id ? sourceJump : null;
   useEffect(() => {
     if (!currentKey) return;
     return watchQuery(
       changes,
       (signal) => api.conversation(currentKey, signal),
-      (items) => setConv({ key: currentKey, items }),
+      (view) => {
+        setConv({ key: currentKey, ...view });
+        setPlanError(null);
+      },
+      () => setPlanError(currentKey),
     );
   }, [currentKey, changes]);
+  const clearJump = useCallback(() => setSourceJump(null), []);
+  useEffect(() => {
+    if (currentKey !== sourceJump?.key && sourceJump) clearJump();
+  }, [currentKey, sourceJump, clearJump]);
+  const inTranscript = jump && conv.items.some((item) => item.id === jump.id);
+  useEffect(() => {
+    if (!jump || inTranscript) return;
+    const controller = new AbortController();
+    api
+      .conversation(jump.key, controller.signal, jump.id)
+      .then(({ items }) => {
+        if (!controller.signal.aborted) setSourceView({ request: jump, items: items.some((item) => item.id === jump.id) ? items : null });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSourceView({ request: jump, items: null });
+      });
+    return () => controller.abort();
+  }, [jump, inTranscript]);
+  const excerpt = jump && sourceView?.request === jump && !inTranscript ? sourceView : null;
 
   const cards = requests.filter((r) => `${r.agent}:${r.sessionId}` === selected);
   // One list of what's waiting: the tab title, the top bar's count and its jump all read it.
@@ -309,7 +344,24 @@ export function App() {
             {view === "stats" ? (
               <StatsPage changes={changes} onOpen={(key) => select(key)} />
             ) : current ? (
-              <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />
+              <>
+                {excerpt && (
+                  <div className="plan-source-notice" role="status">
+                    {excerpt.items ? "Viewing the source event" : "The source event is unavailable."}{" "}
+                    <button type="button" onClick={() => setSourceJump(null)}>
+                      Return to latest
+                    </button>
+                  </div>
+                )}
+                <ConversationPane
+                  key={current.key}
+                  session={current}
+                  items={excerpt?.items ?? (conv.key === current.key ? conv.items : [])}
+                  cards={cards}
+                  jump={jump}
+                  onJumpHandled={excerpt ? undefined : clearJump}
+                />
+              </>
             ) : selected ? (
               <div className="pad">
                 <p className="muted" role="status">
@@ -324,10 +376,27 @@ export function App() {
             )}
           </main>
 
-          <aside className="details">
-            <LimitsPanel quotas={quotas} onChange={setQuotas} />
-            {current && <Details s={current} />}
-          </aside>
+          {current && view !== "stats" ? (
+            <RunInspector
+              key={current.key}
+              tab={inspectorTab}
+              setTab={setInspectorTab}
+              supported={conv.supported}
+              plan={conv.key === current.key ? conv.plan : null}
+              loading={conv.key !== current.key}
+              failed={planError === current.key}
+              onSource={(id) => {
+                if (conv.plan) setSourceJump({ key: current.key, run: conv.plan.id, id });
+              }}
+            >
+              <LimitsPanel quotas={quotas} onChange={setQuotas} />
+              <Details s={current} />
+            </RunInspector>
+          ) : (
+            <aside className="details">
+              <LimitsPanel quotas={quotas} onChange={setQuotas} />
+            </aside>
+          )}
         </>
       )}
     </div>

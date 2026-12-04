@@ -115,6 +115,12 @@ plugin can't restart work you stopped); the box says so and waits until the sess
 **Open in {app}** under the box, and in the bar of a session that ended, opens the session in the agent's own
 app where it has one: Codex, DeepSeek Harness and Grok Bot (`src/open-app.ts`).
 
+## Run Plan
+
+Select a session to see its latest run in the right panel. **Plan** shows the objective and checklist when the native transcript records them. Select a task to open its source event, or choose an earlier revision. Completion is reported by the agent. **Details** contains session information, token usage and quota readings.
+
+Claude Code's successful `TodoWrite`, `TaskCreate` and `TaskUpdate` records are supported. The checklist covers the selected run. Earlier tasks in a session-wide Claude task list are outside that view. Codex needs a structured plan update or a direct `update_plan` call with its matching success result. Some Codex configurations disable the tool or store only an opaque Code Mode wrapper. Those logs can have an empty Plan tab even if the agent discusses a checklist.
+
 ## Plan limits
 
 The right-hand column and the top bar show how much of each plan window is used and when it resets.

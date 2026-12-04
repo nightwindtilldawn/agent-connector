@@ -1,5 +1,6 @@
 import type { Decision, HeldMessageView as HeldMessage, RequestView as PendingRequest, SessionView as Session, TokenTotals } from "../../src/api-types.ts";
 import type { Stats } from "./statsModel.ts";
+import type { RunPlan } from "../../src/run-plan.ts";
 export type {
   Decision,
   HeldMessageView as HeldMessage,
@@ -42,6 +43,7 @@ export interface TurnChanges {
 
 export interface ConversationItem {
   id: string;
+  planEvent?: true;
   role: "user" | "assistant" | "tool";
   at?: number;
   text?: string;
@@ -190,7 +192,14 @@ export const api = {
   changes: (key: string) => get<TurnChanges[]>(`/api/sessions/${encodeURIComponent(key)}/changes`),
   /** Usage per period, session and model (Statistics): `edges` are the periods' bounds, increasing. */
   stats: (edges: number[], signal?: AbortSignal) => get<Stats>(`/api/stats?edges=${edges.join(",")}`, signal),
-  conversation: (key: string, signal?: AbortSignal) => get<ConversationItem[]>(`/api/sessions/${encodeURIComponent(key)}/conversation`, signal),
+  async conversation(key: string, signal?: AbortSignal, source?: string) {
+    const result = await get<ConversationItem[] | { items: ConversationItem[]; plan: RunPlan | null; supported: boolean }>(
+      `/api/sessions/${encodeURIComponent(key)}/conversation?plan=1${source ? "&source=" + encodeURIComponent(source) : ""}`,
+      signal,
+    );
+    // A running pre-Plan engine returns the original array for this route.
+    return Array.isArray(result) ? { items: result, plan: null, supported: false } : result;
+  },
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   /** Messages between agents waiting for the user's first-contact approval. */

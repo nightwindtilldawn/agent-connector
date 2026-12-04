@@ -1,6 +1,8 @@
 // The shape every agent follows. An agent only describes its own files and
 // formats; the engine does the reading, storing and counting.
 
+import type { PlanAdapter } from "../run-plan.ts";
+
 export type AgentId = string;
 
 /** Integration ids are also the prefix of a session key and the relay's client name. */
@@ -84,6 +86,7 @@ export interface Line {
 /** One message or tool step in a conversation view. */
 export interface ConversationItem {
   id: string;
+  planEvent?: true;
   role: "user" | "assistant" | "tool";
   at?: number;
   text?: string;
@@ -97,7 +100,9 @@ export interface Agent {
   discover(): string[];
   parseLine(value: any, line: Line, sink: Sink): void;
   /** The rows a conversation view shows for one transcript line. */
-  items?(value: any, offset: number): ConversationItem[];
+  items?(value: any, offset: number, source?: string | null): ConversationItem[];
+  /** Projects native planning records before item display text is clipped. */
+  planReader?(sessionId: string): PlanAdapter;
   /**
    * Set when every session's log says whether it's a subordinate agent (SessionUpdate.parent), as Codex's first
    * record does. Until that's been read, messaging treats the session as not yet classified (src/session-hierarchy.ts).
