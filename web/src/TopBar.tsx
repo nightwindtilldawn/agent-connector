@@ -608,11 +608,20 @@ function RingRow({ shown, today, keep = 0 }: { shown: QuotaReading[]; today: Sum
 function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | null }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const menuId = useId();
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => wrap.current && !wrap.current.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    // Escape closes one layer at a time: inside a ring's open details it's that ring's
+    // (it closes them and focuses its ring); otherwise the list closes and "+N" gets focus.
+    // An Escape meant for something outside (focus elsewhere in the bar) is left alone.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || (e.target instanceof Element && e.target.closest(".ring-popover"))) return;
+      if (e.target !== document.body && !wrap.current?.contains(e.target as Node)) return;
+      setOpen(false);
+      button.current?.focus({ preventScroll: true });
+    };
     document.addEventListener("pointerdown", away);
     document.addEventListener("keydown", esc);
     return () => {
@@ -629,8 +638,14 @@ function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | nul
     .map(({ q, s }) => `${nameOf(q)} ${ringPercent(s)} remaining`);
   const label = `${rest.length} more plan limits: ${rest.map(nameOf).join(", ")}${near.length ? `. Near the limit: ${near.join(", ")}` : ""}`;
   return (
-    <span className="rings-more" ref={wrap}>
+    <span
+      className="rings-more"
+      ref={wrap}
+      // Like the waiting list and a ring's details, the list closes when the keyboard leaves it.
+      onBlur={(e) => e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node) && setOpen(false)}
+    >
       <button
+        ref={button}
         type="button"
         className={`rings-more-button ${worst}`}
         aria-expanded={open}
@@ -724,7 +739,12 @@ function WaitingButton({ rows, onOpen }: { rows: WaitingRow[]; onOpen: (key: str
   }, [open]);
   const n = rows.length;
   return (
-    <span className="waiting" ref={wrap}>
+    <span
+      className="waiting"
+      ref={wrap}
+      // Like a ring's details, the list closes when the keyboard leaves it.
+      onBlur={(e) => !wrap.current?.contains(e.relatedTarget as Node) && setOpen(false)}
+    >
       <button
         ref={button}
         type="button"
@@ -801,7 +821,6 @@ export function TopBar({
   const titleBar = useTitleBar();
   // A fixed order, whatever order the readings arrive in, so a ring never trades places or slots under "+N".
   const shown = ringReadings(quotas);
-  // Limits nearly spent: worth a look before work stops.
   // Limits nearly spent (10% or less remaining): their rings show it; screen readers hear it here.
   const nearly = shown.map((q) => ({ q, s: ringOf(q) })).filter(({ s }) => s.kind === "limit" && s.level === "high");
   const HOOK_NAMES = { claude: "Claude Code", codex: "Codex" } as const;
