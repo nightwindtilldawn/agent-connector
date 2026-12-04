@@ -8,7 +8,7 @@ import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 import type { ClaudeProcess } from "../live.ts";
 import { validIntegrationId } from "../agents/types.ts";
-import { guardSessions, type OwnerLookup } from "../session-hierarchy.ts";
+import { guardSessions, type OwnerLookup, participation } from "../session-hierarchy.ts";
 
 /** What the relay and the connection tell the engine about a call. Everything here is asserted, not proven. */
 export interface CallContext {
@@ -188,9 +188,18 @@ export class Integrations {
     return this;
   }
 
-  /** Whether the session is a subordinate agent session, which never takes part in messaging. */
-  subordinate(agent: string, sessionId: string): boolean {
-    return this.ownerOf?.(agent, sessionId) !== undefined;
+  /** Whether this registry checks session owners: the engine refuses to start messaging without it (src/main.ts). */
+  get checksOwnership(): boolean {
+    return this.ownerOf !== undefined;
+  }
+
+  /**
+   * Whether the session may take part in agent messaging as far as the hierarchy goes, read now: a subordinate
+   * session is refused; one not yet classified (or a failed lookup) is Unavailable. Without an owner lookup (test
+   * fixtures), every session may.
+   */
+  participation(agent: string, sessionId: string): { ok: true } | Refusal | Unavailable {
+    return this.ownerOf ? participation(this.ownerOf, agent, sessionId) : { ok: true };
   }
 
   private guard(agent: string, source: SessionSource, ownerOf: OwnerLookup): SessionSource {

@@ -47,11 +47,16 @@ function readTotals(u: any): Tokens {
  * A thread Codex spawned to work for another thread (source.subagent.thread_spawn in the rollout's header): its
  * owner, its role (the task from the last part of its agent path, and Codex's nickname for it), and a name from
  * them, task first ("Repo assessment · Lovelace"). Undefined for everything else: a conversation, a fork (which
- * names no spawner), and the approval reviewer (source.subagent.other "guardian").
+ * names no spawner), Codex's own review and compaction threads, and the approval reviewer
+ * (source.subagent.other "guardian"). A subagent marker in any other form is subordinate to an unknown owner, so
+ * it never passes for a conversation.
  */
 export function codexSpawn(meta: any): { parent: SessionRef | "unknown"; role: SessionRole; name?: string } | undefined {
-  const spawn = meta?.source?.subagent?.thread_spawn;
-  if (!spawn || typeof spawn !== "object") return undefined;
+  const sub = meta?.source && typeof meta.source === "object" ? meta.source.subagent : undefined;
+  if (sub === undefined || sub === null || sub === "review" || sub === "compact") return undefined;
+  if (typeof sub === "object" && sub.other === "guardian" && Object.keys(sub).length === 1) return undefined;
+  const spawn = typeof sub === "object" ? sub.thread_spawn : undefined;
+  if (!spawn || typeof spawn !== "object") return { parent: "unknown", role: {} };
   const id = spawn.parent_thread_id;
   const parent: SessionRef | "unknown" = typeof id === "string" && id ? { agent: "codex", sessionId: id } : "unknown";
   const nickname = typeof spawn.agent_nickname === "string" ? titleFrom(spawn.agent_nickname) : undefined;
@@ -68,6 +73,7 @@ const clip = (text: string, max = 1500) => (text.length > max ? text.slice(0, ma
 export const codex: Agent = {
   id: "codex",
   name: "Codex",
+  reportsOwnership: true,
 
   discover() {
     return [...findFiles(join(config.codexHome, "sessions"), isRollout), ...findFiles(join(config.codexHome, "archived_sessions"), isRollout)];
@@ -90,7 +96,9 @@ export const codex: Agent = {
         cwd: payload.cwd,
         client: typeof payload.originator === "string" ? payload.originator : undefined,
         at: s.startedAt,
-        ...(spawn && { parent: spawn.parent, role: spawn.role, ...(spawn.name && { title: { text: spawn.name, rank: 1 as const } }) }),
+        // The header always says whether the thread is subordinate ("none": it isn't).
+        parent: spawn?.parent ?? "none",
+        ...(spawn && { role: spawn.role, ...(spawn.name && { title: { text: spawn.name, rank: 1 as const } }) }),
       });
     }
     if (!s.sessionId) return;

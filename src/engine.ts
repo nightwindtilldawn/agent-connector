@@ -153,6 +153,7 @@ export class Engine extends EventEmitter {
       WHERE key = $key AND (title_rank > $rank OR (title_rank = $rank AND $rank < 2))`);
     // An owner, once known, stays; an unknown one ('') can still be learned.
     const parent = db.prepare("UPDATE sessions SET parent = $parent WHERE key = $key AND (parent IS NULL OR parent = '')");
+    const classified = db.prepare("UPDATE sessions SET classified = 1 WHERE key = $key AND classified = 0");
     const role = db.prepare("UPDATE sessions SET role_task = COALESCE($task, role_task), role_nickname = COALESCE($nickname, role_nickname) WHERE key = $key");
     const maxEvent = db.prepare(`
       INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write)
@@ -188,6 +189,7 @@ export class Engine extends EventEmitter {
         if (u.title) title.run({ text: u.title.text, rank: u.title.rank, key });
         const owner = ownerKey({ agent, sessionId: u.sessionId }, u.parent);
         if (owner !== undefined) parent.run({ parent: owner, key });
+        if (u.parent !== undefined) classified.run({ key });
         const task = roleText(u.role?.task);
         const nickname = roleText(u.role?.nickname);
         if (task || nickname) role.run({ task: task ?? null, nickname: nickname ?? null, key });

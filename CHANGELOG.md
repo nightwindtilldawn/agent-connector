@@ -39,7 +39,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     in the sidebar, still win; the full label is the row's accessible name and tooltip.
   - **Messaging:** sub-agents never send or receive agent messages, even when their own identity can be
     established; enforced in the engine (every session source, bind, every call, and the messenger), not the page.
-    Nothing is redirected to the owner.
+    Nothing is redirected to the owner. A Codex session whose log hasn't said whether it's a sub-agent yet (not
+    read since the upgrade, gone, unreadable) is "try again shortly" (503), never allowed; both participants are
+    checked again at the moment a send, a release or a Send Again is written. Your own replies typed to a
+    sub-agent in the workbench still go to it.
+  - **Upgrade:** the ledger goes to schema 7; the first start reads every Codex log again once (archived ones
+    too) before it answers, so that start takes longer. Nothing is counted twice.
   - **Usage:** each session counts its own calls only; an owner's total doesn't include its sub-agents'. Forks,
     Codex's reviewer threads and Claude Code's subagents (still folded into their session) are unchanged.
 

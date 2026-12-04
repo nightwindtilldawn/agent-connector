@@ -341,7 +341,7 @@ test("per-call eligibility: a session that ends or becomes hidden loses its gran
 test("subordinate sessions: a discoverable identity earns no messaging authority; becoming subordinate ends a grant", async () => {
   const dataDir = join(root, "subordinate-data");
   mkdirSync(dataDir, { recursive: true });
-  const owners = new Map<string, string>([["gamma:kid", "gamma:boss"]]);
+  const owners = new Map<string, string | { ok: false; unavailable: true; reason: string }>([["gamma:kid", "gamma:boss"]]);
   // The identity resolver accepts any session it's told about, and the source calls every session live.
   const gamma: AgentIntegration = {
     id: "gamma",
@@ -363,6 +363,17 @@ test("subordinate sessions: a discoverable identity earns no messaging authority
     const boss = new RelayClient({ client: "gamma", sessionEnv: "S" }, { AGENT_CONNECTOR_DATA: dataDir, S: "boss" });
     assert.ok((await boss.call("whoami", {}, undefined)).ok, "its owner binds as usual");
     assert.equal(grants.size, 1);
+    // Its place can't be told now (say, its log isn't classified yet): this call answers 503; the grant stays.
+    owners.set("gamma:boss", { ok: false, unavailable: true, reason: "Whether that session is a subordinate agent isn't known yet." });
+    const unknown = await boss.call("whoami", {}, undefined);
+    assert.ok(!unknown.ok && /isn't known yet.*Try again shortly/.test(String(unknown.result)), String(unknown.result));
+    assert.equal(grants.size, 1, "unavailable revokes nothing");
+    const stranger = new RelayClient({ client: "gamma", sessionEnv: "S" }, { AGENT_CONNECTOR_DATA: dataDir, S: "new" });
+    owners.set("gamma:new", { ok: false, unavailable: true, reason: "Whether that session is a subordinate agent isn't known yet." });
+    assert.ok(!(await stranger.call("whoami", {}, undefined)).ok, "an unclassified session isn't granted");
+    assert.equal(grants.size, 1);
+    owners.delete("gamma:boss");
+    assert.ok((await boss.call("whoami", {}, undefined)).ok, "classified as not subordinate: the same grant works");
     // The ledger learns the session is subordinate (say, its log is read further): the next call ends its grant.
     owners.set("gamma:boss", "");
     const after = await boss.call("whoami", {}, undefined);

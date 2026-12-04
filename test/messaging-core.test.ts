@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { contentProblem } from "../src/messaging/guards.ts";
-import { type AgentIntegration, type Delivery, type Eligibility, Integrations, type Observation } from "../src/messaging/integration.ts";
+import { type AgentIntegration, type Delivery, type Eligibility, Integrations, type Observation, type Unavailable } from "../src/messaging/integration.ts";
 import { type MessageEvent, Messenger } from "../src/messaging/messenger.ts";
 import { applyChange, DEFAULT_POLICY, type MessagingPolicy, normalizePolicy, PolicyStore, policyPath } from "../src/messaging/policy.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
@@ -85,7 +85,7 @@ const who = (agent: string, sessionId: string, workspace: string | null): AgentS
 });
 
 /** Two agents: alpha (a1 in P1, a2 in P1, a9 in no project) and beta (b1 in P2, b2 in P1). Messaging on, no first-contact approval. */
-function setup(policy: Partial<MessagingPolicy> = {}, extra: AgentIntegration[] = [], owners: Record<string, string> = {}) {
+function setup(policy: Partial<MessagingPolicy> = {}, extra: AgentIntegration[] = [], owners: Record<string, string | Unavailable> = {}) {
   const db = openDb(":memory:");
   const projects = new Projects(db);
   // Directions name projects by their canonical root (an 8.3 temp path, e.g. on CI, isn't one).
@@ -419,6 +419,87 @@ test("acceptance: a subordinate session (a sub-agent) neither sends nor receives
   const u = setup({}, [], { "alpha:a2": "alpha:a1" });
   assert.equal((await u.send(A1, toB2, "hi")).state, "queued");
   assert.equal(u.beta.dispatched.length, 1);
+});
+
+const NOT_KNOWN: Unavailable = { ok: false, unavailable: true, reason: "Whether that session is a subordinate agent isn't known yet." };
+
+/** `agent`'s sessions are checked as before, but `meanwhile` runs while the check waits (another session's place changes). */
+function whileChecking(agent: ReturnType<typeof fakeAgent>, meanwhile: () => void) {
+  const inner = agent.integration.sessions!;
+  agent.integration.sessions = {
+    eligibility: async (id) => {
+      const verdict = await inner.eligibility(id);
+      meanwhile();
+      return verdict;
+    },
+    list: inner.list,
+  };
+}
+
+test("subordinate sessions: both participants' place is read again where a send is written, after every check that waited", async () => {
+  // The sender becomes a sub-agent while the recipient is checked: nothing is written or sent.
+  const owners: Record<string, string | Unavailable> = {};
+  const t = setup({}, [], owners);
+  whileChecking(t.beta, () => (owners["alpha:a1"] = "alpha:a2"));
+  const late = await t.send(A1, toB2, "hi");
+  assert.equal(late.state, "denied");
+  assert.equal(late.id, null, "nothing journaled");
+  assert.match(late.reason!, /subordinate agent/);
+  assert.equal(t.beta.dispatched.length, 0);
+  // The sender's place can't be told when the send is written: 503, nothing written; once known, it sends.
+  owners["alpha:a1"] = NOT_KNOWN;
+  const before = t.messenger.journal.recent(500).length;
+  const unknown = await t.send(A1, toB2, "hi", { key: "unknown" });
+  assert.equal(unknown.unavailable, true);
+  assert.equal(unknown.id, null);
+  assert.equal(t.messenger.journal.recent(500).length, before, "nothing journaled");
+  delete owners["alpha:a1"];
+  t.beta.integration.sessions = fakeAgent("beta", { b1: P2, b2: P1 }).integration.sessions;
+  assert.equal((await t.send(A1, toB2, "hi", { key: "known" })).state, "queued");
+  // The recipient's place stops being known while it's checked: 503, nothing written or sent.
+  const others: Record<string, string | Unavailable> = {};
+  const u = setup({}, [], others);
+  whileChecking(u.beta, () => (others["beta:b2"] = NOT_KNOWN));
+  const r = await u.send(A1, toB2, "hi");
+  assert.equal(r.unavailable, true);
+  assert.equal(u.beta.dispatched.length, 0);
+});
+
+test("subordinate sessions: releasing a held message reads both places again; not known now keeps it held", async () => {
+  const owners: Record<string, string | Unavailable> = {};
+  const t = setup({ firstContactApproval: true }, [], owners);
+  const held = await t.send(A1, toB2, "hi");
+  assert.equal(held.state, "held");
+  // Not classified now: 503, still held, nothing sent.
+  owners["beta:b2"] = NOT_KNOWN;
+  const wait = await t.messenger.approve(held.id!);
+  assert.equal(wait.unavailable, true);
+  assert.equal(t.messenger.journal.get(held.id!)!.state, "held");
+  assert.equal(t.beta.dispatched.length, 0);
+  // The recipient becomes a sub-agent while the sender is checked (after the recipient's own check): denied, as
+  // any unreachable recipient, and never redirected.
+  delete owners["beta:b2"];
+  whileChecking(t.alpha, () => (owners["beta:b2"] = "beta:b1"));
+  const released = await t.messenger.approve(held.id!);
+  assert.equal(released.state, "denied");
+  assert.equal(t.messenger.journal.get(held.id!)!.text, null, "the held text is cleared");
+  assert.equal(t.alpha.dispatched.length + t.beta.dispatched.length, 0);
+});
+
+test("subordinate sessions: Send Again reads the sender's place again where the resend is written", async () => {
+  const owners: Record<string, string | Unavailable> = {};
+  const t = setup({}, [], owners);
+  t.alpha.integration.tools = ["send_message"];
+  t.beta.state.next = "uncertain";
+  const original = await t.send(A1, toB2, "retained words");
+  assert.equal(original.state, "uncertain");
+  t.beta.state.next = "queued";
+  const sent = t.beta.dispatched.length;
+  whileChecking(t.beta, () => (owners["alpha:a1"] = "alpha:a2"));
+  const again = await t.messenger.sendAgain(original.id!, "gesture");
+  assert.equal(again.state, "denied");
+  assert.equal(again.id, null);
+  assert.equal(t.beta.dispatched.length, sent, "nothing sent again");
 });
 
 // ---- genuine replies ----

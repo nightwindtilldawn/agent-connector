@@ -3,7 +3,7 @@
 // once. Hand-made transcripts in a temporary folder, never the user's agents.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,7 +19,7 @@ const { codex, codexSpawn } = await import("../src/agents/codex.ts");
 const { listSessions, summary } = await import("../src/queries.ts");
 const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
 const { Integrations } = await import("../src/messaging/integration.ts");
-const { ownerKey, guardSessions, ledgerOwners, SUBORDINATE_REFUSAL, UNKNOWN_OWNER } = await import("../src/session-hierarchy.ts");
+const { ownerKey, guardSessions, ledgerOwners, participation, SUBORDINATE_REFUSAL, UNKNOWN_OWNER } = await import("../src/session-hierarchy.ts");
 const {
   sessionTree,
   pruneTree,
@@ -435,4 +435,77 @@ test("guard: a session that becomes subordinate while its source is still answer
   const verdict = await guarded.eligibility("late");
   assert.equal(verdict.ok, false);
   assert.equal((verdict as { reason: string }).reason, SUBORDINATE_REFUSAL);
+});
+
+test("Codex: a subagent marker in a form not understood is subordinate (owner unknown); Codex's own review threads aren't", () => {
+  for (const sub of ["review", "compact", { other: "guardian" }]) assert.equal(codexSpawn({ source: { subagent: sub } }), undefined, JSON.stringify(sub));
+  for (const sub of ["something_new", { other: "planner" }, { mystery: {} }, { thread_spawn: "p" }, { other: "guardian", extra: 1 }, 7])
+    assert.deepEqual(codexSpawn({ source: { subagent: sub } }), { parent: "unknown", role: {} }, JSON.stringify(sub));
+});
+
+const NOT_KNOWN = { ok: false, unavailable: true, reason: "Whether that session is a subordinate agent isn't known yet." };
+
+test("classification: every Codex session read is classified; one whose log hasn't been read (or is gone) is unavailable, never top-level", () => {
+  const extra = "aaaaaaaa-0000-0000-0000-0000000000ee";
+  const file = join(codexDir, `rollout-2026-12-01T00-00-00-${extra}.jsonl`);
+  writeFileSync(file, jsonl(meta(extra, "2026-12-01T00:00:08Z")));
+  const db = openDb(":memory:");
+  const engine = new Engine(db, [claude, codex]);
+  engine.discover();
+  engine.poll();
+  const owners = ledgerOwners(db, [claude, codex]);
+  for (const id of [T.parent, T.reviewer, T.fork, extra]) assert.equal(owners("codex", id), undefined, `${id}: classified, not subordinate`);
+  assert.equal(owners("codex", T.child), `codex:${T.parent}`);
+  assert.equal(owners("codex", T.orphan), UNKNOWN_OWNER);
+  assert.deepEqual(owners("codex", "never-seen"), NOT_KNOWN, "not in the ledger: not known");
+  assert.equal(owners("claude", "never-seen"), undefined, "an agent that doesn't report ownership has no unclassified sessions");
+  // As after upgrading to schema 7: nothing classified yet and every Codex log to be read again. A rollout that's
+  // gone by then is never classified, so it stays unavailable; the rest are classified again by the first poll.
+  db.exec("UPDATE sessions SET classified = 0; UPDATE files SET offset = 0, size = 0, mtime = 0, state = '{}' WHERE agent = 'codex'");
+  assert.deepEqual(owners("codex", T.parent), NOT_KNOWN);
+  unlinkSync(file);
+  engine.discover();
+  engine.poll();
+  assert.equal(owners("codex", T.parent), undefined);
+  assert.equal(owners("codex", T.child), `codex:${T.parent}`, "a subordinate session stays subordinate throughout");
+  assert.deepEqual(owners("codex", extra), NOT_KNOWN, "its rollout is gone: not classified, not authorized");
+});
+
+test("classification: unavailable and failed lookups are Unavailable (503), never a refusal or a grant", async () => {
+  assert.deepEqual(
+    participation(() => NOT_KNOWN as any, "codex", "x"),
+    NOT_KNOWN,
+  );
+  const failed = participation(
+    () => {
+      throw new Error("database is locked");
+    },
+    "codex",
+    "x",
+  );
+  assert.equal((failed as any).unavailable, true);
+  assert.deepEqual(
+    participation(() => "", "codex", "x"),
+    { ok: false, reason: SUBORDINATE_REFUSAL },
+  );
+  assert.deepEqual(
+    participation(() => undefined, "codex", "x"),
+    { ok: true },
+  );
+  // The guard: an unclassified session is Unavailable without asking its source, and isn't listed.
+  const { source, asked } = fakeSource(["known", "unknown"]);
+  const guarded = guardSessions("codex", source, (_a, id) => (id === "unknown" ? (NOT_KNOWN as any) : undefined));
+  assert.deepEqual(await guarded.eligibility("unknown"), NOT_KNOWN);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(
+    (await guarded.list!()).map((s) => s.sessionId),
+    ["known"],
+  );
+  // The engine's own registry checks owners, with Codex's sessions classified from their logs.
+  const db = ledger([codex]);
+  const shipped = workbenchIntegrations(db);
+  assert.equal(shipped.checksOwnership, true);
+  assert.equal(new Integrations().checksOwnership, false, "test fixtures may leave it out");
+  assert.deepEqual(shipped.participation("codex", "never-seen"), NOT_KNOWN);
+  assert.deepEqual(shipped.participation("codex", T.parent), { ok: true });
 });

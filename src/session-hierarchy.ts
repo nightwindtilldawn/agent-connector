@@ -13,8 +13,8 @@
 //   Integrations registry). Nothing is redirected to the owner.
 // - Usage: each session counts only its own calls; nothing rolls up.
 import type { Db } from "./db.ts";
-import { type SessionRef, validIntegrationId } from "./agents/types.ts";
-import type { Eligibility, SessionInfo, SessionSource } from "./messaging/integration.ts";
+import { type Agent, type SessionRef, validIntegrationId } from "./agents/types.ts";
+import type { Eligibility, Refusal, SessionInfo, SessionSource, Unavailable } from "./messaging/integration.ts";
 
 /** The `parent` column's value for an owner that isn't known. */
 export const UNKNOWN_OWNER = "";
@@ -30,8 +30,8 @@ const CONTROL_ALL = /[\u0000-\u001f\u007f]/g;
  * session is subordinate but its owner is malformed, missing or itself. Undefined: not subordinate. Fails closed:
  * a broken reference still marks the session subordinate.
  */
-export function ownerKey(child: SessionRef, parent: SessionRef | "unknown" | undefined): string | undefined {
-  if (parent === undefined) return undefined;
+export function ownerKey(child: SessionRef, parent: SessionRef | "unknown" | "none" | undefined): string | undefined {
+  if (parent === undefined || parent === "none") return undefined;
   if (parent === "unknown" || !parent || typeof parent !== "object") return UNKNOWN_OWNER;
   const { agent, sessionId } = parent;
   if (!validIntegrationId(agent) || typeof sessionId !== "string" || !sessionId || sessionId.length > MAX_ID || CONTROL.test(sessionId)) return UNKNOWN_OWNER;
@@ -47,16 +47,44 @@ export function roleText(value: unknown): string | undefined {
   return line.length > 80 ? line.slice(0, 79) + "…" : line;
 }
 
-/** The owner a session key names: undefined when not subordinate, UNKNOWN_OWNER when the owner isn't known. */
-export type OwnerLookup = (agent: string, sessionId: string) => string | undefined;
+/**
+ * What's known of a session's place: its owner (a subordinate session; UNKNOWN_OWNER when the owner isn't known),
+ * undefined (not subordinate), or Unavailable (not classified yet, or the lookup failed: never read as either).
+ */
+export type OwnerLookup = (agent: string, sessionId: string) => string | undefined | Unavailable;
 
-/** Owners as the ledger records them. */
-export function ledgerOwners(db: Db): OwnerLookup {
-  const get = db.prepare("SELECT parent FROM sessions WHERE key = ?");
+const unclassified = (reason: string): Unavailable => ({ ok: false, unavailable: true, reason });
+
+/**
+ * Owners as the ledger records them. For an agent whose logs say whether each session is subordinate
+ * (Agent.reportsOwnership), a session whose log hasn't said so yet (not read, unreadable, or not in the ledger) is
+ * Unavailable, never taken for a conversation. Other agents have no subordinate sessions the ledger knows of.
+ */
+export function ledgerOwners(db: Db, agents: readonly Pick<Agent, "id" | "reportsOwnership">[] = []): OwnerLookup {
+  const reporting = new Set(agents.filter((a) => a.reportsOwnership).map((a) => a.id));
+  const get = db.prepare("SELECT parent, classified FROM sessions WHERE key = ?");
   return (agent, sessionId) => {
-    const row = get.get(`${agent}:${sessionId}`) as { parent?: string | null } | undefined;
-    return typeof row?.parent === "string" ? row.parent : undefined;
+    const row = get.get(`${agent}:${sessionId}`) as { parent?: string | null; classified?: number } | undefined;
+    if (typeof row?.parent === "string") return row.parent;
+    if (reporting.has(agent) && !row?.classified) return unclassified("Whether that session is a subordinate agent isn't known yet.");
+    return undefined;
   };
+}
+
+/**
+ * Whether a session may take part in agent messaging, as far as the hierarchy goes: yes (not subordinate), a
+ * refusal (subordinate, whoever its owner), or Unavailable (not known now; a lookup that throws is Unavailable too).
+ */
+export function participation(ownerOf: OwnerLookup, agent: string, sessionId: string): { ok: true } | Refusal | Unavailable {
+  let owner: ReturnType<OwnerLookup>;
+  try {
+    owner = ownerOf(agent, sessionId);
+  } catch {
+    return unclassified("Whether that session is a subordinate agent couldn't be checked now.");
+  }
+  if (owner === undefined) return { ok: true };
+  if (typeof owner === "object") return owner;
+  return { ok: false, reason: SUBORDINATE_REFUSAL };
 }
 
 export const SUBORDINATE_REFUSAL = "That session is a subordinate agent working for another session; it doesn't take part in agent messaging.";
@@ -67,20 +95,24 @@ export const SUBORDINATE_REFUSAL = "That session is a subordinate agent working 
  * still apply to everything else. The refusal doesn't name the owner.
  */
 export function guardSessions(agent: string, source: SessionSource, ownerOf: OwnerLookup): SessionSource {
-  const subordinate = (id: string) => ownerOf(agent, id) !== undefined;
+  const place = (id: string) => participation(ownerOf, agent, id);
   const guarded: SessionSource = {
     eligibility(sessionId): Eligibility | Promise<Eligibility> {
-      const refused: Eligibility = { ok: false, reason: SUBORDINATE_REFUSAL };
-      if (subordinate(sessionId)) return refused;
+      const before = place(sessionId);
+      if (!before.ok) return before;
       const verdict = source.eligibility(sessionId);
-      // Asked again once the source answers: a session that became subordinate meanwhile is still refused.
-      if (verdict instanceof Promise) return verdict.then((v) => (v.ok && subordinate(sessionId) ? refused : v));
-      return verdict;
+      // Asked again once the source answers: a session classified meanwhile is still held to it.
+      const after = (v: Eligibility): Eligibility => {
+        if (!v.ok) return v;
+        const now = place(sessionId);
+        return now.ok ? v : now;
+      };
+      return verdict instanceof Promise ? verdict.then(after) : after(verdict);
     },
   };
   const list = source.list?.bind(source);
   if (list) {
-    guarded.list = async (): Promise<SessionInfo[]> => (await list()).filter((s) => !subordinate(s.sessionId));
+    guarded.list = async (): Promise<SessionInfo[]> => (await list()).filter((s) => place(s.sessionId).ok);
   }
   return guarded;
 }
