@@ -31,6 +31,24 @@ function fakeLookUp(answer: (pids: number[]) => Map<number, string | { start: st
 
 const START = "134405417815847471";
 
+test("a partial Claude registry identifies unreadable live PID files and ignores stale or stray files", async () => {
+  clearRegistry();
+  mkdirSync(join(home, "sessions"));
+  for (const filename of ["notes.json", "2147483647.json"]) writeFileSync(join(home, "sessions", filename), "{");
+  assert.ok(!(await claudeSessionsVerified()).incomplete);
+  const entry = join(home, "sessions", `${process.pid}.json`);
+  for (const content of ["{", "{}"]) {
+    writeFileSync(entry, content);
+    const view = await claudeSessionsVerified();
+    assert.equal(view.incomplete, true);
+    assert.deepEqual([...view.unreadablePids!], [process.pid]);
+  }
+  clearRegistry();
+  const missing = await claudeSessionsVerified();
+  assert.equal(missing.incomplete, true);
+  assert.equal(missing.unreadablePids, undefined);
+});
+
 test("a session whose pid now belongs to another program is not running (verified), and is dropped from presence once known", async () => {
   clearRegistry();
   // All name this (living) process; only one recorded its real start time.
