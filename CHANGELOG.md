@@ -14,6 +14,54 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Added
 
 - The session inspector opens on **Plan** and shows native run checklists, their reported progress, revisions and linked conversation events. **Details** keeps session information, token usage and quota readings.
+- **Pull replies** (`docs/pull-replies-design.md`). An agent that waits inside its turn for an answer no longer
+  waits for nothing: Claude Code and Codex take an Agent Connector message only as their next prompt, once the
+  turn is over, so an answer was queued behind the very turn waiting for it. A request sent with
+  `reply_delivery: "pull"` has its answers wait as **Waiting for pickup** while the requesting session's turn
+  runs, and the new non-blocking `get_replies` tool hands them over. Once that turn is over, a waiting answer goes
+  as a message instead. Each answer goes one way only, decided by one compare-and-set in the journal, so it is
+  never delivered twice, including across restarts. Before handing over or sending, current permissions,
+  revocations, project directions, pair approvals and the answer's text are checked again. `get_replies` shows only
+  the caller's own requests' answers, never held or refused content and never a reason, and tells the agent to
+  stop checking after three answers with nothing new. Without `reply_delivery`, delivery is as before.
+- **Balances in their own currencies.** Each provider-reported balance keeps its own reference, per account,
+  billing pool and currency (the highest amount seen, until you reset it). A balance-only ring (DeepSeek Harness)
+  now fills with that currency's balance over its reference, so an exchange rate never moves a ring or resets a
+  reference. When an account reports several currencies, the ring shows the one you choose (at first, the first
+  funded one), and that choice is kept: the ring never switches currency by itself. If that currency stops being
+  reported, the ring shows it as missing instead of falling back to another.
+- **A wallet listed at zero is a confirmed zero; a wallet no longer listed is "not reported".** It keeps its
+  reference and history and counts as nothing in its ring, so its disappearance can't make the ring look fuller.
+  The details list it as not reported, with its last amount, and offer **Stop counting** to leave it out of the
+  ring. Listing it again counts it again.
+- **Ring details.** Hovering or focusing a ring shows its currency and a one-line summary. A click (or Enter)
+  opens the details: balances, references with Reset, observed balance decreases per currency (today, 7 and 30
+  days), when the numbers were checked, and the toolbar currency. Decreases come from the kept history of every
+  pool of the account, listed now or not, and are labelled as decreases, not billed spending: expired credits,
+  refunds and adjustments count too, and a top-up between two checks hides what was spent in between.
+- **Optional approximate conversion** in the ring details, off by default. When turned on, the engine fetches
+  the European Central Bank's euro reference rates and keeps each day's rates. Converted figures are marked
+  "≈" next to the original amount. A balance uses the latest rate, with its date. A period's decreases are
+  converted day by day at each day's own rate and then added, and the label names the range of rates used. Amounts in different currencies are never added together. If the rates can't be fetched,
+  native amounts and the rings work as before.
+
+### Changed
+
+- A reply may answer a message handed over by `get_replies` (`retrieved`) as well as one the recipient's runtime
+  recorded (`observed`). Ledger schema 9; an older Agent Connector refuses the newer ledger.
+- The participation skill and bootstrap templates (`experiments/participation-skill/`) say how and when to use
+  `get_replies`, and that waiting for an answer in a sleep loop never works.
+- **No balance amount in the toolbar.** A balance-only ring no longer shows "¥84.50" beside it; the amount is
+  in its tooltip and details. Usage windows keep their percentage.
+- **DeepSeek Harness balances accept any currency code** the Platform reports (it used to accept only CNY and
+  USD). Every topped-up wallet is kept, including empty ones, so a chosen currency doesn't disappear when its
+  wallet empties. The Limits panel still hides empty wallets in other currencies. Balances are kept apart by
+  sign-in (a digest of the token, never the token). The Platform's answer names no account, so a new or
+  refreshed sign-in can't be confirmed to be the same account: it starts its own references and history, the
+  earlier sign-in's are kept apart (the details say so), and only the toolbar currency you chose carries over.
+- **Balance history and exchange rates are saved crash-safely** (`balances.json`, `fx-rates.json`): written
+  whole to a temporary file, flushed, then renamed. A file that can't be read is moved aside, not overwritten,
+  and a failed save keeps the old file and is shown in the ring details.
 
 ### Planned
 

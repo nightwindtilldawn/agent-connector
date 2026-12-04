@@ -156,6 +156,12 @@ A forked session leaves its parent's history out, and a retried call counts once
 DeepSeek Platform account's wallets, read with the sign-in the Harness keeps and sent only to
 platform.deepseek.com.
 
+Balances stay in the currencies the Platform reports. References and observed balance decreases are kept per
+sign-in, wallet and currency in `balances.json`. The Platform's answer doesn't name the account, so the
+sign-in identifies it: a digest of the token, never the token. A new or refreshed sign-in can't be confirmed to
+be the same account, so it starts its own references and history, and the earlier sign-in's are kept apart,
+never merged. The decreases are what this computer saw the balance go down between checks, not billed spending.
+
 Live sessions are written compressed too, one zstd frame per write; every frame is read.
 
 **Replying.** `npm run dsh-plugin:install` copies `deepseek-plugin/agent-connector.mjs` into the data folder
@@ -196,6 +202,12 @@ creates a new linked message, rechecks current permissions and budget, and may r
 the recipient. **Stop** prevents further sends on that exchange. Purging under **Settings → Messaging**
 clears retained local content. Retry pending cleanup there if a channel file was busy. External
 transcripts and provider-held copies cannot be recalled.
+
+An answer normally arrives as the requesting session's next message, after its current turn. A session
+that keeps working in its turn and wants the answer there sends with `reply_delivery: "pull"` and checks
+with `get_replies`: while its turn runs the answer waits for it (**Waiting for pickup**), and once the turn
+is over it goes as a message instead. Each answer arrives one way only. See
+[the pull replies design](docs/pull-replies-design.md).
 
 ## Layout
 

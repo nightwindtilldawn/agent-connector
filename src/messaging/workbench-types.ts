@@ -18,7 +18,19 @@ export interface MessagingPolicy {
   maxChars: number;
 }
 
-export type MessageState = "held" | "accepted" | "queued" | "observed" | "failed" | "uncertain" | "denied" | "expired";
+export type MessageState =
+  | "held"
+  | "accepted"
+  /** A pull reply waiting for the requester's get_replies (docs/pull-replies-design.md). */
+  | "retrievable"
+  /** Handed to the requester's relay by get_replies: not proof the model read it. */
+  | "retrieved"
+  | "queued"
+  | "observed"
+  | "failed"
+  | "uncertain"
+  | "denied"
+  | "expired";
 export interface WorkbenchMessage {
   resendOriginKnown: boolean;
   id: string;

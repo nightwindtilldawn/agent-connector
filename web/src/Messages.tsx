@@ -12,6 +12,8 @@ const agentName = (p: Participant) => ("agent" in p ? (AGENTS[p.agent]?.name ?? 
 const labels: Record<MessageState, string> = {
   held: "Needs approval",
   accepted: "Accepted",
+  retrievable: "Waiting for pickup",
+  retrieved: "Picked up",
   queued: "Queued",
   observed: "Delivered",
   failed: "Failed",
@@ -22,6 +24,8 @@ const labels: Record<MessageState, string> = {
 const evidence: Record<MessageState, string> = {
   held: "Waiting for first-contact approval.",
   accepted: "Accepted for handoff. No receipt yet.",
+  retrievable: "A reply waiting for the requesting session to pick it up with get_replies while its turn runs. It goes as a message once the turn is over.",
+  retrieved: "Handed to the requesting session by get_replies. It isn't also delivered as a message.",
   queued: "Queued for the recipient. Runtime confirmation is pending.",
   observed: "The recipient runtime recorded this message.",
   failed: "Delivery failed.",
@@ -36,6 +40,8 @@ const statusPaths: Record<MessageState, string> = {
   held: "M5 4v8 M11 4v8",
   queued: "M8 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12 M8 4.5V8l2.5 1.5",
   accepted: "M2 8h11 M9 4l4 4-4 4",
+  retrievable: "M3 6l5-3 5 3v7H3z M3 6l5 3 5-3",
+  retrieved: "M3 6l5-3 5 3v7H3z M6 10l1.5 1.5L10 9",
   failed: "M3 3l10 10 M13 3 3 13",
   uncertain: "M5.5 5.5a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2.5 M8 12.5v.2",
   denied: "M8 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12 M4 12l8-8",

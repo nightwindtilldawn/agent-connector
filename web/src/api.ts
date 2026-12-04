@@ -67,13 +67,59 @@ export interface QuotaWindow {
 
 export interface QuotaReading {
   agent: string;
-  account?: { label?: string; plan?: string };
+  account?: { id?: string; label?: string; plan?: string };
   windows: QuotaWindow[];
   observedAt: number | null;
   source: string;
   notice?: string;
   error?: string;
-  balances?: Array<{ id: string; label: string; amount: number; currency: string }>;
+  /** One per billing pool and currency, in the provider's own currency (src/balances.ts adds key, reference, spent). */
+  balances?: Balance[];
+  /** The currency this account's toolbar ring shows, kept by the engine. */
+  toolbarCurrency?: string;
+  /** Every pool this account has had, listed in the latest reading or not (src/balances.ts). */
+  pools?: Pool[];
+  /** Observed balance decreases of every pool, by local day, in each pool's own currency. Not billed spending. */
+  decreases?: Array<{ key: string; pool: string; currency: string; day: string; amount: number }>;
+  /** Other sign-ins of this agent whose balance history is kept apart. */
+  otherSignIns?: number;
+  /** The balance history couldn't be loaded or saved. */
+  balanceRecordError?: string;
+}
+
+export interface Pool {
+  key: string;
+  pool: string;
+  currency: string;
+  label: string;
+  /** The last amount read; for a pool not reported now, as last seen. */
+  amount: number;
+  seenAt: number;
+  /** Listed in the latest reading (a listed zero is a confirmed zero). */
+  reported: boolean;
+  /** Not reported, and the user stopped counting it in the ring. */
+  retired: boolean;
+  reference: { amount: number; setAt: number; how: "first" | "highest" | "user" };
+}
+
+export interface Balance {
+  id: string;
+  label: string;
+  amount: number;
+  currency: string;
+  pool?: string;
+  key?: string;
+  /** What the ring measures against: in this pool's currency, never converted. */
+  reference?: { amount: number; setAt: number; how: "first" | "highest" | "user" };
+}
+
+/** The ECB's euro reference rates by day: units per 1 EUR. */
+export interface FxRates {
+  source: string;
+  url: string;
+  fetchedAt: number | null;
+  rates: Record<string, Record<string, number>>;
+  error?: string;
 }
 
 /** Each agent's approval hook, by agent. */
@@ -237,6 +283,15 @@ export const api = {
   integrations: () => get<Integrations>("/api/integrations"),
   quotas: () => get<QuotaReading[]>("/api/quotas"),
   refreshQuotas: () => post<QuotaReading[]>("/api/quotas/refresh", {}),
+  /** The currency an account's toolbar ring shows. */
+  setToolbarCurrency: (agent: string, account: string, currency: string) =>
+    post<QuotaReading[]>("/api/balances/toolbar-currency", { agent, account, currency }),
+  /** Starts a balance pool's reference again from its current amount. */
+  resetReference: (key: string) => post<QuotaReading[]>("/api/balances/reference", { key }),
+  /** Leaves a pool that isn't reported now out of its ring; its history stays. */
+  stopCounting: (key: string) => post<QuotaReading[]>("/api/balances/stop-counting", { key }),
+  /** Exchange rates from `since` (a day) on, for approximate summaries only. */
+  fx: (since: string) => get<FxRates>(`/api/fx?since=${since}`),
   setHook: (agent: "claude" | "codex", enabled: boolean) => post<Hooks>(`/api/hooks/${agent}`, { enabled }),
 };
 

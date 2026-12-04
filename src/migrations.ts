@@ -180,6 +180,17 @@ export const MIGRATIONS: Migration[] = [
   },
   {
     version: 9,
+    description: "Pull replies: how a request's replies come back (docs/pull-replies-design.md)",
+    up(db) {
+      // 'pull': direct replies wait as 'retrievable' while the requester's turn is active. NULL: native. The bump
+      // also makes an older Agent Connector refuse this ledger instead of stranding retrievable replies.
+      const columns = db.prepare("PRAGMA table_info(agent_messages)").all() as { name: string }[];
+      if (!columns.some((c) => c.name === "reply_delivery")) db.exec("ALTER TABLE agent_messages ADD COLUMN reply_delivery TEXT");
+      db.exec("CREATE INDEX IF NOT EXISTS agent_messages_reply_to ON agent_messages(reply_to)");
+    },
+  },
+  {
+    version: 10,
     description: "Owner enrollment for project knowledge",
     up(db) {
       db.exec(`
@@ -210,7 +221,7 @@ export const MIGRATIONS: Migration[] = [
     },
   },
   {
-    version: 10,
+    version: 11,
     description: "Audit registration withdrawal and identify retained project content",
     up(db) {
       db.exec(`
