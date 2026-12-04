@@ -21,14 +21,15 @@ function collect(message, stream) {
 }
 
 /** Perform one scripted parent/child run against a fixed local tool with synthetic input. */
-export async function runInvocations({ root, workspace, sessionId, peers, onStart }) {
+export async function runInvocations({ root, workspace, sessionId, peers, onStart, observeHook = true }) {
   if (peers.length !== 1 || peers[0].name !== "observation") throw new Error("Expected only the observation peer.");
   const { configDir, env, mcp } = await fixtureProfile(root, peers);
   const settings = join(root, "observation-settings.json");
   const hook = { type: "command", command: process.execPath, args: [
     fileURLToPath(new URL("./invocation-hook.mjs", import.meta.url)), join(root, "receipts"),
   ] };
-  await writeFile(settings, JSON.stringify({ hooks: { PreToolUse: [{ matcher: sample, hooks: [hook] }] } }), { flag: "wx" });
+  const fixtureSettings = observeHook ? { hooks: { PreToolUse: [{ matcher: sample, hooks: [hook] }] } } : {};
+  await writeFile(settings, JSON.stringify(fixtureSettings), { flag: "wx" });
   const model = await startScriptedModel();
   env.ANTHROPIC_BASE_URL = model.url;
   env.ANTHROPIC_API_KEY = model.token;
