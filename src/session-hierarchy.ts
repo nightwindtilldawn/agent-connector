@@ -70,8 +70,12 @@ export function guardSessions(agent: string, source: SessionSource, ownerOf: Own
   const subordinate = (id: string) => ownerOf(agent, id) !== undefined;
   const guarded: SessionSource = {
     eligibility(sessionId): Eligibility | Promise<Eligibility> {
-      if (subordinate(sessionId)) return { ok: false, reason: SUBORDINATE_REFUSAL };
-      return source.eligibility(sessionId);
+      const refused: Eligibility = { ok: false, reason: SUBORDINATE_REFUSAL };
+      if (subordinate(sessionId)) return refused;
+      const verdict = source.eligibility(sessionId);
+      // Asked again once the source answers: a session that became subordinate meanwhile is still refused.
+      if (verdict instanceof Promise) return verdict.then((v) => (v.ok && subordinate(sessionId) ? refused : v));
+      return verdict;
     },
   };
   const list = source.list?.bind(source);

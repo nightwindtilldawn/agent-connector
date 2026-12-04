@@ -264,7 +264,6 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .row-wrap .item-menu { margin-right: 4px; opacity: 0; transition: opacity 100ms; }
 .row-wrap:hover .item-menu, .row-wrap:focus-within .item-menu, .item-menu.open, .bar-head .item-menu { opacity: 1; }
 .row-wrap .item-menu-button { width: 24px; height: 24px; }
-/* Sub-agents: a count chip on the owner's row folds them; unfolded, they're indented beneath it */
 /* Hierarchy: a disclosure on the leading edge unfolds a session's sub-agents (opening the session is the row
    itself); unfolded, they hang off a thin guide under the disclosure. Semantic tokens only (docs/ui-color-theme-spec.md). */
 .disclosure, .disclosure-slot { flex: none; width: 18px; height: 22px; margin-left: 8px; }
@@ -310,7 +309,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .bar-head > .grip { left: 4px; }
 .sort-lifted { position: relative; z-index: 10; background: var(--panel); border-radius: 8px; box-shadow: 0 10px 28px #0000003d, 0 0 0 1px var(--line); cursor: grabbing; }
 .row-wrap.sort-lifted.active { background: var(--user); }
-.sort-lifted > .grip { opacity: 0.9; }
+.sort-lifted > .grip, .session-node.sort-lifted > .row-wrap > .grip { opacity: 0.9; }
 :root.sorting, :root.sorting * { cursor: grabbing !important; user-select: none !important; }
 :root.sorting .selection-box { opacity: 0 !important; transition: none !important; }
 :root.sorting .row-wrap.active:not(.sort-lifted) { background: var(--user); }
@@ -345,6 +344,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .flyout { position: fixed; z-index: 30; width: 300px; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px #0004; padding: 4px 0 6px; }
 .flyout-title { display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .flyout-rows { position: relative; }
+/* The flyout has no disclosures: sub-agents are listed under their owner, indented by depth. */
+.flyout-sub { padding-left: calc(var(--depth) * 14px); }
 .group { margin: 12px 12px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
 .row {
   display: flex; align-items: center; gap: 10px; width: 100%;
@@ -443,7 +444,6 @@ button.link:disabled { color: var(--muted); cursor: default; }
   .status-dot.running { animation: breathe 1.8s ease-in-out infinite; }
 }
 @keyframes breathe { 50% { opacity: 0.45; } }
-.waiting-pill { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #e5484d22; color: #e5484d; font-weight: 600; }
 
 /* ---- Top bar: name and settings, usage rings, then only what needs attention ---- */
 .topbar { gap: 16px; padding: 8px 16px; min-height: 52px; }

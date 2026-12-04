@@ -12,6 +12,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -27,6 +28,8 @@ import {
   byStart,
   descendantCount,
   distinctLabels,
+  nextShown,
+  withDepth,
   pruneTree,
   rowLabel,
   rowState,
@@ -513,6 +516,9 @@ export function Sidebar({
     return out;
   }, [bars, shown, labelOf]);
 
+  /** For the rail's flyout: a bar's rows and every sub-agent shown under them, with how deep each sits. */
+  const railRows = useCallback((b: Bar) => withDepth(b.sessions, shown.children), [shown]);
+
   /** A session and the sub-agents shown under it (unfolded), in the order they appear. */
   const rowsUnder = useCallback(
     (s: Session): Session[] => [s, ...(prefs.sessions[s.key]?.expanded ? (shown.children.get(s.key) ?? []).flatMap(rowsUnder) : [])],
@@ -606,10 +612,10 @@ export function Sidebar({
   /** After hiding `gone`, the session to select instead: the next shown, else the one before, else none. */
   const nextAfterHiding = (gone: (s: Session) => boolean) => {
     if (!selected) return undefined;
+    const current = byKey.get(selected);
+    if (!current || !gone(current)) return undefined;
     const flat = bars.flatMap((b) => (b.folded ? b.sessions : b.sessions.flatMap(rowsUnder)));
-    const at = flat.findIndex((s) => s.key === selected);
-    if (at < 0 || !gone(flat[at])) return undefined;
-    return [...flat.slice(at + 1), ...flat.slice(0, at).reverse()].find((s) => !gone(s))?.key ?? null;
+    return nextShown(flat, [selected, ...ownersOf(selected)], gone);
   };
   // Hiding is undoable, so it happens at once and offers Undo (no confirm box).
   const [toast, setToast] = useState<{ id: number; text: string; detail: string; undo: () => void } | null>(null);
@@ -766,7 +772,7 @@ export function Sidebar({
             {waiting}
           </button>
         )}
-        <Rail bars={bars} nameOf={nameOf} labelOf={labelOf} selected={selected} onSelect={choose} />
+        <Rail bars={bars} rowsOf={railRows} labelOf={(s) => labels.get(s.key) ?? labelOf(s)} selected={selected} onSelect={choose} />
         {live}
         {undoToast}
       </nav>
@@ -928,13 +934,14 @@ function UndoToast({ text, detail, onUndo, onClose }: { text: string; detail: st
 
 function Rail({
   bars,
-  nameOf,
+  rowsOf,
   labelOf,
   selected,
   onSelect,
 }: {
   bars: Bar[];
-  nameOf: (s: Session) => string;
+  /** A bar's rows with the sub-agents shown under them: the flyout has no disclosures, so it lists them all. */
+  rowsOf: (b: Bar) => { s: Session; depth: number }[];
   labelOf: (s: Session) => RowLabel;
   selected: string | null;
   onSelect: (key: string) => void;
@@ -1018,7 +1025,7 @@ function Rail({
   return (
     <div className="rail-icons" role="list">
       {bars.map((b) => {
-        const hasSelected = b.sessions.some((s) => s.key === selected);
+        const hasSelected = rowsOf(b).some((r) => r.s.key === selected);
         const single = b.agents.length === 1 ? AGENTS[b.agents[0]] : undefined;
         return (
           <div role="listitem" key={b.id}>
@@ -1086,9 +1093,15 @@ function Rail({
           </div>
           <div className="flyout-rows" ref={list}>
             <span className="selection-box" ref={box} aria-hidden="true" />
-            {bar.sessions.map((s) => (
-              <Row key={s.key} s={s} label={labelOf(s)} active={s.key === selected} onSelect={() => onSelect(s.key)} onKeyDown={rowKeys} />
-            ))}
+            {rowsOf(bar).map(({ s, depth }) =>
+              depth ? (
+                <div key={s.key} className="flyout-sub" style={{ "--depth": depth } as CSSProperties}>
+                  <Row s={s} label={labelOf(s)} active={s.key === selected} onSelect={() => onSelect(s.key)} onKeyDown={rowKeys} />
+                </div>
+              ) : (
+                <Row key={s.key} s={s} label={labelOf(s)} active={s.key === selected} onSelect={() => onSelect(s.key)} onKeyDown={rowKeys} />
+              ),
+            )}
           </div>
         </div>
       )}

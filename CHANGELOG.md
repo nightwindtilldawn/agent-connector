@@ -30,6 +30,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     owners, shows as an ordinary row; nothing is lost or shown twice. Hiding a session hides its sub-agents;
     "Open sessions only" keeps an owner (in a quieter colour) while one of its sub-agents shows. Semantic theme
     tokens only, both themes, forced colours, reduced motion.
+    Collapsed to the rail, a project's flyout lists its sub-agents under their owner, and the project's icon is
+    marked when the open session is one of them. Hiding the open session, or a folded owner or project holding it,
+    moves the selection on.
   - **Names:** a sub-agent's task leads and its nickname follows ("Repo assessment · Lovelace"), from the role
     its harness records (`role` on the session list, additive); without a task, its original title. Rows side by
     side that would read the same get the end of their session id. A name given in the agent, and your own rename

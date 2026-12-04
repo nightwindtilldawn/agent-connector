@@ -138,12 +138,16 @@ export interface RowLabel {
 }
 
 /**
- * The user's own name for the session wins; else a sub-agent's task as its harness names it; else the session's
- * title. A sub-agent's nickname follows, unless it's already the label.
+ * The user's own name for the session wins; else the session's title as the engine ranked it (a name given in the
+ * agent stays). Only where that title is just the one made from the sub-agent's role ("Task · Nickname", or either
+ * alone), or there's none, does the task lead. A sub-agent's nickname follows, unless it's already the label.
  */
 export function rowLabel(s: LabelSource, userName?: string): RowLabel {
-  const primary = userName ?? s.role?.task ?? sessionName(s);
+  const task = s.role?.task ?? undefined;
   const nickname = s.role?.nickname ?? undefined;
+  const title = s.title?.replace(/\s+/g, " ").trim() || undefined;
+  const made = [[task, nickname].filter(Boolean).join(" · "), task, nickname].filter(Boolean);
+  const primary = userName ?? (task && (!title || made.includes(title)) ? task : sessionName(s));
   return nickname && nickname !== primary ? { primary, secondary: nickname } : { primary };
 }
 
@@ -188,4 +192,26 @@ export function rowState(state: unknown): RowState {
     default:
       return { kind: "unknown", label: "State unknown" };
   }
+}
+
+/**
+ * After hiding what `gone` picks, the row to select instead of a hidden one: the next row shown, else the one before,
+ * else none. `chain` is the selected session and its owners, nearest first: a session under a folded bar or owner
+ * counts from the row it's shown under.
+ */
+export function nextShown<T extends { key: string }>(rows: readonly T[], chain: readonly string[], gone: (s: T) => boolean): string | null {
+  const at = chain.map((k) => rows.findIndex((s) => s.key === k)).find((i) => i >= 0) ?? -1;
+  const order = at < 0 ? rows : [...rows.slice(at), ...rows.slice(0, at).reverse()];
+  return order.find((s) => !gone(s))?.key ?? null;
+}
+
+/** Rows and every session under them, depth first, with how deep each sits (for a list without disclosures). */
+export function withDepth<T extends { key: string }>(rows: readonly T[], children: ReadonlyMap<string, readonly T[]>): { s: T; depth: number }[] {
+  const out: { s: T; depth: number }[] = [];
+  const walk = (s: T, depth: number) => {
+    out.push({ s, depth });
+    for (const c of children.get(s.key) ?? []) walk(c, depth + 1);
+  };
+  for (const s of rows) walk(s, 0);
+  return out;
 }

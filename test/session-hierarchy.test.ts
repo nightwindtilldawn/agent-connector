@@ -20,8 +20,21 @@ const { listSessions, summary } = await import("../src/queries.ts");
 const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
 const { Integrations } = await import("../src/messaging/integration.ts");
 const { ownerKey, guardSessions, ledgerOwners, SUBORDINATE_REFUSAL, UNKNOWN_OWNER } = await import("../src/session-hierarchy.ts");
-const { sessionTree, pruneTree, withoutSubtrees, ancestorsOf, someUnder, sessionName, descendantCount, byStart, rowLabel, distinctLabels, rowState } =
-  await import("../web/src/sessionTree.ts");
+const {
+  sessionTree,
+  pruneTree,
+  withoutSubtrees,
+  ancestorsOf,
+  someUnder,
+  sessionName,
+  descendantCount,
+  byStart,
+  rowLabel,
+  distinctLabels,
+  rowState,
+  nextShown,
+  withDepth,
+} = await import("../web/src/sessionTree.ts");
 type Agent = import("../src/agents/types.ts").Agent;
 type SessionSource = import("../src/messaging/integration.ts").SessionSource;
 
@@ -334,6 +347,17 @@ test("labels: task first and nickname second; the original title without task me
   assert.deepEqual(rowLabel(L("e", "x", { task: "Review", nickname: "Euler" }), "My reviewer"), { primary: "My reviewer", secondary: "Euler" });
 });
 
+test("labels: a title the agent gave itself is never replaced by the sub-agent's task", () => {
+  assert.deepEqual(rowLabel(L("f", "Release checks", { task: "Review", nickname: "Euler" })), { primary: "Release checks", secondary: "Euler" });
+  assert.deepEqual(rowLabel(L("g", "Review", { task: "Review", nickname: "Euler" })), { primary: "Review", secondary: "Euler" });
+  assert.deepEqual(
+    rowLabel(L("h", "Euler", { task: "Review", nickname: "Euler" })),
+    { primary: "Review", secondary: "Euler" },
+    "the nickname alone is the made name",
+  );
+  assert.deepEqual(rowLabel(L("i", null, { task: "Review", nickname: "Euler" })), { primary: "Review", secondary: "Euler" });
+});
+
 test("labels: rows side by side that read the same are told apart by the end of their session id; unique ones are left alone", () => {
   const list = [
     L("codex:1", null, { task: "Review", nickname: "Euler" }, "01a23e43-0000-7000-8000-00000000aaaa"),
@@ -361,4 +385,54 @@ test("states: only what the live state says; anything else is unknown, never fai
   assert.equal(rowState("idle").kind, "idle");
   assert.equal(rowState("closed").kind, "closed");
   for (const odd of ["failed", "completed", "stopped", undefined, 3]) assert.deepEqual(rowState(odd), { kind: "unknown", label: "State unknown" });
+});
+
+test("hiding: a hidden selection moves on even when it sits under a folded owner or bar", () => {
+  const rows = [{ key: "a" }, { key: "o" }, { key: "b" }];
+  // C (under O, folded) is selected and O is hidden: count from O's row, so the next shown row is picked.
+  assert.equal(
+    nextShown(rows, ["c", "o"], (s) => s.key === "o" || s.key === "c"),
+    "b",
+  );
+  // The last row hidden: the one before it.
+  assert.equal(
+    nextShown(rows, ["b"], (s) => s.key === "b"),
+    "o",
+  );
+  // A hidden sub-agent whose owner stays: the owner.
+  assert.equal(
+    nextShown(rows, ["c", "o"], (s) => s.key === "c"),
+    "o",
+  );
+  // Not shown anywhere: the first row that stays, never the hidden one.
+  assert.equal(
+    nextShown(rows, ["z"], (s) => s.key === "z" || s.key === "a"),
+    "o",
+  );
+  assert.equal(
+    nextShown(rows, ["a"], () => true),
+    null,
+  );
+});
+
+test("collapsed rail: a bar's flyout lists every sub-agent shown, under its owner, so an open sub-agent can be found and reached", () => {
+  const tree = sessionTree([s("o"), s("c", "o"), s("d", "c"), s("p")]);
+  assert.deepEqual(
+    withDepth(tree.roots, tree.children).map((r) => `${r.s.key}${r.depth}`),
+    ["o0", "c1", "d2", "p0"],
+  );
+});
+
+test("guard: a session that becomes subordinate while its source is still answering is refused", async () => {
+  const owners = new Map<string, string>();
+  const source = {
+    eligibility: async (id: string) => {
+      owners.set(id, "codex:owner");
+      return { ok: true as const, session: { agent: "codex", sessionId: id, title: null, workspace: null } };
+    },
+  };
+  const guarded = guardSessions("codex", source, (_agent, id) => owners.get(id));
+  const verdict = await guarded.eligibility("late");
+  assert.equal(verdict.ok, false);
+  assert.equal((verdict as { reason: string }).reason, SUBORDINATE_REFUSAL);
 });
