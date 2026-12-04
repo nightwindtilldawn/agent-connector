@@ -1,11 +1,13 @@
 // The messaging tools agents call (docs/stage-7-design.md §7.7; contracts in
 // §15, "Messaging tool contracts of milestone 4"): list_sessions shows exactly
-// the session view, send_message hands a request to the messaging core. Both
-// are thin: what may be seen is the SessionView's decision, what may be sent is
-// the guards' and limiters'. Neither knows any agent by name.
+// the session view, send_message hands a request to the messaging core, and
+// get_replies (docs/pull-replies-design.md) reads the replies to a message the
+// caller sent. All are thin: what may be seen is the SessionView's decision,
+// what may be sent the guards' and limiters', what may be retrieved the
+// messenger's. None knows any agent by name.
 import type { AgentTool } from "./agent-tools.ts";
 import { type Integrations, isUnavailable } from "./integration.ts";
-import type { Messenger, SendResult } from "./messenger.ts";
+import type { Messenger, RepliesResult, SendResult } from "./messenger.ts";
 import type { MessagingPolicy } from "./policy.ts";
 import { sessionKey } from "./principal.ts";
 import type { SessionView } from "./session-view.ts";
@@ -76,7 +78,7 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
   return {
     name: "send_message",
     description:
-      'Sends a message to another agent session through Agent Connector. `to` is a session id from list_sessions ("<agent>:<session id>"); to answer a message you received, pass its id as `reply_to` (then `to` may be left out). Set `require_reply` to ask for an answer. Returns at once: queued (handed over), held (the user is asked first), or denied with the reason. Any answer arrives later as a message.',
+      'Sends a message to another agent session through Agent Connector. `to` is a session id from list_sessions ("<agent>:<session id>"); to answer a message you received, pass its id as `reply_to` (then `to` may be left out). Set `require_reply` to ask for an answer. Returns at once: queued (handed over), held (the user is asked first), or denied with the reason. Any answer arrives later as a message, once your turn ends. Set `reply_delivery: "pull"` only if you will keep working in this turn and check for the answer with get_replies; an answer that comes after your turn ends still arrives as your next message.',
     inputSchema: {
       type: "object",
       properties: {
@@ -84,17 +86,25 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
         text: { type: "string", description: "The message." },
         reply_to: { type: "string", description: "The id of the message this answers (m-…)." },
         require_reply: { type: "boolean", description: "Ask the recipient to answer." },
+        reply_delivery: {
+          type: "string",
+          enum: ["native", "pull"],
+          description:
+            'How answers to this message come back. "native" (default): as your next message after your turn. "pull": while your turn runs, answers wait for get_replies; after it, they arrive as your next message.',
+        },
       },
       required: ["text"],
       additionalProperties: false,
     },
     requiredTrust: SEND_TRUST,
     async run(call): Promise<SendResult> {
-      const { to, text, reply_to: replyTo, require_reply: requireReply } = call.args;
+      const { to, text, reply_to: replyTo, require_reply: requireReply, reply_delivery: replyDelivery } = call.args;
       const recipient = parseTo(to);
       if (recipient === null) return { id: null, state: "denied", reason: 'Name the recipient as list_sessions does: "<agent>:<session id>".' };
       if (replyTo !== undefined && typeof replyTo !== "string") return { id: null, state: "denied", reason: "reply_to must be a message id." };
       if (requireReply !== undefined && typeof requireReply !== "boolean") return { id: null, state: "denied", reason: "require_reply must be true or false." };
+      if (replyDelivery !== undefined && replyDelivery !== "native" && replyDelivery !== "pull")
+        return { id: null, state: "denied", reason: 'reply_delivery must be "native" or "pull".' };
       const p = call.principal;
       // The sender's title for the recipient's header, if it can be had now (it's cosmetic: never a reason to refuse).
       let fromTitle: string | null = null;
@@ -113,7 +123,26 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
         requireReply: Boolean(requireReply),
         requiredTrust: SEND_TRUST, // the same level the tool declares: one value, not two
         fromTitle,
+        replyDelivery,
       });
+    },
+  };
+}
+
+export function getRepliesTool(deps: MessagingToolDeps): AgentTool {
+  return {
+    name: "get_replies",
+    description:
+      'Checks, without waiting, for replies to a message this session sent with reply_delivery "pull", and hands over any that are waiting (they won\'t also arrive as messages). Call it at meaningful points in your work, never in a sleep loop. If nothing has come and you are genuinely blocked, end your turn: a reply that comes after your turn ends arrives as your next message. If the answer says stop, stop checking.',
+    inputSchema: {
+      type: "object",
+      properties: { message_id: { type: "string", description: "The id of the message you sent (m-…), as send_message returned it." } },
+      required: ["message_id"],
+      additionalProperties: false,
+    },
+    requiredTrust: SEND_TRUST,
+    async run(call): Promise<RepliesResult> {
+      return deps.messenger.getReplies({ caller: call.principal, messageId: call.args.message_id });
     },
   };
 }

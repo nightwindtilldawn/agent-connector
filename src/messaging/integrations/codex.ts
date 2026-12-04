@@ -12,7 +12,7 @@
 // "client_id": that line is the evidence the message arrived, exact even when
 // two messages have the same text. Agent senders never wake a closed thread.
 import { codexToolName } from "../../relay/names.ts";
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import type { Db } from "../../db.ts";
 import { codexImportedThreads, codexIsReviewer, codexThreadHidden, codexTurnOpen } from "../../agents/codex.ts";
 import { CodexOutbox, codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
@@ -60,7 +60,12 @@ export interface CodexDeps {
   threadOpen?: (thread: string) => boolean | "unknown";
   canSend?: () => boolean;
   enqueue?: typeof codexEnqueue;
+  /** Whether the rollout's last turn is open (codexTurnOpen); null when no turn event is in its tail. */
+  turnOpen?: (file: string) => boolean | null;
 }
+
+/** An open turn whose rollout hasn't been written for this long is taken as "can't tell" (a crashed turn). */
+const STALE_TURN_MS = 30 * 60_000;
 
 function threadFile(db: Db, thread: string): string | null {
   const row = db.prepare("SELECT file FROM sessions WHERE key = ?").get(`codex:${thread}`) as { file?: string } | undefined;
@@ -157,6 +162,23 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
       if (/didn't answer|unclear/i.test(sent.error)) return { state: "uncertain", reason: sent.error };
       return { state: "refused", reason: sent.error };
     },
+    // Mid-turn by the rollout: its last task_started / task_complete / turn_aborted. A thread no app holds isn't.
+    turnActive(thread) {
+      if (!UUID.test(thread)) return false;
+      const held = deps.threadOpen ? deps.threadOpen(thread) : toOpen(codexThreadState(thread));
+      if (held === "unknown") return "unknown";
+      if (!held) return false;
+      const file = threadFile(db, thread);
+      if (!file) return "unknown";
+      const open = (deps.turnOpen ?? codexTurnOpen)(file);
+      if (open === null) return "unknown";
+      if (!open) return false;
+      try {
+        return Date.now() - statSync(file).mtimeMs < STALE_TURN_MS ? true : "unknown";
+      } catch {
+        return "unknown";
+      }
+    },
     observe(thread, message) {
       const file = threadFile(db, thread);
       if (!file) return "unknown";
@@ -172,7 +194,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
   return {
     id: "codex",
     name: "Codex",
-    tools: ["whoami", "list_sessions", "send_message"],
+    tools: ["whoami", "list_sessions", "send_message", "get_replies"],
     identity: codexIdentity(db, deps),
     sessions: codexSessions(db, deps),
     delivery: codexDelivery(db, deps),

@@ -946,7 +946,7 @@ test("tool authorization is default-deny: discovery is advisory, invocation auth
 test("shipped declarations keep tool permissions independent of reply channels", async () => {
   const db = openDb(":memory:");
   try {
-    const messaging = ["whoami", "list_sessions", "send_message"];
+    const messaging = ["whoami", "list_sessions", "send_message", "get_replies"];
     assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, messaging);
     assert.deepEqual(codexIntegration(db).tools, messaging);
     assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami"]);

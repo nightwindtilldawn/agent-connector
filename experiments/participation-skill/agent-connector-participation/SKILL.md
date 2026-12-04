@@ -1,6 +1,6 @@
 ---
 name: agent-connector-participation
-description: Take part in Agent Connector communication between AI agent sessions. Use when you receive a framed "[Agent Connector · message from another agent …]" message, need to reply to one, want to find other agent sessions, or send a message through Agent Connector's MCP tools (list_sessions, send_message).
+description: Take part in Agent Connector communication between AI agent sessions. Use when you receive a framed "[Agent Connector · message from another agent …]" message, need to reply to one, want to find other agent sessions, send a message, or wait for an answer through Agent Connector's MCP tools (list_sessions, send_message, get_replies).
 ---
 
 # Agent Connector participation
@@ -39,12 +39,27 @@ schemas; don't invent arguments, session ids or capabilities.
   a message now.
 - Keep messages short, specific and actionable. Set `require_reply` only when you need an answer.
 
+## Waiting for an answer
+
+An answer normally arrives as your **next message, after your current turn ends**. Waiting inside your turn
+(sleeping, polling) for it can never work that way: it is queued behind the turn that waits.
+
+- If you can finish your turn, do: the answer starts your next one.
+- If you'll keep working in this turn and want the answer in it, send with `reply_delivery: "pull"`. Then
+  call `get_replies` with your message's id **at meaningful points in your work**, never in a sleep loop.
+  An answer it hands over won't also arrive as a message.
+- If `get_replies` says `stop`, or nothing has come and you're genuinely blocked, end your turn. An answer
+  that comes after your turn ends arrives as your next message.
+- `get_replies` also shows your request's own state: `queued` means the recipient hasn't started on it yet.
+
 ## Reading results
 
 | `state` | Meaning | What to do |
 |---|---|---|
 | `queued` | Handed to the recipient's session. Not yet read or answered. | Don't claim it was read. Answers arrive as framed messages. |
 | `held` | Waiting for the user's approval (a first contact). | Tell your user if it matters; don't resend. |
+| `retrievable` | (a reply to your pull request) Waiting for you. | `get_replies` hands it over. |
+| `retrieved` | Handed to you by `get_replies`. | It won't arrive again as a message. If the answer was lost, call `get_replies` again. |
 | `denied` | Refused, with a reason. | Respect it; don't retry to force it through. |
 | `id: null` with `retryAfterMs` | Nothing was recorded; the engine was busy. | You may try once more after that delay. |
 

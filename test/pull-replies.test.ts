@@ -46,7 +46,8 @@ function fakeAgent(id: string, sessions: Record<string, string>, opts: { tools?:
       dispatched.push({ session, id: message.id, text: message.text });
       return state.next === "queued" ? { state: "queued", receipt: message.id } : { state: "refused", reason: "no" };
     },
-    observe: (_s, m) => evidence.get(m.id) ?? "pending",
+    // As the real deliveries do: no receipt and no evidence is no sign of it at all.
+    observe: (_s, m) => evidence.get(m.id) ?? (m.receipt ? "pending" : "unknown"),
     ...(opts.noTurn ? {} : { turnActive: (session: string) => state.turn[session] ?? false }),
   };
   const info = (sessionId: string) => ({ agent: id, sessionId, title: `${id} ${sessionId}`, workspace: sessions[sessionId] ?? null });
@@ -308,7 +309,10 @@ test("pull: a lost response is recovered by calling again: same text, no native 
   assert.equal(t.alpha.dispatched.length, 0);
   const audit = t.messenger.audit.recent(500).filter((e) => e.subject === reply.id && e.action === "retrieve");
   assert.equal(audit.length, 1);
-  assert.ok(t.messenger.audit.recent(500).every((e) => !JSON.stringify(e).includes("secret plan")), "audit never holds text");
+  assert.ok(
+    t.messenger.audit.recent(500).every((e) => !JSON.stringify(e).includes("secret plan")),
+    "audit never holds text",
+  );
 });
 
 // 9, 10: held replies and Send again take the same branch.
@@ -399,7 +403,10 @@ test("pull: retrieval re-checks current permissions; a refusal denies the reply 
     assert.equal(reply.state, "retrievable", name);
     change(t, t.get(parent).exchangeId);
     const got = await t.pull(A1, parent);
-    assert.ok(got.replies.every((r) => r.text === undefined), name);
+    assert.ok(
+      got.replies.every((r) => r.text === undefined),
+      name,
+    );
     // A caller refused at the door leaves the reply waiting; the fallback then re-checks and denies it.
     if (t.get(reply.id!).state === "retrievable") {
       t.alpha.state.turn.a1 = false;
@@ -462,19 +469,20 @@ test("pull: purge fails a retrievable reply and ends recovery; retention keeps a
   const parent = await t.request();
   t.alpha.state.turn.a1 = true;
   const waiting = await t.send(B2, null, "waiting", { replyTo: parent });
-  const later = Date.now() + 400 * 24 * 60 * MIN;
-  t.messenger.retain(later);
+  const other = await t.send(B2, null, "another", { replyTo: parent });
+  assert.equal(other.state, "retrievable");
+  // Retention far in the future: the settled request goes, the waiting replies and their text stay.
+  t.messenger.retain(Date.now() + 400 * 24 * 60 * MIN);
   assert.equal(t.get(waiting.id!).state, "retrievable");
   assert.equal(t.get(waiting.id!).text, "waiting");
-
-  const taken = await t.send(B2, null, "taken", { replyTo: parent });
-  assert.equal(taken.state, "retrievable");
   t.messenger.purge();
+  assert.equal(t.get(other.id!).state, "failed");
   const row = t.get(waiting.id!);
   assert.equal(row.state, "failed");
   assert.equal(row.text, null);
   const got = await t.pull(A1, parent);
   assert.ok(got.replies.every((r) => r.text === undefined));
+  assert.ok(t.messenger.audit.recent(500).some((e) => e.action === "purge"));
   t.alpha.state.turn.a1 = false;
   await t.messenger.followPulls();
   assert.equal(t.alpha.dispatched.length, 0);
@@ -557,4 +565,48 @@ test("pull: the tools: send_message takes reply_delivery; get_replies is declare
     assert.equal(typeof integration.delivery?.turnActive, "function", integration.id);
   }
   assert.equal(toolAllowed(t.gamma.integration, "get_replies"), false);
+});
+
+// The two shipped adapters report turns from their runtimes' own state.
+
+test("pull: Claude Code is mid-turn when busy or waiting on the user; unknown when its registry can't be read", async () => {
+  const live = new Map([
+    ["busy", { pid: 1, sessionId: "busy", status: "running" as const }],
+    ["asking", { pid: 2, sessionId: "asking", status: "waiting" as const }],
+    ["idle", { pid: 3, sessionId: "idle", status: "idle" as const }],
+  ]);
+  const unavailable = new Map([["unchecked", { pid: 4, reason: "timed out", retryAfterMs: 2000 }]]);
+  const integration = claudeIntegration(new ClaudeChannel(folder("claude-turns")), { sessions: () => ({ live, unavailable }) });
+  const turn = (id: string) => integration.delivery!.turnActive!(id);
+  assert.equal(await turn("busy"), true);
+  assert.equal(await turn("asking"), true);
+  assert.equal(await turn("idle"), false);
+  assert.equal(await turn("gone"), false);
+  assert.equal(await turn("unchecked"), "unknown");
+});
+
+test("pull: Codex is mid-turn by its rollout; a thread no app holds isn't; no turn event or a stale open turn is unknown", async () => {
+  const db = openDb(":memory:");
+  const thread = "01a23fff-d0ed-7c52-b318-1a01948dbf1f";
+  const file = join(folder("codex-turns"), "rollout.jsonl");
+  const { writeFileSync, utimesSync } = await import("node:fs");
+  writeFileSync(file, "{}\n");
+  db.prepare("INSERT INTO sessions (key, agent, session_id, file, updated_at) VALUES (?, 'codex', ?, ?, ?)").run(`codex:${thread}`, thread, file, Date.now());
+  const state = { held: true as boolean | "unknown", open: true as boolean | null };
+  const delivery = codexIntegration(db, { threadOpen: () => state.held, turnOpen: () => state.open, canSend: () => true }).delivery!;
+  const turn = () => delivery.turnActive!(thread);
+  assert.equal(await turn(), true);
+  state.open = false;
+  assert.equal(await turn(), false);
+  state.open = null;
+  assert.equal(await turn(), "unknown");
+  state.open = true;
+  const old = (Date.now() - 31 * MIN) / 1000;
+  utimesSync(file, old, old);
+  assert.equal(await turn(), "unknown", "an open turn not written for 30 minutes");
+  state.held = false;
+  assert.equal(await turn(), false);
+  state.held = "unknown";
+  assert.equal(await turn(), "unknown");
+  assert.equal(await delivery.turnActive!("not-a-thread"), false);
 });

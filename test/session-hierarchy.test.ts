@@ -515,12 +515,12 @@ test("schema 8: a ledger already at schema 7 gains the classification and reads 
   const { migrate } = await import("../src/migrations.ts");
   const db = ledger([codex]);
   db.exec("ALTER TABLE sessions DROP COLUMN classified; PRAGMA user_version = 7");
-  assert.deepEqual(migrate(db), [8]);
+  assert.deepEqual(migrate(db), [8, 9]);
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE agent = 'codex' AND classified = 1").get() as any).n, 0);
   assert.equal((db.prepare("SELECT MAX(offset) AS m FROM files WHERE agent = 'codex'").get() as any).m, 0, "read again");
   assert.deepEqual(ledgerOwners(db, [codex])("codex", T.parent), NOT_KNOWN, "not classified until read");
   assert.deepEqual(migrate(db), [], "applied once");
   // A development ledger that already has the column at 7 upgrades too.
   db.exec("PRAGMA user_version = 7");
-  assert.deepEqual(migrate(db), [8]);
+  assert.deepEqual(migrate(db), [8, 9]);
 });

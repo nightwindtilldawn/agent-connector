@@ -24,6 +24,8 @@ export interface JournalMessage {
   replyTo: string | null;
   resendOf: string | null;
   requireReply: boolean;
+  /** How direct replies to this message come back: "pull" (docs/pull-replies-design.md), or null for native. */
+  replyDelivery: "pull" | null;
   state: MessageState;
   reason: string | null;
   receipt: string | null;
@@ -52,6 +54,7 @@ function fromRow(r: any): JournalMessage {
     replyTo: r.reply_to ?? null,
     resendOf: r.resend_of ?? null,
     requireReply: Boolean(r.require_reply),
+    replyDelivery: r.reply_delivery === "pull" ? "pull" : null,
     state: r.state,
     reason: r.reason ?? null,
     receipt: r.receipt ?? null,
@@ -82,17 +85,19 @@ export class Journal {
 
   /** Writes a new message in the given state. Throws on a duplicate id or idempotency key: nothing is overwritten. */
   insert(
-    m: Omit<JournalMessage, "schema" | "updatedAt" | "receipt" | "reason" | "expiresAt" | "acceptedAt"> & {
+    m: Omit<JournalMessage, "schema" | "updatedAt" | "receipt" | "reason" | "expiresAt" | "acceptedAt" | "replyDelivery"> & {
       reason?: string | null;
       expiresAt?: number | null;
+      replyDelivery?: "pull" | null;
     },
   ): JournalMessage {
     const from = m.from;
     this.db
       .prepare(
         `INSERT INTO agent_messages (id, schema, exchange_id, idempotency_key, grant_session, from_principal, from_agent, from_session,
-           to_agent, to_session, text, reply_to, resend_of, require_reply, state, reason, expires_at, accepted_at, created_at, updated_at, origin_integration)
-         VALUES (?, 'agent-message/1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           to_agent, to_session, text, reply_to, resend_of, require_reply, state, reason, expires_at, accepted_at, created_at, updated_at, origin_integration,
+           reply_delivery)
+         VALUES (?, 'agent-message/1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         m.id,
@@ -115,6 +120,7 @@ export class Journal {
         m.createdAt,
         m.createdAt,
         m.originIntegration ?? null,
+        m.replyDelivery === "pull" ? "pull" : null,
       );
     return this.get(m.id)!;
   }
@@ -159,6 +165,24 @@ export class Journal {
 
   held(): JournalMessage[] {
     return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'held' ORDER BY created_at").all() as any[]).map(fromRow);
+  }
+
+  /** Pull replies waiting for the requester (docs/pull-replies-design.md). */
+  retrievable(): JournalMessage[] {
+    return (this.db.prepare("SELECT * FROM agent_messages WHERE state = 'retrievable' ORDER BY created_at").all() as any[]).map(fromRow);
+  }
+
+  /** Direct replies to `parent` from the session it went to, addressed to its sender: the only ones get_replies lists. */
+  repliesTo(parent: JournalMessage, states: readonly MessageState[], limit = 20): JournalMessage[] {
+    if (parent.from.kind !== "agent-session") return [];
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM agent_messages WHERE reply_to = ? AND to_agent = ? AND to_session = ? AND from_agent = ? AND from_session = ?
+             AND state IN (${states.map(() => "?").join(",")}) ORDER BY created_at, id LIMIT ?`,
+        )
+        .all(parent.id, parent.from.agent, parent.from.sessionId, parent.to.agent, parent.to.sessionId, ...states, limit) as any[]
+    ).map(fromRow);
   }
 
   inFlight(): JournalMessage[] {
