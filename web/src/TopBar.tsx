@@ -15,8 +15,9 @@ import { limitLevel, resetsIn } from "./activity.ts";
 import { AGENTS, api, formatTokens, timeAgo, type FxRates, type Hooks, type QuotaReading, type QuotaWindow, type Summary } from "./api.ts";
 import { convertDays, convertOn, currenciesOf, dayOf, formatMoney, rateDay, spendingByCurrency, toolbarBalance } from "./money.ts";
 import { setMoneyPrefs, useMoneyPrefs } from "./moneyPrefs.ts";
-import { arcOf, fullest, RING, RING_RADIUS, ringOf, ringReadings, ringSummary } from "./ring.ts";
+import { arcOf, fullest, RING, RING_RADIUS, ringOf, ringReadings, ringSummary, worstLevel } from "./ring.ts";
 import { fitCount, useTitleBar } from "./titlebar.ts";
+import type { WaitingRow } from "./waiting.ts";
 
 /** What a reading is called, and whose mark it wears. */
 const READING: Record<string, { name: string; mark: string; tokensOf?: string }> = {
@@ -444,7 +445,7 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
 
   // Every provider's ring is drawn the same way (ring.ts RING): only what fills it differs.
   const state = ringOf(q);
-  const { rows, legend } = ringSummary(q);
+  const { lines } = ringSummary(q);
   const mid = RING.size / 2;
   const circumference = 2 * Math.PI * RING_RADIUS;
   const arc = arcOf(state);
@@ -509,16 +510,12 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
           {info.name}
           {plan && <span className="ring-tip-plan"> · {plan}</span>}
         </strong>
-        <span className="ring-tip-rows">
-          {rows.map((r) => (
-            <span key={r.label} className="ring-tip-row">
-              <span className="ring-tip-label">{r.label}</span>
-              <span className="ring-tip-value">{r.value}</span>
-            </span>
-          ))}
-        </span>
-        <span className="ring-tip-legend">{legend}</span>
-        <span className="ring-tip-hint">Click or press Enter for details</span>
+        {lines.map((l, i) => (
+          // The last line is how fresh the numbers are.
+          <span key={l} className={`ring-tip-line${i === lines.length - 1 ? " fresh" : ""}`}>
+            {l}
+          </span>
+        ))}
       </span>
       {open && (
         <BalancePopover
@@ -616,15 +613,23 @@ function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | nul
       document.removeEventListener("keydown", esc);
     };
   }, [open]);
-  const names = rest.map((q) => READING[q.agent]?.name ?? AGENTS[q.agent]?.name ?? q.agent).join(", ");
+  const nameOf = (q: QuotaReading) => READING[q.agent]?.name ?? AGENTS[q.agent]?.name ?? q.agent;
+  // A ring near its limit stays visible when it's hidden here: "+N" takes its colour and names it.
+  const worst = worstLevel(rest);
+  const near = rest
+    .map((q) => ({ q, s: ringOf(q) }))
+    .filter(({ s }) => s.kind === "limit" && s.level !== "low")
+    .map(({ q, s }) => `${nameOf(q)} ${s.kind === "limit" ? Math.round(s.percent) : 0}% used`);
+  const label = `${rest.length} more plan limits: ${rest.map(nameOf).join(", ")}${near.length ? `. Near the limit: ${near.join(", ")}` : ""}`;
   return (
     <span className="rings-more" ref={wrap}>
       <button
-        className="rings-more-button"
+        type="button"
+        className={`rings-more-button ${worst}`}
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        aria-label={`${rest.length} more plan limits: ${names}`}
-        title={names}
+        aria-label={label}
+        title={label}
         onClick={() => setOpen(!open)}
       >
         +{rest.length}
@@ -647,13 +652,122 @@ function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | nul
   );
 }
 
+// ---- What needs the user ----
+
+/** Attention in the bar: something to do (warning) or something broken (danger). */
+type Severity = "warning" | "danger";
+
+/** A bell for something to do, a triangle for something broken: the colour is never the only cue. */
+function AttentionIcon({ severity }: { severity: Severity }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {severity === "danger" ? (
+        <>
+          <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+          <path d="M12 9v4M12 17h.01" />
+        </>
+      ) : (
+        <>
+          <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+          <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+/**
+ * "2 waiting": a compact button that opens the list of what waits, most
+ * urgent first (the strip's rows: the session's title and what it waits on,
+ * never a tool's input). Choosing one opens it in the workbench. Escape or a
+ * click elsewhere closes the list; Escape gives focus back to the button.
+ */
+function WaitingButton({ rows, onOpen }: { rows: WaitingRow[]; onOpen: (key: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+  const headId = useId();
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => wrap.current && !wrap.current.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      button.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    // The keyboard lands on the most urgent one.
+    wrap.current?.querySelector<HTMLElement>(".waiting-row")?.focus({ preventScroll: true });
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  const n = rows.length;
+  return (
+    <span className="waiting" ref={wrap}>
+      <button
+        ref={button}
+        type="button"
+        className="attention warning"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-label={`${n} waiting for you`}
+        onClick={() => setOpen(!open)}
+      >
+        <AttentionIcon severity="warning" />
+        {n} waiting
+      </button>
+      {open && (
+        <div id={listId} role="dialog" aria-labelledby={headId} className="hovercard waiting-popover align-end">
+          <strong id={headId} className="waiting-head">
+            Waiting for you
+          </strong>
+          <ul className="waiting-list">
+            {rows.map((r) => (
+              <li key={r.key}>
+                <button
+                  type="button"
+                  className="waiting-row"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpen(r.key);
+                  }}
+                >
+                  <AgentLogo agent={r.agent} size={16} label={AGENTS[r.agent]?.name ?? r.agent} />
+                  <span className="waiting-text">
+                    <span className="waiting-title">{r.title}</span>
+                    <span className="waiting-what">{r.what}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </span>
+  );
+}
+
 // ---- The bar ----
 
 export function TopBar({
   quotas,
   today,
   waiting,
-  onJumpToWaiting,
+  onOpenWaiting,
   hooks,
   onOpenSettings,
   onOpenStats,
@@ -663,8 +777,10 @@ export function TopBar({
 }: {
   quotas: QuotaReading[];
   today: Summary | null;
-  waiting: number;
-  onJumpToWaiting: () => void;
+  /** What waits for the user, most urgent first (waiting.ts waitingRows). */
+  waiting: WaitingRow[];
+  /** Opens a waiting session in the workbench. */
+  onOpenWaiting: (key: string) => void;
   hooks: Hooks | null;
   /** Opens Settings, on a given category when one is named. */
   onOpenSettings: (section?: "general" | "conversations" | "agents") => void;
@@ -681,19 +797,20 @@ export function TopBar({
   // Limits nearly spent: worth a look before work stops.
   const nearly = shown.filter((q) => limitLevel(fullest(q)?.usedPercent ?? 0) === "high");
   const HOOK_NAMES = { claude: "Claude Code", codex: "Codex" } as const;
-  const hookTrouble =
+  // Settings that can't be read are an error (danger); an update or trust to give is something to do (warning).
+  const hookTrouble: { text: string; severity: Severity } | null =
     (Object.keys(HOOK_NAMES) as Array<keyof typeof HOOK_NAMES>)
-      .map((a) => {
+      .map((a): { text: string; severity: Severity } | null => {
         const h = hooks?.[a];
         return h?.error
-          ? `${HOOK_NAMES[a]} approvals: settings can't be read`
+          ? { text: `${HOOK_NAMES[a]} approvals: settings can't be read`, severity: "danger" }
           : h?.installed && h.outdated
-            ? `${HOOK_NAMES[a]} approvals need an update`
+            ? { text: `${HOOK_NAMES[a]} approvals need an update`, severity: "warning" }
             : null;
       })
       .find(Boolean) ??
     (hooks?.codex?.installed && (hooks.codex.trust === "untrusted" || hooks.codex.trust === "modified")
-      ? "Codex isn't running the approval hook: trust it in Codex"
+      ? { text: "Codex isn't running the approval hook: trust it in Codex", severity: "warning" }
       : null);
   return (
     <header className={`topbar${titleBar ? " titlebar" : ""}`}>
@@ -738,23 +855,19 @@ export function TopBar({
         </button>
         <RingRow shown={shown} today={today} keep={titleBar ? DRAG_ROOM : 0} />
       </div>
-      {/* Only what needs the user. */}
-      <div className="topbar-attention" aria-live="polite">
-        {nearly.map((q) => (
-          <span key={q.agent} className="attention-chip warn">
-            {READING[q.agent]?.name ?? q.agent}: {Math.round(fullest(q)!.usedPercent)}% used
-          </span>
-        ))}
+      {/* Only what needs the user. A limit near its end shows on its own ring (or on "+N"), not again here;
+          screen readers still hear it. */}
+      <div className="topbar-attention">
+        <span className="sr-only" aria-live="polite">
+          {nearly.map((q) => `${READING[q.agent]?.name ?? q.agent}: ${Math.round(fullest(q)!.usedPercent)}% used.`).join(" ")}
+        </span>
         {hookTrouble && (
-          <button className="attention-chip warn" onClick={() => onOpenSettings("agents")}>
-            {hookTrouble}
+          <button type="button" className={`attention ${hookTrouble.severity}`} onClick={() => onOpenSettings("agents")}>
+            <AttentionIcon severity={hookTrouble.severity} />
+            {hookTrouble.text}
           </button>
         )}
-        {waiting > 0 && (
-          <button className="attention-chip urgent" onClick={onJumpToWaiting}>
-            <span className="pulse" aria-hidden="true" /> {waiting} waiting for you
-          </button>
-        )}
+        {waiting.length > 0 && <WaitingButton rows={waiting} onOpen={onOpenWaiting} />}
       </div>
     </header>
   );

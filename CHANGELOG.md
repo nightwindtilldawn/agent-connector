@@ -77,10 +77,21 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     neutral background. Pressed and open use the pressed background. A view that's on (Messages, Statistics)
     uses the selected one. Keyboard focus is a separate outline. Opening a ring's details no longer changes the
     ring itself.
-  - **Tooltip:** each ring's tooltip lists every metric with its direction (used or left), currency and reset,
-    when it was checked, whether the numbers are older, and what the ring stands for. The details show the
-    same note and say "% used" for each limit.
+  - **Tooltip:** short and the same for every ring. It shows the metric with "used" (a plan limit) or "left"
+    (a prepaid balance), when it resets, and "Updated 3m ago". It also says when the numbers are older
+    ("couldn't refresh"), unavailable, or not checked yet. References, other currencies, conversions and token
+    counts stay in the click-open details, which say in plain words what the ring shows and "% used" for each
+    limit.
   - **Order:** rings keep a fixed order, in the bar and under "+N", whatever order the readings arrive in.
+  - **"2 waiting":** a compact button with a bell replaces the red "2 waiting for you" pill. It opens a list
+    of what waits, most urgent first: the session's title and what it waits on, the same rows as the strip.
+    Choosing one opens it. The list takes keyboard focus, and Escape returns to the button.
+  - **Severity:** waiting approvals and questions, and a hook to update or trust, use warning. Danger is only
+    for something broken (the approval hook's settings can't be read) and for a limit from 90%. Each comes with
+    an icon or a number, never colour alone. Rings, percentages, "+N" and the details all use the same colours.
+  - **No duplicate quota alerts:** the "Codex: 93% used" chip is gone, because the ring already shows it.
+    When such a ring is hidden under "+N", "+N" takes its colour and names it, and screen readers still hear
+    it. This frees room, so at 900px every ring fits (two did before).
   - **Tests:** contrast tests now cover the bar's own surface, and `test/ring.test.ts` covers ordering, fill,
     and summaries.
   - **Checked in Electron** with Windows' title bar overlay, in light and dark, at 100%, 125%, 150% and 200%

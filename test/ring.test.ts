@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { QuotaReading, QuotaWindow } from "../web/src/api.ts";
-import { arcOf, RING, RING_RADIUS, ringOf, ringReadings, ringSummary } from "../web/src/ring.ts";
+import { arcOf, RING, RING_RADIUS, ringOf, ringReadings, ringSummary, worstLevel } from "../web/src/ring.ts";
 
 const win = (id: string, usedPercent: number, extra: Partial<QuotaWindow> = {}): QuotaWindow => ({
   id,
@@ -74,32 +74,41 @@ test("a ring at 0% draws no arc (not a dot); every ring has the same geometry", 
   assert.ok(RING.mark < RING.size - 2 * RING.stroke, "the mark fits inside the ring");
 });
 
-test("the summary names each metric with its direction, currency, period and freshness", () => {
+test("the tooltip: the metric with used or left, its reset, and how fresh it is; nothing else", () => {
   const limit = ringSummary(
     reading("claude", { windows: [win("week", 41.4, { name: "Weekly · All models", resetAt: Date.now() + 2.5 * 3600_000 + 20_000 })] }),
   );
-  assert.deepEqual(limit.rows[0], { label: "Weekly · All models", value: "41% used · resets in 2h 30m" });
-  assert.deepEqual(limit.rows.at(-1), { label: "Checked", value: "3m ago" });
-  assert.match(limit.legend, /fullest limit, used/);
+  assert.deepEqual(limit.lines, ["Weekly · All models: 41% used", "Resets in 2h 30m", "Updated 3m ago"]);
 
-  const nearly = ringSummary(reading("codex", { windows: [win("week", 93)] }));
-  assert.match(nearly.rows[0].value, /93% used · nearly spent$/);
-
+  // A prepaid balance says what's left; its reference and other currencies stay in the details.
   const money = ringSummary(reading("deepseek", { balances: usd(5, 20) }));
-  assert.equal(money.rows[0].label, "USD balance");
-  assert.match(money.rows[0].value, /^\$5\.00 left · 25% of reference$/);
-  assert.match(money.legend, /USD balance left, against its reference/);
+  assert.deepEqual(money.lines, ["USD balance: $5.00 left", "Updated 3m ago"]);
+  assert.ok(!money.lines.join(" ").includes("reference"));
 
-  const noRef = ringSummary(reading("deepseek", { balances: usd(4, 0) }));
-  assert.match(noRef.rows[0].value, /left · no reference yet$/);
-  assert.match(noRef.legend, /^Dashed ring/);
+  const missing = ringSummary(reading("deepseek", { balances: usd(5, 20), toolbarCurrency: "EUR" }));
+  assert.equal(missing.lines[0], "EUR balance: not reported");
 });
 
-test("the summary says when numbers are old or missing", () => {
-  const stale = ringSummary(reading("grok", { windows: [win("d", 10)], error: "timed out" }));
-  assert.deepEqual(stale.rows.at(-1), { label: "Checked", value: "3m ago · showing older numbers" });
-  const never = ringSummary(reading("grok", { windows: [win("d", 10)], observedAt: null }));
-  assert.deepEqual(never.rows.at(-1), { label: "Checked", value: "not yet" });
-  const failed = ringSummary(reading("grok", { pools: [], balances: [], windows: [], error: "down", observedAt: null }));
-  assert.deepEqual(failed.rows.at(-1), { label: "Checked", value: "couldn't check" });
+test("the tooltip says when numbers are old or unavailable", () => {
+  assert.deepEqual(ringSummary(reading("grok", { windows: [win("d", 10)], error: "timed out" })).lines.at(-1), "Updated 3m ago · couldn't refresh");
+  assert.deepEqual(ringSummary(reading("grok", { windows: [win("d", 10)], observedAt: null })).lines.at(-1), "Not checked yet");
+  assert.deepEqual(
+    ringSummary(reading("grok", { pools: [], balances: [], windows: [], error: "down", observedAt: null })).lines.at(-1),
+    "Unavailable: couldn't check",
+  );
+  assert.deepEqual(ringSummary(reading("x", { windows: [win("product:a", 10)] })).lines, ["No usage data yet", "Updated 3m ago"]);
+});
+
+test("the details' legend says in plain words what the ring shows", () => {
+  assert.equal(ringSummary(reading("codex", { windows: [win("week", 93)] })).legend, "The ring shows the most-used limit.");
+  assert.match(ringSummary(reading("deepseek", { balances: usd(5, 20) })).legend, /USD balance left, compared with its reference amount/);
+  assert.match(ringSummary(reading("deepseek", { balances: usd(4, 0) })).legend, /no reference amount yet, so the ring is empty/);
+});
+
+test('"+N" takes the most severe level of the rings hidden under it', () => {
+  assert.equal(worstLevel([reading("a", { windows: [win("d", 10)] }), reading("b", { balances: usd(1, 2) })]), "low");
+  assert.equal(worstLevel([reading("a", { windows: [win("d", 75)] }), reading("b", { windows: [win("d", 10)] })]), "mid");
+  assert.equal(worstLevel([reading("a", { windows: [win("d", 75)] }), reading("b", { windows: [win("d", 95)] })]), "high");
+  // A balance never raises it: money has no threshold.
+  assert.equal(worstLevel([reading("b", { balances: usd(0, 20) })]), "low");
 });

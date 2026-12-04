@@ -7,7 +7,7 @@
 // it is, and a limit ring the fullest window as the provider reported it.
 import { timeAgo, type QuotaReading, type QuotaWindow } from "./api.ts";
 import { limitLevel, resetsIn, type LimitLevel } from "./activity.ts";
-import { currenciesOf, formatMoney, toolbarBalance, type ToolbarBalance } from "./money.ts";
+import { formatMoney, toolbarBalance, type ToolbarBalance } from "./money.ts";
 
 /**
  * Every ring's geometry, in CSS px. The ring is drawn inside `size`, centred,
@@ -63,50 +63,54 @@ export function arcOf(state: RingState): number {
   return (percent / 100) * 2 * Math.PI * RING_RADIUS;
 }
 
-/** One line of a ring's summary: what is measured, and its value. */
-export interface SummaryRow {
-  label: string;
-  value: string;
-}
-
 export interface RingSummary {
-  rows: SummaryRow[];
-  /** What the ring and its percentage stand for: used or left, and of what. */
+  /** The tooltip, a line each: the metric with used or left, when it resets, and how fresh the numbers are. */
+  lines: string[];
+  /** For the details: what the ring shows, in plain words. */
   legend: string;
 }
 
 /**
- * The summary the tooltip shows (and screen readers hear as the ring's
- * description): each metric with its direction (used or left), currency and
- * period, when it was checked, and whether the numbers are current.
+ * A ring's short summary (its tooltip, and what screen readers hear as its
+ * description), and the plain-words legend its details show. Subscription
+ * limits say "used", prepaid balances "left"; old or missing numbers say so.
+ * References, other currencies and conversions stay in the details.
  */
 export function ringSummary(q: QuotaReading): RingSummary {
   const state = ringOf(q);
-  const rows: SummaryRow[] = [];
+  const lines: string[] = [];
   const top = fullest(q);
   if (top) {
-    const pct = Math.round(clamp(top.usedPercent));
-    const reset = top.resetAt ? ` · resets ${resetsIn(top.resetAt)}` : "";
-    rows.push({ label: top.name, value: `${pct}% used${reset}${limitLevel(pct) === "high" ? " · nearly spent" : ""}` });
+    lines.push(`${top.name}: ${Math.round(clamp(top.usedPercent))}% used`);
+    if (top.resetAt) lines.push(`Resets ${resetsIn(top.resetAt)}`);
   }
   const t = toolbarBalance(q);
-  if (t) {
-    const left = t.missing
-      ? "not reported now"
-      : `${formatMoney(t.amount, t.currency)} left · ${t.ratio === null ? "no reference yet" : `${Math.round(t.ratio * 100)}% of reference`}`;
-    rows.push({ label: `${t.currency} balance`, value: left });
-    const others = currenciesOf(q).filter((c) => c !== t.currency).length;
-    if (others) rows.push({ label: "Other currencies", value: `${others} more in details` });
-  }
+  if (t) lines.push(`${t.currency} balance: ${t.missing ? "not reported" : `${formatMoney(t.amount, t.currency)} left`}`);
+  if (state.kind === "none") lines.push("No usage data yet");
+
   const hasNumbers = q.windows.length > 0 || (q.balances?.length ?? 0) > 0;
-  const checked = q.observedAt ? timeAgo(q.observedAt) : "not yet";
-  rows.push({ label: "Checked", value: q.error ? (hasNumbers ? `${checked} · showing older numbers` : "couldn't check") : checked });
+  const ago = q.observedAt ? `Updated ${timeAgo(q.observedAt)}` : null;
+  if (q.error) lines.push(hasNumbers ? `${ago ?? "Not updated"} · couldn't refresh` : "Unavailable: couldn't check");
+  else lines.push(ago ?? "Not checked yet");
 
   let legend: string;
-  if (state.kind === "limit") legend = "Ring and percentage: the fullest limit, used.";
-  else if (state.kind === "balance" && state.percent !== null) legend = `Ring: ${state.balance.currency} balance left, against its reference.`;
-  else if (state.kind === "balance" && state.balance.missing) legend = `Dashed ring: no ${state.balance.currency} balance is reported now.`;
-  else if (state.kind === "balance") legend = "Dashed ring: no reference to measure the balance against yet.";
-  else legend = "Dashed ring: nothing to show yet.";
-  return { rows, legend };
+  if (state.kind === "limit") legend = "The ring shows the most-used limit.";
+  else if (state.kind === "balance" && state.percent !== null)
+    legend = `The ring shows the ${state.balance.currency} balance left, compared with its reference amount.`;
+  else if (state.kind === "balance" && state.balance.missing) legend = `No ${state.balance.currency} balance is reported now, so the ring is empty.`;
+  else if (state.kind === "balance") legend = "There's no reference amount yet, so the ring is empty.";
+  else legend = "No usage data yet.";
+  return { lines, legend };
+}
+
+/** The most severe limit level among readings (for "+N", when rings hidden under it are near their limits). */
+export function worstLevel(quotas: QuotaReading[]): LimitLevel {
+  let worst: LimitLevel = "low";
+  for (const q of quotas) {
+    const s = ringOf(q);
+    if (s.kind !== "limit") continue;
+    if (s.level === "high") return "high";
+    if (s.level === "mid") worst = "mid";
+  }
+  return worst;
 }

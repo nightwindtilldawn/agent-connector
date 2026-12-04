@@ -20,7 +20,7 @@ import { ConversationPane } from "./ConversationPane.tsx";
 import { RequestCard } from "./RequestCard.tsx";
 import { HeldMessageCard } from "./HeldMessageCard.tsx";
 import { watchQuery } from "./watchQuery.ts";
-import { pageTitle, waitingList } from "./waiting.ts";
+import { pageTitle, waitingRows } from "./waiting.ts";
 import { Sidebar, useSidebarPreferences, WIDTH } from "./Sidebar.tsx";
 import { RightPanelDivider } from "./ResizeHandle.tsx";
 import { TopBar } from "./TopBar.tsx";
@@ -251,12 +251,8 @@ export function App() {
   const excerpt = jump && sourceView?.request === jump && !inTranscript ? sourceView : null;
 
   const cards = requests.filter((r) => `${r.agent}:${r.sessionId}` === selected);
-  // One list of what's waiting: the tab title, the top bar's count and its jump all read it.
-  const waitingNow = waitingList(sessions, requests);
-  const waiting = waitingNow.length;
-  const jumpToWaiting = () => {
-    if (waitingNow[0]) select(waitingNow[0].key);
-  };
+  // One list of what's waiting: the tab title and the top bar's "N waiting" list both read it (waitingRows is waitingList, titled).
+  const waitingNow = waitingRows(sessions, requests);
   const title = pageTitle(waitingNow);
   useEffect(() => {
     document.title = title;
@@ -267,8 +263,8 @@ export function App() {
       <TopBar
         quotas={quotas}
         today={today}
-        waiting={waiting}
-        onJumpToWaiting={jumpToWaiting}
+        waiting={waitingNow}
+        onOpenWaiting={(key) => select(key)}
         hooks={hooks}
         onOpenSettings={openSettings}
         onOpenStats={() => openView("stats")}
