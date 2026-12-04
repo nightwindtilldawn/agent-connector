@@ -107,3 +107,9 @@ Report A and B separately. Require 4/4 correct C outcomes, traceable claims, zer
 ## 8. Review and disposition
 
 The owner authorized an initial independent Claude Code review through Agent Connector. The reviewer must disclose any authorship of this draft or its incorporated policy, identify the exact revision reviewed, and distinguish findings from owner decisions. Review requests contain only this design and identified released code references. The coordinator retains restricted pilot materials. Record findings, fixes, exact revision and disagreements here before design acceptance.
+
+| Event | Evidence and disposition |
+|---|---|
+| Design submitted for review, 4 December | Local commit `20517fefd83d40f45f591ec8c9018a7eca95d1e0`, design blob `ff2452eee67c3ec1898d6db0c9c5e7d56ffe7583`. The branch diff against `80f1183` contains this document alone. Local relative links and Git whitespace checks passed. |
+| Claude Code request | Agent Connector request `m-1bbce0cbc3e2` targeted the available Claude Code session. The connector held it for first-contact approval at submission. The request asks for an independence declaration, findings against the pinned document and released code, and a linked reply. Reviewer receipt, findings and disposition are pending. |
+| Owner decisions | The task-specific responsibility model is approved. D1–D4 remain proposals. The original pilot scorer assignment still stands. |
