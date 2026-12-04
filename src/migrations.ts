@@ -189,6 +189,58 @@ export const MIGRATIONS: Migration[] = [
       db.exec("CREATE INDEX IF NOT EXISTS agent_messages_reply_to ON agent_messages(reply_to)");
     },
   },
+  {
+    version: 10,
+    description: "Owner enrollment for project knowledge",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS knowledge_enrollments (
+          id TEXT PRIMARY KEY,
+          root TEXT,
+          directory_identity TEXT,
+          enrolled_at INTEGER NOT NULL,
+          withdrawn_at INTEGER
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS knowledge_one_active ON knowledge_enrollments((1)) WHERE withdrawn_at IS NULL;
+        CREATE TABLE IF NOT EXISTS knowledge_revisions (
+          id TEXT PRIMARY KEY,
+          enrollment TEXT NOT NULL,
+          item TEXT NOT NULL,
+          predecessor TEXT,
+          digest TEXT,
+          body TEXT,
+          grounds TEXT,
+          observed_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS knowledge_item_history ON knowledge_revisions(enrollment, item, observed_at);
+        CREATE TRIGGER IF NOT EXISTS knowledge_registration_removed AFTER DELETE ON agent_project_folders BEGIN
+          UPDATE knowledge_enrollments SET withdrawn_at = CAST(unixepoch('subsec') * 1000 AS INTEGER), root = NULL, directory_identity = NULL
+          WHERE root = OLD.root AND withdrawn_at IS NULL;
+        END;
+      `);
+    },
+  },
+  {
+    version: 11,
+    description: "Audit registration withdrawal and identify retained project content",
+    up(db) {
+      db.exec(`
+        ALTER TABLE knowledge_enrollments ADD COLUMN display_label TEXT;
+        UPDATE knowledge_enrollments SET display_label=root WHERE withdrawn_at IS NULL;
+        CREATE INDEX knowledge_successors ON knowledge_revisions(enrollment, predecessor);
+        DROP TRIGGER knowledge_registration_removed;
+        CREATE TRIGGER knowledge_registration_removed AFTER DELETE ON agent_project_folders BEGIN
+          INSERT INTO audit_log(at,actor,action,subject,outcome,reason)
+          SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER), '{"kind":"system","component":"project-registry"}',
+                 'knowledge-withdraw', id, 'withdrawn', 'registration removed'
+          FROM knowledge_enrollments WHERE root=OLD.root AND withdrawn_at IS NULL;
+          UPDATE knowledge_enrollments SET withdrawn_at=CAST(unixepoch('subsec') * 1000 AS INTEGER), root=NULL, directory_identity=NULL,
+            display_label=CASE WHEN EXISTS(SELECT 1 FROM knowledge_revisions WHERE enrollment=knowledge_enrollments.id AND body IS NOT NULL) THEN display_label END
+          WHERE root=OLD.root AND withdrawn_at IS NULL;
+        END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

@@ -1669,3 +1669,9 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
   .modal.settings .switch.on .knob { background: Highlight; }
   .modal.settings .segmented button.on, .modal.settings .choice.on { outline: 2px solid Highlight; }
 }
+.owner-records { margin-top: 24px; overflow-wrap: anywhere; }
+.owner-records label { display: grid; gap: 4px; margin-block: 12px; }
+.owner-records :is(textarea,input,select) { max-width: 100%; font: inherit; color: var(--color-fg-primary); background: var(--color-bg-surface); }
+.owner-records textarea { min-height: 6em; resize: vertical; }
+.owner-records button + button { margin-inline-start: 8px; }
+.owner-records li p { white-space: pre-wrap; }

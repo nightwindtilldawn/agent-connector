@@ -1,6 +1,28 @@
 // Public session and request types for clients of the local API.
 export type LiveState = "running" | "waiting" | "idle" | "closed";
 
+export interface EnrollmentView {
+  projects: string[];
+  withdrawn: Array<{ id: string; label: string | null; withdrawnAt: number }>;
+  active: { id: string; root: string; available: boolean } | null;
+}
+
+export interface KnowledgePage {
+  rows: KnowledgeRevision[];
+  next: string | null;
+}
+
+/** The immutable version of a source submitted explicitly by the workbench owner. */
+export interface KnowledgeRevision {
+  id: string;
+  item: string;
+  predecessor: string | null;
+  digest: string;
+  body: string;
+  grounds: string | null;
+  observedAt: number;
+}
+
 export type ReplyFooter =
   | { kind: "composer"; queuesWhileWorking?: boolean; takenNote?: string }
   | { kind: "ended"; title: string; resumeCli: string }

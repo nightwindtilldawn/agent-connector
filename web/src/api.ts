@@ -150,6 +150,11 @@ export class ApiReadError extends Error {
   }
 }
 
+/** A network or temporary service failure can be retried with the same editor state. */
+export function isTransientReadError(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof ApiReadError && (error.status >= 500 || error.status === 408 || error.status === 429));
+}
+
 // Signing in (docs/stage-7-design.md §7.11). The desktop app signs its own windows in; a browser is signed in by
 // a session cookie the page never sees, which a one-time link (#pair=<code>) gives it. A 401 anywhere means
 // this page isn't signed in (any more): the page then says how to sign in.
@@ -226,6 +231,22 @@ export const messaging = {
 };
 
 export const api = {
+  knowledgeRecords: (enrollment: string, item?: string, before?: string) =>
+    get<import("../../src/api-types.ts").KnowledgePage>(
+      "/api/v1/knowledge/records?" + new URLSearchParams({ enrollment, ...(item && { item }), ...(before && { before }) }),
+    ),
+  changeKnowledgeRecord: (data: {
+    action: "submit" | "correct" | "delete";
+    enrollment: string;
+    id: string;
+    item: string;
+    predecessor: string | null;
+    body?: string;
+    grounds?: string;
+  }) => post<{ ok: true }>("/api/v1/knowledge/records", data),
+  knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
+  changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
+    post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
   sessions: () => get<Session[]>("/api/sessions"),
   session: async (key: string, signal: AbortSignal): Promise<Session | null> => {
     const res = await fetch(`/api/sessions/${encodeURIComponent(key)}`, { signal, headers: authHeaders() });

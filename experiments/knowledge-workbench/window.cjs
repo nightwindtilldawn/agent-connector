@@ -1,0 +1,80 @@
+const { app, BrowserWindow } = require("electron");
+
+app.setPath("userData", process.env.KNOWLEDGE_PREVIEW_PROFILE);
+app
+  .whenReady()
+  .then(async () => {
+    const w = new BrowserWindow({ show: false, width: 1080, height: 800, webPreferences: { backgroundThrottling: false } });
+    await w.loadURL(process.env.KNOWLEDGE_PREVIEW_URL);
+    const run = (code) => w.webContents.executeJavaScript(code);
+    const wait = async (code) => {
+      for (let i = 0; i < 60; i++) {
+        if (await run("Boolean(" + code + ")")) return;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      throw Error(
+        "UI check timed out: " + code + " " + (await run("Array.from(document.querySelectorAll('#settings-panel button'),e=>e.textContent).join(',')")),
+      );
+    };
+    const button = (name) => `Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim()===${JSON.stringify(name)})`;
+    async function click(query) {
+      await wait(query + " && !(" + query + ").disabled");
+      await run("(" + query + ").click()");
+    }
+    const input = async (selector, value, type = "HTMLTextAreaElement") =>
+      run(
+        `(()=>{const el=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(${type}.prototype,'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))})()`,
+      );
+    await click("document.querySelector('[aria-label=Settings]')");
+    await click("document.querySelector('#settings-tab-knowledge')");
+    await wait("document.querySelector('#settings-panel select')?.options.length===2");
+    await run(
+      "const box=document.querySelector('#settings-panel select');box.value=box.options[1].value;box.dispatchEvent(new Event('change',{bubbles:true}));void 0;",
+    );
+    await click(button("Enroll project"));
+    await wait("!!document.querySelector('.owner-records textarea')");
+    await input(".owner-records textarea", "Synthetic control observation");
+    await click(button("Save submission"));
+    await wait("document.querySelector('.owner-records select')?.options.length===2");
+    await run(
+      "const records=document.querySelector('.owner-records select');records.value=records.options[1].value;records.dispatchEvent(new Event('change',{bubbles:true}));",
+    );
+    await input(".owner-records textarea", "Revised synthetic observation");
+    await input(".owner-records input", "Synthetic criterion changed", "HTMLInputElement");
+    await run(`const realFetch = window.fetch.bind(window);
+      window.failedRead = "/api/v1/knowledge/records";
+      window.fetch = (url, options) => window.failedRead && String(url).startsWith(window.failedRead) && !options?.method
+        ? Promise.resolve(new Response("", {status:503})) : realFetch(url, options);
+      void 0;`);
+    await wait("document.querySelector('.owner-records [role=alert]') && (" + button("Apply correction") + ").disabled");
+    await wait("document.querySelector('.owner-records textarea').value === 'Revised synthetic observation' && document.querySelector('.owner-records input').value === 'Synthetic criterion changed'");
+    await run("window.failedRead = ''; (" + button("Refresh latest") + ").click()");
+    await wait("!(" + button("Apply correction") + ").disabled");
+    await run("window.failedRead = '/api/v1/knowledge/enrollment'");
+    await wait("document.querySelector('.owner-records')?.closest('[hidden]')");
+    await run("window.failedRead = ''");
+    await wait("document.querySelector('.owner-records') && !document.querySelector('.owner-records').closest('[hidden]')");
+    await wait("document.querySelector('.owner-records textarea').value === 'Revised synthetic observation' && document.querySelector('.owner-records input').value === 'Synthetic criterion changed'");
+    await run("window.fetch = realFetch; void 0;");
+    await click(button("Apply correction"));
+    await wait("document.querySelector('.owner-records select')?.options[1]?.text==='Revised synthetic observation'");
+    await run("const refreshedRecords=document.querySelector('.owner-records select');refreshedRecords.value=refreshedRecords.options[1].value;refreshedRecords.dispatchEvent(new Event('change',{bubbles:true}));");
+    await wait("document.querySelector('.owner-records summary')?.textContent.includes('2 shown')");
+    await click(button("Withdraw enrollment"));
+    await click(button("Cancel"));
+    await wait("!!document.querySelector('.owner-records')");
+    await click(button("Withdraw enrollment"));
+    await click(button("Withdraw access"));
+    await wait("!document.querySelector('.owner-records')");
+    await click(button("Delete retained revisions"));
+    await click(button("Delete retained text"));
+    await wait("!Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Delete retained revisions')");
+    console.log("Electron workbench passed enrollment, submission, correction, revision history, withdrawal and retained-content deletion.");
+  })
+  .then(
+    () => app.exit(0),
+    (e) => {
+      console.error(e);
+      app.exit(1);
+    },
+  );
