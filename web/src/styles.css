@@ -527,13 +527,13 @@ button.link:disabled { color: var(--muted); cursor: default; }
 /* One ring. Its drawing is the same for every provider (ring.ts RING: diameter, stroke, mark); the button
    around it is the bar's 28px target, square when there's no percentage beside it. */
 .ring { position: relative; display: inline-flex; flex: none; }
-.ring-hit { display: inline-flex; align-items: center; gap: 5px; padding: 0 1px; }
-.ring-hit:has(.ring-value) { padding-right: 6px; }
+/* Every indicator is the same group: mark-and-ring, a fixed 5px, then its percentage; the same padding for all. */
+.ring-hit { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px 0 1px; }
 .ring-art { position: relative; display: inline-grid; place-items: center; flex: none; }
 .ring-art svg { position: absolute; inset: 0; overflow: visible; }
 .ring-track { fill: none; stroke: var(--color-bg-pressed); }
 .ring-fill { fill: none; stroke-linecap: butt; transition: stroke-dasharray 300ms ease; }
-/* A limit: the accent while ordinary, warning from 70% and danger from 90% (the strip's levels, activity.ts limitLevel). */
+/* What remains: the accent while ordinary, warning at 30% or less remaining and danger at 10% or less (the strip's levels: 70% and 90% used, activity.ts limitLevel). */
 .ring-fill.low { stroke: var(--color-accent-fill); }
 .ring-fill.mid { stroke: var(--color-warning-fg); }
 .ring-fill.high { stroke: var(--color-danger-fg); }
@@ -542,10 +542,12 @@ button.link:disabled { color: var(--muted); cursor: default; }
 /* Nothing to measure against, or the chosen currency isn't reported now: a dashed, empty ring of the same width. */
 .ring-track.unknown { stroke: var(--color-border-control); stroke-dasharray: 2 2.5; }
 @media (prefers-reduced-motion: reduce) { .ring-fill { transition: none; } }
-/* The percentage: as wide at 5% as at 100% (an invisible "100%" holds the room), so updates never move the bar. */
+/* The remaining percentage, or "—": as wide as "100%" (an invisible "100%" holds the room), so updates never move the bar. */
 .ring-value { display: inline-grid; font-size: 12px; line-height: 16px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--color-fg-primary); text-align: start; }
 .ring-value > * { grid-area: 1 / 1; }
 .ring-value-room { visibility: hidden; }
+/* Nothing measured: a neutral "—", like its dashed ring. */
+.ring-value.none { color: var(--color-fg-secondary); }
 .ring-value.mid { color: var(--color-warning-fg); }
 .ring-value.high { color: var(--color-danger-fg); }
 
@@ -730,6 +732,7 @@ button.link:disabled { color: var(--muted); cursor: default; }
 .ring-popover .meter .mid { background: var(--color-warning-fg); }
 .ring-popover .meter .high { background: var(--color-danger-fg); }
 .ring-popover .hc-limit-head span, .ring-popover .hc-limit.part .hc-limit-head span { color: var(--color-fg-secondary); }
+.ring-popover .hc-limit-head .bp-tag { margin-left: 6px; }
 .ring-popover .hc-limit-head strong, .ring-popover .hc-limit-head strong.low { color: var(--color-fg-primary); }
 .ring-popover .hc-limit-head strong.mid { color: var(--color-warning-fg); }
 .ring-popover .hc-limit-head strong.high { color: var(--color-danger-fg); }

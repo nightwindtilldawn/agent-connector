@@ -1,7 +1,8 @@
 // The top bar: the app's name with Messages, Statistics and Settings beside it, one
-// usage ring per agent (its mark inside a ring that fills with its most-used limit,
-// or with its balance against that currency's reference: no amount in the bar; how
-// a ring is drawn and summarized is ring.ts), and on the right only what needs the user: requests waiting,
+// usage indicator per agent (its mark inside a ring, then a percentage: what's
+// remaining of its most limiting plan limit or prepaid balance, or "—" when
+// nothing is measured; no amount in the bar; ring.ts decides what's shown), and
+// on the right only what needs the user: requests waiting,
 // approvals that stopped working, limits nearly spent. The bar is read-only:
 // no text cursor or selection; only its real buttons act.
 //
@@ -15,7 +16,7 @@ import { limitLevel, resetsIn } from "./activity.ts";
 import { AGENTS, api, formatTokens, timeAgo, type FxRates, type Hooks, type QuotaReading, type QuotaWindow, type Summary } from "./api.ts";
 import { convertDays, convertOn, currenciesOf, dayOf, formatMoney, rateDay, spendingByCurrency, toolbarBalance } from "./money.ts";
 import { setMoneyPrefs, useMoneyPrefs } from "./moneyPrefs.ts";
-import { arcOf, fullest, RING, RING_RADIUS, ringOf, ringReadings, ringSummary, worstLevel } from "./ring.ts";
+import { arcOf, percentText, remainingOf, RING, RING_RADIUS, ringOf, ringPercent, ringReadings, ringSummary, worstLevel } from "./ring.ts";
 import { fitCount, useTitleBar } from "./titlebar.ts";
 import type { WaitingRow } from "./waiting.ts";
 
@@ -35,23 +36,29 @@ const CLOSE_MS = 120;
 
 // ---- The details popover (click) ----
 
-function Meter({ w }: { w: QuotaWindow }) {
-  const pct = Math.min(100, Math.max(0, w.usedPercent));
+/** One plan limit in the details: what's remaining (as the ring shows it), with what's used and the reset beneath. */
+function Meter({ w, inRing }: { w: QuotaWindow; inRing: boolean }) {
+  const used = Math.min(100, Math.max(0, w.usedPercent));
+  const left = remainingOf(w);
   const part = w.id.startsWith("product:");
   return (
     <div className={`hc-limit ${part ? "part" : ""}`}>
       <div className="hc-limit-head">
-        <span>{part ? `of which ${w.name.replace(/^of which /i, "")}` : w.name}</span>
-        <strong className={part ? undefined : limitLevel(pct)}>{part ? `${Math.round(pct)}%` : `${Math.round(pct)}% used`}</strong>
+        <span>
+          {part ? `of which ${w.name.replace(/^of which /i, "")}` : w.name}
+          {inRing && <span className="bp-tag">In ring</span>}
+        </span>
+        {/* A product's share of the total is a share of use, not a limit of its own. */}
+        <strong className={part ? undefined : limitLevel(used)}>{part ? `${Math.round(used)}% of use` : `${percentText(left)} remaining`}</strong>
       </div>
       {!part && (
         <div className="meter" aria-hidden="true">
-          <span className={limitLevel(pct)} style={{ width: `${pct}%` }} />
+          <span className={limitLevel(used)} style={{ width: `${left}%` }} />
         </div>
       )}
-      {w.resetAt && !part && (
-        <div className="hc-muted" title={new Date(w.resetAt).toLocaleString()}>
-          Resets {resetsIn(w.resetAt)}
+      {!part && (
+        <div className="hc-muted" title={w.resetAt ? new Date(w.resetAt).toLocaleString() : undefined}>
+          {Math.round(used)}% used{w.resetAt ? ` · resets ${resetsIn(w.resetAt)}` : ""}
         </div>
       )}
     </div>
@@ -140,6 +147,7 @@ function BalancePopover({
   const today = dayOf(Date.now());
   const target = prefs.to ?? toolbar?.currency ?? currencies[0];
   const legend = ringSummary(q).legend;
+  const ring = ringOf(q);
 
   // Rates only when the user asked for conversion; a failure leaves every native amount as it is.
   useEffect(() => {
@@ -190,7 +198,7 @@ function BalancePopover({
             <span className="bp-title">Plan limits</span>
           </div>
           {q.windows.map((w) => (
-            <Meter key={w.id} w={w} />
+            <Meter key={w.id} w={w} inRing={ring.kind === "limit" && ring.window.id === w.id} />
           ))}
         </section>
       )}
@@ -449,7 +457,8 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
   const mid = RING.size / 2;
   const circumference = 2 * Math.PI * RING_RADIUS;
   const arc = arcOf(state);
-  const measured = state.kind === "limit" || (state.kind === "balance" && state.percent !== null);
+  const measured = state.kind !== "unmeasured";
+  const tone = state.kind === "limit" ? state.level : state.kind === "balance" ? "balance" : "none";
   return (
     <span
       ref={wrap}
@@ -488,7 +497,7 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
                 cy={mid}
                 r={RING_RADIUS}
                 strokeWidth={RING.stroke}
-                className={`ring-fill ${state.kind === "limit" ? state.level : "balance"}`}
+                className={`ring-fill ${tone}`}
                 strokeDasharray={`${arc} ${circumference}`}
                 // From 12 o'clock, clockwise.
                 transform={`rotate(-90 ${mid} ${mid})`}
@@ -497,13 +506,11 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
           </svg>
           <AgentLogo agent={info.mark} size={RING.mark} label={info.name} />
         </span>
-        {/* A limit keeps its percentage, as wide at 5% as at 100%; a balance stays in the tooltip and details. */}
-        {state.kind === "limit" && (
-          <span className={`ring-value ${state.level}`} aria-hidden="true">
-            <span className="ring-value-room">100%</span>
-            <span>{Math.round(state.percent)}%</span>
-          </span>
-        )}
+        {/* What's remaining, or "—": every indicator has one, as wide at "—" as at "100%". Amounts stay in the tooltip and details. */}
+        <span className={`ring-value ${tone}`} aria-hidden="true">
+          <span className="ring-value-room">100%</span>
+          <span>{ringPercent(state)}</span>
+        </span>
       </button>
       <span id={tipId} role="tooltip" className={`ring-tip align-${align}${up ? " up" : ""}`} hidden={!tip || open}>
         <strong className="ring-tip-head">
@@ -619,7 +626,7 @@ function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | nul
   const near = rest
     .map((q) => ({ q, s: ringOf(q) }))
     .filter(({ s }) => s.kind === "limit" && s.level !== "low")
-    .map(({ q, s }) => `${nameOf(q)} ${s.kind === "limit" ? Math.round(s.percent) : 0}% used`);
+    .map(({ q, s }) => `${nameOf(q)} ${ringPercent(s)} remaining`);
   const label = `${rest.length} more plan limits: ${rest.map(nameOf).join(", ")}${near.length ? `. Near the limit: ${near.join(", ")}` : ""}`;
   return (
     <span className="rings-more" ref={wrap}>
@@ -795,7 +802,8 @@ export function TopBar({
   // A fixed order, whatever order the readings arrive in, so a ring never trades places or slots under "+N".
   const shown = ringReadings(quotas);
   // Limits nearly spent: worth a look before work stops.
-  const nearly = shown.filter((q) => limitLevel(fullest(q)?.usedPercent ?? 0) === "high");
+  // Limits nearly spent (10% or less remaining): their rings show it; screen readers hear it here.
+  const nearly = shown.map((q) => ({ q, s: ringOf(q) })).filter(({ s }) => s.kind === "limit" && s.level === "high");
   const HOOK_NAMES = { claude: "Claude Code", codex: "Codex" } as const;
   // Settings that can't be read are an error (danger); an update or trust to give is something to do (warning).
   const hookTrouble: { text: string; severity: Severity } | null =
@@ -859,7 +867,7 @@ export function TopBar({
           screen readers still hear it. */}
       <div className="topbar-attention">
         <span className="sr-only" aria-live="polite">
-          {nearly.map((q) => `${READING[q.agent]?.name ?? q.agent}: ${Math.round(fullest(q)!.usedPercent)}% used.`).join(" ")}
+          {nearly.map(({ q, s }) => `${READING[q.agent]?.name ?? q.agent}: ${ringPercent(s)} remaining.`).join(" ")}
         </span>
         {hookTrouble && (
           <button type="button" className={`attention ${hookTrouble.severity}`} onClick={() => onOpenSettings("agents")}>
