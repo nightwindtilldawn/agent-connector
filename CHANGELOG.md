@@ -14,7 +14,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Added
 
 - The session inspector opens on **Plan** and shows native run checklists, their reported progress, revisions and linked conversation events. **Details** keeps session information, token usage and quota readings.
-- **Pull replies** (`docs/pull-replies-design.md`). An agent that waits inside its turn for an answer no longer
+- **Pull replies** (`docs/pull-replies-design.md`; reviewed by Claude and Codex, checked live Codex → Claude Code
+  and Claude Code → Claude Code, merged in PR #50, 2026-12-04). An agent that waits inside its turn for an answer no longer
   waits for nothing: Claude Code and Codex take an Agent Connector message only as their next prompt, once the
   turn is over, so an answer was queued behind the very turn waiting for it. A request sent with
   `reply_delivery: "pull"` has its answers wait as **Waiting for pickup** while the requesting session's turn
