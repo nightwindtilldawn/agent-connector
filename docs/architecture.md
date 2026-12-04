@@ -60,7 +60,7 @@ Architectural boundaries, not directories or services: an area gets its own modu
 
 | Area | Owns | Exists today in | Stage |
 |---|---|---|---|
-| **Experience** | workbench, waiting strip and tray, Statistics, Settings, future collaboration visualization | `web/`, `app/` | 1–6 |
+| **Experience** | workbench, waiting strip and tray, Statistics, Messages, Settings, future collaboration visualization | `web/`, `app/` | 1–7 |
 | **Messaging** | messages, exchanges, delivery, the message lifecycle | `src/messaging/` (journal, messenger, framing) | 7 |
 | **Shared Memory** | knowledge, evidence, provenance, retrieval, verification, memory lifecycle | — | 8 |
 | **Dreaming** | memory maintenance: deterministic upkeep, optional AI-assisted reconciliation | — | 8 (8B–8C) |

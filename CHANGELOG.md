@@ -41,7 +41,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **The later stages** (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in `docs/roadmap.md`,
   with the architecture in `docs/architecture.md` (including the Unified Shared Context direction).
 
-## [0.5.0] - 2026-12-04 (release candidate)
+## [0.5.0] - 2026-12-04
 
 Claude Code and Codex sessions can exchange permission-checked messages across harnesses. Messaging is off by default. The workbench shows approvals, linked replies, exchange limits and runtime delivery evidence. A delivery receipt records what the receiving runtime observed.
 
