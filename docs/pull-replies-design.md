@@ -229,3 +229,25 @@ Live (disposable sessions only, never an ongoing one):
 - **L2 Claude Code requester:** the mirror; the plugin's `prompts/` folder never gets the reply.
 - **L3 Turn ends first:** the requester ends its turn before the reply; the reply arrives once, natively, and
   `get_replies` afterwards reports it as native.
+
+### Live results (2026-12-04)
+
+Run against this branch's engine on its own data folder and ports (4391/4392), with a disposable git repository as
+the project and only disposable sessions: `codex exec` threads, and headless Claude Code sessions (`claude -p`
+with stream-json input, the plugin from a copy pointed at the test data folder, the relay given by `--mcp-config`).
+No ongoing session, and not the user's engine, was messaged, changed or purged.
+
+- **L1 passed.** Codex `01a2406c` sent `m-cabbe81a5504` (pull) to Claude Code `bb12dc6b`. The reply `m-5af789d02338`
+  was accepted at 04:40:06 as `retrievable` (Codex mid-turn), and Codex's `get_replies` handed it over at
+  04:40:25 within the same turn. No native delivery happened (audit: `send`, `retrieve`, then `retrieve-again` on
+  Codex's later checks).
+- **L2 passed.** Claude Code `8b56f701` sent `m-eefc3f5a1da7` (pull). Its first `get_replies` found nothing. The
+  reply `m-e0b15aa12974` was `retrievable` 4 s later, and the second check retrieved it. It never arrived as a
+  prompt afterwards.
+- **L3 passed.** Claude Code `380ece91` sent `m-1c6728685bba` (pull) and ended its turn. The reply `m-3925dffc192c`
+  was claimed natively at once (audit `deliver`, "native fallback: the requester isn't mid-turn"). It arrived
+  once, as the session's next message, and became `observed`.
+- Seen along the way, outside this change: a brand-new Codex thread's first one or two calls answer "No such Codex
+  thread" until the engine has read its new rollout (a retry works). Running `codex exec` for tests also needs
+  `AGENT_CONNECTOR_DATA` in Codex's own environment, so that the user's permission hook doesn't route to the
+  user's engine, and needs `mcp_servers.agent_connector.env` for the relay.
