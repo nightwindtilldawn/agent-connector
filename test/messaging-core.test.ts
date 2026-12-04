@@ -1049,3 +1049,17 @@ test("subordinate sessions: at the final check, a recipient is refused or unavai
   assert.equal(nope.state, "denied");
   assert.notEqual(nope.unavailable, true);
 });
+
+test('subordinate sessions: releasing a held message to an id its agent refuses is denied, not "try again"', async () => {
+  const owners: Record<string, string | Unavailable> = {};
+  const t = setup({ firstContactApproval: true }, [], owners);
+  const held = await t.send(A1, toB2, "hi");
+  assert.equal(held.state, "held");
+  // The recipient is gone from its agent, and its place isn't known either: its agent's refusal is the answer.
+  owners["beta:b2"] = NOT_KNOWN;
+  t.beta.integration.sessions = fakeAgent("beta", { b1: P2 }).integration.sessions;
+  const released = await t.messenger.approve(held.id!);
+  assert.equal(released.state, "denied");
+  assert.notEqual(released.unavailable, true);
+  assert.equal(t.beta.dispatched.length, 0);
+});

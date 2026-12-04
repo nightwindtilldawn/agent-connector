@@ -166,10 +166,12 @@ export const MIGRATIONS: Migration[] = [
     version: 8,
     description: "Session hierarchy: whether a session's log has said if it's subordinate",
     up(db) {
+      // 1 once the agent's log has said whether the session is subordinate (only some agents say:
+      // Agent.reportsOwnership). Until then messaging treats it as not classified (src/session-hierarchy.ts).
+      // A development ledger may have it already (an earlier commit of this branch added it under 7).
+      const columns = db.prepare("PRAGMA table_info(sessions)").all() as { name: string }[];
+      if (!columns.some((c) => c.name === "classified")) db.exec("ALTER TABLE sessions ADD COLUMN classified INTEGER NOT NULL DEFAULT 0");
       db.exec(`
-        -- 1 once the agent's log has said whether the session is subordinate (only some agents say:
-        -- Agent.reportsOwnership). Until then messaging treats it as not classified (src/session-hierarchy.ts).
-        ALTER TABLE sessions ADD COLUMN classified INTEGER NOT NULL DEFAULT 0;
         -- Codex says it in each rollout's first line: read them again. The first poll after upgrading reads every
         -- Codex rollout (archived ones too) before the engine answers requests; nothing is counted twice.
         UPDATE files SET offset = 0, size = 0, mtime = 0, state = '{}' WHERE agent = 'codex';
