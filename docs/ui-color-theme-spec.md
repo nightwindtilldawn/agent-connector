@@ -6,9 +6,12 @@ This document defines the shared color contract for Agent Connector. It applies 
 
 > **Implementation status:** the tokens in §2 are defined once per theme in `web/src/styles.css` (in the existing
 > `:root` / `data-theme` / `prefers-color-scheme` blocks) and checked by `test/theme-contrast.test.ts`.
-> **Settings** uses them, and so do the toolbar rings' tooltip and details and the balance ring (`accent-fill` on
-> the ring, no warning colors, since money has no defined threshold). The other screens still use the older
-> variables and move over separately.
+> **Settings** uses them, and so does the top bar: its buttons, rings, percentages, attention chips, tooltips and
+> details. An ordinary limit and a balance draw in `accent-fill` with an `fg-primary` percentage; `warning-fg` and
+> `danger-fg` appear only from the limit levels the strip already defines (70% and 90%); money has no threshold, so a
+> balance never turns to a warning color. The bar's surface is still `--panel`, shared with the sidebar and the
+> Windows caption buttons, and moves to `bg-sidebar` with them. The other screens still use the older variables and
+> move over separately.
 
 ## 1. Design principles
 

@@ -63,6 +63,29 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Balance history and exchange rates are saved crash-safely** (`balances.json`, `fx-rates.json`): written
   whole to a temporary file, flushed, then renamed. A file that can't be read is moved aside, not overwritten,
   and a failed save keeps the old file and is shown in the ring details.
+- **Top bar polish** (presentation only; billing, balance references, exchange rates and local-agent readings
+  are unchanged). The bar keeps its layout: name and navigation, rings, empty space that moves the window, and
+  Windows' controls. Its colours are now the spec's tokens (`docs/ui-color-theme-spec.md`).
+  - **Colours:** an ordinary percentage is neutral text and its arc the accent. Warning and danger colours
+    appear only at the levels the strip already uses (70% and 90%), not green, amber and red at every value.
+  - **Ring geometry:** every provider's ring is drawn the same way (`web/src/ring.ts`): 26px, a 2.5px stroke
+    on a neutral track, starting at 12 o'clock, with a 14px mark. A ring at 0% draws no dot. A dashed ring keeps
+    the same width.
+  - **Stable layout:** a percentage keeps the width of "100%", so changing numbers no longer shift the rings or
+    move them under "+N".
+  - **Controls and states:** every control in the bar is one 28px target, vertically centred. Hover is a
+    neutral background. Pressed and open use the pressed background. A view that's on (Messages, Statistics)
+    uses the selected one. Keyboard focus is a separate outline. Opening a ring's details no longer changes the
+    ring itself.
+  - **Tooltip:** each ring's tooltip lists every metric with its direction (used or left), currency and reset,
+    when it was checked, whether the numbers are older, and what the ring stands for. The details show the
+    same note and say "% used" for each limit.
+  - **Order:** rings keep a fixed order, in the bar and under "+N", whatever order the readings arrive in.
+  - **Tests:** contrast tests now cover the bar's own surface, and `test/ring.test.ts` covers ordering, fill,
+    and summaries.
+  - **Checked in Electron** with Windows' title bar overlay, in light and dark, at 100%, 125%, 150% and 200%
+    scaling, while resizing, as numbers update, with the keyboard, and with Windows' hit tests for dragging and
+    the caption buttons.
 
 ### Planned
 

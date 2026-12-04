@@ -1,6 +1,7 @@
-// The top bar: the app's name with Settings beside it, one usage ring per
-// agent (its mark inside a ring that fills with its most-used limit, or with
-// its balance against that currency's reference: no amount in the bar), and on the right only what needs the user: requests waiting,
+// The top bar: the app's name with Messages, Statistics and Settings beside it, one
+// usage ring per agent (its mark inside a ring that fills with its most-used limit,
+// or with its balance against that currency's reference: no amount in the bar; how
+// a ring is drawn and summarized is ring.ts), and on the right only what needs the user: requests waiting,
 // approvals that stopped working, limits nearly spent. The bar is read-only:
 // no text cursor or selection; only its real buttons act.
 //
@@ -10,10 +11,11 @@
 // go under "+N"; the buttons and what needs the user always stay.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { limitLevel, resetsIn } from "./activity.ts";
 import { AGENTS, api, formatTokens, timeAgo, type FxRates, type Hooks, type QuotaReading, type QuotaWindow, type Summary } from "./api.ts";
-import { resetsIn } from "./Limits.tsx";
 import { convertDays, convertOn, currenciesOf, dayOf, formatMoney, rateDay, spendingByCurrency, toolbarBalance } from "./money.ts";
 import { setMoneyPrefs, useMoneyPrefs } from "./moneyPrefs.ts";
+import { arcOf, fullest, RING, RING_RADIUS, ringOf, ringReadings, ringSummary } from "./ring.ts";
 import { fitCount, useTitleBar } from "./titlebar.ts";
 
 /** What a reading is called, and whose mark it wears. */
@@ -25,12 +27,6 @@ const READING: Record<string, { name: string; mark: string; tokensOf?: string }>
   deepseek: { name: "DeepSeek Harness", mark: "deepseek", tokensOf: "deepseek" },
   antigravity: { name: "Antigravity", mark: "antigravity", tokensOf: "antigravity" },
 };
-const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek", "antigravity"];
-
-const level = (p: number) => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
-/** The window that matters most: the fullest one (a product's share of a total doesn't count). */
-const fullest = (q: QuotaReading): QuotaWindow | undefined =>
-  q.windows.filter((w) => !w.id.startsWith("product:")).sort((a, b) => b.usedPercent - a.usedPercent)[0];
 
 /** How long the pointer rests before the card opens, and how long it may wander off before it closes. */
 const OPEN_MS = 250;
@@ -45,11 +41,11 @@ function Meter({ w }: { w: QuotaWindow }) {
     <div className={`hc-limit ${part ? "part" : ""}`}>
       <div className="hc-limit-head">
         <span>{part ? `of which ${w.name.replace(/^of which /i, "")}` : w.name}</span>
-        <strong className={level(pct)}>{Math.round(pct)}%</strong>
+        <strong className={part ? undefined : limitLevel(pct)}>{part ? `${Math.round(pct)}%` : `${Math.round(pct)}% used`}</strong>
       </div>
       {!part && (
         <div className="meter" aria-hidden="true">
-          <span className={level(pct)} style={{ width: `${pct}%` }} />
+          <span className={limitLevel(pct)} style={{ width: `${pct}%` }} />
         </div>
       )}
       {w.resetAt && !part && (
@@ -142,6 +138,7 @@ function BalancePopover({
   const spending = spendingByCurrency(q.decreases ?? []);
   const today = dayOf(Date.now());
   const target = prefs.to ?? toolbar?.currency ?? currencies[0];
+  const legend = ringSummary(q).legend;
 
   // Rates only when the user asked for conversion; a failure leaves every native amount as it is.
   useEffect(() => {
@@ -184,12 +181,17 @@ function BalancePopover({
         </button>
       </div>
 
+      <p className="bp-note ring-legend">{legend}</p>
+
       {q.windows.length > 0 && (
-        <div className="hc-section">
+        <section className="hc-section" aria-label="Plan limits">
+          <div className="bp-currency-head">
+            <span className="bp-title">Plan limits</span>
+          </div>
           {q.windows.map((w) => (
             <Meter key={w.id} w={w} />
           ))}
-        </div>
+        </section>
       )}
 
       {rows.length > 0 && (
@@ -386,28 +388,8 @@ function BalancePopover({
 
 // ---- One ring ----
 
-/** The one-line summary the tooltip shows, and screen readers hear as the ring's description. */
-function summaryOf(q: QuotaReading, top: QuotaWindow | undefined): string[] {
-  const lines: string[] = [];
-  if (top) lines.push(`${top.name}: ${Math.round(top.usedPercent)}% used${top.resetAt ? `, resets ${resetsIn(top.resetAt)}` : ""}`);
-  const t = toolbarBalance(q);
-  if (t) {
-    lines.push(
-      t.missing
-        ? `${t.currency}: no balance reported now`
-        : `${t.currency}: ${formatMoney(t.amount, t.currency)} left${t.ratio === null ? "" : ` · ${Math.round(t.ratio * 100)}% of reference`}`,
-    );
-    const others = currenciesOf(q).filter((c) => c !== t.currency).length;
-    if (others) lines.push(`${others} more ${others === 1 ? "currency" : "currencies"}`);
-  }
-  if (q.error) lines.push("Showing older numbers");
-  return lines;
-}
-
 function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
   const info = READING[q.agent] ?? { name: AGENTS[q.agent]?.name ?? q.agent, mark: q.agent };
-  const top = fullest(q);
-  const money = top ? null : toolbarBalance(q);
   const used = info.tokensOf ? today?.byAgent.find((a) => a.agent === info.tokensOf)?.total : undefined;
   const plan = q.account?.plan && !info.name.startsWith(q.account.plan) ? q.account.plan : undefined;
 
@@ -460,12 +442,13 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
     setUp(r.bottom + card.offsetHeight + 12 > window.innerHeight && r.top - card.offsetHeight - 12 > 0);
   }, [tip, open]);
 
-  const size = 30;
-  const radius = 13;
-  const c = 2 * Math.PI * radius;
-  const pct = top ? Math.min(100, Math.max(0, top.usedPercent)) : money?.ratio != null ? money.ratio * 100 : 0;
-  const drawn = !!top || !!money;
-  const lines = summaryOf(q, top);
+  // Every provider's ring is drawn the same way (ring.ts RING): only what fills it differs.
+  const state = ringOf(q);
+  const { rows, legend } = ringSummary(q);
+  const mid = RING.size / 2;
+  const circumference = 2 * Math.PI * RING_RADIUS;
+  const arc = arcOf(state);
+  const measured = state.kind === "limit" || (state.kind === "balance" && state.percent !== null);
   return (
     <span
       ref={wrap}
@@ -495,36 +478,46 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
           setOpen(!open);
         }}
       >
-        <span className="ring-art" style={{ width: size, height: size }}>
-          {drawn && (
-            <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
-              <circle cx={size / 2} cy={size / 2} r={radius} className={`ring-track${money && (money.missing || money.ratio === null) ? " unknown" : ""}`} />
-              {(top || (money && money.ratio !== null)) && (
-                <circle
-                  cx={size / 2}
-                  cy={size / 2}
-                  r={radius}
-                  className={`ring-fill ${top ? level(pct) : "balance"}`}
-                  strokeDasharray={`${(pct / 100) * c} ${c}`}
-                  transform={`rotate(-90 ${size / 2} ${size / 2})`}
-                />
-              )}
-            </svg>
-          )}
-          <AgentLogo agent={info.mark} size={drawn ? 16 : 20} label={info.name} />
+        <span className="ring-art" style={{ width: RING.size, height: RING.size }}>
+          <svg width={RING.size} height={RING.size} viewBox={`0 0 ${RING.size} ${RING.size}`} aria-hidden="true">
+            <circle cx={mid} cy={mid} r={RING_RADIUS} strokeWidth={RING.stroke} className={`ring-track${measured ? "" : " unknown"}`} />
+            {arc > 0 && (
+              <circle
+                cx={mid}
+                cy={mid}
+                r={RING_RADIUS}
+                strokeWidth={RING.stroke}
+                className={`ring-fill ${state.kind === "limit" ? state.level : "balance"}`}
+                strokeDasharray={`${arc} ${circumference}`}
+                // From 12 o'clock, clockwise.
+                transform={`rotate(-90 ${mid} ${mid})`}
+              />
+            )}
+          </svg>
+          <AgentLogo agent={info.mark} size={RING.mark} label={info.name} />
         </span>
-        {/* Usage windows keep their percentage; a balance stays in the tooltip and details. */}
-        {top && (
-          <span className={`ring-value ${level(pct)}`} aria-hidden="true">
-            {Math.round(pct)}%
+        {/* A limit keeps its percentage, as wide at 5% as at 100%; a balance stays in the tooltip and details. */}
+        {state.kind === "limit" && (
+          <span className={`ring-value ${state.level}`} aria-hidden="true">
+            <span className="ring-value-room">100%</span>
+            <span>{Math.round(state.percent)}%</span>
           </span>
         )}
       </button>
       <span id={tipId} role="tooltip" className={`ring-tip align-${align}${up ? " up" : ""}`} hidden={!tip || open}>
-        <strong>{info.name}</strong>
-        {lines.map((l) => (
-          <span key={l}>{l}</span>
-        ))}
+        <strong className="ring-tip-head">
+          {info.name}
+          {plan && <span className="ring-tip-plan"> · {plan}</span>}
+        </strong>
+        <span className="ring-tip-rows">
+          {rows.map((r) => (
+            <span key={r.label} className="ring-tip-row">
+              <span className="ring-tip-label">{r.label}</span>
+              <span className="ring-tip-value">{r.value}</span>
+            </span>
+          ))}
+        </span>
+        <span className="ring-tip-legend">{legend}</span>
         <span className="ring-tip-hint">Click or press Enter for details</span>
       </span>
       {open && (
@@ -683,11 +676,10 @@ export function TopBar({
 }) {
   // In the app this bar is the window's title bar (titlebar.ts): Windows' controls sit at its right end.
   const titleBar = useTitleBar();
-  const shown = quotas
-    .filter((q) => q.windows.length || q.balances?.length || q.pools?.length)
-    .sort((a, b) => (ORDER.indexOf(a.agent) + 1 || 99) - (ORDER.indexOf(b.agent) + 1 || 99));
+  // A fixed order, whatever order the readings arrive in, so a ring never trades places or slots under "+N".
+  const shown = ringReadings(quotas);
   // Limits nearly spent: worth a look before work stops.
-  const nearly = shown.filter((q) => (fullest(q)?.usedPercent ?? 0) >= 90);
+  const nearly = shown.filter((q) => limitLevel(fullest(q)?.usedPercent ?? 0) === "high");
   const HOOK_NAMES = { claude: "Claude Code", codex: "Codex" } as const;
   const hookTrouble =
     (Object.keys(HOOK_NAMES) as Array<keyof typeof HOOK_NAMES>)
