@@ -1,6 +1,7 @@
 // Plan limits: how much of each agent's usage windows is spent and when they
 // reset. A compact meter for the top bar, and the full panel.
 import { useState } from "react";
+import { resetsIn } from "./activity.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, timeAgo, type QuotaReading, type QuotaWindow } from "./api.ts";
 import { formatMoney, shownBalances, toolbarBalance } from "./money.ts";
@@ -19,16 +20,8 @@ const quotaShort = (agent: string) => QUOTA_NAMES[agent]?.short ?? AGENTS[agent]
 
 const level = (p: number) => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
 
-/** "in 2h 5m", "in 3d 4h". */
-export function resetsIn(at: number | null): string {
-  if (!at) return "";
-  const s = Math.max(0, Math.round((at - Date.now()) / 1000));
-  if (s < 60) return "any moment";
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return "in " + (d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`);
-}
+// resetsIn lives in activity.ts (plain, tested with Node); kept importable from here.
+export { resetsIn };
 
 function Bar({ w, inspector }: { w: QuotaWindow; inspector: boolean }) {
   const used = Math.round(w.usedPercent);

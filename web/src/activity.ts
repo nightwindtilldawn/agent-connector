@@ -39,6 +39,17 @@ export const MAX_WORKING_ROWS = 3;
 export type LimitLevel = "low" | "mid" | "high";
 export const limitLevel = (p: number): LimitLevel => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
 
+/** "in 2h 5m", "in 3d 4h". */
+export function resetsIn(at: number | null): string {
+  if (!at) return "";
+  const s = Math.max(0, Math.round((at - Date.now()) / 1000));
+  if (s < 60) return "any moment";
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return "in " + (d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`);
+}
+
 export interface LimitItem {
   agent: string;
   /** The window's short name: "5h", "Week". */

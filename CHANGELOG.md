@@ -63,6 +63,51 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Balance history and exchange rates are saved crash-safely** (`balances.json`, `fx-rates.json`): written
   whole to a temporary file, flushed, then renamed. A file that can't be read is moved aside, not overwritten,
   and a failed save keeps the old file and is shown in the ring details.
+- **Top bar polish** (presentation only; billing, balance references, exchange rates and local-agent readings
+  are unchanged). The bar keeps its layout: name and navigation, rings, empty space that moves the window, and
+  Windows' controls. Its colours are now the spec's tokens (`docs/ui-color-theme-spec.md`).
+  - **Every indicator shows what's remaining.** Each provider is one indicator (mark, ring, percentage), and
+    every ring and percentage means "remaining": 100 − used% for a plan limit, and the balance against its
+    reference amount for a prepaid balance. With several limits (or limits and a balance), it shows the lowest
+    remaining, and the tooltip says "Lowest of N limits". A balance that is truly exhausted shows 0%. When
+    nothing can be measured, it's a dashed ring and "—", never a made-up 0% or 100%. That covers no reference
+    amount yet, a currency not reported now, a failed read, or no plan limit or balance at all, such as an
+    API-key login or a local agent. Such readings, hidden before, now get their indicator too. "<1%" and "99%"
+    keep a sliver from reading as exhausted or untouched.
+  - **Colours:** an ordinary percentage is neutral text and its arc the accent. Warning and danger colours
+    appear only at the levels the strip already uses: 70% and 90% used, which is 30% and 10% remaining. A
+    balance never uses them. "—" is neutral.
+  - **Ring geometry:** every provider's ring is drawn the same way (`web/src/ring.ts`): 26px, a 2.5px stroke
+    on a neutral track, starting at 12 o'clock, with a 14px mark. A ring at 0% draws no dot. A dashed ring keeps
+    the same width.
+  - **Stable layout:** every indicator is the same width, with the same spacing between indicators and the same
+    5px between ring and percentage. The percentage, or "—", keeps the width of "100%", so changing numbers no
+    longer shift the rings or move them under "+N".
+  - **Controls and states:** every control in the bar is one 28px target, vertically centred. Hover is a
+    neutral background. Pressed and open use the pressed background. A view that's on (Messages, Statistics)
+    uses the selected one. Keyboard focus is a separate outline. Opening a ring's details no longer changes the
+    ring itself.
+  - **Tooltip:** short and the same for every ring. It shows the metric and what's remaining ("Weekly: 59%
+    remaining", "USD balance: 25% remaining ($5.00)"), "Lowest of N limits" when there are several, when it
+    resets, and "Updated 3m ago". Otherwise it says why there's no percentage, or that the numbers are older
+    ("couldn't refresh"), unavailable, or not checked yet. References, other currencies, conversions and token
+    counts stay in the click-open details. The details define the ring in plain words, show each limit as
+    "remaining" with its "used" and reset beneath, and mark the one in the ring "In ring".
+  - **Order:** rings keep a fixed order, in the bar and under "+N", whatever order the readings arrive in.
+  - **"2 waiting":** a compact button with a bell replaces the red "2 waiting for you" pill. It opens a list
+    of what waits, most urgent first: the session's title and what it waits on, the same rows as the strip.
+    Choosing one opens it. The list takes keyboard focus, and Escape returns to the button.
+  - **Severity:** waiting approvals and questions, and a hook to update or trust, use warning. Danger is only
+    for something broken (the approval hook's settings can't be read) and for a limit with 10% or less remaining. Each comes with
+    an icon or a number, never colour alone. Rings, percentages, "+N" and the details all use the same colours.
+  - **No duplicate quota alerts:** the "Codex: 93% used" chip is gone, because the ring already shows it.
+    When such a ring is hidden under "+N", "+N" takes its colour and names it, and screen readers still hear
+    it.
+  - **Tests:** contrast tests now cover the bar's own surface, and `test/ring.test.ts` covers ordering, fill,
+    and summaries.
+  - **Checked in Electron** with Windows' title bar overlay, in light and dark, at 100%, 125%, 150% and 200%
+    scaling, while resizing, as numbers update, with the keyboard, and with Windows' hit tests for dragging and
+    the caption buttons.
 
 ### Planned
 

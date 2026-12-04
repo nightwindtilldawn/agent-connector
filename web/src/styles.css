@@ -475,26 +475,43 @@ button.link:disabled { color: var(--muted); cursor: default; }
 }
 @keyframes breathe { 50% { opacity: 0.45; } }
 
-/* ---- Top bar: name and settings, usage rings, then only what needs attention ---- */
+/* ---- Top bar: name and navigation, usage rings, then only what needs attention ----
+   Colours are the tokens of docs/ui-color-theme-spec.md. Every control in the bar is one 28px target with
+   the same states: hover bg-hover, press and open bg-pressed, a view that's on bg-selected; keyboard focus
+   is a separate 2px focus-ring outline, never a background. The bar's own surface stays --panel, like the
+   sidebar and Windows' caption buttons beside it (app/titlebar.mjs), until those move to bg-sidebar together. */
 .topbar { gap: 16px; padding: 8px 16px; min-height: 52px; }
-.topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-.topbar .brand { font-size: 15px; white-space: nowrap; }
+.topbar-left { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; }
+.topbar .brand { font-size: 14px; line-height: 20px; white-space: nowrap; margin-right: 6px; color: var(--color-fg-primary); }
 .icon-button { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; border: 0; background: none; color: var(--muted); cursor: pointer; font: inherit; flex: none; }
 .icon-button:hover { background: var(--code); color: var(--text); }
-.icon-button:focus-visible, .attention-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.rings { display: flex; align-items: center; gap: 14px; margin-left: 14px; padding-left: 16px; border-left: 1px solid var(--line); min-width: 0; flex: 1 1 0; }
-/* Rings that don't fit (TopBar.tsx RingRow): measured, never clipped, so their cards open in full. */
+.icon-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.topbar :is(.icon-button, .ring-hit, .rings-more-button, .attention) {
+  box-sizing: border-box; height: 28px; margin: 0; border: 0; border-radius: 6px; background: none;
+  color: var(--color-fg-secondary); font: inherit; flex: none; transition: background-color 120ms;
+}
+.topbar .icon-button { width: 28px; }
+.topbar .icon-button svg { width: 16px; height: 16px; }
+.topbar :is(.icon-button, .ring-hit, .rings-more-button, .attention):hover { background: var(--color-bg-hover); color: var(--color-fg-primary); }
+.topbar :is(.icon-button, .ring-hit, .rings-more-button, .attention):active,
+.topbar :is(.ring-hit, .rings-more-button, .attention)[aria-expanded="true"] { background: var(--color-bg-pressed); color: var(--color-fg-primary); }
+.topbar .icon-button.on { background: var(--color-bg-selected); color: var(--color-accent-fg); }
+.topbar .icon-button.on:hover { background: var(--color-bg-selected-hover); }
+.topbar :is(.icon-button, .ring-hit, .rings-more-button, .attention):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .topbar :is(.icon-button, .ring-hit, .rings-more-button, .attention) { transition: none; } }
+
+/* The rings: after a short divider, one per provider, as many as fit (TopBar.tsx RingRow), the rest under "+N". */
+.rings { position: relative; display: flex; align-items: center; gap: 4px; margin-left: 8px; padding-left: 12px; min-width: 0; flex: 1 1 0; }
+.rings::before { content: ""; position: absolute; left: 0; top: 50%; height: 20px; transform: translateY(-50%); border-left: 1px solid var(--color-border-subtle); }
 .ring-slot { display: inline-flex; flex: none; }
 .rings-more { position: relative; display: inline-flex; flex: none; }
-.rings-more-button {
-  min-width: 34px; height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: none;
-  color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
-}
-.rings-more-button:hover, .rings-more-button[aria-expanded="true"] { background: var(--code); color: var(--text); }
-.rings-more-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rings-more-button { min-width: 28px; padding: 0 6px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+/* A ring hidden here near its limit: "+N" takes the same colour its ring would (and names it in its label). */
+.topbar .rings-more-button.mid { color: var(--color-warning-fg); }
+.topbar .rings-more-button.high { color: var(--color-danger-fg); }
 .rings-more-menu {
-  position: absolute; top: calc(100% + 8px); left: 0; z-index: 30; display: grid; grid-auto-flow: column; justify-items: start; gap: 4px 12px;
-  padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: 0 8px 24px #0003;
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 30; display: grid; grid-auto-flow: column; justify-items: start; gap: 2px 8px;
+  padding: 4px; border: 1px solid var(--color-border-subtle); border-radius: 8px; background: var(--color-bg-raised); box-shadow: 0 8px 24px #00000030;
 }
 
 /* In the app the top bar is the window's title bar (titlebar.ts, app/titlebar.mjs): one pixel taller than
@@ -505,47 +522,61 @@ button.link:disabled { color: var(--muted); cursor: default; }
   padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px) 0 calc(env(titlebar-area-x, 0px) + 14px);
   -webkit-app-region: drag; app-region: drag;
 }
-.topbar.titlebar .brand { font-size: 14px; line-height: 20px; margin-right: 6px; }
-/* Polish, the title bar only: one 28px target and hover for every action, a short centred divider, rings a
-   little closer. The browser's top bar keeps its own spacing. */
-.topbar.titlebar .topbar-left { gap: 4px; }
-.topbar.titlebar .icon-button { width: 28px; height: 28px; border-radius: 6px; }
-.topbar.titlebar .icon-button svg { width: 16px; height: 16px; }
-.topbar.titlebar .rings { position: relative; gap: 10px; margin-left: 8px; padding-left: 12px; border-left: 0; }
-.topbar.titlebar .rings::before {
-  content: ""; position: absolute; left: 0; top: 50%; height: 22px; transform: translateY(-50%); border-left: 1px solid var(--line);
-}
-.topbar.titlebar .ring-hit { padding: 2px 6px 2px 3px; }
-.topbar.titlebar .rings-more-button { height: 28px; border-radius: 6px; }
-.topbar.titlebar :is(button, a, input, select, .ring, .ring-tip, .ring-popover, .rings-more-menu, .attention-chip, [tabindex]) { -webkit-app-region: no-drag; app-region: no-drag; }
+.topbar.titlebar :is(button, a, input, select, .ring, .ring-tip, .ring-popover, .rings-more-menu, .waiting-popover, [tabindex]) { -webkit-app-region: no-drag; app-region: no-drag; }
+
+/* One ring. Its drawing is the same for every provider (ring.ts RING: diameter, stroke, mark); the button
+   around it is the bar's 28px target, square when there's no percentage beside it. */
 .ring { position: relative; display: inline-flex; flex: none; }
-/* The ring itself is a button: hover or focus shows a short summary, a click opens the details. */
-.ring-hit { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 8px; padding: 3px 6px; margin: 0; background: none; color: inherit; font: inherit; flex: none; transition: background 120ms; }
-.ring-hit:hover, .ring-hit[aria-expanded="true"] { background: var(--color-bg-hover); }
-.ring-hit:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
-.ring-art { position: relative; display: inline-grid; place-items: center; }
-.ring-art svg { position: absolute; inset: 0; }
-.ring-track { fill: none; stroke: var(--code); stroke-width: 3; }
-.ring-fill { fill: none; stroke-width: 3; stroke-linecap: round; transition: stroke-dasharray 300ms ease; }
-.ring-fill.low { stroke: #30a46c; }
-.ring-fill.mid { stroke: #f5a524; }
-.ring-fill.high { stroke: #e5484d; }
-/* A balance against its own currency's reference: progress, not a warning (no threshold is defined for money). */
+/* Every indicator is the same group: mark-and-ring, a fixed 5px, then its percentage; the same padding for all. */
+.ring-hit { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px 0 1px; }
+.ring-art { position: relative; display: inline-grid; place-items: center; flex: none; }
+.ring-art svg { position: absolute; inset: 0; overflow: visible; }
+.ring-track { fill: none; stroke: var(--color-bg-pressed); }
+.ring-fill { fill: none; stroke-linecap: butt; transition: stroke-dasharray 300ms ease; }
+/* What remains: the accent while ordinary, warning at 30% or less remaining and danger at 10% or less (the strip's levels: 70% and 90% used, activity.ts limitLevel). */
+.ring-fill.low { stroke: var(--color-accent-fill); }
+.ring-fill.mid { stroke: var(--color-warning-fg); }
+.ring-fill.high { stroke: var(--color-danger-fg); }
+/* A balance against its own currency's reference: progress, never a warning (no threshold is defined for money). */
 .ring-fill.balance { stroke: var(--color-accent-fill); }
-/* No reference to measure against, or the chosen currency isn't reported now: a dashed, empty ring. */
-.ring-track.unknown { stroke: var(--color-border-control); stroke-width: 1.5; stroke-dasharray: 2 3; }
-.ring-value { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.ring-value.low { color: #30a46c; }
-.ring-value.mid { color: #f5a524; }
-.ring-value.high { color: #e5484d; }
+/* Nothing to measure against, or the chosen currency isn't reported now: a dashed, empty ring of the same width. */
+.ring-track.unknown { stroke: var(--color-border-control); stroke-dasharray: 2 2.5; }
+@media (prefers-reduced-motion: reduce) { .ring-fill { transition: none; } }
+/* The remaining percentage, or "—": as wide as "100%" (an invisible "100%" holds the room), so updates never move the bar. */
+.ring-value { display: inline-grid; font-size: 12px; line-height: 16px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--color-fg-primary); text-align: start; }
+.ring-value > * { grid-area: 1 / 1; }
+.ring-value-room { visibility: hidden; }
+/* Nothing measured: a neutral "—", like its dashed ring. */
+.ring-value.none { color: var(--color-fg-secondary); }
+.ring-value.mid { color: var(--color-warning-fg); }
+.ring-value.high { color: var(--color-danger-fg); }
+
+/* Only what needs the user. */
 .topbar-attention { display: flex; align-items: center; gap: 8px; flex: none; }
-.attention-chip { display: inline-flex; align-items: center; gap: 7px; font: inherit; font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px; border: 1px solid transparent; cursor: pointer; white-space: nowrap; }
-span.attention-chip { cursor: default; }
-.attention-chip.urgent { background: #e5484d; color: white; }
-.attention-chip.warn { background: #f5a52422; color: #c27c00; border-color: #f5a52455; }
-:root[data-theme="dark"] .attention-chip.warn { color: #f5a524; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .attention-chip.warn { color: #f5a524; } }
-.pulse { width: 7px; height: 7px; border-radius: 50%; background: white; }
+/* Each notice is a bar control like the others (same height, hover, pressed and focus), coloured by what it
+   means: warning-fg for something to do (approvals, questions, an update), danger-fg only for something broken.
+   An icon goes with the colour. */
+.topbar .attention { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.topbar .attention.warning, .topbar .attention.warning:is(:hover, :active, [aria-expanded="true"]) { color: var(--color-warning-fg); }
+.topbar .attention.danger, .topbar .attention.danger:is(:hover, :active) { color: var(--color-danger-fg); }
+.waiting { position: relative; display: inline-flex; flex: none; }
+.waiting-popover { width: 300px; max-height: calc(100vh - 64px); overflow-y: auto; padding: 10px 6px 6px; gap: 6px; background: var(--color-bg-raised); color: var(--color-fg-primary); border-color: var(--color-border-subtle); }
+.waiting-popover.align-end { right: -2px; }
+.waiting-popover::before { background: var(--color-bg-raised); border-color: var(--color-border-subtle); }
+.waiting-popover.align-end::before { right: 30px; }
+.waiting-head { padding: 0 8px; font-size: 12px; color: var(--color-fg-primary); }
+.waiting-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.waiting-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none;
+  color: var(--color-fg-primary); font: inherit; text-align: start; cursor: pointer;
+}
+.waiting-row:hover { background: var(--color-bg-hover); }
+.waiting-row:active { background: var(--color-bg-pressed); }
+.waiting-row:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.waiting-text { display: flex; flex-direction: column; min-width: 0; }
+.waiting-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-primary); }
+.waiting-what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-secondary); font-size: 11px; }
+.pulse { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 @media (prefers-reduced-motion: no-preference) { .pulse { animation: breathe 1.2s ease-in-out infinite; } }
 
 /* ---- Settings ---- */
@@ -668,8 +699,8 @@ span.attention-chip { cursor: default; }
 
 /* ---- A ring's tooltip (hover or focus) and details (click) ---- */
 .ring-tip {
-  position: absolute; top: calc(100% + 8px); z-index: 50; width: max-content; max-width: 260px;
-  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px;
+  position: absolute; top: calc(100% + 8px); z-index: 50; width: max-content; max-width: 320px;
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; font-variant-numeric: tabular-nums;
   background: var(--color-bg-raised); color: var(--color-fg-primary); border: 1px solid var(--color-border-subtle);
   box-shadow: 0 8px 24px #00000030; font-size: 12px; line-height: 1.4; text-align: left; pointer-events: none;
 }
@@ -677,8 +708,12 @@ span.attention-chip { cursor: default; }
 .ring-tip.align-start { left: 0; }
 .ring-tip.align-end { right: 0; }
 .ring-tip.up { top: auto; bottom: calc(100% + 8px); }
-.ring-tip span { color: var(--color-fg-secondary); font-variant-numeric: tabular-nums; }
-.ring-tip .ring-tip-hint { color: var(--color-fg-muted); font-size: 11px; }
+/* The same summary for every ring: name, then each metric (label, then its value with used or left, currency,
+   period), when it was checked, what the ring stands for, and how to open the details. */
+.ring-tip-head { margin-bottom: 2px; color: var(--color-fg-primary); font-weight: 600; }
+.ring-tip-plan { color: var(--color-fg-secondary); font-weight: 400; }
+.ring-tip-line { color: var(--color-fg-primary); }
+.ring-tip-line.fresh { color: var(--color-fg-muted); }
 .ring-popover { width: 300px; max-height: calc(100vh - 64px); overflow-y: auto; background: var(--color-bg-raised); color: var(--color-fg-primary); border-color: var(--color-border-subtle); }
 .ring-popover::before { background: var(--color-bg-raised); border-color: var(--color-border-subtle); }
 /* The details take focus only so the keyboard can reach their controls; each control shows its own focus ring. */
@@ -688,6 +723,19 @@ span.attention-chip { cursor: default; }
 .ring-popover .hc-section { border-top-color: var(--color-border-subtle); }
 .ring-popover .hc-foot { border-top-color: var(--color-border-subtle); }
 .ring-popover .hc-error { color: var(--color-danger-fg); }
+/* The arrow points at the ring: the ring is centred 14px into its button, the card starts 2px before it. */
+.ring-popover.align-start::before { left: 10px; }
+.ring-popover .ring-legend { margin-top: -2px; }
+/* Limits in the details: the bar's colours, a neutral value while ordinary. */
+.ring-popover .meter { background: var(--color-bg-pressed); }
+.ring-popover .meter .low { background: var(--color-accent-fill); }
+.ring-popover .meter .mid { background: var(--color-warning-fg); }
+.ring-popover .meter .high { background: var(--color-danger-fg); }
+.ring-popover .hc-limit-head span, .ring-popover .hc-limit.part .hc-limit-head span { color: var(--color-fg-secondary); }
+.ring-popover .hc-limit-head .bp-tag { margin-left: 6px; }
+.ring-popover .hc-limit-head strong, .ring-popover .hc-limit-head strong.low { color: var(--color-fg-primary); }
+.ring-popover .hc-limit-head strong.mid { color: var(--color-warning-fg); }
+.ring-popover .hc-limit-head strong.high { color: var(--color-danger-fg); }
 .bp-close { margin-left: auto; display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--color-fg-secondary); }
 .ring-popover .plan + .bp-close { margin-left: 4px; }
 .bp-close:hover { background: var(--color-bg-hover); color: var(--color-fg-primary); }
@@ -716,8 +764,11 @@ span.attention-chip { cursor: default; }
 .bp-toggle select { font: inherit; padding: 1px 4px; border-radius: 5px; border: 1px solid var(--color-border-control); background: var(--color-bg-surface); color: var(--color-fg-primary); }
 .bp-toggle select:disabled { color: var(--color-fg-disabled); background: var(--color-bg-disabled); }
 @media (forced-colors: active) {
-  .ring-fill.balance { stroke: Highlight; }
+  .ring-fill { stroke: Highlight; }
+  .ring-track { stroke: GrayText; }
   .ring-track.unknown { stroke: CanvasText; }
+  .ring-value { color: CanvasText; }
+  .topbar .icon-button.on, .topbar :is(.ring-hit, .rings-more-button)[aria-expanded="true"] { outline: 1px solid CanvasText; }
   .ring-tip, .ring-popover { border: 1px solid CanvasText; }
   .bp-tag { border: 1px solid CanvasText; }
 }

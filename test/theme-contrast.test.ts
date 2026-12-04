@@ -54,8 +54,8 @@ const PAIRS: Array<[string, string[], number]> = [
   ["accent-on", ["accent-fill", "accent-hover", "accent-pressed"], TEXT],
   ["danger-on", ["danger-fill", "danger-hover", "danger-pressed"], TEXT],
   ["success-fg", ["success-bg", "bg-raised", "bg-surface"], TEXT],
-  ["warning-fg", ["warning-bg", "bg-raised", "bg-surface", "bg-hover"], TEXT],
-  ["danger-fg", ["danger-bg", "bg-raised", "bg-surface", "bg-hover"], TEXT],
+  ["warning-fg", ["warning-bg", "bg-raised", "bg-surface", "bg-hover", "bg-pressed"], TEXT],
+  ["danger-fg", ["danger-bg", "bg-raised", "bg-surface", "bg-hover", "bg-pressed"], TEXT],
   ["info-fg", ["info-bg", "bg-raised", "bg-surface"], TEXT],
   ["border-control", ["bg-surface", "bg-raised", "bg-sidebar", "bg-selected-hover"], NON_TEXT],
   ["focus-ring", ["bg-surface", "bg-raised", "bg-sidebar", "bg-selected", "bg-selected-hover"], NON_TEXT],
@@ -73,6 +73,34 @@ for (const [theme, tokens] of [
         const r = ratio(tokens[fg], tokens[bg]);
         if (r < min) failures.push(`${fg} on ${bg}: ${r.toFixed(3)}:1, needs ${min}:1`);
       }
+    assert.deepEqual(failures, []);
+  });
+}
+
+// The top bar is drawn on --panel (the sidebar's and Windows' caption buttons' surface, app/titlebar.mjs), not
+// yet on a spec surface: what it draws there must still meet AA. Its hover, pressed, selected and chip pairs
+// are spec pairs, checked above.
+const panelOf = (selector: string, from = 0) => {
+  const at = css.indexOf(`${selector} {`, from);
+  return /--panel:\s*(#[0-9a-f]{6})/i.exec(css.slice(at, css.indexOf("}", at)))![1].toLowerCase();
+};
+const TOP_BAR: Array<[string, number]> = [
+  ["fg-primary", TEXT], // the name and ordinary percentages
+  ["fg-secondary", TEXT], // icons and "+N"
+  ["warning-fg", TEXT], // a percentage from 70%
+  ["danger-fg", TEXT], // a percentage from 90%
+  ["accent-fill", NON_TEXT], // an ordinary limit's or a balance's arc
+  ["border-control", NON_TEXT], // a dashed ring with nothing to measure
+  ["focus-ring", NON_TEXT],
+];
+for (const [theme, tokens, panel] of [
+  ["light", light, panelOf(":root")],
+  ["dark", dark, panelOf(':root[data-theme="dark"]')],
+] as const) {
+  test(`${theme}: the top bar's text, rings and focus meet WCAG 2.2 AA on its surface (${panel})`, () => {
+    const failures = TOP_BAR.filter(([fg, min]) => ratio(tokens[fg], panel) < min).map(
+      ([fg, min]) => `${fg}: ${ratio(tokens[fg], panel).toFixed(3)}:1, needs ${min}:1`,
+    );
     assert.deepEqual(failures, []);
   });
 }

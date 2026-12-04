@@ -1,6 +1,8 @@
-// The top bar: the app's name with Settings beside it, one usage ring per
-// agent (its mark inside a ring that fills with its most-used limit, or with
-// its balance against that currency's reference: no amount in the bar), and on the right only what needs the user: requests waiting,
+// The top bar: the app's name with Messages, Statistics and Settings beside it, one
+// usage indicator per agent (its mark inside a ring, then a percentage: what's
+// remaining of its most limiting plan limit or prepaid balance, or "—" when
+// nothing is measured; no amount in the bar; ring.ts decides what's shown), and
+// on the right only what needs the user: requests waiting,
 // approvals that stopped working, limits nearly spent. The bar is read-only:
 // no text cursor or selection; only its real buttons act.
 //
@@ -10,11 +12,13 @@
 // go under "+N"; the buttons and what needs the user always stay.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { limitLevel, resetsIn } from "./activity.ts";
 import { AGENTS, api, formatTokens, timeAgo, type FxRates, type Hooks, type QuotaReading, type QuotaWindow, type Summary } from "./api.ts";
-import { resetsIn } from "./Limits.tsx";
 import { convertDays, convertOn, currenciesOf, dayOf, formatMoney, rateDay, spendingByCurrency, toolbarBalance } from "./money.ts";
 import { setMoneyPrefs, useMoneyPrefs } from "./moneyPrefs.ts";
+import { arcOf, percentText, remainingOf, RING, RING_RADIUS, ringOf, ringPercent, ringReadings, ringSummary, worstLevel } from "./ring.ts";
 import { fitCount, useTitleBar } from "./titlebar.ts";
+import type { WaitingRow } from "./waiting.ts";
 
 /** What a reading is called, and whose mark it wears. */
 const READING: Record<string, { name: string; mark: string; tokensOf?: string }> = {
@@ -25,12 +29,6 @@ const READING: Record<string, { name: string; mark: string; tokensOf?: string }>
   deepseek: { name: "DeepSeek Harness", mark: "deepseek", tokensOf: "deepseek" },
   antigravity: { name: "Antigravity", mark: "antigravity", tokensOf: "antigravity" },
 };
-const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek", "antigravity"];
-
-const level = (p: number) => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
-/** The window that matters most: the fullest one (a product's share of a total doesn't count). */
-const fullest = (q: QuotaReading): QuotaWindow | undefined =>
-  q.windows.filter((w) => !w.id.startsWith("product:")).sort((a, b) => b.usedPercent - a.usedPercent)[0];
 
 /** How long the pointer rests before the card opens, and how long it may wander off before it closes. */
 const OPEN_MS = 250;
@@ -38,23 +36,29 @@ const CLOSE_MS = 120;
 
 // ---- The details popover (click) ----
 
-function Meter({ w }: { w: QuotaWindow }) {
-  const pct = Math.min(100, Math.max(0, w.usedPercent));
+/** One plan limit in the details: what's remaining (as the ring shows it), with what's used and the reset beneath. */
+function Meter({ w, inRing }: { w: QuotaWindow; inRing: boolean }) {
+  const used = Math.min(100, Math.max(0, w.usedPercent));
+  const left = remainingOf(w);
   const part = w.id.startsWith("product:");
   return (
     <div className={`hc-limit ${part ? "part" : ""}`}>
       <div className="hc-limit-head">
-        <span>{part ? `of which ${w.name.replace(/^of which /i, "")}` : w.name}</span>
-        <strong className={level(pct)}>{Math.round(pct)}%</strong>
+        <span>
+          {part ? `of which ${w.name.replace(/^of which /i, "")}` : w.name}
+          {inRing && <span className="bp-tag">In ring</span>}
+        </span>
+        {/* A product's share of the total is a share of use, not a limit of its own. */}
+        <strong className={part ? undefined : limitLevel(used)}>{part ? `${Math.round(used)}% of use` : `${percentText(left)} remaining`}</strong>
       </div>
       {!part && (
         <div className="meter" aria-hidden="true">
-          <span className={level(pct)} style={{ width: `${pct}%` }} />
+          <span className={limitLevel(used)} style={{ width: `${left}%` }} />
         </div>
       )}
-      {w.resetAt && !part && (
-        <div className="hc-muted" title={new Date(w.resetAt).toLocaleString()}>
-          Resets {resetsIn(w.resetAt)}
+      {!part && (
+        <div className="hc-muted" title={w.resetAt ? new Date(w.resetAt).toLocaleString() : undefined}>
+          {Math.round(used)}% used{w.resetAt ? ` · resets ${resetsIn(w.resetAt)}` : ""}
         </div>
       )}
     </div>
@@ -142,6 +146,8 @@ function BalancePopover({
   const spending = spendingByCurrency(q.decreases ?? []);
   const today = dayOf(Date.now());
   const target = prefs.to ?? toolbar?.currency ?? currencies[0];
+  const legend = ringSummary(q).legend;
+  const ring = ringOf(q);
 
   // Rates only when the user asked for conversion; a failure leaves every native amount as it is.
   useEffect(() => {
@@ -184,12 +190,17 @@ function BalancePopover({
         </button>
       </div>
 
+      <p className="bp-note ring-legend">{legend}</p>
+
       {q.windows.length > 0 && (
-        <div className="hc-section">
+        <section className="hc-section" aria-label="Plan limits">
+          <div className="bp-currency-head">
+            <span className="bp-title">Plan limits</span>
+          </div>
           {q.windows.map((w) => (
-            <Meter key={w.id} w={w} />
+            <Meter key={w.id} w={w} inRing={ring.kind === "limit" && ring.window.id === w.id} />
           ))}
-        </div>
+        </section>
       )}
 
       {rows.length > 0 && (
@@ -386,28 +397,8 @@ function BalancePopover({
 
 // ---- One ring ----
 
-/** The one-line summary the tooltip shows, and screen readers hear as the ring's description. */
-function summaryOf(q: QuotaReading, top: QuotaWindow | undefined): string[] {
-  const lines: string[] = [];
-  if (top) lines.push(`${top.name}: ${Math.round(top.usedPercent)}% used${top.resetAt ? `, resets ${resetsIn(top.resetAt)}` : ""}`);
-  const t = toolbarBalance(q);
-  if (t) {
-    lines.push(
-      t.missing
-        ? `${t.currency}: no balance reported now`
-        : `${t.currency}: ${formatMoney(t.amount, t.currency)} left${t.ratio === null ? "" : ` · ${Math.round(t.ratio * 100)}% of reference`}`,
-    );
-    const others = currenciesOf(q).filter((c) => c !== t.currency).length;
-    if (others) lines.push(`${others} more ${others === 1 ? "currency" : "currencies"}`);
-  }
-  if (q.error) lines.push("Showing older numbers");
-  return lines;
-}
-
 function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
   const info = READING[q.agent] ?? { name: AGENTS[q.agent]?.name ?? q.agent, mark: q.agent };
-  const top = fullest(q);
-  const money = top ? null : toolbarBalance(q);
   const used = info.tokensOf ? today?.byAgent.find((a) => a.agent === info.tokensOf)?.total : undefined;
   const plan = q.account?.plan && !info.name.startsWith(q.account.plan) ? q.account.plan : undefined;
 
@@ -460,12 +451,14 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
     setUp(r.bottom + card.offsetHeight + 12 > window.innerHeight && r.top - card.offsetHeight - 12 > 0);
   }, [tip, open]);
 
-  const size = 30;
-  const radius = 13;
-  const c = 2 * Math.PI * radius;
-  const pct = top ? Math.min(100, Math.max(0, top.usedPercent)) : money?.ratio != null ? money.ratio * 100 : 0;
-  const drawn = !!top || !!money;
-  const lines = summaryOf(q, top);
+  // Every provider's ring is drawn the same way (ring.ts RING): only what fills it differs.
+  const state = ringOf(q);
+  const { lines } = ringSummary(q);
+  const mid = RING.size / 2;
+  const circumference = 2 * Math.PI * RING_RADIUS;
+  const arc = arcOf(state);
+  const measured = state.kind !== "unmeasured";
+  const tone = state.kind === "limit" ? state.level : state.kind === "balance" ? "balance" : "none";
   return (
     <span
       ref={wrap}
@@ -495,37 +488,41 @@ function Ring({ q, today }: { q: QuotaReading; today: Summary | null }) {
           setOpen(!open);
         }}
       >
-        <span className="ring-art" style={{ width: size, height: size }}>
-          {drawn && (
-            <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
-              <circle cx={size / 2} cy={size / 2} r={radius} className={`ring-track${money && (money.missing || money.ratio === null) ? " unknown" : ""}`} />
-              {(top || (money && money.ratio !== null)) && (
-                <circle
-                  cx={size / 2}
-                  cy={size / 2}
-                  r={radius}
-                  className={`ring-fill ${top ? level(pct) : "balance"}`}
-                  strokeDasharray={`${(pct / 100) * c} ${c}`}
-                  transform={`rotate(-90 ${size / 2} ${size / 2})`}
-                />
-              )}
-            </svg>
-          )}
-          <AgentLogo agent={info.mark} size={drawn ? 16 : 20} label={info.name} />
+        <span className="ring-art" style={{ width: RING.size, height: RING.size }}>
+          <svg width={RING.size} height={RING.size} viewBox={`0 0 ${RING.size} ${RING.size}`} aria-hidden="true">
+            <circle cx={mid} cy={mid} r={RING_RADIUS} strokeWidth={RING.stroke} className={`ring-track${measured ? "" : " unknown"}`} />
+            {arc > 0 && (
+              <circle
+                cx={mid}
+                cy={mid}
+                r={RING_RADIUS}
+                strokeWidth={RING.stroke}
+                className={`ring-fill ${tone}`}
+                strokeDasharray={`${arc} ${circumference}`}
+                // From 12 o'clock, clockwise.
+                transform={`rotate(-90 ${mid} ${mid})`}
+              />
+            )}
+          </svg>
+          <AgentLogo agent={info.mark} size={RING.mark} label={info.name} />
         </span>
-        {/* Usage windows keep their percentage; a balance stays in the tooltip and details. */}
-        {top && (
-          <span className={`ring-value ${level(pct)}`} aria-hidden="true">
-            {Math.round(pct)}%
-          </span>
-        )}
+        {/* What's remaining, or "—": every indicator has one, as wide at "—" as at "100%". Amounts stay in the tooltip and details. */}
+        <span className={`ring-value ${tone}`} aria-hidden="true">
+          <span className="ring-value-room">100%</span>
+          <span>{ringPercent(state)}</span>
+        </span>
       </button>
       <span id={tipId} role="tooltip" className={`ring-tip align-${align}${up ? " up" : ""}`} hidden={!tip || open}>
-        <strong>{info.name}</strong>
-        {lines.map((l) => (
-          <span key={l}>{l}</span>
+        <strong className="ring-tip-head">
+          {info.name}
+          {plan && <span className="ring-tip-plan"> · {plan}</span>}
+        </strong>
+        {lines.map((l, i) => (
+          // The last line is how fresh the numbers are.
+          <span key={l} className={`ring-tip-line${i === lines.length - 1 ? " fresh" : ""}`}>
+            {l}
+          </span>
         ))}
-        <span className="ring-tip-hint">Click or press Enter for details</span>
       </span>
       {open && (
         <BalancePopover
@@ -623,15 +620,23 @@ function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | nul
       document.removeEventListener("keydown", esc);
     };
   }, [open]);
-  const names = rest.map((q) => READING[q.agent]?.name ?? AGENTS[q.agent]?.name ?? q.agent).join(", ");
+  const nameOf = (q: QuotaReading) => READING[q.agent]?.name ?? AGENTS[q.agent]?.name ?? q.agent;
+  // A ring near its limit stays visible when it's hidden here: "+N" takes its colour and names it.
+  const worst = worstLevel(rest);
+  const near = rest
+    .map((q) => ({ q, s: ringOf(q) }))
+    .filter(({ s }) => s.kind === "limit" && s.level !== "low")
+    .map(({ q, s }) => `${nameOf(q)} ${ringPercent(s)} remaining`);
+  const label = `${rest.length} more plan limits: ${rest.map(nameOf).join(", ")}${near.length ? `. Near the limit: ${near.join(", ")}` : ""}`;
   return (
     <span className="rings-more" ref={wrap}>
       <button
-        className="rings-more-button"
+        type="button"
+        className={`rings-more-button ${worst}`}
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        aria-label={`${rest.length} more plan limits: ${names}`}
-        title={names}
+        aria-label={label}
+        title={label}
         onClick={() => setOpen(!open)}
       >
         +{rest.length}
@@ -654,13 +659,122 @@ function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | nul
   );
 }
 
+// ---- What needs the user ----
+
+/** Attention in the bar: something to do (warning) or something broken (danger). */
+type Severity = "warning" | "danger";
+
+/** A bell for something to do, a triangle for something broken: the colour is never the only cue. */
+function AttentionIcon({ severity }: { severity: Severity }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {severity === "danger" ? (
+        <>
+          <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+          <path d="M12 9v4M12 17h.01" />
+        </>
+      ) : (
+        <>
+          <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+          <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+/**
+ * "2 waiting": a compact button that opens the list of what waits, most
+ * urgent first (the strip's rows: the session's title and what it waits on,
+ * never a tool's input). Choosing one opens it in the workbench. Escape or a
+ * click elsewhere closes the list; Escape gives focus back to the button.
+ */
+function WaitingButton({ rows, onOpen }: { rows: WaitingRow[]; onOpen: (key: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+  const headId = useId();
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => wrap.current && !wrap.current.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      button.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    // The keyboard lands on the most urgent one.
+    wrap.current?.querySelector<HTMLElement>(".waiting-row")?.focus({ preventScroll: true });
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  const n = rows.length;
+  return (
+    <span className="waiting" ref={wrap}>
+      <button
+        ref={button}
+        type="button"
+        className="attention warning"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-label={`${n} waiting for you`}
+        onClick={() => setOpen(!open)}
+      >
+        <AttentionIcon severity="warning" />
+        {n} waiting
+      </button>
+      {open && (
+        <div id={listId} role="dialog" aria-labelledby={headId} className="hovercard waiting-popover align-end">
+          <strong id={headId} className="waiting-head">
+            Waiting for you
+          </strong>
+          <ul className="waiting-list">
+            {rows.map((r) => (
+              <li key={r.key}>
+                <button
+                  type="button"
+                  className="waiting-row"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpen(r.key);
+                  }}
+                >
+                  <AgentLogo agent={r.agent} size={16} label={AGENTS[r.agent]?.name ?? r.agent} />
+                  <span className="waiting-text">
+                    <span className="waiting-title">{r.title}</span>
+                    <span className="waiting-what">{r.what}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </span>
+  );
+}
+
 // ---- The bar ----
 
 export function TopBar({
   quotas,
   today,
   waiting,
-  onJumpToWaiting,
+  onOpenWaiting,
   hooks,
   onOpenSettings,
   onOpenStats,
@@ -670,8 +784,10 @@ export function TopBar({
 }: {
   quotas: QuotaReading[];
   today: Summary | null;
-  waiting: number;
-  onJumpToWaiting: () => void;
+  /** What waits for the user, most urgent first (waiting.ts waitingRows). */
+  waiting: WaitingRow[];
+  /** Opens a waiting session in the workbench. */
+  onOpenWaiting: (key: string) => void;
   hooks: Hooks | null;
   /** Opens Settings, on a given category when one is named. */
   onOpenSettings: (section?: "general" | "conversations" | "agents") => void;
@@ -683,25 +799,26 @@ export function TopBar({
 }) {
   // In the app this bar is the window's title bar (titlebar.ts): Windows' controls sit at its right end.
   const titleBar = useTitleBar();
-  const shown = quotas
-    .filter((q) => q.windows.length || q.balances?.length || q.pools?.length)
-    .sort((a, b) => (ORDER.indexOf(a.agent) + 1 || 99) - (ORDER.indexOf(b.agent) + 1 || 99));
+  // A fixed order, whatever order the readings arrive in, so a ring never trades places or slots under "+N".
+  const shown = ringReadings(quotas);
   // Limits nearly spent: worth a look before work stops.
-  const nearly = shown.filter((q) => (fullest(q)?.usedPercent ?? 0) >= 90);
+  // Limits nearly spent (10% or less remaining): their rings show it; screen readers hear it here.
+  const nearly = shown.map((q) => ({ q, s: ringOf(q) })).filter(({ s }) => s.kind === "limit" && s.level === "high");
   const HOOK_NAMES = { claude: "Claude Code", codex: "Codex" } as const;
-  const hookTrouble =
+  // Settings that can't be read are an error (danger); an update or trust to give is something to do (warning).
+  const hookTrouble: { text: string; severity: Severity } | null =
     (Object.keys(HOOK_NAMES) as Array<keyof typeof HOOK_NAMES>)
-      .map((a) => {
+      .map((a): { text: string; severity: Severity } | null => {
         const h = hooks?.[a];
         return h?.error
-          ? `${HOOK_NAMES[a]} approvals: settings can't be read`
+          ? { text: `${HOOK_NAMES[a]} approvals: settings can't be read`, severity: "danger" }
           : h?.installed && h.outdated
-            ? `${HOOK_NAMES[a]} approvals need an update`
+            ? { text: `${HOOK_NAMES[a]} approvals need an update`, severity: "warning" }
             : null;
       })
       .find(Boolean) ??
     (hooks?.codex?.installed && (hooks.codex.trust === "untrusted" || hooks.codex.trust === "modified")
-      ? "Codex isn't running the approval hook: trust it in Codex"
+      ? { text: "Codex isn't running the approval hook: trust it in Codex", severity: "warning" }
       : null);
   return (
     <header className={`topbar${titleBar ? " titlebar" : ""}`}>
@@ -746,23 +863,19 @@ export function TopBar({
         </button>
         <RingRow shown={shown} today={today} keep={titleBar ? DRAG_ROOM : 0} />
       </div>
-      {/* Only what needs the user. */}
-      <div className="topbar-attention" aria-live="polite">
-        {nearly.map((q) => (
-          <span key={q.agent} className="attention-chip warn">
-            {READING[q.agent]?.name ?? q.agent}: {Math.round(fullest(q)!.usedPercent)}% used
-          </span>
-        ))}
+      {/* Only what needs the user. A limit near its end shows on its own ring (or on "+N"), not again here;
+          screen readers still hear it. */}
+      <div className="topbar-attention">
+        <span className="sr-only" aria-live="polite">
+          {nearly.map(({ q, s }) => `${READING[q.agent]?.name ?? q.agent}: ${ringPercent(s)} remaining.`).join(" ")}
+        </span>
         {hookTrouble && (
-          <button className="attention-chip warn" onClick={() => onOpenSettings("agents")}>
-            {hookTrouble}
+          <button type="button" className={`attention ${hookTrouble.severity}`} onClick={() => onOpenSettings("agents")}>
+            <AttentionIcon severity={hookTrouble.severity} />
+            {hookTrouble.text}
           </button>
         )}
-        {waiting > 0 && (
-          <button className="attention-chip urgent" onClick={onJumpToWaiting}>
-            <span className="pulse" aria-hidden="true" /> {waiting} waiting for you
-          </button>
-        )}
+        {waiting.length > 0 && <WaitingButton rows={waiting} onOpen={onOpenWaiting} />}
       </div>
     </header>
   );
