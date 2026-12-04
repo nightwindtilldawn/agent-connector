@@ -63,8 +63,8 @@ export const NOT_YOUR_MESSAGE = "No message with that id was sent by this sessio
 /** States get_replies lists; text only for the first two. Denied, failed and expired replies are never listed. */
 const LISTED: readonly MessageState[] = ["retrievable", "retrieved", "held", "accepted", "queued", "observed", "uncertain"];
 /** Guards that don't bear on the delivery path (docs/pull-replies-design.md §2.7); the others all run again. */
-const SKIPPED_FOR_PULL = new Set(["recipient-available", "return-channel"]);
-const SKIPPED_FOR_NATIVE = new Set(["return-channel"]);
+const SKIPPED_FOR_PULL = new Set(["recipient-available", "return-channel", "reply-delivery"]);
+const SKIPPED_FOR_NATIVE = new Set(["return-channel", "reply-delivery"]);
 
 /** How long the follower keeps looking for evidence of an uncertain message. */
 export const UNCERTAIN_WATCH_MS = 24 * 60 * 60_000;
@@ -559,7 +559,8 @@ export class Messenger extends EventEmitter {
       const before = this.exchanges.get(exchangeId);
       let accepted: JournalMessage | undefined;
       const refused = this.reserveAll(req.from, exchangeId, policy, now, () => {
-        accepted = this.journal.insert({ ...base, text: req.text, state: "accepted" });
+        // A direct reply to a pull request is written retrievable at once, so no crash can strand it (§2.3).
+        accepted = this.journal.insert({ ...base, text: req.text, state: this.isPullReply(replyTo, to) ? "retrievable" : "accepted" });
         this.recordParticipants(exchangeId, req.from, to);
         this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", null, now);
       });
@@ -580,11 +581,16 @@ export class Messenger extends EventEmitter {
     if (!d.changed) return resultOf(d.message);
     this.emitState(d.message);
     if (d.capped) this.emitExchange("capped", d.capped);
-    if (d.message.state !== "accepted" || this.dispatching.has(d.message.id)) return resultOf(d.message);
+    if (this.dispatching.has(d.message.id)) return resultOf(d.message);
+    if (d.message.state === "retrievable") {
+      await this.nativeIfIdle(d.message, framing);
+      return resultOf(this.journal.get(d.message.id)!);
+    }
+    if (d.message.state !== "accepted") return resultOf(d.message);
     const current = this.journal.get(d.message.id)!;
     if (current.text === null) {
       this.settle(current.id, "failed", { reason: "Content was cleared before dispatch.", from: ["accepted"] });
-    } else if (!(await this.heldForPull(current))) await this.dispatch(current, framing);
+    } else await this.dispatch(current, framing);
     return resultOf(this.journal.get(d.message.id)!);
   }
 
@@ -603,35 +609,43 @@ export class Messenger extends EventEmitter {
   }
 
   /**
-   * The shared branch point for every path to `accepted`: a direct reply to a pull request, while its requester is
-   * mid-turn (or that can't be told), becomes `retrievable` and isn't dispatched. Returns whether it did.
+   * The branch point, read inside every accepting transaction (a send, the user's release, Send again): a direct
+   * reply to a pull request, addressed to the request's sender, is accepted as `retrievable` rather than `accepted`.
    */
-  private async heldForPull(m: JournalMessage): Promise<boolean> {
-    const parent = m.replyTo ? this.journal.get(m.replyTo) : undefined;
-    if (!parent || parent.replyDelivery !== "pull" || parent.from.kind !== "agent-session" || sessionKey(parent.from) !== sessionKey(m.to)) return false;
-    // Claimed like a dispatch while the turn is asked, so the follower never takes it for a crashed one.
-    this.dispatching.add(m.id);
-    let turn: boolean | "unknown";
-    try {
-      turn = await this.turnOf(m.to);
-    } finally {
-      this.dispatching.delete(m.id);
-    }
-    if (turn === false) return false;
-    this.settle(m.id, "retrievable", { from: ["accepted"] });
-    return this.journal.get(m.id)?.state === "retrievable";
+  private isPullReply(replyTo: string | null, to: Endpoint): boolean {
+    const parent = replyTo ? this.journal.get(replyTo) : undefined;
+    return !!parent && parent.replyDelivery === "pull" && parent.from.kind === "agent-session" && sessionKey(parent.from) === sessionKey(to);
   }
 
-  /** Facts that need waiting, for a pull reply: the requester's eligibility, and the replier's title for the header. */
-  private async gather(m: JournalMessage): Promise<{ recipient: Eligibility | null; title: string | null } | Unavailable> {
+  /**
+   * Right after acceptance: when the requester is known not to be mid-turn, the reply is claimed for native delivery
+   * (retrievable → accepted) and dispatched from the journal's current row, as any message. Otherwise it waits.
+   */
+  private async nativeIfIdle(m: JournalMessage, framing: { fromTitle: string | null; fromAgentName?: string }) {
+    if ((await this.turnOf(m.to)) !== false) return;
+    if (!this.journal.setState(m.id, "accepted", { from: ["retrievable"] })) return; // retrieved, purged or claimed meanwhile
+    const current = this.journal.get(m.id)!;
+    this.emitState(current);
+    if (current.text === null) this.settle(current.id, "failed", { reason: "Content was cleared before dispatch.", from: ["accepted"] });
+    else await this.dispatch(current, framing);
+  }
+
+  /**
+   * Facts that need waiting, for a pull reply: the requester's eligibility, and the replier's current session (its
+   * title for the header, its workspace for project authorization, as a release reads them).
+   */
+  private async gather(
+    m: JournalMessage,
+  ): Promise<{ recipient: Eligibility | null; title: string | null; workspace: string | null | undefined } | Unavailable> {
     const recipient = await this.eligibility(m.to);
     if (recipient && isUnavailable(recipient)) return recipient;
     let title: string | null = null;
+    let workspace: string | null | undefined;
     if (m.from.kind === "agent-session") {
       const sender = await this.eligibility({ agent: m.from.agent, sessionId: m.from.sessionId });
-      if (sender && !isUnavailable(sender) && sender.ok) title = sender.session.title;
+      if (sender && !isUnavailable(sender) && sender.ok) ({ title, workspace } = sender.session);
     }
-    return { recipient, title };
+    return { recipient, title, workspace };
   }
 
   /**
@@ -640,11 +654,13 @@ export class Messenger extends EventEmitter {
    * asked of the user at this point.
    */
   private verdictNow(
-    m: JournalMessage,
-    recipient: Eligibility | null,
+    row: JournalMessage,
+    gathered: { recipient: Eligibility | null; workspace: string | null | undefined },
     path: "pull" | "native",
     now: number,
   ): { ok: true } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
+    const recipient = gathered.recipient;
+    const m = row.from.kind === "agent-session" && gathered.workspace !== undefined ? { ...row, from: { ...row.from, workspace: gathered.workspace } } : row;
     const placed = this.placeNow(m.from, m.to, { recipient: !recipient?.ok });
     if (placed && isUnavailable(placed.verdict)) return { unavailable: placed.verdict };
     if (placed?.who === "sender") return { ok: false, reason: placed.verdict.reason, detail: `hierarchy: ${placed.verdict.reason}` };
@@ -656,6 +672,8 @@ export class Messenger extends EventEmitter {
       this.deps,
     );
     if (v.kind === "allow") return { ok: true };
+    // A check that threw decides nothing about a waiting reply: it stays waiting and is checked again.
+    if (v.failed) return { unavailable: { ok: false, unavailable: true, reason: v.reason, retryAfterMs: 3000 } };
     const detail = v.kind === "deny" ? (v.detail ?? v.reason) : v.reason;
     return { ok: false, reason: v.kind === "deny" ? v.reason : "The user's approval for these two sessions was withdrawn.", detail: `${v.guard}: ${detail}` };
   }
@@ -688,10 +706,16 @@ export class Messenger extends EventEmitter {
     let settled = 0;
     try {
       for (const m of this.journal.retrievable()) {
-        const turn = await this.turnOf(m.to);
-        if (turn === true) continue;
-        if (turn === "unknown" && now - (m.acceptedAt ?? m.createdAt) < PULL_UNKNOWN_FALLBACK_MS) continue;
-        if (await this.fallBack(m.id, now)) settled++;
+        // One reply that can't be handled now never holds up the others.
+        try {
+          const turn = await this.turnOf(m.to);
+          if (turn === true) continue;
+          if (turn === "unknown" && now - (m.acceptedAt ?? m.createdAt) < PULL_UNKNOWN_FALLBACK_MS) continue;
+          if (await this.fallBack(m.id, now, turn === false ? "the requester's turn is over" : "the requester's turn couldn't be told for 10 minutes"))
+            settled++;
+        } catch (error) {
+          logOnce(`messages:pull-fallback:${m.id}`, `[messages] pull fallback for ${m.id} failed`, error);
+        }
       }
     } finally {
       this.pulling = false;
@@ -700,7 +724,7 @@ export class Messenger extends EventEmitter {
   }
 
   /** Claims a retrievable reply for native delivery (retrievable → accepted, durable), then dispatches it as any. */
-  private async fallBack(id: string, now: number): Promise<boolean> {
+  private async fallBack(id: string, now: number, why: string): Promise<boolean> {
     const m = this.journal.get(id);
     if (m?.state !== "retrievable") return false;
     const gathered = await this.gather(m);
@@ -714,7 +738,7 @@ export class Messenger extends EventEmitter {
         this.journal.setState(id, "failed", { reason: "Its content was cleared before it could be delivered.", from: ["retrievable"] }, now);
         return true;
       }
-      const v = this.verdictNow(current, gathered.recipient, "native", now);
+      const v = this.verdictNow(current, gathered, "native", now);
       if ("unavailable" in v) return false;
       if (!v.ok) {
         this.journal.setState(id, "denied", { reason: v.reason, clearText: true, from: ["retrievable"] }, now);
@@ -722,7 +746,7 @@ export class Messenger extends EventEmitter {
         return true;
       }
       this.journal.setState(id, "accepted", { from: ["retrievable"] }, now);
-      this.audit.record(system, "deliver", id, "accepted", "native fallback: the requester isn't mid-turn", now);
+      this.audit.record(system, "deliver", id, "accepted", `native fallback: ${why}`, now);
       claimed = this.journal.get(id);
       return true;
     });
@@ -741,7 +765,7 @@ export class Messenger extends EventEmitter {
     const outcome = this.transaction((): "lost" | "denied" | "retrieved" | "later" => {
       const current = this.journal.get(m.id);
       if (current?.state !== "retrievable") return "lost";
-      const v = this.verdictNow(current, gathered.recipient, "pull", now);
+      const v = this.verdictNow(current, gathered, "pull", now);
       if ("unavailable" in v) return "later";
       if (!v.ok) {
         this.journal.setState(m.id, "denied", { reason: v.reason, clearText: true, from: ["retrievable"] }, now);
@@ -779,14 +803,16 @@ export class Messenger extends EventEmitter {
       case "retrieved": {
         // Recovery after a lost answer: the same session only, never a native delivery, only while allowed and kept.
         const gathered = await this.gather(m);
-        const v = isUnavailable(gathered) ? null : this.verdictNow(m, gathered.recipient, "pull", now);
-        if (v && "ok" in v && v.ok && m.text !== null && !isUnavailable(gathered)) {
+        // The row as it is now, after the wait: a purge or retention meanwhile ends recovery.
+        const current = this.journal.get(m.id);
+        const v = isUnavailable(gathered) || current?.state !== "retrieved" ? null : this.verdictNow(current, gathered, "pull", now);
+        if (v && "ok" in v && v.ok && current?.text != null && !isUnavailable(gathered)) {
           this.audit.record(caller, "retrieve-again", m.id, "retrieved", null, now);
           return {
             id: m.id,
-            state: m.state,
+            state: "retrieved",
             again: true,
-            text: this.framed(m, { fromTitle: gathered.title }),
+            text: this.framed(current, { fromTitle: gathered.title }),
             note: "Handed over to you before; shown again.",
           };
         }
@@ -838,9 +864,10 @@ export class Messenger extends EventEmitter {
     poll.calls.push(now);
     this.polls.delete(key);
     this.polls.set(key, poll);
-    for (const [k, p] of this.polls) {
-      if (this.polls.size <= 500) break;
-      if (p.calls.every((at) => at <= now - PULL_WINDOW_MS) || this.polls.size > 1000) this.polls.delete(k);
+    if (this.polls.size > 500) for (const [k, p] of this.polls) if (p.calls.every((at) => at <= now - PULL_WINDOW_MS)) this.polls.delete(k);
+    for (const k of this.polls.keys()) {
+      if (this.polls.size <= 1000) break;
+      this.polls.delete(k); // the least recently used: a hard bound on memory
     }
 
     const replies: PulledReply[] = [];
@@ -856,7 +883,9 @@ export class Messenger extends EventEmitter {
       }
     }
     const listing = JSON.stringify(replies.map((r) => [r.id, r.state]));
-    poll.empty = fresh > 0 || listing !== poll.listing ? 0 : poll.empty + 1;
+    // Nothing new, and nothing still waiting to be handed over (one that couldn't be checked now isn't "nothing").
+    const waiting = replies.some((r) => r.state === "retrievable");
+    poll.empty = fresh > 0 || waiting || listing !== poll.listing ? 0 : poll.empty + 1;
     poll.listing = listing;
     const request = { id: parent.id, state: this.journal.get(parent.id)!.state };
     if (poll.empty >= PULL_STOP_AFTER)
@@ -975,7 +1004,7 @@ export class Messenger extends EventEmitter {
       if (verdict.kind === "hold") return { message: m, changed: false }; // still waiting on something only the user can give
       const before = this.exchanges.get(m.exchangeId);
       const refused = this.reserveAll(m.from, m.exchangeId, policy, now, () => {
-        this.journal.setState(id, "accepted", { clearReason: true, from: ["held"] }, now);
+        this.journal.setState(id, this.isPullReply(m.replyTo, m.to) ? "retrievable" : "accepted", { clearReason: true, from: ["held"] }, now);
         this.recordParticipants(m.exchangeId, m.from, m.to);
         this.audit.record(user, "release", id, "accepted", null, now);
       });
@@ -1088,7 +1117,15 @@ export class Messenger extends EventEmitter {
     const rowsBefore = now - p.metadataRetentionDays * DAY;
     const settledOnly = "state NOT IN ('held', 'accepted', 'retrievable', 'queued')";
     return this.transaction(() => {
-      const removed = Number(this.db.prepare(`DELETE FROM agent_messages WHERE created_at < ? AND ${settledOnly}`).run(rowsBefore).changes);
+      // A request whose reply still waits for get_replies stays: the reply is checked against it.
+      const removed = Number(
+        this.db
+          .prepare(
+            `DELETE FROM agent_messages WHERE created_at < ? AND ${settledOnly}
+               AND id NOT IN (SELECT reply_to FROM agent_messages WHERE state = 'retrievable' AND reply_to IS NOT NULL)`,
+          )
+          .run(rowsBefore).changes,
+      );
       const cleared = Number(
         this.db.prepare(`UPDATE agent_messages SET text = NULL WHERE text IS NOT NULL AND created_at < ? AND ${settledOnly}`).run(textBefore).changes,
       );

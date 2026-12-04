@@ -1,6 +1,7 @@
 # Pull replies: ending the in-turn reply deadlock
 
-Status: **approved in principle by the user (2026-12-04)**; implemented on `claude/pull-replies`. Scope is
+Status: **approved in principle by the user (2026-12-04)**; implemented on `claude/pull-replies`, revised after an
+independent code review (crash window, stale copies after waits, per-reply isolation, Codex quiet turns). Scope is
 deliberately narrow: it resolves the turn-level communication deadlock and nothing else. No scheduler, no automatic
 steering, no new database, nothing from Stage 8.
 
@@ -57,20 +58,21 @@ receive natively now, because native delivery stays the fallback for a pull repl
 
 ### 2.3 Where a reply goes
 
-A reply to a pull request, accepted by the normal dispatch transaction (guards and limiters as today), reaches one
-shared branch point (`afterDecision`), which every path to `accepted` takes: a fresh send, a held reply the user
-approves, and Send again.
+A direct reply to a pull request, addressed to the request's sender, is written **`retrievable` inside the accepting
+transaction itself** (guards and limiters as today), on every path to acceptance: a fresh send, a held reply the
+user approves, and Send again. Nothing waits between the commit and that state, so no crash can strand it.
 
-- Requester's turn **active** or **unknown** → compare-and-set `accepted → retrievable`. Nothing is dispatched.
-- Requester's turn **not active** → dispatched natively at once, exactly as today.
+- Right after the commit the requester's turn is asked. **Not active** → compare-and-set `retrievable → accepted`
+  and dispatched natively at once from the journal's current row, as today.
+- **Active** or **unknown** → it stays `retrievable`. Nothing is dispatched.
 
 `Delivery.turnActive?(sessionId): boolean | "unknown"` is a new optional capability:
 
 - Claude Code: the registry's status `busy` or `waiting` (a permission prompt in the middle of a turn) → true;
   `idle` → false; a session no longer running → false; the registry couldn't be read → "unknown".
-- Codex: the thread's writer lock not held → false; otherwise the rollout's last `task_started` / `task_complete` /
-  `turn_aborted` (`codexTurnOpen`) → true / false; no such event in the tail, or an open turn with no write for 30
-  minutes (a crashed turn) → "unknown".
+- Codex: the thread's writer lock not held → false (a crashed Codex releases it); otherwise the rollout's last
+  `task_started` / `task_complete` / `turn_aborted` (`codexTurnOpen`) → true / false, however long the rollout has
+  been quiet (a long tool call is still mid-turn: quiet time is not evidence); no such event in the tail → "unknown".
 
 ### 2.4 Exactly one delivery path
 
@@ -81,10 +83,12 @@ transaction of the single-writer engine:
 - **native**: `retrievable → accepted` (in the follower), followed by the existing `dispatch()`.
 
 Both start from `retrievable`; whichever commits first wins and the other finds the state changed and does nothing.
-Neither ever moves a message back. Across a restart the journal is the claim: a `retrieved` reply is never
-dispatched (no path leads from it to native delivery); a reply claimed for native delivery whose dispatch was cut
-short by a crash is found by the existing restart pass as `accepted`, observed rather than redispatched, and becomes
-`uncertain` with no evidence (the same window and outcome as today's accept → dispatch), never retrievable again.
+Neither ever moves a message back. Across a restart the journal is the claim: a reply still `retrievable` is picked
+up by the next fallback pass (or by `get_replies`); a `retrieved` reply is never dispatched (no path leads from it to
+native delivery); a reply claimed for native delivery whose dispatch was cut short by a crash is found by the existing
+restart pass as `accepted`, observed rather than redispatched, and becomes `uncertain` with no evidence (the same
+window and outcome as today's accept → dispatch), never retrievable again. Every path re-reads the row after any
+wait, so a purge during a wait is never undone from a stale copy.
 
 ### 2.5 The native fallback (the existing follower)
 
@@ -97,9 +101,10 @@ The follower already runs every 3 seconds. For each `retrievable` reply:
   native fallback. The message then becomes `queued`, which means only that the runtime's queue took it; it
   becomes `observed` only on the runtime's own evidence, as for any message.
 
-Before claiming, the fallback re-checks current permissions and content (§2.7) with every guard except
-`return-channel` (§2.7), counting a hold as a refusal. A refusal makes the reply `denied` with its text cleared. A
-reply whose text is already gone (purge, retention) becomes `failed`.
+Before claiming, the fallback re-checks current permissions and content (§2.7), counting a hold as a refusal. A
+refusal makes the reply `denied` with its text cleared. A reply whose text is already gone becomes `failed`. A check
+that **throws** (a disk error) decides nothing: the reply stays waiting and is checked again next pass, and one
+failing reply never holds up the others.
 
 ### 2.6 `get_replies({ message_id })`
 
@@ -123,13 +128,15 @@ the caller's access isn't revoked, the session is still eligible), plus the hier
 - The answer includes the request's own state (`queued` means the recipient hasn't started on it yet).
 - **Bounded, non-blocking polling.** The engine never waits. After 3 answers in a row with nothing new for a
   message, the answer carries `stop: true`: "Nothing new. Continue independent work, or end your turn: a reply that
-  comes after your turn ends arrives as your next message." Past 20 calls for one message in 10 minutes, calls are
-  refused for a while (`retryAfterMs`) and nothing is read or written. Both counters are in memory only.
+  comes after your turn ends arrives as your next message." It never says so while a reply is still waiting to be
+  handed over. Past 20 calls for one message in 10 minutes, calls are refused for a while (`retryAfterMs`) and
+  nothing is read or written. Both counters are in memory only (at most 1000 entries).
 
 ### 2.7 What is re-checked before retrieval or fallback
 
-Eligibility of both sessions is gathered before the transaction (as `approve()` does); inside it, both sessions'
-place in the hierarchy (`placeNow`) and the guards run against current state:
+Eligibility of both sessions is gathered before the transaction (as `approve()` does), and the replier is placed in
+its **current** workspace; inside the transaction, both sessions' place in the hierarchy (`placeNow`) and the guards
+run against current state:
 
 | Guard | Retrieval | Native fallback | Why |
 |---|---|---|---|
@@ -142,13 +149,15 @@ place in the hierarchy (`placeNow`) and the guards run against current state:
 | exchange-open | ✓ | ✓ | a stopped exchange delivers nothing more |
 | content | ✓ | ✓ | the text must still exist and fit |
 | return-channel | — | — | concerns the way back for an answer **to the reply**, checked when the reply was accepted and again on any later send; it doesn't bear on delivering this reply |
+| reply-delivery | — | — | concerns how answers **to the reply** come back, checked when the reply was accepted |
 | pair-approval | ✓ (hold = refusal) | ✓ (hold = refusal) | the user may have withdrawn the pair's approval |
 
 Limiters don't run again: the reply's budget was reserved when it was accepted.
 
 ### 2.8 Retention, purge, schema, events
 
-- `retain` treats `retrievable` as unsettled (its row and text are kept); `retrieved` follows content retention.
+- `retain` treats `retrievable` as unsettled (its row and text are kept), and keeps the request a waiting reply
+  answers; `retrieved` follows content retention.
 - Purge turns `retrievable` into `failed` ("Purged before it was retrieved.") and clears all text as today; a
   purged `retrieved` reply can't be recovered.
 - Migration 9 adds the column and an index on `reply_to`; an older Agent Connector refuses the newer ledger instead

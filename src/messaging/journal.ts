@@ -116,7 +116,7 @@ export class Journal {
         m.state,
         m.reason ?? null,
         m.expiresAt ?? null,
-        m.state === "accepted" ? m.createdAt : null,
+        m.state === "accepted" || m.state === "retrievable" ? m.createdAt : null,
         m.createdAt,
         m.createdAt,
         m.originIntegration ?? null,
@@ -139,9 +139,9 @@ export class Journal {
     const reason = extra.clearReason ? "reason = NULL" : "reason = COALESCE(?, reason)";
     const text = extra.clearText ? ", text = NULL" : "";
     const sql = `UPDATE agent_messages SET state = ?, ${reason}${text}, receipt = COALESCE(?, receipt), updated_at = ?,
-                   accepted_at = CASE WHEN ? = 'accepted' THEN ? ELSE accepted_at END
+                   accepted_at = CASE WHEN ? = 'accepted' THEN ? WHEN ? = 'retrievable' THEN COALESCE(accepted_at, ?) ELSE accepted_at END
                  WHERE id = ?${allowed ? ` AND state IN (${allowed.map(() => "?").join(",")})` : ""}`;
-    const args = [state, ...(extra.clearReason ? [] : [extra.reason ?? null]), extra.receipt ?? null, now, state, now, id, ...(allowed ?? [])];
+    const args = [state, ...(extra.clearReason ? [] : [extra.reason ?? null]), extra.receipt ?? null, now, state, now, state, now, id, ...(allowed ?? [])];
     const r = this.db.prepare(sql).run(...args);
     return Number(r.changes) === 1;
   }
@@ -179,7 +179,7 @@ export class Journal {
       this.db
         .prepare(
           `SELECT * FROM agent_messages WHERE reply_to = ? AND to_agent = ? AND to_session = ? AND from_agent = ? AND from_session = ?
-             AND state IN (${states.map(() => "?").join(",")}) ORDER BY created_at, id LIMIT ?`,
+             AND state IN (${states.map(() => "?").join(",")}) ORDER BY state = 'retrievable' DESC, created_at, id LIMIT ?`,
         )
         .all(parent.id, parent.from.agent, parent.from.sessionId, parent.to.agent, parent.to.sessionId, ...states, limit) as any[]
     ).map(fromRow);

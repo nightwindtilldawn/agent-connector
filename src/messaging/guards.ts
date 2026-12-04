@@ -265,14 +265,15 @@ export const STAGE7_GUARDS: readonly Guard[] = [
 ];
 
 /** Runs every guard: the first deny wins over everything, then the first hold, else allow. */
-export function runGuards(guards: readonly Guard[], f: DispatchFacts, deps: GuardDeps): Verdict & { guard?: string } {
+export function runGuards(guards: readonly Guard[], f: DispatchFacts, deps: GuardDeps): Verdict & { guard?: string; failed?: true } {
   let held: (Verdict & { guard: string }) | null = null;
   for (const g of guards) {
     let v: Verdict;
     try {
       v = g.check(f, deps);
     } catch (error) {
-      v = deny(`A check failed: ${(error as Error).message}`); // a broken guard never lets a message through
+      // A broken guard never lets a message through; `failed` tells a caller that may try again later (a pull reply).
+      return { ...deny(`A check failed: ${(error as Error).message}`), guard: g.id, failed: true };
     }
     if (v.kind === "deny") return { ...v, guard: g.id };
     if (v.kind === "hold" && !held) held = { ...v, guard: g.id };

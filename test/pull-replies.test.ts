@@ -39,7 +39,15 @@ type Turn = boolean | "unknown";
 function fakeAgent(id: string, sessions: Record<string, string>, opts: { tools?: string[]; noTurn?: boolean } = {}) {
   const dispatched: Array<{ session: string; id: string; text: string }> = [];
   const evidence = new Map<string, Observation>();
-  const state = { next: "queued" as "queued" | "refused", available: true, turn: {} as Record<string, Turn> };
+  const state = {
+    next: "queued" as "queued" | "refused",
+    available: true,
+    turn: {} as Record<string, Turn>,
+    /** When set, turnActive (turnGate) or eligibility (gate) waits for it: a test acts between the engine's steps. */
+    gate: null as Promise<void> | null,
+    turnGate: null as Promise<void> | null,
+    turnThrows: false,
+  };
   const delivery: Delivery = {
     availability: () => (state.available ? { ok: true, needsWake: false } : { ok: false, reason: "The session is closed." }),
     async dispatch(session, message) {
@@ -48,19 +56,37 @@ function fakeAgent(id: string, sessions: Record<string, string>, opts: { tools?:
     },
     // As the real deliveries do: no receipt and no evidence is no sign of it at all.
     observe: (_s, m) => evidence.get(m.id) ?? (m.receipt ? "pending" : "unknown"),
-    ...(opts.noTurn ? {} : { turnActive: (session: string) => state.turn[session] ?? false }),
+    ...(opts.noTurn
+      ? {}
+      : {
+          async turnActive(session: string) {
+            if (state.turnGate) await state.turnGate;
+            if (state.turnThrows) throw new Error("registry unreadable");
+            return state.turn[session] ?? false;
+          },
+        }),
   };
   const info = (sessionId: string) => ({ agent: id, sessionId, title: `${id} ${sessionId}`, workspace: sessions[sessionId] ?? null });
   const integration: AgentIntegration = {
     id,
     tools: opts.tools ?? ["whoami", "list_sessions", "send_message", "get_replies"],
     sessions: {
-      eligibility: (sessionId): Eligibility => (sessionId in sessions ? { ok: true, session: info(sessionId) } : { ok: false, reason: "No such session." }),
+      async eligibility(sessionId): Promise<Eligibility> {
+        if (state.gate) await state.gate;
+        return sessionId in sessions ? { ok: true, session: info(sessionId) } : { ok: false, reason: "No such session." };
+      },
       list: () => Object.keys(sessions).map(info),
     },
     delivery,
   };
-  return { integration, dispatched, evidence, state };
+  return { integration, dispatched, evidence, state, sessions };
+}
+
+/** A gate a test opens when it's ready. */
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => (open = resolve));
+  return { promise, open };
 }
 
 const who = (agent: string, sessionId: string, workspace: string): AgentSessionPrincipal => ({
@@ -603,10 +629,148 @@ test("pull: Codex is mid-turn by its rollout; a thread no app holds isn't; no tu
   state.open = true;
   const old = (Date.now() - 31 * MIN) / 1000;
   utimesSync(file, old, old);
-  assert.equal(await turn(), "unknown", "an open turn not written for 30 minutes");
+  assert.equal(await turn(), true, "an open turn is mid-turn however long its rollout has been quiet");
   state.held = false;
   assert.equal(await turn(), false);
   state.held = "unknown";
   assert.equal(await turn(), "unknown");
   assert.equal(await delivery.turnActive!("not-a-thread"), false);
+});
+
+// From the code review: ordering on writes, isolation of a bad row, and the re-check's facts.
+
+test("pull: a crash while the requester's turn is looked up leaves the reply retrievable, and the restart delivers it once", async () => {
+  const t = setup();
+  const parent = await t.request();
+  const g = gate();
+  t.alpha.state.turnGate = g.promise;
+  const pending = t.send(B2, null, "answer", { replyTo: parent }); // waits in the turn lookup, after its commit
+  await new Promise((r) => setTimeout(r, 5));
+  const id = (t.db.prepare("SELECT id FROM agent_messages WHERE reply_to = ?").get(parent) as { id: string }).id;
+  assert.equal(t.get(id).state, "retrievable", "committed retrievable before any wait");
+  // "Crash": a new engine on the same ledger, while the first is still waiting.
+  const restarted = new Messenger(t.db, t.integrations, t.deps);
+  restarted.follow();
+  assert.equal(t.get(id).state, "retrievable", "the restart pass doesn't take it for a lost dispatch");
+  t.alpha.state.turnGate = null;
+  await restarted.followPulls();
+  g.open();
+  await pending;
+  assert.equal(t.alpha.dispatched.length, 1, "delivered once, by whichever claimed it");
+});
+
+test("pull: a purge while the turn is looked up stops the native send; a purge during recovery ends it", async () => {
+  const t = setup();
+  const parent = await t.request();
+  const g = gate();
+  t.alpha.state.turnGate = g.promise;
+  const pending = t.send(B2, null, "purged before it went", { replyTo: parent });
+  await new Promise((r) => setTimeout(r, 5));
+  t.messenger.purge();
+  t.alpha.state.turnGate = null;
+  g.open();
+  await pending;
+  assert.equal(t.alpha.dispatched.length, 0);
+  assert.equal(t.db.prepare("SELECT COUNT(*) AS n FROM agent_messages WHERE text IS NOT NULL AND reply_to = ?").get(parent)!.n, 0);
+
+  const u = setup();
+  const p2 = await u.request();
+  u.alpha.state.turn.a1 = true;
+  await u.send(B2, null, "recover me", { replyTo: p2 });
+  await u.pull(A1, p2);
+  const h = gate();
+  u.alpha.state.gate = h.promise;
+  const recovering = u.pull(A1, p2);
+  await new Promise((r) => setTimeout(r, 5));
+  u.messenger.purge();
+  u.alpha.state.gate = null;
+  h.open();
+  const got = await recovering;
+  assert.equal(got.replies[0].text, undefined, "purged during the wait: not shown");
+});
+
+test("pull: deferred checks interleave both ways and still deliver each reply by exactly one path", async () => {
+  for (const first of ["pull", "fallback"] as const) {
+    const t = setup();
+    const parent = await t.request();
+    t.alpha.state.turn.a1 = true;
+    const reply = await t.send(B2, null, "answer", { replyTo: parent });
+    t.alpha.state.turn.a1 = false;
+    const g = gate();
+    t.alpha.state.gate = g.promise;
+    t.alpha.state.turnGate = g.promise;
+    const a = first === "pull" ? t.pull(A1, parent) : t.messenger.followPulls();
+    const b = first === "pull" ? t.messenger.followPulls() : t.pull(A1, parent);
+    await new Promise((r) => setTimeout(r, 5));
+    t.alpha.state.gate = null;
+    t.alpha.state.turnGate = null;
+    g.open();
+    const results = await Promise.all([a, b]);
+    const got = results.find((r) => typeof r === "object") as Awaited<ReturnType<typeof t.pull>>;
+    const pulled = got.replies.filter((r) => r.text !== undefined && !r.again).length;
+    assert.equal(pulled + t.alpha.dispatched.length, 1, first);
+    assert.ok(["retrieved", "queued"].includes(t.get(reply.id!).state));
+  }
+});
+
+test("pull: one reply that fails its fallback doesn't hold up the others", async () => {
+  const t = setup();
+  const parent = await t.request();
+  t.alpha.state.turn.a1 = true;
+  const first = await t.send(B2, null, "one", { replyTo: parent });
+  const second = await t.send(B2, null, "two", { replyTo: parent });
+  t.alpha.state.turn.a1 = false;
+  // The first row's check throws inside the transaction.
+  const original = t.projects.place.bind(t.projects);
+  let calls = 0;
+  t.projects.place = ((...args: Parameters<typeof original>) => {
+    if (calls++ === 0) throw new Error("disk hiccup");
+    return original(...args);
+  }) as typeof t.projects.place;
+  await t.messenger.followPulls();
+  assert.equal(t.get(first.id!).state, "retrievable", "left for the next pass");
+  assert.equal(t.get(second.id!).state, "queued");
+  await t.messenger.followPulls();
+  assert.equal(t.get(first.id!).state, "queued");
+  assert.equal(t.alpha.dispatched.length, 2);
+});
+
+test("pull: the re-check places the replier where it is now, and doesn't re-run the reply's own reply-delivery check", async () => {
+  const t = setup();
+  const parent = await t.request();
+  t.alpha.state.turn.a1 = true;
+  const reply = await t.send(B2, null, "answer", { replyTo: parent });
+  // The replier moved to project two, which may not message project one: refused on its current place.
+  t.beta.sessions.b2 = P2;
+  const got = await t.pull(A1, parent);
+  assert.equal(got.replies[0]?.text, undefined);
+  assert.equal(t.get(reply.id!).state, "denied");
+
+  const u = setup();
+  const p2 = await u.request();
+  u.alpha.state.turn.a1 = true;
+  // A reply that itself asks for pull, from an agent that later stops offering get_replies, is still delivered.
+  const r2 = await u.send(B2, null, "answer, pull mine", { replyTo: p2, replyDelivery: "pull" });
+  assert.equal(r2.state, "retrievable");
+  (u.beta.integration as { tools?: string[] }).tools = ["send_message"];
+  assert.match((await u.pull(A1, p2)).replies[0].text!, /pull mine/);
+});
+
+test("pull: polling never says stop while a reply is still waiting to be handed over", async () => {
+  const t = setup();
+  const parent = await t.request();
+  t.alpha.state.turn.a1 = true;
+  await t.send(B2, null, "answer", { replyTo: parent });
+  const now = Date.now();
+  // The requester's own session can't be checked now: the reply stays waiting, call after call.
+  t.alpha.state.turnThrows = true;
+  const eligibility = t.alpha.integration.sessions!.eligibility;
+  t.alpha.integration.sessions!.eligibility = async () => ({ ok: false, unavailable: true, reason: "lookup timed out", retryAfterMs: 1000 });
+  for (let i = 0; i < 5; i++) {
+    const r = await t.pull(A1, parent, now + i);
+    assert.equal(r.stop, undefined, `call ${i}`);
+    assert.equal(r.replies[0].state, "retrievable");
+  }
+  t.alpha.integration.sessions!.eligibility = eligibility;
+  assert.match((await t.pull(A1, parent, now + 10)).replies[0].text!, /answer/);
 });

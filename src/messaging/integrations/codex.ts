@@ -12,7 +12,7 @@
 // "client_id": that line is the evidence the message arrived, exact even when
 // two messages have the same text. Agent senders never wake a closed thread.
 import { codexToolName } from "../../relay/names.ts";
-import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { Db } from "../../db.ts";
 import { codexImportedThreads, codexIsReviewer, codexThreadHidden, codexTurnOpen } from "../../agents/codex.ts";
 import { CodexOutbox, codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
@@ -63,9 +63,6 @@ export interface CodexDeps {
   /** Whether the rollout's last turn is open (codexTurnOpen); null when no turn event is in its tail. */
   turnOpen?: (file: string) => boolean | null;
 }
-
-/** An open turn whose rollout hasn't been written for this long is taken as "can't tell" (a crashed turn). */
-const STALE_TURN_MS = 30 * 60_000;
 
 function threadFile(db: Db, thread: string): string | null {
   const row = db.prepare("SELECT file FROM sessions WHERE key = ?").get(`codex:${thread}`) as { file?: string } | undefined;
@@ -170,14 +167,10 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
       if (!held) return false;
       const file = threadFile(db, thread);
       if (!file) return "unknown";
+      // The lock held and the turn open is mid-turn, however long since the rollout was written (a long tool call):
+      // quiet time is no evidence the turn is over. A crashed Codex releases the lock, and that answers false.
       const open = (deps.turnOpen ?? codexTurnOpen)(file);
-      if (open === null) return "unknown";
-      if (!open) return false;
-      try {
-        return Date.now() - statSync(file).mtimeMs < STALE_TURN_MS ? true : "unknown";
-      } catch {
-        return "unknown";
-      }
+      return open === null ? "unknown" : open;
     },
     observe(thread, message) {
       const file = threadFile(db, thread);
