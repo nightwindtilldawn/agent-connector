@@ -124,6 +124,7 @@ try {
         identifiableDisagreements: available.filter((row) => !row.metadataIdMatchesNative || row.atCall.placement !== row.sdkPlacement).length,
         distinctSubordinateIdentitiesAtCall: new Set(available.filter((row) => row.atCall.placement === "subagent").map((row) => row.atCall.agent)).size,
         modelSteps: result.modelSteps,
+        modelRequests: result.modelRequests,
         sdkUses: roles.map((e) => ({ label: labels.get(e.id) ?? "unknown", subordinate: !!e.parentToolUseId })),
         sampleCalls: calls.length,
         observedOsPeers: observedOsPeers.length,

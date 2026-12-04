@@ -117,7 +117,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         timeout = setTimeout(() => reject(new Error("Fixture timed out.")), 60000);
       }),
     ]);
-    return { pid: child.pid, configDir, expected: model.expected, stream, resultSubtype, modelSteps: [...model.steps] };
+    return { pid: child.pid, configDir, expected: model.expected, stream, resultSubtype, modelSteps: [...model.steps], modelRequests: { ...model.requests } };
   } catch (error) {
     throw new Error(`${error.message} Model steps: ${model.steps.join(", ") || "none"}. ${model.failure() || ""}`);
   } finally {

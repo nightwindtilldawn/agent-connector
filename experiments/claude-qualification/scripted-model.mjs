@@ -87,12 +87,23 @@ export async function startScriptedModel() {
     ]),
   );
   const steps = [];
+  const requests = { messages: 0, countTokens: 0, unexpectedPath: 0, rejected: 0 };
   let failure;
   const server = createServer(async (req, res) => {
-    if (req.method !== "POST" || req.headers["x-api-key"] !== token) return res.writeHead(403).end();
+    if (req.method !== "POST" || req.headers["x-api-key"] !== token) {
+      requests.rejected++;
+      return res.writeHead(403).end();
+    }
     const path = req.url.split("?")[0];
-    if (path === "/v1/messages/count_tokens") return res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":10}');
-    if (path !== "/v1/messages") return res.writeHead(404).end();
+    if (path === "/v1/messages/count_tokens") {
+      requests.countTokens++;
+      return res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":10}');
+    }
+    if (path !== "/v1/messages") {
+      requests.unexpectedPath++;
+      return res.writeHead(404).end();
+    }
+    requests.messages++;
     try {
       const chunks = [];
       let size = 0;
@@ -117,6 +128,7 @@ export async function startScriptedModel() {
     token,
     steps,
     expected,
+    requests,
     failure: () => failure,
     close: () =>
       new Promise((resolve) => {
