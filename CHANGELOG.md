@@ -24,7 +24,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   revocations, project directions, pair approvals and the answer's text are checked again. `get_replies` shows only
   the caller's own requests' answers, never held or refused content and never a reason, and tells the agent to
   stop checking after three answers with nothing new. Without `reply_delivery`, delivery is as before.
-
 - **Balances in their own currencies.** Each provider-reported balance keeps its own reference, per account,
   billing pool and currency (the highest amount seen, until you reset it). A balance-only ring (DeepSeek Harness)
   now fills with that currency's balance over its reference, so an exchange rate never moves a ring or resets a
@@ -52,7 +51,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   recorded (`observed`). Ledger schema 9; an older Agent Connector refuses the newer ledger.
 - The participation skill and bootstrap templates (`experiments/participation-skill/`) say how and when to use
   `get_replies`, and that waiting for an answer in a sleep loop never works.
-
 - **No balance amount in the toolbar.** A balance-only ring no longer shows "¥84.50" beside it; the amount is
   in its tooltip and details. Usage windows keep their percentage.
 - **DeepSeek Harness balances accept any currency code** the Platform reports (it used to accept only CNY and
