@@ -19,7 +19,9 @@ function Checklist({ plan, onSource }: { plan: RunPlan; onSource: (id: string) =
     <div className="run-plan">
       {plan.objective && (
         <>
-          <h2>Run objective</h2>
+          <h2>
+            {plan.peerObjective || plan.objective.startsWith("[Agent Connector · message from another agent") ? "Agent-relayed objective" : "Run objective"}
+          </h2>
           <p className="run-objective">{plan.objective}</p>
         </>
       )}
@@ -27,7 +29,7 @@ function Checklist({ plan, onSource }: { plan: RunPlan; onSource: (id: string) =
         {done} of {revision.steps.length} completed
       </div>
       {revision.steps.length > 0 && <progress aria-label="Agent-reported step completion" value={done} max={revision.steps.length} />}
-      <p className="run-attribution">Reported by the agent</p>
+      <p className="run-attribution">Reported by the agent for this run</p>
       <ol>
         {revision.steps.map((step) => (
           <li key={step.id} className={"run-step " + step.status}>
@@ -49,7 +51,7 @@ function Checklist({ plan, onSource }: { plan: RunPlan; onSource: (id: string) =
           Revision{" "}
           <select value={selection} onChange={(e) => setSelection(e.target.value)}>
             <option value="latest">Latest ({latest + 1})</option>
-            {plan.revisions.map((r, i) => (
+            {plan.revisions.slice(0, -1).map((r, i) => (
               <option key={r.source} value={String(i)}>
                 {i + 1}
               </option>
@@ -62,19 +64,24 @@ function Checklist({ plan, onSource }: { plan: RunPlan; onSource: (id: string) =
 }
 
 export function RunInspector({
+  tab,
+  setTab,
   plan,
   loading,
+  supported,
   failed,
   children,
   onSource,
 }: {
+  tab: "Plan" | "Details";
+  setTab: (tab: "Plan" | "Details") => void;
   plan: RunPlan | null;
   loading: boolean;
+  supported: boolean;
   failed: boolean;
   children: ReactNode;
   onSource: (id: string) => void;
 }) {
-  const [tab, setTab] = useState<"Plan" | "Details">("Plan");
   const base = useId();
   return (
     <aside className="details run-inspector" aria-label="Session inspector">
@@ -113,7 +120,9 @@ export function RunInspector({
         {plan ? (
           <Checklist key={plan.id} plan={plan} onSource={onSource} />
         ) : (
-          !failed && <p className="run-empty">{loading ? "Loading plan…" : "No plan for this run yet."}</p>
+          !failed && (
+            <p className="run-empty">{loading ? "Loading plan…" : supported ? "No plan for this run yet." : "Plan data is unavailable for this session."}</p>
+          )
         )}
       </section>
       <section role="tabpanel" id={base + "Detailspanel"} aria-labelledby={base + "Details"} hidden={tab !== "Details"} tabIndex={0}>

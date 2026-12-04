@@ -14,6 +14,7 @@ export interface PlanRevision {
 export interface RunPlan {
   id: string;
   objective?: string;
+  peerObjective?: boolean;
   revisions: PlanRevision[];
 }
 export type PlanInput = Pick<PlanStep, "text" | "status">;
@@ -47,6 +48,12 @@ export class PlanReader {
     this.run.revisions.push({ source, steps });
   }
   snapshot(source: string, rows: PlanInput[]) {
+    if (
+      this.run?.revisions.length &&
+      rows.length === this.steps.length &&
+      rows.every((row, i) => row.text === this.steps[i].text && row.status === this.steps[i].status)
+    )
+      return;
     const old = new Map<string, PlanStep[]>();
     for (const step of this.steps) {
       const group = old.get(step.text) ?? [];

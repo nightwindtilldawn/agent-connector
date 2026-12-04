@@ -49,11 +49,13 @@ export function ConversationPane({
   items,
   cards,
   jump,
+  onJumpHandled,
 }: {
   session: Session;
   items: ConversationItem[];
   cards: PendingRequest[];
   jump?: { id: string } | null;
+  onJumpHandled?: () => void;
 }) {
   const [handled, setHandled] = useState<typeof jump>(null);
   const { mode, width } = useViewPrefs();
@@ -85,7 +87,10 @@ export function ConversationPane({
   const d: Disclosure = useMemo(
     () => ({
       jump: jump && jump !== handled ? jump.id : undefined,
-      onJump: () => setHandled(jump),
+      onJump: () => {
+        setHandled(jump);
+        onJumpHandled?.();
+      },
       isOpen: (id, byDefault) => byDefault !== flipped.has(id),
       toggle: (id) =>
         setFlipped((s) => {
@@ -95,7 +100,7 @@ export function ConversationPane({
           return next;
         }),
     }),
-    [flipped, jump, handled],
+    [flipped, jump, handled, onJumpHandled],
   );
 
   /** Where the reader is: near the bottom or not, and whether the first card is out of view below. */

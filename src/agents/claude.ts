@@ -70,6 +70,7 @@ function claudePlans(sessionId: string): PlanAdapter {
       const id = v.uuid ?? "o" + offset;
       if (v.type === "user" && claudePrompt(v) && !interrupted(v)) {
         plan.start(id, promptWords(v));
+        if (plan.run) plan.run.peerObjective = v.origin?.kind === "peer";
         calls.clear();
       }
       if ((v.type === "system" && v.subtype === "turn_duration") || (v.type === "user" && interrupted(v))) plan.active = false;

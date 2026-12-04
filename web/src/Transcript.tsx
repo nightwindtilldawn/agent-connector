@@ -367,7 +367,7 @@ function Counts({ text }: { text: string }) {
   );
 }
 
-function PlanSourceText({ item, d }: { item: ConversationItem; d: Disclosure }) {
+function NativePlanEvent({ item, d }: { item: ConversationItem; d: Disclosure }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (d.jump !== item.id || !ref.current) return;
@@ -376,8 +376,9 @@ function PlanSourceText({ item, d }: { item: ConversationItem; d: Disclosure }) 
     d.onJump?.();
   }, [d, item.id]);
   return (
-    <div ref={ref} tabIndex={-1} className="t-assistant">
-      <Markdown text={item.text ?? ""} />
+    <div ref={ref} tabIndex={-1} className="t-panel" aria-label="Native plan event">
+      <strong>Native plan update</strong>
+      <pre className="t-pre">{item.text}</pre>
     </div>
   );
 }
@@ -422,7 +423,13 @@ export function Transcript({
             );
           }
           case "text":
-            return <PlanSourceText key={n.item.id} item={n.item} d={d} />;
+            return (
+              <div key={n.item.id} className="t-assistant">
+                <Markdown text={n.item.text ?? ""} />
+              </div>
+            );
+          case "planEvent":
+            return <NativePlanEvent key={n.item.id} item={n.item} d={d} />;
           case "activity":
             return <Activity key={n.id} node={n} mode={mode} d={d} />;
           case "output": {

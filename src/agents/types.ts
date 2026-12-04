@@ -86,6 +86,7 @@ export interface Line {
 /** One message or tool step in a conversation view. */
 export interface ConversationItem {
   id: string;
+  planEvent?: true;
   role: "user" | "assistant" | "tool";
   at?: number;
   text?: string;
@@ -99,7 +100,7 @@ export interface Agent {
   discover(): string[];
   parseLine(value: any, line: Line, sink: Sink): void;
   /** The rows a conversation view shows for one transcript line. */
-  items?(value: any, offset: number): ConversationItem[];
+  items?(value: any, offset: number, source?: string | null): ConversationItem[];
   /** Projects native planning records before item display text is clipped. */
   planReader?(sessionId: string): PlanAdapter;
   /**

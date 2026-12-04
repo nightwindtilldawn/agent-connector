@@ -43,6 +43,7 @@ export interface TurnChanges {
 
 export interface ConversationItem {
   id: string;
+  planEvent?: true;
   role: "user" | "assistant" | "tool";
   at?: number;
   text?: string;
@@ -192,12 +193,12 @@ export const api = {
   /** Usage per period, session and model (Statistics): `edges` are the periods' bounds, increasing. */
   stats: (edges: number[], signal?: AbortSignal) => get<Stats>(`/api/stats?edges=${edges.join(",")}`, signal),
   async conversation(key: string, signal?: AbortSignal, source?: string) {
-    const result = await get<ConversationItem[] | { items: ConversationItem[]; plan: RunPlan | null }>(
+    const result = await get<ConversationItem[] | { items: ConversationItem[]; plan: RunPlan | null; supported: boolean }>(
       `/api/sessions/${encodeURIComponent(key)}/conversation?plan=1${source ? "&source=" + encodeURIComponent(source) : ""}`,
       signal,
     );
     // A running pre-Plan engine returns the original array for this route.
-    return Array.isArray(result) ? { items: result, plan: null, supported: false } : { ...result, supported: true };
+    return Array.isArray(result) ? { items: result, plan: null, supported: false } : result;
   },
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),

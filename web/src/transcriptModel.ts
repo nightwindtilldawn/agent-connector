@@ -24,6 +24,7 @@ export interface FileChange {
 export type Node =
   | { kind: "user"; item: ConversationItem }
   | { kind: "text"; item: ConversationItem }
+  | { kind: "planEvent"; item: ConversationItem }
   | { kind: "activity"; id: string; steps: Step[]; ongoing: boolean }
   | { kind: "output"; item: ConversationItem }
   | { kind: "changes"; id: string; files: FileChange[] }
@@ -78,6 +79,11 @@ export function nodesOf(items: ConversationItem[], live: boolean, mode: DisplayM
   for (let at = 0; at < items.length; at++) {
     const it = items[at];
     const prevWasResult = items[at - 1]?.role === "tool";
+    if (it.planEvent) {
+      flushRun();
+      out.push({ kind: "planEvent", item: it });
+      continue;
+    }
     if (it.role === "assistant" && it.tool) {
       const view = viewTool(it.tool.name, it.tool.input);
       const step: Step = { item: it, view, failed: false, pending: false };

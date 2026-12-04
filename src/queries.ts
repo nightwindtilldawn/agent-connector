@@ -143,24 +143,24 @@ export function conversationView(
   limit: number,
   withPlan: boolean,
   source?: string | null,
-): { items: ConversationItem[]; plan: RunPlan | null } | null {
+): { items: ConversationItem[]; plan: RunPlan | null; supported: boolean } | null {
   if (key.startsWith("antigravity:") || key.startsWith("grok-bot:")) {
     const items = key.startsWith("antigravity:")
       ? antigravityConversation(key.slice("antigravity:".length), limit)
       : grokBotConversation(key.slice("grok-bot:".length))?.slice(-limit);
-    return items ? { items, plan: null } : null;
+    return items ? { items, plan: null, supported: false } : null;
   }
   const row = db.prepare("SELECT agent, file FROM sessions WHERE key = ?").get(key) as any;
   if (!row?.file) return null;
   const agent = engine.agent(row.agent);
-  if (!agent?.items) return { items: [], plan: null };
+  if (!agent?.items) return { items: [], plan: null, supported: false };
   const reader = withPlan ? agent.planReader?.(key.slice(row.agent.length + 1)) : undefined;
   let text: string;
   try {
     text = readText(row.file).toString("utf8");
   } catch (error) {
     if (withPlan) throw error;
-    return { items: [], plan: null };
+    return { items: [], plan: null, supported: !!reader };
   }
   const items: ConversationItem[] = [];
   let offset = 0;
@@ -171,16 +171,17 @@ export function conversationView(
     try {
       const record = JSON.parse(line);
       reader?.read(record, at);
-      items.push(...agent.items(record, at));
+      items.push(...agent.items(record, at, source));
     } catch {
       // a broken line
     }
   }
   const joined = joinChunks(items);
-  const start = source ? joined.findIndex((item) => item.id === source) : -1;
-  const count = start >= 0 ? Math.max(limit, joined.length - start) : limit;
+  const anchor = source ? joined.findIndex((item) => item.id === source) : -1;
+  const start = Math.max(0, anchor - 20);
+  const window = source ? joined.slice(start, start + Math.min(300, limit)) : joined.slice(-limit);
   const plan = reader?.plan.run;
-  return { items: joined.slice(-count), plan: plan?.revisions.length ? plan : null };
+  return { items: window, plan: plan?.revisions.length ? plan : null, supported: !!reader };
 }
 
 /**

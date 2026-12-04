@@ -101,7 +101,7 @@ function codexPlans(sessionId: string): PlanAdapter {
             const matches = [...pending.values()].filter(
               (call) => call.rows.length === rows.length && call.rows.every((r, i) => r.text === rows[i].text && r.status === rows[i].status),
             );
-            const source = matches.length === 1 ? matches[0].source : "o" + offset;
+            const source = matches.length === 1 ? matches[0].source : "native-plan:" + offset;
             plan.snapshot(source, rows);
           }
         }
@@ -227,14 +227,16 @@ export const codex: Agent = {
     );
   },
 
-  items(v, offset) {
-    if (v.type === "event_msg" && v.payload?.type === "plan_update" && planInputs(v.payload.plan, "step")) {
+  items(v, offset, source) {
+    // A notification without a matching tool row has a source view on demand.
+    if (source === "native-plan:" + offset && v.type === "event_msg" && v.payload?.type === "plan_update" && planInputs(v.payload.plan, "step")) {
       return [
         {
-          id: "o" + offset,
-          role: "assistant",
+          id: source,
+          role: "tool",
+          planEvent: true,
           at: toMs(v.timestamp),
-          text: "Plan update\n\n" + v.payload.plan.map((s: { step: string; status: string }) => "- " + s.step + " (" + s.status + ")").join("\n"),
+          text: v.payload.plan.map((s: { step: string; status: string }) => s.step + " (" + s.status + ")").join("\n"),
         },
       ];
     }
