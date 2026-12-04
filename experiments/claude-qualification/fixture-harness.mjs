@@ -16,17 +16,21 @@ async function closesWithin(closed, milliseconds) {
 }
 
 /** Launch a disposable Windows Claude CLI using a private, freshly created root and an existing workspace.
- * The caller starts the observation endpoint, supplies the stdio MCP peer, and owns cleanup of these directories.
+ * The caller starts the observation endpoint, supplies the named stdio MCP peers, and owns cleanup of these directories.
  */
-export async function startHarness({ root, workspace, sessionId, peerFile, peerArgs }) {
+export async function startHarness({ root, workspace, sessionId, peers }) {
+  const mcpServers = Object.create(null);
+  if (!peers.length) throw new Error("The fixture requires at least one MCP peer.");
+  for (const { name, file, args } of peers) {
+    if (!name || Object.hasOwn(mcpServers, name)) throw new Error("Each fixture peer needs a distinct name.");
+    mcpServers[name] = { type: "stdio", command: process.execPath, args: [file, ...args] };
+  }
   const configDir = join(root, "claude");
   const profile = join(root, "profile");
   const temp = join(root, "temp");
   for (const dir of [configDir, profile, temp]) await mkdir(dir);
   const mcp = join(root, "fixture-mcp.json");
-  await writeFile(mcp, JSON.stringify({
-    mcpServers: { observation: { type: "stdio", command: process.execPath, args: [peerFile, ...peerArgs] } },
-  }), { flag: "wx" });
+  await writeFile(mcp, JSON.stringify({ mcpServers }), { flag: "wx" });
 
   const env = {};
   for (const key of ["SystemRoot", "SystemDrive", "WINDIR", "ComSpec", "PATH", "PATHEXT"]) {
@@ -43,6 +47,8 @@ export async function startHarness({ root, workspace, sessionId, peerFile, peerA
     "--bare", "--restricted", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcp,
     "--session-id", sessionId, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--print",
   ], { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "ignore", "ignore"] });
+  // No data is written to this pipe. An early child exit can race with closing it.
+  child.stdin.on("error", () => {});
   const closed = new Promise((resolve) => child.once("close", resolve));
   try {
     await once(child, "spawn");
@@ -51,7 +57,7 @@ export async function startHarness({ root, workspace, sessionId, peerFile, peerA
   }
   let stopping;
   async function shutdown() {
-    child.stdin.end();
+    if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
     if (await closesWithin(closed, 3000)) return;
     child.kill();
     if (!(await closesWithin(closed, 3000))) throw new Error("The disposable Claude CLI did not exit.");
