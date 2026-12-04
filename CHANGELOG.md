@@ -11,6 +11,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Added
+
+- The session inspector opens on **Plan** and shows native run checklists, their reported progress, revisions and linked conversation events. **Details** keeps session information, token usage and quota readings.
+
 ### Planned
 
 - **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing

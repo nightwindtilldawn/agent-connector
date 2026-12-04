@@ -3,6 +3,7 @@
 // src/crates/agents/src/codex/{usage,transcript}.rs.
 import { basename, join } from "node:path";
 import { config } from "../config.ts";
+import { PlanReader, planInputs, type PlanInput, type PlanAdapter } from "../run-plan.ts";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { findFiles, statOrNull } from "../files.ts";
 import { questionReplyText } from "./codex-questions.ts";
@@ -70,7 +71,72 @@ export function codexSpawn(meta: any): { parent: SessionRef | "unknown"; role: S
 
 const clip = (text: string, max = 1500) => (text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text);
 
+function codexPlans(sessionId: string): PlanAdapter {
+  const plan = new PlanReader();
+  const pending = new Map<string, { source: string; rows: PlanInput[] }>();
+  let startedAt: number | undefined;
+  let own = false;
+  return {
+    plan,
+    read(v, offset) {
+      const p = v.payload;
+      if (!p) return;
+      if (v.type === "session_meta" && !own && p.id === sessionId) {
+        own = true;
+        startedAt = toMs(p.timestamp) ?? toMs(v.timestamp);
+      }
+      if (!own || (toMs(v.timestamp) ?? 0) < (startedAt ?? 0)) return;
+      if (v.type === "event_msg" && p.type === "task_started") {
+        const id = p.turn_id ?? "o" + offset;
+        if (plan.run?.id !== id) pending.clear();
+        plan.start(id);
+      }
+      if (!plan.active || !plan.run) return;
+      if (v.type === "event_msg") {
+        if (p.turn_id && p.turn_id !== plan.run.id) return;
+        if (p.type === "plan_update") {
+          const rows = planInputs(p.plan, "step");
+          if (rows) {
+            // When both forms are logged, the native notification and tool acknowledgement describe one revision.
+            const matches = [...pending.values()].filter(
+              (call) => call.rows.length === rows.length && call.rows.every((r, i) => r.text === rows[i].text && r.status === rows[i].status),
+            );
+            const source = matches.length === 1 ? matches[0].source : "o" + offset;
+            plan.snapshot(source, rows);
+          }
+        }
+        if (p.type === "task_complete" || p.type === "turn_aborted") plan.active = false;
+        if (p.type === "user_message" && !plan.run.objective && typeof p.message === "string") plan.run.objective = p.message;
+        return;
+      }
+      if (v.type !== "response_item") return;
+      if (!plan.run.objective && p.type === "message" && p.role === "user" && userWords(p))
+        plan.run.objective = p.content
+          ?.filter((c: any) => c?.type === "input_text")
+          .map((c: any) => c.text)
+          .join("\n");
+      if (typeof p.call_id !== "string") return;
+      if (p.type === "function_call" && (p.name === "update_plan" || p.name === "functions.update_plan") && (!p.namespace || p.namespace === "functions")) {
+        let args;
+        try {
+          args = JSON.parse(p.arguments);
+        } catch {
+          return;
+        }
+        const rows = planInputs(args?.plan, "step");
+        if (rows) pending.set(p.call_id, { source: p.id ?? "o" + offset, rows });
+      }
+      if (p.type === "function_call_output") {
+        const call = pending.get(p.call_id);
+        pending.delete(p.call_id);
+        if (call && typeof p.output === "string" && /^Plan updated\.?$/i.test(p.output.trim())) plan.snapshot(call.source, call.rows);
+      }
+    },
+  };
+}
+
 export const codex: Agent = {
+  planReader: codexPlans,
   id: "codex",
   name: "Codex",
   reportsOwnership: true,
@@ -162,6 +228,16 @@ export const codex: Agent = {
   },
 
   items(v, offset) {
+    if (v.type === "event_msg" && v.payload?.type === "plan_update" && planInputs(v.payload.plan, "step")) {
+      return [
+        {
+          id: "o" + offset,
+          role: "assistant",
+          at: toMs(v.timestamp),
+          text: "Plan update\n\n" + v.payload.plan.map((s: { step: string; status: string }) => "- " + s.step + " (" + s.status + ")").join("\n"),
+        },
+      ];
+    }
     if (v.type !== "response_item") return [];
     const p = v.payload ?? {};
     const id = p.id ?? `o${offset}`;

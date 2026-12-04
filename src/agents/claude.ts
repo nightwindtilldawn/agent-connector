@@ -3,6 +3,7 @@
 // Rules follow agent-hud-open's src/crates/agents/src/claude/{usage,transcript}.rs.
 import { basename, join, sep } from "node:path";
 import { config } from "../config.ts";
+import { PlanReader, planInputs, type PlanAdapter } from "../run-plan.ts";
 import { findFiles } from "../files.ts";
 import { num, titleFrom, toMs, type Agent, type ConversationItem } from "./types.ts";
 
@@ -58,7 +59,76 @@ function stringify(value: unknown): string {
   return value == null ? "" : JSON.stringify(value, null, 1);
 }
 
+/** Task tools can target a shared list. Only apply updates to tasks observed in this run. */
+function claudePlans(sessionId: string): PlanAdapter {
+  const plan = new PlanReader();
+  const calls = new Map<string, { name: string; input: any; source: string }>();
+  return {
+    plan,
+    read(v, offset) {
+      if (v.sessionId !== sessionId || v.isSidechain || requestCopy(v) || v.isCompactSummary || (v.isMeta && v.origin?.kind !== "peer")) return;
+      const id = v.uuid ?? "o" + offset;
+      if (v.type === "user" && claudePrompt(v) && !interrupted(v)) {
+        plan.start(id, promptWords(v));
+        calls.clear();
+      }
+      if ((v.type === "system" && v.subtype === "turn_duration") || (v.type === "user" && interrupted(v))) plan.active = false;
+      const content = v.message?.content;
+      if (!plan.active || !Array.isArray(content)) return;
+      for (const [index, part] of content.entries()) {
+        if (
+          v.type === "assistant" &&
+          part?.type === "tool_use" &&
+          typeof part.id === "string" &&
+          ["TaskCreate", "TaskUpdate", "TodoWrite"].includes(part.name)
+        ) {
+          calls.set(part.id, { name: part.name, input: part.input, source: id + ":" + index });
+        }
+        if (v.type !== "user" || part?.type !== "tool_result") continue;
+        const call = calls.get(part.tool_use_id);
+        calls.delete(part.tool_use_id);
+        if (!call || part.is_error || !call.input) continue;
+        const { name, input, source } = call;
+        // The envelope's structured result belongs to a single tool result.
+        const result = content.filter((p: any) => p?.type === "tool_result").length === 1 ? v.toolUseResult : undefined;
+        if (name === "TodoWrite") {
+          const rows = planInputs(result?.newTodos ?? input.todos, "content");
+          if (rows) plan.snapshot(source, rows);
+        } else if (name === "TaskCreate") {
+          const task = result?.task;
+          if (typeof task?.id !== "string" || typeof task.subject !== "string" || !task.subject.trim() || plan.steps.some((s) => s.id === task.id)) continue;
+          plan.revise(source, [
+            ...plan.steps,
+            { id: task.id, text: task.subject, description: typeof task.description === "string" ? task.description : undefined, status: "pending", source },
+          ]);
+        } else if (result?.success === true && result.taskId === input.taskId) {
+          const old = plan.steps.find((s) => s.id === result.taskId);
+          if (!old || !Array.isArray(result.updatedFields)) continue;
+          const fields = result.updatedFields;
+          const status = fields.includes("status") ? (result.statusChange?.to ?? input.status) : old.status;
+          if (status === "deleted") {
+            plan.revise(
+              source,
+              plan.steps.filter((s) => s !== old),
+            );
+            continue;
+          }
+          const text = fields.includes("subject") ? input.subject : old.text;
+          const description = fields.includes("description") ? input.description : old.description;
+          if (!planInputs([{ text, status }], "text") || (description !== undefined && typeof description !== "string")) continue;
+          if (text !== old.text || description !== old.description || status !== old.status)
+            plan.revise(
+              source,
+              plan.steps.map((s) => (s === old ? { ...s, text, description, status, source } : s)),
+            );
+        }
+      }
+    },
+  };
+}
+
 export const claude: Agent = {
+  planReader: claudePlans,
   id: "claude",
   name: "Claude Code",
 

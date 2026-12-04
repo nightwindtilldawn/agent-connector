@@ -17,7 +17,7 @@ import { dshPatchPath, dshPluginState } from "./dsh-plugin-install.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
-import { conversation, listSessions, summary } from "./queries.ts";
+import { conversation, conversationView, listSessions, summary } from "./queries.ts";
 import type { SessionView } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { parseEdges, stats } from "./stats.ts";
@@ -363,7 +363,13 @@ export function startServer({
         }
         const conv = /^\/api\/sessions\/(.+)\/conversation$/.exec(path);
         if (conv) {
-          const items = conversation(db, engine, decodeURIComponent(conv[1]), Number(url.searchParams.get("limit") ?? 300));
+          const key = decodeURIComponent(conv[1]);
+          const limit = Number(url.searchParams.get("limit") ?? 300);
+          if (url.searchParams.get("plan") === "1") {
+            const view = conversationView(db, engine, key, limit, true, url.searchParams.get("source"));
+            return view ? json(res, 200, view) : json(res, 404, { error: "no such session" });
+          }
+          const items = conversation(db, engine, key, limit);
           return items ? json(res, 200, items) : json(res, 404, { error: "no such session" });
         }
         const changes = /^\/api\/sessions\/([^/]+)\/changes$/.exec(path);

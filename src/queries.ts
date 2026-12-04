@@ -1,5 +1,6 @@
 // What the workbench asks of the ledger.
 import { readText } from "./files.ts";
+import type { RunPlan } from "./run-plan.ts";
 import { openIn } from "./open-app.ts";
 import type { Integrations } from "./messaging/integration.ts";
 import type { Db } from "./db.ts";
@@ -131,17 +132,35 @@ export function summary(db: Db, since: number): Summary {
 
 /** The last `limit` rows of a session's conversation, read from its transcript. */
 export function conversation(db: Db, engine: Engine, key: string, limit = 300): ConversationItem[] | null {
-  if (key.startsWith("antigravity:")) return antigravityConversation(key.slice("antigravity:".length), limit);
-  if (key.startsWith("grok-bot:")) return grokBotConversation(key.slice("grok-bot:".length))?.slice(-limit) ?? null;
+  return conversationView(db, engine, key, limit, false)?.items ?? null;
+}
+
+/** Read the native records once for the transcript and its optional session/run projection. */
+export function conversationView(
+  db: Db,
+  engine: Engine,
+  key: string,
+  limit: number,
+  withPlan: boolean,
+  source?: string | null,
+): { items: ConversationItem[]; plan: RunPlan | null } | null {
+  if (key.startsWith("antigravity:") || key.startsWith("grok-bot:")) {
+    const items = key.startsWith("antigravity:")
+      ? antigravityConversation(key.slice("antigravity:".length), limit)
+      : grokBotConversation(key.slice("grok-bot:".length))?.slice(-limit);
+    return items ? { items, plan: null } : null;
+  }
   const row = db.prepare("SELECT agent, file FROM sessions WHERE key = ?").get(key) as any;
   if (!row?.file) return null;
   const agent = engine.agent(row.agent);
-  if (!agent?.items) return [];
+  if (!agent?.items) return { items: [], plan: null };
+  const reader = withPlan ? agent.planReader?.(key.slice(row.agent.length + 1)) : undefined;
   let text: string;
   try {
     text = readText(row.file).toString("utf8");
-  } catch {
-    return [];
+  } catch (error) {
+    if (withPlan) throw error;
+    return { items: [], plan: null };
   }
   const items: ConversationItem[] = [];
   let offset = 0;
@@ -150,12 +169,18 @@ export function conversation(db: Db, engine: Engine, key: string, limit = 300): 
     offset += Buffer.byteLength(line, "utf8") + 1;
     if (!line.trim()) continue;
     try {
-      items.push(...agent.items(JSON.parse(line), at));
+      const record = JSON.parse(line);
+      reader?.read(record, at);
+      items.push(...agent.items(record, at));
     } catch {
       // a broken line
     }
   }
-  return joinChunks(items).slice(-limit);
+  const joined = joinChunks(items);
+  const start = source ? joined.findIndex((item) => item.id === source) : -1;
+  const count = start >= 0 ? Math.max(limit, joined.length - start) : limit;
+  const plan = reader?.plan.run;
+  return { items: joined.slice(-count), plan: plan?.revisions.length ? plan : null };
 }
 
 /**

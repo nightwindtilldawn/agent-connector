@@ -44,7 +44,18 @@ function doing(items: ConversationItem[]): string {
   return "Thinking…";
 }
 
-export function ConversationPane({ session, items, cards }: { session: Session; items: ConversationItem[]; cards: PendingRequest[] }) {
+export function ConversationPane({
+  session,
+  items,
+  cards,
+  jump,
+}: {
+  session: Session;
+  items: ConversationItem[];
+  cards: PendingRequest[];
+  jump?: { id: string } | null;
+}) {
+  const [handled, setHandled] = useState<typeof jump>(null);
   const { mode, width } = useViewPrefs();
   const scroller = useRef<HTMLDivElement>(null);
   const firstCard = useRef<HTMLDivElement>(null);
@@ -73,6 +84,8 @@ export function ConversationPane({ session, items, cards }: { session: Session; 
   const [flipped, setFlipped] = useState<Set<string>>(() => new Set());
   const d: Disclosure = useMemo(
     () => ({
+      jump: jump && jump !== handled ? jump.id : undefined,
+      onJump: () => setHandled(jump),
       isOpen: (id, byDefault) => byDefault !== flipped.has(id),
       toggle: (id) =>
         setFlipped((s) => {
@@ -82,7 +95,7 @@ export function ConversationPane({ session, items, cards }: { session: Session; 
           return next;
         }),
     }),
-    [flipped],
+    [flipped, jump, handled],
   );
 
   /** Where the reader is: near the bottom or not, and whether the first card is out of view below. */

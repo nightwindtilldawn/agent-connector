@@ -14,6 +14,8 @@ import {
   type QuotaReading,
 } from "./api.ts";
 import { LimitsPanel } from "./Limits.tsx";
+import { RunInspector } from "./RunPlan.tsx";
+import type { RunPlan } from "../../src/run-plan.ts";
 import { ConversationPane } from "./ConversationPane.tsx";
 import { RequestCard } from "./RequestCard.tsx";
 import { HeldMessageCard } from "./HeldMessageCard.tsx";
@@ -111,7 +113,9 @@ export function App() {
     };
   }, [selected, unseen]);
   /** The loaded conversation, with the session it belongs to (never shown for another). */
-  const [conv, setConv] = useState<{ key: string | null; items: ConversationItem[] }>({ key: null, items: [] });
+  const [conv, setConv] = useState<{ key: string | null; items: ConversationItem[]; plan: RunPlan | null }>({ key: null, items: [], plan: null });
+  const [sourceJump, setSourceJump] = useState<{ key: string; run: string; id: string } | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [requests, setRequests] = useState<PendingRequest[]>([]);
@@ -206,14 +210,19 @@ export function App() {
   const linked = lookup?.key === selected ? lookup : null;
   const current = listed ?? linked?.session;
   const currentKey = current?.key;
+  const jump = sourceJump && sourceJump.key === currentKey && sourceJump.run === conv.plan?.id ? sourceJump : null;
   useEffect(() => {
     if (!currentKey) return;
     return watchQuery(
       changes,
-      (signal) => api.conversation(currentKey, signal),
-      (items) => setConv({ key: currentKey, items }),
+      (signal) => api.conversation(currentKey, signal, jump?.id),
+      (view) => {
+        setConv({ key: currentKey, ...view });
+        setPlanError(view.supported ? null : currentKey);
+      },
+      () => setPlanError(currentKey),
     );
-  }, [currentKey, changes]);
+  }, [currentKey, changes, jump?.id]);
 
   const cards = requests.filter((r) => `${r.agent}:${r.sessionId}` === selected);
   // One list of what's waiting: the tab title, the top bar's count and its jump all read it.
@@ -309,7 +318,7 @@ export function App() {
             {view === "stats" ? (
               <StatsPage changes={changes} onOpen={(key) => select(key)} />
             ) : current ? (
-              <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} />
+              <ConversationPane key={current.key} session={current} items={conv.key === current.key ? conv.items : []} cards={cards} jump={jump} />
             ) : selected ? (
               <div className="pad">
                 <p className="muted" role="status">
@@ -324,10 +333,24 @@ export function App() {
             )}
           </main>
 
-          <aside className="details">
-            <LimitsPanel quotas={quotas} onChange={setQuotas} />
-            {current && <Details s={current} />}
-          </aside>
+          {current && view !== "stats" ? (
+            <RunInspector
+              key={current.key}
+              plan={conv.key === current.key ? conv.plan : null}
+              loading={conv.key !== current.key}
+              failed={planError === current.key}
+              onSource={(id) => {
+                if (conv.plan) setSourceJump({ key: current.key, run: conv.plan.id, id });
+              }}
+            >
+              <LimitsPanel quotas={quotas} onChange={setQuotas} />
+              <Details s={current} />
+            </RunInspector>
+          ) : (
+            <aside className="details">
+              <LimitsPanel quotas={quotas} onChange={setQuotas} />
+            </aside>
+          )}
         </>
       )}
     </div>
