@@ -1027,3 +1027,25 @@ test("the Messages view keeps approvals older than the recent journal window", a
   t.messenger.decline(held.id!);
   assert.equal(t.messenger.journal.workbenchRows().length, 100);
 });
+
+test("subordinate sessions: at the final check, a recipient is refused or unavailable in the same words as any session; an unknown id is refused", async () => {
+  // The recipient's place changes only at the last read (inside the transaction), after its own checks passed.
+  const at = (n: number, value: string | Unavailable) => {
+    const owners: Record<string, string | Unavailable> = {};
+    let reads = 0;
+    Object.defineProperty(owners, "beta:b2", { enumerable: true, get: () => (++reads >= n ? value : undefined) });
+    return owners;
+  };
+  const refused = setup({}, [], at(3, "beta:b1"));
+  unreachable(refused, await refused.send(A1, toB2, "hi"), /subordinate agent/);
+  assert.equal(refused.beta.dispatched.length, 0);
+  const unknown = setup({}, [], at(3, NOT_KNOWN));
+  const r = await unknown.send(A1, toB2, "hi");
+  assert.equal(r.unavailable, true);
+  assert.equal(r.reason, "That session couldn't be checked now. Try again shortly.");
+  // An id the recipient's agent doesn't have, and isn't classified either: refused, not "try again".
+  const t = setup({}, [], { "beta:nope": NOT_KNOWN });
+  const nope = await t.send(A1, { agent: "beta", sessionId: "nope" }, "hi");
+  assert.equal(nope.state, "denied");
+  assert.notEqual(nope.unavailable, true);
+});

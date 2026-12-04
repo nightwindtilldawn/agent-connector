@@ -492,11 +492,12 @@ test("classification: unavailable and failed lookups are Unavailable (503), neve
     participation(() => undefined, "codex", "x"),
     { ok: true },
   );
-  // The guard: an unclassified session is Unavailable without asking its source, and isn't listed.
-  const { source, asked } = fakeSource(["known", "unknown"]);
-  const guarded = guardSessions("codex", source, (_a, id) => (id === "unknown" ? (NOT_KNOWN as any) : undefined));
+  // The guard: a session the source has, but not classified, is Unavailable and isn't listed; an id the source
+  // refuses (mistyped, no such session) gets that refusal, never a "try again" for ever.
+  const { source } = fakeSource(["known", "unknown"]);
+  const guarded = guardSessions("codex", source, (_a, id) => (id === "known" ? undefined : (NOT_KNOWN as any)));
   assert.deepEqual(await guarded.eligibility("unknown"), NOT_KNOWN);
-  assert.deepEqual(asked, []);
+  assert.deepEqual(await guarded.eligibility("not-a-session"), { ok: false, reason: "No such session." });
   assert.deepEqual(
     (await guarded.list!()).map((s) => s.sessionId),
     ["known"],
@@ -508,4 +509,15 @@ test("classification: unavailable and failed lookups are Unavailable (503), neve
   assert.equal(new Integrations().checksOwnership, false, "test fixtures may leave it out");
   assert.deepEqual(shipped.participation("codex", "never-seen"), NOT_KNOWN);
   assert.deepEqual(shipped.participation("codex", T.parent), { ok: true });
+});
+
+test("schema 8: a ledger already at schema 7 gains the classification and reads Codex's logs again", async () => {
+  const { migrate } = await import("../src/migrations.ts");
+  const db = ledger([codex]);
+  db.exec("ALTER TABLE sessions DROP COLUMN classified; PRAGMA user_version = 7");
+  assert.deepEqual(migrate(db), [8]);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE agent = 'codex' AND classified = 1").get() as any).n, 0);
+  assert.equal((db.prepare("SELECT MAX(offset) AS m FROM files WHERE agent = 'codex'").get() as any).m, 0, "read again");
+  assert.deepEqual(ledgerOwners(db, [codex])("codex", T.parent), NOT_KNOWN, "not classified until read");
+  assert.deepEqual(migrate(db), [], "applied once");
 });

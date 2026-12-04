@@ -151,15 +151,27 @@ export const MIGRATIONS: Migration[] = [
         -- The owning session's key ("<agent>:<id>"), or '' when the session is subordinate to an unknown owner.
         -- NULL: not a subordinate session. Set from the agent's own log (src/session-hierarchy.ts).
         ALTER TABLE sessions ADD COLUMN parent TEXT;
-        -- 1 once the agent's log has said whether the session is subordinate (only some agents say: Agent.reportsOwnership).
-        ALTER TABLE sessions ADD COLUMN classified INTEGER NOT NULL DEFAULT 0;
         -- A subordinate session's role as its harness names it (each NULL when not said).
         ALTER TABLE sessions ADD COLUMN role_task TEXT;
         ALTER TABLE sessions ADD COLUMN role_nickname TEXT;
         CREATE INDEX sessions_parent ON sessions(parent);
         -- Codex names a spawned thread's owner in the rollout's first line, already read: read those files again.
-        -- Usage is keyed per call, so nothing is counted twice; turn marks from history are ignored. The first poll
-        -- after upgrading reads every Codex rollout again (archived ones too) before the engine answers requests.
+        -- Usage is keyed per call, so nothing is counted twice; turn marks from history are ignored.
+        UPDATE files SET offset = 0, size = 0, mtime = 0, state = '{}' WHERE agent = 'codex';
+      `);
+    },
+  },
+  {
+    // Separate from 7 so a ledger already at 7 (from this branch before it merged) gets it too.
+    version: 8,
+    description: "Session hierarchy: whether a session's log has said if it's subordinate",
+    up(db) {
+      db.exec(`
+        -- 1 once the agent's log has said whether the session is subordinate (only some agents say:
+        -- Agent.reportsOwnership). Until then messaging treats it as not classified (src/session-hierarchy.ts).
+        ALTER TABLE sessions ADD COLUMN classified INTEGER NOT NULL DEFAULT 0;
+        -- Codex says it in each rollout's first line: read them again. The first poll after upgrading reads every
+        -- Codex rollout (archived ones too) before the engine answers requests; nothing is counted twice.
         UPDATE files SET offset = 0, size = 0, mtime = 0, state = '{}' WHERE agent = 'codex';
       `);
     },

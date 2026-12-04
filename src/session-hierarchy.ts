@@ -99,9 +99,12 @@ export function guardSessions(agent: string, source: SessionSource, ownerOf: Own
   const guarded: SessionSource = {
     eligibility(sessionId): Eligibility | Promise<Eligibility> {
       const before = place(sessionId);
-      if (!before.ok) return before;
+      // A confirmed subordinate is refused without asking the source. One not classified is still asked: the
+      // source's refusal (no such session, not visible) is the answer then, never a "try again" for ever.
+      if (!before.ok && !("unavailable" in before && before.unavailable)) return before;
       const verdict = source.eligibility(sessionId);
-      // Asked again once the source answers: a session classified meanwhile is still held to it.
+      // Asked again once the source answers: a session classified meanwhile is held to it; one still not
+      // classified is Unavailable.
       const after = (v: Eligibility): Eligibility => {
         if (!v.ok) return v;
         const now = place(sessionId);

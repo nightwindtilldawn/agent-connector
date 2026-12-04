@@ -420,8 +420,9 @@ sub-agents take part, or shows other harnesses' native subagents as sessions, de
 - *Three places, never two* (the user's final review, 2026-12-03). For an agent whose logs say whether each
   session is subordinate (`Agent.reportsOwnership`: Codex, in every rollout's first record), a session is
   confirmed top-level, confirmed subordinate (owner known or `''`), or **not classified**: its log hasn't been
-  read since schema 7, is gone or unreadable, or the lookup failed. Not classified is `Unavailable` (503,
-  Retry-After, nothing revoked), never a grant and never a refusal. A Codex subagent marker in a form not
+  read since schema 8, is gone or unreadable, or the lookup failed. Not classified is `Unavailable` (503,
+  Retry-After, nothing revoked), never a grant; but the session source is still asked, and its refusal (no such
+  session, not visible) is the answer, so a mistyped id is refused rather than "try again" for ever. A Codex subagent marker in a form not
   understood is subordinate with an unknown owner; Codex's own `review` and `compact` threads and the approval
   reviewer are not subordinate.
 - *Read at the final boundary.* Besides the guarded `SessionSource` (asked before and again after the source's
@@ -435,7 +436,8 @@ sub-agents take part, or shows other harnesses' native subagents as sessions, de
   its owner.
 - *A pair approval* the user gives on a held message stays the user's decision, recorded even when the message
   itself is then refused (a participant became subordinate since the hold).
-- *Upgrading to schema 7* reads every Codex rollout again, archived ones too, in the first poll, before the
+- *Upgrading to schemas 7 and 8* (8 adds `sessions.classified`; separate, so a ledger already at 7 from this
+  branch gets it) reads every Codex rollout again, archived ones too, in the first poll, before the
   engine answers requests: a one-time start-up delay roughly as long as reading that history for the first time.
   Usage is keyed per call, so nothing is counted twice.
 
@@ -1435,8 +1437,8 @@ Grok's G2 live tests call. Both tools need `routing` trust (§7.1) and reach the
 - No capability framework or skill management is built now.
 
 **Handoff to milestone 7: PR #43, session hierarchy** (2026-12-03, Claude Code; through this document, not by
-contacting Codex). PR #43 adds ledger schema 7 (`sessions.parent`, `classified`, `role_task`, `role_nickname`;
-a one-time re-read of Codex rollouts), the subordinate-session exclusion from agent messaging (§7.3,
+contacting Codex). PR #43 adds ledger schemas 7 and 8 (`sessions.parent`, `role_task`, `role_nickname`,
+`classified`; a one-time re-read of Codex rollouts), the subordinate-session exclusion from agent messaging (§7.3,
 "Subordinate sessions"), and the sidebar's session hierarchy. It changes no M7 contract: `new Integrations()`
 without owners still works for fixtures, and `SessionView` only gains optional fields. If PR #43 is part of
 0.5.0, M7's final acceptance must run on the integrated revision (M7 with PR #43 merged), not on either branch
