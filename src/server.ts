@@ -28,6 +28,7 @@ import { codexReviewerIsUser, parseCodexRequest } from "./agents/codex-requests.
 import { TranscriptWatch } from "./agents/claude-settled.ts";
 import type { Integrations } from "./messaging/integration.ts";
 import type { Quotas } from "./quotas.ts";
+import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
@@ -148,6 +149,8 @@ export interface ServerOptions {
   workbenchKey?: string;
   /** This run's id (tests pass a known one; otherwise random). */
   instance?: string;
+  /** Exchange rates for approximate summaries; by default the ECB's, kept in the data folder. */
+  fx?: FxRates;
 }
 
 export function startServer({
@@ -162,6 +165,7 @@ export function startServer({
   integrations,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
+  fx = new FxRates(dataDir),
 }: ServerOptions) {
   const messaging = messagingOptions && { ...messagingOptions, integrations };
   const replyTarget = (key: string) => {
@@ -351,6 +355,12 @@ export function startServer({
         if (path === "/api/requests") return json(res, 200, requests.list());
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
         if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
+        // Exchange rates for approximate summaries, fetched only when the page asks (the user turned conversion on).
+        if (path === "/api/fx") {
+          const since = url.searchParams.get("since") ?? "";
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) return json(res, 400, { error: "since: a day, YYYY-MM-DD" });
+          return json(res, 200, await fx.get(since));
+        }
         // The plugins' states, for Settings: read when asked (Claude Code's
         // takes a second or two, without holding the engine up).
         if (path === "/api/integrations") {
@@ -478,6 +488,23 @@ export function startServer({
           if ("error" in left) return json(res, 409, left);
           console.log(`[reply] queued ${text.length} characters for session ${key.slice(0, 20)}`);
           return json(res, 200, left);
+        }
+        if (path === "/api/balances/toolbar-currency" && quotas) {
+          const { agent, account, currency } = await readBody(req);
+          if (typeof agent !== "string" || typeof account !== "string" || typeof currency !== "string")
+            return json(res, 400, { error: "agent, account and currency must be strings." });
+          const error = quotas.balances.setToolbarCurrency(agent, account, currency);
+          if (error) return json(res, 400, { error });
+          quotas.changed();
+          return json(res, 200, quotas.list());
+        }
+        if (path === "/api/balances/reference" && quotas) {
+          const { key } = await readBody(req);
+          if (typeof key !== "string") return json(res, 400, { error: "key must be a string." });
+          const error = quotas.balances.resetReference(key);
+          if (error) return json(res, 404, { error });
+          quotas.changed();
+          return json(res, 200, quotas.list());
         }
         if (path === "/api/quotas/refresh") {
           await quotas?.refresh(true);

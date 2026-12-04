@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { BalanceBook } from "./balances.ts";
 
 export interface QuotaWindow {
   /** Stable within the agent: "session", "weekly", "weekly-opus", "codex:primary"… */
@@ -21,7 +22,8 @@ export interface QuotaWindow {
 
 export interface QuotaReading {
   agent: string;
-  account?: { label?: string; plan?: string };
+  /** `id`: which account, when the reader can tell; balances are kept apart per account. */
+  account?: { id?: string; label?: string; plan?: string };
   windows: QuotaWindow[];
   /** When the numbers were fetched from the service (not when we read them). */
   observedAt: number | null;
@@ -29,8 +31,24 @@ export interface QuotaReading {
   source: string;
   /** Something to tell the user that is not a failure ("No plan limits for an API key"). */
   notice?: string;
-  /** Money left, for agents billed by balance rather than by usage windows. */
-  balances?: Array<{ id: string; label: string; amount: number; currency: string }>;
+  /**
+   * Money left, for agents billed by balance rather than by usage windows: one
+   * per billing pool and currency, in the currency the provider reports.
+   * `pool` says which pool ("normal", "bonus"…); the engine adds `key`,
+   * `reference` and `spent` (balances.ts).
+   */
+  balances?: Array<{
+    id: string;
+    label: string;
+    amount: number;
+    currency: string;
+    pool?: string;
+    key?: string;
+    reference?: { amount: number; setAt: number; how: "first" | "highest" | "user" };
+    spent?: Array<{ day: string; amount: number }>;
+  }>;
+  /** The currency this account's toolbar ring shows (balances.ts). */
+  toolbarCurrency?: string;
   /** Why the last read failed; the windows shown are then older ones. */
   error?: string;
 }
@@ -52,10 +70,13 @@ export class Quotas extends EventEmitter {
   private running = new Set<string>();
   private readonly file: string;
   private readonly readers: QuotaReader[];
+  /** Balance references, spending and the toolbar currency. */
+  readonly balances: BalanceBook;
 
   constructor(readers: QuotaReader[], dataDir: string) {
     super();
     this.readers = readers;
+    this.balances = new BalanceBook(dataDir);
     this.file = join(dataDir, "quotas.json");
     try {
       for (const r of JSON.parse(readFileSync(this.file, "utf8")) as QuotaReading[]) {
@@ -65,7 +86,10 @@ export class Quotas extends EventEmitter {
   }
 
   list(): QuotaReading[] {
-    return this.readers.map((r) => this.readings.get(r.agent)).filter((r): r is QuotaReading => !!r);
+    return this.readers
+      .map((r) => this.readings.get(r.agent))
+      .filter((r): r is QuotaReading => !!r)
+      .map((r) => this.balances.decorate(r));
   }
 
   /** Reads every agent whose pace allows it; `force` reads any not read in the last minute. */
@@ -88,6 +112,11 @@ export class Quotas extends EventEmitter {
     );
   }
 
+  /** Something the page shows changed outside a reading (a reference reset, the toolbar currency). */
+  changed() {
+    this.emit("change");
+  }
+
   private store(agent: string, reading: QuotaReading | null) {
     const before = this.readings.get(agent);
     if (!reading) {
@@ -99,7 +128,11 @@ export class Quotas extends EventEmitter {
     } else {
       this.readings.set(agent, reading);
     }
-    if (JSON.stringify(before) === JSON.stringify(this.readings.get(agent))) return;
+    const counted = reading ? this.balances.observe(reading) : false;
+    if (JSON.stringify(before) === JSON.stringify(this.readings.get(agent))) {
+      if (counted) this.emit("change");
+      return;
+    }
     try {
       mkdirSync(join(this.file, ".."), { recursive: true });
       writeFileSync(this.file, JSON.stringify([...this.readings.values()]));

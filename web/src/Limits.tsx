@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, timeAgo, type QuotaReading, type QuotaWindow } from "./api.ts";
+import { formatMoney, shownBalances, toolbarBalance } from "./money.ts";
 
 /**
  * What a quota is called where it isn't one program's: Grok's credits cover
@@ -15,9 +16,6 @@ const QUOTA_NAMES: Record<string, { name: string; short: string }> = {
 };
 const quotaName = (agent: string) => QUOTA_NAMES[agent]?.name ?? AGENTS[agent]?.name ?? agent;
 const quotaShort = (agent: string) => QUOTA_NAMES[agent]?.short ?? AGENTS[agent]?.short ?? agent;
-
-/** "¥12.34", "$5.00". */
-export const money = (amount: number, currency: string) => (currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `) + amount.toFixed(2);
 
 const level = (p: number) => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
 
@@ -69,12 +67,12 @@ export function LimitChips({ quotas }: { quotas: QuotaReading[] }) {
             title={q.windows.map((w) => `${w.name}: ${Math.round(w.usedPercent)}%${w.resetAt ? ` · resets ${resetsIn(w.resetAt)}` : ""}`).join("\n")}
           >
             <span className="limit-agent">{quotaShort(q.agent)}</span>
-            {/* The first funded balance (an empty wallet in another currency can come first). */}
-            {[q.balances?.find((b) => b.amount > 0) ?? q.balances?.[0]]
-              .filter((b) => b !== undefined)
-              .map((b) => (
-                <span key={b.id} className="limit-mini balance">
-                  {money(b.amount, b.currency)}
+            {/* The balance in the account's toolbar currency (pools in that currency together). */}
+            {[toolbarBalance(q)]
+              .filter((t) => t && !t.missing)
+              .map((t) => (
+                <span key={t!.currency} className="limit-mini balance">
+                  {formatMoney(t!.amount, t!.currency)}
                 </span>
               ))}
             {/* A product's share of a total stays in the panel; the chip shows totals. */}
@@ -143,10 +141,10 @@ export function LimitsPanel({
             <Bar key={w.id} w={w} inspector={inspector} />
           ))}
           {inspector && !!q.balances?.length && <small className="muted">Balance</small>}
-          {q.balances?.map((b) => (
+          {shownBalances(q).map((b) => (
             <div key={b.id} className="limit-head balance">
               <span>{b.label}</span>
-              <strong>{money(b.amount, b.currency)}</strong>
+              <strong>{formatMoney(b.amount, b.currency)}</strong>
             </div>
           ))}
           {q.notice && <p className="muted small">{q.notice}</p>}

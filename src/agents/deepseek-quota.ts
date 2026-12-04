@@ -8,9 +8,11 @@
 // Not read: an API key set in the Harness's settings (the reference reads its
 // balance from api.deepseek.com/user/balance), nor keys other agents send to
 // DeepSeek.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "../config.ts";
+import { isCurrency } from "../balances.ts";
 import type { QuotaReader, QuotaReading } from "../quotas.ts";
 
 export const PLATFORM_BALANCE = "https://platform.deepseek.com/api/v0/users/get_user_summary";
@@ -65,7 +67,13 @@ const amount = (v: unknown) => {
   return Number.isFinite(n) ? n : undefined;
 };
 
-/** The wallets of a get_user_summary answer. Granted wallets show only while positive. */
+/**
+ * The wallets of a get_user_summary answer, each in the currency the Platform
+ * reports (any ISO 4217 code). Every topped-up wallet is kept, an empty one
+ * too: the Platform lists one per currency, and a wallet that empties must not
+ * disappear from under the toolbar's chosen currency. Granted wallets show
+ * only while positive.
+ */
 export function platformBalances(body: any) {
   if (body?.code === 40003) throw new Error("DeepSeek Harness's sign-in is no longer accepted; sign in again in the Harness.");
   if (body?.code !== 0 || body?.data?.biz_code !== 0) throw new Error("DeepSeek Platform balance could not be read.");
@@ -80,20 +88,21 @@ export function platformBalances(body: any) {
     for (const w of wallets) {
       const currency = w?.currency;
       const value = amount(w?.balance);
-      if ((currency !== "CNY" && currency !== "USD") || value === undefined)
-        throw new Error("DeepSeek Platform balance has an unsupported amount or currency.");
+      if (!isCurrency(currency) || value === undefined) throw new Error("DeepSeek Platform balance has an unsupported amount or currency.");
       if (kind === "bonus" && value <= 0) continue;
-      out.push({ id: `${kind}:${currency}`, label, amount: value, currency });
+      out.push({ id: `${kind}:${currency}`, label, amount: value, currency, pool: kind });
     }
   }
-  // The Platform lists a topped-up wallet per currency, an unused one at 0
-  // (often USD first for a CNY account). Show the empty ones only when every
-  // topped-up wallet is empty, and then just one.
-  const topped = out.filter((b) => b.id.startsWith("normal:"));
-  const funded = topped.filter((b) => b.amount !== 0);
-  const keep = new Set(funded.length ? funded : topped.slice(0, 1));
-  return out.filter((b) => !b.id.startsWith("normal:") || keep.has(b));
+  return out;
 }
+
+/**
+ * Which account the balances belong to. The Platform's answer names none, so
+ * this is the sign-in: a digest of its token, never the token. Signing in again
+ * starts the references afresh, which is safer than sharing them with what may
+ * be another account.
+ */
+export const signInId = (token: string) => `sign-in:${createHash("sha256").update(token).digest("hex").slice(0, 16)}`;
 
 export const deepseekQuota = (fetchImpl: typeof fetch = fetch): QuotaReader => ({
   agent: "deepseek",
@@ -133,6 +142,13 @@ export const deepseekQuota = (fetchImpl: typeof fetch = fetch): QuotaReader => (
     if (res.status === 401) throw new Error("DeepSeek Harness's sign-in is no longer accepted; sign in again in the Harness.");
     if (!res.ok) throw new Error(`DeepSeek Platform balance: HTTP ${res.status}`);
     const balances = platformBalances(await res.json());
-    return { agent: "deepseek", account: { label: "DeepSeek Platform" }, windows: [], balances, observedAt: Date.now(), source: "DeepSeek Platform" };
+    return {
+      agent: "deepseek",
+      account: { id: signInId(token), label: "DeepSeek Platform" },
+      windows: [],
+      balances,
+      observedAt: Date.now(),
+      source: "DeepSeek Platform",
+    };
   },
 });

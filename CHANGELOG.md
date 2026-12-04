@@ -45,6 +45,32 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **The later stages** (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in `docs/roadmap.md`,
   with the architecture in `docs/architecture.md` (including the Unified Shared Context direction).
 
+### Added
+
+- **Balances in their own currencies.** Each provider-reported balance keeps its own reference, per account,
+  billing pool and currency (the highest amount seen, until you reset it). A balance-only ring (DeepSeek Harness)
+  now fills with that currency's balance over its reference, so an exchange rate never moves a ring or resets a
+  reference. When an account reports several currencies, the ring shows the one you choose (at first, the first
+  funded one), and that choice is kept: the ring never switches currency by itself. If that currency stops being
+  reported, the ring shows it as missing instead of falling back to another.
+- **Ring details.** Hovering or focusing a ring shows its currency and a one-line summary. A click (or Enter)
+  opens the details: balances, references with Reset, spending seen per currency (today, 7 and 30 days), when the
+  numbers were checked, and the toolbar currency.
+- **Optional approximate conversion** in the ring details, off by default. When turned on, the engine fetches
+  the European Central Bank's euro reference rates and keeps each day's rates. Converted figures are marked
+  "≈" next to the original amount, and the rate date is shown. Spending is converted at each day's own rate,
+  never at today's. Amounts in different currencies are never added together. If the rates can't be fetched,
+  native amounts and the rings work as before.
+
+### Changed
+
+- **No balance amount in the toolbar.** A balance-only ring no longer shows "¥84.50" beside it; the amount is
+  in its tooltip and details. Usage windows keep their percentage.
+- **DeepSeek Harness balances accept any currency code** the Platform reports (it used to accept only CNY and
+  USD). Every topped-up wallet is kept, including empty ones, so a chosen currency doesn't disappear when its
+  wallet empties. The Limits panel still hides empty wallets in other currencies. Balances are kept apart by
+  sign-in (a digest of the token, never the token), so signing in again starts the references afresh.
+
 ## [0.5.0] - 2026-12-04
 
 Claude Code and Codex sessions can exchange permission-checked messages across harnesses. Messaging is off by default. The workbench shows approvals, linked replies, exchange limits and runtime delivery evidence. A delivery receipt records what the receiving runtime observed.
