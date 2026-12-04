@@ -1,8 +1,10 @@
 # Stage 7 acceptance map
 
-M7 integrates the preparation from `30fc5c2` (PR #41) with merged M6 at `7dc38a8` (PR #42). The release candidate also integrates main at `ef8695e` (PRs #43 and #44).
-The [release criteria](stage-7-design.md#12-acceptance-tests) still require real clients. “Covered” in
-the table means an automated regression ran. It does not certify a live provider or a 0.5.0 release.
+Stage 7 shipped on 4 December 2026 at `8bdc88d`. PR #41 integrated M7 preparation at `30fc5c2`, M6 at
+`7dc38a8` (PR #42) and main at `ef8695e` (PRs #43 and #44). [Published release](https://github.com/nightwindtilldawn/agent-connector/releases/tag/v0.5.0)
+
+The [acceptance criteria](stage-7-design.md#12-acceptance-tests) include automated and real-client checks.
+“Covered” in the first table denotes an automated regression. The live tables identify the clients, revisions and fixtures exercised.
 
 ## Automated cases
 
@@ -66,7 +68,7 @@ the table means an automated regression ran. It does not certify a live provider
 | Live purge and cleanup recovery | Electron disclosed that external transcripts and provider copies cannot be recalled. Confirming the purge cleared 11 journal copies and reported one pending cleanup while Windows held a text-free Claude receipt open. All 12 original rows retained their metadata with null text. The pending target held only identifiers. After releasing the lock, Retry pending cleanup reported zero, and a second retry also returned zero. The observed delivery and original receipt timestamps survived. Send Again on the purged uncertain message was denied without creating another attempt. The automated Windows case above separately exercises a locked prompt containing text. |
 | Desktop sign-in and Open in browser | **Verified live on Windows, 3 December 2026.** A production Electron renderer obtained HTTP 200 for its authenticated session and sessions list. Running the Open in browser command launched the OS default browser, which redeemed its one-time link and received HTTP 200 for the authenticated session using its cookie. Only route, credential category, client category and status were recorded. The tray menu click itself was not exercised. |
 | Installed approval hooks | A real Codex `whoami` permission card was allowed once in the paired browser. The tool returned the correct thread and workspace. Claude B displayed a real `AskUserQuestion` card in Electron and reported the selected marker. A disposable project-local rule also prompted for exactly `node --version`. Its Bash permission card was allowed once through the authenticated workbench API and Claude B reported Node v24.19.0. |
-| Release | README includes relay setup and the optional project-local Codex bootstrap. The version and changelog are prepared for 0.5.0. Merge, tagging and publication await owner approval. |
+| Release | PR #41 merged at `8bdc88d`. Windows CI passed lint, formatting, type checks, all 305 tests (zero skipped) and the production web build on that commit. The published `v0.5.0` tag points to it. [Merged-commit CI](https://github.com/nightwindtilldawn/agent-connector/actions/runs/47285641420) |
 
 Grok sender participation remains a separate phase.
 

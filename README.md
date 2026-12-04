@@ -1,7 +1,6 @@
 # Agent Connector
 
-One workbench for Claude Code, Codex, DeepSeek Harness and Grok on Windows.
-A rewrite inspired by [Agent HUD](https://github.com/jazzenchen/agent-hud-open) (Apache-2.0).
+One Windows workbench for Claude Code, Codex, DeepSeek Harness, Grok CLI, Grok Bot and Antigravity Desktop.
 
 ## Run
 
@@ -10,7 +9,7 @@ Needs Node.js 24 or later.
 ```sh
 npm install
 npm start          # builds the page, starts the engine, serves http://127.0.0.1:4321
-npm run open       # signs your browser in to the workbench (once; it stays signed in)
+npm run open       # opens the workbench in your browser with a one-time sign-in link
 ```
 
 **As an app:** double-click `start.cmd` (or `npm run app`). Agent Connector opens in its own window with a tray icon
@@ -41,16 +40,15 @@ the two always agree), or, with nothing waiting, brings the workbench forward on
 left. Change it or turn it off in **Settings → Notifications**; if another app holds the key you pick, the old one
 keeps working and Settings says so (`app/shortcut.mjs`).
 
-Only one engine runs at a time; starting another says Agent Connector is already running and leaves the first
-one alone.
+One engine runs per data folder. Starting a second engine for the same folder leaves the first one running.
 
 If Codex has worked in this folder, its Windows sandbox has given it a low-integrity label that every file inside
 inherits, and Electron can't start from a file with that label. `start.cmd` and `npm run app` set Electron's own
 files back to medium first (`app/prepare.mjs`); the folder keeps its label, so Codex's sandbox keeps working.
 
-While developing: `npm run engine` in one terminal and `npm run dev:web` in another
-(page with hot reload at http://127.0.0.1:5173). `npm run check` runs what CI runs on every pull request: lint and formatting
-([Biome](https://biomejs.dev), settings in `biome.json`), the type check and the tests. `npm run format`
+For development, run `npm run engine` in one terminal and `npm run dev:web` in another.
+Use `npm run open -- --dev` to sign in to the hot-reload page at http://127.0.0.1:5173. `npm run check` runs lint and formatting checks
+([Biome](https://biomejs.dev), settings in `biome.json`), type checks and tests. Windows CI also runs `npm run build:web`. `npm run format`
 formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each.
 
 Selecting a conversation puts its link in the address bar. Bookmark it or use Back and Forward to revisit
@@ -105,7 +103,8 @@ fills when you type while it works), through a short-lived `codex app-server` (`
 If no app has the thread open, the Codex app is asked to wake it. Codex's approval-reviewer threads take no
 messages.
 
-**DeepSeek Harness**: through its plugin (below). Grok sessions can't be replied to.
+**DeepSeek Harness** receives workbench replies through its plugin. **Antigravity Desktop** receives them
+through its sidecar. Grok CLI and Grok Bot sessions are read-only in the workbench.
 
 **Stop.** While a session's turn runs, a square **Stop** button next to the box stops it, for the agents whose
 integration can (today: Claude Code, through its plugin's `$.turn.abort`; sessions opened before the update need
@@ -132,6 +131,9 @@ Grok CLI sessions are read from `~/.grok/sessions/…/updates.jsonl` (tokens per
 from `summary.json`, open sessions from `active_sessions.json`). Grok Bot's bots and their
 conversations come from the app's own cache in `%APPDATA%\Grok Bot\sand-client-persistence`; their
 tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
+
+## Antigravity Desktop
+
 Antigravity Desktop conversations and their indexed user and assistant messages are read from
 `~/.gemini/antigravity/conversation_summaries.db`. To enable replies, run
 `npm run antigravity:install` and restart Antigravity Desktop. The workbench shows a reply box
@@ -171,8 +173,9 @@ changed, the same way.
 
 ## Agent messaging
 
-Open **Settings → Messaging** to enable agent messaging and register the project folders that may
-participate. For different projects, allow the sender's project to contact the recipient's project.
+Agent messaging is off by default. Turn on **Agent messaging** in **Settings → Messaging**.
+The engine recognizes Git repositories automatically. You can also register a project folder.
+For different projects, allow the sender's project to contact the recipient's project.
 When first-contact approval is enabled, the request waits for your decision in **Messages**.
 
 Claude Code and Codex use the Agent Connector MCP relay. Install the Claude Code plugin for that
@@ -220,14 +223,15 @@ transcripts and provider-held copies cannot be recalled.
 
 ## Status
 
-Stages 1–6 are complete. Stage 7's messaging infrastructure shipped in 0.4.2. The 0.5.0 release candidate
-adds messaging between Claude Code and Codex, exchange controls, session hierarchy and Messaging settings.
+Stages 1–7 are complete. Stage 7's messaging infrastructure shipped in 0.4.2. Version 0.5.0 added messaging
+between Claude Code and Codex, exchange controls, session hierarchy and Messaging settings.
+[Read the v0.5.0 release notes.](https://github.com/nightwindtilldawn/agent-connector/releases/tag/v0.5.0)
 The stages, what each depends on and what comes
 after (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are in [docs/roadmap.md](docs/roadmap.md); the
 architecture they build is in [docs/architecture.md](docs/architecture.md); what changed in each version is in
 [CHANGELOG.md](CHANGELOG.md).
 
-### Grok CLI sender participation (Windows, disposable validation only)
+### Grok CLI identity relay
 
 The engine supervises an opt-in HTTPS MCP relay on 127.0.0.1:4322. The Grok endpoint exposes `whoami`.
 Set `AGENT_CONNECTOR_GROK_TLS_CERT` and `AGENT_CONNECTOR_GROK_TLS_KEY` on the engine and installer to
@@ -239,8 +243,8 @@ client to the relay. The Grok session header provides routing evidence.
 Use the same data directory and `AGENT_CONNECTOR_RELAY_PORT` for the engine and installer. Run
 `npm run grok:relay -- install` before opening a fresh Grok TUI. For an alternative installation set
 `AGENT_CONNECTOR_GROK_EXE` on the engine to the trusted executable's absolute path. A visible session
-becomes communication-ready only after the engine verifies its runtime evidence and grants access.
-The integration handoff in `docs/grok-cli-integration.md` records the pending live acceptance checks.
+can call `whoami` after the engine checks its runtime evidence and grants access. Grok sending remains planned.
+[Grok CLI integration and pending sender checks](docs/grok-cli-integration.md)
 
 Use `npm run grok:relay -- status` to inspect installation. `rotate` replaces the installation bearer,
 `revoke-credential` discards it, and `remove` also removes the managed configuration. A subsequent

@@ -1,7 +1,7 @@
 # Grok CLI integration: design and handoff
 
-**Revision 6 · December 2, 2026.** The whoami-only foundation is **merged** (PR #37, `21b37a5`, from
-`codex/grok-foundation`). Stage 7 milestone 4's messaging tools are merged too (PR #39, `d2418c2`), with
+**Release status, 4 December 2026.** The whoami-only foundation shipped in **v0.5.0** (PR #37, `21b37a5`, from
+`codex/grok-foundation`). Stage 7 milestone 4's messaging tools shipped in the same release (PR #39, `d2418c2`), with
 default-deny tool authorization: Grok declares only `whoami`, so it can't send yet. The **sender phase** (Grok
 declares the messaging tools and passes its three live checks, §11) is the remaining work. Section 11 is the
 implementation and acceptance record; earlier sections keep the design and the original live TUI evidence.
@@ -344,8 +344,8 @@ exposed list), then verify with disposable sessions:
 
 The full regression run on Windows passed Biome, both TypeScript checks and all 239 tests, with zero skipped. Two fresh TLS-configured TUIs appeared concurrently in the Grok registry and isolated ledger. Both native MCP tool results on the rebased TLS foundation matched the full session ID, workspace and distinct Git project for their respective registry and ledger rows. Each reported routing trust. The engine logged both bindings. The test configurations, bearer and TLS private keys were removed and the isolated listeners stopped.
 
-The foundation can be reviewed separately while those tools remain unavailable on the Grok transport.
-The ordinary two-TUI binding check passed on the foundation reviewed at `592d996`. Independent review remains the merge gate.
+The ordinary two-TUI binding check passed on the foundation reviewed at `592d996`. The foundation subsequently
+merged in PR #37. The three sender checks above remain open.
 Keep keys, receipts, session IDs and probe configuration outside the repository.
 
 ## Revision history

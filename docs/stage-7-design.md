@@ -1,8 +1,9 @@
 # Stage 7 design: agent messaging, on a foundation for shared memory and AI Coop
 
-Status: **revision 7** (2026-12-02). Milestone 1 built, verified and merged (results in
-[§13](#13-trade-offs-and-unresolved-assumptions)); milestone 2 built and tested, not yet merged or checked live
-([§11](#11-milestones) has every milestone's status). Revision 1 was reviewed by Codex, Antigravity and DeepSeek;
+**Stage 7 shipped in v0.5.0 on 4 December 2026.** The [milestone table](#11-milestones) records what shipped
+in each release. The [acceptance map](stage-7-acceptance.md) identifies the Windows tests, live clients and fixtures.
+
+**Design revision 7** (2026-12-02). Revision 1 was reviewed by Codex, Antigravity and DeepSeek;
 revisions 2–4 took in those reviews and the user's requirements R1–R9; revision 5 added workbench
 authentication; revision 6 moves the long-term architecture and the roadmap into their own documents and takes
 in the user's architecture revision; revision 7 records milestone 2 as built, with the user's review of it
@@ -92,7 +93,7 @@ The user's Stage 8 decisions (ingestion sources, verification facets) moved to [
 
 **Behaviour defaults (configurable within bounds, kept in one module)**
 
-| Setting | Default | Allowed range (proposed) |
+| Setting | Default | Allowed range |
 |---|---|---|
 | Messaging | off | on / off |
 | First-contact approval (per unordered session pair) | on | on / off |
@@ -400,8 +401,8 @@ The workspace (canonical) and project are recorded on the principal at bind time
 integration alike, and re-derived when used: the session view places the caller and each session again on every
 call, and dispatch (milestone 3) does the same.
 
-**The session view** (`src/messaging/session-view.ts`, built in milestone 2): what `list_sessions`
-(milestone 4) will show. Each integration's `SessionSource` lists its eligible sessions (visible and live, by its
+**The session view** (`src/messaging/session-view.ts`, built in milestone 2) supplies the sessions returned by
+`list_sessions` (milestone 4). Each integration's `SessionSource` lists its eligible sessions (visible and live, by its
 own rules); the view leaves out sessions whose access the user revoked and every session in a project the
 caller's project doesn't reach, **before** anything is revealed, and marks the caller's own session. Nothing is
 cached, so a removed direction or a revocation applies at the next call.
@@ -830,8 +831,8 @@ table, and is left for later.
 
 **Experience kept.** The desktop app needs no sign-in. A browser pairs once per 30 days of not being used
 (any use renews it). `npm run dev:web` serves at `127.0.0.1:5173` and is signed in with `npm run open -- --dev`;
-its proxy presents the engine's origin for that page only. Resetting: delete `workbench-key` and restart the
-engine (a Settings button, "sign out all browsers", comes with milestone 6's access controls).
+its proxy presents the engine's origin for that page only. Use **Sign out browsers** in workbench Settings
+to revoke all paired browser sessions. The desktop app, agents and permission hooks keep their own access.
 
 **Upgrading.** The new app can't use an engine started before this change: stop that engine once (quit the old app,
 or end its `node` process). Hooks send only the hook key: against such an engine
@@ -1007,16 +1008,16 @@ behaviour working.
 **Status** (implemented = code exists; tested = automated tests pass; verified = checked live on the user's
 machine; committed / merged = in git on a branch / on `main`):
 
-| Milestone | Status (2026-12-02) |
+| Milestone | Status at the v0.5.0 release (2026-12-04) |
 |---|---|
 | 1. Harness verification | implemented, tested, **verified live**, merged (PR #33, `8201878`) |
 | 2. Agent API, binding and grants, credentials, projects, session view | **done**: workbench authentication, grant lifecycle and the approved limits, persistent revocation, per-call eligibility, the narrowed fallback, the bearer's instance id, shared process evidence, canonical project identity, projects, directions, pairs and the session view. Implemented, tested, independently reviewed (its blocker and contract findings fixed, re-review clean), checked live (`whoami` from Claude Code and Codex after an app restart), merged (PR #34, `67bf3c7`) and released in **0.4.2** (2026-12-02) |
-| 3. Messaging core | **done**: implemented, tested (`test/messaging-core.test.ts`: the automated §12 core cases, review regressions, boundaries and privacy), independently reviewed in three rounds with every finding fixed, merged (PR #36, `87cace7`, 2026-12-02). Not released (Unreleased, for 0.5.0). Workbench routes for policy, exchanges and purge come with milestone 6 |
-| 4. Tools | **done**: implemented, tested, independently reviewed (PR #39, no blockers, follow-ups fixed), checked live (Claude Code → Codex → Claude Code, first-contact approval, default-deny tool authorization, no reply to a message that asks for none; `experiments/participation-skill/`), merged (PR #39, `d2418c2`, 2026-12-02). Codex replies through `send_message` with the user-approved project bootstrap (§15, supported setup), which isn't a requirement for other harnesses. Not released (Unreleased, for 0.5.0) |
+| 3. Messaging core | **Released in 0.5.0.** PR #36 (`87cace7`) merged after three independent review rounds. `test/messaging-core.test.ts` covers the §12 core cases, review regressions, boundaries and privacy. Milestone 6 added workbench routes for policy, exchanges and purge. |
+| 4. Tools | **Released in 0.5.0.** PR #39 (`d2418c2`) merged after independent review and live Claude Code → Codex → Claude Code checks covering first-contact approval, default-deny tool authorization and messages requesting no reply. Codex replied through `send_message` with the user-approved project bootstrap (§15, `experiments/participation-skill/`). |
 | 5. Registry refactor | **Merged** in [PR #40](https://github.com/nightwindtilldawn/agent-connector/pull/40) at `293b922` after Windows CI and independent review passed. Independent Codex and Claude Code reviews found no blockers. The ongoing Claude Code session received the live review request and answered in its own chat. Its loaded tool set lacked `send_message`, so the user relayed the answer. After review fixes, all 253 tests and the web build passed. The session view matched the running workbench on 60 sessions across six integrations. The installed Codex app-server accepted a workbench reply to a disposable thread. DeepSeek and Antigravity were included in the live session comparison. Their reply delivery was exercised with plugin and sidecar fixtures only. |
 | *Grok CLI* (Codex, alongside) | whoami-only foundation **merged** (PR #37, `21b37a5`): identity resolver, opt-in HTTPS relay, installer. Grok declares only `whoami`; its **sender phase** (declare the messaging tools, three live checks) is pending. [grok-cli-integration.md](grok-cli-integration.md) |
 | 6. Workbench and Settings | Merged in [PR #42](https://github.com/nightwindtilldawn/agent-connector/pull/42) at `7dc38a8`. M6 recorded independent review and light/dark Electron checks. |
-| 7. Acceptance tests, docs and release | **0.5.0 release candidate, PR #41.** The [acceptance map](stage-7-acceptance.md) records the Windows suite, the real-client run at `4150fd0`, and revalidation after integrating session hierarchy and Settings. Merge and publication require owner approval. |
+| 7. Acceptance tests, docs and release | **Released in 0.5.0.** [PR #41](https://github.com/nightwindtilldawn/agent-connector/pull/41) merged at `8bdc88d`. The [acceptance map](stage-7-acceptance.md) records the real-client run at `4150fd0`, revalidation after the session hierarchy and Settings changes, and Windows CI on the tagged commit. |
 
 1. **Harness verification: identity, one delivery, restart accounting (Claude Code and Codex).** The relay
    (SDK) with a `whoami` tool and a minimal bind; the minimal journal; `Delivery` with `observe` for both; one
@@ -1038,10 +1039,9 @@ machine; committed / merged = in git on a branch / on `main`):
      stops the next call; no workbench route answers without a workbench credential and no agent, hook or relay
      credential is accepted as one; grants are swept and bounded; a non-Claude process can't bind as a Claude
      Code session; two spellings of one folder are one project. *Met in automated tests* (`test/messaging.test.ts`,
-     `test/projects.test.ts`, `test/workbench-auth.test.ts`); still to do live: a Claude Code and a Codex session
-     binding and calling `whoami` through the new checks (it now shows the project), a revocation from the
-     workbench taking effect in a running session, and the app on the new engine (one restart: the bearer
-     changed).
+     `test/projects.test.ts`, `test/workbench-auth.test.ts`). Claude Code and Codex each bound and called
+     `whoami` after an app restart. The [live acceptance record](stage-7-acceptance.md#live-acceptance-and-release)
+     covers desktop sign-in, approval routing and a project direction revoked while a message waited.
 3. **Messaging core.** Envelope, idempotency (including across changes in recipient availability), exchanges
    and participants, guards, limiters with all-or-nothing reservation, the dispatch transaction, held messages
    with expiry, genuine replies by runtime evidence, bounded observation deadlines, journal, audit log,
@@ -1051,8 +1051,9 @@ machine; committed / merged = in git on a branch / on `main`):
    first-contact approval. *Done when* a message and its reply travel Claude Code → Codex → Claude Code live,
    and Codex acts on a framed request.
 5. **Registry refactor of the reply path and session view.** Consolidate existing capabilities: `Delivery` for
-   DeepSeek and Antigravity; server routes and the reply box use capabilities; all visibility rules in
-   `SessionSource`s; `AgentId` a string. *Done when* workbench replies and the session list work exactly as
+   DeepSeek and Antigravity; server routes and the reply box use capabilities. Integrations own workbench
+   visibility separately from messaging eligibility in their `SessionSource`s. `AgentId` is a string validated
+   at registration. *Done when* workbench replies and the session list work exactly as
    before, with no reply-path or visibility code branching on agent ids.
 6. **Workbench and Settings.** The user adopted these requirements for purge and Send Again on 2026-12-02.
 
@@ -1072,9 +1073,8 @@ machine; committed / merged = in git on a branch / on `main`):
    **Authorization and recovery.** New sends retain the admitting integration from the verified grant. Send Again checks that integration and the original sender, including current eligibility, project access and tool declarations. A legacy agent message without a recorded admitting integration remains readable within retention and cannot be resent. Recovery retries outstanding cleanup targets without clearing newer messages. Independent review found a stale-sender check, missing relay provenance and an idle browser sign-out issue. Regression tests and follow-up review verified the fixes.
 7. **Acceptance tests, docs and release.**
 
-**Required before the Stage 7 release**, beyond milestones 2–7: the hook's transitional old-token fallback removed (`hooks/claude-hook.mjs`; done on `stage7-m7`); desktop-app sign-in and
-Open in browser checked live; the live acceptance test (§12) passed; README, CHANGELOG and these documents
-brought up to date.
+**Release checks completed.** M7 removed the hook's transitional old-token fallback, verified desktop sign-in
+and Open in browser, and completed the live acceptance run in §12. [Release evidence](stage-7-acceptance.md#live-acceptance-and-release)
 
 **Deferred to Stage 8:** verified identity and its threat model; memory tools; memory scopes; Dreaming.
 **Deferred to Stage 9 or later:** tasks (`correlationId` producers), roles and leadership, task and team budgets,
@@ -1191,7 +1191,7 @@ Decisions for the user:
 3. ~~Grant and binding values~~: decided 2026-12-02 (adjustable later): grants expire after 10 minutes idle and
    8 hours absolute. Revised the same day, after measuring lookup costs, to the four-level limits in §7.2
    (approved as initial defaults).
-4. **Range bounds** in §4 are proposals; confirm when building Settings.
+4. **Policy bounds** in §4 shipped with Messaging settings. The engine validates them in `src/messaging/policy.ts`.
 5. ~~Workbench token hardening~~: decided 2026-12-02, in milestone 2 (§7.11).
 6. **Binds per integration per minute:** 60, a default chosen while building (§7.2; the user set the per-relay
    value). It bounds a process that invents relay ids; confirm or adjust.

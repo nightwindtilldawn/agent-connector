@@ -19,7 +19,7 @@ aren't stages.
 | 4 | DeepSeek Harness, Grok CLI and Grok Bot (with their balances) | 1–3 | done |
 | 5 | The app: its window and tray, the screen-edge waiting strip, conversation links, one engine per data folder | 1–4 | done (0.4.0) |
 | 6 | Statistics: token usage by period, agent, model, project and session | 1 | done (0.4.1) |
-| **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **0.5.0 release candidate**. Milestones 1–2 shipped in 0.4.2. Milestones 3–6 are merged and M7 is in release review. [stage-7-design.md](stage-7-design.md) |
+| **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **Complete.** Milestones 1–2 shipped in 0.4.2 and milestones 3–7 in 0.5.0. [Stage 7 acceptance](stage-7-acceptance.md) |
 | 8 | Shared memory and Dreaming | 7 | planned |
 | 9 | AI Coop | 7, 8 | planned |
 | later | Team Reflection | 9 | possible |
@@ -33,11 +33,10 @@ explicit reply. It also builds the shared control plane the later stages use: id
 credentials, projects and authorizations, the integration and tool registries, guards and limiters, the journal,
 versioned events and the audit log.
 
-Milestones, their status and what the release needs: [stage-7-design.md §11](stage-7-design.md#11-milestones).
+The milestone table records the implementation and release history. [Stage 7 milestones](stage-7-design.md#11-milestones)
 
 **Grok CLI as a sender:** the whoami-only foundation is merged (PR #37); sending waits for its sender phase.
-[grok-cli-integration.md](grok-cli-integration.md). It builds on Stage 7
-and doesn't block its milestones.
+[grok-cli-integration.md](grok-cli-integration.md). Sender qualification is separate from the released Stage 7 scope.
 
 ## Stage 8: shared memory and Dreaming
 
