@@ -20,7 +20,7 @@ aren't stages.
 | 5 | The app: its window and tray, the screen-edge waiting strip, conversation links, one engine per data folder | 1–4 | done (0.4.0) |
 | 6 | Statistics: token usage by period, agent, model, project and session | 1 | done (0.4.1) |
 | **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **Complete.** Milestones 1–2 shipped in 0.4.2 and milestones 3–7 in 0.5.0. [Stage 7 acceptance](stage-7-acceptance.md) |
-| 8 | Shared memory and Dreaming | 7 | 8A owner workbench merged. [Claude adapter qualification](stage-8a-claude-qualification.md) remains open. |
+| 8 | Shared memory and Dreaming | 7 | 8A owner workbench merged. [Claude MCP discovery observations](stage-8a-claude-qualification.md#per-operation-observation-during-claude-mcp-discovery) complete. Agent memory access awaits tool-call attribution and containment. |
 | 9 | AI Coop | 7, 8 | planned |
 | later | Team Reflection | 9 | possible |
 

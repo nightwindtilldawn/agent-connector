@@ -30,6 +30,22 @@ The HTTP regression uses the real agent API and disposable grants with synthetic
 
 An unreadable live PID file affects an ancestry check only on that chain, and an existing grant only when the missing row could belong to its PID. A directory-wide read failure still leaves absence indeterminate. An eligibility query that knows only a missing session ID can remain unavailable while any live PID file is unreadable. Stale files for dead PIDs and stray malformed files do not cause this condition. [Registry fixtures](../test/live.test.ts)
 
+## Per-operation observation during Claude MCP discovery
+
+On 4 December 2026, the Windows experiment launched two genuine Claude Code 2.1.337 sessions in the same disposable workspace. Each had its own configuration directory. One launched two Node MCP servers and the other launched one. Each server made a fresh loopback request on the MCP initialized notification and another on the tool-list request. The coordinator identified the peer before comparing it with the expected session for that request. No model prompt, workbench account or knowledge grant was involved.
+
+| Question | Observation |
+|---|---|
+| Can Windows distinguish the two sessions in the same workspace? | Yes in this fixture. Each socket owner traced to exactly one fixture-launched Claude PID. The corresponding Claude-written registry supplied the expected session ID and canonical workspace. All four observed peer lifetimes were direct children of their Claude processes. |
+| Can it distinguish two MCP servers under the same session? | Yes. Their harness PID, start time, session ID and workspace agreed. Their socket-owner PIDs differed. Recording the relay PID and its OS creation time distinguished them. |
+| Does a new connection from the same peer retain that identity? | Both discovery events arrived on distinct TCP connections in each of four pairs. Fresh observations gave the same session, workspace and exact relay and harness lifetimes within each pair. |
+| What happens after restart? | The coordinator stopped the first Claude process and launched a fresh profile with the same explicit session ID in another workspace. Its new creation time and registry workspace broke the previous comparison. Separate in-memory comparisons varied each identity field individually. The live run exercised a new launch, not a persisted conversation resume, OS PID reuse or an in-session workspace move. |
+| What does observation cost? | One run on Windows with Node 24.19.0 measured 632–1,161 ms per request across eight observations, including concurrent ones. Each observation queried the socket owner before and after the process and registry reads. This is a feasibility measurement on one host. No additional cost is imposed on released messaging calls. |
+
+Run `node experiments/claude-qualification/discovery-check.mjs` with local Windows process visibility, Node dependencies installed and `claude.exe` on PATH. The launcher uses fresh profile directories, an explicit MCP configuration and an inert loopback model endpoint. Its stdin stays open without sending a prompt. The runner prints timings and counts and removes its temporary tree after confirmed CLI shutdown. If shutdown fails, it reports the retained directory. [Runner](../experiments/claude-qualification/discovery-check.mjs) · [OS observation](../experiments/claude-qualification/observe-peer.mjs)
+
+**Evidence boundary.** The coordinator knew which CLI processes it had launched and where to read their registries. The OS readings are separate snapshots. The registry start value uses the existing subsecond tolerance, while comparisons between observations use exact OS start times. The workspace comes from the harness registry. The measured events were MCP discovery callbacks in a fixture peer. They provide no evidence for distinguishing a top-level model tool call from a subagent using the same relay. Host containment and authority to issue a grant remain open.
+
 ## Next qualification decision
 
-Before issuing the first memory grant, demonstrate session-specific caller attribution at each operation across two disposable Claude sessions, a reconnect, restart and workspace change. Record how the deployment distinguishes a shared or subordinate caller and enforces D1 containment for each enrolled harness. Until those observations exist, the second-harness handoff and pilot arm C remain pending.
+Before issuing the first memory grant, establish the logical caller on an actual tool invocation through a shared relay, including an in-process subordinate. Demonstrate current project placement across a change during the same session and test D1 containment on the intended deployment. The second-harness handoff and pilot arm C remain pending.
