@@ -7,6 +7,7 @@ import type { Db } from "./db.ts";
 import { isArchive, readText, statOrNull } from "./files.ts";
 import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
 import { validIntegrationId } from "./agents/types.ts";
+import { ownerKey, roleText } from "./session-hierarchy.ts";
 
 /** A turn's start or end, with the agent it belongs to ("turn" event). */
 export interface TurnEvent extends TurnMark {
@@ -150,6 +151,9 @@ export class Engine extends EventEmitter {
     const title = db.prepare(`
       UPDATE sessions SET title = $text, title_rank = $rank
       WHERE key = $key AND (title_rank > $rank OR (title_rank = $rank AND $rank < 2))`);
+    // An owner, once known, stays; an unknown one ('') can still be learned.
+    const parent = db.prepare("UPDATE sessions SET parent = $parent WHERE key = $key AND (parent IS NULL OR parent = '')");
+    const role = db.prepare("UPDATE sessions SET role_task = COALESCE($task, role_task), role_nickname = COALESCE($nickname, role_nickname) WHERE key = $key");
     const maxEvent = db.prepare(`
       INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -182,6 +186,11 @@ export class Engine extends EventEmitter {
         const key = keyOf(u.sessionId);
         touch(key, u.at ?? null, u);
         if (u.title) title.run({ text: u.title.text, rank: u.title.rank, key });
+        const owner = ownerKey({ agent, sessionId: u.sessionId }, u.parent);
+        if (owner !== undefined) parent.run({ parent: owner, key });
+        const task = roleText(u.role?.task);
+        const nickname = roleText(u.role?.nickname);
+        if (task || nickname) role.run({ task: task ?? null, nickname: nickname ?? null, key });
       },
       event(e: UsageEvent, merge) {
         const key = keyOf(e.sessionId);

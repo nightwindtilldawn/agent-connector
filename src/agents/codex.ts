@@ -6,7 +6,7 @@ import { config } from "../config.ts";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { findFiles, statOrNull } from "../files.ts";
 import { questionReplyText } from "./codex-questions.ts";
-import { num, titleFrom, toMs, type Agent, type ConversationItem, type Tokens } from "./types.ts";
+import { num, titleFrom, toMs, type Agent, type ConversationItem, type SessionRef, type SessionRole, type Tokens } from "./types.ts";
 
 const isRollout = (name: string) => name.startsWith("rollout-") && name.endsWith(".jsonl");
 
@@ -43,6 +43,26 @@ function readTotals(u: any): Tokens {
   };
 }
 
+/**
+ * A thread Codex spawned to work for another thread (source.subagent.thread_spawn in the rollout's header): its
+ * owner, its role (the task from the last part of its agent path, and Codex's nickname for it), and a name from
+ * them, task first ("Repo assessment · Lovelace"). Undefined for everything else: a conversation, a fork (which
+ * names no spawner), and the approval reviewer (source.subagent.other "guardian").
+ */
+export function codexSpawn(meta: any): { parent: SessionRef | "unknown"; role: SessionRole; name?: string } | undefined {
+  const spawn = meta?.source?.subagent?.thread_spawn;
+  if (!spawn || typeof spawn !== "object") return undefined;
+  const id = spawn.parent_thread_id;
+  const parent: SessionRef | "unknown" = typeof id === "string" && id ? { agent: "codex", sessionId: id } : "unknown";
+  const nickname = typeof spawn.agent_nickname === "string" ? titleFrom(spawn.agent_nickname) : undefined;
+  const segment = typeof spawn.agent_path === "string" ? (spawn.agent_path.split("/").filter(Boolean).at(-1) ?? "") : "";
+  const words = titleFrom(segment.replace(/[_-]+/g, " "));
+  const task = words && words[0].toUpperCase() + words.slice(1);
+  const role: SessionRole = { ...(task && { task }), ...(nickname && { nickname }) };
+  const name = titleFrom([task, nickname].filter(Boolean).join(" · "));
+  return { parent, role, ...(name && { name }) };
+}
+
 const clip = (text: string, max = 1500) => (text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text);
 
 export const codex: Agent = {
@@ -63,12 +83,14 @@ export const codex: Agent = {
       s.sessionId = payload.id;
       s.startedAt = toMs(payload.timestamp) ?? at;
       s.provider = payload.model_provider ?? "openai";
+      const spawn = codexSpawn(payload);
       sink.session({
         sessionId: payload.id,
         file: line.path,
         cwd: payload.cwd,
         client: typeof payload.originator === "string" ? payload.originator : undefined,
         at: s.startedAt,
+        ...(spawn && { parent: spawn.parent, role: spawn.role, ...(spawn.name && { title: { text: spawn.name, rank: 1 as const } }) }),
       });
     }
     if (!s.sessionId) return;

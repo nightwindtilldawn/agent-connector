@@ -143,6 +143,24 @@ export const MIGRATIONS: Migration[] = [
       db.exec("ALTER TABLE agent_messages ADD COLUMN origin_integration TEXT");
     },
   },
+  {
+    version: 7,
+    description: "Session hierarchy: the owner of a subordinate agent session",
+    up(db) {
+      db.exec(`
+        -- The owning session's key ("<agent>:<id>"), or '' when the session is subordinate to an unknown owner.
+        -- NULL: not a subordinate session. Set from the agent's own log (src/session-hierarchy.ts).
+        ALTER TABLE sessions ADD COLUMN parent TEXT;
+        -- A subordinate session's role as its harness names it (each NULL when not said).
+        ALTER TABLE sessions ADD COLUMN role_task TEXT;
+        ALTER TABLE sessions ADD COLUMN role_nickname TEXT;
+        CREATE INDEX sessions_parent ON sessions(parent);
+        -- Codex names a spawned thread's owner in the rollout's first line, already read: read those files again.
+        -- Usage is keyed per call, so nothing is counted twice; turn marks from history are ignored.
+        UPDATE files SET offset = 0, size = 0, mtime = 0, state = '{}' WHERE agent = 'codex';
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

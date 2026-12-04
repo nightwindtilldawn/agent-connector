@@ -31,6 +31,25 @@ export interface SessionUpdate {
   at?: number; // a line's time: widens started_at / updated_at
   /** A title candidate and its rank: 0 named by the user, 1 generated, 2 first prompt. */
   title?: { text: string; rank: 0 | 1 | 2 };
+  /**
+   * Set only for a subordinate agent: a session the harness started to do work for another (Codex's spawned
+   * threads). Never for a fork (a copy the user continues on their own) or a reviewer thread. The owner is named
+   * by agent and id; "unknown" when the log says it's subordinate but not of whom.
+   */
+  parent?: SessionRef | "unknown";
+  /** A subordinate session's role as the harness names it: its task, and the harness's nickname for the agent. */
+  role?: SessionRole;
+}
+
+export interface SessionRole {
+  task?: string;
+  nickname?: string;
+}
+
+/** A session named unambiguously: its agent and the agent's own id for it. */
+export interface SessionRef {
+  agent: AgentId;
+  sessionId: string;
 }
 
 /** A turn's start or end, as the agent's own log marks it. */

@@ -87,6 +87,8 @@ export function listSessions(
         reachable: checkedIn || (integration?.replies?.canQueue?.() ?? false),
         model: models.get(r.key) ?? null,
         tokens: totals(r),
+        ...(typeof r.parent === "string" && { parentKey: r.parent || null }),
+        ...((r.role_task || r.role_nickname) && { role: { task: r.role_task ?? null, nickname: r.role_nickname ?? null } }),
       };
     });
   const usage = db.prepare(`SELECT ${TOTALS} FROM events e WHERE e.session = ?`);

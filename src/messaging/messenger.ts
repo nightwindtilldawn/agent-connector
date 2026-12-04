@@ -33,6 +33,7 @@ import { exchangeBudget, type Limiter, sessionRate } from "./limiters.ts";
 import { DEFAULT_POLICY, type MessagingPolicy, POLICY_BOUNDS } from "./policy.ts";
 import type { Principal, TrustLevel } from "./principal.ts";
 import type { Projects } from "./projects.ts";
+import { SUBORDINATE_REFUSAL } from "../session-hierarchy.ts";
 
 export { contentProblem } from "./guards.ts";
 
@@ -318,6 +319,8 @@ export class Messenger extends EventEmitter {
     if (req.from?.kind === "agent-session") {
       // Idempotency keys are the sender's own: a session can't present (or read back) another's requests.
       if (req.presenter !== `${req.from.agent}:${req.from.sessionId}`) return refuse("The request doesn't come from the session it names.");
+      // A subordinate agent session never sends, whatever grant or evidence it holds (src/session-hierarchy.ts).
+      if (this.integrations.subordinate(req.from.agent, req.from.sessionId)) return refuse(SUBORDINATE_REFUSAL);
     } else if (req.from?.kind === "user") {
       if (req.presenter !== "user") return refuse("The request doesn't come from the session it names.");
     } else return refuse("The sender isn't identified.");

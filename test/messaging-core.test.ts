@@ -85,7 +85,7 @@ const who = (agent: string, sessionId: string, workspace: string | null): AgentS
 });
 
 /** Two agents: alpha (a1 in P1, a2 in P1, a9 in no project) and beta (b1 in P2, b2 in P1). Messaging on, no first-contact approval. */
-function setup(policy: Partial<MessagingPolicy> = {}, extra: AgentIntegration[] = []) {
+function setup(policy: Partial<MessagingPolicy> = {}, extra: AgentIntegration[] = [], owners: Record<string, string> = {}) {
   const db = openDb(":memory:");
   const projects = new Projects(db);
   // Directions name projects by their canonical root (an 8.3 temp path, e.g. on CI, isn't one).
@@ -98,7 +98,7 @@ function setup(policy: Partial<MessagingPolicy> = {}, extra: AgentIntegration[] 
   const access = new AgentAccess(db);
   const alpha = fakeAgent("alpha", { a1: P1, a2: P1, a9: LOOSE });
   const beta = fakeAgent("beta", { b1: P2, b2: P1 });
-  const integrations = new Integrations().register(alpha.integration).register(beta.integration);
+  const integrations = new Integrations({ ownerOf: (agent, id) => owners[`${agent}:${id}`] }).register(alpha.integration).register(beta.integration);
   for (const i of extra) integrations.register(i);
   let current: MessagingPolicy = { ...DEFAULT_POLICY, enabled: true, firstContactApproval: false, ...policy };
   const messenger = new Messenger(db, integrations, { projects, access, policy: () => current });
@@ -402,6 +402,23 @@ test("acceptance: hidden, revoked and unavailable recipients are denied; an unre
   unreachable(t, await t.send(A1, toB1, "hi"), /isn't allowed to message/);
   unreachable(t, await t.send(A1, { agent: "beta", sessionId: "ghost" }, "hi"), /No such session/);
   assert.equal(t.beta.dispatched.length, 0);
+});
+
+test("acceptance: a subordinate session (a sub-agent) neither sends nor receives, even with its identity known; nothing goes to its owner", async () => {
+  // a2 is a sub-agent working for a1; b2's owner isn't known. Both are in the sender's project, with live sources.
+  const t = setup({}, [], { "alpha:a2": "alpha:a1", "beta:b2": "" });
+  unreachable(t, await t.send(A1, { agent: "alpha", sessionId: "a2" }, "hi"), /subordinate agent/);
+  unreachable(t, await t.send(A1, toB2, "hi"), /subordinate agent/);
+  const from = await t.send(A2, toA1, "hi");
+  assert.equal(from.state, "denied");
+  assert.equal(t.alpha.dispatched.length + t.beta.dispatched.length, 0, "never redirected to the owner");
+  const listed = (await new SessionView(t.integrations, t.projects, t.access).visibleTo(A1)).map((s) => `${s.agent}:${s.sessionId}`);
+  assert.ok(listed.includes("alpha:a1"), "the owner is still listed");
+  assert.ok(!listed.includes("alpha:a2") && !listed.includes("beta:b2"), "sub-agents are left out of list_sessions");
+  // The owner keeps its own standing: with only a2 subordinate, a1 still reaches b2.
+  const u = setup({}, [], { "alpha:a2": "alpha:a1" });
+  assert.equal((await u.send(A1, toB2, "hi")).state, "queued");
+  assert.equal(u.beta.dispatched.length, 1);
 });
 
 // ---- genuine replies ----
