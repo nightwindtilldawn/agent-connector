@@ -100,7 +100,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     The list closes when the keyboard leaves it, as a ring's details do.
   - **Escape, one layer at a time:** in a ring's details opened from "+N", Escape closes only those details
     and returns to their ring; it used to close the whole "+N" list too and drop keyboard focus. Escape in the
-    list itself closes it and returns to "+N".
+    list itself closes it and returns to "+N". The "+N" list also closes when the keyboard leaves it, and an
+    Escape pressed elsewhere afterwards no longer pulls focus back to "+N".
   - **Severity:** waiting approvals and questions, and a hook to update or trust, use warning. Danger is only
     for something broken (the approval hook's settings can't be read) and for a limit with 10% or less remaining. Each comes with
     an icon or a number, never colour alone. Rings, percentages, "+N" and the details all use the same colours.

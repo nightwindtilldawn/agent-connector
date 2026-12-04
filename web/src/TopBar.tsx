@@ -615,8 +615,10 @@ function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | nul
     const away = (e: PointerEvent) => wrap.current && !wrap.current.contains(e.target as Node) && setOpen(false);
     // Escape closes one layer at a time: inside a ring's open details it's that ring's
     // (it closes them and focuses its ring); otherwise the list closes and "+N" gets focus.
+    // An Escape meant for something outside (focus elsewhere in the bar) is left alone.
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || (e.target instanceof Element && e.target.closest(".ring-popover"))) return;
+      if (e.target !== document.body && !wrap.current?.contains(e.target as Node)) return;
       setOpen(false);
       button.current?.focus({ preventScroll: true });
     };
@@ -636,7 +638,12 @@ function MoreRings({ rest, today }: { rest: QuotaReading[]; today: Summary | nul
     .map(({ q, s }) => `${nameOf(q)} ${ringPercent(s)} remaining`);
   const label = `${rest.length} more plan limits: ${rest.map(nameOf).join(", ")}${near.length ? `. Near the limit: ${near.join(", ")}` : ""}`;
   return (
-    <span className="rings-more" ref={wrap}>
+    <span
+      className="rings-more"
+      ref={wrap}
+      // Like the waiting list and a ring's details, the list closes when the keyboard leaves it.
+      onBlur={(e) => e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node) && setOpen(false)}
+    >
       <button
         ref={button}
         type="button"
