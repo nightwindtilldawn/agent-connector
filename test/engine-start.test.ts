@@ -231,3 +231,29 @@ test("a clean exit removes server.json only while this engine still owns it", as
   assert.equal(await second.exited, 0);
   assert.ok(!existsSync(serverFilePath(dataDir)));
 });
+
+test("the hook sends only the hook key: an old engine's server.json without one gets no request", async () => {
+  const dataDir = join(root, "old-engine");
+  mkdirSync(dataDir, { recursive: true });
+  const { createServer: createHttp } = await import("node:http");
+  const seen: string[] = [];
+  const http = createHttp((req, res) => {
+    seen.push(Object.keys(req.headers).join(","));
+    res.end();
+  });
+  await new Promise<void>((ok) => http.listen(0, "127.0.0.1", ok));
+  const port = (http.address() as AddressInfo).port;
+  // What an engine from before Stage 7 milestone 2 published: its old token, no hook key.
+  writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port, pid: process.pid, token: "old-token" }));
+  const hook = spawn(process.execPath, [resolve(import.meta.dirname, "..", "hooks", "claude-hook.mjs"), "--permission-hook", "claude"], {
+    env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
+  });
+  children.add(hook);
+  hook.stdin.end("{}");
+  const code = await new Promise<number | null>((r) => hook.on("exit", r));
+  children.delete(hook);
+  await new Promise((ok) => http.close(ok));
+  assert.equal(code, 0); // never blocks the agent: it asks in its own terminal
+  assert.deepEqual(seen, [], "the hook contacted an engine without a hook key");
+  assert.match(readFileSync(join(dataDir, "hook.log"), "utf8"), /no hook key/);
+});

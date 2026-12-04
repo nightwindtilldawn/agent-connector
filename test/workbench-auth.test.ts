@@ -333,6 +333,26 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       ).status,
       401,
     );
+    // Browser sign-out invalidates a previously paired browser while the app, hook and agent remain usable.
+    const grant = grants.issue("claude", "relay-1", "claude", {
+      kind: "agent-session",
+      agent: "claude",
+      sessionId: "s1",
+      workspace: null,
+      evidence: [],
+      trust: "routing",
+    });
+    assert.ok(grant.ok);
+    assert.deepEqual(await (await post("/api/v1/messaging/sign-out-browsers", { confirmed: true })).json(), { signedOut: true });
+    assert.equal((await raw(port, "GET", "/api/v1/workbench/session", page)).status, 401);
+    assert.equal((await raw(port, "GET", "/api/v1/workbench/session", key)).status, 200);
+    assert.equal((await raw(port, "GET", "/api/v1/agent/tools", { "x-agent-key": agentKey })).status, 200);
+    assert.equal(grants.pick([grant.grant.token], "relay-1", "claude")?.token, grant.grant.token);
+    assert.equal(
+      (await raw(port, "POST", "/api/hook/claude/permission", { "x-hook-key": info.hookKey })).status,
+      400,
+      "hook authentication still passes before payload validation",
+    );
   } finally {
     server.close();
     server.closeAllConnections();

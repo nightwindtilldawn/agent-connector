@@ -149,9 +149,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
         text:
           result.pending === undefined
             ? success
-            : `${result.cleared === undefined ? "" : `${plural(result.cleared, "message")} cleared. `}${
-                result.pending ? `${plural(result.pending, "local copy", "local copies")} still to remove.` : "Nothing left to remove."
-              }`,
+            : `${result.cleared === undefined ? "" : `${plural(result.cleared, "journal copy", "journal copies")} cleared. `}${plural(result.pending, "channel cleanup")} pending.`,
       });
       await load();
       return true;
@@ -251,8 +249,8 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
             tone={data.pending > 0 ? "warn" : undefined}
             help={
               data.pending > 0
-                ? `${plural(data.pending, "local copy", "local copies")} of purged text couldn't be removed yet, usually because a file was in use. The text is already gone from the journal; retry once the agent has let go of the file.`
-                : "Nothing pending: every local copy of purged text has been removed."
+                ? `${plural(data.pending, "channel cleanup")} pending. The journal text was cleared. Retry when the channel files are available.`
+                : "No channel cleanups pending."
             }
           >
             {data.pending > 0 && (
