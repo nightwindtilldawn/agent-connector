@@ -279,6 +279,13 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       // In flight: the grant isn't evicted or swept until the tool returns.
       const result = await grants.track(grant, () =>
         tool.run({
+          peer: context.connection && {
+            localPort: context.connection.serverPort,
+            remotePort: context.connection.clientPort,
+            get destroyed() {
+              return req.socket.destroyed;
+            },
+          },
           integration: grant.integration,
           principal: grant.principal,
           args,
