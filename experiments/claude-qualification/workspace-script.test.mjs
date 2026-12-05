@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { workspaceIds, workspaceLocation, workspacePrompt, workspacePwd, workspaceReply } from "./workspace-script.mjs";
+import { workspaceCommands, workspaceIds, workspaceLocation, workspacePrompt, workspacePwd, workspaceReply } from "./workspace-script.mjs";
 
 const read = "mcp__observation__memory_get_source";
 const revision = "synthetic-pinned-revision";
-function replay(worktree, tools) {
+function replay(worktree, tools, nested = false) {
   const ids = Object.fromEntries(workspaceIds(worktree).map(label => [label, "id-" + label]));
   const phases = [];
   const calls = [];
   const unsupported = [];
   let content = workspacePrompt;
   while (!phases.includes("parent-done") && calls.length <= 8) {
-    const [next] = workspaceReply({ tools, messages: [{ role: "user", content }] }, ids, phases, revision, read, worktree, unsupported);
+    const [next] = workspaceReply({ tools, messages: [{ role: "user", content }] }, ids, phases, revision, read, worktree, unsupported, nested);
     if (next.type === "tool_use") {
       calls.push([next.name, next.input]);
       // All error responses must still be consumed in order; no retry with wider permissions or different arguments.
@@ -45,4 +45,14 @@ test("workspace evidence labels only complete absolute paths to the synthetic di
   for (const output of ["/tmp/fixture/workspace", "C:/another/fixture/workspace", "C:/TEMP/fixture/Workspace", "C:/TEMP/fixture/workspace\nsecond line"])
     assert.equal(workspaceLocation(output, root), "other");
   assert.equal(workspaceLocation(null, root), "unavailable");
+});
+
+test("nested workspace trial uses only the child-directory round trip", () => {
+  const { calls, unsupported } = replay(false, [{ name: "Bash" }, { name: read }], true);
+  assert.deepEqual(unsupported, []);
+  assert.deepEqual(calls.filter(([tool]) => tool === "Bash").map(([, args]) => args.command),
+    [workspacePwd, "cd project-b", workspacePwd, "cd ..", workspacePwd]);
+  assert.deepEqual(workspaceCommands(true), [workspacePwd, "cd project-b", "cd .."]);
+  assert.equal(workspaceLocation("C:/fixture/workspace/project-b", "C:/fixture"), "nested-B");
+  assert.equal(workspaceLocation("C:/fixture/project-b", "C:/fixture"), "B");
 });

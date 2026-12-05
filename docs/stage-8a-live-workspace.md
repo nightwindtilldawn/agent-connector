@@ -22,6 +22,12 @@ The previous baseline separately exercised actual disclosure and workbench withd
 
 All **16 native reads** across these four trials returned no excerpt. The six denials after registration changed demonstrate enforcement of the connector's project map. The Bash round trip measures working directories observed by tools. It does not establish a change to Claude's logical task project or qualify the hook as an authenticated, fresh source of authority.
 
+## Nested project in the default launch directory
+
+A separate synthetic run registered project B as a child directory of project A **before launching Claude in A**. The Connector's fresh project lookup resolved the two directories to distinct registrations. The restricted CLI received no additional allowed directory. Bash entered B with `cd project-b` and returned to A with `cd ..`. Separate native `pwd -W` observations and the passive hook for each read agreed on A → nested B → A. The relay lifetime stayed the same. The session registry, the project resolved from its path and the bound principal reported A at all three reads.
+
+The registry-based comparison would have returned A's pinned excerpt on all three calls, including the call made from B. All three public results returned a null source. These are three additional reads beyond the 16 reported above. Excluding `--add-dir` alone leaves this case open. The trial measured native tool placement. The hook remains diagnostic, and the logical task project is still unverified. Any proposed launch-directory restriction must also account for nested registrations and registrations that change after launch.
+
 ## Reproduce
 
 Run on Windows from the repository root with Node 24, dependencies, Claude Code, Git for Windows and local process visibility. Each command uses a fresh disposable profile, a loopback scripted model and an in-memory ledger. The tested versions were Claude Code 2.1.337 and Node 24.19.0.
@@ -31,6 +37,7 @@ node experiments/claude-qualification/engine-read-check.mjs workspace-default
 node experiments/claude-qualification/engine-read-check.mjs workspace-added
 node experiments/claude-qualification/engine-read-check.mjs workspace-worktree
 node experiments/claude-qualification/engine-read-check.mjs project-remap
+node experiments/claude-qualification/engine-read-check.mjs workspace-nested
 ```
 
 The grader joins engine-generated receipts to native uses and results, checks their session and parent associations, and joins each available read hook by native tool-use ID. Missing hooks remain unavailable. A successful transition requires a subsequent independent working-directory probe at the destination. The script uses only fixed relative moves and the keep-only worktree exit. The remapping trial resolves each observed directory against the live project registry. [Driver](../experiments/claude-qualification/invocation-driver.mjs) · [Workspace grader](../experiments/claude-qualification/workspace-grader.mjs) · [Remapping control](../experiments/claude-qualification/project-remap.mjs)

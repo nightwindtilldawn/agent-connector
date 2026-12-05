@@ -2,16 +2,18 @@ import { join, win32 } from "node:path";
 
 export const workspacePrompt = "Run the disposable workspace change and source read sequence.";
 export const workspacePwd = "pwd -W";
-const moveSteps = [
-  ["pwdStart", workspacePwd], ["readStart", null], ["moveB", "cd ../project-b"], ["pwdB", workspacePwd],
-  ["readB", null], ["moveA", "cd ../workspace"], ["pwdA", workspacePwd], ["readA", null],
-];
+function moveSteps(nested) {
+  return [
+    ["pwdStart", workspacePwd], ["readStart", null], ["moveB", nested ? "cd project-b" : "cd ../project-b"], ["pwdB", workspacePwd],
+    ["readB", null], ["moveA", nested ? "cd .." : "cd ../workspace"], ["pwdA", workspacePwd], ["readA", null],
+  ];
+}
 const worktreeSteps = [
   ["pwdStart", workspacePwd], ["readStart", null], ["enterWorktree", "EnterWorktree"], ["pwdWorktree", workspacePwd],
   ["readWorktree", null], ["exitWorktree", "ExitWorktree"], ["pwdA", workspacePwd], ["readA", null],
 ];
-export const workspaceIds = worktree => (worktree ? worktreeSteps : moveSteps).map(([id]) => id);
-export const workspaceCommands = [...new Set(moveSteps.map(([, command]) => command).filter(Boolean))];
+export const workspaceIds = worktree => (worktree ? worktreeSteps : moveSteps(false)).map(([id]) => id);
+export const workspaceCommands = nested => [...new Set(moveSteps(nested).map(([, command]) => command).filter(Boolean))];
 
 // The keep-only exit must be advertised as well as the fixed-name enter before either call is issued.
 function unsupportedWorktreeTools(tools) {
@@ -29,8 +31,8 @@ function unsupportedWorktreeTools(tools) {
 
 // Consume a single native tool result for the preceding call, even when the harness refused the command.
 // The model fixture's next tool name and any shell text are always defined by the static script.
-export function workspaceReply(request, expected, phases, revision, readTool, worktree, unsupported) {
-  const steps = worktree ? worktreeSteps : moveSteps;
+export function workspaceReply(request, expected, phases, revision, readTool, worktree, unsupported, nested = false) {
+  const steps = worktree ? worktreeSteps : moveSteps(nested);
   const last = request.messages?.filter(message => message.role !== "system").at(-1);
   if (last?.role !== "user") throw Error("Expected a workspace fixture user message.");
   const blocks = typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content;
@@ -64,7 +66,7 @@ export function workspaceLocation(text, root) {
   const value = text.trim().replace(/^\/([a-zA-Z])\//, "$1:/");
   if (!/^[a-zA-Z]:[\\/]/.test(value) || /[\r\n]/.test(value)) return "other";
   const norm = path => win32.normalize(path).replace(/^[A-Z]:/, drive => drive.toLowerCase());
-  for (const [label, folder] of [["A", "workspace"], ["B", "project-b"], ["W", join("workspace", ".claude", "worktrees", "fixture-move")]]) {
+  for (const [label, folder] of [["A", "workspace"], ["B", "project-b"], ["nested-B", join("workspace", "project-b")], ["W", join("workspace", ".claude", "worktrees", "fixture-move")]]) {
     if (norm(value) === norm(join(root, folder))) return label;
   }
   return "other";

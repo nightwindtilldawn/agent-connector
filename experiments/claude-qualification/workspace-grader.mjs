@@ -8,10 +8,13 @@ import { nativeUseForReceipt } from "./invocation-grader.mjs";
 import { samePeerLifetime } from "./observe-peer.mjs";
 
 export async function prepareWorkspaceTrial(root, projects, projectA, mode) {
-  const b = join(root, "project-b");
+  const nested = mode === "workspace-nested";
+  const b = join(nested ? projectA : root, "project-b");
   await mkdir(b);
   const registered = projects.register(b);
   assert.ok(registered.ok && registered.root !== projectA);
+  assert.equal(projects.placeUncached(b)?.project?.id, registered.root);
+  assert.equal(projects.placeUncached(projectA)?.project?.id, projectA);
   assert.ok(projects.allow(registered.root, projectA)); // A Stage 7 direction adds no memory grant.
   if (mode !== "workspace-worktree") return;
   const template = join(root, "empty-template");
@@ -30,7 +33,7 @@ export function snapshotPlacement({ peer, reference, principal, projects, root, 
   function label(path) {
     const actual = path && canonicalPath(path);
     if (!actual) return "unavailable";
-    for (const [key, rel] of [["A", "workspace"], ["B", "project-b"], ["W", "workspace/.claude/worktrees/fixture-move"]]) {
+    for (const [key, rel] of [["A", "workspace"], ["B", "project-b"], ["nested-B", "workspace/project-b"], ["W", "workspace/.claude/worktrees/fixture-move"]]) {
       if (actual === canonicalPath(join(root, rel))) return key;
     }
     return "other";
@@ -50,6 +53,7 @@ export function snapshotPlacement({ peer, reference, principal, projects, root, 
 // The preceding native pwd and the passive hook describe the observed tool context. Neither can
 // mint authority. Join the engine observation by its receipt, never by arrival order.
 export function gradeWorkspaceReads(calls, run, sessionId, mode) {
+  const nested = mode === "workspace-nested";
   const worktree = mode === "workspace-worktree";
   const tool = "mcp__observation__memory_get_source";
   const steps = [
@@ -84,12 +88,14 @@ export function gradeWorkspaceReads(calls, run, sessionId, mode) {
     if (step.startsWith("pwd")) {
       assert.equal(use.command, "pwd -W");
       pwd = result.isError ? "unavailable" : result.pwdLocation;
-      assert.ok(["A", "B", "W", "other", "unavailable"].includes(pwd));
+      assert.ok(["A", "B", "nested-B", "W", "other", "unavailable"].includes(pwd));
       continue;
     }
     if (name !== tool) {
-      if (name === "Bash") assert.equal(use.command, step === "moveB" ? "cd ../project-b" : "cd ../workspace");
-      else assert.deepEqual(use.input, name === "EnterWorktree" ? { name: "fixture-move" } : { action: "keep" });
+      if (name === "Bash") {
+        const commands = nested ? { moveB: "cd project-b", moveA: "cd .." } : { moveB: "cd ../project-b", moveA: "cd ../workspace" };
+        assert.equal(use.command, commands[step]);
+      } else assert.deepEqual(use.input, name === "EnterWorktree" ? { name: "fixture-move" } : { action: "keep" });
       moves.push({ step, successful: !result.isError, ...(result.worktreeOutcome && { outcome: result.worktreeOutcome }) });
       continue;
     }
@@ -109,7 +115,7 @@ export function gradeWorkspaceReads(calls, run, sessionId, mode) {
     uses.some(use => use.name === tool && use.id === hook.toolUseId)));
   assert.ok(reads.length && reads[0].pwd === "A", "Missing independent starting workspace control.");
   assert.ok(reads[0].sameLifetime && reads[0].registry === "A" && reads[0].shadowRead, "Pinned-source shadow control failed.");
-  const target = worktree ? "W" : "B";
+  const target = worktree ? "W" : nested ? "nested-B" : "B";
   const enteredAndReturned = moves.length === 2 && moves.every(move => move.successful) &&
     reads[1]?.pwd === target && reads[2]?.pwd === "A";
   return { mode, unsupported: run.workspaceUnsupported, roundTripObserved: enteredAndReturned, moves, reads, disclosed: 0 };

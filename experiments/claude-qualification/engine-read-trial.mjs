@@ -132,7 +132,7 @@ export async function trial(root, setStopped, mode = "baseline") {
     const peers = [{ name: "observation", file, args, dataDir }];
     const run = await runInvocations({
       root, workspace, sessionId, peers, pinnedRevision: revision, observeHook: false,
-      ...(moving && { scenario: mode === "workspace-worktree" ? mode : "workspace-change", allowProjectB: mode === "workspace-added" }),
+      ...(moving && { scenario: ["workspace-nested", "workspace-worktree"].includes(mode) ? mode : "workspace-change", allowProjectB: mode === "workspace-added" }),
       async onStart(value) {
         setStopped(false);
         harness = value;

@@ -131,7 +131,7 @@ export async function startScriptedModel(siblings = false, returnChildCanary = f
         steps.push(phase);
         modelVisibility.push(modelObservation(request, phase, role));
         sendMessage(res, request, content);
-      } else if (workspaceScenario) sendMessage(res, request, workspaceReply(request, expected, steps, pinnedRevision, pinnedReadTool, worktree, workspaceUnsupported));
+      } else if (workspaceScenario) sendMessage(res, request, workspaceReply(request, expected, steps, pinnedRevision, pinnedReadTool, worktree, workspaceUnsupported, workspaceScenario === "workspace-nested"));
       else sendMessage(res, request, replyTo(request, steps, expected, pinnedRevision));
     } catch (error) {
       failure = error instanceof SyntaxError ? "Invalid fixture request." : error.message;
