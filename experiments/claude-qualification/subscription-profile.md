@@ -97,3 +97,20 @@ Both cases admit the search, then hold the source read at its final OS peer obse
 Passing requires a completed private HTTP response containing only a null result, the generic owner HTTP 409 response, one unchanged search debit, and confirmed cleanup. The stop audit records revocation before the unavailable read. At native expiry, admission closes while the 15-minute owner grant still exists. The unavailable read precedes the pilot's durable revocation on teardown. The provider's request and response bodies are outside the genuine fixture's observations.
 
 The corresponding local commands use `--loopback-owner-stop` and `--loopback-owner-expiry`. The offline launcher retains its 120-second deadline. The scripted model checks the null tool result directly and delays its final reply past the eight-second grace period to exercise forced shutdown. The subscription result reports whether that run needed forced shutdown.
+## Limited real-data rollout decision, 5 December 2026
+
+**Recommendation for owner approval:** authorize one read-only task in the Agent Connector project, in one fresh foreground Claude Code 2.1.337 session launched by Connector. For the first task, limit the project's **Task evidence** collection to one owner-classified real record summarizing the reviewed #84/#85 milestone. The task may search for that milestone and retrieve its exact revision. Keep new and unrelated records private. This proposal requires no selection of excerpts or approvals between tool calls.
+
+| Generated trial using the dedicated personal subscription | Owner response | Private source result | Ledger after exit |
+| --- | --- | --- | --- |
+| Healthy task, `59b84fb` | HTTP 200, exact generated quote | Returned after an authorized search | Two debits, zero active units |
+| Owner stopped an in-flight read, `4c585f8` | HTTP 409, no answer | HTTP 200 with a null result | One search debit, zero active units |
+| Native 90-second deadline during an in-flight read, `4c585f8` | HTTP 409, no answer | HTTP 200 with a null result at an observed harness age of 90,010 ms | One search debit, zero active units |
+
+Each run passed the launcher's harness/relay shutdown checks and the fixture's independent retained-directory check. The dedicated profile's native project transcript directory was absent immediately before and after every run. In the stop case the owner revoked the grant before the read denial. At expiry the launcher closed admission before the denial and the pilot durably revoked the grant on teardown. No forced drain was needed in the genuine expiry run. The 90-second native deadline is the effective earlier cutoff for this profile. The 15-minute workbench ceiling and the earlier failed exact-wording qualification remain separately documented.
+
+Use the measured read budget for the proposed task: two calls per minute and an aggregate two returned items and 4,096 serialized bytes at both the unit and project levels. The search handle and the source each consume one item. Only the two private read tools are in scope. The project grant stays fixed regardless of directory. No worker launch tools, proposals, cross-project reads or governance operations are part of this first rollout.
+
+The task text and retrieved excerpt may reach Anthropic through the dedicated, first-party Claude subscription. Keep paid usage credits disabled. Under ADR 0003 the trusted local installations run as the owner; another process under that account can bypass the supported API controls. **Stop active task** blocks subsequent reads. **Withdraw Claude trust** also prevents future task launches until the owner opts in again. Withdrawal cannot recall text already delivered.
+
+The released engine still grants no agent access to real collections. Approval would authorize wiring and activating this narrow profile through the existing owner workbench and running the one scoped task. No real record was used in qualification.
