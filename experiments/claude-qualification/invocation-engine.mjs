@@ -6,8 +6,7 @@ import { join } from "node:path";
 import { evidenceAtCall } from "./invocation-evidence.mjs";
 import { observePeer } from "./observe-peer.mjs";
 
-// The endpoint implements only discovery, a fixture-only bind and an empty-input tool returning an opaque receipt.
-// There is no database, workbench account, project store or route to the real engine.
+// All endpoint instances use fixture-only bind and discovery; none route to the real engine.
 export async function startObserver(root, sessionId) {
   let harness;
   const endpoint = await startSampleEndpoint(root, async (socket) => {
@@ -19,7 +18,9 @@ export async function startObserver(root, sessionId) {
 }
 
 // The observation callback sees the incoming socket. Only the later grader needs the sample receipt and request metadata.
-export async function startSampleEndpoint(root, observe, { withCanaries = false } = {}) {
+export async function startSampleEndpoint(root, observe, { withCanaries = false, readPinnedSource } = {}) {
+  const name = readPinnedSource ? "memory_get_source" : "sample";
+  const properties = readPinnedSource ? { revision: { type: "string", format: "uuid" } } : {};
   const key = randomUUID();
   const marker = randomUUID();
   const running = new Set();
@@ -41,10 +42,10 @@ export async function startSampleEndpoint(root, observe, { withCanaries = false 
         return reply(200, {
           tools: [
             {
-              name: "sample",
-              description: "Return a disposable observation receipt.",
+              name,
+              description: readPinnedSource ? "Read an enrolled synthetic source revision." : "Return a disposable observation receipt.",
               annotations: { readOnlyHint: true },
-              inputSchema: { type: "object", properties: {}, additionalProperties: false },
+              inputSchema: { type: "object", properties, ...(readPinnedSource && { required: ["revision"] }), additionalProperties: false },
             },
           ],
         });
@@ -55,7 +56,7 @@ export async function startSampleEndpoint(root, observe, { withCanaries = false 
         traffic.push({ request: "bind", connection });
         return reply(200, { grant: marker, contextKey: "fixture" });
       }
-      if (req.url !== "/api/v1/agent/tools/sample") return reply(404, {});
+      if (req.url !== "/api/v1/agent/tools/" + name) return reply(404, {});
       if (req.headers["x-agent-grants"] !== marker) {
         req.resume();
         traffic.push({ request: "needs-bind", connection });
@@ -68,7 +69,9 @@ export async function startSampleEndpoint(root, observe, { withCanaries = false 
         if (json.length > 65536) throw Error("Oversized fixture request.");
       }
       const body = JSON.parse(json);
-      if (!body.arguments || Object.keys(body.arguments).length) throw Error("Unexpected sample invocation.");
+      const args = body.arguments;
+      if (!args || Object.keys(args).length !== (readPinnedSource ? 1 : 0) || (readPinnedSource && typeof args.revision !== "string"))
+        throw Error("Unexpected fixture arguments.");
       const call = {
         connection,
         receipt: "fixture-result:" + randomUUID(),
@@ -85,6 +88,7 @@ export async function startSampleEndpoint(root, observe, { withCanaries = false 
       peak = Math.max(running.size, peak);
       try {
         Object.assign(call, await observe(socket));
+        if (readPinnedSource) return reply(200, { result: { receipt: call.receipt, source: readPinnedSource(call, args.revision) } });
         const includeCanary = withCanaries && call.decision === "match";
         reply(200, { result: includeCanary ? call.receipt + " " + call.canary : call.receipt });
       } finally {
