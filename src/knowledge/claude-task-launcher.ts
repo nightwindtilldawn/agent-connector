@@ -125,7 +125,9 @@ interface FixtureHost {
 }
 
 /** Both launchers are limited to a disposable fixture and an in-process engine. */
-export function createLoopbackClaudeTaskLauncher(host: FixtureHost & { modelUrl: string; modelToken: string }): (task: ClaudeReadTask) => Promise<string> {
+export function createLoopbackClaudeTaskLauncher(
+  host: FixtureHost & { modelUrl: string; modelToken: string; stageExpiryTrial?: boolean },
+): (task: ClaudeReadTask) => Promise<string> {
   const { modelUrl, modelToken } = host;
   if (
     !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(modelUrl) ||
@@ -133,7 +135,7 @@ export function createLoopbackClaudeTaskLauncher(host: FixtureHost & { modelUrl:
     !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(modelToken)
   )
     throw refused();
-  return createFixtureTaskLauncher(host, { modelUrl, modelToken });
+  return createFixtureTaskLauncher(host, { modelUrl, modelToken }, host.stageExpiryTrial === true);
 }
 
 export function createSubscriptionFixtureTaskLauncher(host: FixtureHost): (task: ClaudeReadTask) => Promise<string> {
@@ -143,10 +145,14 @@ export function createSubscriptionFixtureTaskLauncher(host: FixtureHost): (task:
     !subscriptionOwnerMode(process.argv.slice(2))
   )
     throw refused();
-  return createFixtureTaskLauncher(host, "subscription");
+  return createFixtureTaskLauncher(host, "subscription", subscriptionOwnerMode(process.argv.slice(2)) === "expiry");
 }
 
-function createFixtureTaskLauncher({ root, dataDir, profile, admission }: FixtureHost, recipient: { modelUrl: string; modelToken: string } | "subscription") {
+function createFixtureTaskLauncher(
+  { root, dataDir, profile, admission }: FixtureHost,
+  recipient: { modelUrl: string; modelToken: string } | "subscription",
+  stageExpiryTrial: boolean,
+) {
   if (!/^[a-f0-9]{64}$/.test(profile)) throw refused();
   return async (task: ClaudeReadTask) => {
     const temp = await realpath(tmpdir());
@@ -225,10 +231,14 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
       proc.stdin.on("error", () => {});
       const nativeLimit = NATIVE_TASK_DEADLINE_MS[recipient === "subscription" ? "subscription" : "loopback"];
       const available = task.expiresAt - Date.now();
-      deadline = setTimeout(() => {
-        if (!invalid && nativeLimit < available) deadlineExpired = true;
-        cancel();
-      }, Math.min(available, nativeLimit));
+      const cutoff = performance.now() + Math.min(available, nativeLimit);
+      deadline = setTimeout(
+        () => {
+          if (!invalid && nativeLimit < available) deadlineExpired = true;
+          cancel();
+        },
+        Math.min(available, nativeLimit),
+      );
       await once(proc, "spawn");
       const start = (await lookUpStartTimesAsync([proc.pid!]))?.get(proc.pid!)?.start;
       if (!start || invalid) throw refused();
@@ -237,6 +247,12 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
         { sessionId, workspace, harnessStart: start, relayFile: readRelay, relayArgs: readRelayArgs, peers: [{ file: readRelay, args: readRelayArgs }] },
       );
       if (invalid || !live()) throw refused();
+      // Leave the fixture idle, with no prompt, grant or active tool. A 30s tool hold
+      // emits an unqualified progress event on the pinned CLI. Keep that refusal intact.
+      if (stageExpiryTrial) {
+        await delay(Math.max(0, cutoff - performance.now() - 48000), undefined, { signal: task.signal });
+        if (invalid || !live()) throw refused();
+      }
       const send = (text: string) =>
         proc.stdin.write(JSON.stringify({ type: "user", session_id: sessionId, parent_tool_use_id: null, message: { role: "user", content: text } }) + "\n");
       send(CLAUDE_READ_BOOTSTRAP);
@@ -279,8 +295,7 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
       }
       const code = await Promise.race([stopped, delay(3000, null, { ref: false })]);
       if (deadlineExpired && !task.signal.aborted) throw new NativeTaskDeadline("Native task deadline reached.");
-      if (code !== 0 || invalid || task.signal.aborted || pending.trim() || answer === undefined)
-        throw refused();
+      if (code !== 0 || invalid || task.signal.aborted || pending.trim() || answer === undefined) throw refused();
       return answer;
     } finally {
       await cleanup();

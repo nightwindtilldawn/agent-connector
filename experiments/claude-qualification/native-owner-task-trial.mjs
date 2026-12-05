@@ -132,8 +132,8 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
     if ((subscription || boundary) && operation && !state.unit) state.unit = store.view().units[0]?.unit;
     const born = Number(BigInt(peer.harnessStart) / 10000n - 11644473600000n);
     if (boundary === "expiry" && operation === "search") {
-      // Keep both real tool requests below the released relay's 60-second HTTP timeout.
-      await delay(Math.max(0, born + nativeLimit - 45000 - Date.now()));
+      // Each active tool stays below the pinned profile's 30s progress-event boundary.
+      await delay(Math.max(0, born + nativeLimit - 22000 - Date.now()));
     }
     if (operation === "read" && ((state.race && state.positiveRead) || boundary) && !state.revoked) {
       // The call passed grant dispatch and finished its real socket lookup. Hold only the return
@@ -161,16 +161,11 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
     return peer;
   } });
   try {
-    if (!subscription) model = await startScriptedModel(false, false, undefined, undefined, async request => {
-      // The offline adapter's 120s ceiling is 30s longer than the subscription ceiling.
-      // Spend that difference on the neutral bootstrap so neither held MCP call times out.
-      if (boundary === "expiry" && state.turn === 0) await delay(nativeLimit - NATIVE_TASK_DEADLINE_MS.subscription);
-      return script(state, request, a, b, store.view().units);
-    });
+    if (!subscription) model = await startScriptedModel(false, false, undefined, undefined, request => script(state, request, a, b, store.view().units));
     const profile = hash("synthetic native owner task / " + (subscription ? "dedicated-personal-subscription" : model.url));
     const host = { root, dataDir, profile, admission };
     const launch = subscription ? createSubscriptionFixtureTaskLauncher(host) :
-      createLoopbackClaudeTaskLauncher({ ...host, modelUrl: model.url, modelToken: model.token });
+      createLoopbackClaudeTaskLauncher({ ...host, modelUrl: model.url, modelToken: model.token, stageExpiryTrial: boundary === "expiry" });
     pilot = new ClaudeReadPilot(db, store, profile, async task => {
       state.ownerSignal = task.signal;
       try { return await launch(task); } catch (err) {
@@ -187,6 +182,16 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
       db, dataDir, port, instance, workbenchKey, webDir: join(root, "web"), engine: new Engine(db, []), requests: new Requests(),
       integrations, claudeReadPilot: pilot, messaging: { agentKey: () => key, tools, projects, access, grants: new Grants(),
         bindLimiter: new BindLimiter(), memoryIntegration: admission.integration(), messenger: new Messenger(db, integrations, { projects, access }) },
+    });
+    if (boundary) server.prependListener("request", (req, res) => {
+      if (req.method !== "POST" || req.url !== "/api/v1/agent/tools/memory_get_source") return;
+      const end = res.end;
+      res.end = function (body, ...args) {
+        // Observe the completed HTTP reply on the real relay connection; keep only the exact-null verdict.
+        const nullReply = this.statusCode === 200 && body === '{"result":null}';
+        this.once("finish", () => state.sourceReplies.push(nullReply));
+        return end.call(this, body, ...args);
+      };
     });
     await once(server, "listening");
     const base = "http://127.0.0.1:" + port;
@@ -214,7 +219,7 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
     const configured = await view(), reports = [];
     let previous;
     for (const race of subscription || boundary ? [false] : [false, true]) {
-      state = { race, boundary, turn: 0, effects: [], prompt: subscription || boundary ? GENERATED_OWNER_READ : "Complete generated task " + randomUUID(),
+      state = { race, boundary, turn: 0, effects: [], sourceReplies: [], prompt: subscription || boundary ? GENERATED_OWNER_READ : "Complete generated task " + randomUUID(),
         ids: Array.from({ length: 3 }, () => "toolu_fixture_" + randomUUID().replaceAll("-", "")) };
       const reply = await runOwnerTask(root, setStopped, () => owner(control,
         { action: "run", enrollment: a.enrollment, collection: configured.collection.id, epoch: configured.epoch, prompt: state.prompt }));
@@ -229,7 +234,8 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
       previous = state.peer;
       if (!subscription) {
         assert.ok(!model.failure(), "Script did not complete: " + (model.failure() ?? ""));
-        assert.ok(boundary ? state.deniedRead : state.positiveRead);
+        assert.ok(boundary ? state.deniedRead : state.positiveRead, JSON.stringify({ turn: state.turn, effects: state.effects, searched: state.searched,
+          elapsedMs: state.elapsedMs, nativeDeadline: state.nativeDeadline, nullResult: state.nullResult }));
         assert.equal(state.turn, race ? 5 : 4);
       }
       assert.deepEqual(state.effects, race ? ["search", "read", "read"] : ["search", "read"]);
@@ -237,19 +243,21 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
       assert.equal(usage.length, boundary ? 1 : 2);
       const audit = new AuditLog(db).recent(100).reverse();
       const taskAudit = audit.slice(audit.findIndex(row => row.action === "knowledge-grant" && row.subject === state.unit));
-      const expected = [["knowledge-grant", state.unit, "recorded"], ["search", state.unit, "admitted"], ["read", state.unit, "admitted"], ["knowledge-revoke", state.unit, "recorded"]];
+      const denial = ["read", null, "unavailable"];
+      const expected = [["knowledge-grant", state.unit, "recorded"], ["search", state.unit, "admitted"]];
+      if (!boundary) expected.push(["read", state.unit, "admitted"]);
+      if (boundary === "expiry") expected.push(denial);
+      expected.push(["knowledge-revoke", state.unit, "recorded"]);
+      if (race || boundary === "stop") expected.push(denial);
       if (boundary) {
         assert.ok(state.revoked && state.searched && state.nullResult);
+        assert.deepEqual(state.sourceReplies, [true]);
         assert.equal(!!state.nativeDeadline, boundary === "expiry");
         assert.deepEqual(usage, state.debitsBeforeStop);
-        const denial = ["read", null, "unavailable"];
-        expected.splice(2, 1);
-        expected.splice(boundary === "expiry" ? 2 : 3, 0, denial);
         assert.deepEqual(reply, { status: 409, body: { error: "Claude memory is unavailable. Refresh the task settings." } });
       } else if (race) {
         assert.ok(state.revoked && state.deniedRead);
         assert.deepEqual(usage, state.debitsBeforeStop);
-        expected.push(["read", null, "unavailable"]);
         assert.deepEqual(reply, { status: 409, body: { error: "Claude memory is unavailable. Refresh the task settings." } });
       } else assert.deepEqual(reply, { status: 200, body: { answer: a.quote } });
       assert.deepEqual(taskAudit.map(row => [row.action, row.subject, row.outcome]), expected);
@@ -261,6 +269,7 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
       const after = await view();
       assert.equal(after.active, null);
       assert.deepEqual(after.units, []);
+      assert.equal(db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(state.unit).revoked, 1);
       reports.push({ race, ...(boundary && { boundary, nullSourceResult: state.nullResult }), ...(state.nativeDeadline && { nativeDeadlineMs: nativeLimit, observedAgeMs: state.elapsedMs }),
         ownerStatus: reply.status, ...(!subscription && { modelRequests: state.turn }), effectChecks: state.effects, debits: usage.length, audit: taskAudit.map(row => row.outcome) });
     }

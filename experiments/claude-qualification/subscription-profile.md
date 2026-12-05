@@ -78,3 +78,18 @@ This submits one fixed search/read task, with generated records in the temporary
 An owner-task pass requires the generated A quote in the authenticated owner HTTP response, exactly one search and one source debit, the grant/revocation audit sequence, no active unit, and confirmed harness and relay shutdown. The dedicated login directory remains outside fixture cleanup. The fixture cannot inspect the genuine provider's request bodies or count its requests.
 
 During preparation the missing-profile control refused before Claude started. The two-turn authentication predicates and credit refusals passed local tests. The default loopback run exercised the healthy and stopped tasks. Genuine owner-task success, teardown, stop-during-read and expiry are still separate evidence requirements. This command exercises the healthy case only; the earlier one-turn genuine smoke does not establish them. Real project data remains owner-only.
+
+### Stop and expiry during a subscription source read
+
+Each explicit command runs one generated task under the same account, preflight, four-turn ceiling and two-call disclosure budget as the healthy subscription control.
+
+```powershell
+node experiments/claude-qualification/native-owner-task-check.mjs --run-subscription-owner-stop
+node experiments/claude-qualification/native-owner-task-check.mjs --run-subscription-owner-expiry
+```
+
+Both cases admit the search, then hold the source read at its final OS peer observation. The stop case sends the authenticated owner stop request. The expiry case waits for the launcher's 90-second deadline. The process spends part of that time idle before its neutral bootstrap so the active tool calls stay under the pinned CLI's 30-second progress-event threshold. The normal profile checks still apply on both turns.
+
+Passing requires a completed private HTTP response containing only a null result, the generic owner HTTP 409 response, one unchanged search debit, and confirmed cleanup. The stop audit records revocation before the unavailable read. At native expiry, admission closes while the 15-minute owner grant still exists. The unavailable read precedes the pilot's durable revocation on teardown. The provider's request and response bodies are outside the genuine fixture's observations.
+
+The corresponding local commands use `--loopback-owner-stop` and `--loopback-owner-expiry`. The offline launcher retains its 120-second deadline and the scripted model checks the null tool result directly.
