@@ -856,26 +856,45 @@ test("pull: the native claim keeps the reply's first acceptance time (no new rat
   assert.equal(afterAt, before);
 });
 
-test("pull: a reply handed over in a lost answer is listed again before older handed-over ones", async () => {
-  const t = setup({ exchangeBudget: 50, sendsPerMinute: 60 });
-  const parent = await t.request();
-  t.alpha.state.turn.a1 = true;
-  const ids: string[] = [];
-  for (let i = 0; i < 22; i++) {
-    const r = await t.send(B2, null, `answer ${i}`, { replyTo: parent });
-    if (r.id) ids.push(r.id);
-  }
-  assert.equal(ids.length, 22);
-  const now = Date.now();
-  await t.pull(A1, parent, now); // hands over the oldest 20
-  await t.pull(A1, parent, now + 1000); // hands over the rest: this answer is "lost"
-  const again = await t.pull(A1, parent, now + 2000);
-  const last = ids.at(-1)!;
-  assert.ok(
-    again.replies.some((r) => r.id === last && r.again),
-    "the lost one is shown again",
-  );
-});
+for (const spacing of [0, 1]) {
+  test(`pull: a reply handed over in a lost answer is listed again before older handed-over ones (${spacing} ms spacing)`, async () => {
+    const t = setup({ exchangeBudget: 50, sendsPerMinute: 60 });
+    const parent = await t.request();
+    t.alpha.state.turn.a1 = true;
+    const start = Date.now();
+    const sent = new Map<string, string>();
+    for (let i = 0; i < 22; i++) {
+      const text = `answer ${i}`;
+      const r = await t.send(B2, null, text, { replyTo: parent, now: start + i * spacing });
+      assert.ok(r.id);
+      sent.set(r.id, text);
+    }
+    assert.equal(sent.size, 22);
+    const now = start + 1000;
+    const first = (await t.pull(A1, parent, now)).replies;
+    const second = (await t.pull(A1, parent, now + spacing)).replies; // simulate losing this response
+    assert.equal(first.length, 20);
+    assert.equal(second.length, 20);
+    assert.ok(first.every((r) => r.state === "retrieved" && !r.again));
+    const lost = second.filter((r) => !r.again);
+    assert.equal(lost.length, 2);
+    assert.deepEqual(new Set([...first, ...lost].map((r) => r.id)), new Set(sent.keys()), "every reply handed over fresh exactly once");
+    const restarted = new Messenger(t.db, t.integrations, t.deps);
+    const again = (await restarted.getReplies({ caller: A1, messageId: parent }, now + 2)).replies;
+    assert.equal(again.length, 20);
+    assert.deepEqual(new Set(again.slice(0, 2).map((r) => r.id)), new Set(lost.map((r) => r.id)), "both lost replies precede older handovers");
+    for (const reply of lost) {
+      const replay = again.find((r) => r.id === reply.id);
+      assert.ok(replay?.again, "the lost one is shown again");
+      assert.equal(replay.state, "retrieved");
+      assert.ok(reply.text?.split("\n").includes(sent.get(reply.id)!));
+      assert.equal(replay.text, reply.text, "full original framed text");
+    }
+    t.alpha.state.turn.a1 = false;
+    await restarted.followPulls(now + 3);
+    assert.deepEqual(t.alpha.dispatched, [], "no native delivery after pull");
+  });
+}
 
 test("pull: Codex's turn is read past a long turn's output, and from what was appended since", async () => {
   const { writeFileSync, appendFileSync } = await import("node:fs");
