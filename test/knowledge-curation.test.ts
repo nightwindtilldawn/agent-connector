@@ -47,6 +47,23 @@ test("workbench curation pins owner sources, gates corrections, preserves withdr
     const b = { ...a, action: "correct", id: randomUUID(), predecessor: item, grounds: "Source counted again", body: "The synthetic case has four cases." };
     store.change(b);
     store.change(b);
+    const search = (query: string, before?: string) => store.search({ enrollment, query, before });
+    assert.deepEqual(search("password rotation").rows, []); // superseded source text
+    assert.deepEqual(search("FOUR CASES").rows, [
+      {
+        version: 1,
+        kind: "project-evidence",
+        provenance: "owner-submission",
+        source: item,
+        revision: b.id,
+        digest: createHash("sha256").update(b.body).digest("hex"),
+        observedAt: store.read(enrollment).rows[0].observedAt,
+        quote: b.body,
+      },
+    ]);
+    assert.deepEqual(search("%").rows, []); // query punctuation is literal
+    assert.throws(() => store.search({ enrollment: randomUUID(), query: "four" }), /unavailable/);
+    for (const query of [" ", "x".repeat(201), "\0", null]) assert.throws(() => store.search({ enrollment, query }));
     assert.deepEqual(
       store.read(enrollment, item, b.id).rows.map((r) => r.id),
       [item],
@@ -66,6 +83,7 @@ test("workbench curation pins owner sources, gates corrections, preserves withdr
     store.change(deletion);
     store.change(deletion);
     assert.deepEqual(store.read(enrollment, item).rows, []);
+    assert.deepEqual(search("four cases").rows, []);
     assert.throws(() => store.change(a));
     const next = randomUUID();
     const retained = { ...a, id: next, item: next };
@@ -81,6 +99,13 @@ test("workbench curation pins owner sources, gates corrections, preserves withdr
     const last = randomUUID();
     store.change({ ...a, id: last, item: last });
     const first = store.read(enrollment);
+    const matches = search("rotation");
+    assert.equal(matches.rows.length, 50);
+    assert.deepEqual(
+      search("rotation", matches.next!).rows.map((row) => row.source),
+      [next],
+    );
+    assert.throws(() => search("unrelated", matches.next!), /page changed/);
     assert.equal(first.next, first.rows[49].id);
     assert.deepEqual(
       store.read(enrollment, null, first.next).rows.map((r) => r.id),
@@ -97,6 +122,7 @@ test("workbench curation pins owner sources, gates corrections, preserves withdr
     );
     assert.equal(owner.view().withdrawn[0]?.label, root.root);
     assert.throws(() => store.read(enrollment));
+    assert.throws(() => search("rotation"));
     assert.throws(() => store.change(retained));
     assert.equal(owner.view().withdrawn[0]?.id, enrollment);
     assert.equal(db.prepare("SELECT body FROM knowledge_revisions WHERE id=?").get(next)?.body, a.body);

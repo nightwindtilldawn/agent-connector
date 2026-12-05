@@ -325,6 +325,14 @@ export function startServer({
               }
             }
           }
+          if (path === "/api/v1/knowledge/search" && method === "POST") {
+            try {
+              return json(res, 200, curation.search(await readBody(req)));
+            } catch (error) {
+              if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
           if (path === "/api/v1/knowledge/records") {
             try {
               if (method === "GET")

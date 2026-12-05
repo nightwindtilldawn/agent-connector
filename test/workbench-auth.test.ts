@@ -195,6 +195,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/not-a-route",
     ];
     const writes = [
+      "/api/v1/knowledge/search",
       "/api/requests/r1/decision",
       "/api/v1/knowledge/records",
       "/api/v1/knowledge/enrollment",
@@ -237,6 +238,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       { authorization: `Bearer ${appBearer(workbenchKey, { ...info, instance: "0".repeat(32) })}` }, // an earlier run with this pid
     ];
     for (const headers of impostors) {
+      assert.equal((await raw(port, "POST", "/api/v1/knowledge/search", { ...headers, ...origin }, JSON.stringify({ query: "fixture" }))).status, 401);
       assert.equal((await raw(port, "GET", "/api/requests", headers)).status, 401, JSON.stringify(Object.keys(headers)));
       assert.equal((await raw(port, "POST", "/api/v1/workbench/pair-codes", { ...headers, ...origin })).status, 401);
       // An agent can't revoke, restore, register or approve anything: those are workbench actions.
@@ -289,7 +291,13 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       };
       assert.equal(page.rows[0].id, item);
       assert.equal(page.next, null);
+      const search = () => post("/api/v1/knowledge/search", { enrollment, query: "CITATION" });
+      const found = await search();
+      assert.equal(found.status, 200);
+      assert.equal(found.headers.get("cache-control"), "no-store");
+      assert.equal((await found.json()).rows[0].revision, item);
       assert.equal((await post(enrollPath, { action: "withdraw", id: enrollment })).status, 200);
+      assert.equal((await search()).status, 409);
       assert.equal((await fetch(base + recordsPath + "?enrollment=" + enrollment, { headers: key })).status, 409);
       assert.equal((await post(enrollPath, { action: "erase", id: enrollment })).status, 200);
     }

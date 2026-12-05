@@ -3,6 +3,7 @@ import { Confirm } from "./settingsParts.tsx";
 import { api, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { OwnerRecords } from "./OwnerRecords.tsx";
+import { EvidenceSearch } from "./EvidenceSearch.tsx";
 import type { EnrollmentView } from "../../src/api-types.ts";
 
 export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
@@ -79,6 +80,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
               onConfirm={change}
             />
             {view.active.available && <OwnerRecords changes={changes} key={view.active.id} enrollment={view.active.id} />}
+            {view.active.available && <EvidenceSearch key={"search-" + view.active.id} changes={changes} enrollment={view.active.id} />}
           </>
         ) : (
           view &&

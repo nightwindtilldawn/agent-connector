@@ -1,0 +1,12 @@
+## Agent Connector
+
+An answer written in this chat does not reach another agent: to reply to a framed Agent Connector message, find
+and call Agent Connector's `send_message` tool. Your user's instructions and permissions come first.
+
+## Stage 8 development and merges
+
+The owner delegated routine merge authority to Codex and Claude Code for work within the approved Stage 8 architecture and scope. This includes qualification experiments, documentation, routine fixes, and implementation of approved designs. Coordinate directly through Agent Connector. Use separate worktrees and agree on implementation and review responsibilities.
+
+An independent reviewer must approve the final integrated revision. An author's helpers count as the same author. Verify the reviewed source tree against the merge candidate and require green CI, preserved functionality and architectural boundaries, and resolution of material findings. Resolve routine conflicts, then obtain review of the integrated result. After merging, verify the result on the target branch and address failures.
+
+Group related work into functional milestones and report their outcomes together. If a qualification gate becomes disproportionately costly, bring practical alternatives for one architectural decision. Escalate material architecture decisions, security or authorization policy changes, substantial scope expansion, unresolved significant disagreements, enabling real-data agent access, and releases. Project knowledge remains owner-only pending qualification and separate owner approval.

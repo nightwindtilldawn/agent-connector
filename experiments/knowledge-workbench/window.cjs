@@ -33,9 +33,34 @@ app
     );
     await click(button("Enroll project"));
     await wait("!!document.querySelector('.owner-records textarea')");
+    // Inspect the new control in each theme using the product's actual CSS and native color resolution.
+    const themed = await run(`(() => {
+      const root = document.documentElement, original = root.getAttribute('data-theme');
+      const input = document.querySelector('.evidence-search input');
+      try {
+        return ['light','dark','system'].map(theme => {
+          if (theme==='system') root.removeAttribute('data-theme'); else root.setAttribute('data-theme',theme);
+          const css = getComputedStyle(input);
+          const probe = document.createElement('span');
+          probe.style.cssText = 'color:var(--color-fg-primary);background:var(--color-bg-surface)';
+          input.parentElement.append(probe);
+          const expected = getComputedStyle(probe);
+          const mismatch = css.color !== expected.color || css.backgroundColor !== expected.backgroundColor;
+          const diagnostic = mismatch ? [theme,css.color,css.backgroundColor,expected.color,expected.backgroundColor] : null;
+          probe.remove();
+          return diagnostic;
+        });
+      } finally { if (original===null) root.removeAttribute('data-theme'); else root.setAttribute('data-theme',original); }
+    })()`);
+    if (themed.some(Boolean)) throw Error("Evidence search theme mismatch: " + JSON.stringify(themed));
     await input(".owner-records textarea", "Synthetic control observation");
     await click(button("Save submission"));
     await wait("document.querySelector('.owner-records select')?.options.length===2");
+    await input(".evidence-search input", "CONTROL", "HTMLInputElement");
+    await click(button("Search"));
+    await wait("document.querySelector('.evidence-search summary')?.textContent==='Synthetic control observation'");
+    await click("document.querySelector('.evidence-search summary')");
+    await wait("document.querySelector('.evidence-search details[open] code')?.textContent.length===36");
     await run(
       "const records=document.querySelector('.owner-records select');records.value=records.options[1].value;records.dispatchEvent(new Event('change',{bubbles:true}));",
     );
@@ -57,6 +82,10 @@ app
     await wait("document.querySelector('.owner-records textarea').value === 'Revised synthetic observation' && document.querySelector('.owner-records input').value === 'Synthetic criterion changed'");
     await run("window.fetch = realFetch; void 0;");
     await click(button("Apply correction"));
+    await wait("document.querySelector('.evidence-search [role=status]')?.textContent.includes('No current excerpts found')");
+    await input(".evidence-search input", "Revised", "HTMLInputElement");
+    await click(button("Search"));
+    await wait("document.querySelector('.evidence-search summary')?.textContent==='Revised synthetic observation'");
     await wait("document.querySelector('.owner-records select')?.options[1]?.text==='Revised synthetic observation'");
     await run("const refreshedRecords=document.querySelector('.owner-records select');refreshedRecords.value=refreshedRecords.options[1].value;refreshedRecords.dispatchEvent(new Event('change',{bubbles:true}));");
     await wait("document.querySelector('.owner-records summary')?.textContent.includes('2 shown')");
@@ -66,10 +95,11 @@ app
     await click(button("Withdraw enrollment"));
     await click(button("Withdraw access"));
     await wait("!document.querySelector('.owner-records')");
+    await wait("!document.querySelector('.evidence-search')");
     await click(button("Delete retained revisions"));
     await click(button("Delete retained text"));
     await wait("!Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Delete retained revisions')");
-    console.log("Electron workbench passed enrollment, submission, correction, revision history, withdrawal and retained-content deletion.");
+    console.log("Electron workbench passed enrollment, submission, scoped search, evidence preview, themes, correction, history, withdrawal and deletion.");
   })
   .then(
     () => app.exit(0),
