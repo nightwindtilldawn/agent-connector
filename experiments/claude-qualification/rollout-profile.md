@@ -1,0 +1,21 @@
+# Claude single-task read profile
+
+**Real-data status: unqualified.** On December 5, 2026 the Windows CLI could search and read disposable markers using only the intended tools. The host had no direct Anthropic API key in the process environment. Effective recipient evidence under a genuine authenticated account is outstanding. The engine has no real-provider launch path here.
+
+## Reproduce offline
+
+Run `node experiments/claude-qualification/rollout-profile-check.mjs` on Windows with the pinned Claude Code 2.1.337 executable installed at the native user-local location. The binary SHA-256 is `22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a`. The coordinator needs normal read access to process creation times and CIM child inventory. The fixture creates a fresh workspace, config, home, temp directory, local HTTP engine and authenticated loopback model. Its only provider credential is a random test token. Cleanup verifies the disposable root before removing it.
+
+## Measured behavior
+
+- The coordinator fixed the executable, environment, model, direct stdio relay, session ID and CLI flags. No built-in tools, resume, additional directories or project file reads were enabled. The actual model requests advertised only `memory_search` and `memory_get_source` under the explicit `connector-memory` server. Harmless requests for the unavailable `Agent` and `Bash` tools both returned native errors.
+- The coordinator froze the kernel-observed direct relay lifetime before writing the fixed prompt. Native init followed the prompt and preceded the first observed loopback Messages request. Five Messages requests completed. All three engine calls matched the frozen PID and creation time, live socket owner and isolated Claude session registry. The real relay used `--client claude-memory`.
+- The first engine call exercised the conservative recipient gate. It returned a content-free native tool error. Two separate transport controls sent only a hardcoded synthetic query result and a disposable excerpt. Those controls have no backing knowledge store or authority to disclose project data.
+- With bare/restricted mode, an explicit empty setting-sources list and strict MCP setup, the project instruction marker never reached the scripted model. The project's explicit PostToolUse HTTP receiver recorded zero requests. Native `--include-hook-events` reported zero hook events. Native init and `plugin list --json` still listed `cc-plugin-agents-md`, `cc-plugin-privacy`, `cc-plugin-plugin-authoring` and `cc-plugin-verbs`. The CLI listed their scopes as user. Its `plugin details` command reported zero hook components for each. Native init lacks a complete effective hook/recipient inventory.
+- No conversation JSONL appeared under the isolated config, home or temp directory. Four files remained at process exit, including one MCP diagnostics JSONL. None contained the synthetic prompt or excerpt. The exact relay lifetime ended with the session. These observations cover these locations, this build and this trial.
+
+## Remaining conditions
+
+The native `--bare` help documents direct `ANTHROPIC_API_KEY` or an explicit API-key helper for first-party Anthropic access and excludes OAuth/keychain reads. The proposed profile includes no helper. A loopback Messages request authenticated with a synthetic API-key header demonstrates propagation of the test token only. No login store was opened, no direct account credential was provisioned, and no external authenticated call was made.
+
+The supported CLI retains managed settings and managed plugin hooks. The documented machine settings file/directory and HKLM/HKCU ClaudeCode policy paths were absent in a presence-only check on this machine. Native tool admission and the reported component inventories do not enumerate account-delivered policy or every potential content recipient. No host egress capture was performed. An owner-approved, existing provider path and a defensible effective policy/recipient check are still needed before real task text or knowledge is submitted. Keep real data disabled across unknown builds or profiles. [Claude Code settings](https://code.claude.com/docs/en/settings) · [Managed policy](https://code.claude.com/docs/en/server-managed-settings)
