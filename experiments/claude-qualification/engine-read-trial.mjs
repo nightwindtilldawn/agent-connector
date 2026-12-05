@@ -1,30 +1,18 @@
 // Only this synthetic composition registers the memory tool. The shipped engine does not.
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appBearer } from "../../app/engine.mjs";
 import { openDb } from "../../src/db.ts";
-import { Engine } from "../../src/engine.ts";
 import { PinnedSourceReads } from "../../src/knowledge/pinned-source.ts";
 import { lookUpStartTimesAsync } from "../../src/live.ts";
-import { AgentAccess } from "../../src/messaging/access.ts";
-import { ensureAgentKey } from "../../src/messaging/agent-key.ts";
 import { AgentTools } from "../../src/messaging/agent-tools.ts";
 import { AuditLog } from "../../src/messaging/audit.ts";
-import { BindLimiter, Grants } from "../../src/messaging/grants.ts";
-import { Integrations } from "../../src/messaging/integration.ts";
-import { claudeIntegration } from "../../src/messaging/integrations/claude.ts";
-import { Messenger } from "../../src/messaging/messenger.ts";
 import { Projects } from "../../src/messaging/projects.ts";
-import { Requests } from "../../src/requests.ts";
-import { startServer } from "../../src/server.ts";
-import { ledgerOwners } from "../../src/session-hierarchy.ts";
-import { freePort } from "../../test/workbench-client.ts";
 import { bindLaunchedClaudeRelay } from "./controlled-launch-reference.mjs";
 import { runInvocations } from "./invocation-driver.mjs";
+import { startReadWorkbench } from "./read-workbench.mjs";
 import { gradePinnedReads } from "./pinned-read-grader.mjs";
 import { observePeer, samePeer } from "./observe-peer.mjs";
 import { gradeWorkspaceReads, prepareWorkspaceTrial, snapshotPlacement } from "./workspace-grader.mjs";
@@ -57,26 +45,9 @@ export async function trial(root, setStopped, mode = "baseline") {
   const moving = workspaceMode.startsWith("workspace-");
   let compareTopology;
   const remap = mode === "project-remap" ? createRemap(projects, workspace) : null;
-  const access = new AgentAccess(db);
   const audit = new AuditLog(db);
-  const grants = new Grants();
   const tools = new AgentTools();
-  const adapter = claudeIntegration();
   const name = "memory_get_source";
-  assert.ok(!adapter.tools.includes(name));
-  const integrations = new Integrations({ ownerOf: ledgerOwners(db) })
-    .register({ ...adapter, tools: [name] });
-  const key = ensureAgentKey(dataDir);
-  const workbenchKey = randomBytes(24).toString("hex");
-  const instance = randomBytes(16).toString("hex");
-  const port = await freePort();
-  const base = "http://127.0.0.1:" + port;
-  const headers = { authorization: "Bearer " + appBearer(workbenchKey, { instance, pid: process.pid, port }), "content-type": "application/json" };
-  async function post(path, body) {
-    const res = await fetch(base + "/api/v1/knowledge/" + path, { method: "POST", headers, body: JSON.stringify(body) });
-    assert.equal(res.status, 200, "Disposable owner operation failed: " + path);
-    await res.body?.cancel();
-  }
   let harness, reference, grant;
   const calls = [];
   tools.register({
@@ -117,14 +88,9 @@ export async function trial(root, setStopped, mode = "baseline") {
       return { receipt, source };
     },
   });
-  const server = startServer({
-    db, engine: new Engine(db, []), requests: new Requests(), webDir: join(root, "web"), dataDir, port,
-    integrations, workbenchKey, instance,
-    messaging: { tools, grants, projects, access, agentKey: () => key, bindLimiter: new BindLimiter(),
-      messenger: new Messenger(db, integrations, { projects, access }) },
-  });
+  const { server, ready, post, records } = await startReadWorkbench(root, db, projects, tools);
   try {
-    await once(server, "listening");
+    await ready;
     const project = remap?.project ?? projects.register(workspace);
     assert.ok(project.ok);
     if (topology) compareTopology = await prepareTopology(root, projects, project.root, mode === "topology-git");
@@ -132,9 +98,7 @@ export async function trial(root, setStopped, mode = "baseline") {
     await post("enrollment", { action: "enroll", root: project.root, id: enrollment });
     await post("records", { action: "submit", id: item, item, enrollment, predecessor: null, body: "Superseded synthetic measurement." });
     await post("records", { action: "correct", id: revision, item, enrollment, predecessor: item, body: quote, grounds: "Updated synthetic reading." });
-    const ownerView = await fetch(base + "/api/v1/knowledge/records?enrollment=" + enrollment, { headers });
-    assert.equal(ownerView.status, 200);
-    const { rows: ownerRows } = await ownerView.json();
+    const ownerRows = await records(enrollment);
     assert.equal(ownerRows.length, 1);
     assert.equal(ownerRows[0].id, revision);
     const expected = { version: 1, kind: "project-evidence", provenance: "owner-submission", source: item, revision, digest,

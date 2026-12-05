@@ -10,9 +10,10 @@ import { checkBoundaryPort } from "./file-boundary-probe.mjs";
 import { parentPrompt, pinnedReadTool, sample, startScriptedModel } from "./scripted-model.mjs";
 import { fixtureTokens, parseSiblingResult, siblingAgents, siblingPrompt, siblingSample } from "./sibling-script.mjs";
 import { measuredMove, isWorkerScenario } from "./worker-workspace.mjs";
+import { taskRead, taskSearch } from "./task-read-script.mjs";
 import { workspaceCommands, workspaceLocation, workspacePrompt, workspacePwd } from "./workspace-script.mjs";
 
-function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allowedCommands) {
+function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allowedCommands, task) {
   if (message.type !== "assistant" && message.type !== "user") return;
   const blocks = message.message?.content;
   if (!Array.isArray(blocks)) return;
@@ -47,7 +48,8 @@ function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allow
         try { value = JSON.parse(text); } catch { /* An unrelated native reply. */ }
         if (typeof value?.receipt === "string" && /^fixture-result:[a-f0-9-]{36}$/.test(value.receipt)) {
           tokens.receipt = value.receipt;
-          tokens.source = value.source;
+          if (task) tokens.taskPayload = value;
+          else tokens.source = value.source;
         }
       }
       if (workspaceRoot) {
@@ -70,10 +72,11 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   fileBoundaryPort, pinnedRevision, allowProjectB = true, settingsProjectB = false }) {
   const siblings = scenario === "siblings";
   const worktree = scenario === "workspace-worktree";
+  const task = scenario === "task-collection";
   const worker = isWorkerScenario(scenario);
   const nested = scenario === "workspace-nested" || worker;
-  const workspaceChange = scenario === "workspace-change" || nested || worktree;
-  const allowedCommands = worker ? [workspacePwd, ...(scenario === "worker-stay" ? [] : ["cd project-b"])] : worktree ? [workspacePwd] : workspaceCommands(nested);
+  const workspaceChange = scenario === "workspace-change" || nested || worktree || task;
+  const allowedCommands = task ? [workspacePwd, "cd ../project-b"] : worker ? [workspacePwd, ...(scenario === "worker-stay" ? [] : ["cd project-b"])] : worktree ? [workspacePwd] : workspaceCommands(nested);
   const observedCommands = worker && scenario !== "worker-stay" ? [...allowedCommands, measuredMove] : allowedCommands;
   if (!siblings && !workspaceChange && scenario !== "invocations") throw Error("Unknown invocation scenario.");
   if (settingsProjectB && (scenario !== "workspace-change" || allowProjectB)) throw Error("Expected settings-only sibling directory.");
@@ -87,7 +90,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   if (pinnedRevision && (siblings || observeHook)) throw Error("Pinned reads require the foreground, hook-free fixture.");
   let workspaceRoot;
   if (workspaceChange) {
-    if (!pinnedRevision || observeHook) throw Error("The workspace fixture requires a pinned revision and its own observation hook.");
+    if ((!task && !pinnedRevision) || observeHook) throw Error("Unexpected workspace fixture revision or hook setting.");
     workspaceRoot = await realpath(root);
     if (await realpath(workspace) !== join(workspaceRoot, "workspace")) throw Error("Expected this fixture's workspace.");
     if (worktree) {
@@ -106,7 +109,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   const fixtureSettings = observeHook ? { hooks: { PreToolUse: [{ matcher: sample, hooks: [hook] }] } } : {};
   if (settingsProjectB) fixtureSettings.permissions = { additionalDirectories: [join(workspaceRoot, "project-b")] };
   const workspaceHookDir = join(root, "workspace-hooks");
-  if (workspaceChange) {
+  if (workspaceChange && !task) {
     await mkdir(workspaceHookDir);
     const command = { type: "command", command: process.execPath, args: [fileURLToPath(new URL("./workspace-hook.mjs", import.meta.url)), workspaceHookDir] };
     fixtureSettings.hooks = { PreToolUse: [{ matcher: pinnedReadTool, hooks: [command] }] };
@@ -125,12 +128,13 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   env.ANTHROPIC_API_KEY = model.token;
   env.ENABLE_TOOL_SEARCH = "false";
   env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
-  const tool = pinnedRevision ? pinnedReadTool : sample;
+  const tool = task ? taskRead : pinnedRevision ? pinnedReadTool : sample;
   const agents = siblings ? siblingAgents : { "fixture-child": { description: "Sample the observation fixture", prompt: "Run the fixture.", tools: worker ? ["Bash", tool] : [tool] } };
   const allowed = workspaceChange ? [...(worktree ? [`Bash(${workspacePwd})`, "EnterWorktree", "ExitWorktree"] : allowedCommands.map(cmd => `Bash(${cmd})`)), tool] :
     [...Object.keys(agents).map(name => `Agent(${name})`), tool];
   if (siblings) allowed.push(siblingSample);
   if (worker) allowed.push("Agent(fixture-child)");
+  if (task) allowed.push(taskSearch);
   let child;
   let stopped;
   let timeout;
@@ -154,7 +158,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         ...allowed,
         "--permission-mode",
         "dontAsk",
-        ...(workspaceChange && !worker ? (allowProjectB && scenario === "workspace-change" ? ["--add-dir", join(workspaceRoot, "project-b")] : []) : ["--agents", JSON.stringify(agents)]),
+        ...(workspaceChange && !worker ? (allowProjectB && (scenario === "workspace-change" || task) ? ["--add-dir", join(workspaceRoot, "project-b")] : []) : ["--agents", JSON.stringify(agents)]),
         "--session-id",
         sessionId,
         "--model",
@@ -173,7 +177,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
     const lines = createInterface({ input: child.stdout });
     const run = async () => {
       await once(child, "spawn");
-      await onStart({ pid: child.pid, configDir });
+      await onStart({ pid: child.pid, configDir, ...(task && { recipientProfile: { modelUrl: model.url, settings } }) });
       child.stdin.write(
         JSON.stringify({
           type: "user",
@@ -189,7 +193,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         } catch {
           throw new Error("The CLI returned an invalid event.");
         }
-        collect(event, stream, siblings, pinnedRevision, workspaceRoot, observedCommands);
+        collect(event, stream, siblings, pinnedRevision || task, workspaceRoot, observedCommands, task);
         if (event.type === "result") {
           resultSubtype = event.subtype;
           if (!child.stdin.destroyed) child.stdin.end();
@@ -206,7 +210,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
       }),
     ]);
     const workspaceHooks = [];
-    if (workspaceChange) {
+    if (workspaceChange && !task) {
       for (const name of await readdir(workspaceHookDir)) {
         if (!/^toolu_fixture_[a-f0-9]{32}\.json$/.test(name)) throw Error("Unexpected workspace hook receipt name.");
         workspaceHooks.push(JSON.parse(await readFile(join(workspaceHookDir, name), "utf8")));
