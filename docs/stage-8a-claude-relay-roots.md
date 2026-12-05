@@ -23,6 +23,8 @@ These were foreground parent calls on one relay per session. The measurements es
 
 ## Reproduce
 
+For the same observations with a delegated foreground worker, see the [worker workspace trial](stage-8a-claude-worker-workspace.md).
+
 Run each mode sequentially on Windows with Node 24, Claude Code, Git for Windows and the repository dependencies. Each creates disposable project registrations, a private profile, an in-memory ledger and a loopback scripted model.
 
 ```powershell

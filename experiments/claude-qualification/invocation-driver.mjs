@@ -9,6 +9,7 @@ import { fixtureProfile, stopHarness } from "./fixture-harness.mjs";
 import { checkBoundaryPort } from "./file-boundary-probe.mjs";
 import { parentPrompt, pinnedReadTool, sample, startScriptedModel } from "./scripted-model.mjs";
 import { fixtureTokens, parseSiblingResult, siblingAgents, siblingPrompt, siblingSample } from "./sibling-script.mjs";
+import { measuredMove, isWorkerScenario } from "./worker-workspace.mjs";
 import { workspaceCommands, workspaceLocation, workspacePrompt, workspacePwd } from "./workspace-script.mjs";
 
 function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allowedCommands) {
@@ -23,6 +24,7 @@ function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allow
     };
     if (block.type === "tool_use") {
       const use = { kind: "use", id: block.id, name: block.name, ...common };
+      if (workspaceRoot && block.name === "Agent") use.foregroundFixture = block.input?.subagent_type === "fixture-child" && block.input?.run_in_background === false;
       if (workspaceRoot && block.name === "Bash") {
         if (!allowedCommands.includes(block.input?.command)) throw Error("Unexpected workspace fixture command.");
         use.command = block.input.command;
@@ -50,7 +52,7 @@ function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allow
       }
       if (workspaceRoot) {
         const use = stream.find(e => e.kind === "use" && e.id === block.tool_use_id);
-        if (use?.command === workspacePwd) tokens.pwdLocation = block.is_error ? "unavailable" : workspaceLocation(text, workspaceRoot);
+        if (use?.command === workspacePwd || use?.command === measuredMove) tokens.pwdLocation = block.is_error ? "unavailable" : workspaceLocation(text, workspaceRoot);
         if (use?.name === "EnterWorktree" || use?.name === "ExitWorktree") {
           if (text?.includes("--restricted needs a trusted folder")) tokens.worktreeOutcome = "folder-trust-required";
           else if (text?.includes("there is no active EnterWorktree session to exit")) tokens.worktreeOutcome = "no-active-worktree";
@@ -68,9 +70,11 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   fileBoundaryPort, pinnedRevision, allowProjectB = true, settingsProjectB = false }) {
   const siblings = scenario === "siblings";
   const worktree = scenario === "workspace-worktree";
-  const nested = scenario === "workspace-nested";
+  const worker = isWorkerScenario(scenario);
+  const nested = scenario === "workspace-nested" || worker;
   const workspaceChange = scenario === "workspace-change" || nested || worktree;
-  const allowedCommands = worktree ? [workspacePwd] : workspaceCommands(nested);
+  const allowedCommands = worker ? [workspacePwd, ...(scenario === "worker-stay" ? [] : ["cd project-b"])] : worktree ? [workspacePwd] : workspaceCommands(nested);
+  const observedCommands = worker && scenario !== "worker-stay" ? [...allowedCommands, measuredMove] : allowedCommands;
   if (!siblings && !workspaceChange && scenario !== "invocations") throw Error("Unknown invocation scenario.");
   if (settingsProjectB && (scenario !== "workspace-change" || allowProjectB)) throw Error("Expected settings-only sibling directory.");
   const expectedPeers = siblings ? ["observation", "sibling"] : ["observation"];
@@ -122,10 +126,11 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   env.ENABLE_TOOL_SEARCH = "false";
   env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
   const tool = pinnedRevision ? pinnedReadTool : sample;
-  const agents = siblings ? siblingAgents : { "fixture-child": { description: "Sample the observation fixture", prompt: "Run the fixture.", tools: [tool] } };
+  const agents = siblings ? siblingAgents : { "fixture-child": { description: "Sample the observation fixture", prompt: "Run the fixture.", tools: worker ? ["Bash", tool] : [tool] } };
   const allowed = workspaceChange ? [...(worktree ? [`Bash(${workspacePwd})`, "EnterWorktree", "ExitWorktree"] : allowedCommands.map(cmd => `Bash(${cmd})`)), tool] :
     [...Object.keys(agents).map(name => `Agent(${name})`), tool];
   if (siblings) allowed.push(siblingSample);
+  if (worker) allowed.push("Agent(fixture-child)");
   let child;
   let stopped;
   let timeout;
@@ -144,12 +149,12 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         "--mcp-config",
         mcp,
         "--tools",
-        worktree ? "Bash,EnterWorktree,ExitWorktree" : workspaceChange ? "Bash" : "Agent",
+        worker ? "Agent,Bash" : worktree ? "Bash,EnterWorktree,ExitWorktree" : workspaceChange ? "Bash" : "Agent",
         "--allowedTools",
         ...allowed,
         "--permission-mode",
         "dontAsk",
-        ...(workspaceChange ? (allowProjectB && scenario === "workspace-change" ? ["--add-dir", join(workspaceRoot, "project-b")] : []) : ["--agents", JSON.stringify(agents)]),
+        ...(workspaceChange && !worker ? (allowProjectB && scenario === "workspace-change" ? ["--add-dir", join(workspaceRoot, "project-b")] : []) : ["--agents", JSON.stringify(agents)]),
         "--session-id",
         sessionId,
         "--model",
@@ -184,7 +189,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         } catch {
           throw new Error("The CLI returned an invalid event.");
         }
-        collect(event, stream, siblings, pinnedRevision, workspaceRoot, allowedCommands);
+        collect(event, stream, siblings, pinnedRevision, workspaceRoot, observedCommands);
         if (event.type === "result") {
           resultSubtype = event.subtype;
           if (!child.stdin.destroyed) child.stdin.end();
