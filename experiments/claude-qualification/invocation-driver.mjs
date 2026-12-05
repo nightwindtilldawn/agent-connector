@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { fixtureProfile, stopHarness } from "./fixture-harness.mjs";
-import { parentPrompt, sample, startScriptedModel } from "./scripted-model.mjs";
+import { parentPrompt, pinnedReadTool, sample, startScriptedModel } from "./scripted-model.mjs";
 import { fixtureTokens, parseSiblingResult, siblingAgents, siblingPrompt, siblingSample } from "./sibling-script.mjs";
 
-function collect(message, stream, siblings) {
+function collect(message, stream, siblings, pinnedRevision) {
   if (message.type !== "assistant" && message.type !== "user") return;
   const blocks = message.message?.content;
   if (!Array.isArray(blocks)) return;
@@ -24,6 +24,15 @@ function collect(message, stream, siblings) {
       const text = typeof content === "string" ? content : content?.length === 1 && content[0].type === "text" ? content[0].text : null;
       const tokens = siblings ? { ...parseSiblingResult(text), ...fixtureTokens(content) }
         : { receipt: typeof text === "string" && /^fixture-result:[a-f0-9-]{36}$/.test(text) ? text : null };
+      // Native Agent replies are free-form. Only the fixed fixture's JSON result carries its receipt.
+      if (pinnedRevision && text?.startsWith("{")) {
+        let value;
+        try { value = JSON.parse(text); } catch { /* An unrelated native reply. */ }
+        if (typeof value?.receipt === "string" && /^fixture-result:[a-f0-9-]{36}$/.test(value.receipt)) {
+          tokens.receipt = value.receipt;
+          tokens.source = value.source;
+        }
+      }
       stream.push({ kind: "result", id: block.tool_use_id, isError: block.is_error === true, ...tokens, ...common });
     }
   }
@@ -31,12 +40,13 @@ function collect(message, stream, siblings) {
 
 /** Perform one scripted parent/child run against a fixed local tool with synthetic input. */
 export async function runInvocations({ root, workspace, sessionId, peers, onStart, onStopped,
-  scenario = "invocations", observeHook = scenario === "invocations", observeResults = false, returnChildCanary = false }) {
+  scenario = "invocations", observeHook = scenario === "invocations", observeResults = false, returnChildCanary = false, pinnedRevision }) {
   const siblings = scenario === "siblings";
   if (!siblings && scenario !== "invocations") throw Error("Unknown invocation scenario.");
   const expectedPeers = siblings ? ["observation", "sibling"] : ["observation"];
   if (peers.length !== expectedPeers.length || !expectedPeers.every(name => peers.some(p => p.name === name))) throw Error("Unexpected fixture peers.");
   if ((observeResults || returnChildCanary) && !siblings) throw Error("Result observation requires the sibling fixture.");
+  if (pinnedRevision && (siblings || observeHook)) throw Error("Pinned reads require the foreground, hook-free fixture.");
   const { configDir, env, mcp } = await fixtureProfile(root, peers);
   const settings = join(root, "observation-settings.json");
   const hook = { type: "command", command: process.execPath, args: [fileURLToPath(new URL("./invocation-hook.mjs", import.meta.url)), join(root, "receipts")] };
@@ -49,13 +59,14 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
     fixtureSettings.hooks.PostToolUse = [sample, siblingSample].map(matcher => ({ matcher, hooks: [command] }));
   }
   await writeFile(settings, JSON.stringify(fixtureSettings), { flag: "wx" });
-  const model = await startScriptedModel(siblings, returnChildCanary);
+  const model = await startScriptedModel(siblings, returnChildCanary, pinnedRevision);
   env.ANTHROPIC_BASE_URL = model.url;
   env.ANTHROPIC_API_KEY = model.token;
   env.ENABLE_TOOL_SEARCH = "false";
   env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
-  const agents = siblings ? siblingAgents : { "fixture-child": { description: "Sample the observation fixture", prompt: "Run the fixture.", tools: [sample] } };
-  const allowed = [...Object.keys(agents).map(name => `Agent(${name})`), sample];
+  const tool = pinnedRevision ? pinnedReadTool : sample;
+  const agents = siblings ? siblingAgents : { "fixture-child": { description: "Sample the observation fixture", prompt: "Run the fixture.", tools: [tool] } };
+  const allowed = [...Object.keys(agents).map(name => `Agent(${name})`), tool];
   if (siblings) allowed.push(siblingSample);
   let child;
   let stopped;
@@ -116,7 +127,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         } catch {
           throw new Error("The CLI returned an invalid event.");
         }
-        collect(event, stream, siblings);
+        collect(event, stream, siblings, pinnedRevision);
         if (event.type === "result") {
           resultSubtype = event.subtype;
           if (!child.stdin.destroyed) child.stdin.end();

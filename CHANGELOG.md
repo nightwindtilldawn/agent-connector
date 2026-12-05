@@ -49,6 +49,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   converted day by day at each day's own rate and then added, and the label names the range of rates used. Amounts in different currencies are never added together. If the rates can't be fetched,
   native amounts and the rings work as before.
 
+- Exercised a pinned owner excerpt through native Claude parent and worker tool calls against disposable storage. [Synthetic read results](docs/stage-8a-first-read.md)
+
 ### Changed
 
 - A reply may answer a message handed over by `get_replies` (`retrieved`) as well as one the recipient's runtime

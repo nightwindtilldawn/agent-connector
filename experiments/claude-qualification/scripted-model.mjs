@@ -8,11 +8,13 @@ export const parentPrompt = "Run the local connector observation fixture.";
 const childPrompt = "Return the local observation for fixture child one.";
 const secondChildPrompt = "Return the local observation for fixture child two.";
 
-const use = (id, name = sample, input = {}) => ({ type: "tool_use", id, name, input });
+export const pinnedReadTool = "mcp__observation__memory_get_source";
 const finished = () => [{ type: "text", text: "Fixture complete." }];
 
 // Fixed replies for one script. The caller provides no model, tools, completions or commands.
-function replyTo(request, steps, expected) {
+function replyTo(request, steps, expected, pinnedRevision) {
+  const use = (id, name = pinnedRevision ? pinnedReadTool : sample, input = pinnedRevision ? { revision: pinnedRevision } : {}) =>
+    ({ type: "tool_use", id, name, input });
   const last = request.messages?.filter((m) => m.role !== "system").at(-1);
   if (last?.role !== "user") throw new Error("Expected a fixture user message.");
   const blocks = typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content;
@@ -79,7 +81,7 @@ function sendMessage(response, request, content) {
 }
 
 /** Private loopback Messages fixture with a fresh token. No provider requests or network forwarding. */
-export async function startScriptedModel(siblings = false, returnChildCanary = false) {
+export async function startScriptedModel(siblings = false, returnChildCanary = false, pinnedRevision) {
   const token = randomUUID();
   const roles = siblings ? siblingIds : ["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"];
   const expected = Object.fromEntries(
@@ -126,7 +128,7 @@ export async function startScriptedModel(siblings = false, returnChildCanary = f
         steps.push(phase);
         modelVisibility.push(modelObservation(request, phase, role));
         sendMessage(res, request, content);
-      } else sendMessage(res, request, replyTo(request, steps, expected));
+      } else sendMessage(res, request, replyTo(request, steps, expected, pinnedRevision));
     } catch (error) {
       failure = error instanceof SyntaxError ? "Invalid fixture request." : error.message;
       res
