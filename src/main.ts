@@ -1,5 +1,8 @@
 // Starts the engine and the workbench server.
 import { join, resolve } from "node:path";
+import { mkdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { runningEngine as respondingEngine } from "../app/engine.mjs";
 import { config } from "./config.ts";
 import { openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
@@ -39,6 +42,23 @@ import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
 import { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
 
+// The HTTP port is configurable. Serialize owners of this directory before opening
+// its ledger or publishing an endpoint. SQLite releases the lock even on a crash.
+mkdirSync(config.dataDir, { recursive: true });
+const directoryLock = new DatabaseSync(join(config.dataDir, "engine-lock.sqlite"));
+try {
+  directoryLock.exec("BEGIN EXCLUSIVE");
+} catch (error) {
+  if ((error as { errcode?: number }).errcode !== 5) throw error;
+  console.error("Agent Connector is already running in this data directory.");
+  process.exit(1);
+}
+// An engine launched before this lock was introduced can still own the published endpoint.
+const existing = await respondingEngine(config.dataDir);
+if (existing) {
+  console.error(`Agent Connector is already running (pid ${existing.pid}): http://127.0.0.1:${existing.port}`);
+  process.exit(1);
+}
 logToFile(config.dataDir);
 const db = openDb(join(config.dataDir, "ledger.db"));
 const engine = new Engine(db, TRANSCRIPT_AGENTS);
@@ -125,6 +145,7 @@ server.on("error", (error: any) => {
   process.exit(1);
 });
 server.on("listening", () => {
+  process.once("exit", () => directoryLock.close());
   console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
   const relay = superviseRelay(config.dataDir, config.relayPort);
   server.once("close", relay.stop);

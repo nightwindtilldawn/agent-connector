@@ -4,7 +4,8 @@
 // with a hook held open, or by force once the deadline passes.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
@@ -122,6 +123,28 @@ test("a stale server.json is no running engine, and the new engine replaces it",
   started.push(engine);
   assert.equal(readServerFile(dataDir)?.pid, engine.child.pid);
   assert.equal(await stopEngine({ child: engine.child, dataDir, exit: engine.exit }), "clean");
+});
+
+test("a different port cannot take over the same data directory, and a crash releases ownership", async () => {
+  const dataDir = join(root, "same-ledger");
+  const first = await startEngine({ projectDir, node, env: envFor(dataDir, await freePort()) });
+  started.push(first);
+  const other = envFor(dataDir, await freePort());
+  const second = spawnSync(node, [join(projectDir, "src/main.ts"), "--claude-memory-reads"], {
+    env: other,
+    encoding: "utf8",
+    timeout: 5000,
+    windowsHide: true,
+  });
+  assert.equal(second.status, 1);
+  assert.match(second.stderr, /already running/);
+  assert.equal((await runningEngine(dataDir))?.pid, first.child.pid);
+  const exit = once(first.child, "exit");
+  first.child.kill("SIGKILL");
+  await exit;
+  const restarted = await startEngine({ projectDir, node, env: other });
+  started.push(restarted);
+  assert.equal(await stopEngine({ child: restarted.child, dataDir, exit: restarted.exit }), "clean");
 });
 
 test("a port another program holds: the engine's own message, and nothing deleted", async () => {
