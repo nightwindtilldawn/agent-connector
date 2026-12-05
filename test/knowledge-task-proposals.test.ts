@@ -4,12 +4,80 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { createObservationWriter } from "../experiments/claude-qualification/observation-writer.ts";
 import { createTaskCollectionFixture } from "../experiments/claude-qualification/task-collection-reads.ts";
+import { openDb } from "../src/db.ts";
+import { projectEvidence } from "../src/knowledge/pinned-source.ts";
 import { OwnerCuration } from "../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { Projects } from "../src/messaging/projects.ts";
 
 const windows = { skip: process.platform !== "win32" };
+
+test("a fresh writer preserves live retries and the project's proposal cap across ledger reopen", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ac-durable-proposal-"));
+  const file = join(root, "ledger.sqlite");
+  const db = openDb(file);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const quote = "Generated violet observation";
+  const digest = createHash("sha256").update(quote).digest("hex");
+  const revision = randomUUID();
+  const evidence = projectEvidence({ source: revision, revision, digest, quote, observedAt: Date.now() });
+  const scope = { evidence, enrollment: randomUUID(), collection: randomUUID(), audience: randomUUID(), project: root };
+  const finding = { kind: "observation", revision, digest, start: 0, end: 9 };
+  const unit = randomUUID(),
+    request = randomUUID();
+  // Only this writer-level test models source authorization. The native trial runs the task resolver.
+  try {
+    const write = createObservationWriter(db);
+    const first = write(unit, request, finding, () => scope);
+    assert.ok(first);
+    const peer = new DatabaseSync(file);
+    try {
+      const other = createObservationWriter(peer);
+      assert.deepEqual(
+        other(unit, request, finding, () => scope),
+        first,
+      );
+      assert.equal(
+        other(unit, request, { ...finding, end: 8 }, () => scope),
+        null,
+      );
+      assert.ok(other(unit, randomUUID(), finding, () => scope));
+      assert.equal(
+        write(unit, randomUUID(), finding, () => scope),
+        null,
+      );
+    } finally {
+      peer.close();
+    }
+  } finally {
+    db.close();
+  }
+  const reopened = new DatabaseSync(file);
+  try {
+    const write = createObservationWriter(reopened);
+    assert.equal(
+      write(unit, request, finding, () => null),
+      null,
+      "a stored receipt does not restore a grant",
+    );
+    const newRevision = randomUUID();
+    const next = { ...scope, enrollment: randomUUID(), collection: randomUUID(), evidence: { ...evidence, source: newRevision, revision: newRevision } };
+    const nextFinding = { ...finding, revision: newRevision };
+    assert.ok(write(randomUUID(), randomUUID(), nextFinding, () => next));
+    assert.equal(
+      write(randomUUID(), randomUUID(), nextFinding, () => next),
+      null,
+      "project ceiling survives new units, enrollments and writer instances",
+    );
+    assert.equal(reopened.prepare("SELECT count(*) AS n FROM fixture_candidates").get()?.n, 3);
+    assert.equal(reopened.prepare("SELECT count(*) AS n FROM audit_log WHERE action='propose'").get()?.n, 3);
+  } finally {
+    reopened.close();
+  }
+});
 function setup(t: TestContext) {
   const temp = realpathSync.native(tmpdir());
   const a = mkdtempSync(join(temp, "ac-task-propose-"));

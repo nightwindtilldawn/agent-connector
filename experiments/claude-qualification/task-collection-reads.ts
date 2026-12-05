@@ -1,9 +1,13 @@
-// Isolated query-boundary experiment. Only the coordinator holds the in-memory DB.
+// Isolated query-boundary experiment. Only the coordinator opens the generated ledger.
 import { randomUUID } from "node:crypto";
+import { closeSync, openSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { openDb } from "../../src/db.ts";
 import { KnowledgeEnrollment } from "../../src/knowledge/enrollment.ts";
 import { projectEvidence } from "../../src/knowledge/pinned-source.ts";
+import { createReadMeter, DEFAULT_READ_LIMITS, TASK_LIFETIME_MS } from "../../src/knowledge/read-budget.ts";
 import { createTaskReadAccounting } from "./task-read-accounting.ts";
 import { createObservationWriter } from "./observation-writer.ts";
 
@@ -23,10 +27,21 @@ interface Observation {
   workspace?: string;
 }
 
-export function createTaskCollectionFixture(initial: TaskScope, limits?: Parameters<typeof createTaskReadAccounting>[1]) {
-  const db = openDb(":memory:");
+export function createTaskCollectionFixture(initial: TaskScope, limits = DEFAULT_READ_LIMITS, generatedDirectory?: string) {
+  let file = ":memory:";
+  if (generatedDirectory !== undefined) {
+    const root = realpathSync.native(generatedDirectory);
+    if (root !== generatedDirectory || dirname(root) !== realpathSync.native(tmpdir()) || !basename(root).startsWith("ac-engine-read-"))
+      throw Error("Expected generated proposal trial directory.");
+    file = join(root, "proposal-fixture.sqlite");
+    closeSync(openSync(file, "wx", 0o600));
+  }
+  const db = openDb(file);
   const enrollment = new KnowledgeEnrollment(db);
-  const accounting = createTaskReadAccounting(db, limits);
+  const key = db.prepare("SELECT accounting_key FROM knowledge_read_settings WHERE singleton=1").get()?.accounting_key;
+  if (!(key instanceof Uint8Array) || key.length !== 32) throw Error("Missing fixture accounting key.");
+  const accounting = generatedDirectory === undefined ? createTaskReadAccounting(db, limits)
+    : createReadMeter(db, "knowledge_read_debits", key, limits, Date.now, TASK_LIFETIME_MS);
   const write = createObservationWriter(db);
   const issued = new Set<string>();
   db.exec(`CREATE TABLE fixture_record_scope (
