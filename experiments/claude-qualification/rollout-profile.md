@@ -18,6 +18,18 @@ The four plugin paths in native init were non-absolute identifiers. The fixture 
 
 ## Remaining conditions
 
+### Private relay and owner controls
+
+`node experiments/claude-qualification/rollout-admission-check.mjs` runs two fresh native Claude processes, each with its own disposable SQLite ledger, loopback provider and ordinary Agent API. With no qualified registration, both actual tool requests required a bind and both binds returned 403. The direct relay matched on both calls. There were no grants, debits or records. In the separate synthetic-only deployment the coordinator explicitly authorized its local fixture audience. The model received one exact revision/digest handle and the corresponding unique synthetic quote. The ledger recorded two read debits and had zero active read units after exit. The synthetic authorization in the second run is confined to the fixture.
+
+The authenticated HTTP regression uses a synthetic process observation to exercise the workbench and the private transport together. A session can retrieve a classified source; agent credentials cannot configure the pilot. Stopping a task, withdrawing trust or deleting a shared source discards a pending answer. The disposable Electron test exercises classification and a single owner authorization with `node experiments/knowledge-workbench/check.mjs --claude-pilot` after the web build. The ordinary engine supplies no launch adapter.
+
+### Path to the owner decision
+
+Use a fresh empty project and a supported, already authorized provider configuration for an authenticated synthetic trial. Verify policy retrieval at the genuine endpoint, the effective recipients and their configuration, and how changes invalidate the active task. Start with a fixed non-sensitive readiness prompt because the CLI emits init after its first input. Withhold both the owner's task text and the memory grant until recipient checks pass. Repeat the actual search/retrieval, withdrawal, timeout, process cleanup and transcript checks with synthetic markers on this profile. Keep credentials in the provider's supported authentication path outside Shared Memory.
+
+After this evidence passes on the integrated launcher, request one decision naming the enrollment, collection, configured provider, one-task limits, expiration and rollback. Until then, there is no production grant. Withdrawal prevents further reads; it cannot retract data already received by an authorized provider.
+
 The native `--bare` help documents direct `ANTHROPIC_API_KEY` or an explicit API-key helper for first-party Anthropic access and excludes OAuth/keychain reads. The proposed profile includes no helper. A loopback Messages request authenticated with a synthetic API-key header demonstrates propagation of the test token only. No login store was opened, no direct account credential was provisioned, and no external authenticated call was made.
 
 The supported CLI retains managed settings and managed plugin hooks. The documented machine settings file/directory and HKLM/HKCU ClaudeCode policy paths were absent in a presence-only check on this machine. Anthropic documents that a directly configured API key can participate in server-managed settings delivery at the direct provider origin. A custom base URL, including this loopback fixture, takes a different path. Local plugin switches cannot establish what an authenticated account will receive. No managed policy, privacy plugin or hook safeguard was disabled in this trial.
