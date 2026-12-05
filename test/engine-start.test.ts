@@ -212,6 +212,23 @@ test("a taken port is another program's when the running engine holds a differen
   }
 });
 
+test("an unresponsive live legacy owner keeps its directory across ports", async () => {
+  const dataDir = join(root, "legacy-owner");
+  mkdirSync(dataDir);
+  const legacy = createServer((socket) => socket.on("error", () => {}));
+  await new Promise<void>((r) => legacy.listen(0, "127.0.0.1", r));
+  try {
+    const published = JSON.stringify({ port: (legacy.address() as AddressInfo).port, pid: process.pid, token: "legacy" });
+    writeFileSync(serverFilePath(dataDir), published);
+    const challenger = engine(dataDir, await freePort());
+    assert.equal(await challenger.exited, 1);
+    assert.match(challenger.output(), /names a live process/);
+    assert.equal(readFileSync(serverFilePath(dataDir), "utf8"), published);
+  } finally {
+    await new Promise<void>((resolve) => legacy.close(() => resolve()));
+  }
+});
+
 test("a clean exit removes server.json only while this engine still owns it", async () => {
   const dataDir = join(root, "handoff");
   const portA = await freePort();

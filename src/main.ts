@@ -1,7 +1,7 @@
 // Starts the engine and the workbench server.
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { runningEngine as respondingEngine } from "../app/engine.mjs";
+import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
 import { openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
@@ -41,8 +41,6 @@ import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
 import { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
 
-// An engine launched before this lock was introduced can still own the published endpoint.
-const existing = await respondingEngine(config.dataDir);
 let directoryLock: DatabaseSync;
 function claimDataDirectory() {
   // Check the HTTP port first so a port collision keeps its own diagnostic. Claim
@@ -55,8 +53,11 @@ function claimDataDirectory() {
     console.error("Agent Connector is already running in this data directory.");
     process.exit(1);
   }
-  if (existing && runningEngine(config.dataDir)?.pid === existing.pid) {
-    console.error(`Agent Connector is already running (pid ${existing.pid}): http://127.0.0.1:${existing.port}`);
+  // Older engines have no directory lock. A slow owner can miss an HTTP probe;
+  // a live published PID is enough to refuse takeover, even if ownership is uncertain.
+  const published = readServerFile(config.dataDir);
+  if (published && Number.isSafeInteger(published.pid) && published.pid > 0 && published.pid !== process.pid && alive(published.pid)) {
+    console.error(`This data directory names a live process (pid ${published.pid}). Check the existing engine before starting another.`);
     process.exit(1);
   }
 }
