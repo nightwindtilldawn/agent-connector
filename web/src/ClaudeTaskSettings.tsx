@@ -98,7 +98,7 @@ export function ClaudeTaskSettings({
     }
   }
   return (
-    <section>
+    <section className="claude-task">
       <h4>Claude memory task</h4>
       <p>
         One fresh Claude session can search and read the selected collection for up to 15 minutes. Its prompt and retrieved excerpts can reach Anthropic.

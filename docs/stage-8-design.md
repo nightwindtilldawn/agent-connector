@@ -98,6 +98,8 @@ Keep the dependency direction from feature areas to common control-plane contrac
 
 ## 6. Acceptance evidence
 
+The first real-data decision covers search and exact-revision retrieval for one fresh, foreground Claude session, one enrolled project and one bounded collection. The owner authorizes each task once. The workbench candidate permits one active task for up to 15 minutes. Grants and cumulative disclosures have separate unit and project limits. The normal engine keeps agent knowledge disabled. Before requesting enablement, demonstrate the actual supported provider and effective recipients with synthetic content, verify that the same launch refuses unexpected configuration, and exercise end-to-end disclosure, stop, expiry and teardown on that profile. The owner request must name the recipient, collection, limits, remaining same-account risks and withdrawal procedure. The broader Stage 8 gates below continue to govern other configurations. [Restricted launch evidence](../experiments/claude-qualification/rollout-profile.md)
+
 | Check | Required observation |
 |---|---|
 | Trusted installation and destinations | With synthetic calls, prove a clean install or upgrade gives no grant, opt-in alone gives no grant, and project enrollment alone gives no session access. Withdraw installation trust during active and queued work and verify denial before disclosure or commit. Re-enabling trust cannot restore an old grant. Test configured provider, hooks, transcript handling and supported forwarding or remote entry points against the approved configuration. Unknown destinations fail closed. Audit scope and outcomes without content. |

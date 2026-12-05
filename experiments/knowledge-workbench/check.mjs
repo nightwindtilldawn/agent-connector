@@ -26,7 +26,16 @@ const project = join(dir, "synthetic-project");
 mkdirSync(project);
 new Projects(db).register(project);
 const engine = new Engine(db, []);
+// Isolated UI fixture. The ordinary engine has no qualified launch adapter.
+const pilotPreview = process.argv.includes("--claude-pilot");
+const { ClaudeReadPilot } = await import("../../src/knowledge/claude-read-pilot.ts");
+const { ClaudeTaskReads } = await import("../../src/knowledge/task-reads.ts");
+const pilot = pilotPreview ? new ClaudeReadPilot(db, new ClaudeTaskReads(db), "a".repeat(64), async task => {
+  task.ready();
+  return "Synthetic workbench task finished.";
+}) : undefined;
 const server = startServer({
+  claudeReadPilot: pilot,
   db,
   port,
   instance,
@@ -51,7 +60,7 @@ try {
   const child = spawn(electron, ["experiments/knowledge-workbench/window.cjs"], {
     stdio: "inherit",
     windowsHide: true,
-    env: { ...process.env, KNOWLEDGE_PREVIEW_URL: origin + "/#pair=" + code, KNOWLEDGE_PREVIEW_PROFILE: join(dir, "profile") },
+    env: { ...process.env, KNOWLEDGE_PREVIEW_URL: origin + "/#pair=" + code, KNOWLEDGE_PREVIEW_PROFILE: join(dir, "profile"), KNOWLEDGE_PILOT_PREVIEW: String(pilotPreview) },
   });
   const killed = setTimeout(() => child.kill(), 45000);
   const result = await new Promise((r) => child.on("close", r));

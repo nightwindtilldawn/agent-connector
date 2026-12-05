@@ -89,6 +89,19 @@ app
     await wait("document.querySelector('.owner-records select')?.options[1]?.text==='Revised synthetic observation'");
     await run("const refreshedRecords=document.querySelector('.owner-records select');refreshedRecords.value=refreshedRecords.options[1].value;refreshedRecords.dispatchEvent(new Event('change',{bubbles:true}));");
     await wait("document.querySelector('.owner-records summary')?.textContent.includes('2 shown')");
+    if (process.env.KNOWLEDGE_PILOT_PREVIEW === "true") {
+      await click(button("Trust this Claude configuration"));
+      await click(button("Create Task evidence collection"));
+      const check = "document.querySelector('.claude-task input[type=checkbox]')";
+      await click(check);
+      await click(button("Share selected"));
+      await wait("document.querySelector('.claude-task fieldset')?.textContent.includes('· Shared')");
+      await input(".claude-task textarea", "Synthetic memory task");
+      await click(button("Authorize and run this task"));
+      await wait("document.querySelector('[aria-label=\"Claude task result\"]')?.textContent==='Synthetic workbench task finished.'");
+      await click(button("Withdraw Claude trust"));
+      await wait(button("Trust this Claude configuration"));
+    } else if (await run("!!document.querySelector('.claude-task')")) throw Error("Disabled engine exposed Claude authorization controls.");
     await click(button("Withdraw enrollment"));
     await click(button("Cancel"));
     await wait("!!document.querySelector('.owner-records')");

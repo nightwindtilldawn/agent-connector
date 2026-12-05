@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Staged a default-off Claude read pilot with owner-selected collections, time-limited task grants, durable shared budgets and immediate withdrawal. The workbench and private relay can be exercised against disposable data. The shipped engine has no enabled memory adapter. [Native qualification results](experiments/claude-qualification/rollout-profile.md)
+
 - Added synthetic task-scoped proposals for a bounded observation on an eligible evidence revision. A proposal records its author unit and source audience, uses shared limits and records a candidate without changing verification or governance state. [Native Claude trial](experiments/claude-qualification/native-task-reads.md)
 - Approved [one project grant per task session](docs/adr/0004-task-scoped-project-knowledge.md) for synthetic qualification. A [native Claude trial](experiments/claude-qualification/native-task-reads.md) searches an in-memory collection and retrieves exact revisions in both project directories. Synthetic reads share unit and project limits. Real project knowledge remains owner-only.
 - Owners can search current excerpts in the enrolled project and inspect a result's source, revision, observation time and SHA-256 digest in Knowledge settings.

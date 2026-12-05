@@ -1732,4 +1732,9 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .evidence-search input { max-width: 100%; font: inherit; color: var(--color-fg-primary); background: var(--color-bg-surface); border: 1px solid var(--color-border-control); }
 .evidence-search details { margin-block: 8px; }
 .evidence-search dd { margin: 0 0 6px; }
+.claude-task { margin-top: 24px; overflow-wrap: anywhere; }
+.claude-task label { display: block; margin-block: 8px; }
+.claude-task textarea { display: block; width: 100%; max-width: 100%; min-height: 5em; font: inherit; color: var(--color-fg-primary); background: var(--color-bg-surface); border: 1px solid var(--color-border-control); }
+.claude-task button { margin: 4px 8px 4px 0; }
+.claude-task [aria-label="Claude task result"] { white-space: pre-wrap; }
 .evidence-quote { white-space: pre-wrap; }

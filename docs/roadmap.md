@@ -93,6 +93,8 @@ evidence.
 
 **8A delivery order.** Exercise scoped memory on synthetic data under the accepted personal local profile. Qualify a Connector-launched Claude unit with one fixed project and recipient set. Deliver bounded collection search and exact-revision reads first, then typed proposals. Exercise project movement and missing placement without changing authority. Qualify Codex separately. Preserve D4's two-harness handoff and independently scored pilot. [ADR 0004](adr/0004-task-scoped-project-knowledge.md) · [Architecture](architecture.md#6-security-and-trust-model) · [Stage 8 design](stage-8-design.md)
 
+**Next major milestone — limited Claude reads.** Start with one fresh Connector-launched task, one owner-selected collection and one foreground Claude session. The installed CLI and a local scripted provider have exercised synthetic reads and proposals. Complete the authenticated recipient and lifecycle checks on the candidate, independently review it, then seek one owner decision for real-data reads. Proposals, additional workers, Codex memory and the D4 handoff pilot have separate qualification. [Candidate evidence and remaining gates](../experiments/claude-qualification/rollout-profile.md)
+
 ## Stage 9: AI Coop
 
 The same opt-in personal profile applies through Stage 9. OS containment, separate Windows principals and hostile-process qualification are deferred for this deployment. Revisit D1 before supporting a deployment that requires those guarantees. Trusting a local installation confers no remote-agent or team membership.
