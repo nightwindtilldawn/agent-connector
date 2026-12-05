@@ -32,3 +32,5 @@ After dispatch, the coordinator joins each public receipt to its successful nati
 The startup markers and argument checks assume a trusted launcher. All four trials ran cooperative foreground workers with empty tool arguments. They did not exercise other callers driving an already selected relay, live relay replacement, unauthorized worker modes or other model destinations. Tool visibility alone establishes no technical exclusion. These are controlled samples with public acknowledgments, not live knowledge grants or a whole-host egress measurement.
 
 The next deployment gate is to identify an enforceable boundary for the selected relay's input **and** its output paths, including allowed model destinations, hook configuration and access to transcript storage. Require evidence for every participating path under D1 before proposing agent access. Current workspace authorization, shared limits and revocation remain separate gates.
+
+The [follow-up file-access experiment](stage-8a-file-boundary.md) measures one part of D1 for both configured relays and the PostToolUse hook on Windows.
