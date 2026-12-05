@@ -46,6 +46,22 @@ test("workbench task preflight requires its own live enrollment, owner audience 
     for (const prompt of [task.prompt, "A second owner task using this collection."]) {
       await assert.rejects(run({ ...task, prompt }), /Dedicated native profile missing or redirected/);
     }
+    const shuttingDown = new AbortController();
+    const duringLookup = createWorkbenchClaudeTaskLauncher({
+      ...host,
+      shutdownSignal: shuttingDown.signal,
+      currentProject() {
+        shuttingDown.abort();
+        return enrolled;
+      },
+    });
+    await assert.rejects(duringLookup(task), /Claude task launch unavailable/);
+    const stopped = createWorkbenchClaudeTaskLauncher({
+      ...host,
+      shutdownSignal: shuttingDown.signal,
+      currentProject: () => assert.fail("Shutdown must precede enrollment lookup and subscription preflight."),
+    });
+    await assert.rejects(stopped(task), /Claude task launch unavailable/);
     for (const changed of [
       { enrollment: randomUUID() },
       { workspace: fixture },

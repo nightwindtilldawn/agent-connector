@@ -197,6 +197,7 @@ interface TaskHost {
 interface WorkbenchTaskHost {
   dataDir: string;
   admission: ClaudeMemoryAdmission;
+  shutdownSignal?: AbortSignal;
   currentProject(): { id: string; root: string; available: boolean } | null;
 }
 
@@ -216,14 +217,14 @@ function loopbackProvider({ modelUrl, modelToken }: LoopbackProvider) {
 }
 
 /** The workbench supplies its own enrollment lookup. No transport or launch setting comes from the owner task. */
-export function createWorkbenchClaudeTaskLauncher({ dataDir, admission, currentProject }: WorkbenchTaskHost) {
-  return createTaskLauncher({ dataDir, admission, profile: WORKBENCH_CLAUDE_READ_PROFILE }, "subscription", { currentProject });
+export function createWorkbenchClaudeTaskLauncher({ dataDir, admission, currentProject, shutdownSignal }: WorkbenchTaskHost) {
+  return createTaskLauncher({ dataDir, admission, profile: WORKBENCH_CLAUDE_READ_PROFILE }, "subscription", { currentProject, shutdownSignal });
 }
 
 /** Generated qualification only. Both the engine data and the enrollment must live in one temporary fixture. */
 export function createLoopbackWorkbenchClaudeTaskLauncher(host: WorkbenchTaskHost & LoopbackProvider) {
-  const { dataDir, admission, currentProject } = host;
-  return createTaskLauncher({ dataDir, admission, profile: LOOPBACK_WORKBENCH_READ_PROFILE }, loopbackProvider(host), { currentProject });
+  const { dataDir, admission, currentProject, shutdownSignal } = host;
+  return createTaskLauncher({ dataDir, admission, profile: LOOPBACK_WORKBENCH_READ_PROFILE }, loopbackProvider(host), { currentProject, shutdownSignal });
 }
 
 /** Generated-only qualification launchers. The host engine and relay run against a disposable fixture. */
@@ -273,12 +274,14 @@ export function createApprovedProjectReadLauncher(host: TaskHost & { projectRoot
 function createTaskLauncher(
   { dataDir: hostData, profile, admission, checkpoint }: Omit<TaskHost, "root">,
   recipient: LoopbackProvider | "subscription",
-  scope: { root: string; stageExpiryTrial?: boolean; approvedProject?: string } | Pick<WorkbenchTaskHost, "currentProject">,
+  scope: { root: string; stageExpiryTrial?: boolean; approvedProject?: string } | Pick<WorkbenchTaskHost, "currentProject" | "shutdownSignal">,
 ) {
   if (!/^[a-f0-9]{64}$/.test(profile)) throw refused();
   const workbench = "currentProject" in scope;
+  const shutdownSignal = workbench ? scope.shutdownSignal : undefined;
   const dataDir = workbench ? canonicalPath(resolve(hostData)) : hostData;
   return async (task: ClaudeReadTask) => {
+    if (shutdownSignal?.aborted) throw refused();
     checkpoint?.("launch");
     const temp = await realpath(tmpdir());
     const root = workbench ? temp : scope.root;
@@ -325,6 +328,7 @@ function createTaskLauncher(
         : canonicalPath(dirname(await realpath(task.workspace))) !== canonicalPath(root))
     )
       throw refused();
+    if (shutdownSignal?.aborted) throw refused();
     checkpoint?.("preflight");
     const subscriptionDir = recipient === "subscription" ? await dedicatedConfigDir() : undefined;
     const exe = await pinnedClaudeExecutable();
@@ -353,14 +357,22 @@ function createTaskLauncher(
       turns?.close();
       admission.end(task.unit);
       child?.stdin?.end();
-      if (draining && live()) {
+      if (draining && live() && !shutdownSignal?.aborted) {
         // Revoke at once. A native call already underway can receive its refusal and finish;
         // suppress every later result and bound the time the revoked process can survive.
         forceStop = setTimeout(force, 8000);
       } else force();
     };
+    const shutdown = () => {
+      clearTimeout(forceStop);
+      // An earlier owner stop may already be draining the active call.
+      if (invalid) force();
+      else cancel();
+    };
     task.signal.addEventListener("abort", cancel, { once: true });
+    shutdownSignal?.addEventListener("abort", shutdown, { once: true });
     try {
+      if (shutdownSignal?.aborted || task.signal.aborted) throw refused();
       for (const sub of ["workspace", "profile", "temp", "claude"]) await mkdir(join(dir, sub));
       const cwd = canonicalPath(workspace);
       if (!cwd) throw refused();
@@ -373,15 +385,16 @@ function createTaskLauncher(
       env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
       const configDir = subscriptionDir ?? join(dir, "claude");
       if (recipient === "subscription") {
+        if (invalid || shutdownSignal?.aborted) throw refused();
         env.CLAUDE_CONFIG_DIR = configDir;
-        await requirePersonalSubscription(exe, env, workspace);
+        await requirePersonalSubscription(exe, env, workspace, shutdownSignal);
       } else {
         env.ANTHROPIC_BASE_URL = recipient.modelUrl;
         env.ANTHROPIC_API_KEY = recipient.modelToken;
       }
       const args = claudeReadArgs(sessionId, mcp, settings);
       if (recipient === "subscription") args[args.indexOf("--max-turns") + 1] = "4";
-      if (invalid || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent()) throw refused();
+      if (invalid || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent() || shutdownSignal?.aborted) throw refused();
       checkpoint?.("spawn");
       const proc = spawn(exe, args, { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
       child = proc;
@@ -433,11 +446,11 @@ function createTaskLauncher(
           const event = parsed as Record<string, unknown>;
           const action = turns.receive(event);
           if (action === "send-owner") {
-            if (!live() || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent()) throw refused();
+            if (!live() || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent() || shutdownSignal?.aborted) throw refused();
             checkpoint?.("owner-stream");
             send(task.prompt);
           } else if (action === "register") {
-            if (!projectCurrent()) throw refused();
+            if (!projectCurrent() || shutdownSignal?.aborted) throw refused();
             checkpoint?.("register");
             admission.register({
               unit: task.unit,
@@ -459,7 +472,8 @@ function createTaskLauncher(
       }
       const code = await Promise.race([stopped, delay(3000, null, { ref: false })]);
       if (deadlineExpired && !task.signal.aborted) throw new NativeTaskDeadline(forcedDeadlineDrain);
-      if (code !== 0 || invalid || task.signal.aborted || pending.trim() || answer === undefined || !projectCurrent()) throw refused();
+      if (code !== 0 || invalid || task.signal.aborted || pending.trim() || answer === undefined || !projectCurrent() || shutdownSignal?.aborted)
+        throw refused();
       return answer;
     } catch (error) {
       // Destroying this still-streaming child after its deadline grace period can interrupt
@@ -476,6 +490,7 @@ function createTaskLauncher(
       clearTimeout(deadline);
       clearTimeout(forceStop);
       task.signal.removeEventListener("abort", cancel);
+      shutdownSignal?.removeEventListener("abort", shutdown);
       admission.end(task.unit);
       if (live()) child?.kill();
       if (stopped) {
