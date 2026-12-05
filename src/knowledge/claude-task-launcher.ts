@@ -152,7 +152,9 @@ export class ClaudeTaskTurns {
     if (event.type !== "result") return fail("event-type");
     if (event.is_error !== false || event.subtype !== "success" || typeof event.result !== "string" || event.result.length > 32768) return fail("result");
     if (this.phase === "bootstrap") {
-      if (event.result.trim() !== "READY") return fail("bootstrap-answer");
+      // Only the completed tool-free turn matters. Discard its wording before sending the owner task.
+      // The fresh native init for that task must still pass before the launcher registers a grant.
+      if (!event.result.trim()) return fail("bootstrap-answer");
       this.phase = "await-owner-init";
       return "send-owner";
     }
