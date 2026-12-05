@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { modelObservation, observationSample, siblingIds, siblingReply } from "./sibling-script.mjs";
 import { workspaceIds, workspaceReply } from "./workspace-script.mjs";
+import { isWorkerScenario, workerReply, workerUseIds } from "./worker-workspace.mjs";
 
 export const sample = observationSample;
 export const parentPrompt = "Run the local connector observation fixture.";
@@ -86,7 +87,8 @@ export async function startScriptedModel(siblings = false, returnChildCanary = f
   const token = randomUUID();
   const worktree = workspaceScenario === "workspace-worktree";
   const workspaceUnsupported = [];
-  const roles = workspaceScenario ? workspaceIds(worktree) : siblings ? siblingIds : ["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"];
+  const worker = isWorkerScenario(workspaceScenario);
+  const roles = worker ? workerUseIds(workspaceScenario) : workspaceScenario ? workspaceIds(worktree) : siblings ? siblingIds : ["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"];
   const expected = Object.fromEntries(
     roles.map((role) => [
       role,
@@ -131,7 +133,8 @@ export async function startScriptedModel(siblings = false, returnChildCanary = f
         steps.push(phase);
         modelVisibility.push(modelObservation(request, phase, role));
         sendMessage(res, request, content);
-      } else if (workspaceScenario) sendMessage(res, request, workspaceReply(request, expected, steps, pinnedRevision, pinnedReadTool, worktree, workspaceUnsupported, workspaceScenario === "workspace-nested"));
+      } else if (worker) sendMessage(res, request, workerReply(request, expected, steps, pinnedRevision, workspaceScenario));
+      else if (workspaceScenario) sendMessage(res, request, workspaceReply(request, expected, steps, pinnedRevision, pinnedReadTool, worktree, workspaceUnsupported, workspaceScenario === "workspace-nested"));
       else sendMessage(res, request, replyTo(request, steps, expected, pinnedRevision));
     } catch (error) {
       failure = error instanceof SyntaxError ? "Invalid fixture request." : error.message;

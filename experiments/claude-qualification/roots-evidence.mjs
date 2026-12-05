@@ -19,6 +19,10 @@ export async function gradeRoots(report, run, mode, dataDir) {
   if (mode !== "roots-settings-remove") assert.ok(report.roundTripObserved);
   assert.equal(report.reads.length, 3);
   assert.ok(report.reads.every(row => ["A", "B", "nested-B"].includes(row.pwd) && row.hook === row.pwd && row.sameLifetime));
+  await attachRoots(report, run, dataDir);
+}
+
+export async function attachRoots(report, run, dataDir) {
   const events = (await readFile(join(dataDir, "roots.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
   assert.equal(events[0]?.event, "initialized");
   for (const event of ["initialized", "initial-list"]) assert.equal(events.filter(e => e.event === event).length, 1);

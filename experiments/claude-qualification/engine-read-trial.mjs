@@ -29,7 +29,8 @@ import { gradePinnedReads } from "./pinned-read-grader.mjs";
 import { observePeer, samePeer } from "./observe-peer.mjs";
 import { gradeWorkspaceReads, prepareWorkspaceTrial, snapshotPlacement } from "./workspace-grader.mjs";
 import { createRemap } from "./project-remap.mjs";
-import { gradeRoots, removeFixtureDirectory } from "./roots-evidence.mjs";
+import { attachRoots, gradeRoots, removeFixtureDirectory } from "./roots-evidence.mjs";
+import { isWorkerScenario, gradeWorkerWorkspace } from "./worker-workspace.mjs";
 import { gradeTopology, prepareTopology } from "./project-topology.mjs";
 
 export async function trial(root, setStopped, mode = "baseline") {
@@ -51,7 +52,8 @@ export async function trial(root, setStopped, mode = "baseline") {
   const topology = mode === "topology-registration" || mode === "topology-git";
   const roots = mode.startsWith("roots-");
   const settingsProjectB = mode === "roots-settings" || mode === "roots-settings-remove";
-  const workspaceMode = topology || mode === "roots-nested" ? "workspace-nested" : roots ? "workspace-added" : mode;
+  const worker = isWorkerScenario(mode);
+  const workspaceMode = worker || topology || mode === "roots-nested" ? "workspace-nested" : roots ? "workspace-added" : mode;
   const moving = workspaceMode.startsWith("workspace-");
   let compareTopology;
   const remap = mode === "project-remap" ? createRemap(projects, workspace) : null;
@@ -137,12 +139,12 @@ export async function trial(root, setStopped, mode = "baseline") {
     assert.equal(ownerRows[0].id, revision);
     const expected = { version: 1, kind: "project-evidence", provenance: "owner-submission", source: item, revision, digest,
       observedAt: ownerRows[0].observedAt, quote };
-    const file = fileURLToPath(new URL(roots ? "./roots-relay.mjs" : "../../src/relay/relay.ts", import.meta.url));
-    const args = roots ? [] : ["--client", "claude", "--session-env", "CLAUDE_CODE_SESSION_ID"];
+    const file = fileURLToPath(new URL(roots || worker ? "./roots-relay.mjs" : "../../src/relay/relay.ts", import.meta.url));
+    const args = roots || worker ? [] : ["--client", "claude", "--session-env", "CLAUDE_CODE_SESSION_ID"];
     const peers = [{ name: "observation", file, args, dataDir }];
     const run = await runInvocations({
       root, workspace, sessionId, peers, pinnedRevision: revision, observeHook: false,
-      ...(moving && { scenario: ["workspace-nested", "workspace-worktree"].includes(workspaceMode) ? workspaceMode : "workspace-change",
+      ...(moving && { scenario: worker ? mode : ["workspace-nested", "workspace-worktree"].includes(workspaceMode) ? workspaceMode : "workspace-change",
         allowProjectB: workspaceMode === "workspace-added" && !settingsProjectB, settingsProjectB }),
       async onStart(value) {
         setStopped(false);
@@ -156,7 +158,11 @@ export async function trial(root, setStopped, mode = "baseline") {
     });
     const rows = audit.recent(20).filter(row => row.action === "read");
     if (moving || remap) {
-      const report = remap ? remap.grade(run, sessionId, expected) : gradeWorkspaceReads(calls, run, sessionId, workspaceMode);
+      const report = worker ? gradeWorkerWorkspace(calls, run, sessionId, mode)
+        : remap ? remap.grade(run, sessionId, expected) : gradeWorkspaceReads(calls, run, sessionId, workspaceMode);
+      if (worker) {
+        await attachRoots(report, run, dataDir);
+      }
       if (topology) {
         gradeTopology(report, mode === "topology-git");
         report.mode = mode;
