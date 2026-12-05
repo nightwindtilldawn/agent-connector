@@ -11,7 +11,7 @@ import { ClaudeMemoryAdmission } from "../../src/knowledge/claude-admission.ts";
 import { observePeer, samePeerLifetime } from "../../src/knowledge/claude-peer.ts";
 import { nativeReadTools } from "../../src/knowledge/claude-read-launch.ts";
 import { ClaudeReadPilot, registerClaudeMemoryReads } from "../../src/knowledge/claude-read-pilot.ts";
-import { CLAUDE_READ_BOOTSTRAP, createLoopbackClaudeTaskLauncher, createSubscriptionFixtureTaskLauncher, GENERATED_OWNER_READ } from "../../src/knowledge/claude-task-launcher.ts";
+import { CLAUDE_READ_BOOTSTRAP, ClaudeTaskProtocolRefusal, createLoopbackClaudeTaskLauncher, createSubscriptionFixtureTaskLauncher, GENERATED_OWNER_READ } from "../../src/knowledge/claude-task-launcher.ts";
 import { SmokeRefusal } from "../../src/knowledge/claude-subscription.ts";
 import { ClaudeTaskReads } from "../../src/knowledge/task-reads.ts";
 import { lookUpStartTimesAsync } from "../../src/live.ts";
@@ -93,6 +93,7 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
   const access = new AgentAccess(db);
   const effectScope = new AsyncLocalStorage();
   let state, model, server, pilot, post, preflightRefusal;
+  let fixtureStage = "setup", launchStage = "not-started", ownerStatus, protocol;
   // Mark the shipping tool's effect check without substituting a grant, principal or OS identity.
   class ObservedAdmission extends ClaudeMemoryAdmission {
     atEffect(call, ...callbacks) {
@@ -125,12 +126,13 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
   try {
     if (!subscription) model = await startScriptedModel(false, false, undefined, undefined, request => script(state, request, a, b, store.view().units));
     const profile = hash("synthetic native owner task / " + (subscription ? "dedicated-personal-subscription" : model.url));
-    const host = { root, dataDir, profile, admission };
+    const host = { root, dataDir, profile, admission, checkpoint: stage => { launchStage = stage; } };
     const launch = subscription ? createSubscriptionFixtureTaskLauncher(host) :
       createLoopbackClaudeTaskLauncher({ ...host, modelUrl: model.url, modelToken: model.token });
     pilot = new ClaudeReadPilot(db, store, profile, async task => {
       try { return await launch(task); } catch (err) {
         if (err instanceof SmokeRefusal) preflightRefusal = err;
+        if (err instanceof ClaudeTaskProtocolRefusal) protocol = { phase: err.phase, reason: err.reason, category: err.category };
         throw err;
       }
     });
@@ -171,9 +173,19 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
     for (const race of subscription ? [false] : [false, true]) {
       state = { race, turn: 0, effects: [], prompt: subscription ? GENERATED_OWNER_READ : "Complete generated task " + randomUUID(),
         ids: Array.from({ length: 3 }, () => "toolu_fixture_" + randomUUID().replaceAll("-", "")) };
-      const reply = await runOwnerTask(root, setStopped, () => owner(control,
-        { action: "run", enrollment: a.enrollment, collection: configured.collection.id, epoch: configured.epoch, prompt: state.prompt }));
-      if (preflightRefusal) throw preflightRefusal;
+      fixtureStage = "owner-http";
+      const reply = await runOwnerTask(root, setStopped, async () => {
+        const reply = await owner(control,
+          { action: "run", enrollment: a.enrollment, collection: configured.collection.id, epoch: configured.epoch, prompt: state.prompt });
+        ownerStatus = reply.status;
+        fixtureStage = "task-cleanup";
+        return reply;
+      });
+      if (preflightRefusal) {
+        fixtureStage = "preflight-refusal";
+        throw preflightRefusal;
+      }
+      fixtureStage = "peer";
       assert.ok(state.peer, `No native peer after ${state.turn} model requests (HTTP ${reply.status}).`);
       const { harnessStart, relayStart } = state.peer;
       if (previous) {
@@ -187,24 +199,29 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
         assert.ok(state.positiveRead);
         assert.equal(state.turn, race ? 5 : 4);
       }
+      fixtureStage = "effects";
       assert.deepEqual(state.effects, race ? ["search", "read", "read"] : ["search", "read"]);
+      fixtureStage = "debits";
       const usage = db.prepare("SELECT * FROM knowledge_read_debits WHERE unit=? ORDER BY rowid").all(state.unit);
       assert.equal(usage.length, 2);
       const audit = new AuditLog(db).recent(100).reverse();
       const taskAudit = audit.slice(audit.findIndex(row => row.action === "knowledge-grant" && row.subject === state.unit));
       const expected = [["knowledge-grant", state.unit, "recorded"], ["search", state.unit, "admitted"], ["read", state.unit, "admitted"], ["knowledge-revoke", state.unit, "recorded"]];
+      fixtureStage = "owner-answer";
       if (race) {
         assert.ok(state.revoked && state.deniedRead);
         assert.deepEqual(usage, state.debitsBeforeStop);
         expected.push(["read", null, "unavailable"]);
         assert.deepEqual(reply, { status: 409, body: { error: "Claude memory is unavailable. Refresh the task settings." } });
       } else assert.deepEqual(reply, { status: 200, body: { answer: a.quote } });
+      fixtureStage = "audit";
       assert.deepEqual(taskAudit.map(row => [row.action, row.subject, row.outcome]), expected);
       for (const row of taskAudit.filter(row => row.action === "search" || row.action === "read")) {
         assert.deepEqual(row.actor, { kind: "system", component: "knowledge-read" });
         assert.equal(row.reason, null);
       }
       for (const value of [a.quote, b.quote, state.prompt, query]) assert.ok(!JSON.stringify(audit).includes(value));
+      fixtureStage = "closed-grants";
       const after = await view();
       assert.equal(after.active, null);
       assert.deepEqual(after.units, []);
@@ -213,6 +230,10 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
     if (!subscription) assert.equal(model.requests.rejected + model.requests.unexpectedPath + model.requests.countTokens, 0);
     console.log(JSON.stringify({ generatedOnly: true, provider: subscription ? "dedicated personal subscription" : "scripted loopback",
       ...(!subscription && { withheldEnrollmentB: true }), selectedQuoteReturned: true, activeUnitsAfterExit: 0, runs: reports }, null, 2));
+  } catch (error) {
+    if (subscription) console.error(JSON.stringify({ fixtureStage, launchStage, ownerStatus, peerObserved: Boolean(state?.peer),
+      effectChecks: state?.effects.length ?? 0, protocol }));
+    throw error;
   } finally {
     pilot?.close();
     if (server?.listening) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

@@ -114,28 +114,28 @@ function exactNames(observed: unknown, expected: readonly string[]): boolean {
 
 // Pinned Windows build only. Match the observed build's bundled implementations and active
 // surfaces; the separate provider, policy, socket and authorization checks still apply.
-export function matchesClaudeReadInit(event: Record<string, unknown>, sessionId: string): boolean {
+export function claudeReadInitMismatch(event: Record<string, unknown>, sessionId: string) {
   const { tools, mcp_servers: servers, plugins } = event;
-  return (
-    event.type === "system" &&
-    event.subtype === "init" &&
-    event.session_id === sessionId &&
-    event.claude_code_version === CLAUDE_READ_BUILD &&
-    event.model === CLAUDE_READ_MODEL &&
-    event.permissionMode === "dontAsk" &&
-    exactNames(tools, nativeReadTools) &&
-    exactNames(event.skills, []) &&
-    exactNames(event.slash_commands, []) &&
-    exactNames(event.agents, builtinReadAgents) &&
-    exactNames(event.additional_directories, []) &&
-    Array.isArray(servers) &&
-    servers.length === 1 &&
-    servers[0]?.name === readServer &&
-    servers[0]?.status === "connected" &&
-    Array.isArray(plugins) &&
-    plugins.length === builtinReadPlugins.length &&
-    builtinReadPlugins.every((name) => plugins.some((plugin) => plugin?.name === name && plugin.path === "builtin" && plugin.source === name + "@builtin"))
-  );
+  if (event.type !== "system" || event.subtype !== "init" || event.session_id !== sessionId) return "init-envelope";
+  if (event.claude_code_version !== CLAUDE_READ_BUILD) return "init-build";
+  if (event.model !== CLAUDE_READ_MODEL) return "init-model";
+  if (event.permissionMode !== "dontAsk") return "init-permission";
+  if (!exactNames(tools, nativeReadTools)) return "init-tools";
+  if (!exactNames(event.skills, [])) return "init-skills";
+  if (!exactNames(event.slash_commands, [])) return "init-commands";
+  if (!exactNames(event.agents, builtinReadAgents)) return "init-agents";
+  if (!exactNames(event.additional_directories, [])) return "init-directories";
+  if (!Array.isArray(servers) || servers.length !== 1 || servers[0]?.name !== readServer || servers[0]?.status !== "connected") return "init-server";
+  if (
+    !Array.isArray(plugins) ||
+    plugins.length !== builtinReadPlugins.length ||
+    !builtinReadPlugins.every((name) => plugins.some((plugin) => plugin?.name === name && plugin.path === "builtin" && plugin.source === name + "@builtin"))
+  )
+    return "init-plugins";
+}
+
+export function matchesClaudeReadInit(event: Record<string, unknown>, sessionId: string): boolean {
+  return claudeReadInitMismatch(event, sessionId) === undefined;
 }
 
 /** Observe the one-task driver's ordered native output. A second init or further system event

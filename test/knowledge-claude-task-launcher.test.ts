@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { CLAUDE_READ_BUILD, CLAUDE_READ_MODEL, nativeReadTools, readServer } from "../src/knowledge/claude-read-launch.ts";
-import { ClaudeTaskTurns } from "../src/knowledge/claude-task-launcher.ts";
+import { ClaudeTaskProtocolRefusal, ClaudeTaskTurns } from "../src/knowledge/claude-task-launcher.ts";
 import { canonicalPath } from "../src/messaging/projects.ts";
 
 function events() {
@@ -38,6 +38,50 @@ function events() {
 }
 
 const windows = { skip: process.platform !== "win32" };
+test("protocol refusal reports only the closed phase, predicate and event category", windows, () => {
+  const { session, cwd, init, result } = events();
+  const secret = "private native payload must never appear";
+  const cases = [
+    {
+      prefix: [init],
+      event: { ...result, is_error: true, error: { type: "rate_limit_error" }, result: secret },
+      phase: "bootstrap",
+      reason: "result",
+      category: "result-rate-limit",
+    },
+    {
+      prefix: [init],
+      event: { ...result, is_error: true, subtype: "error_during_execution", result: "rate_limit_error" },
+      phase: "bootstrap",
+      reason: "result",
+      category: "error_during_execution",
+    },
+    { prefix: [], event: { ...init, plugins: [secret] }, phase: "bootstrap", reason: "init-plugins", category: "init" },
+    { prefix: [init], event: { ...result, result: secret }, phase: "bootstrap", reason: "bootstrap-answer", category: "result-success" },
+    {
+      prefix: [init, result],
+      event: { type: secret, subtype: secret, session_id: session },
+      phase: "await-owner-init",
+      reason: "missing-init",
+      category: "unknown",
+    },
+    { prefix: [init, result, init], event: { ...result, session_id: secret }, phase: "owner", reason: "session", category: "result-success" },
+  ];
+  for (const { prefix, event, phase, reason, category } of cases) {
+    const turns = new ClaudeTaskTurns(session, cwd);
+    for (const frame of prefix) turns.receive(frame);
+    assert.throws(
+      () => turns.receive(event),
+      (err: unknown) => {
+        assert.ok(err instanceof ClaudeTaskProtocolRefusal);
+        assert.deepEqual({ ...err }, { phase, reason, category });
+        assert.ok(!String(err).includes(secret));
+        return true;
+      },
+    );
+    assert.equal(turns.admitted, false);
+  }
+});
 test("only the complete neutral turn releases a task, and its result closes admission", windows, () => {
   const { turns, init, result, session } = events();
   turns.receive({ type: "system", session_id: session, subtype: "ui_invalidate" });

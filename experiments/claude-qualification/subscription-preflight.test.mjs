@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runSubscriptionSmokeRead } from "./rollout-profile-driver.mjs";
 import { createSubscriptionFixtureTaskLauncher } from "../../src/knowledge/claude-task-launcher.ts";
-import { personalPolicy, personalSubscription, pinnedSubscriptionPlugins, subscriptionLimitAllowsTask, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
+import { personalPolicy, personalSubscription, pinnedSubscriptionPlugins, subscriptionLimitAllowsTask, subscriptionLimitRefusal, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
 
 test("only a recognized first-party personal account without a reported API key passes", () => {
   const pro = { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "pro" };
@@ -40,6 +40,19 @@ test("an affirmative overage signal ends even an otherwise allowed task", () => 
     assert.equal(subscriptionLimitAllowsTask(info), false);
 });
 
+test("subscription limit diagnostics preserve denial while excluding provider fields", () => {
+  for (const [info, expected] of [
+    [{ status: "allowed", isUsingOverage: true }, "limit-overage-in-use"],
+    [{ status: "allowed", overageEnabled: true }, "limit-overage-enabled"],
+    [{ status: "rejected" }, "limit-rejected"], [{ status: "private" }, "limit-unknown-status"],
+    [{ status: "allowed_warning" }, "limit-warning-unspecified"], [{ status: "allowed", isUsingOverage: null }, "limit-unknown-overage"],
+    [{ status: "allowed", errorCode: "private" }, "limit-error-reported"],
+  ]) {
+    assert.equal(subscriptionLimitRefusal(info), expected);
+    assert.equal(subscriptionLimitAllowsTask(info), false);
+  }
+});
+
 test("external transport requires its operator entry point and exact opt-in", () => {
   assert.throws(() => runSubscriptionSmokeRead({}), /Explicit subscription smoke opt-in required/);
   assert.throws(() => createSubscriptionFixtureTaskLauncher({}), /Claude task launch unavailable/);
@@ -69,6 +82,8 @@ test("preflight with no dedicated profile returns a content-free refusal before 
         encoding: "utf8", timeout: 15000, windowsHide: true });
       assert.equal(denied.status, 1);
       assert.match(denied.stderr, /Dedicated native profile missing or redirected\./);
+      assert.deepEqual(JSON.parse(denied.stderr.split(/\r?\n/)[0]), {
+        fixtureStage: "preflight-refusal", launchStage: "preflight", ownerStatus: 409, peerObserved: false, effectChecks: 0 });
       assert.ok(!denied.stdout.includes("selectedQuoteReturned"));
     }
   } finally {
