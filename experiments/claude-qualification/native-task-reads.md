@@ -1,0 +1,23 @@
+# Native Claude task-collection reads
+
+On Windows, one fresh Connector-launched Claude session retrieved the same A evidence before and after its Bash working directory moved to neighboring project B. The loopback scripted model used only the handles it received from search. The harness observed two independent native `pwd -W` results and joined each engine receipt to the native tool use and result. This experiment exercises a synthetic task grant. Project knowledge remains owner-only.
+
+| Native operation | Observed result |
+| --- | --- |
+| Search in A, then again in B | Both answers contained exactly the ten newest of twelve eligible A revision/digest handles in the same order, and A's authorized enrollment ID. |
+| Read in A, then again in B | Each selected handle returned the complete expected A evidence envelope, including the pinned revision, digest and quotation. |
+| Search for a word present only in withheld records; search for an absent word | Each returned an empty list. The fixture stored an owner-private record, records in another collection and audience, and a retained record from withdrawn B. |
+| Withhold the candidate harness inventory for search | The engine observed no eligible member and the native result contained a receipt and a null result. |
+| Withhold the modeled recipient for read; revoke the grant before a later read | Both native results contained a receipt and a null result. No enrollment identifier or excerpt was disclosed. |
+
+The workbench enrolled and submitted all records via its authenticated HTTP routes. Only the coordinator could assign collection and audience labels in this fresh in-memory database. Both agent tools required the actual engine's corroborated admission plus a per-call socket and process-lifetime match to the designated relay. The engine passed the relay's request key to the task fixture. No MCP input supplied a unit, project, collection or receiving audience. A file movement or a directory name never selected B's records.
+
+The launcher fixed the one local model endpoint, isolated profile, explicit MCP server, empty settings and settings sources. The fixture modeled the approved recipient from that launch and explicitly withheld it for one call. This control does not establish that all recipients, hooks, plugins or workers can be identified or technically excluded in a production installation. No native workers or changed project-local recipient configurations participated in this run. The test covers one top-level caller and one controlled Bash directory move. The integrated run checks six admitted requests and charges their 22 returned items and serialized payload bytes. Separate in-memory tests exercise shared unit and project limits, retries, expiry and rollback. Durable withdrawal, production admission and recipient qualification remain open.
+
+An admitted miss counts toward call and byte limits and returns zero items. A logical retry is free only while the same request still has the same authorized result. If its inputs or eligible results change, a fresh request needs a new key. The final accounting transaction re-reads the scoped result and records a content-free denial if authorization changes.
+
+Run from the repository root with Node 24, dependencies and `claude.exe` on PATH, with local process visibility:
+
+```powershell
+node experiments/claude-qualification/engine-read-check.mjs task-collection
+```

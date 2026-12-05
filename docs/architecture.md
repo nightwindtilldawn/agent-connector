@@ -200,6 +200,8 @@ its guarantees in these terms.
 
 **Trusted Local Agent for Stages 8 and 9.** The personal, single-owner deployment may opt in a named local installation and configuration for a particular engine. The approved profile covers supported connector routes. Same-account processes, including a manipulated trusted agent, may read or change Connector data and audit history, act as the owner or disclose data off the machine. Agent Connector provides no OS isolation in this profile. Credentials stay outside Shared Memory. Record approved model destinations, transcripts and hooks as recipients; withdrawal governs subsequent disclosures and cannot recall delivered copies. Remote or untrusted agents receive no inherited trust. Stronger isolation requires separate deployment qualification. [ADR 0003](adr/0003-trusted-local-agent-profile.md)
 
+**Ordinary Shared Knowledge.** A fresh authorized session and its qualified workers share one task grant for one enrolled project. Working directory is diagnostic. A move into B keeps the original A scope and can carry A information into work performed in B. The engine filters each source and recipient before returning results and pins evidence at use. Real data remains owner-only. [ADR 0004](adr/0004-task-scoped-project-knowledge.md)
+
 **Guarantees are programmatic.** Enforced guards live in code, not in the policy file; configuration can only
 tighten or choose within bounds.
 

@@ -8,7 +8,7 @@ assert.equal(process.platform, "win32");
 const mode = process.argv[2] ?? "baseline";
 assert.ok(["baseline", "workspace-default", "workspace-added", "workspace-nested", "workspace-worktree", "project-remap",
   "topology-registration", "topology-git", "roots-added", "roots-nested", "roots-settings", "roots-settings-remove",
-  "worker-stay", "worker-move", "parent-move"].includes(mode));
+  "worker-stay", "worker-move", "parent-move", "task-collection"].includes(mode));
 assert.ok(process.argv.length <= 3);
 const temp = await realpath(tmpdir());
 const root = await mkdtemp(join(temp, "ac-engine-read-"));
@@ -20,7 +20,7 @@ process.env.ANTIGRAVITY_HOME = join(root, "unused-antigravity");
 let stopped = true;
 try {
   await mkdir(process.env.AGENT_CONNECTOR_DATA);
-  const { trial } = await import("./engine-read-trial.mjs");
+  const { trial } = mode === "task-collection" ? await import("./native-task-read-trial.mjs") : await import("./engine-read-trial.mjs");
   await trial(root, value => { stopped = value; }, mode);
 } finally {
   if (stopped) {

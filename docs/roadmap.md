@@ -91,7 +91,7 @@ evidence.
 | 8B Memory lifecycle | the hot budget and frozen, versioned snapshots; warm and cold memory; incremental updates and staleness; deterministic maintenance; source availability, expiry, invalidation and deletion |
 | 8C AI-assisted Dreaming | semantic consolidation, contradiction detection, relevance evaluation, evidence-grounded correction proposals; configurable triggers and budgets; explicit provider and data-egress controls |
 
-**8A delivery order.** Exercise scoped memory on synthetic data under the accepted personal local profile. Establish live unit binding and current project placement for each adapter before enabling any identity-dependent operation. Preserve D4's two-harness handoff and independently scored pilot. [Architecture](architecture.md#6-security-and-trust-model) · [Stage 8 design](stage-8-design.md)
+**8A delivery order.** Exercise scoped memory on synthetic data under the accepted personal local profile. Qualify a Connector-launched Claude unit with one fixed project and recipient set. Deliver bounded collection search and exact-revision reads first, then typed proposals. Exercise project movement and missing placement without changing authority. Qualify Codex separately. Preserve D4's two-harness handoff and independently scored pilot. [ADR 0004](adr/0004-task-scoped-project-knowledge.md) · [Architecture](architecture.md#6-security-and-trust-model) · [Stage 8 design](stage-8-design.md)
 
 ## Stage 9: AI Coop
 
