@@ -28,7 +28,8 @@ test("upgrading a populated v11 ledger preserves private records and access with
     enrollment = randomUUID();
   db.prepare("INSERT INTO knowledge_revisions(id,enrollment,item,body,observed_at) VALUES(?,?,?,?,1)").run(id, enrollment, id, "Existing synthetic record");
   db.exec("INSERT INTO agent_access_revocations(subject,revoked_at) VALUES('integration:claude',1)");
-  assert.deepEqual(migrate(db, MIGRATIONS.filter((m) => m.version <= 12)), [12]);
+  const throughRollout = MIGRATIONS.filter((m) => m.version <= 12);
+  assert.deepEqual(migrate(db, throughRollout), [12]);
   assert.equal(db.prepare("SELECT body FROM knowledge_revisions WHERE id=?").get(id)?.body, "Existing synthetic record");
   const store = new ClaudeTaskReads(db);
   assert.deepEqual(store.view(), { profile: null, epoch: null, collection: null, units: [] });
