@@ -105,7 +105,7 @@ The corresponding local commands use `--loopback-owner-stop` and `--loopback-own
 | --- | --- | --- | --- |
 | Healthy task, `59b84fb` | HTTP 200, exact generated quote | Returned after an authorized search | Two debits, zero active units |
 | Owner stopped an in-flight read, `4c585f8` | HTTP 409, no answer | HTTP 200 with a null result | One search debit, zero active units |
-| Native 90-second deadline during an in-flight read, `4c585f8` | HTTP 409, no answer | HTTP 200 with a null result at an observed harness age of 90,010 ms | One search debit, zero active units |
+| Native 90-second deadline during an in-flight read, `4c585f8` | HTTP 409, no answer | Admission closure observed at a harness age of 90,010 ms. The source response then completed with HTTP 200 and a null result. | One search debit, zero active units |
 
 Each run passed the launcher's harness/relay shutdown checks and the fixture's independent retained-directory check. The dedicated profile's native project transcript directory was absent immediately before and after every run. In the stop case the owner revoked the grant before the read denial. At expiry the launcher closed admission before the denial and the pilot durably revoked the grant on teardown. No forced drain was needed in the genuine expiry run. The 90-second native deadline is the effective earlier cutoff for this profile. The 15-minute workbench ceiling and the earlier failed exact-wording qualification remain separately documented.
 
