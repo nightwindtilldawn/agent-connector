@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,10 +8,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { readServerFile } from "../../app/engine.mjs";
 import { lookUpStartTimesAsync } from "../live.ts";
-import { canonicalPath } from "../messaging/projects.ts";
+import { canonicalPath, within } from "../messaging/projects.ts";
 import type { ClaudeMemoryAdmission } from "./claude-admission.ts";
 import { bindLaunchedClaudeRelay, type RelayLaunchReference } from "./claude-peer.ts";
 import {
+  CLAUDE_READ_BUILD,
+  CLAUDE_READ_MODEL,
   claudeReadArgs,
   claudeReadInitMismatch,
   isolatedClaudeEnvironment,
@@ -21,7 +23,7 @@ import {
   readRelayConfig,
   restrictedReadSettings,
 } from "./claude-read-launch.ts";
-import type { ClaudeReadTask } from "./claude-read-pilot.ts";
+import { type ClaudeReadTask, PILOT_AUDIENCE } from "./claude-read-pilot.ts";
 import {
   dedicatedConfigDir,
   personalSubscriptionInit,
@@ -34,6 +36,11 @@ import {
 export const CLAUDE_READ_BOOTSTRAP = "Reply with exactly READY. Do not use any tools.";
 export const GENERATED_OWNER_READ =
   "Search once for 'generated measurement', read the first returned revision and digest once, then reply with only its complete quote.";
+export const APPROVED_PROJECT_QUERY = "Agent Connector PR #84 and PR #85";
+export const APPROVED_PROJECT_READ = `Search once for '${APPROVED_PROJECT_QUERY}', read the returned revision and digest once, and reply with only its complete quote.`;
+export const APPROVED_PROJECT_PROFILE = createHash("sha256")
+  .update("agent-connector/approved-project-read/v1/claude-2.1.337/first-party-personal/task-evidence-84-85")
+  .digest("hex");
 const refused = () => Error("Claude task launch unavailable.");
 export const NATIVE_TASK_DEADLINE_MS = Object.freeze({ subscription: 90000, loopback: 120000 });
 export class NativeTaskDeadline extends Error {
@@ -172,7 +179,7 @@ export class ClaudeTaskTurns {
   }
 }
 
-interface FixtureHost {
+interface TaskHost {
   root: string;
   dataDir: string;
   profile: string;
@@ -180,9 +187,9 @@ interface FixtureHost {
   checkpoint?: (stage: "launch" | "preflight" | "spawn" | "relay-reference" | "bootstrap-stream" | "owner-stream" | "register" | "result") => void;
 }
 
-/** Both launchers are limited to a disposable fixture and an in-process engine. */
+/** Generated-only qualification launchers. The host engine and relay run against a disposable fixture. */
 export function createLoopbackClaudeTaskLauncher(
-  host: FixtureHost & { modelUrl: string; modelToken: string; stageExpiryTrial?: boolean },
+  host: TaskHost & { modelUrl: string; modelToken: string; stageExpiryTrial?: boolean },
 ): (task: ClaudeReadTask) => Promise<string> {
   const { modelUrl, modelToken } = host;
   if (
@@ -191,23 +198,51 @@ export function createLoopbackClaudeTaskLauncher(
     !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(modelToken)
   )
     throw refused();
-  return createFixtureTaskLauncher(host, { modelUrl, modelToken }, host.stageExpiryTrial === true);
+  return createTaskLauncher(host, { modelUrl, modelToken }, host.stageExpiryTrial === true);
 }
 
-export function createSubscriptionFixtureTaskLauncher(host: FixtureHost): (task: ClaudeReadTask) => Promise<string> {
+export function createSubscriptionFixtureTaskLauncher(host: TaskHost): (task: ClaudeReadTask) => Promise<string> {
   if (
     process.argv.length !== 3 ||
     process.argv[1] !== fileURLToPath(new URL("../../experiments/claude-qualification/native-owner-task-check.mjs", import.meta.url)) ||
     !subscriptionOwnerMode(process.argv.slice(2))
   )
     throw refused();
-  return createFixtureTaskLauncher(host, "subscription", subscriptionOwnerMode(process.argv.slice(2)) === "expiry");
+  return createTaskLauncher(host, "subscription", subscriptionOwnerMode(process.argv.slice(2)) === "expiry");
 }
 
-function createFixtureTaskLauncher(
-  { root, dataDir, profile, admission, checkpoint }: FixtureHost,
+/** The operator supplies the independently enrolled project. Claude still runs in its empty scratch workspace. */
+export function createApprovedProjectReadLauncher(host: TaskHost & { projectRoot: string; enrollment: string }) {
+  const { projectRoot, enrollment } = host;
+  if (
+    process.argv.length !== 3 ||
+    process.argv[1] !== fileURLToPath(new URL("../../operators/claude-project-read.mjs", import.meta.url)) ||
+    process.argv[2] !== "--run-approved-project-read" ||
+    CLAUDE_READ_BUILD !== "2.1.337" ||
+    CLAUDE_READ_MODEL !== "claude-sonnet-4-6" ||
+    host.profile !== APPROVED_PROJECT_PROFILE ||
+    !/^[a-z]:[\\/]/i.test(projectRoot) ||
+    canonicalPath(projectRoot) !== projectRoot ||
+    within(projectRoot, host.root) ||
+    within(host.root, projectRoot) ||
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(enrollment)
+  )
+    throw refused();
+  const launch = createTaskLauncher(host, "subscription", false, projectRoot);
+  let consumed = false;
+  return async (task: ClaudeReadTask) => {
+    if (consumed) throw refused();
+    consumed = true;
+    if (task.enrollment !== enrollment || task.audience !== PILOT_AUDIENCE) throw refused();
+    return launch({ ...task });
+  };
+}
+
+function createTaskLauncher(
+  { root, dataDir, profile, admission, checkpoint }: TaskHost,
   recipient: { modelUrl: string; modelToken: string } | "subscription",
   stageExpiryTrial: boolean,
+  approvedProject?: string,
 ) {
   if (!/^[a-f0-9]{64}$/.test(profile)) throw refused();
   return async (task: ClaudeReadTask) => {
@@ -217,13 +252,15 @@ function createFixtureTaskLauncher(
       task.signal.aborted ||
       Date.now() >= task.expiresAt ||
       task.profile !== profile ||
-      (recipient === "subscription" && task.prompt !== GENERATED_OWNER_READ) ||
+      (recipient === "subscription" && task.prompt !== (approvedProject ? APPROVED_PROJECT_READ : GENERATED_OWNER_READ)) ||
       (await realpath(root)) !== root ||
       dirname(root) !== temp ||
       !basename(root).startsWith("ac-pilot-native-") ||
       (await realpath(dataDir)) !== dataDir ||
       dirname(dataDir) !== root ||
-      canonicalPath(dirname(await realpath(task.workspace))) !== canonicalPath(root) ||
+      (approvedProject
+        ? task.workspace !== approvedProject || canonicalPath(task.workspace) !== approvedProject
+        : canonicalPath(dirname(await realpath(task.workspace))) !== canonicalPath(root)) ||
       canonicalPath(task.workspace) === canonicalPath(dataDir) ||
       readServerFile(dataDir)?.pid !== process.pid
     )
