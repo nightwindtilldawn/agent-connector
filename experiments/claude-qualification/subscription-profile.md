@@ -118,3 +118,15 @@ The released engine still grants no agent access to real collections. Approval w
 ### Owner authorization
 
 The owner approved this one-task rollout on 5 December 2026. The authorized source is one real milestone record about PRs #84 and #85 in the Agent Connector project's **Task evidence** collection. The recipient is the dedicated first-party Claude subscription in the qualified foreground session. The authorization covers one search and one exact source read within the limits above. It does not authorize a second task or ongoing access.
+
+PR #87 consumed that authorization. Claude returned the exact milestone quote. The retained pilot ledger recorded one search, one source read, 784 serialized bytes and zero active units after revocation. Trust was withdrawn.
+
+## Normal workbench
+
+The ordinary Windows engine can host a fresh read-only Claude session with its own empty scratch workspace. Standard desktop and CLI startup leave this feature off. After separate owner approval for real records, an operator can start the normal engine with `npm run engine -- --claude-memory-reads` and open the existing workbench. The dedicated subscription profile, pinned native client and first-party recipient checks from the pilot apply. Keep extra usage disabled. No API-key fallback is configured.
+
+In Knowledge settings, the owner enrolls a registered project, trusts the workbench Claude profile and chooses which records belong to **Task evidence**. New records default to **Owner only**. **Authorize and run this task** starts one fresh session with search and exact source retrieval for that collection. A task may run for up to 90 seconds. The project stays fixed when the agent changes folders. **Stop active task** ends the grant. **Withdraw Claude trust** also blocks new tasks until the owner trusts the profile again. Prompts and retrieved evidence may reach Anthropic. Withdrawal governs future access to records already disclosed.
+
+The workbench uses the normal ledger's existing rolling limits. Each unit may make 60 calls per minute and receive up to 200 items and 1,000,000 serialized bytes in eight hours. All tasks in a project share 180 calls per minute and 600 items and 3,000,000 bytes in eight hours. The operator for PR #87 has its own smaller budget and spent reservation. Its trust and classifications do not transfer to this workbench profile.
+
+Real-data activation of the normal workbench is pending separate owner approval. The owner would be authorizing repeated, individually initiated tasks against the explicitly shared collection of the enrollment selected in Knowledge settings. Stage 7 messaging, proposal submission, verification and owner governance keep their existing authorities. The Trusted Local Agent profile accepts same-account process access to local data. [ADR 0003](../../docs/adr/0003-trusted-local-agent-profile.md) · [ADR 0004](../../docs/adr/0004-task-scoped-project-knowledge.md)

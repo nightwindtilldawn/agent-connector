@@ -33,11 +33,14 @@ export class ClaudeReadPilot {
   private readonly launch: (task: ClaudeReadTask) => Promise<string>;
   private active: { unit: string; enrollment: string; collection: string; abort: AbortController } | null = null;
 
-  constructor(db: Db, store: ClaudeTaskReads, profile: string, launch: (task: ClaudeReadTask) => Promise<string>) {
+  private readonly taskMs: number;
+
+  constructor(db: Db, store: ClaudeTaskReads, profile: string, launch: (task: ClaudeReadTask) => Promise<string>, taskMs = PILOT_TASK_MS) {
     this.enrollment = new KnowledgeEnrollment(db);
     this.store = store;
     this.profile = profile;
     this.launch = launch;
+    this.taskMs = taskMs;
   }
 
   view(enrollment: string | null, items: readonly string[] = []) {
@@ -46,6 +49,7 @@ export class ClaudeReadPilot {
       available: true as const,
       ...this.store.view(enrollment ?? undefined, items),
       launchProfile: this.profile,
+      taskMs: this.taskMs,
       active: this.active && { unit: this.active.unit, enrollment: this.active.enrollment },
     };
   }
@@ -115,11 +119,11 @@ export class ClaudeReadPilot {
       throw unavailable();
     const unit = randomUUID();
     const launchedAt = Date.now();
-    const expiresAt = launchedAt + PILOT_TASK_MS;
+    const expiresAt = launchedAt + this.taskMs;
     const abort = new AbortController();
     this.active = { unit, enrollment, collection, abort };
     const cancel = () => this.cancel(unit);
-    const timer = setTimeout(cancel, PILOT_TASK_MS);
+    const timer = setTimeout(cancel, this.taskMs);
     timer.unref();
     disconnected.addEventListener("abort", cancel, { once: true });
     let granted = false;

@@ -26,7 +26,7 @@ import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { workbenchIntegrations } from "./messaging/integrations/index.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
-import { AgentAccess } from "./messaging/access.ts";
+import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
 import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
@@ -36,6 +36,7 @@ import { SessionView } from "./messaging/session-view.ts";
 import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
+import { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
 
 logToFile(config.dataDir);
 const db = openDb(join(config.dataDir, "ledger.db"));
@@ -58,6 +59,7 @@ const toolDeps = { messenger, view: new SessionView(integrations, projects, acce
 const tools = new AgentTools().register(whoamiTool).register(listSessionsTool(toolDeps)).register(sendMessageTool(toolDeps)).register(getRepliesTool(toolDeps));
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
+let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
 // Expired grants and empty rate windows go on a timer, not only when presented again.
 setInterval(() => {
   grants.sweep();
@@ -77,6 +79,12 @@ const messaging = {
   resetAgentKey: () => {
     agentKey = rotateAgentKey(config.dataDir);
     grants.revokeAll();
+    reads?.admission.reset();
+    reads?.claudeReadPilot.close();
+  },
+  onAccessRevoked: (subject: AccessSubject) => {
+    reads?.admission.revokeSubject(subject);
+    if (subject.kind === "integration" && (subject.integration === "claude" || subject.integration === "claude-memory")) reads?.claudeReadPilot.close();
   },
 };
 const quotas = new Quotas(
@@ -87,6 +95,10 @@ const quotas = new Quotas(
 // The port first: an engine that can't have it (one is already running) stops
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const server = startServer({
+  startClaudeReads:
+    process.platform === "win32" && process.argv.length === 3 && process.argv[2] === "--claude-memory-reads"
+      ? () => (reads = createWorkbenchClaudeReads({ db, dataDir: config.dataDir, tools, access }))
+      : undefined,
   db,
   integrations,
   engine,

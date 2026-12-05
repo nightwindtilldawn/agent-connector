@@ -137,8 +137,10 @@ function startOfToday() {
 }
 
 export interface ServerOptions {
-  /** Omitted in the released engine while the Claude rollout awaits qualification and owner approval. */
+  /** A prebuilt controller for isolated hosts with their own ledger. */
   claudeReadPilot?: ClaudeReadPilot;
+  /** The persistent read store takes ownership of its grants only after this engine binds its port. */
+  startClaudeReads?: () => { claudeReadPilot: ClaudeReadPilot; memoryIntegration: NonNullable<AgentApiDeps["memoryIntegration"]> };
   db: Db;
   engine: Engine;
   requests: Requests;
@@ -165,6 +167,7 @@ export interface ServerOptions {
 
 export function startServer({
   claudeReadPilot,
+  startClaudeReads,
   db,
   engine,
   requests,
@@ -639,8 +642,16 @@ export function startServer({
   // it on the way out. An engine that never bound the port (another one has
   // it) registers no cleanup, and the pid check keeps a newer engine's file.
   server.on("listening", () => {
+    if (startClaudeReads && messaging) {
+      const reads = startClaudeReads();
+      claudeReadPilot = reads.claudeReadPilot;
+      messaging.memoryIntegration = reads.memoryIntegration;
+    }
     publishServerFile(dataDir, { port, hookKey, pid: process.pid, instance });
     process.on("exit", () => {
+      try {
+        claudeReadPilot?.close();
+      } catch {} // Process exit still invalidates the private relay binding.
       try {
         removeServerFile(dataDir);
       } catch {} // on the way out there is nowhere left to say so
@@ -650,7 +661,7 @@ export function startServer({
     process.on(signal, () => process.exit(0));
   }
 
-  if (claudeReadPilot) server.on("close", () => claudeReadPilot.close());
+  server.on("close", () => claudeReadPilot?.close());
   server.listen(port, "127.0.0.1");
   return server;
 }
