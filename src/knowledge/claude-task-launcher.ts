@@ -23,7 +23,7 @@ import {
   readRelayConfig,
   restrictedReadSettings,
 } from "./claude-read-launch.ts";
-import { type ClaudeReadTask, PILOT_AUDIENCE } from "./claude-read-pilot.ts";
+import { type ClaudeReadTask, ClaudeTaskTeardownError, PILOT_AUDIENCE } from "./claude-read-pilot.ts";
 import {
   dedicatedConfigDir,
   personalSubscriptionInit,
@@ -483,7 +483,9 @@ function createTaskLauncher(
       }
       throw error;
     } finally {
-      await cleanup();
+      await cleanup().catch(() => {
+        throw new ClaudeTaskTeardownError();
+      });
     }
 
     async function cleanup() {

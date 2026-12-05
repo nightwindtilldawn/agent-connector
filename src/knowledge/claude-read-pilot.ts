@@ -9,6 +9,13 @@ import type { ClaudeTaskReads } from "./task-reads.ts";
 export const PILOT_TASK_MS = 15 * 60_000;
 export const PILOT_AUDIENCE = "748bbf51-0518-4984-bab3-d3f95f47d348";
 
+/** Native process or scratch cleanup failed. Keep that failure visible to the engine's shutdown join. */
+export class ClaudeTaskTeardownError extends Error {
+  constructor() {
+    super("Native Claude task teardown could not be confirmed.");
+  }
+}
+
 /** The trusted launch adapter owns the process, its profile, and its verified runtime callbacks. No HTTP-supplied configuration. */
 export interface ClaudeReadTask {
   unit: string;
@@ -37,6 +44,7 @@ export class ClaudeReadPilot {
   private readonly taskMs: number;
   private closing = false;
   private finished?: Promise<void>;
+  private teardownFailure?: ClaudeTaskTeardownError;
 
   constructor(db: Db, store: ClaudeTaskReads, profile: string, launch: (task: ClaudeReadTask) => Promise<string>, taskMs = PILOT_TASK_MS) {
     this.enrollment = new KnowledgeEnrollment(db);
@@ -76,6 +84,7 @@ export class ClaudeReadPilot {
     this.closing = true;
     this.close();
     await this.finished;
+    if (this.teardownFailure) throw this.teardownFailure;
   }
 
   refreshScope() {
@@ -112,6 +121,7 @@ export class ClaudeReadPilot {
     const { enrollment, collection, epoch, prompt } = body;
     if (
       this.closing ||
+      this.teardownFailure ||
       this.active ||
       disconnected.aborted ||
       !id(enrollment) ||
@@ -184,6 +194,9 @@ export class ClaudeReadPilot {
       )
         throw unavailable();
       return { answer };
+    } catch (error) {
+      if (error instanceof ClaudeTaskTeardownError) this.teardownFailure = error;
+      throw error;
     } finally {
       clearTimeout(timer);
       disconnected.removeEventListener("abort", cancel);

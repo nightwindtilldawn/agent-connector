@@ -3,10 +3,12 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { readServerFile } from "../../app/engine.mjs";
@@ -28,6 +30,14 @@ async function engineChild() {
   const db = openDb(join(root, "engine", "ledger.db"));
   const { bearer } = await startFixtureWorkbench({ root, db, port: setup.port,
     offline: { modelUrl: setup.modelUrl, modelToken: setup.modelToken }, externalShutdown: true });
+  if (setup.beforeIdentification) {
+    // Observe the real subprocess spawn before the host can record a relay lifetime.
+    channel("child_process").subscribe(({ process: native }) => native.once("spawn", () => {
+      if (basename(native.spawnfile).toLowerCase() !== "claude.exe") return;
+      process.send({ fixtureEvent: "native-spawn" });
+      process.emit("SIGTERM");
+    }));
+  }
   process.on("message", message => {
     if (message.type === "fixture-sigterm-callback") process.emit("SIGTERM");
   });
@@ -44,6 +54,7 @@ function checkLedger(file, unit, debits) {
 }
 
 async function caseRun(temp, method) {
+  const beforeIdentification = method === "pre-identification";
   const root = await mkdtemp(join(temp, "ac-workbench-test-")), dataDir = join(root, "engine"), project = join(root, "project");
   const ledger = join(dataDir, "ledger.db"), enrollment = randomUUID(), item = randomUUID();
   const query = "Shutdown fixture " + randomUUID(), quote = query + " " + randomUUID();
@@ -82,11 +93,14 @@ async function caseRun(temp, method) {
     const env = { ...fixtureHomes(root), TEMP: temp, TMP: temp, USERPROFILE: process.env.USERPROFILE, SystemRoot: process.env.SystemRoot,
       PATH: [join(process.env.SystemRoot, "System32"), join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0")].join(";") };
     const child = fork(new URL(import.meta.url), ["--fixture-engine"], { cwd: root, env, execArgv: [], silent: true, windowsHide: true });
-    child.stdout.resume(); child.stderr.resume();
+    child.stdout.resume();
+    let teardownRefused = false;
+    createInterface({ input: child.stderr }).on("line", line => { if (line === "[engine] task shutdown failed") teardownRefused = true; });
     const exit = once(child, "exit");
+    const closed = once(child, "close");
     try {
       const ready = once(child, "message");
-      child.send({ port, modelUrl: model.url, modelToken: model.token });
+      child.send({ port, modelUrl: model.url, modelToken: model.token, beforeIdentification });
       const [{ bearer }] = await bounded(ready, 10000, "Generated engine startup timed out.");
       const owner = client("http://127.0.0.1:" + port, bearer);
       const ok = async (url, body) => { const reply = await owner(url, body); assert.equal(reply.status, 200); return reply.body; };
@@ -102,8 +116,27 @@ async function caseRun(temp, method) {
       }
       const selected = await ok(viewPath);
       assert.deepEqual(selected.units, []); assert.deepEqual(selected.collection.classified, [item]);
+      const spawnMarker = beforeIdentification && once(child, "message");
       const answer = owner(control, { action: "run", enrollment, epoch: selected.epoch, collection: selected.collection.id,
         prompt: "Use the selected generated evidence and return its quote." }).catch(() => null);
+      if (beforeIdentification) {
+        const [event] = await bounded(spawnMarker, 15000, "Native process did not start.");
+        assert.equal(event.fixtureEvent, "native-spawn");
+        const [code] = await bounded(closed, 5000, "Unconfirmed teardown missed shutdown deadline.");
+        assert.equal(code, 1);
+        assert.equal(teardownRefused, true, "Expected cleanup failure, not the outer deadline.");
+        const result = await answer;
+        assert.ok(result === null || (result.status === 409 && !("answer" in result.body)));
+        assert.equal(step, 0); assert.equal(model.requests.messages, 0);
+        assert.equal(readServerFile(dataDir), null);
+        assert.equal((await localScratch(temp)).length, 1);
+        const db = new DatabaseSync(ledger, { readOnly: true });
+        try {
+          assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_read_debits").get().n, 0);
+          assert.equal(db.prepare("SELECT count(*) AS n FROM audit_log WHERE action='knowledge-grant'").get().n, 0);
+        } finally { db.close(); }
+        return { method, exitCode: code, shutdownRejected: true, modelRequests: 0, grants: 0, debits: 0, retainedNativeScratch: 1 };
+      }
       if (restart) {
         const result = await answer;
         assert.equal(result?.status, 200); assert.equal(result.body.answer, quote);
@@ -160,10 +193,11 @@ async function caseRun(temp, method) {
 
 if (process.platform !== "win32") throw Error("Run this offline fixture on Windows.");
 if (process.send && process.argv[2] === "--fixture-engine") await engineChild();
-else if (process.argv.length === 2) {
+else if (process.argv.length === 2 || (process.argv.length === 3 && process.argv[2] === "--pre-identification")) {
   const temp = await realpath(tmpdir()), isolated = await mkdtemp(join(temp, "ac-workbench-shutdown-"));
   try {
-    for (const method of ["ipc", "sigterm-callback"]) console.log(JSON.stringify(await caseRun(isolated, method)));
+    const methods = process.argv[2] ? ["pre-identification"] : ["ipc", "sigterm-callback"];
+    for (const method of methods) console.log(JSON.stringify(await caseRun(isolated, method)));
   } finally {
     if ((await localScratch(isolated)).length === 0 && await realpath(isolated) === isolated && dirname(isolated) === temp && basename(isolated).startsWith("ac-workbench-shutdown-")) {
       await rm(isolated, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
