@@ -42,6 +42,20 @@ test("protocol refusal reports only the closed phase, predicate and event catego
   const { session, cwd, init, result } = events();
   const secret = "private native payload must never appear";
   const cases = [
+    {
+      prefix: [init],
+      event: { ...result, is_error: true, error: { type: "rate_limit_error" }, result: secret },
+      phase: "bootstrap",
+      reason: "result",
+      category: "result-rate-limit",
+    },
+    {
+      prefix: [init],
+      event: { ...result, is_error: true, subtype: "error_during_execution", result: "rate_limit_error" },
+      phase: "bootstrap",
+      reason: "result",
+      category: "error_during_execution",
+    },
     { prefix: [], event: { ...init, plugins: [secret] }, phase: "bootstrap", reason: "init-plugins", category: "init" },
     { prefix: [init], event: { ...result, result: secret }, phase: "bootstrap", reason: "bootstrap-answer", category: "result-success" },
     {

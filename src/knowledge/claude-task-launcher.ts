@@ -26,7 +26,7 @@ import {
   dedicatedConfigDir,
   personalSubscriptionInit,
   requirePersonalSubscription,
-  subscriptionLimitAllowsTask,
+  subscriptionLimitRefusal,
   subscriptionReadSettings,
 } from "./claude-subscription.ts";
 
@@ -39,7 +39,7 @@ type ProtocolReason =
   | NonNullable<ReturnType<typeof claudeReadInitMismatch>>
   | "session"
   | "parent"
-  | "rate-limit"
+  | NonNullable<ReturnType<typeof subscriptionLimitRefusal>>
   | "init-order"
   | "init-recipient"
   | "init-workspace"
@@ -58,6 +58,10 @@ function eventCategory(event: Record<string, unknown>) {
   }
   if (event.type === "assistant" || event.type === "user" || event.type === "rate_limit_event") return event.type;
   if (event.type === "result") {
+    if (event.is_error === true) {
+      const error = event.error;
+      if (error === "rate_limit" || (error && typeof error === "object" && "type" in error && error.type === "rate_limit_error")) return "result-rate-limit";
+    }
     if (event.subtype === "success") return "result-success";
     if (event.subtype === "error_max_turns" || event.subtype === "error_during_execution") return event.subtype;
     return "result-other";
@@ -110,7 +114,8 @@ export class ClaudeTaskTurns {
     if (event.session_id !== this.session) return fail("session");
     if (event.parent_tool_use_id != null) return fail("parent");
     if (this.recipient === "subscription" && event.type === "rate_limit_event") {
-      if (!subscriptionLimitAllowsTask(event.rate_limit_info)) return fail("rate-limit");
+      const refusal = subscriptionLimitRefusal(event.rate_limit_info);
+      if (refusal) return fail(refusal);
       return;
     }
     if (event.type === "system") {
