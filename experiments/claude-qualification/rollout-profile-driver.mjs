@@ -45,18 +45,17 @@ async function runReadProfile({ root, workspace, sessionId, dataDir, model, prom
     env.ANTHROPIC_API_KEY = model.token;
     env.ANTHROPIC_BASE_URL = model.url;
   }
-  const args = claudeReadArgs(sessionId, mcp);
+  let settings;
   const pluginChange = omitVerbs ? { enabledPlugins: { "cc-plugin-verbs@builtin": false } } : {};
   if (subscriptionFlags) {
     // Safe mode did not yield a designated relay before the pre-prompt deadline on the pinned build.
-    const bare = args.indexOf("--bare");
-    if (bare < 0) throw Error("Baseline launch changed.");
-    const settings = join(root, "subscription-settings.json");
+    settings = join(root, "subscription-settings.json");
     await writeFile(settings, JSON.stringify(subscriptionReadSettings(genuine, omitVerbs)), { flag: "wx" });
-    args.splice(bare, 1, "--system-prompt-snapshot", "off", "--settings", settings);
     env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
     await prepareSyntheticConfig?.(configDir);
-  } else if (omitVerbs) args.unshift("--settings", JSON.stringify(pluginChange));
+  }
+  const args = claudeReadArgs(sessionId, mcp, settings);
+  if (!subscriptionFlags && omitVerbs) args.unshift("--settings", JSON.stringify(pluginChange));
   if (genuine) {
     await requirePersonalSubscription(exe, env, workspace);
     args[args.indexOf("--max-turns") + 1] = "3";

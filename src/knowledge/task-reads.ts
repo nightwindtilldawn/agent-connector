@@ -267,7 +267,7 @@ export class ClaudeTaskReads {
     );
     return permitted ? result : null;
   }
-  private deny(operation: Operation, caller: ReadObservation | null) {
+  deny(operation: Operation, caller: ReadObservation | null) {
     this.audit.record(
       { kind: "system", component: "knowledge-read" },
       operation,
@@ -276,6 +276,7 @@ export class ClaudeTaskReads {
       null,
       this.clock(),
     );
+    return null;
   }
   // The schema permits one collection per enrollment. Changing its audience clears that enrollment's classified items.
   private readonly visible = `FROM knowledge_revisions r JOIN knowledge_read_items i ON i.enrollment=r.enrollment AND i.item=r.item

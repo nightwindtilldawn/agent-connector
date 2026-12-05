@@ -23,10 +23,17 @@ export async function pinnedClaudeExecutable(): Promise<string> {
   return exe;
 }
 
-export function claudeReadArgs(sessionId: string, mcpPath: string): string[] {
+export function restrictedReadSettings() {
+  return {
+    disableClaudeAiConnectors: true,
+    pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "managed-only" } } },
+  };
+}
+
+export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?: string): string[] {
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(sessionId)) throw Error("Invalid launcher session ID.");
   return [
-    "--bare",
+    ...(settingsFile ? ["--system-prompt-snapshot", "off", "--settings", settingsFile] : ["--bare"]),
     "--restricted",
     "--setting-sources",
     "",

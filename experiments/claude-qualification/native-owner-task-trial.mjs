@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { appBearer } from "../../app/engine.mjs";
+import { openDb } from "../../src/db.ts";
+import { Engine } from "../../src/engine.ts";
+import { ClaudeMemoryAdmission } from "../../src/knowledge/claude-admission.ts";
+import { observePeer, samePeerLifetime } from "../../src/knowledge/claude-peer.ts";
+import { nativeReadTools } from "../../src/knowledge/claude-read-launch.ts";
+import { ClaudeReadPilot, registerClaudeMemoryReads } from "../../src/knowledge/claude-read-pilot.ts";
+import { CLAUDE_READ_BOOTSTRAP, createLoopbackClaudeTaskLauncher } from "../../src/knowledge/claude-task-launcher.ts";
+import { ClaudeTaskReads } from "../../src/knowledge/task-reads.ts";
+import { lookUpStartTimesAsync } from "../../src/live.ts";
+import { AgentAccess } from "../../src/messaging/access.ts";
+import { ensureAgentKey } from "../../src/messaging/agent-key.ts";
+import { AgentTools } from "../../src/messaging/agent-tools.ts";
+import { AuditLog } from "../../src/messaging/audit.ts";
+import { BindLimiter, Grants } from "../../src/messaging/grants.ts";
+import { Integrations } from "../../src/messaging/integration.ts";
+import { Messenger } from "../../src/messaging/messenger.ts";
+import { Projects } from "../../src/messaging/projects.ts";
+import { Requests } from "../../src/requests.ts";
+import { startServer } from "../../src/server.ts";
+import { freePort } from "../../test/workbench-client.ts";
+import { runOwnerTask } from "./owner-task-cleanup.mjs";
+import { startScriptedModel } from "./scripted-model.mjs";
+
+const control = "/api/v1/knowledge/claude-task";
+const hash = value => createHash("sha256").update(value).digest("hex");
+const query = "generated measurement";
+const record = label => ({ enrollment: randomUUID(), revision: randomUUID(), quote: query + " " + label + " " + randomUUID() });
+const text = value => [{ type: "text", text: value }];
+
+function script(state, request, a, b, activeUnits) {
+  const payload = JSON.stringify(request);
+  for (const privateValue of [b.enrollment, b.revision, hash(b.quote), b.quote]) assert.ok(!payload.includes(privateValue), "Withheld B data in model input.");
+  assert.deepEqual(request.tools.map(t => t.name).sort(), [...nativeReadTools].sort());
+  const step = state.turn++;
+  if (step === 0) {
+    assert.ok(payload.includes(CLAUDE_READ_BOOTSTRAP));
+    for (const value of [state.prompt, a.enrollment, a.revision, a.quote, hash(a.quote)]) assert.ok(!payload.includes(value));
+    assert.equal(activeUnits.length, 0, "The neutral bootstrap must precede the durable read grant.");
+    return text("READY");
+  }
+  assert.ok(payload.includes(state.prompt));
+  const [search, read] = nativeReadTools;
+  const use = (name, input) => [{ type: "tool_use", id: state.ids[step - 1], name, input }];
+  if (step === 1) {
+    assert.equal(activeUnits.length, 1);
+    state.unit = activeUnits[0].unit;
+    return use(search, { query });
+  }
+  const lastUser = request.messages.filter(m => m.role === "user").at(-1);
+  const result = lastUser.content.find(b => b.type === "tool_result" && b.tool_use_id === state.ids[step - 2]);
+  assert.ok(result, "Missing native result for the scripted tool use.");
+  const value = typeof result.content === "string" ? result.content : result.content[0].text;
+  const handle = { revision: a.revision, digest: hash(a.quote) };
+  if (step === 2) {
+    assert.ok(!result.is_error);
+    const found = JSON.parse(value);
+    assert.deepEqual(found, { authorizedEnrollment: a.enrollment, matches: [handle] });
+    state.handle = found.matches[0];
+    return use(read, state.handle);
+  }
+  if (step === 3) {
+    assert.ok(!result.is_error);
+    const found = JSON.parse(value);
+    assert.equal(found.authorizedEnrollment, a.enrollment);
+    assert.equal(found.source.revision, handle.revision);
+    assert.equal(found.source.digest, handle.digest);
+    assert.equal(found.source.quote, a.quote);
+    state.positiveRead = true;
+    if (state.race) return use(read, state.handle);
+  } else {
+    assert.equal(step, 4);
+    assert.ok(state.race && state.revoked);
+    assert.equal(JSON.parse(value), null, "In-flight revoked read disclosed a value.");
+    state.deniedRead = true;
+  }
+  // A cancelled owner response must suppress even a quote the model received legitimately earlier.
+  return text(a.quote);
+}
+
+export async function trial(root, dataDir, setStopped) {
+  const db = openDb(join(dataDir, "fixture.sqlite"));
+  const a = record("amber"), b = record("violet");
+  const store = new ClaudeTaskReads(db);
+  const access = new AgentAccess(db);
+  const effectScope = new AsyncLocalStorage();
+  let state, model, server, pilot, post;
+  // Mark the shipping tool's effect check without substituting a grant, principal or OS identity.
+  class ObservedAdmission extends ClaudeMemoryAdmission {
+    atEffect(call, ...callbacks) {
+      return effectScope.run(Object.hasOwn(call.args, "revision") ? "read" : "search", () => super.atEffect(call, ...callbacks));
+    }
+  }
+  const admission = new ObservedAdmission(access, { async observePeer(...args) {
+    const peer = await observePeer(...args);
+    assert.equal(peer.depth, 1);
+    if (!state.peer) state.peer = peer;
+    assert.ok(samePeerLifetime(state.peer, peer), "Task relay lifetime changed.");
+    const operation = effectScope.getStore();
+    if (operation) state.effects.push(operation);
+    if (operation === "read" && state.race && state.positiveRead && !state.revoked) {
+      // The call passed grant dispatch and finished its real socket lookup. Hold only the return
+      // from this lookup until the owner has revoked the task; the shipping code checks again.
+      state.debitsBeforeStop = db.prepare("SELECT * FROM knowledge_read_debits WHERE unit=? ORDER BY rowid").all(state.unit);
+      assert.equal(state.debitsBeforeStop.length, 2);
+      await post(control, { action: "stop", unit: state.unit });
+      assert.equal(db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(state.unit).revoked, 1);
+      const live = await lookUpStartTimesAsync([peer.harnessPid, peer.relayPid]);
+      assert.equal(live?.get(peer.harnessPid)?.start, peer.harnessStart, "Harness changed during withdrawal.");
+      assert.equal(live?.get(peer.relayPid)?.start, peer.relayStart, "Relay changed during withdrawal.");
+      assert.ok(!args[0].destroyed, "Revocation check lost the held tool socket.");
+      state.revoked = true;
+    }
+    return peer;
+  } });
+  try {
+    model = await startScriptedModel(false, false, undefined, undefined, request => script(state, request, a, b, store.view().units));
+    const profile = hash("synthetic native owner task / " + model.url);
+    const launch = createLoopbackClaudeTaskLauncher({ root, dataDir, modelUrl: model.url, modelToken: model.token, profile, admission });
+    pilot = new ClaudeReadPilot(db, store, profile, launch);
+    const tools = new AgentTools(), integrations = new Integrations(), projects = new Projects(db);
+    registerClaudeMemoryReads(tools, admission, store);
+    const port = await freePort(), workbenchKey = randomBytes(24).toString("hex"), instance = randomBytes(16).toString("hex");
+    const key = ensureAgentKey(dataDir);
+    server = startServer({
+      db, dataDir, port, instance, workbenchKey, webDir: join(root, "web"), engine: new Engine(db, []), requests: new Requests(),
+      integrations, claudeReadPilot: pilot, messaging: { agentKey: () => key, tools, projects, access, grants: new Grants(),
+        bindLimiter: new BindLimiter(), memoryIntegration: admission.integration(), messenger: new Messenger(db, integrations, { projects, access }) },
+    });
+    await once(server, "listening");
+    const base = "http://127.0.0.1:" + port;
+    const headers = { "content-type": "application/json", origin: base, authorization: "Bearer " + appBearer(workbenchKey, { instance, pid: process.pid }) };
+    const owner = async (path, body) => {
+      const response = await fetch(base + path, { headers, method: body ? "POST" : "GET", body: body && JSON.stringify(body), signal: AbortSignal.timeout(90000) });
+      return { status: response.status, body: await response.json() };
+    };
+    post = async (path, body) => { const response = await owner(path, body); assert.equal(response.status, 200); return response.body; };
+    await post(control, { action: "trust", launchProfile: profile, epoch: null });
+    for (const [name, source] of [["B", b], ["A", a]]) {
+      const path = join(root, "project-" + name);
+      await mkdir(path);
+      const project = await post("/api/v1/messaging/projects", { action: "register", path });
+      await post("/api/v1/knowledge/enrollment", { action: "enroll", id: source.enrollment, root: project.root });
+      await post("/api/v1/knowledge/records", { action: "submit", enrollment: source.enrollment, item: source.revision, id: source.revision,
+        predecessor: null, body: source.quote });
+      await post(control, { action: "collection", enrollment: source.enrollment, collection: null, name: "Synthetic fixture " + name, includeNew: false });
+      const before = await post(control + "?enrollment=" + source.enrollment);
+      await post(control, { action: "classify", enrollment: source.enrollment, collection: before.collection.id, items: [source.revision], share: true });
+      if (name === "B") await post("/api/v1/knowledge/enrollment", { action: "withdraw", id: source.enrollment });
+    }
+    const view = () => post(control + "?enrollment=" + a.enrollment);
+    assert.equal(db.prepare("SELECT body FROM knowledge_revisions WHERE enrollment=? AND id=?").get(b.enrollment, b.revision).body, b.quote);
+    const configured = await view(), reports = [];
+    let previous;
+    for (const race of [false, true]) {
+      state = { race, turn: 0, effects: [], prompt: "Complete generated task " + randomUUID(),
+        ids: Array.from({ length: 3 }, () => "toolu_fixture_" + randomUUID().replaceAll("-", "")) };
+      const reply = await runOwnerTask(root, setStopped, () => owner(control,
+        { action: "run", enrollment: a.enrollment, collection: configured.collection.id, epoch: configured.epoch, prompt: state.prompt }));
+      assert.ok(state.peer, `No native peer after ${state.turn} model requests (HTTP ${reply.status}).`);
+      const { harnessStart, relayStart } = state.peer;
+      if (previous) {
+        assert.notEqual(previous.sessionId, state.peer.sessionId);
+        assert.notEqual(previous.harnessStart, harnessStart);
+        assert.notEqual(previous.relayStart, relayStart);
+      }
+      previous = state.peer;
+      assert.ok(!model.failure(), "Script did not complete: " + (model.failure() ?? ""));
+      assert.ok(state.positiveRead);
+      assert.deepEqual(state.effects, race ? ["search", "read", "read"] : ["search", "read"]);
+      assert.equal(state.turn, race ? 5 : 4);
+      const usage = db.prepare("SELECT * FROM knowledge_read_debits WHERE unit=? ORDER BY rowid").all(state.unit);
+      assert.equal(usage.length, 2);
+      const audit = new AuditLog(db).recent(100).reverse();
+      const taskAudit = audit.slice(audit.findIndex(row => row.action === "knowledge-grant" && row.subject === state.unit));
+      const expected = [["knowledge-grant", state.unit, "recorded"], ["search", state.unit, "admitted"], ["read", state.unit, "admitted"], ["knowledge-revoke", state.unit, "recorded"]];
+      if (race) {
+        assert.ok(state.revoked && state.deniedRead);
+        assert.deepEqual(usage, state.debitsBeforeStop);
+        expected.push(["read", null, "unavailable"]);
+        assert.deepEqual(reply, { status: 409, body: { error: "Claude memory is unavailable. Refresh the task settings." } });
+      } else assert.deepEqual(reply, { status: 200, body: { answer: a.quote } });
+      assert.deepEqual(taskAudit.map(row => [row.action, row.subject, row.outcome]), expected);
+      for (const row of taskAudit.filter(row => row.action === "search" || row.action === "read")) {
+        assert.deepEqual(row.actor, { kind: "system", component: "knowledge-read" });
+        assert.equal(row.reason, null);
+      }
+      for (const value of [a.quote, b.quote, state.prompt, query]) assert.ok(!JSON.stringify(audit).includes(value));
+      const after = await view();
+      assert.equal(after.active, null);
+      assert.deepEqual(after.units, []);
+      reports.push({ race, ownerStatus: reply.status, modelRequests: state.turn, effectChecks: state.effects, debits: usage.length, audit: taskAudit.map(row => row.outcome) });
+    }
+    assert.equal(model.requests.rejected + model.requests.unexpectedPath + model.requests.countTokens, 0);
+    console.log(JSON.stringify({ generatedOnly: true, provider: "scripted loopback", withheldEnrollmentB: true, runs: reports }, null, 2));
+  } finally {
+    pilot?.close();
+    if (server?.listening) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    await model?.close();
+    db.close();
+  }
+}

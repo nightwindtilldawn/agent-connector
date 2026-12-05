@@ -190,7 +190,11 @@ export function registerClaudeMemoryReads(tools: AgentTools, admission: ClaudeMe
       async run(call) {
         const query = call.args.query;
         if (call.integration !== CLAUDE_MEMORY || Object.keys(call.args).length !== 1 || typeof query !== "string") return null;
-        return admission.atEffect(call, (caller) => store.search(caller, query, call.idempotencyKey, caller.stillCurrent));
+        return admission.atEffect(
+          call,
+          (caller) => store.search(caller, query, call.idempotencyKey, caller.stillCurrent),
+          () => store.deny("search", null),
+        );
       },
     })
     .register({
@@ -207,7 +211,11 @@ export function registerClaudeMemoryReads(tools: AgentTools, admission: ClaudeMe
         const { revision, digest } = call.args;
         if (call.integration !== CLAUDE_MEMORY || Object.keys(call.args).length !== 2 || typeof revision !== "string" || typeof digest !== "string")
           return null;
-        return admission.atEffect(call, (caller) => store.read(caller, revision, digest, call.idempotencyKey, caller.stillCurrent));
+        return admission.atEffect(
+          call,
+          (caller) => store.read(caller, revision, digest, call.idempotencyKey, caller.stillCurrent),
+          () => store.deny("read", null),
+        );
       },
     });
 }
