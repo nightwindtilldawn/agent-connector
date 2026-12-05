@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { test } from "node:test";
+import { createTaskCollectionFixture } from "../experiments/claude-qualification/task-collection-reads.ts";
+import { OwnerCuration } from "../src/knowledge/curation.ts";
+import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
+import { Projects } from "../src/messaging/projects.ts";
+
+for (const terminal of ["revocation", "expiry"])
+  test("task collection reads follow the grant across placements, changes and " + terminal, { skip: process.platform !== "win32" }, (t) => {
+    const temp = realpathSync.native(tmpdir());
+    const a = mkdtempSync(join(temp, "task-collection-"));
+    const b = join(a, "nested-b");
+    t.after(() => {
+      const target = realpathSync.native(a);
+      assert.ok(target === a && dirname(target) === temp && basename(target).startsWith("task-collection-"));
+      rmSync(target, { recursive: true });
+    });
+    mkdirSync(b);
+    const scope = { unit: randomUUID(), audience: randomUUID(), enrollment: randomUUID(), collection: randomUUID(), expiresAt: Date.now() + 60000 };
+    const fixture = createTaskCollectionFixture({ ...scope, operations: ["search", "read"] });
+    const { db } = fixture;
+    t.after(() => db.close());
+    const projects = new Projects(db);
+    const projectA = projects.register(a);
+    const projectB = projects.register(b);
+    assert.ok(projectA.ok && projectB.ok);
+    const enrollments = new KnowledgeEnrollment(db);
+    const records = new OwnerCuration(db, enrollments);
+    const classify = db.prepare("INSERT INTO fixture_record_scope(enrollment,item,collection,audience) VALUES(?,?,?,?)");
+    const submit = (enrollment: string, body: string) => {
+      const item = randomUUID();
+      records.change({ action: "submit", id: item, item, enrollment, body, predecessor: null });
+      return item;
+    };
+    const foreign = randomUUID();
+    enrollments.change({ action: "enroll", root: projectB.root, id: foreign });
+    const foreignItem = submit(foreign, "Violet B");
+    classify.run(foreign, foreignItem, scope.collection, scope.audience);
+    const foreignDigest = records.read(foreign, foreignItem).rows[0].digest;
+    enrollments.change({ action: "withdraw", id: foreign });
+    enrollments.change({ action: "enroll", root: projectA.root, id: scope.enrollment });
+    const item = submit(scope.enrollment, "Violet A");
+    classify.run(scope.enrollment, item, scope.collection, scope.audience);
+    // Ineligible matches newer than the entire page must not displace even one eligible match.
+    for (let i = 0; i < 12; i++) {
+      const hidden = submit(scope.enrollment, "Violet private");
+      if (i === 0) classify.run(scope.enrollment, hidden, randomUUID(), scope.audience);
+      if (i === 1) classify.run(scope.enrollment, hidden, scope.collection, randomUUID());
+    }
+    const caller = { unit: scope.unit, audience: scope.audience };
+    const digest = records.read(scope.enrollment, item).rows[0].digest;
+    for (const workspace of [a, b, undefined]) {
+      const observed = { ...caller, workspace };
+      assert.deepEqual(fixture.search(observed, "violet"), [{ revision: item, digest }]);
+      assert.equal(fixture.read(observed, item, digest)?.quote, "Violet A");
+      assert.equal(fixture.read(observed, foreignItem, foreignDigest), null);
+    }
+    for (const other of [null, { ...caller, unit: randomUUID() }, { ...caller, audience: randomUUID() }]) {
+      assert.equal(fixture.search(other, "violet"), null);
+      assert.equal(fixture.read(other, item, digest), null);
+    }
+    const successor = randomUUID();
+    records.change({ action: "correct", enrollment: scope.enrollment, item, id: successor, predecessor: item, body: "Amber A", grounds: "Synthetic update" });
+    assert.deepEqual(fixture.search(caller, "violet"), []);
+    assert.equal(fixture.read(caller, item, digest), null);
+    const [current] = fixture.search(caller, "amber") ?? [];
+    assert.equal(current.revision, successor);
+    assert.equal(fixture.read(caller, successor, digest), null);
+    assert.equal(fixture.read(caller, successor, current.digest)?.quote, "Amber A");
+    db.prepare("DELETE FROM fixture_record_scope WHERE item=?").run(item);
+    assert.deepEqual(fixture.search(caller, "amber"), []);
+    assert.equal(fixture.read(caller, successor, current.digest), null);
+    classify.run(scope.enrollment, item, scope.collection, scope.audience);
+    assert.equal(fixture.read(caller, successor, current.digest)?.revision, successor);
+    if (terminal === "revocation") fixture.revoke();
+    else t.mock.timers.enable({ apis: ["Date"], now: scope.expiresAt });
+    assert.equal(fixture.search(caller, "amber"), null);
+    assert.equal(fixture.read(caller, successor, current.digest), null);
+  });
