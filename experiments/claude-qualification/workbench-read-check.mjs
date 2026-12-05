@@ -177,9 +177,12 @@ try {
   await checkTask(root, isolated);
   safeToRemove = true;
 } finally {
+  // A failed assertion after the launcher confirmed teardown can release the fixture.
+  // If any native workspace remains, retain it for inspection.
+  if (!safeToRemove) safeToRemove = !(await readdir(isolated)).some(name => name.startsWith("ac-workbench-claude-"));
   if (safeToRemove && await realpath(isolated) === isolated && dirname(isolated) === temp && basename(isolated).startsWith("ac-workbench-offline-")) {
     await rm(isolated, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-  }
+  } else console.error("Retained generated fixture directory under TEMP:", basename(isolated));
 }
 console.log(JSON.stringify({ defaultAvailable: false, flaggedAvailable: true, unauthenticatedStatus: 401,
   generatedRecords: 2, sharedSearchMatches: 1, exactSharedQuote: true, admittedOperations: ["search", "read"],
