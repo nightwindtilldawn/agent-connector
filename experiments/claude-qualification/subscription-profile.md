@@ -29,3 +29,21 @@ Subscription-authenticated print usage draws on the owner's plan. For a zero-inc
 For a short Sonnet 4.6 API trial, an illustrative total of 20,000 input tokens and 2,000 output tokens costs **$0.09**, or **$0.15** if all input is charged at the one-hour cache-write rate. These are planning estimates. The successful three-request loopback arm transported about 11 KB of request JSON in total. Bytes and fixture token counters are not provider billing measurements. A paid fallback needs explicit owner confirmation and a verified dedicated Console workspace limit covering the entire trial, including retries and any already-incurred spend. Confirm that the provider permits the requested low ceiling, the key is confined to that workspace and the limit covers this traffic. A limit spanning a monthly reset would need a separate aggregate bound. Without a defensible ceiling, leave the paid trial unrun. Print mode's estimated per-run budget may overshoot, and memory read budgets account for disclosed data rather than provider charges. [Current model pricing](https://platform.claude.com/docs/en/models/sonnet-4-6/overview) · [Workspace limits](https://platform.claude.com/docs/en/manage-claude/workspaces) · [CLI budget semantics](https://code.claude.com/docs/en/cli-reference)
 
 The next genuine-provider trial uses only generated text in a fresh task and an isolated synthetic ledger. Recheck effective plugin capabilities, native auth source, model and recipients, direct relay and subsequent reads on the authenticated profile. An unlisted recipient, unexpected policy or paid fallback ends the trial. Agent access to real collections requires separate owner approval.
+
+## Opt-in genuine smoke command
+
+After the owner signs into the dedicated `%LOCALAPPDATA%\AgentConnectorQualification\ClaudeSubscription\config` profile and confirms paid usage credits are disabled for that account, run the native status, policy and builtin inventory checks:
+
+```
+node experiments/claude-qualification/subscription-smoke.mjs --preflight
+```
+
+To submit one generated task to the first-party provider, the operator must explicitly request the model run. It repeats preflight:
+
+```
+node experiments/claude-qualification/subscription-smoke.mjs --run-subscription-smoke
+```
+
+The pinned CLI uses a scratch workspace and home, the dedicated native login and the fixed Sonnet model. The launcher supplies no API key or custom provider URL. It permits at most three model turns within a 90-second child deadline and implements no retry or paid fallback. Native credit settings remain the owner's control. The CLI can update its own dedicated account state. The runner leaves the profile in place and never scans its login files.
+
+The disposable ledger contains one generated record. Only after matching native init can its unit search and read it. Success requires the genuine response to return the exact generated quote, two successful read debits and unit teardown. All reported output is status or counts. The external arm requires a separate observed pass. Local refusal tests alone do not establish authenticated provider use or authorize access to project data.
