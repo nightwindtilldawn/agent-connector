@@ -105,7 +105,7 @@ const messaging = {
   },
   onAccessRevoked: (subject: AccessSubject) => {
     reads?.admission.revokeSubject(subject);
-    if (subject.kind === "integration" && (subject.integration === "claude" || subject.integration === "claude-memory")) reads?.claudeReadPilot.close();
+    reads?.claudeReadPilot.revokeSubject(subject);
   },
 };
 const quotas = new Quotas(

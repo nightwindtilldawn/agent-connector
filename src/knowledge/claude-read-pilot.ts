@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "../db.ts";
+import type { AccessSubject } from "../messaging/access.ts";
 import type { AgentTools } from "../messaging/agent-tools.ts";
 import { CLAUDE_MEMORY, type ClaudeMemoryAdmission } from "./claude-admission.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
@@ -18,7 +19,7 @@ export interface ClaudeReadTask {
   prompt: string;
   signal: AbortSignal;
   expiresAt: number;
-  ready(): void;
+  ready(verifiedSessionId: string, deliveryAllowed: () => boolean): void;
 }
 
 const unavailable = () => new EnrollmentError("Claude memory is unavailable for this task. Refresh its settings.");
@@ -31,7 +32,7 @@ export class ClaudeReadPilot {
   private readonly store: ClaudeTaskReads;
   private readonly profile: string;
   private readonly launch: (task: ClaudeReadTask) => Promise<string>;
-  private active: { unit: string; enrollment: string; collection: string; abort: AbortController } | null = null;
+  private active: { unit: string; enrollment: string; collection: string; sessionId?: string; abort: AbortController } | null = null;
 
   private readonly taskMs: number;
   private closing = false;
@@ -63,6 +64,12 @@ export class ClaudeReadPilot {
 
   close() {
     if (this.active) this.cancel(this.active.unit);
+  }
+
+  revokeSubject(subject: AccessSubject) {
+    const agent = subject.kind === "session" ? subject.agent : subject.integration;
+    if (agent !== "claude" && agent !== CLAUDE_MEMORY) return;
+    if (subject.kind === "integration" || this.active?.sessionId === subject.sessionId) this.close();
   }
 
   async shutdown() {
@@ -137,7 +144,7 @@ export class ClaudeReadPilot {
     const timer = setTimeout(cancel, this.taskMs);
     timer.unref();
     disconnected.addEventListener("abort", cancel, { once: true });
-    let granted = false;
+    let deliveryAllowed: (() => boolean) | undefined;
     try {
       changed();
       const answer = await this.launch({
@@ -149,8 +156,9 @@ export class ClaudeReadPilot {
         prompt,
         signal: abort.signal,
         expiresAt,
-        ready: () => {
-          if (granted || this.active?.unit !== unit || abort.signal.aborted || Date.now() >= expiresAt) throw unavailable();
+        ready: (sessionId, checkAccess) => {
+          if (deliveryAllowed || !id(sessionId) || this.active?.unit !== unit || abort.signal.aborted || Date.now() >= expiresAt || !checkAccess())
+            throw unavailable();
           this.store.grant({
             unit,
             epoch,
@@ -162,13 +170,14 @@ export class ClaudeReadPilot {
             launchedAt,
             expiresAt,
           });
-          granted = true;
+          this.active.sessionId = sessionId;
+          deliveryAllowed = checkAccess;
         },
       });
       if (
         typeof answer !== "string" ||
         answer.length > 32768 ||
-        !granted ||
+        !deliveryAllowed?.() ||
         abort.signal.aborted ||
         Date.now() >= expiresAt ||
         !this.store.view(enrollment).units.some((u) => u.unit === unit)

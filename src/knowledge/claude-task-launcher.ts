@@ -452,7 +452,7 @@ function createTaskLauncher(
           } else if (action === "register") {
             if (!projectCurrent() || shutdownSignal?.aborted) throw refused();
             checkpoint?.("register");
-            admission.register({
+            const deliveryAllowed = admission.register({
               unit: task.unit,
               profile,
               audience: task.audience,
@@ -462,7 +462,7 @@ function createTaskLauncher(
               expiresAt: task.expiresAt,
               live: () => !invalid && !task.signal.aborted && !!turns?.admitted && live() && projectCurrent(),
             });
-            task.ready();
+            task.ready(reference.sessionId, deliveryAllowed);
           } else if (action === "complete" && typeof event.result === "string") {
             checkpoint?.("result");
             answer = event.result;

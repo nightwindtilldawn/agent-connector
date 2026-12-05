@@ -49,8 +49,9 @@ test("task authorization issues a fresh read grant only at ready and ends it on 
       reads.search(caller, "violet", randomUUID(), () => true),
       null,
     );
-    task.ready();
-    assert.throws(task.ready);
+    const sessionId = randomUUID();
+    task.ready(sessionId, () => true);
+    assert.throws(() => task.ready(sessionId, () => true));
     const page = reads.search(caller, "violet", randomUUID(), () => true);
     assert.equal(page?.authorizedEnrollment, task.enrollment);
     assert.equal(page?.matches[0]?.revision, item);
@@ -70,7 +71,7 @@ test("withdrawal and re-enablement during launch cannot revive the pending task"
   const { pilot, profile, request } = setup(t, async (task) => {
     entered.resolve(task);
     await proceed.promise;
-    task.ready();
+    task.ready(randomUUID(), () => true);
     return "Unreachable";
   });
   const pending = pilot.run(request, new AbortController().signal, () => {});
@@ -89,7 +90,7 @@ test("late owner stop discards a buffered result and closes the unit after relay
   const entered = Promise.withResolvers<void>();
   const proceed = Promise.withResolvers<void>();
   const { pilot, request } = setup(t, async (task) => {
-    task.ready();
+    task.ready(randomUUID(), () => true);
     entered.resolve();
     await proceed.promise;
     return "Buffered synthetic reply";
