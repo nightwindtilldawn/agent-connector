@@ -28,6 +28,19 @@ A separate synthetic run registered project B as a child directory of project A 
 
 The registry-based comparison would have returned A's pinned excerpt on all three calls, including the call made from B. All three public results returned a null source. These are three additional reads beyond the 16 reported above. Excluding `--add-dir` alone leaves this case open. The trial measured native tool placement. The hook remains diagnostic, and the logical task project is still unverified. Any proposed launch-directory restriction must also account for nested registrations and registrations that change after launch.
 
+## Can checking registered child folders at read time close the gap?
+
+**An unregistered nested Git repository rules this out as a sufficient check.** Two further Windows trials used the same restricted CLI and nested Bash round trip. Each used only synthetic data. During each read, the fixture synchronously listed the registered descendants of the observed launch directory. It attempted an internal pinned read only when that list was empty and the existing registry and session checks passed. A second, unconditional registry-based comparison served as the positive control. The coordinator separately resolved the known child directory using Connector's ordinary project resolver.
+
+| Child directory | Child's project at the three reads | Registered descendants | Would the additional check return A's excerpt? |
+| --- | --- | --- | --- |
+| Ordinary folder, registered after the first comparison and unregistered after the second | A, B (registered folder), A | 0, 1, 0 | Yes, no, yes |
+| Empty Git repository created before launch and never registered | B (Git) throughout | 0, 0, 0 | Yes, **yes while Bash was in B**, yes |
+
+In each trial the native directory probe and the read hook agreed on A → child → A. The registry stayed at A and the registry-only comparison succeeded on all six calls. The public results withheld the excerpt on all six. The grader requires both completed moves, hook evidence and the expected per-read comparisons. These trials evaluated parent calls. Neither the project map nor the read hook established the logical task project.
+
+The registered-folder check can detect a live registration change. It cannot establish that every reachable directory belongs to A. Production authorization is unchanged. A further trial should look for workspace evidence that the harness supplies directly to the relay and measure how it behaves during a move. Worker placement, effective allowed directories, worktrees and aliases remain open.
+
 ## Reproduce
 
 Run on Windows from the repository root with Node 24, dependencies, Claude Code, Git for Windows and local process visibility. Each command uses a fresh disposable profile, a loopback scripted model and an in-memory ledger. The tested versions were Claude Code 2.1.337 and Node 24.19.0.
@@ -38,6 +51,8 @@ node experiments/claude-qualification/engine-read-check.mjs workspace-added
 node experiments/claude-qualification/engine-read-check.mjs workspace-worktree
 node experiments/claude-qualification/engine-read-check.mjs project-remap
 node experiments/claude-qualification/engine-read-check.mjs workspace-nested
+node experiments/claude-qualification/engine-read-check.mjs topology-registration
+node experiments/claude-qualification/engine-read-check.mjs topology-git
 ```
 
 The grader joins engine-generated receipts to native uses and results, checks their session and parent associations, and joins each available read hook by native tool-use ID. Missing hooks remain unavailable. A successful transition requires a subsequent independent working-directory probe at the destination. The script uses only fixed relative moves and the keep-only worktree exit. The remapping trial resolves each observed directory against the live project registry. [Driver](../experiments/claude-qualification/invocation-driver.mjs) · [Workspace grader](../experiments/claude-qualification/workspace-grader.mjs) · [Remapping control](../experiments/claude-qualification/project-remap.mjs)
