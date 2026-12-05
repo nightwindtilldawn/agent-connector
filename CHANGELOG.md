@@ -119,6 +119,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Pulling replies again now recovers the most recently handed-over answers when two pages were retrieved in the same millisecond. [#56](https://github.com/nightwindtilldawn/agent-connector/issues/56)
+
 - Claude Code messaging now asks the caller to retry when a partial registry read hides its session. Its existing
   grant can resume after the registry recovers. A confirmed session change still revokes the grant.
 

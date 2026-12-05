@@ -191,8 +191,14 @@ export class Journal {
     return (
       this.db
         .prepare(
-          `SELECT * FROM agent_messages WHERE reply_to = ? AND to_agent = ? AND to_session = ? AND from_agent = ? AND from_session = ?
-             AND state IN (${states.map(() => "?").join(",")}) ORDER BY state = 'retrievable' DESC, updated_at DESC, id LIMIT ?`,
+          `SELECT * FROM agent_messages AS m WHERE reply_to = ? AND to_agent = ? AND to_session = ? AND from_agent = ? AND from_session = ?
+             AND state IN (${states.map(() => "?").join(",")})
+           ORDER BY state = 'retrievable' DESC, updated_at DESC,
+             -- Two handovers can share a millisecond. Their first-retrieval audit rows were committed
+             -- with each handover; later replays must never promote an older reply.
+             CASE WHEN state = 'retrieved' THEN (
+               SELECT MAX(a.id) FROM audit_log AS a WHERE a.at = m.updated_at AND a.action = 'retrieve' AND a.subject = m.id
+             ) END DESC, m.id LIMIT ?`,
         )
         .all(parent.id, parent.from.agent, parent.from.sessionId, parent.to.agent, parent.to.sessionId, ...states, limit) as any[]
     ).map(fromRow);
