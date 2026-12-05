@@ -9,9 +9,9 @@
 | Sibling B included with `--add-dir` | A → B → A | A and B at every sample | 0 |
 | Separately registered B inside launch folder A | A → nested B → A | A at every sample | 0 |
 | Sibling B included only in the explicit settings file | A → B → A | A and B at every sample | 0 |
-| Same settings, with B removed on disk during the first read | A → B → A | A and B at every sample | 0 |
+| B's entry removed from the launch settings file during the first read | A → B → A | A and B at every sample | 0 |
 
-All four clients advertised `roots.listChanged: true`. In the settings-removal trial, the coordinator replaced its own launch settings, reread the file to verify the edit, and waited two seconds before releasing the first read. The subsequent native move to B succeeded. The file edit had no observed effect on access or root reporting through the end of that run. Other settings sources, longer reload intervals and interactive changes were outside this test.
+Each configuration ran twice with identical results. All eight clients advertised `roots.listChanged: true`. The answers included directories supplied through either `--add-dir` or launch settings. In the settings-removal trial, the coordinator removed B from `permissions.additionalDirectories` in its own explicit `--settings` file, reread the file to verify the edit, and waited two seconds before releasing the first read. The subsequent native move to B succeeded. The edit had no observed effect on access or root reporting through the end of that run. The trial did not load or edit project-local `.claude/settings.json` or `.claude/settings.local.json`. Reload behavior when those sources are enabled, longer observation intervals and interactive changes remain untested.
 
 ## What the relay measured
 
