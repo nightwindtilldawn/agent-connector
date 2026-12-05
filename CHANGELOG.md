@@ -121,6 +121,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Claude Code messaging now asks the caller to retry when a partial registry read hides its session. Its existing
   grant can resume after the registry recovers. A confirmed session change still revokes the grant.
+- Workspace attribution tests wait for the Git baseline and verify named and unnamed edits even when snapshot capture is delayed.
 
 ### Planned
 
