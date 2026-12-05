@@ -24,6 +24,7 @@ const { WorkspaceSnapshots, untrackable } = await import("../src/workspace-snaps
 const { TurnChanges, turnChangesOf } = await import("../src/turn-changes.ts");
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
+const { claude } = await import("../src/agents/claude.ts");
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 const lines = (n: number, tag = "line") => Array.from({ length: n }, (_, i) => `${tag} ${i + 1}`).join("\n") + "\n";
@@ -92,14 +93,6 @@ const event = (db: any, session: string, at: number) =>
   db
     .prepare("INSERT INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write) VALUES (?, ?, ?, 'm', ?, 1, 1, 0, 0, 0)")
     .run(`${session}:${at}`, session, session.split(":")[0], at);
-async function stored(db: any, key: string) {
-  for (let i = 0; i < 100; i++) {
-    const rows = turnChangesOf(db, key);
-    if (rows.length) return rows;
-    await sleep(50);
-  }
-  return [];
-}
 
 test("a live turn: snapshot at its start and end, stored as complete with every file", async () => {
   const ws = workspace("ws-b");
@@ -108,11 +101,12 @@ test("a live turn: snapshot at its start and end, stored as complete with every 
   trackers.push(tracker);
   const t = Date.now();
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: t });
-  await sleep(300);
+  await tracker.settled();
   event(db, "claude:s1", Date.now() + 10); // its first model call, after the baseline
   writeFileSync(join(ws, "src", "edit.ts"), lines(12));
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() });
-  const [turn] = await stored(db, "claude:s1");
+  await tracker.settled();
+  const [turn] = turnChangesOf(db, "claude:s1");
   assert.equal(turn.status, "complete");
   assert.deepEqual(
     turn.files.map((f) => [f.path, f.added, f.removed, f.attributed]),
@@ -127,16 +121,17 @@ test("history being read is not tracked; a late baseline makes a turn partial", 
   trackers.push(tracker);
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: Date.now() - 10 * 60_000 }); // an old turn in the log
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() - 9 * 60_000 });
-  await sleep(200);
+  await tracker.settled();
   assert.equal(turnChangesOf(db, "claude:s1").length, 0);
 
   const t = Date.now() - 5000;
   event(db, "claude:s1", t + 1000); // a model call finished before the engine saw the turn start
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: t });
-  await sleep(200);
+  await tracker.settled();
   writeFileSync(join(ws, "src", "new.ts"), "x\n");
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() });
-  const [turn] = await stored(db, "claude:s1");
+  await tracker.settled();
+  const [turn] = turnChangesOf(db, "claude:s1");
   assert.equal(turn.status, "partial");
   assert.match(turn.note!, /may be missing/);
 });
@@ -149,10 +144,11 @@ test("the previous turn's last reply, just before a new prompt, doesn't make the
   const t = Date.now() - 3000;
   event(db, "claude:s1", t - 40); // the last turn's final reply, 40 ms before this prompt (seen live)
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: t });
-  await sleep(200);
+  await tracker.settled();
   writeFileSync(join(ws, "src", "new.ts"), "x\n");
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() });
-  const [turn] = await stored(db, "claude:s1");
+  await tracker.settled();
+  const [turn] = turnChangesOf(db, "claude:s1");
   assert.equal(turn.status, "complete");
 });
 
@@ -168,29 +164,54 @@ test("the boundary: a call at the turn's start millisecond is the previous turn'
     const t = Date.now() - 3000;
     event(db, "claude:s1", t + offset); // finished before the engine took the baseline
     tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: t });
-    await sleep(200);
+    await tracker.settled();
     writeFileSync(join(ws, "src", "new.ts"), "x\n");
     tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() });
-    const [turn] = await stored(db, "claude:s1");
+    await tracker.settled();
+    const [turn] = turnChangesOf(db, "claude:s1");
     assert.equal(turn.status, expected, `a call ${offset} ms after the prompt`);
   }
 });
 
-test("another session active in the same folder: shared, and files no tool call named aren't attributed", async () => {
+test("another session active in the same folder: shared, and files no tool call named aren't attributed", async (context) => {
   const ws = workspace("ws-d");
   const db = ledger(ws, true);
-  const tracker = new TurnChanges(db, new Engine(db, []), join(root, "data"));
+  const tracker = new TurnChanges(db, new Engine(db, [claude]), join(root, "data"));
   trackers.push(tracker);
+  // Simulate a baseline that starts later than the old 300 ms edit timer. Both trees still come from real Git.
+  const snapshot = WorkspaceSnapshots.prototype.snapshot;
+  const delayed = context.mock.method(
+    WorkspaceSnapshots.prototype,
+    "snapshot",
+    async function (this: InstanceType<typeof WorkspaceSnapshots>, cwd: string) {
+      await sleep(400);
+      return snapshot.call(this, cwd);
+    },
+    { times: 1 },
+  );
   const t = Date.now();
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "start", at: t });
-  await sleep(300);
+  await delayed.mock.calls[0].result;
+  const transcript = join(root, "shared-turn.jsonl");
+  const call = { type: "tool_use", name: "Edit", input: { file_path: "src/edit.ts" } };
+  writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { role: "assistant", content: [call] } }));
+  db.prepare("UPDATE sessions SET file = ? WHERE key = ?").run(transcript, "claude:s1");
   event(db, "codex:s2", Date.now()); // the neighbour works meanwhile
   writeFileSync(join(ws, "src", "keep.ts"), lines(11));
+  writeFileSync(join(ws, "src", "edit.ts"), lines(12));
   tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: Date.now() });
-  const [turn] = await stored(db, "claude:s1");
+  await tracker.settled();
+  const [turn] = turnChangesOf(db, "claude:s1");
   assert.equal(turn.status, "shared");
-  assert.equal(turn.files[0].attributed, false);
+  assert.deepEqual(
+    turn.files.map((f) => [f.path, f.added, f.removed, f.attributed]),
+    [
+      ["src/edit.ts", 2, 0, true],
+      ["src/keep.ts", 1, 0, false],
+    ],
+  );
   assert.match(turn.note!, /Another session/);
   assert.ok(!existsSync(join(ws, ".git"))); // the workspace itself stays untouched
   assert.equal(readFileSync(join(ws, "src", "keep.ts"), "utf8"), lines(11));
+  assert.equal(readFileSync(join(ws, "src", "edit.ts"), "utf8"), lines(12));
 });
