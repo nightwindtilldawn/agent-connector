@@ -69,6 +69,8 @@ test("preflight with no dedicated profile returns a content-free refusal before 
         encoding: "utf8", timeout: 15000, windowsHide: true });
       assert.equal(denied.status, 1);
       assert.match(denied.stderr, /Dedicated native profile missing or redirected\./);
+      assert.deepEqual(JSON.parse(denied.stderr.split(/\r?\n/)[0]), {
+        fixtureStage: "preflight-refusal", launchStage: "preflight", ownerStatus: 409, peerObserved: false, effectChecks: 0 });
       assert.ok(!denied.stdout.includes("selectedQuoteReturned"));
     }
   } finally {

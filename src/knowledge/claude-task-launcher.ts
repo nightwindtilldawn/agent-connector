@@ -13,8 +13,8 @@ import type { ClaudeMemoryAdmission } from "./claude-admission.ts";
 import { bindLaunchedClaudeRelay, type RelayLaunchReference } from "./claude-peer.ts";
 import {
   claudeReadArgs,
+  claudeReadInitMismatch,
   isolatedClaudeEnvironment,
-  matchesClaudeReadInit,
   pinnedClaudeExecutable,
   readRelay,
   readRelayArgs,
@@ -35,6 +35,49 @@ export const GENERATED_OWNER_READ =
   "Search once for 'generated measurement', read the first returned revision and digest once, then reply with only its complete quote.";
 const refused = () => Error("Claude task launch unavailable.");
 
+type ProtocolReason =
+  | NonNullable<ReturnType<typeof claudeReadInitMismatch>>
+  | "session"
+  | "parent"
+  | "rate-limit"
+  | "init-order"
+  | "init-recipient"
+  | "init-workspace"
+  | "missing-init"
+  | "bootstrap-content"
+  | "event-type"
+  | "result"
+  | "bootstrap-answer"
+  | "after-close";
+type TurnPhase = "bootstrap" | "await-owner-init" | "owner" | "done" | "closed";
+
+function eventCategory(event: Record<string, unknown>) {
+  if (event.type === "system") {
+    if (event.subtype === "init" || event.subtype === "ui_invalidate") return event.subtype;
+    return "system-other";
+  }
+  if (event.type === "assistant" || event.type === "user" || event.type === "rate_limit_event") return event.type;
+  if (event.type === "result") {
+    if (event.subtype === "success") return "result-success";
+    if (event.subtype === "error_max_turns" || event.subtype === "error_during_execution") return event.subtype;
+    return "result-other";
+  }
+  return "unknown";
+}
+
+// Local qualification sees only closed categories. The owner API continues to give its generic refusal.
+export class ClaudeTaskProtocolRefusal extends Error {
+  readonly phase: TurnPhase;
+  readonly reason: ProtocolReason;
+  readonly category: ReturnType<typeof eventCategory>;
+  constructor(phase: TurnPhase, reason: ProtocolReason, category: ReturnType<typeof eventCategory>) {
+    super("Claude task protocol unavailable.");
+    this.phase = phase;
+    this.reason = reason;
+    this.category = category;
+  }
+}
+
 // Two user turns in one owned process. Only the fixed bootstrap can be sent before
 // the first complete matching init and its successful neutral result.
 export class ClaudeTaskTurns {
@@ -42,7 +85,7 @@ export class ClaudeTaskTurns {
   private readonly cwd: string;
   private readonly recipient: "loopback" | "subscription";
   private initialized = false;
-  private phase: "bootstrap" | "await-owner-init" | "owner" | "done" | "closed" = "bootstrap";
+  private phase: TurnPhase = "bootstrap";
 
   constructor(session: string, cwd: string, recipient: "loopback" | "subscription" = "loopback") {
     this.session = session;
@@ -58,28 +101,27 @@ export class ClaudeTaskTurns {
   }
 
   receive(event: Record<string, unknown>): "send-owner" | "register" | "complete" | undefined {
-    if (this.phase === "closed" || this.phase === "done") throw refused();
-    const fail = (): never => {
+    const fail = (reason: ProtocolReason): never => {
+      const phase = this.phase;
       this.close();
-      throw refused();
+      throw new ClaudeTaskProtocolRefusal(phase, reason, eventCategory(event));
     };
-    if (event.session_id !== this.session || event.parent_tool_use_id != null) return fail();
+    if (this.phase === "closed" || this.phase === "done") return fail("after-close");
+    if (event.session_id !== this.session) return fail("session");
+    if (event.parent_tool_use_id != null) return fail("parent");
     if (this.recipient === "subscription" && event.type === "rate_limit_event") {
-      if (!subscriptionLimitAllowsTask(event.rate_limit_info)) return fail();
+      if (!subscriptionLimitAllowsTask(event.rate_limit_info)) return fail("rate-limit");
       return;
     }
     if (event.type === "system") {
       if (!this.initialized && event.subtype === "ui_invalidate") return;
       const recipientMatches =
         this.recipient === "subscription" ? personalSubscriptionInit(event) : event.apiKeySource === "ANTHROPIC_API_KEY" && event.served_by_anthropic === false;
-      if (
-        (this.initialized && this.phase !== "await-owner-init") ||
-        !matchesClaudeReadInit(event, this.session) ||
-        !recipientMatches ||
-        canonicalPath(event.cwd) !== this.cwd ||
-        canonicalPath(event.original_cwd) !== this.cwd
-      )
-        return fail();
+      if (this.initialized && this.phase !== "await-owner-init") return fail("init-order");
+      const mismatch = claudeReadInitMismatch(event, this.session);
+      if (mismatch) return fail(mismatch);
+      if (!recipientMatches) return fail("init-recipient");
+      if (canonicalPath(event.cwd) !== this.cwd || canonicalPath(event.original_cwd) !== this.cwd) return fail("init-workspace");
       if (this.phase === "await-owner-init") {
         this.phase = "owner";
         return "register";
@@ -87,7 +129,7 @@ export class ClaudeTaskTurns {
       this.initialized = true;
       return;
     }
-    if (!this.initialized || this.phase === "await-owner-init") return fail();
+    if (!this.initialized || this.phase === "await-owner-init") return fail("missing-init");
     if (event.type === "assistant" || event.type === "user") {
       if (this.phase === "bootstrap") {
         const message = event.message;
@@ -98,14 +140,14 @@ export class ClaudeTaskTurns {
           !Array.isArray(message.content) ||
           message.content.some((block) => block?.type !== "text" && block?.type !== "thinking")
         )
-          return fail();
+          return fail("bootstrap-content");
       }
       return;
     }
-    if (event.type !== "result") return fail();
-    if (event.is_error !== false || event.subtype !== "success" || typeof event.result !== "string" || event.result.length > 32768) return fail();
+    if (event.type !== "result") return fail("event-type");
+    if (event.is_error !== false || event.subtype !== "success" || typeof event.result !== "string" || event.result.length > 32768) return fail("result");
     if (this.phase === "bootstrap") {
-      if (event.result.trim() !== "READY") return fail();
+      if (event.result.trim() !== "READY") return fail("bootstrap-answer");
       this.phase = "await-owner-init";
       return "send-owner";
     }
@@ -119,6 +161,7 @@ interface FixtureHost {
   dataDir: string;
   profile: string;
   admission: ClaudeMemoryAdmission;
+  checkpoint?: (stage: "launch" | "preflight" | "spawn" | "relay-reference" | "bootstrap-stream" | "owner-stream" | "register" | "result") => void;
 }
 
 /** Both launchers are limited to a disposable fixture and an in-process engine. */
@@ -143,9 +186,13 @@ export function createSubscriptionFixtureTaskLauncher(host: FixtureHost): (task:
   return createFixtureTaskLauncher(host, "subscription");
 }
 
-function createFixtureTaskLauncher({ root, dataDir, profile, admission }: FixtureHost, recipient: { modelUrl: string; modelToken: string } | "subscription") {
+function createFixtureTaskLauncher(
+  { root, dataDir, profile, admission, checkpoint }: FixtureHost,
+  recipient: { modelUrl: string; modelToken: string } | "subscription",
+) {
   if (!/^[a-f0-9]{64}$/.test(profile)) throw refused();
   return async (task: ClaudeReadTask) => {
+    checkpoint?.("launch");
     const temp = await realpath(tmpdir());
     if (
       task.signal.aborted ||
@@ -162,6 +209,7 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
       readServerFile(dataDir)?.pid !== process.pid
     )
       throw refused();
+    checkpoint?.("preflight");
     const subscriptionDir = recipient === "subscription" ? await dedicatedConfigDir() : undefined;
     const exe = await pinnedClaudeExecutable();
     const dir = await mkdtemp(join(root, "task-"));
@@ -215,6 +263,7 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
       const args = claudeReadArgs(sessionId, mcp, settings);
       if (recipient === "subscription") args[args.indexOf("--max-turns") + 1] = "4";
       if (invalid || task.signal.aborted || Date.now() >= task.expiresAt) throw refused();
+      checkpoint?.("spawn");
       const proc = spawn(exe, args, { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
       child = proc;
       stopped = new Promise((resolve) => proc.once("close", resolve));
@@ -223,6 +272,7 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
       await once(proc, "spawn");
       const start = (await lookUpStartTimesAsync([proc.pid!]))?.get(proc.pid!)?.start;
       if (!start || invalid) throw refused();
+      checkpoint?.("relay-reference");
       reference = await bindLaunchedClaudeRelay(
         { pid: proc.pid!, configDir },
         { sessionId, workspace, harnessStart: start, relayFile: readRelay, relayArgs: readRelayArgs, peers: [{ file: readRelay, args: readRelayArgs }] },
@@ -230,6 +280,7 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
       if (invalid || !live()) throw refused();
       const send = (text: string) =>
         proc.stdin.write(JSON.stringify({ type: "user", session_id: sessionId, parent_tool_use_id: null, message: { role: "user", content: text } }) + "\n");
+      checkpoint?.("bootstrap-stream");
       send(CLAUDE_READ_BOOTSTRAP);
       proc.stdout.setEncoding("utf8");
       let bytes = 0,
@@ -249,8 +300,10 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
           const action = turns.receive(event);
           if (action === "send-owner") {
             if (!live() || task.signal.aborted || Date.now() >= task.expiresAt) throw refused();
+            checkpoint?.("owner-stream");
             send(task.prompt);
           } else if (action === "register") {
+            checkpoint?.("register");
             admission.register({
               unit: task.unit,
               profile,
@@ -263,6 +316,7 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
             });
             task.ready();
           } else if (action === "complete" && typeof event.result === "string") {
+            checkpoint?.("result");
             answer = event.result;
             proc.stdin.end();
           }
