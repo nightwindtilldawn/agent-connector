@@ -2,14 +2,14 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { openDb } from "../../src/db.ts";
 import { ClaudeMemoryAdmission } from "../../src/knowledge/claude-admission.ts";
 import { observePeer, samePeerLifetime } from "../../src/knowledge/claude-peer.ts";
-import { matchesClaudeReadInit, nativeReadTools } from "../../src/knowledge/claude-read-launch.ts";
+import { nativeReadTools, observeClaudeReadProfile } from "../../src/knowledge/claude-read-launch.ts";
 import { registerClaudeMemoryReads } from "../../src/knowledge/claude-read-pilot.ts";
 import { OwnerCuration } from "../../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../../src/knowledge/enrollment.ts";
@@ -26,7 +26,7 @@ import { runSyntheticReadProfile } from "./rollout-profile-driver.mjs";
 import { startScriptedModel } from "./scripted-model.mjs";
 
 // Independent fixture authorization for a single generated source and disposable loopback recipient.
-// The result of the candidate's real recipient check stays false in both runs.
+// The complete production recipient decision is outside these local profile measurements.
 function syntheticCollection(db, store, workspace, modelUrl) {
   assert.match(modelUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
   const project = new Projects(db).register(workspace);
@@ -44,16 +44,21 @@ function syntheticCollection(db, store, workspace, modelUrl) {
     grant: { unit, enrollment, audience, profile, epoch, collection: collection.id, operations: ["search", "read"] } };
 }
 
-async function trial(authorizeFixture) {
+async function trial(authorizeFixture, omitVerbs = false) {
+  const subscriptionFlags = process.argv.includes("--subscription-profile");
+  const projectCanary = "local-instructions-" + randomUUID();
+  const profileCanary = "user-instructions-" + randomUUID();
+  const taskPrompt = "Run the two disposable read checks " + randomUUID();
   const temp = await realpath(tmpdir());
   const root = await mkdtemp(join(temp, "ac-rollout-profile-"));
   const workspace = join(root, "workspace");
   const dataDir = join(root, "engine");
   const db = openDb(":memory:");
-  let server, model, bound, init, stopped = false;
+  let server, model, bound, init, stopped = false, registered = false;
   try {
     await mkdir(dataDir);
     await mkdir(workspace);
+    if (subscriptionFlags) await writeFile(join(workspace, authorizeFixture ? "CLAUDE.md" : "AGENTS.md"), projectCanary);
     const access = new AgentAccess(db);
     const admission = new ClaudeMemoryAdmission(access);
     const grants = new Grants();
@@ -62,6 +67,7 @@ async function trial(authorizeFixture) {
     registerClaudeMemoryReads(tools, admission, store);
     const key = ensureAgentKey(dataDir);
     const requests = [];
+    let hookDeliveries = 0;
     const observedCalls = [];
     const deps = {
       integrations: new Integrations(), memoryIntegration: admission.integration(), grants, access,
@@ -84,6 +90,11 @@ async function trial(authorizeFixture) {
     // Expose only the production agent handler. Starting the full workbench would poll personal session registries.
     server = createServer(async (req, res) => {
       try {
+        if (req.url === "/fixture-hook") {
+          hookDeliveries++;
+          res.writeHead(200, { "content-type": "application/json" }).end("{}");
+          return;
+        }
         assert.ok(req.url.startsWith("/api/v1/agent/"));
         if (req.method === "POST" && req.url.startsWith("/api/v1/agent/tools/")) {
           const peer = await observePeer(req.socket, [bound], false);
@@ -97,17 +108,28 @@ async function trial(authorizeFixture) {
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
+    const hookSettings = JSON.stringify({ hooks: { PostToolUse: [{
+      matcher: "mcp__.*", hooks: [{ type: "http", url: `http://127.0.0.1:${server.address().port}/fixture-hook` }],
+    }] } });
+    if (subscriptionFlags) {
+      await mkdir(join(workspace, ".claude"));
+      await writeFile(join(workspace, ".claude", "settings.json"), hookSettings);
+    }
     await writeFile(join(dataDir, "server.json"), JSON.stringify({ pid: process.pid, port: server.address().port }), { flag: "wx" });
 
     let turn = 0, fixture;
     const ids = ["toolu_private_search", "toolu_private_source"];
     const inputs = [{ query: "disposable fixture" }, { revision: randomUUID(), digest: "a".repeat(64) }];
+    let modelInputBytes = 0;
     model = await startScriptedModel(false, false, undefined, undefined, (request) => {
+      const payload = JSON.stringify(request);
+      assert.ok(!payload.includes(projectCanary) && !payload.includes(profileCanary), "Unexpected source in the model context");
+      modelInputBytes += Buffer.byteLength(payload);
       assert.deepEqual(request.tools.map(t => t.name).sort(), [...nativeReadTools].sort());
       if (turn > 0) {
         const result = request.messages.at(-1).content.find(b => b.type === "tool_result" && b.tool_use_id === ids[turn - 1]);
         assert.ok(result);
-        if (fixture) {
+        if (fixture && !omitVerbs) {
           assert.ok(!result.is_error);
           const raw = typeof result.content === "string" ? result.content : result.content[0].text;
           const value = JSON.parse(raw);
@@ -121,34 +143,52 @@ async function trial(authorizeFixture) {
             assert.equal(value.source.digest, fixture.digest);
             assert.equal(value.source.quote, fixture.quote);
           }
-        } else assert.ok(result.is_error && JSON.stringify(result.content).includes("Memory session unavailable."));
+        } else {
+          const denial = JSON.stringify(result.content);
+          assert.ok(result.is_error && denial.includes("Memory session unavailable."));
+          if (fixture) assert.ok(!denial.includes(fixture.revision) && !denial.includes(fixture.quote));
+        }
       }
       if (turn === ids.length) { turn++; return [{ type: "text", text: "Fixture complete." }]; }
       const i = turn++;
       return [{ type: "tool_use", id: ids[i], name: nativeReadTools[i], input: inputs[i] }];
     });
     if (authorizeFixture) fixture = syntheticCollection(db, store, workspace, model.url);
+    const count = table => db.prepare("SELECT COUNT(*) AS n FROM " + table).get().n;
+    const unusedState = ["knowledge_enrollments", "knowledge_revisions", "knowledge_read_units", "knowledge_read_debits", "audit_log"]
+      .map(table => [table, count(table)]);
     const sessionId = randomUUID();
+    const profile = observeClaudeReadProfile(sessionId);
     const launchedAt = Date.now(), expiresAt = launchedAt + 60_000;
+    function registerFixture() {
+      const live = () => bound.live() && profile.matches();
+      admission.register({ ...fixture.grant, configDir: bound.configDir, reference: bound.reference, live, launchedAt, expiresAt });
+      registered = true;
+      store.grant({ ...fixture.grant, launchedAt, expiresAt });
+    }
     const answer = await runSyntheticReadProfile({
-      root, workspace, sessionId, dataDir, model, prompt: "Run the two disposable read checks.",
+      subscriptionFlags, omitVerbs,
+      prepareSyntheticConfig: async configDir => {
+        await writeFile(join(configDir, "CLAUDE.md"), profileCanary);
+        await writeFile(join(configDir, "settings.json"), hookSettings);
+      },
+      root, workspace, sessionId, dataDir, model, prompt: taskPrompt,
       onBound(value) {
         assert.ok(value.live());
         bound = value;
-        if (fixture) {
-          admission.register({ ...fixture.grant, configDir: value.configDir, reference: value.reference, live: value.live, launchedAt, expiresAt });
-          store.grant({ ...fixture.grant, launchedAt, expiresAt });
-        }
       },
       onInit(event) {
         assert.ok(bound);
-        assert.equal(matchesClaudeReadInit(event, sessionId), false, "Requalify the profile if its effective recipients change.");
         assert.ok(Array.isArray(event.plugins) && event.plugins.length > 0);
         init = { build: event.claude_code_version, plugins: event.plugins.length, hookInventory: Object.hasOwn(event, "hooks") };
       },
+      onEvent(event) {
+        profile.observe(event);
+        if (fixture && profile.matches() && event.type === "system" && event.subtype === "init") registerFixture();
+      },
       onStopped() {
         stopped = true;
-        if (fixture) {
+        if (registered) {
           admission.end(fixture.grant.unit);
           store.revoke(fixture.grant.unit);
         }
@@ -160,8 +200,7 @@ async function trial(authorizeFixture) {
     const paths = ["memory_search", "memory_get_source"].map(n => "/api/v1/agent/tools/" + n);
     assert.ok(requests.some(r => r.path === "/api/v1/agent/tools" && r.status === 200));
     const effects = requests.filter(r => r.path !== "/api/v1/agent/tools");
-    const count = (table) => db.prepare("SELECT COUNT(*) AS n FROM " + table).get().n;
-    if (fixture) {
+    if (fixture && !omitVerbs) {
       assert.deepEqual(observedCalls, [paths[0], ...paths]);
       assert.deepEqual(effects, [{ path: paths[0], status: 401 }, { path: "/api/v1/agent/bind", status: 200 },
         ...paths.map(path => ({ path, status: 200 }))]);
@@ -172,10 +211,21 @@ async function trial(authorizeFixture) {
       assert.deepEqual(observedCalls, paths);
       assert.deepEqual(effects, paths.flatMap(path => [{ path, status: 401 }, { path: "/api/v1/agent/bind", status: 403 }]));
       assert.equal(grants.size, 0);
-      for (const table of ["knowledge_enrollments", "knowledge_revisions", "knowledge_read_units", "knowledge_read_debits", "audit_log"])
-        assert.equal(count(table), 0, table);
+      for (const [table, rows] of unusedState) assert.equal(count(table), rows, table);
+      if (!fixture) assert.ok(unusedState.every(([, rows]) => rows === 0));
     }
-    console.log(JSON.stringify({ arm: fixture ? "synthetic-loopback" : "unqualified", init, matchedDirectRelayCalls: observedCalls.length, requests,
+    if (subscriptionFlags) {
+      assert.equal(hookDeliveries, 0, "Unlisted hook received a request");
+      for (const name of ["claude", "profile", "temp"]) {
+        const dir = join(root, name);
+        for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          const bytes = await readFile(join(entry.parentPath, entry.name));
+          assert.ok(!bytes.includes(taskPrompt) && !(fixture && bytes.includes(fixture.quote)), "Task content persisted after exit");
+        }
+      }
+    }
+    console.log(JSON.stringify({ subscriptionFlags, modelInputBytes, arm: omitVerbs ? "changed-builtin" : fixture ? "synthetic-loopback" : "unqualified", init, matchedDirectRelayCalls: observedCalls.length, requests,
       remainingReadUnits: store.view().units.length, readDebits: count("knowledge_read_debits"), auditRows: count("audit_log") }));
   } finally {
     await model?.close();
@@ -194,3 +244,4 @@ async function trial(authorizeFixture) {
 
 await trial(false);
 await trial(true);
+await trial(true, true);

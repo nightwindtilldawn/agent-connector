@@ -12,6 +12,7 @@ import { bindLaunchedClaudeRelay } from "./controlled-launch-reference.mjs";
 import { runInvocations } from "./invocation-driver.mjs";
 import { nativeUseForReceipt } from "./invocation-grader.mjs";
 import { observePeer, samePeerLifetime } from "./observe-peer.mjs";
+import { withholdFirstProposal } from "./proposal-retry.mjs";
 import { startReadWorkbench } from "./read-workbench.mjs";
 import { createTaskCollectionFixture } from "./task-collection-reads.ts";
 import { proposalIds, query, taskIds, taskPropose, taskRead, taskSearch } from "./task-read-script.mjs";
@@ -52,7 +53,7 @@ async function seed(workbench, fixture, projects, root, scope) {
   };
 }
 
-function grade(run, calls, expected, sessionId, enrollment, candidate = null) {
+function grade(run, calls, expected, sessionId, enrollment, candidate = null, withdrawn = false) {
   const sequence = candidate ? proposalIds : taskIds;
   assert.deepEqual(run.modelSteps, [...sequence, "parent-done"]);
   assert.equal(run.modelRequests.rejected + run.modelRequests.unexpectedPath, 0);
@@ -65,7 +66,7 @@ function grade(run, calls, expected, sessionId, enrollment, candidate = null) {
   assert.ok(move.length === 2 && move[0].command === "cd ../project-b" && move[1].isError === false);
   const checks = new Map(candidate ? [
     ["searchA", ["matches", expected.matches]], ["readB", ["source", expected.source]],
-    ["proposeB", ["candidate", { id: candidate.id, status: "candidate" }]], ["proposeInvalid", ["candidate", null]], ["proposeRevoked", ["candidate", null]],
+    ["proposeB", ["candidate", withdrawn ? null : { id: candidate.id, status: "candidate" }]], ["proposeInvalid", ["candidate", null]], ["proposeRevoked", ["candidate", null]],
   ] : [
     ["searchA", ["matches", expected.matches]], ["readA", ["source", expected.source]],
     ["searchB", ["matches", expected.matches]], ["readB", ["source", expected.source]],
@@ -94,7 +95,7 @@ function grade(run, calls, expected, sessionId, enrollment, candidate = null) {
     assert.deepEqual(result.taskPayload, { receipt, ...(value !== null && { authorizedEnrollment: enrollment }), [key]: value });
     assert.equal(member, label !== "missingMember");
     assert.equal(recipient, label !== "missingAudience");
-    assert.equal(revoked, label === "revoked" || label === "proposeRevoked");
+    assert.equal(revoked, !withdrawn && (label === "revoked" || label === "proposeRevoked"));
   }
   assert.equal(checks.size, 0);
 }
@@ -102,11 +103,12 @@ function grade(run, calls, expected, sessionId, enrollment, candidate = null) {
 // Compare the disposable owner's source history, project enrollment and governance before and after the actual calls.
 function ownerState(db) {
   return ["knowledge_revisions", "knowledge_enrollments", "fixture_record_scope", "agent_access_revocations", "agent_project_directions", "agent_pair_approvals"]
-    .map(table => db.prepare("SELECT * FROM " + table + " ORDER BY rowid").all());
+    .map(table => db.prepare("SELECT * FROM " + table + " ORDER BY rowid").all().map(row => ({ ...row })));
 }
 
 export async function trial(root, setStopped, mode = "task-collection") {
-  const proposals = mode === "task-proposals";
+  const retry = mode === "task-proposal-retry";
+  const proposals = mode === "task-proposals" || retry;
   const sessionId = randomUUID();
   const scope = { enrollment: randomUUID(), unit: randomUUID(), audience: randomUUID(), collection: randomUUID(),
     operations: proposals ? ["search", "read", "propose"] : ["search", "read"], expiresAt: Date.now() + 120000 };
@@ -115,6 +117,7 @@ export async function trial(root, setStopped, mode = "task-collection") {
   const audit = new AuditLog(fixture.db);
   const tools = new AgentTools();
   const calls = [];
+  let committedRows, committedInput, afterWithdrawal;
   let harness, reference, approvedRecipient;
   const descriptors = [
     ["memory_search", "matches", { query: { type: "string" } }],
@@ -136,13 +139,25 @@ export async function trial(root, setStopped, mode = "task-collection") {
         const member = !!peer && !!reference && peer.depth === 1 && samePeerLifetime(reference, peer) &&
           call.principal.agent === "claude" && call.principal.sessionId === sessionId;
         const recipient = approvedRecipient === scope.audience && (proposals || n !== 8);
-        const revoked = n === (proposals ? 5 : 9);
+        const revoked = !retry && n === (proposals ? 5 : 9);
         if (revoked) fixture.revoke();
         // The task grant selects the enrolled project even after a real move to B. No cwd is needed for this lookup.
         const context = member && recipient ? { unit: scope.unit, audience: approvedRecipient } : null;
         const value = field === "candidate" ? fixture.propose(context, call.args, call.idempotencyKey) :
           field === "matches" ? fixture.search(context, call.args.query, call.idempotencyKey)
           : fixture.read(context, call.args.revision, call.args.digest, call.idempotencyKey);
+        if (retry) assert.ok(Date.now() < scope.expiresAt, "Withdrawal control must run with an unexpired task grant.");
+        if (retry && field === "candidate" && !committedRows) {
+          assert.ok(value?.id);
+          committedInput = structuredClone(call.args);
+          committedRows = fixture.db.prepare("SELECT * FROM fixture_candidates").all();
+          assert.equal(committedRows.length, 1);
+          assert.equal(committedRows[0].id, value.id);
+          await workbench.post("enrollment", { action: "withdraw", id: scope.enrollment });
+          afterWithdrawal = ownerState(fixture.db);
+        } else if (retry && committedRows && call.idempotencyKey === committedRows[0].request) {
+          assert.deepEqual(call.args, committedInput, "Relay changed the proposal during its same-key retry.");
+        }
         const receipt = "fixture-result:" + randomUUID();
         calls.push({ receipt, member, recipient, revoked, request: call.idempotencyKey });
         audit.record({ kind: "system", component: "fixture-task" }, name, member ? scope.unit : null, value === null ? "unavailable" : "returned");
@@ -153,6 +168,7 @@ export async function trial(root, setStopped, mode = "task-collection") {
   const workbench = await startReadWorkbench(root, fixture.db, projects, tools);
   try {
     await workbench.ready;
+    const withheld = retry ? withholdFirstProposal(workbench.server) : null;
     const expected = await seed(workbench, fixture, projects, root, scope);
     const before = proposals ? ownerState(fixture.db) : null;
     const workspace = join(root, "workspace");
@@ -160,7 +176,7 @@ export async function trial(root, setStopped, mode = "task-collection") {
     const args = ["--client", "claude", "--session-env", "CLAUDE_CODE_SESSION_ID"];
     const peers = [{ name: "observation", file, args, dataDir: join(root, "fixture-engine") }];
     const run = await runInvocations({
-      root, workspace, sessionId, peers, scenario: mode,
+      root, workspace, sessionId, peers, scenario: proposals ? "task-proposals" : mode,
       async onStart(value) {
         setStopped(false);
         harness = value;
@@ -179,10 +195,33 @@ export async function trial(root, setStopped, mode = "task-collection") {
       assert.equal(candidates.length, 1);
       const candidate = candidates[0];
       assert.match(candidate.project, /^[a-f0-9]{64}$/);
-      assert.equal(fixture.db.prepare("SELECT root FROM knowledge_enrollments WHERE id=?").get(candidate.enrollment)?.root, projects.placeUncached(workspace).project.id);
+      const registeredRoot = projects.placeUncached(workspace).project.id;
+      assert.equal(before[1].find(row => row.id === candidate.enrollment).root, registeredRoot);
       assert.deepEqual([candidate.unit, candidate.enrollment, candidate.collection, candidate.audience, candidate.item, candidate.revision,
         candidate.digest, candidate.start, candidate.end, candidate.kind, candidate.status], [scope.unit, scope.enrollment, scope.collection, scope.audience,
         expected.source.source, expected.source.revision, expected.source.digest, 0, 7, "observation", "candidate"]);
+      if (retry) {
+        const first = calls[2];
+        assert.ok(first.member && first.recipient && !first.revoked);
+        assert.deepEqual(withheld(), { receipt: first.receipt, authorizedEnrollment: scope.enrollment, candidate: { id: candidate.id, status: "candidate" } });
+        assert.ok(!run.stream.some(e => e.receipt === first.receipt), "The withheld acknowledgement reached Claude.");
+        assert.equal(calls[3].request, first.request, "The native relay must retry the original request.");
+        assert.equal(new Set(calls.map(c => c.request)).size, calls.length - 1);
+        grade(run, calls.filter(c => c !== first), expected, sessionId, scope.enrollment, candidate, true);
+        assert.deepEqual(candidates, committedRows);
+        assert.deepEqual(ownerState(fixture.db), afterWithdrawal);
+        // Only the owner's explicit withdrawal may change the original governance snapshot.
+        const withdrawn = afterWithdrawal[1].find(row => row.id === scope.enrollment);
+        assert.ok(Number.isSafeInteger(withdrawn.withdrawn_at));
+        const expectedEnrollments = before[1].map(row => row.id === scope.enrollment
+          ? { ...row, root: null, directory_identity: null, withdrawn_at: withdrawn.withdrawn_at }
+          : row);
+        assert.deepEqual(afterWithdrawal, [before[0], expectedEnrollments, ...before.slice(2)]);
+        const operations = fixture.db.prepare("SELECT action, count(*) AS n FROM audit_log WHERE action IN ('propose', 'proposal-denied', 'proposal-replay') GROUP BY action ORDER BY action").all();
+        assert.deepEqual(operations.map(r => [r.action, r.n]), [["proposal-denied", 3], ["propose", 1]]);
+        console.log("Committed 1 synthetic candidate, withheld its acknowledgement, withdrew enrollment and observed the relay retry the original key. The retry and two new requests returned no candidate or scope; the ledger retained exactly the original candidate.");
+        return;
+      }
       grade(run, calls, expected, sessionId, scope.enrollment, candidate);
       assert.deepEqual(ownerState(fixture.db), before, "A proposal changed owner-controlled state.");
       const writes = audit.recent(30).filter(row => row.actor.component === "fixture-task" && row.action === "memory_propose");

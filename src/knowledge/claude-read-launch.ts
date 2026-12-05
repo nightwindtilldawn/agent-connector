@@ -98,8 +98,15 @@ export function readRelayConfig(dataDir: string) {
   };
 }
 
-// This small init check is a necessary observation. The message supplies no proof about managed
-// hooks, relay ancestry, provider credentials, or the set of OS-level network recipients.
+const builtinReadPlugins = ["cc-plugin-agents-md", "cc-plugin-plugin-authoring", "cc-plugin-privacy", "cc-plugin-verbs"];
+const builtinReadAgents = ["claude", "Explore", "general-purpose", "Plan", "statusline-setup"];
+
+function exactNames(observed: unknown, expected: readonly string[]): boolean {
+  return Array.isArray(observed) && observed.length === expected.length && expected.every((name) => observed.includes(name));
+}
+
+// Pinned Windows build only. Match the observed build's bundled implementations and active
+// surfaces; the separate provider, policy, socket and authorization checks still apply.
 export function matchesClaudeReadInit(event: Record<string, unknown>, sessionId: string): boolean {
   const { tools, mcp_servers: servers, plugins } = event;
   return (
@@ -109,14 +116,34 @@ export function matchesClaudeReadInit(event: Record<string, unknown>, sessionId:
     event.claude_code_version === CLAUDE_READ_BUILD &&
     event.model === CLAUDE_READ_MODEL &&
     event.permissionMode === "dontAsk" &&
-    Array.isArray(tools) &&
-    tools.length === nativeReadTools.length &&
-    nativeReadTools.every((name) => tools.includes(name)) &&
+    exactNames(tools, nativeReadTools) &&
+    exactNames(event.skills, []) &&
+    exactNames(event.slash_commands, []) &&
+    exactNames(event.agents, builtinReadAgents) &&
+    exactNames(event.additional_directories, []) &&
     Array.isArray(servers) &&
     servers.length === 1 &&
     servers[0]?.name === readServer &&
     servers[0]?.status === "connected" &&
     Array.isArray(plugins) &&
-    plugins.length === 0
+    plugins.length === builtinReadPlugins.length &&
+    builtinReadPlugins.every((name) => plugins.some((plugin) => plugin?.name === name && plugin.path === "builtin" && plugin.source === name + "@builtin"))
   );
+}
+
+/** Observe the one-task driver's ordered native output. A second init or further system event
+ * requires requalification. Only the measured init sequence is admitted for this narrow profile. */
+export function observeClaudeReadProfile(sessionId: string) {
+  let initialized = false;
+  let invalid = false;
+  return {
+    observe(event: Record<string, unknown>) {
+      if (event.type !== "system") return;
+      // The native CLI emits a UI refresh before reporting the first effective configuration.
+      if (!initialized && event.subtype === "ui_invalidate") return;
+      if (initialized || !matchesClaudeReadInit(event, sessionId)) invalid = true;
+      initialized = true;
+    },
+    matches: () => initialized && !invalid,
+  };
 }

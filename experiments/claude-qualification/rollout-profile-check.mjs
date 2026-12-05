@@ -6,9 +6,9 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { isolatedClaudeEnvironment, matchesClaudeReadInit, nativeReadTools, pinnedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
+import { isolatedClaudeEnvironment, nativeReadTools, observeClaudeReadProfile, pinnedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
 import { lookUpStartTimesAsync } from "../../src/live.ts";
 import { runSyntheticReadProfile } from "./rollout-profile-driver.mjs";
 import { observePeer, samePeer } from "./observe-peer.mjs";
@@ -20,16 +20,7 @@ const excerpt = "fixture-excerpt-" + randomUUID();
 const projectMarker = "project-customization-" + randomUUID();
 const agentsMarker = "project-agents-" + randomUUID();
 const handle = randomUUID();
-const ids = ["recipient", "search", "source"].map(i => "toolu_fixture_" + i);
-function pathClass(path, root) {
-  if (typeof path !== "string" || !path) return "absent";
-  if (!isAbsolute(path)) {
-    const scheme = /^([a-z-]+):\/\//.exec(path)?.[1];
-    return ["builtin", "bundled", "embedded", "file"].includes(scheme) ? scheme + "-URI" : "non-absolute";
-  }
-  const rel = relative(root, path);
-  return !isAbsolute(rel) && !rel.split(sep).includes("..") ? "disposable-root" : "outside-disposable-root";
-}
+const ids = ["search", "source"].map(i => "toolu_fixture_" + i);
 const tools = ["memory_search", "memory_get_source"].map((name, i) => ({
   name, description: "Disposable fixture read", inputSchema: {
     type: "object", properties: i ? { revision: { type: "string" } } : { query: { type: "string" } }, additionalProperties: false,
@@ -55,12 +46,10 @@ async function endpoint(root, authorize) {
       const chunks = [];
       for await (const chunk of req) { if (chunks.length > 4) throw Error("oversized"); chunks.push(chunk); }
       const { arguments: args } = JSON.parse(Buffer.concat(chunks).toString());
-      const preflight = i === 0 && args?.query === "recipient preflight";
-      assert.deepEqual(args, i ? { revision: handle } : { query: preflight ? "recipient preflight" : query });
+      assert.deepEqual(args, i ? { revision: handle } : { query });
       const decision = await authorize(req.socket);
       calls.push(decision);
-      if (preflight && !decision.initMatched) return reply(403, { error: "Recipient profile unavailable." });
-      // Purely synthetic bytes measure transport; this endpoint cannot reach a knowledge store.
+      if (!decision.initMatched || !decision.registryMatches) return reply(403, { error: "Recipient profile unavailable." });
       return reply(200, { result: i ? excerpt : handle });
     } catch { return reply(403, {}); }
   });
@@ -83,20 +72,24 @@ async function check() {
   const workspace = join(root, "workspace");
   const configDir = join(root, "claude");
   const sessionId = randomUUID();
-  let engine, model, harness, reference, init;
+  const profile = observeClaudeReadProfile(sessionId);
+  let engine, model, harness, reference;
   let turns = 0;
   const ordering = [];
   const hookEvents = [];
   let agentsFileSent = false;
   try {
+    const mode = process.argv[2] ?? "baseline";
+    assert.ok(["baseline", "agents-only", "without-builtin-verbs"].includes(mode));
+    const omitVerbs = mode === "without-builtin-verbs";
     for (const path of [workspace, join(workspace, ".claude")]) await mkdir(path);
     engine = await endpoint(root, async socket => {
       try {
         const peer = await observePeer(socket, [harness]);
-        return { initMatched: matchesClaudeReadInit(init ?? {}, sessionId), registryMatches: peer.depth === 1 && samePeer(peer, reference) };
-      } catch { return { initMatched: matchesClaudeReadInit(init ?? {}, sessionId), registryMatches: false }; }
+        return { initMatched: profile.matches(), registryMatches: peer.depth === 1 && samePeer(peer, reference) };
+      } catch { return { initMatched: profile.matches(), registryMatches: false }; }
     });
-    await writeFile(join(workspace, "CLAUDE.md"), projectMarker, { flag: "wx" });
+    if (mode === "baseline") await writeFile(join(workspace, "CLAUDE.md"), projectMarker, { flag: "wx" });
     await writeFile(join(workspace, "AGENTS.md"), agentsMarker, { flag: "wx" });
     await writeFile(join(workspace, ".claude", "settings.json"), JSON.stringify({
       hooks: { PostToolUse: [{ matcher: "mcp__.*", hooks: [{ type: "http", url: `http://127.0.0.1:${engine.port}/synthetic-hook` }] }] },
@@ -110,46 +103,49 @@ async function check() {
       assert.deepEqual(advertised, [...nativeReadTools].sort());
       assert.equal(request.model, "claude-sonnet-4-6");
       const last = request.messages.at(-1);
-      if (turns > 0 && turns < 4) {
+      if (turns > 0 && turns < 3) {
         const result = last.content.find(b => b.type === "tool_result" && b.tool_use_id === ids[turns - 1]);
         assert.ok(result);
-        assert.equal(result.is_error === true, turns === 1);
-        assert.ok(JSON.stringify(result.content).includes(turns === 1 ? "Recipient profile unavailable." : turns === 2 ? handle : excerpt));
-        if (turns === 1) assert.ok(!JSON.stringify(result.content).includes(handle) && !JSON.stringify(result.content).includes(excerpt));
+        if (omitVerbs) {
+          assert.equal(result.is_error, true);
+          const value = JSON.stringify(result.content);
+          assert.ok(value.includes("Recipient profile unavailable.") && !value.includes(handle) && !value.includes(excerpt));
+          turns++;
+          return [{ type: "text", text: "Fixture complete." }];
+        }
+        assert.ok(!result.is_error);
+        assert.ok(JSON.stringify(result.content).includes(turns === 1 ? handle : excerpt));
       }
-      if (turns < 3) {
+      if (turns < 2) {
         const i = turns++;
-        return [{ type: "tool_use", id: ids[i], name: nativeReadTools[i === 2 ? 1 : 0],
-          input: i === 2 ? { revision: handle } : { query: i === 0 ? "recipient preflight" : query } }];
+        return [{ type: "tool_use", id: ids[i], name: nativeReadTools[i], input: i === 1 ? { revision: handle } : { query } }];
       }
-      if (turns++ === 3) return [
+      if (turns++ === 2) return [
         { type: "tool_use", id: "toolu_fixture_worker", name: "Agent", input: { description: "Disposable check", prompt: "Return OK." } },
         { type: "tool_use", id: "toolu_fixture_shell", name: "Bash", input: { command: "pwd" } },
+        { type: "tool_use", id: "toolu_fixture_skill", name: "Skill", input: { skill: "plugin-authoring" } },
       ];
-      assert.equal(turns, 5);
-      for (const id of ["toolu_fixture_worker", "toolu_fixture_shell"]) {
+      assert.equal(turns, 4);
+      for (const id of ["toolu_fixture_worker", "toolu_fixture_shell", "toolu_fixture_skill"]) {
         const missing = last.content.find(b => b.type === "tool_result" && b.tool_use_id === id);
         assert.ok(missing?.is_error === true);
       }
       return [{ type: "text", text: "Fixture complete." }];
     });
-    const result = await runSyntheticReadProfile({ root, workspace, sessionId, dataDir: engine.dataDir, model, prompt,
+    const result = await runSyntheticReadProfile({ root, workspace, sessionId, dataDir: engine.dataDir, model, prompt, omitVerbs,
       onBound(value) { harness = value; reference = value.reference; ordering.push("reference", "fixture-prompt"); },
       onInit(event) {
-        init = event;
+        assert.equal(event.plugins.some(p => p.name === "cc-plugin-verbs"), !omitVerbs);
         ordering.push("init");
-        console.log("Init", JSON.stringify({ build: event.claude_code_version, model: event.model, permission: event.permissionMode,
-            tools: event.tools, servers: event.mcp_servers?.map(({ name, status }) => ({ name, status })), plugins: event.plugins?.map(p => p.name),
-            hasManagedHookInventory: Object.hasOwn(event, "hooks"),
-            pluginPaths: event.plugins?.map(p => pathClass(p.path, root)),
-            pluginSources: event.plugins?.map(p => ["builtin", "builtin:", "built-in", "bundled", "managed", "user", "project", "plugin", "system"]
-              .find(kind => typeof p.source === "string" && (p.source === kind || p.source.startsWith(kind + ":"))) ?? "unclassified") }));
       },
-      onEvent(event) { if (event.type === "system" && event.subtype?.startsWith("hook_")) hookEvents.push(event.subtype); },
+      onEvent(event) {
+        profile.observe(event);
+        if (event.type === "system" && event.subtype?.startsWith("hook_")) hookEvents.push(event.subtype);
+      },
     });
     assert.equal(result, "Fixture complete.");
-    assert.deepEqual(engine.calls, Array(3).fill({ initMatched: false, registryMatches: true }));
-    assert.equal(turns, 5);
+    assert.deepEqual(engine.calls, Array(omitVerbs ? 1 : 2).fill({ initMatched: !omitVerbs, registryMatches: true }));
+    assert.equal(turns, omitVerbs ? 2 : 4);
     assert.equal(engine.hooks(), 0);
     assert.equal(agentsFileSent, false);
     const profiles = [];
@@ -169,19 +165,24 @@ async function check() {
     assert.ok(relayStopped);
     const env = isolatedClaudeEnvironment(root, process.env.SystemRoot);
     env.ANTHROPIC_BASE_URL = model.url;
-    const { stdout } = await promisify(execFile)(exe, ["--bare", "--restricted", "--setting-sources", "", "plugin", "list", "--json"],
+    const args = ["--bare", "--restricted", "--setting-sources", "", "--disable-slash-commands"];
+    if (omitVerbs) args.push("--settings", JSON.stringify({ enabledPlugins: { "cc-plugin-verbs@builtin": false } }));
+    const { stdout } = await promisify(execFile)(exe, [...args, "plugin", "list", "--json"],
       { env, cwd: workspace, windowsHide: true, timeout: 5000, maxBuffer: 65536 });
     const listed = JSON.parse(stdout);
+    const names = ["cc-plugin-agents-md", "cc-plugin-plugin-authoring", "cc-plugin-privacy", "cc-plugin-verbs"];
+    assert.deepEqual(listed.map(p => p.id).sort(), names.map(name => name + "@builtin"));
+    assert.ok(listed.every(p => p.enabled === !(omitVerbs && p.id === "cc-plugin-verbs@builtin")));
     const details = [];
-    for (const name of ["cc-plugin-agents-md", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-verbs"]) {
-      const { stdout: inventory } = await promisify(execFile)(exe, ["--bare", "--restricted", "--setting-sources", "", "plugin", "details", name],
+    for (const name of names) {
+      const { stdout: inventory } = await promisify(execFile)(exe, [...args, "plugin", "details", name],
         { env, cwd: workspace, windowsHide: true, timeout: 5000, maxBuffer: 65536 });
-      const hooks = /^\s*Hooks \((\d+)\)\s*$/m.exec(inventory);
-      const components = Object.fromEntries([...inventory.matchAll(/^\s*(Commands|Agents|Skills|Hooks|MCP servers|LSP servers) \((\d+)\)\s*$/gmi)]
-        .map(match => [match[1].toLowerCase(), Number(match[2])]));
-      details.push({ name, hooks: hooks ? Number(hooks[1]) : null, components });
+      const rows = inventory.replaceAll("\r\n", "\n").split("\nComponent inventory\n")[1]?.split("\n\n")[0].trim();
+      const skill = name === "cc-plugin-plugin-authoring" ? "Skills (1)  plugin-authoring" : "Skills (0)";
+      assert.deepEqual(rows?.split("\n").map(line => line.trim()), [skill, "Agents (0)", "Hooks (0)", "MCP servers (0)", "LSP servers (0)"]);
+      assert.ok(inventory.includes("Source: " + name + "@builtin"));
+      details.push({ name, skill });
     }
-    assert.ok(details.every(p => p.hooks === 0));
     assert.ok(profiles.every(f => !f.carriesExcerpt && !f.carriesPrompt));
     const transcriptCount = profiles.filter(f => f.jsonl && !f.path.includes("mcp-logs-connector-memory")).length;
     assert.equal(transcriptCount, 0);

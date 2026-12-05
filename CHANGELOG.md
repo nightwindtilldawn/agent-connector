@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Added synthetic checks for a subscription-compatible Claude read launch and for relay retries after owner withdrawal. [Subscription qualification](experiments/claude-qualification/subscription-profile.md)
+
 - Staged a default-off Claude read pilot with owner-selected collections, time-limited task grants, durable shared budgets and immediate withdrawal. The workbench and private relay can be exercised against disposable data. The shipped engine has no enabled memory adapter. [Native qualification results](experiments/claude-qualification/rollout-profile.md)
 
 - Added synthetic task-scoped proposals for a bounded observation on an eligible evidence revision. A proposal records its author unit and source audience, uses shared limits and records a candidate without changing verification or governance state. [Native Claude trial](experiments/claude-qualification/native-task-reads.md)

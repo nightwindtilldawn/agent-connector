@@ -1,5 +1,7 @@
 # Claude single-task read profile
 
+The observations below describe the original empty-inventory gate. Subsequent trials qualified the pinned builtins against their effective capabilities and tested a non-bare subscription configuration. [Builtin evidence](bare-builtin-evidence.md) · [Subscription qualification](subscription-profile.md)
+
 **Real-data status: unqualified.** On December 5, 2026 the Windows CLI could search and read disposable markers using only the intended tools. The host had no direct Anthropic API key in the process environment. Effective recipient evidence under a genuine authenticated account is outstanding. The engine has no real-provider launch path here.
 
 ## Reproduce offline

@@ -11,7 +11,7 @@ import { stopHarness } from "./fixture-harness.mjs";
 
 /** onBound and onStopped are synchronous. onBound freezes the OS-observed direct peer before a single fixture prompt.
  * All event recipients are the calling experiment. No conversation output is logged by the driver. */
-export async function runSyntheticReadProfile({ root, workspace, sessionId, dataDir, model, prompt, onBound, onInit, onEvent, onStopped }) {
+export async function runSyntheticReadProfile({ root, workspace, sessionId, dataDir, model, prompt, onBound, onInit, onEvent, onStopped, subscriptionFlags = false, prepareSyntheticConfig, omitVerbs = false }) {
   const temp = await realpath(tmpdir());
   if (await realpath(root) !== root || dirname(root) !== temp || !basename(root).startsWith("ac-rollout-profile-") ||
       await realpath(workspace) !== workspace || dirname(workspace) !== root ||
@@ -26,7 +26,23 @@ export async function runSyntheticReadProfile({ root, workspace, sessionId, data
   const env = isolatedClaudeEnvironment(root, process.env.SystemRoot);
   env.ANTHROPIC_API_KEY = model.token;
   env.ANTHROPIC_BASE_URL = model.url;
-  const child = spawn(exe, claudeReadArgs(sessionId, mcp), { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  const args = claudeReadArgs(sessionId, mcp);
+  const pluginChange = omitVerbs ? { enabledPlugins: { "cc-plugin-verbs@builtin": false } } : {};
+  if (subscriptionFlags) {
+    // Safe mode did not yield a designated relay before the pre-prompt deadline on the pinned build.
+    const bare = args.indexOf("--bare");
+    if (bare < 0) throw Error("Baseline launch changed.");
+    const settings = join(root, "subscription-settings.json");
+    await writeFile(settings, JSON.stringify({
+      ...pluginChange,
+      disableClaudeAiConnectors: true,
+      pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "managed-only" } } },
+    }), { flag: "wx" });
+    args.splice(bare, 1, "--system-prompt-snapshot", "off", "--settings", settings);
+    env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
+    await prepareSyntheticConfig?.(configDir);
+  } else if (omitVerbs) args.unshift("--settings", JSON.stringify(pluginChange));
+  const child = spawn(exe, args, { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
   const stopped = once(child, "close");
   child.stdin.on("error", () => {});
   let active = true;

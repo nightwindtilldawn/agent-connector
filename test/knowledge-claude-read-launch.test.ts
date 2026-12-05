@@ -8,13 +8,13 @@ import {
   isolatedClaudeEnvironment,
   matchesClaudeReadInit,
   nativeReadTools,
+  observeClaudeReadProfile,
   readRelayConfig,
   readServer,
 } from "../src/knowledge/claude-read-launch.ts";
 
-test("candidate init requires one exact peer and tool set, the pinned build, model, session and explicit empty plugin inventory", () => {
-  const session = randomUUID();
-  const init = {
+function bareInit(session: string) {
+  return {
     type: "system",
     subtype: "init",
     session_id: session,
@@ -23,11 +23,35 @@ test("candidate init requires one exact peer and tool set, the pinned build, mod
     claude_code_version: CLAUDE_READ_BUILD,
     tools: [...nativeReadTools].reverse(),
     mcp_servers: [{ name: readServer, status: "connected" }],
-    plugins: [],
+    plugins: ["cc-plugin-privacy", "cc-plugin-verbs", "cc-plugin-agents-md", "cc-plugin-plugin-authoring"].map((name) => ({
+      name,
+      path: "builtin",
+      source: name + "@builtin",
+    })),
+    skills: [],
+    slash_commands: [],
+    agents: ["statusline-setup", "Plan", "claude", "Explore", "general-purpose"],
+    additional_directories: [],
   };
+}
+
+test("bare init requires the pinned build and exact builtin sources, tools, peer, model and effective capabilities", () => {
+  const session = randomUUID();
+  const init = bareInit(session);
   assert.ok(matchesClaudeReadInit(init, session));
   for (const changed of [
     { plugins: undefined },
+    { plugins: [] },
+    { plugins: init.plugins.slice(1) },
+    { plugins: [init.plugins[1], ...init.plugins.slice(1)] },
+    { plugins: [{ ...init.plugins[0], source: "cc-plugin-privacy@different" }, ...init.plugins.slice(1)] },
+    { plugins: [{ ...init.plugins[0], path: "project" }, ...init.plugins.slice(1)] },
+    { skills: ["plugin-authoring"] },
+    { skills: undefined },
+    { slash_commands: ["plugin-authoring"] },
+    { slash_commands: undefined },
+    { agents: [...init.agents, "new-helper"] },
+    { additional_directories: ["other-project"] },
     { plugins: [{ name: "unknown" }] },
     { tools: [...nativeReadTools, "Agent"] },
     { tools: [...nativeReadTools, "Bash"] },
@@ -40,6 +64,32 @@ test("candidate init requires one exact peer and tool set, the pinned build, mod
     { claude_code_version: "different" },
   ])
     assert.equal(matchesClaudeReadInit({ ...init, ...changed }, session), false);
+});
+
+test("a fresh session remains closed until init and cannot regain the match after a change", () => {
+  const session = randomUUID();
+  const init = bareInit(session);
+  for (const change of [
+    init,
+    { type: "system", subtype: "commands_changed", commands: [] },
+    { type: "system", subtype: "hook_started" },
+    { type: "system", subtype: "unrecognized" },
+  ]) {
+    const profile = observeClaudeReadProfile(session);
+    profile.observe({ type: "system", subtype: "ui_invalidate" });
+    assert.equal(profile.matches(), false);
+    profile.observe(init);
+    profile.observe({ type: "assistant", session_id: session });
+    assert.ok(profile.matches());
+    profile.observe(change);
+    assert.equal(profile.matches(), false);
+    profile.observe(init);
+    assert.equal(profile.matches(), false);
+  }
+  const before = observeClaudeReadProfile(session);
+  before.observe({ type: "system", subtype: "hook_started" });
+  before.observe(init);
+  assert.equal(before.matches(), false);
 });
 
 test("candidate builds child argv and environment without inherited owner settings, provider credentials or shells", () => {
