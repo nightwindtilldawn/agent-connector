@@ -95,7 +95,7 @@ evidence.
 
 The first live workbench rollout uses a 90-second dedicated Claude session for owner-initiated reads. The next priorities are Shared Memory in normal working sessions, autonomous source-linked proposals with unverified candidate status, and independent Codex qualification. The live authorization covers the pinned Claude read deployment. [Rollout scope](../experiments/claude-qualification/subscription-profile.md#normal-workbench)
 
-**Next major milestone — limited Claude reads.** Start with one fresh Connector-launched task, one owner-selected collection and one foreground Claude session. The installed CLI and a local scripted provider have exercised synthetic reads and proposals. Complete the authenticated recipient and lifecycle checks on the candidate, independently review it, then seek one owner decision for real-data reads. Proposals, additional workers, Codex memory and the D4 handoff pilot have separate qualification. [Candidate evidence and remaining gates](../experiments/claude-qualification/rollout-profile.md)
+Proposals, additional workers, Codex memory and the D4 handoff pilot each retain their own qualification gates. [Initial Claude qualification evidence](../experiments/claude-qualification/rollout-profile.md)
 
 ## Stage 9: AI Coop
 

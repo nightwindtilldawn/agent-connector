@@ -139,6 +139,8 @@ The final review added three regression checks. Revoking the identified Claude s
 
 ### Pinned desktop and CLI deployment
 
+At activation, the normal desktop trusted the pinned profile. The collection contained zero shared records, with zero units and zero read debits. Activation submitted no real task.
+
 For an owner-approved rollout, the Windows desktop and ordinary CLI read the same owner-local file, `claude-memory-reads.json`, in the engine data directory. The default location is `%LOCALAPPDATA%\agent-connector\claude-memory-reads.json`. An explicit `AGENT_CONNECTOR_DATA` selects another engine directory. Use a regular UTF-8 JSON file without a BOM, with this shape. The path and UUIDs below are examples.
 
 ```json
