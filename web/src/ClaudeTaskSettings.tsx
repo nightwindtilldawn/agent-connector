@@ -101,8 +101,8 @@ export function ClaudeTaskSettings({
     <section className="claude-task">
       <h4>Claude memory task</h4>
       <p>
-        One fresh Claude session can search and read the selected collection for up to {state.taskMs / 1000} seconds.
-        The task prompt and retrieved records can reach Anthropic. Revocation stops subsequent reads. Same-account processes can access local data.
+        One fresh Claude session can search and read the selected collection for up to {state.taskMs / 1000} seconds. The task prompt and retrieved records can
+        reach Anthropic. Revocation stops subsequent reads. Same-account processes can access local data.
       </p>
       {profile !== launchProfile ? (
         <button type="button" disabled={pending} onClick={() => change({ action: "trust" })}>

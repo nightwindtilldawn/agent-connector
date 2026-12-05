@@ -87,7 +87,7 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
   registerClaudeMemoryReads(tools, admission, store);
   const key = randomBytes(24).toString("hex"),
     port = await freePort();
-  const server = startServer({
+  const options = {
     db,
     dataDir,
     webDir: join(root, "web"),
@@ -95,7 +95,6 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
     engine: new Engine(db, []),
     requests: new Requests(),
     integrations,
-    claudeReadPilot: pilot,
     instance: WORKBENCH_INSTANCE,
     workbenchKey: WORKBENCH_KEY,
     messaging: {
@@ -105,10 +104,15 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
       access,
       grants: new Grants(),
       bindLimiter: new BindLimiter(),
-      memoryIntegration: admission.integration(),
       messenger: new Messenger(db, integrations, { projects, access }),
     },
-  });
+  };
+  let starts = 0;
+  const startClaudeReads = () => {
+    starts++;
+    return { claudeReadPilot: pilot, memoryIntegration: admission.integration() };
+  };
+  const server = startServer({ ...options, startClaudeReads });
   t.after(async () => {
     pilot.close();
     finish.resolve("Fixture shutdown");
@@ -120,6 +124,10 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
     rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   });
   await once(server, "listening");
+  const competitor = startServer({ ...options, startClaudeReads });
+  const [bindError] = await once(competitor, "error");
+  assert.equal(bindError.code, "EADDRINUSE");
+  assert.equal(starts, 1, "an engine that loses the port must not replace the active read store");
   const base = "http://127.0.0.1:" + port;
   const control = "/api/v1/knowledge/claude-task";
   const owner = { authorization: APP_BEARER, origin: base };
