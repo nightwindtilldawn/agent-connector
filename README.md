@@ -209,6 +209,10 @@ with `get_replies`: while its turn runs the answer waits for it (**Waiting for p
 is over it goes as a message instead. Each answer arrives one way only. See
 [the pull replies design](docs/pull-replies-design.md).
 
+## Finding project evidence
+
+In **Settings → Knowledge**, enroll a registered project and save an owner submission. Under **Find project evidence**, enter part of an excerpt and select **Search**. Open a match to see its full text, source ID, revision ID, SHA-256 digest and observation time. The lookup uses literal substring matching across current excerpts. ASCII letters match regardless of case; other characters match as entered. Corrections replace older search results, and withdrawal ends access to the enrollment. Agent access remains separately gated.
+
 ## Layout
 
 | Path | What it does |

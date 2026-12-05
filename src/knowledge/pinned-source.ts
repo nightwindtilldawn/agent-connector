@@ -1,4 +1,5 @@
 import type { Db } from "../db.ts";
+import type { ProjectEvidence } from "../api-types.ts";
 import { Projects } from "../messaging/projects.ts";
 import { KnowledgeEnrollment } from "./enrollment.ts";
 
@@ -19,12 +20,10 @@ interface ReadContext {
   workspace: string;
 }
 
-interface PinnedExcerpt {
-  source: string;
-  revision: string;
-  digest: string;
-  observedAt: number;
-  quote: string;
+type PinnedExcerpt = Omit<ProjectEvidence, "version" | "kind" | "provenance">;
+
+export function projectEvidence(source: PinnedExcerpt): ProjectEvidence {
+  return { version: 1, kind: "project-evidence", provenance: "owner-submission", ...source };
 }
 
 export class PinnedSourceReads {
@@ -59,6 +58,6 @@ export class PinnedSourceReads {
           AND NOT EXISTS (SELECT 1 FROM knowledge_revisions next WHERE next.enrollment=r.enrollment AND next.predecessor=r.id)`)
       .get(grant.enrollment, project.id, revision, grant.digest) as PinnedExcerpt | undefined;
     if (!source || !Number.isFinite(grant.expiresAt) || Date.now() >= grant.expiresAt) return null;
-    return { version: 1, kind: "project-evidence", provenance: "owner-submission", ...source };
+    return projectEvidence(source);
   }
 }

@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Owners can search current excerpts in the enrolled project and inspect a result's source, revision, observation time and SHA-256 digest in Knowledge settings.
+
 - Added a [synthetic structured-proposal experiment](docs/stage-8a-structured-proposal.md) for bounded references to owner-pinned excerpts, with separate candidate status, shared limits and retry checks.
 - Measured file access from two Claude MCP relays and their configured result hooks on Windows. Both could read an owner-readable synthetic record outside the workspace. [D1 file-access results](docs/stage-8a-file-boundary.md)
 - Added a synthetic Windows test of two MCP relays in one Claude session and traced which callers, transcripts and hooks received their results. [Qualification report](docs/stage-8a-sibling-relays.md)

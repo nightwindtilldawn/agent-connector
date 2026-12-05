@@ -217,8 +217,8 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return res.json();
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json", ...authHeaders() }, body: JSON.stringify(body) });
+async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json", ...authHeaders() }, body: JSON.stringify(body), signal });
   noteStatus(res.status);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error ?? `${path}: ${res.status}`);
@@ -231,6 +231,8 @@ export const messaging = {
 };
 
 export const api = {
+  searchKnowledge: (enrollment: string, query: string, before: string | null, signal: AbortSignal) =>
+    post<import("../../src/api-types.ts").EvidencePage>("/api/v1/knowledge/search", { enrollment, query, before }, signal),
   knowledgeRecords: (enrollment: string, item?: string, before?: string) =>
     get<import("../../src/api-types.ts").KnowledgePage>(
       "/api/v1/knowledge/records?" + new URLSearchParams({ enrollment, ...(item && { item }), ...(before && { before }) }),

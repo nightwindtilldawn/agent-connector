@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import type { KnowledgeRevision, KnowledgePage } from "../api-types.ts";
+import type { EvidencePage, KnowledgeRevision, KnowledgePage } from "../api-types.ts";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
-import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
+import { EnrollmentError, type KnowledgeEnrollment } from "./enrollment.ts";
+import { projectEvidence } from "./pinned-source.ts";
 
 const uuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const unavailable = () => new EnrollmentError("This project or revision is unavailable. Refresh the view.");
@@ -35,11 +36,30 @@ export class OwnerCuration {
   }
 
   read(enrollment: string, item?: string | null, before?: string | null): KnowledgePage {
+    return this.page(enrollment, item, before);
+  }
+
+  search(request: unknown): EvidencePage {
+    if (!request || typeof request !== "object") throw unavailable();
+    const { enrollment, query, before } = request as Record<string, unknown>;
+    if (!uuid(enrollment) || (before != null && !uuid(before))) throw unavailable();
+    if (typeof query !== "string" || !query.trim() || query.length > 200 || query.includes("\0"))
+      throw new EnrollmentError("Enter 1 to 200 characters to search.");
+    const page = this.page(enrollment, null, before, query.trim());
+    return {
+      rows: page.rows.map((r) => projectEvidence({ source: r.item, revision: r.id, digest: r.digest, observedAt: r.observedAt, quote: r.body })),
+      next: page.next,
+    };
+  }
+
+  private page(enrollment: string, item?: string | null, before?: string | null, query?: string): KnowledgePage {
     if (!uuid(enrollment) || (item != null && !uuid(item)) || (before != null && !uuid(before)) || !this.enrollment.permits(enrollment)) throw unavailable();
     const scope = item ? "r.item = ?" : "NOT EXISTS (SELECT 1 FROM knowledge_revisions s WHERE s.enrollment=r.enrollment AND s.predecessor=r.id)";
     const args = item ? [enrollment, item] : [enrollment];
+    if (query) args.push(query);
     const visible = `FROM knowledge_revisions r WHERE r.enrollment=? AND r.body IS NOT NULL AND ${scope}
-      AND EXISTS (SELECT 1 FROM knowledge_enrollments e WHERE e.id=r.enrollment AND e.withdrawn_at IS NULL)`;
+      AND EXISTS (SELECT 1 FROM knowledge_enrollments e WHERE e.id=r.enrollment AND e.withdrawn_at IS NULL)
+      ${query ? "AND instr(lower(r.body), lower(?)) > 0" : ""}`;
     this.db.exec("BEGIN");
     try {
       let position: number | null = null;

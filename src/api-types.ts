@@ -12,6 +12,22 @@ export interface KnowledgePage {
   next: string | null;
 }
 
+export interface ProjectEvidence {
+  version: 1;
+  kind: "project-evidence";
+  provenance: "owner-submission";
+  source: string;
+  revision: string;
+  digest: string;
+  observedAt: number;
+  quote: string;
+}
+
+export interface EvidencePage {
+  rows: ProjectEvidence[];
+  next: string | null;
+}
+
 /** The immutable version of a source submitted explicitly by the workbench owner. */
 export interface KnowledgeRevision {
   id: string;
