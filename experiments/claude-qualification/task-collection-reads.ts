@@ -5,6 +5,7 @@ import { openDb } from "../../src/db.ts";
 import { KnowledgeEnrollment } from "../../src/knowledge/enrollment.ts";
 import { projectEvidence } from "../../src/knowledge/pinned-source.ts";
 import { createTaskReadAccounting } from "./task-read-accounting.ts";
+import { createObservationWriter } from "./observation-writer.ts";
 
 interface TaskScope {
   unit: string;
@@ -12,7 +13,7 @@ interface TaskScope {
   collection: string;
   audience: string;
   expiresAt: number;
-  operations: readonly ("search" | "read")[];
+  operations: readonly ("search" | "read" | "propose")[];
 }
 
 // Supplied by the synthetic coordinator. This fixture does not authenticate a relay.
@@ -26,6 +27,7 @@ export function createTaskCollectionFixture(initial: TaskScope, limits?: Paramet
   const db = openDb(":memory:");
   const enrollment = new KnowledgeEnrollment(db);
   const accounting = createTaskReadAccounting(db, limits);
+  const write = createObservationWriter(db);
   const issued = new Set<string>();
   db.exec(`CREATE TABLE fixture_record_scope (
     enrollment TEXT NOT NULL, item TEXT NOT NULL, collection TEXT NOT NULL, audience TEXT NOT NULL,
@@ -48,10 +50,14 @@ export function createTaskCollectionFixture(initial: TaskScope, limits?: Paramet
     const grant = { ...scope, expiresAt, operations: new Set(scope.operations) };
     const scopeArgs = [grant.enrollment, grant.collection, grant.audience];
     let revoked = false;
-    function permits(caller: Observation | null, operation: "search" | "read") {
+    function permits(caller: Observation | null, operation: TaskScope["operations"][number]) {
       if (Date.now() >= grant.expiresAt) revoked = true;
       return !!caller && !!grant.unit && caller.unit === grant.unit && !!grant.audience && caller.audience === grant.audience &&
         !revoked && !!grant.collection && grant.operations.has(operation) && enrollment.permits(grant.enrollment);
+    }
+    function source(revision: string, digest: string) {
+      const row = exact.get(...scopeArgs, revision, digest) as Parameters<typeof projectEvidence>[0] | undefined;
+      return row ? projectEvidence(row) : null;
     }
     function disclose<T extends object | null>(
       caller: Observation | null, operation: "search" | "read", request: string, args: string[], select: () => T,
@@ -72,9 +78,15 @@ export function createTaskCollectionFixture(initial: TaskScope, limits?: Paramet
       },
       read(caller: Observation | null, revision: string, digest: string, request: string = randomUUID()) {
         if (typeof revision !== "string" || typeof digest !== "string") return null;
-        return disclose(caller, "read", request, [revision, digest], () => {
-          const row = exact.get(...scopeArgs, revision, digest) as Parameters<typeof projectEvidence>[0] | undefined;
-          return row ? projectEvidence(row) : null;
+        return disclose(caller, "read", request, [revision, digest], () => source(revision, digest));
+      },
+      propose(caller: Observation | null, input: unknown, request: string) {
+        const unit = caller?.unit === grant.unit && caller.audience === grant.audience ? grant.unit : null;
+        return write(unit, request, input, finding => {
+          if (!permits(caller, "propose")) return null;
+          const evidence = source(finding.revision, finding.digest);
+          const project = root.get(grant.enrollment)?.root;
+          return evidence && typeof project === "string" ? { project, evidence, enrollment: grant.enrollment, collection: grant.collection, audience: grant.audience } : null;
         });
       },
     };
