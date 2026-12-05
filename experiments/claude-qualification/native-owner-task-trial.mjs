@@ -11,7 +11,8 @@ import { ClaudeMemoryAdmission } from "../../src/knowledge/claude-admission.ts";
 import { observePeer, samePeerLifetime } from "../../src/knowledge/claude-peer.ts";
 import { nativeReadTools } from "../../src/knowledge/claude-read-launch.ts";
 import { ClaudeReadPilot, registerClaudeMemoryReads } from "../../src/knowledge/claude-read-pilot.ts";
-import { CLAUDE_READ_BOOTSTRAP, createLoopbackClaudeTaskLauncher } from "../../src/knowledge/claude-task-launcher.ts";
+import { CLAUDE_READ_BOOTSTRAP, createLoopbackClaudeTaskLauncher, createSubscriptionFixtureTaskLauncher, GENERATED_OWNER_READ } from "../../src/knowledge/claude-task-launcher.ts";
+import { SmokeRefusal } from "../../src/knowledge/claude-subscription.ts";
 import { ClaudeTaskReads } from "../../src/knowledge/task-reads.ts";
 import { lookUpStartTimesAsync } from "../../src/live.ts";
 import { AgentAccess } from "../../src/messaging/access.ts";
@@ -83,13 +84,14 @@ function script(state, request, a, b, activeUnits) {
   return text(a.quote);
 }
 
-export async function trial(root, dataDir, setStopped) {
+export async function trial(root, dataDir, setStopped, subscription = false) {
   const db = openDb(join(dataDir, "fixture.sqlite"));
   const a = record("amber"), b = record("violet");
-  const store = new ClaudeTaskReads(db);
+  const capacity = { callsPerMinute: 2, items: 2, bytes: 4096 };
+  const store = new ClaudeTaskReads(db, subscription ? { unit: capacity, project: capacity } : undefined);
   const access = new AgentAccess(db);
   const effectScope = new AsyncLocalStorage();
-  let state, model, server, pilot, post;
+  let state, model, server, pilot, post, preflightRefusal;
   // Mark the shipping tool's effect check without substituting a grant, principal or OS identity.
   class ObservedAdmission extends ClaudeMemoryAdmission {
     atEffect(call, ...callbacks) {
@@ -103,6 +105,7 @@ export async function trial(root, dataDir, setStopped) {
     assert.ok(samePeerLifetime(state.peer, peer), "Task relay lifetime changed.");
     const operation = effectScope.getStore();
     if (operation) state.effects.push(operation);
+    if (subscription && operation && !state.unit) state.unit = store.view().units[0]?.unit;
     if (operation === "read" && state.race && state.positiveRead && !state.revoked) {
       // The call passed grant dispatch and finished its real socket lookup. Hold only the return
       // from this lookup until the owner has revoked the task; the shipping code checks again.
@@ -119,10 +122,17 @@ export async function trial(root, dataDir, setStopped) {
     return peer;
   } });
   try {
-    model = await startScriptedModel(false, false, undefined, undefined, request => script(state, request, a, b, store.view().units));
-    const profile = hash("synthetic native owner task / " + model.url);
-    const launch = createLoopbackClaudeTaskLauncher({ root, dataDir, modelUrl: model.url, modelToken: model.token, profile, admission });
-    pilot = new ClaudeReadPilot(db, store, profile, launch);
+    if (!subscription) model = await startScriptedModel(false, false, undefined, undefined, request => script(state, request, a, b, store.view().units));
+    const profile = hash("synthetic native owner task / " + (subscription ? "dedicated-personal-subscription" : model.url));
+    const host = { root, dataDir, profile, admission };
+    const launch = subscription ? createSubscriptionFixtureTaskLauncher(host) :
+      createLoopbackClaudeTaskLauncher({ ...host, modelUrl: model.url, modelToken: model.token });
+    pilot = new ClaudeReadPilot(db, store, profile, async task => {
+      try { return await launch(task); } catch (err) {
+        if (err instanceof SmokeRefusal) preflightRefusal = err;
+        throw err;
+      }
+    });
     const tools = new AgentTools(), integrations = new Integrations(), projects = new Projects(db);
     registerClaudeMemoryReads(tools, admission, store);
     const port = await freePort(), workbenchKey = randomBytes(24).toString("hex"), instance = randomBytes(16).toString("hex");
@@ -136,7 +146,7 @@ export async function trial(root, dataDir, setStopped) {
     const base = "http://127.0.0.1:" + port;
     const headers = { "content-type": "application/json", origin: base, authorization: "Bearer " + appBearer(workbenchKey, { instance, pid: process.pid }) };
     const owner = async (path, body) => {
-      const response = await fetch(base + path, { headers, method: body ? "POST" : "GET", body: body && JSON.stringify(body), signal: AbortSignal.timeout(90000) });
+      const response = await fetch(base + path, { headers, method: body ? "POST" : "GET", body: body && JSON.stringify(body), signal: AbortSignal.timeout(subscription ? 150000 : 90000) });
       return { status: response.status, body: await response.json() };
     };
     post = async (path, body) => { const response = await owner(path, body); assert.equal(response.status, 200); return response.body; };
@@ -157,13 +167,14 @@ export async function trial(root, dataDir, setStopped) {
     assert.equal(db.prepare("SELECT body FROM knowledge_revisions WHERE enrollment=? AND id=?").get(b.enrollment, b.revision).body, b.quote);
     const configured = await view(), reports = [];
     let previous;
-    for (const race of [false, true]) {
-      state = { race, turn: 0, effects: [], prompt: "Complete generated task " + randomUUID(),
+    for (const race of subscription ? [false] : [false, true]) {
+      state = { race, turn: 0, effects: [], prompt: subscription ? GENERATED_OWNER_READ : "Complete generated task " + randomUUID(),
         ids: Array.from({ length: 3 }, () => "toolu_fixture_" + randomUUID().replaceAll("-", "")) };
       setStopped(false);
       const reply = await owner(control, { action: "run", enrollment: a.enrollment, collection: configured.collection.id, epoch: configured.epoch, prompt: state.prompt });
       // The adapter removes each task directory only after it has confirmed native shutdown.
       if (!(await readdir(root)).some(name => name.startsWith("task-"))) setStopped(true);
+      if (preflightRefusal) throw preflightRefusal;
       assert.ok(state.peer, `No native peer after ${state.turn} model requests (HTTP ${reply.status}).`);
       const { harnessPid, harnessStart, relayPid, relayStart } = state.peer;
       const live = await lookUpStartTimesAsync([harnessPid, relayPid]);
@@ -175,10 +186,12 @@ export async function trial(root, dataDir, setStopped) {
         assert.notEqual(previous.relayStart, relayStart);
       }
       previous = state.peer;
-      assert.ok(!model.failure(), "Script did not complete: " + (model.failure() ?? ""));
-      assert.ok(state.positiveRead);
+      if (!subscription) {
+        assert.ok(!model.failure(), "Script did not complete: " + (model.failure() ?? ""));
+        assert.ok(state.positiveRead);
+        assert.equal(state.turn, race ? 5 : 4);
+      }
       assert.deepEqual(state.effects, race ? ["search", "read", "read"] : ["search", "read"]);
-      assert.equal(state.turn, race ? 5 : 4);
       const usage = db.prepare("SELECT * FROM knowledge_read_debits WHERE unit=? ORDER BY rowid").all(state.unit);
       assert.equal(usage.length, 2);
       const audit = new AuditLog(db).recent(100).reverse();
@@ -199,10 +212,11 @@ export async function trial(root, dataDir, setStopped) {
       const after = await view();
       assert.equal(after.active, null);
       assert.deepEqual(after.units, []);
-      reports.push({ race, ownerStatus: reply.status, modelRequests: state.turn, effectChecks: state.effects, debits: usage.length, audit: taskAudit.map(row => row.outcome) });
+      reports.push({ race, ownerStatus: reply.status, ...(!subscription && { modelRequests: state.turn }), effectChecks: state.effects, debits: usage.length, audit: taskAudit.map(row => row.outcome) });
     }
-    assert.equal(model.requests.rejected + model.requests.unexpectedPath + model.requests.countTokens, 0);
-    console.log(JSON.stringify({ generatedOnly: true, provider: "scripted loopback", withheldEnrollmentB: true, runs: reports }, null, 2));
+    if (!subscription) assert.equal(model.requests.rejected + model.requests.unexpectedPath + model.requests.countTokens, 0);
+    console.log(JSON.stringify({ generatedOnly: true, provider: subscription ? "dedicated personal subscription" : "scripted loopback",
+      ...(!subscription && { withheldEnrollmentB: true }), selectedQuoteReturned: true, activeUnitsAfterExit: 0, runs: reports }, null, 2));
   } finally {
     pilot?.close();
     if (server?.listening) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { readServerFile } from "../../app/engine.mjs";
 import { lookUpStartTimesAsync } from "../live.ts";
 import { canonicalPath } from "../messaging/projects.ts";
@@ -21,8 +22,17 @@ import {
   restrictedReadSettings,
 } from "./claude-read-launch.ts";
 import type { ClaudeReadTask } from "./claude-read-pilot.ts";
+import {
+  dedicatedConfigDir,
+  personalSubscriptionInit,
+  requirePersonalSubscription,
+  subscriptionLimitAllowsTask,
+  subscriptionReadSettings,
+} from "./claude-subscription.ts";
 
 export const CLAUDE_READ_BOOTSTRAP = "Reply with exactly READY. Do not use any tools.";
+export const GENERATED_OWNER_READ =
+  "Search once for 'generated measurement', read the first returned revision and digest once, then reply with only its complete quote.";
 const refused = () => Error("Claude task launch unavailable.");
 
 // Two user turns in one owned process. Only the fixed bootstrap can be sent before
@@ -30,12 +40,14 @@ const refused = () => Error("Claude task launch unavailable.");
 export class ClaudeTaskTurns {
   private readonly session: string;
   private readonly cwd: string;
+  private readonly recipient: "loopback" | "subscription";
   private initialized = false;
   private phase: "bootstrap" | "await-owner-init" | "owner" | "done" | "closed" = "bootstrap";
 
-  constructor(session: string, cwd: string) {
+  constructor(session: string, cwd: string, recipient: "loopback" | "subscription" = "loopback") {
     this.session = session;
     this.cwd = cwd;
+    this.recipient = recipient;
   }
 
   close() {
@@ -52,13 +64,18 @@ export class ClaudeTaskTurns {
       throw refused();
     };
     if (event.session_id !== this.session || event.parent_tool_use_id != null) return fail();
+    if (this.recipient === "subscription" && event.type === "rate_limit_event") {
+      if (!subscriptionLimitAllowsTask(event.rate_limit_info)) return fail();
+      return;
+    }
     if (event.type === "system") {
       if (!this.initialized && event.subtype === "ui_invalidate") return;
+      const recipientMatches =
+        this.recipient === "subscription" ? personalSubscriptionInit(event) : event.apiKeySource === "ANTHROPIC_API_KEY" && event.served_by_anthropic === false;
       if (
         (this.initialized && this.phase !== "await-owner-init") ||
         !matchesClaudeReadInit(event, this.session) ||
-        event.apiKeySource !== "ANTHROPIC_API_KEY" ||
-        event.served_by_anthropic !== false ||
+        !recipientMatches ||
         canonicalPath(event.cwd) !== this.cwd ||
         canonicalPath(event.original_cwd) !== this.cwd
       )
@@ -97,34 +114,44 @@ export class ClaudeTaskTurns {
   }
 }
 
-interface LoopbackHost {
+interface FixtureHost {
   root: string;
   dataDir: string;
-  modelUrl: string;
-  modelToken: string;
   profile: string;
   admission: ClaudeMemoryAdmission;
 }
 
-/** Host dependency for ClaudeReadPilot. The only supported deployment here is a disposable
- * loopback provider and in-process synthetic engine. The normal engine does not instantiate it. */
-export function createLoopbackClaudeTaskLauncher(host: LoopbackHost): (task: ClaudeReadTask) => Promise<string> {
-  // Copy the trusted deployment intent. No address, path, argv or grant comes from tool arguments.
-  const { root, dataDir, modelUrl, modelToken, profile, admission } = host;
+/** Both launchers are limited to a disposable fixture and an in-process engine. */
+export function createLoopbackClaudeTaskLauncher(host: FixtureHost & { modelUrl: string; modelToken: string }): (task: ClaudeReadTask) => Promise<string> {
+  const { modelUrl, modelToken } = host;
   if (
-    !/^[a-f0-9]{64}$/.test(profile) ||
     !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(modelUrl) ||
     new URL(modelUrl).origin !== modelUrl ||
     !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(modelToken)
   )
     throw refused();
+  return createFixtureTaskLauncher(host, { modelUrl, modelToken });
+}
 
-  return async (task) => {
+export function createSubscriptionFixtureTaskLauncher(host: FixtureHost): (task: ClaudeReadTask) => Promise<string> {
+  if (
+    process.argv.length !== 3 ||
+    process.argv[1] !== fileURLToPath(new URL("../../experiments/claude-qualification/native-owner-task-check.mjs", import.meta.url)) ||
+    process.argv[2] !== "--run-subscription-owner-task"
+  )
+    throw refused();
+  return createFixtureTaskLauncher(host, "subscription");
+}
+
+function createFixtureTaskLauncher({ root, dataDir, profile, admission }: FixtureHost, recipient: { modelUrl: string; modelToken: string } | "subscription") {
+  if (!/^[a-f0-9]{64}$/.test(profile)) throw refused();
+  return async (task: ClaudeReadTask) => {
     const temp = await realpath(tmpdir());
     if (
       task.signal.aborted ||
       Date.now() >= task.expiresAt ||
       task.profile !== profile ||
+      (recipient === "subscription" && task.prompt !== GENERATED_OWNER_READ) ||
       (await realpath(root)) !== root ||
       dirname(root) !== temp ||
       !basename(root).startsWith("ac-pilot-native-") ||
@@ -135,6 +162,7 @@ export function createLoopbackClaudeTaskLauncher(host: LoopbackHost): (task: Cla
       readServerFile(dataDir)?.pid !== process.pid
     )
       throw refused();
+    const subscriptionDir = recipient === "subscription" ? await dedicatedConfigDir() : undefined;
     const exe = await pinnedClaudeExecutable();
     const dir = await mkdtemp(join(root, "task-"));
     const workspace = join(dir, "workspace");
@@ -169,26 +197,32 @@ export function createLoopbackClaudeTaskLauncher(host: LoopbackHost): (task: Cla
       for (const sub of ["workspace", "profile", "temp", "claude"]) await mkdir(join(dir, sub));
       const cwd = canonicalPath(workspace);
       if (!cwd) throw refused();
-      turns = new ClaudeTaskTurns(sessionId, cwd);
+      turns = new ClaudeTaskTurns(sessionId, cwd, recipient === "subscription" ? "subscription" : "loopback");
       const mcp = join(dir, "mcp.json");
       await writeFile(mcp, JSON.stringify(readRelayConfig(dataDir)), { flag: "wx" });
       const settings = join(dir, "settings.json");
-      await writeFile(settings, JSON.stringify(restrictedReadSettings()), { flag: "wx" });
+      await writeFile(settings, JSON.stringify(recipient === "subscription" ? subscriptionReadSettings(true) : restrictedReadSettings()), { flag: "wx" });
       const env = isolatedClaudeEnvironment(dir, process.env.SystemRoot!);
       env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
-      env.ANTHROPIC_BASE_URL = modelUrl;
-      env.ANTHROPIC_API_KEY = modelToken;
+      const configDir = subscriptionDir ?? join(dir, "claude");
+      if (recipient === "subscription") {
+        env.CLAUDE_CONFIG_DIR = configDir;
+        await requirePersonalSubscription(exe, env, workspace);
+      } else {
+        env.ANTHROPIC_BASE_URL = recipient.modelUrl;
+        env.ANTHROPIC_API_KEY = recipient.modelToken;
+      }
       const args = claudeReadArgs(sessionId, mcp, settings);
+      if (recipient === "subscription") args[args.indexOf("--max-turns") + 1] = "4";
       if (invalid || task.signal.aborted || Date.now() >= task.expiresAt) throw refused();
       const proc = spawn(exe, args, { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
       child = proc;
       stopped = new Promise((resolve) => proc.once("close", resolve));
       proc.stdin.on("error", () => {});
-      deadline = setTimeout(cancel, Math.min(task.expiresAt - Date.now(), 120000));
+      deadline = setTimeout(cancel, Math.min(task.expiresAt - Date.now(), recipient === "subscription" ? 90000 : 120000));
       await once(proc, "spawn");
       const start = (await lookUpStartTimesAsync([proc.pid!]))?.get(proc.pid!)?.start;
       if (!start || invalid) throw refused();
-      const configDir = join(dir, "claude");
       reference = await bindLaunchedClaudeRelay(
         { pid: proc.pid!, configDir },
         { sessionId, workspace, harnessStart: start, relayFile: readRelay, relayArgs: readRelayArgs, peers: [{ file: readRelay, args: readRelayArgs }] },

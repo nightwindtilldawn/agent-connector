@@ -87,3 +87,23 @@ test("revoking a ready task immediately suppresses later events and its buffered
   assert.equal(turns.admitted, false);
   assert.throws(() => turns.receive({ ...result, result: "must be discarded" }));
 });
+
+test("both subscription turns require personal subscription auth and the full native capability profile", windows, () => {
+  const { init, result, session } = events();
+  const account = { ...init, apiKeySource: "none", served_by_anthropic: true };
+  for (const change of [init, { ...account, served_by_anthropic: false }, { ...account, plugins: [] }]) {
+    const turns = new ClaudeTaskTurns(session, init.cwd, "subscription");
+    turns.receive(account);
+    assert.equal(turns.receive(result), "send-owner");
+    assert.throws(() => turns.receive(change));
+    assert.equal(turns.admitted, false);
+  }
+  const turns = new ClaudeTaskTurns(session, init.cwd, "subscription");
+  turns.receive({ ...account, served_by_anthropic: undefined });
+  assert.equal(turns.receive(result), "send-owner");
+  assert.equal(turns.receive(account), "register");
+  turns.receive({ type: "rate_limit_event", session_id: session, rate_limit_info: { status: "allowed" } });
+  assert.ok(turns.admitted);
+  assert.throws(() => turns.receive({ type: "rate_limit_event", session_id: session, rate_limit_info: { status: "allowed_warning", overageEnabled: true } }));
+  assert.equal(turns.admitted, false);
+});
