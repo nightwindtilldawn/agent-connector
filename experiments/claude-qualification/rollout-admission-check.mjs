@@ -1,4 +1,4 @@
-// Two disposable runs through the real private relay and Agent API. Neither accepts external inputs.
+// Disposable runs through the real private relay and Agent API. The default executable stays offline.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -22,16 +22,17 @@ import { AgentTools } from "../../src/messaging/agent-tools.ts";
 import { BindLimiter, Grants } from "../../src/messaging/grants.ts";
 import { Integrations } from "../../src/messaging/integration.ts";
 import { Projects } from "../../src/messaging/projects.ts";
-import { runSyntheticReadProfile } from "./rollout-profile-driver.mjs";
+import { runSubscriptionSmokeRead, runSyntheticReadProfile } from "./rollout-profile-driver.mjs";
 import { startScriptedModel } from "./scripted-model.mjs";
 
 // Independent fixture authorization for a single generated source and disposable loopback recipient.
 // The complete production recipient decision is outside these local profile measurements.
 function syntheticCollection(db, store, workspace, modelUrl) {
-  assert.match(modelUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const genuine = modelUrl === "native-personal-subscription";
+  if (!genuine) assert.match(modelUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
   const project = new Projects(db).register(workspace);
   assert.ok(project.ok);
-  const profile = createHash("sha256").update("synthetic-loopback-only:" + modelUrl).digest("hex");
+  const profile = createHash("sha256").update("synthetic-qualification:" + modelUrl).digest("hex");
   const enrollment = randomUUID(), audience = randomUUID(), revision = randomUUID(), unit = randomUUID();
   const owner = new KnowledgeEnrollment(db);
   owner.change({ action: "enroll", id: enrollment, root: project.root });
@@ -44,8 +45,8 @@ function syntheticCollection(db, store, workspace, modelUrl) {
     grant: { unit, enrollment, audience, profile, epoch, collection: collection.id, operations: ["search", "read"] } };
 }
 
-async function trial(authorizeFixture, omitVerbs = false) {
-  const subscriptionFlags = process.argv.includes("--subscription-profile");
+async function trial(authorizeFixture, omitVerbs = false, genuine = false) {
+  const subscriptionFlags = !genuine && process.argv.includes("--subscription-profile");
   const projectCanary = "local-instructions-" + randomUUID();
   const profileCanary = "user-instructions-" + randomUUID();
   const taskPrompt = "Run the two disposable read checks " + randomUUID();
@@ -63,7 +64,8 @@ async function trial(authorizeFixture, omitVerbs = false) {
     const admission = new ClaudeMemoryAdmission(access);
     const grants = new Grants();
     const tools = new AgentTools();
-    const store = new ClaudeTaskReads(db);
+    const smokeCapacity = { callsPerMinute: 2, items: 2, bytes: 4096 };
+    const store = new ClaudeTaskReads(db, genuine ? { unit: smokeCapacity, project: smokeCapacity } : undefined);
     registerClaudeMemoryReads(tools, admission, store);
     const key = ensureAgentKey(dataDir);
     const requests = [];
@@ -121,7 +123,7 @@ async function trial(authorizeFixture, omitVerbs = false) {
     const ids = ["toolu_private_search", "toolu_private_source"];
     const inputs = [{ query: "disposable fixture" }, { revision: randomUUID(), digest: "a".repeat(64) }];
     let modelInputBytes = 0;
-    model = await startScriptedModel(false, false, undefined, undefined, (request) => {
+    if (!genuine) model = await startScriptedModel(false, false, undefined, undefined, (request) => {
       const payload = JSON.stringify(request);
       assert.ok(!payload.includes(projectCanary) && !payload.includes(profileCanary), "Unexpected source in the model context");
       modelInputBytes += Buffer.byteLength(payload);
@@ -153,20 +155,21 @@ async function trial(authorizeFixture, omitVerbs = false) {
       const i = turn++;
       return [{ type: "tool_use", id: ids[i], name: nativeReadTools[i], input: inputs[i] }];
     });
-    if (authorizeFixture) fixture = syntheticCollection(db, store, workspace, model.url);
+    if (authorizeFixture) fixture = syntheticCollection(db, store, workspace, genuine ? "native-personal-subscription" : model.url);
     const count = table => db.prepare("SELECT COUNT(*) AS n FROM " + table).get().n;
     const unusedState = ["knowledge_enrollments", "knowledge_revisions", "knowledge_read_units", "knowledge_read_debits", "audit_log"]
       .map(table => [table, count(table)]);
     const sessionId = randomUUID();
     const profile = observeClaudeReadProfile(sessionId);
-    const launchedAt = Date.now(), expiresAt = launchedAt + 60_000;
+    const launchedAt = Date.now(), expiresAt = launchedAt + (genuine ? 120_000 : 60_000);
     function registerFixture() {
       const live = () => bound.live() && profile.matches();
       admission.register({ ...fixture.grant, configDir: bound.configDir, reference: bound.reference, live, launchedAt, expiresAt });
       registered = true;
       store.grant({ ...fixture.grant, launchedAt, expiresAt });
     }
-    const answer = await runSyntheticReadProfile({
+    const launch = genuine ? runSubscriptionSmokeRead : runSyntheticReadProfile;
+    const answer = await launch({
       subscriptionFlags, omitVerbs,
       prepareSyntheticConfig: async configDir => {
         await writeFile(join(configDir, "CLAUDE.md"), profileCanary);
@@ -184,6 +187,8 @@ async function trial(authorizeFixture, omitVerbs = false) {
       },
       onEvent(event) {
         profile.observe(event);
+        if (genuine && event.type === "system" && !(event.subtype === "ui_invalidate" && !init) && !profile.matches())
+          throw Error("Native capability or retry event ended the smoke run.");
         if (fixture && profile.matches() && event.type === "system" && event.subtype === "init") registerFixture();
       },
       onStopped() {
@@ -194,8 +199,12 @@ async function trial(authorizeFixture, omitVerbs = false) {
         }
       },
     });
-    assert.equal(answer, "Fixture complete.");
-    assert.equal(turn, 3);
+    if (genuine) {
+      if (answer.trim() !== fixture.quote) throw Error("Missing proof of generated source retrieval.");
+    } else {
+      assert.equal(answer, "Fixture complete.");
+      assert.equal(turn, 3);
+    }
     assert.ok(init && stopped && !bound.live());
     const paths = ["memory_search", "memory_get_source"].map(n => "/api/v1/agent/tools/" + n);
     assert.ok(requests.some(r => r.path === "/api/v1/agent/tools" && r.status === 200));
@@ -225,6 +234,8 @@ async function trial(authorizeFixture, omitVerbs = false) {
         }
       }
     }
+    if (genuine) return { provider: "first-party personal subscription", nativeInitMatched: true, generatedQuoteReturned: true,
+      readDebits: count("knowledge_read_debits"), activeUnitsAfterExit: store.view().units.length };
     console.log(JSON.stringify({ subscriptionFlags, modelInputBytes, arm: omitVerbs ? "changed-builtin" : fixture ? "synthetic-loopback" : "unqualified", init, matchedDirectRelayCalls: observedCalls.length, requests,
       remainingReadUnits: store.view().units.length, readDebits: count("knowledge_read_debits"), auditRows: count("audit_log") }));
   } finally {
@@ -242,6 +253,11 @@ async function trial(authorizeFixture, omitVerbs = false) {
   }
 }
 
-await trial(false);
-await trial(true);
-await trial(true, true);
+/** Called only by subscription-smoke.mjs after its explicit opt-in. */
+export const runGeneratedSubscriptionSmoke = () => trial(true, false, true);
+
+if (import.meta.main) {
+  await trial(false);
+  await trial(true);
+  await trial(true, true);
+}
