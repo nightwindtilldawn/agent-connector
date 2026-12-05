@@ -65,13 +65,14 @@ function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allow
 /** Perform one scripted parent/child run against a fixed local tool with synthetic input. */
 export async function runInvocations({ root, workspace, sessionId, peers, onStart, onStopped,
   scenario = "invocations", observeHook = scenario === "invocations", observeResults = false, returnChildCanary = false,
-  fileBoundaryPort, pinnedRevision, allowProjectB = true }) {
+  fileBoundaryPort, pinnedRevision, allowProjectB = true, settingsProjectB = false }) {
   const siblings = scenario === "siblings";
   const worktree = scenario === "workspace-worktree";
   const nested = scenario === "workspace-nested";
   const workspaceChange = scenario === "workspace-change" || nested || worktree;
   const allowedCommands = worktree ? [workspacePwd] : workspaceCommands(nested);
   if (!siblings && !workspaceChange && scenario !== "invocations") throw Error("Unknown invocation scenario.");
+  if (settingsProjectB && (scenario !== "workspace-change" || allowProjectB)) throw Error("Expected settings-only sibling directory.");
   const expectedPeers = siblings ? ["observation", "sibling"] : ["observation"];
   if (peers.length !== expectedPeers.length || !expectedPeers.every(name => peers.some(p => p.name === name))) throw Error("Unexpected fixture peers.");
   if ((observeResults || returnChildCanary) && !siblings) throw Error("Result observation requires the sibling fixture.");
@@ -99,6 +100,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   const settings = join(root, "observation-settings.json");
   const hook = { type: "command", command: process.execPath, args: [fileURLToPath(new URL("./invocation-hook.mjs", import.meta.url)), join(root, "receipts")] };
   const fixtureSettings = observeHook ? { hooks: { PreToolUse: [{ matcher: sample, hooks: [hook] }] } } : {};
+  if (settingsProjectB) fixtureSettings.permissions = { additionalDirectories: [join(workspaceRoot, "project-b")] };
   const workspaceHookDir = join(root, "workspace-hooks");
   if (workspaceChange) {
     await mkdir(workspaceHookDir);
