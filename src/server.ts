@@ -137,6 +137,7 @@ function startOfToday() {
 }
 
 export interface ServerOptions {
+  claimDataDirectory?: () => void;
   /** The normal engine owns app disconnect and signals together so it can join native work. */
   externalShutdown?: boolean;
   /** A prebuilt controller for isolated hosts with their own ledger. */
@@ -168,6 +169,7 @@ export interface ServerOptions {
 }
 
 export function startServer({
+  claimDataDirectory,
   externalShutdown = false,
   claudeReadPilot,
   startClaudeReads,
@@ -645,6 +647,7 @@ export function startServer({
   // it on the way out. An engine that never bound the port (another one has
   // it) registers no cleanup, and the pid check keeps a newer engine's file.
   server.on("listening", () => {
+    claimDataDirectory?.();
     if (startClaudeReads && messaging) {
       const reads = startClaudeReads();
       claudeReadPilot = reads.claudeReadPilot;
