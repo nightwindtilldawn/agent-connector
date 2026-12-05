@@ -36,7 +36,13 @@ export const GENERATED_OWNER_READ =
   "Search once for 'generated measurement', read the first returned revision and digest once, then reply with only its complete quote.";
 const refused = () => Error("Claude task launch unavailable.");
 export const NATIVE_TASK_DEADLINE_MS = Object.freeze({ subscription: 90000, loopback: 120000 });
-export class NativeTaskDeadline extends Error {}
+export class NativeTaskDeadline extends Error {
+  readonly forcedDrain: boolean;
+  constructor(forcedDrain: boolean) {
+    super("Native task deadline reached.");
+    this.forcedDrain = forcedDrain;
+  }
+}
 
 type ProtocolReason =
   | NonNullable<ReturnType<typeof claudeReadInitMismatch>>
@@ -233,11 +239,13 @@ function createFixtureTaskLauncher(
     let deadline: NodeJS.Timeout | undefined, forceStop: NodeJS.Timeout | undefined;
     let invalid = false;
     let deadlineExpired = false;
+    let forcedDeadlineDrain = false;
     const sessionId = randomUUID();
     const launchedAt = Date.now();
     let turns: ClaudeTaskTurns | undefined;
     const live = () => !!child && child.exitCode === null && child.signalCode === null && !child.killed;
     const force = () => {
+      if (deadlineExpired && !task.signal.aborted && child?.stdout && !child.stdout.destroyed) forcedDeadlineDrain = true;
       if (live()) child?.kill();
       child?.stdout?.destroy();
     };
@@ -352,9 +360,16 @@ function createFixtureTaskLauncher(
         }
       }
       const code = await Promise.race([stopped, delay(3000, null, { ref: false })]);
-      if (deadlineExpired && !task.signal.aborted) throw new NativeTaskDeadline("Native task deadline reached.");
+      if (deadlineExpired && !task.signal.aborted) throw new NativeTaskDeadline(forcedDeadlineDrain);
       if (code !== 0 || invalid || task.signal.aborted || pending.trim() || answer === undefined) throw refused();
       return answer;
+    } catch (error) {
+      // Destroying this still-streaming child after its deadline grace period can interrupt
+      // the async iterator before the final exit check. Cleanup is still independently required.
+      if (forcedDeadlineDrain && !task.signal.aborted && (error as NodeJS.ErrnoException)?.code === "ERR_STREAM_PREMATURE_CLOSE") {
+        throw new NativeTaskDeadline(true);
+      }
+      throw error;
     } finally {
       await cleanup();
     }

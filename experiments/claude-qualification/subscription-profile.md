@@ -96,4 +96,4 @@ Both cases admit the search, then hold the source read at its final OS peer obse
 
 Passing requires a completed private HTTP response containing only a null result, the generic owner HTTP 409 response, one unchanged search debit, and confirmed cleanup. The stop audit records revocation before the unavailable read. At native expiry, admission closes while the 15-minute owner grant still exists. The unavailable read precedes the pilot's durable revocation on teardown. The provider's request and response bodies are outside the genuine fixture's observations.
 
-The corresponding local commands use `--loopback-owner-stop` and `--loopback-owner-expiry`. The offline launcher retains its 120-second deadline and the scripted model checks the null tool result directly.
+The corresponding local commands use `--loopback-owner-stop` and `--loopback-owner-expiry`. The offline launcher retains its 120-second deadline. The scripted model checks the null tool result directly and delays its final reply past the eight-second grace period to exercise forced shutdown. The subscription result reports whether that run needed forced shutdown.
