@@ -78,3 +78,39 @@ This submits one fixed search/read task, with generated records in the temporary
 An owner-task pass requires the generated A quote in the authenticated owner HTTP response, exactly one search and one source debit, the grant/revocation audit sequence, no active unit, and confirmed harness and relay shutdown. The dedicated login directory remains outside fixture cleanup. The fixture cannot inspect the genuine provider's request bodies or count its requests.
 
 During preparation the missing-profile control refused before Claude started. The two-turn authentication predicates and credit refusals passed local tests. The default loopback run exercised the healthy and stopped tasks. Genuine owner-task success, teardown, stop-during-read and expiry are still separate evidence requirements. This command exercises the healthy case only; the earlier one-turn genuine smoke does not establish them. Real project data remains owner-only.
+
+In a subsequent genuine diagnostic attempt, the first turn returned a successful native result. Its wording failed the exact `READY` check. The fixture observed no bound peer and no knowledge effects. That attempt remains a failed qualification.
+
+The launcher now discards the text of a successful, bounded, nonempty bootstrap reply. The reply establishes that the tool-free turn completed. Session identity, recipients and authority come from the native peer, the verified configuration on both turns and the owner’s scoped grant. The launcher continues to reject child events and unrecognized or tool-use content during bootstrap. Only the second verified native init permits registration and grant issuance. Offline tests cover alternate wording and malformed replies.
+
+### Stop and expiry during a subscription source read
+
+Each explicit command runs one generated task under the same account, preflight, four-turn ceiling and two-call disclosure budget as the healthy subscription control.
+
+```powershell
+node experiments/claude-qualification/native-owner-task-check.mjs --run-subscription-owner-stop
+node experiments/claude-qualification/native-owner-task-check.mjs --run-subscription-owner-expiry
+```
+
+Both cases admit the search, then hold the source read at its final OS peer observation. The stop case sends the authenticated owner stop request. The expiry case waits for the launcher's 90-second deadline. The process spends part of that time idle before its neutral bootstrap so the active tool calls stay under the pinned CLI's 30-second progress-event threshold. The normal profile checks still apply on both turns.
+
+Passing requires a completed private HTTP response containing only a null result, the generic owner HTTP 409 response, one unchanged search debit, and confirmed cleanup. The stop audit records revocation before the unavailable read. At native expiry, admission closes while the 15-minute owner grant still exists. The unavailable read precedes the pilot's durable revocation on teardown. The provider's request and response bodies are outside the genuine fixture's observations.
+
+The corresponding local commands use `--loopback-owner-stop` and `--loopback-owner-expiry`. The offline launcher retains its 120-second deadline. The scripted model checks the null tool result directly and delays its final reply past the eight-second grace period to exercise forced shutdown. The subscription result reports whether that run needed forced shutdown.
+## Limited real-data rollout decision, 5 December 2026
+
+**Recommendation for owner approval:** authorize one read-only task in the Agent Connector project, in one fresh foreground Claude Code 2.1.337 session launched by Connector. For the first task, limit the project's **Task evidence** collection to one owner-classified real record summarizing the reviewed #84/#85 milestone. The task may search for that milestone and retrieve its exact revision. Keep new and unrelated records private. This proposal requires no selection of excerpts or approvals between tool calls.
+
+| Generated trial using the dedicated personal subscription | Owner response | Private source result | Ledger after exit |
+| --- | --- | --- | --- |
+| Healthy task, `59b84fb` | HTTP 200, exact generated quote | Returned after an authorized search | Two debits, zero active units |
+| Owner stopped an in-flight read, `4c585f8` | HTTP 409, no answer | HTTP 200 with a null result | One search debit, zero active units |
+| Native 90-second deadline during an in-flight read, `4c585f8` | HTTP 409, no answer | Admission closure observed at a harness age of 90,010 ms. The source response then completed with HTTP 200 and a null result. | One search debit, zero active units |
+
+Each run passed the launcher's harness/relay shutdown checks and the fixture's independent retained-directory check. The dedicated profile's native project transcript directory was absent immediately before and after every run. In the stop case the owner revoked the grant before the read denial. At expiry the launcher closed admission before the denial and the pilot durably revoked the grant on teardown. No forced drain was needed in the genuine expiry run. The 90-second native deadline is the effective earlier cutoff for this profile. The 15-minute workbench ceiling and the earlier failed exact-wording qualification remain separately documented.
+
+Use the measured read budget for the proposed task: two calls per minute and an aggregate two returned items and 4,096 serialized bytes at both the unit and project levels. The search handle and the source each consume one item. Only the two private read tools are in scope. The project grant stays fixed regardless of directory. No worker launch tools, proposals, cross-project reads or governance operations are part of this first rollout.
+
+The task text and retrieved excerpt may reach Anthropic through the dedicated, first-party Claude subscription. Keep paid usage credits disabled. Under ADR 0003 the trusted local installations run as the owner; another process under that account can bypass the supported API controls. **Stop active task** blocks subsequent reads. **Withdraw Claude trust** also prevents future task launches until the owner opts in again. Withdrawal cannot recall text already delivered.
+
+The released engine still grants no agent access to real collections. Approval would authorize wiring and activating this narrow profile through the existing owner workbench and running the one scoped task. No real record was used in qualification.
