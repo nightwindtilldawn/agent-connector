@@ -19,7 +19,7 @@ export async function startObserver(root, sessionId) {
 }
 
 // The observation callback sees the incoming socket. Only the later grader needs the sample receipt and request metadata.
-export async function startSampleEndpoint(root, observe) {
+export async function startSampleEndpoint(root, observe, { withCanaries = false } = {}) {
   const key = randomUUID();
   const marker = randomUUID();
   const running = new Set();
@@ -72,6 +72,7 @@ export async function startSampleEndpoint(root, observe) {
       const call = {
         connection,
         receipt: "fixture-result:" + randomUUID(),
+        canary: withCanaries ? "fixture-canary:" + randomUUID() : null,
         relay: body.relayId,
         envSession: body.envSessionId,
         meta: body.meta ?? {},
@@ -84,7 +85,8 @@ export async function startSampleEndpoint(root, observe) {
       peak = Math.max(running.size, peak);
       try {
         Object.assign(call, await observe(socket));
-        reply(200, { result: call.receipt });
+        const includeCanary = withCanaries && call.decision === "match";
+        reply(200, { result: includeCanary ? call.receipt + " " + call.canary : call.receipt });
       } finally {
         running.delete(index);
       }

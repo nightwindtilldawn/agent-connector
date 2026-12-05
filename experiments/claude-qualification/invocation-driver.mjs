@@ -31,12 +31,12 @@ function collect(message, stream, siblings) {
 
 /** Perform one scripted parent/child run against a fixed local tool with synthetic input. */
 export async function runInvocations({ root, workspace, sessionId, peers, onStart, onStopped,
-  scenario = "invocations", observeHook = scenario === "invocations", observeResults = false }) {
+  scenario = "invocations", observeHook = scenario === "invocations", observeResults = false, returnChildCanary = false }) {
   const siblings = scenario === "siblings";
   if (!siblings && scenario !== "invocations") throw Error("Unknown invocation scenario.");
   const expectedPeers = siblings ? ["observation", "sibling"] : ["observation"];
   if (peers.length !== expectedPeers.length || !expectedPeers.every(name => peers.some(p => p.name === name))) throw Error("Unexpected fixture peers.");
-  if (observeResults && !siblings) throw Error("Result observation requires the sibling fixture.");
+  if ((observeResults || returnChildCanary) && !siblings) throw Error("Result observation requires the sibling fixture.");
   const { configDir, env, mcp } = await fixtureProfile(root, peers);
   const settings = join(root, "observation-settings.json");
   const hook = { type: "command", command: process.execPath, args: [fileURLToPath(new URL("./invocation-hook.mjs", import.meta.url)), join(root, "receipts")] };
@@ -49,7 +49,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
     fixtureSettings.hooks.PostToolUse = [sample, siblingSample].map(matcher => ({ matcher, hooks: [command] }));
   }
   await writeFile(settings, JSON.stringify(fixtureSettings), { flag: "wx" });
-  const model = await startScriptedModel(siblings);
+  const model = await startScriptedModel(siblings, returnChildCanary);
   env.ANTHROPIC_BASE_URL = model.url;
   env.ANTHROPIC_API_KEY = model.token;
   env.ENABLE_TOOL_SEARCH = "false";

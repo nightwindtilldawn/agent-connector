@@ -11,8 +11,12 @@ for await (const chunk of process.stdin) {
   if (input.length > 128 * 1024) throw Error("Fixture hook input exceeds bound.");
 }
 const event = JSON.parse(input);
-if (event.hook_event_name === "PostToolUse" && [observationSample, siblingSample].includes(event.tool_name)
-    && typeof event.tool_use_id === "string" && /^toolu_fixture_[a-f0-9]{32}$/.test(event.tool_use_id)) {
+if (
+  event.hook_event_name === "PostToolUse" &&
+  [observationSample, siblingSample].includes(event.tool_name) &&
+  typeof event.tool_use_id === "string" &&
+  /^toolu_fixture_[a-f0-9]{32}$/.test(event.tool_use_id)
+) {
   const result = { toolUseId: event.tool_use_id, toolName: event.tool_name, ...fixtureTokens(event.tool_response) };
   await writeFile(join(process.argv[2], randomUUID() + ".json"), JSON.stringify(result), { flag: "wx" });
 }
