@@ -51,7 +51,7 @@ export class ClaudeTaskTurns {
       this.close();
       throw refused();
     };
-    if (event.session_id !== this.session || event.parent_tool_use_id) return fail();
+    if (event.session_id !== this.session || event.parent_tool_use_id != null) return fail();
     if (event.type === "system") {
       if (!this.initialized && event.subtype === "ui_invalidate") return;
       if (
@@ -255,15 +255,18 @@ export function createLoopbackClaudeTaskLauncher(host: LoopbackHost): (task: Cla
       // Without a frozen peer lifetime there is no positive evidence it exited.
       if (child?.pid && !reference) throw refused();
       if (reference) {
-        let gone = false;
-        try {
-          process.kill(reference.relayPid, 0);
-        } catch (error) {
-          gone = (error as NodeJS.ErrnoException).code === "ESRCH";
-        }
-        if (!gone) {
-          const now = (await lookUpStartTimesAsync([reference.relayPid]))?.get(reference.relayPid)?.start;
-          if (!now || now === reference.relayStart) throw refused();
+        const until = performance.now() + 2500;
+        for (;;) {
+          try {
+            process.kill(reference.relayPid, 0);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ESRCH") break;
+          }
+          if (performance.now() >= until) throw refused();
+          const now = (await lookUpStartTimesAsync([reference.relayPid], 800))?.get(reference.relayPid)?.start;
+          if (now && now !== reference.relayStart) break;
+          // The relay can exit between the PID probe and the creation-time lookup.
+          await delay(50);
         }
       }
       const target = await realpath(dir);
