@@ -25,6 +25,7 @@ export interface MessagingWorkbenchDeps {
   messenger?: Messenger;
   policy?: PolicyStore;
   access: AgentAccess;
+  onAccessRevoked?: (subject: AccessSubject) => void;
   grants: Grants;
   projects: Projects;
   /** Writes a new agent key and ends every grant. */
@@ -122,6 +123,7 @@ export async function handleMessagingWorkbench(
     if (body.action === "revoke") {
       const reason = typeof body.reason === "string" ? body.reason.slice(0, 200) : null;
       access.revoke(subject, reason);
+      deps.onAccessRevoked?.(subject);
       // Its live grants end now; binding again is refused by the record.
       const ended = subject.kind === "session" ? grants.revokeSession(`${subject.agent}:${subject.sessionId}`) : grants.revokeIntegration(subject.integration);
       return reply(200, { revoked: true, grantsEnded: ended });

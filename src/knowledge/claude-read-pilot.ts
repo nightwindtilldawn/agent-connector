@@ -1,0 +1,213 @@
+import { randomUUID } from "node:crypto";
+import type { Db } from "../db.ts";
+import type { AgentTools } from "../messaging/agent-tools.ts";
+import { CLAUDE_MEMORY, type ClaudeMemoryAdmission } from "./claude-admission.ts";
+import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
+import type { ClaudeTaskReads } from "./task-reads.ts";
+
+export const PILOT_TASK_MS = 15 * 60_000;
+export const PILOT_AUDIENCE = "748bbf51-0518-4984-bab3-d3f95f47d348";
+
+/** The trusted launch adapter owns the process, its profile, and its verified runtime callbacks. No HTTP-supplied configuration. */
+export interface ClaudeReadTask {
+  unit: string;
+  enrollment: string;
+  audience: string;
+  profile: string;
+  workspace: string;
+  prompt: string;
+  signal: AbortSignal;
+  expiresAt: number;
+  ready(): void;
+}
+
+const unavailable = () => new EnrollmentError("Claude memory is unavailable for this task. Refresh its settings.");
+const id = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
+const nullableId = (v: unknown): v is string | null => v === null || id(v);
+
+/** Supplied to the owner-authenticated workbench only when a host has a qualified launch profile. */
+export class ClaudeReadPilot {
+  private readonly enrollment: KnowledgeEnrollment;
+  private readonly store: ClaudeTaskReads;
+  private readonly profile: string;
+  private readonly launch: (task: ClaudeReadTask) => Promise<string>;
+  private active: { unit: string; enrollment: string; collection: string; abort: AbortController } | null = null;
+
+  constructor(db: Db, store: ClaudeTaskReads, profile: string, launch: (task: ClaudeReadTask) => Promise<string>) {
+    this.enrollment = new KnowledgeEnrollment(db);
+    this.store = store;
+    this.profile = profile;
+    this.launch = launch;
+  }
+
+  view(enrollment: string | null, items: readonly string[] = []) {
+    if ((enrollment !== null && !id(enrollment)) || items.length > 50 || !items.every(id)) throw unavailable();
+    return {
+      available: true as const,
+      ...this.store.view(enrollment ?? undefined, items),
+      launchProfile: this.profile,
+      active: this.active && { unit: this.active.unit, enrollment: this.active.enrollment },
+    };
+  }
+
+  cancel(unit: string) {
+    if (this.active?.unit === unit) this.active.abort.abort();
+    this.store.revoke(unit);
+  }
+
+  close() {
+    if (this.active) this.cancel(this.active.unit);
+  }
+
+  refreshScope() {
+    const task = this.active;
+    if (task && this.store.view(task.enrollment).collection?.id !== task.collection) this.cancel(task.unit);
+  }
+
+  change(body: Record<string, unknown>) {
+    const { action, enrollment, collection } = body;
+    if (action === "trust" || action === "withdraw-trust") {
+      if (body.launchProfile !== this.profile || !nullableId(body.epoch)) throw unavailable();
+      this.store.setTrust(action === "trust" ? this.profile : null, body.epoch);
+      if (action === "withdraw-trust") this.close();
+    } else if (action === "stop" && id(body.unit)) {
+      this.cancel(body.unit);
+    } else if (id(enrollment) && action === "collection" && nullableId(collection) && typeof body.name === "string" && typeof body.includeNew === "boolean") {
+      this.store.configure(enrollment, { name: body.name, audience: PILOT_AUDIENCE, includeNew: body.includeNew }, collection);
+    } else if (
+      id(enrollment) &&
+      action === "classify" &&
+      id(collection) &&
+      typeof body.share === "boolean" &&
+      Array.isArray(body.items) &&
+      body.items.length > 0 &&
+      body.items.length <= 50 &&
+      body.items.every(id)
+    ) {
+      this.store.classify(enrollment, collection, body.items, body.share);
+    } else throw unavailable();
+    this.refreshScope();
+  }
+
+  async run(body: Record<string, unknown>, disconnected: AbortSignal, changed: () => void) {
+    const { enrollment, collection, epoch, prompt } = body;
+    if (
+      this.active ||
+      disconnected.aborted ||
+      !id(enrollment) ||
+      !id(collection) ||
+      !id(epoch) ||
+      typeof prompt !== "string" ||
+      !prompt.trim() ||
+      prompt.length > 4000
+    )
+      throw unavailable();
+    const before = this.store.view(enrollment);
+    const project = this.enrollment.view().active;
+    if (
+      before.profile !== this.profile ||
+      before.epoch !== epoch ||
+      before.collection?.id !== collection ||
+      before.collection.audience !== PILOT_AUDIENCE ||
+      project?.id !== enrollment ||
+      !project.available
+    )
+      throw unavailable();
+    const unit = randomUUID();
+    const launchedAt = Date.now();
+    const expiresAt = launchedAt + PILOT_TASK_MS;
+    const abort = new AbortController();
+    this.active = { unit, enrollment, collection, abort };
+    const cancel = () => this.cancel(unit);
+    const timer = setTimeout(cancel, PILOT_TASK_MS);
+    timer.unref();
+    disconnected.addEventListener("abort", cancel, { once: true });
+    let granted = false;
+    try {
+      changed();
+      const answer = await this.launch({
+        unit,
+        enrollment,
+        audience: PILOT_AUDIENCE,
+        profile: this.profile,
+        workspace: project.root,
+        prompt,
+        signal: abort.signal,
+        expiresAt,
+        ready: () => {
+          if (granted || this.active?.unit !== unit || abort.signal.aborted || Date.now() >= expiresAt) throw unavailable();
+          this.store.grant({
+            unit,
+            epoch,
+            profile: this.profile,
+            enrollment,
+            collection,
+            audience: PILOT_AUDIENCE,
+            operations: ["search", "read"],
+            launchedAt,
+            expiresAt,
+          });
+          granted = true;
+        },
+      });
+      if (
+        typeof answer !== "string" ||
+        answer.length > 32768 ||
+        !granted ||
+        abort.signal.aborted ||
+        Date.now() >= expiresAt ||
+        !this.store.view(enrollment).units.some((u) => u.unit === unit)
+      )
+        throw unavailable();
+      return { answer };
+    } finally {
+      clearTimeout(timer);
+      disconnected.removeEventListener("abort", cancel);
+      this.active = null;
+      try {
+        this.store.revoke(unit);
+      } finally {
+        abort.abort();
+        changed();
+      }
+    }
+  }
+}
+
+/** Only the private Claude memory transport declares these tools. Every call obtains fresh peer evidence. */
+export function registerClaudeMemoryReads(tools: AgentTools, admission: ClaudeMemoryAdmission, store: ClaudeTaskReads) {
+  tools
+    .register({
+      name: "memory_search",
+      description: "Search the evidence collection authorized for this task. Returns up to ten exact revision and digest handles.",
+      requiredTrust: "corroborated",
+      inputSchema: {
+        type: "object",
+        properties: { query: { type: "string", minLength: 1, maxLength: 200 } },
+        required: ["query"],
+        additionalProperties: false,
+      },
+      async run(call) {
+        const query = call.args.query;
+        if (call.integration !== CLAUDE_MEMORY || Object.keys(call.args).length !== 1 || typeof query !== "string") return null;
+        return admission.atEffect(call, (caller) => store.search(caller, query, call.idempotencyKey, caller.stillCurrent));
+      },
+    })
+    .register({
+      name: "memory_get_source",
+      description: "Retrieve the authorized, current evidence revision identified by a search handle.",
+      requiredTrust: "corroborated",
+      inputSchema: {
+        type: "object",
+        properties: { revision: { type: "string" }, digest: { type: "string" } },
+        required: ["revision", "digest"],
+        additionalProperties: false,
+      },
+      async run(call) {
+        const { revision, digest } = call.args;
+        if (call.integration !== CLAUDE_MEMORY || Object.keys(call.args).length !== 2 || typeof revision !== "string" || typeof digest !== "string")
+          return null;
+        return admission.atEffect(call, (caller) => store.read(caller, revision, digest, call.idempotencyKey, caller.stillCurrent));
+      },
+    });
+}

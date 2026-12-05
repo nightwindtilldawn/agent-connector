@@ -34,6 +34,8 @@ import { meetsTrust, sessionKey, type AgentSessionPrincipal } from "./principal.
 
 export interface AgentApiDeps {
   integrations: Integrations;
+  /** Isolated launch transport. Never participates in messaging or legacy unscoped discovery. */
+  memoryIntegration?: AgentIntegration;
   grants: Grants;
   access: AgentAccess;
   bindLimiter: BindLimiter;
@@ -56,7 +58,16 @@ function contextOf(req: IncomingMessage, body: any): CallContext | string {
     integration: body.integration,
     envSessionId,
     meta,
-    connection: clientPort && serverPort ? { clientPort, serverPort } : undefined,
+    connection:
+      clientPort && serverPort
+        ? {
+            clientPort,
+            serverPort,
+            get destroyed() {
+              return req.socket.destroyed;
+            },
+          }
+        : undefined,
   };
 }
 
@@ -138,6 +149,8 @@ export const HELD_DECISION = /^\/api\/v1\/messages\/(m-[0-9a-f]{12})\/(approve|d
 
 export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, path: string, method: string, deps: AgentApiDeps): Promise<boolean> {
   const { integrations, grants, tools, messenger, json } = deps;
+  const privateMemory = deps.memoryIntegration;
+  const lookup = (id: string) => (privateMemory?.id === id ? privateMemory : integrations.get(id));
 
   if (path.startsWith("/api/v1/agent/")) {
     if (!keyMatches(req.headers["x-agent-key"] as string | undefined, deps.agentKey())) {
@@ -147,14 +160,23 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
 
     if (method === "GET" && path === "/api/v1/agent/tools") {
       const scope = req.headers["x-agent-integration"];
-      const integration = typeof scope === "string" ? integrations.get(scope) : undefined;
+      const integration = typeof scope === "string" ? lookup(scope) : undefined;
       if (scope !== undefined && !integration?.identity) {
         json(res, 400, { error: "Unknown tool discovery integration." });
         return true;
       }
       // Pre-bind discovery carries no authority. Legacy relays get only the common catalog.
       const scopes = integration ? [integration] : integrations.all().filter((i) => i.identity);
-      json(res, 200, { tools: tools.list().filter((t) => scopes.length > 0 && scopes.every((i) => toolAllowed(i, t.name))) });
+      json(res, 200, {
+        tools: tools
+          .list()
+          .filter(
+            (t) =>
+              scopes.length > 0 &&
+              scopes.every((i) => toolAllowed(i, t.name)) &&
+              (!privateMemory || !toolAllowed(privateMemory, t.name) || integration === privateMemory),
+          ),
+      });
 
       return true;
     }
@@ -167,7 +189,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 400, { error: typeof context === "string" ? context : "Name the relay." });
         return true;
       }
-      const integration = integrations.get(context.integration);
+      const integration = lookup(context.integration);
       const identity = integration?.identity;
       if (!integration || !identity) {
         json(res, 400, { error: `No integration ${context.integration} takes agent calls.` });
@@ -225,7 +247,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 400, { error: typeof context === "string" ? context : "Name the relay." });
         return true;
       }
-      const integration = integrations.get(context.integration);
+      const integration = lookup(context.integration);
       const identity = integration?.identity;
       if (!integration || !identity) {
         json(res, 400, { error: `No integration ${context.integration} takes agent calls.` });
@@ -243,7 +265,11 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       }
       // Authoritative: both the relay's integration and the principal's must declare the tool. An unregistered
       // principal integration declares nothing, so it fails closed.
-      if (!toolAllowed(integration, tool.name) || !toolAllowed(integrations.get(grant.principal.agent), tool.name)) {
+      if (
+        (privateMemory && toolAllowed(privateMemory, tool.name) && (integration !== privateMemory || grant.principal.agent !== privateMemory.id)) ||
+        !toolAllowed(integration, tool.name) ||
+        !toolAllowed(lookup(grant.principal.agent), tool.name)
+      ) {
         json(res, 403, { error: "Tool is unavailable for this integration." });
         return true;
       }
@@ -287,6 +313,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
             },
           },
           integration: grant.integration,
+          transportCurrent: () => grants.active(grant) && deps.access.check(grant.principal, grant.integration).ok,
           principal: grant.principal,
           args,
           idempotencyKey,

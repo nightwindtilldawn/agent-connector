@@ -1,0 +1,191 @@
+import { useEffect, useRef, useState } from "react";
+import type { ClaudeTaskView, KnowledgeRevision } from "../../src/api-types.ts";
+import { api } from "./api.ts";
+import { watchQuery } from "./watchQuery.ts";
+
+export function ClaudeTaskSettings({
+  enrollment,
+  changes,
+  setIntake,
+}: {
+  enrollment: string | null;
+  changes: EventTarget;
+  setIntake: (value: { id: string; name: string; enrollment: string } | undefined) => void;
+}) {
+  const [state, setState] = useState<ClaudeTaskView | null>(null);
+  const [records, setRecords] = useState<KnowledgeRevision[]>([]);
+  const [before, setBefore] = useState<string>();
+  const [next, setNext] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [prompt, setPrompt] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState(false);
+  const [version, setVersion] = useState(0);
+  const task = useRef<AbortController | null>(null);
+  useEffect(() => () => task.current?.abort(), []);
+  useEffect(() => {
+    const stop = watchQuery(
+      changes,
+      async (signal) => {
+        const scope = await api.claudeTaskView(enrollment, [], signal);
+        if (!scope.available || !enrollment || !scope.collection) return { scope, rows: [], next: null };
+        const page = await api.knowledgeRecords(enrollment, undefined, before);
+        const live = await api.claudeTaskView(
+          enrollment,
+          page.rows.map((row) => row.item),
+          signal,
+        );
+        return { scope: live, ...page };
+      },
+      ({ scope, rows, next }) => {
+        setLoadError(false);
+        setState(scope);
+        setRecords(rows);
+        setNext(next);
+        const collection = scope.available && scope.collection;
+        setIntake(enrollment && collection && collection.includeNew ? { id: collection.id, name: collection.name, enrollment } : undefined);
+      },
+      () => {
+        setState(null);
+        setRecords([]);
+        setIntake(undefined);
+        setLoadError(true);
+      },
+    );
+    return stop;
+  }, [enrollment, changes, version, before, setIntake]);
+  if (!state?.available)
+    return loadError ? (
+      <p role="alert">
+        Claude task settings could not be loaded.{" "}
+        <button type="button" onClick={() => setVersion((v) => v + 1)}>
+          Refresh
+        </button>
+      </p>
+    ) : null;
+  const { collection, epoch, profile, launchProfile, active } = state;
+  async function change(request: Record<string, unknown>) {
+    setError("");
+    setPending(true);
+    try {
+      await api.changeClaudeTask({ enrollment, collection: collection?.id ?? null, epoch, launchProfile, ...request });
+      setSelected([]);
+      setVersion((v) => v + 1);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPending(false);
+    }
+  }
+  async function run() {
+    if (!enrollment || !collection || !epoch || task.current) return;
+    const controller = new AbortController();
+    task.current = controller;
+    setAnswer("");
+    setError("");
+    setPending(true);
+    try {
+      const res = await api.runClaudeTask({ enrollment, collection: collection.id, epoch, prompt }, controller.signal);
+      if (!controller.signal.aborted) setAnswer(res.answer);
+    } catch (e) {
+      if (!controller.signal.aborted) setError((e as Error).message);
+    } finally {
+      task.current = null;
+      setPending(false);
+      setVersion((v) => v + 1);
+    }
+  }
+  return (
+    <section className="claude-task">
+      <h4>Claude memory task</h4>
+      <p>
+        One fresh Claude session can search and read the selected collection in the active enrollment for up to 15 minutes. Its prompt and retrieved excerpts
+        can reach Anthropic. Revocation stops subsequent reads. Same-account processes can access local data.
+      </p>
+      {profile !== launchProfile ? (
+        <button type="button" disabled={pending} onClick={() => change({ action: "trust" })}>
+          Trust this Claude configuration
+        </button>
+      ) : (
+        <button type="button" onClick={() => change({ action: "withdraw-trust" })}>
+          Withdraw Claude trust
+        </button>
+      )}
+      {active && (
+        <button type="button" onClick={() => change({ action: "stop", unit: active.unit })}>
+          Stop active task
+        </button>
+      )}
+      {profile === launchProfile &&
+        enrollment &&
+        (!collection ? (
+          <button type="button" disabled={pending} onClick={() => change({ action: "collection", name: "Task evidence", includeNew: true })}>
+            Create Task evidence collection
+          </button>
+        ) : (
+          <>
+            <p>
+              <strong>{collection.name}</strong> · Existing owner records are private until shared. New records use the audience chosen at submission.
+            </p>
+            {records.length > 0 && (
+              <fieldset>
+                <legend>Record access</legend>
+                {records.map((row) => (
+                  <label key={row.item}>
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(row.item)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setSelected((ids) => (checked ? [...ids, row.item] : ids.filter((id) => id !== row.item)));
+                      }}
+                    />{" "}
+                    {row.body.slice(0, 75)} · {collection.classified.includes(row.item) ? "Shared" : "Private"}
+                  </label>
+                ))}
+                <button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: true })}>
+                  Share selected
+                </button>
+                <button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: false })}>
+                  Make selected private
+                </button>
+                {next && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBefore(next);
+                      setSelected([]);
+                    }}
+                  >
+                    Older records
+                  </button>
+                )}
+                {before && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBefore(undefined);
+                      setSelected([]);
+                    }}
+                  >
+                    Latest records
+                  </button>
+                )}
+              </fieldset>
+            )}
+            <label>
+              Task for Claude
+              <textarea maxLength={4000} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+            </label>
+            <button type="button" disabled={pending || !!active || !prompt.trim() || !epoch} onClick={run}>
+              Authorize and run this task
+            </button>
+            {answer && <p aria-label="Claude task result">{answer}</p>}
+          </>
+        ))}
+      {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}

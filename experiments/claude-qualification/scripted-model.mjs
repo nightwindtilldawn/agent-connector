@@ -84,7 +84,7 @@ function sendMessage(response, request, content) {
 }
 
 /** Private loopback Messages fixture with a fresh token. No provider requests or network forwarding. */
-export async function startScriptedModel(siblings = false, returnChildCanary = false, pinnedRevision, workspaceScenario) {
+export async function startScriptedModel(siblings = false, returnChildCanary = false, pinnedRevision, workspaceScenario, profileReply) {
   const token = randomUUID();
   const worktree = workspaceScenario === "workspace-worktree";
   const workspaceUnsupported = [];
@@ -131,7 +131,8 @@ export async function startScriptedModel(siblings = false, returnChildCanary = f
         modelVisibility.push(modelObservation(request, "count-tokens", "unknown"));
         return res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":10}');
       }
-      if (siblings) {
+      if (profileReply) sendMessage(res, request, profileReply(request));
+      else if (siblings) {
         const { phase, role, content } = siblingReply(request, expected, returnChildCanary);
         if (steps.includes(phase)) throw Error("Claude repeated a sibling model phase: " + phase);
         steps.push(phase);

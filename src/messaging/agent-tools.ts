@@ -6,6 +6,8 @@ import type { AgentSessionPrincipal, TrustLevel } from "./principal.ts";
 export interface ToolCall {
   /** Engine-observed HTTP peer. The socket stays private; a closed connection cannot establish continuity. */
   peer?: { readonly localPort: number; readonly remotePort: number; readonly destroyed: boolean };
+  /** For operations that re-check transport revocation and expiry immediately before their effect. */
+  transportCurrent?: () => boolean;
   principal: AgentSessionPrincipal;
   /** Integration that admitted the call, taken from the verified grant. */
   integration?: string;

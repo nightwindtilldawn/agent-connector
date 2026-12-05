@@ -4,6 +4,7 @@ import { api, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { OwnerRecords } from "./OwnerRecords.tsx";
 import { EvidenceSearch } from "./EvidenceSearch.tsx";
+import { ClaudeTaskSettings } from "./ClaudeTaskSettings.tsx";
 import type { EnrollmentView } from "../../src/api-types.ts";
 
 export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
@@ -13,6 +14,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [version, setVersion] = useState(0);
+  const [intake, setIntake] = useState<{ id: string; name: string; enrollment: string }>();
   useEffect(() => {
     return watchQuery(
       changes,
@@ -79,7 +81,14 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
               disabled={busy}
               onConfirm={change}
             />
-            {view.active.available && <OwnerRecords changes={changes} key={view.active.id} enrollment={view.active.id} />}
+            {view.active.available && (
+              <OwnerRecords
+                changes={changes}
+                key={view.active.id}
+                enrollment={view.active.id}
+                intake={intake?.enrollment === view.active.id ? intake : undefined}
+              />
+            )}
             {view.active.available && <EvidenceSearch key={"search-" + view.active.id} changes={changes} enrollment={view.active.id} />}
           </>
         ) : (
@@ -118,6 +127,14 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
             />
           </div>
         ))}
+        {view && (
+          <ClaudeTaskSettings
+            key={view.active?.id ?? "no-project"}
+            changes={changes}
+            enrollment={view.active?.available ? view.active.id : null}
+            setIntake={setIntake}
+          />
+        )}
       </div>
       {(loadError || error) && (
         <p role="alert">

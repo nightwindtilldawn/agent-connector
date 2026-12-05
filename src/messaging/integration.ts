@@ -19,7 +19,7 @@ export interface CallContext {
   /** The MCP call's `_meta`, as the client sent it. */
   meta?: Record<string, unknown>;
   /** The relay's TCP connection to the engine: its own port and the engine's. */
-  connection?: { clientPort: number; serverPort: number };
+  connection?: { clientPort: number; serverPort: number; readonly destroyed?: boolean };
 }
 
 /**
