@@ -59,8 +59,13 @@ export function createTaskReadAccounting(db: Db, limits: Limits = defaults, cloc
             outcome = "admitted";
           } else outcome = "limited";
         }
-        audit.record({ kind: "system", component: "synthetic-task-read" }, operation, scope.unit, outcome, null, now);
-        if ((outcome === "admitted" || outcome === "replayed") && stillAuthorized && !stillAuthorized()) return false;
+        const actor = { kind: "system", component: "synthetic-task-read" } as const;
+        audit.record(actor, operation, scope.unit, outcome, null, now);
+        if ((outcome === "admitted" || outcome === "replayed") && stillAuthorized && !stillAuthorized()) {
+          db.exec("ROLLBACK");
+          audit.record(actor, operation, scope.unit, "unavailable", null, now);
+          return false;
+        }
         db.exec("COMMIT");
         return outcome === "admitted" || outcome === "replayed";
       } finally {

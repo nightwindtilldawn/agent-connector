@@ -1,5 +1,6 @@
 // Isolated query-boundary experiment. Only the coordinator holds the in-memory DB.
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { openDb } from "../../src/db.ts";
 import { KnowledgeEnrollment } from "../../src/knowledge/enrollment.ts";
 import { projectEvidence } from "../../src/knowledge/pinned-source.ts";
@@ -53,24 +54,28 @@ export function createTaskCollectionFixture(initial: TaskScope, limits?: Paramet
         !revoked && !!grant.collection && grant.operations.has(operation) && enrollment.permits(grant.enrollment);
     }
     function disclose<T extends object | null>(
-      caller: Observation | null, operation: "search" | "read", request: string, args: string[], result: T,
+      caller: Observation | null, operation: "search" | "read", request: string, args: string[], select: () => T,
     ): T | null {
       const project = root.get(grant.enrollment)?.root;
       if (typeof project !== "string" || !permits(caller, operation)) return null;
-      return accounting.admit({ ...grant, project }, operation, request, args, result, () => permits(caller, operation)) ? result : null;
+      const result = select();
+      const stillAuthorized = () => isDeepStrictEqual(result, select()) && permits(caller, operation);
+      return accounting.admit({ ...grant, project }, operation, request, args, result, stillAuthorized) ? result : null;
     }
     return {
       revoke() { revoked = true; },
       search(caller: Observation | null, query: string, request: string = randomUUID()) {
-        if (typeof query !== "string" || !query.trim() || query.length > 200 || query.includes("\0") || !permits(caller, "search")) return null;
+        if (typeof query !== "string" || !query.trim() || query.length > 200 || query.includes("\0")) return null;
         const term = query.trim();
-        const rows = matches.all(...scopeArgs, term).map(row => ({ revision: String(row.revision), digest: String(row.digest) }));
-        return disclose(caller, "search", request, [term], rows);
+        return disclose(caller, "search", request, [term], () =>
+          matches.all(...scopeArgs, term).map(row => ({ revision: String(row.revision), digest: String(row.digest) })));
       },
       read(caller: Observation | null, revision: string, digest: string, request: string = randomUUID()) {
-        if (typeof revision !== "string" || typeof digest !== "string" || !permits(caller, "read")) return null;
-        const row = exact.get(...scopeArgs, revision, digest) as Parameters<typeof projectEvidence>[0] | undefined;
-        return disclose(caller, "read", request, [revision, digest], row ? projectEvidence(row) : null);
+        if (typeof revision !== "string" || typeof digest !== "string") return null;
+        return disclose(caller, "read", request, [revision, digest], () => {
+          const row = exact.get(...scopeArgs, revision, digest) as Parameters<typeof projectEvidence>[0] | undefined;
+          return row ? projectEvidence(row) : null;
+        });
       },
     };
   }

@@ -14,6 +14,8 @@ The workbench enrolled and submitted all records via its authenticated HTTP rout
 
 The launcher fixed the one local model endpoint, isolated profile, explicit MCP server, empty settings and settings sources. The fixture modeled the approved recipient from that launch and explicitly withheld it for one call. This control does not establish that all recipients, hooks, plugins or workers can be identified or technically excluded in a production installation. No native workers or changed project-local recipient configurations participated in this run. The test covers one top-level caller and one controlled Bash directory move. The integrated run checks six admitted requests and charges their 22 returned items and serialized payload bytes. Separate in-memory tests exercise shared unit and project limits, retries, expiry and rollback. Durable withdrawal, production admission and recipient qualification remain open.
 
+An admitted miss counts toward call and byte limits and returns zero items. A logical retry is free only while the same request still has the same authorized result. If its inputs or eligible results change, a fresh request needs a new key. The final accounting transaction re-reads the scoped result and records a content-free denial if authorization changes.
+
 Run from the repository root with Node 24, dependencies and `claude.exe` on PATH, with local process visibility:
 
 ```powershell

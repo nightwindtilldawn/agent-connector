@@ -9,7 +9,7 @@ import { OwnerCuration } from "../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { Projects } from "../src/messaging/projects.ts";
 
-for (const scenario of ["revocation", "expiry", "read-only", "shared limits"])
+for (const scenario of ["revocation", "expiry", "read-only", "shared limits", "source withdrawal at disclosure"])
   test("task collection reads enforce " + scenario + " on synthetic records", { skip: process.platform !== "win32" }, (t) => {
     const temp = realpathSync.native(tmpdir());
     const a = mkdtempSync(join(temp, "task-collection-"));
@@ -57,6 +57,14 @@ for (const scenario of ["revocation", "expiry", "read-only", "shared limits"])
     const digest = records.read(scope.enrollment, item).rows[0].digest;
     // Only one enrollment can be active. B's retained record still matches the same collection, audience and term.
     assert.equal(db.prepare("SELECT body FROM knowledge_revisions WHERE id=?").get(foreignItem)?.body, "Violet B");
+    if (scenario === "source withdrawal at disclosure") {
+      db.exec("CREATE TRIGGER withdraw_at_debit AFTER INSERT ON fixture_task_debits BEGIN DELETE FROM fixture_record_scope; END");
+      assert.equal(fixture.search(caller, "violet"), null);
+      assert.equal(fixture.read(caller, item, digest), null);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM fixture_task_debits").get()?.n, 0);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM audit_log WHERE subject=? AND outcome='unavailable'").get(scope.unit)?.n, 2);
+      return;
+    }
     if (scenario === "shared limits") {
       const second = { ...caller, unit: randomUUID() };
       const peer = fixture.authorize({ ...scope, unit: second.unit, operations: ["read"] });
