@@ -235,6 +235,11 @@ export class Grants {
     this.byToken.delete(token);
   }
 
+  /** Recheck an in-flight operation without renewing its credential or recording another use. */
+  active(grant: Grant, now = Date.now()): boolean {
+    return this.byToken.get(grant.token) === grant && !grant.retired && now < this.expiresAt(grant);
+  }
+
   /** Revokes every grant of one session ("<agent>:<id>"); returns how many. */
   revokeSession(key: string): number {
     return this.revokeWhere((g) => sessionKey(g.principal) === key);

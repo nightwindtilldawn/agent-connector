@@ -83,4 +83,16 @@ export class AgentAccess {
       return subject ? [{ subject, revokedAt: r.revoked_at, reason: r.reason }] : [];
     });
   }
+
+  /** Monotonic across revocation and restore, including writes by another process. */
+  epoch(subjects: readonly AccessSubject[]): number {
+    const keys = subjects.map(subjectKey);
+    if (!keys.length || keys.some((k) => k === null)) throw Error("Invalid access subjects.");
+    const row = this.db
+      .prepare(`SELECT coalesce(sum(generation),0) AS epoch FROM knowledge_access_epochs WHERE subject IN (${keys.map(() => "?").join(",")})`)
+      .get(...keys);
+    const epoch = Number(row?.epoch);
+    if (!Number.isSafeInteger(epoch) || epoch < 0) throw Error("Invalid access epoch.");
+    return epoch;
+  }
 }

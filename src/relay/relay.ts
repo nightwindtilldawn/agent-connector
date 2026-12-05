@@ -185,6 +185,9 @@ export function relayServer(client: RelayClient, context: (meta: Record<string, 
 }
 
 export async function runRelay(options: RelayOptions) {
+  if (options.client === "claude-memory" && ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some((key) => !!process.env[key])) {
+    throw Error("The private memory relay cannot start with provider credentials.");
+  }
   await relayServer(new RelayClient(options)).connect(new StdioServerTransport());
 }
 
