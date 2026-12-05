@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { promisify, stripVTControlCharacters } from "node:util";
+import { restrictedReadSettings } from "../../src/knowledge/claude-read-launch.ts";
 
 export class SmokeRefusal extends Error {}
 const bundledIds = ["cc-plugin-agents-md", "cc-plugin-plugin-authoring", "cc-plugin-privacy", "cc-plugin-verbs"].map(n => n + "@builtin");
@@ -16,8 +17,7 @@ export function subscriptionReadSettings(genuine, omitVerbs = false) {
   return {
     ...(genuine && { forceLoginMethod: "claudeai" }),
     ...(omitVerbs && { enabledPlugins: { "cc-plugin-verbs@builtin": false } }),
-    disableClaudeAiConnectors: true,
-    pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "managed-only" } } },
+    ...restrictedReadSettings(),
   };
 }
 

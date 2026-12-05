@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import test from "node:test";
+import { CLAUDE_READ_BUILD, CLAUDE_READ_MODEL, nativeReadTools, readServer } from "../src/knowledge/claude-read-launch.ts";
+import { ClaudeTaskTurns } from "../src/knowledge/claude-task-launcher.ts";
+import { canonicalPath } from "../src/messaging/projects.ts";
+
+function events() {
+  const session = randomUUID();
+  const cwd = canonicalPath(tmpdir())!;
+  const turns = new ClaudeTaskTurns(session, cwd);
+  const init = {
+    type: "system",
+    subtype: "init",
+    cwd,
+    original_cwd: cwd,
+    session_id: session,
+    model: CLAUDE_READ_MODEL,
+    apiKeySource: "ANTHROPIC_API_KEY",
+    served_by_anthropic: false,
+    permissionMode: "dontAsk",
+    claude_code_version: CLAUDE_READ_BUILD,
+    tools: [...nativeReadTools],
+    mcp_servers: [{ name: readServer, status: "connected" }],
+    slash_commands: [],
+    skills: [],
+    additional_directories: [],
+    agents: ["claude", "Explore", "general-purpose", "Plan", "statusline-setup"],
+    plugins: ["cc-plugin-agents-md", "cc-plugin-plugin-authoring", "cc-plugin-privacy", "cc-plugin-verbs"].map((name) => ({
+      name,
+      path: "builtin",
+      source: name + "@builtin",
+    })),
+  };
+  const result = { type: "result", subtype: "success", session_id: session, is_error: false, result: "READY" };
+  return { session, cwd, turns, init, result };
+}
+
+const windows = { skip: process.platform !== "win32" };
+test("only the complete neutral turn releases a task, and its result closes admission", windows, () => {
+  const { turns, init, result, session } = events();
+  turns.receive({ type: "system", session_id: session, subtype: "ui_invalidate" });
+  turns.receive(init);
+  assert.equal(turns.admitted, false);
+  assert.equal(turns.receive(result), "send-owner");
+  assert.equal(turns.admitted, false);
+  assert.equal(turns.receive(init), "register");
+  assert.equal(turns.admitted, true);
+  assert.equal(turns.receive({ ...result, result: "generated answer" }), "complete");
+  assert.equal(turns.admitted, false);
+  assert.throws(() => turns.receive(result));
+});
+
+test("mismatched transport, scratch cwd, audience or bootstrap tool use cannot release the owner prompt", windows, () => {
+  const { init, result, session } = events();
+  const sequences = [
+    [result],
+    [{ ...init, served_by_anthropic: true }],
+    [{ ...init, apiKeySource: "none" }],
+    [{ ...init, original_cwd: "C:\\" }],
+    [{ ...init, additional_directories: ["C:\\"] }],
+    [{ ...init, session_id: randomUUID() }],
+    [init, { ...result, result: "different" }],
+    [init, result, { ...init, plugins: [] }],
+    [init, result, result],
+    [init, result, init, init],
+    [init, { type: "assistant", session_id: session, message: { content: [{ type: "tool_use" }] } }],
+    [init, { type: "system", subtype: "commands_changed", session_id: session }],
+  ];
+  for (const sequence of sequences) {
+    const turns = new ClaudeTaskTurns(session, init.cwd);
+    assert.throws(() => {
+      for (const event of sequence) turns.receive(event);
+    });
+    assert.equal(turns.admitted, false);
+    assert.throws(() => turns.receive(result));
+  }
+});
+
+test("revoking a ready task immediately suppresses later events and its buffered answer", windows, () => {
+  const { turns, init, result } = events();
+  turns.receive(init);
+  turns.receive(result);
+  turns.receive(init);
+  turns.close();
+  assert.equal(turns.admitted, false);
+  assert.throws(() => turns.receive({ ...result, result: "must be discarded" }));
+});
