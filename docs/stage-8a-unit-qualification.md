@@ -20,6 +20,8 @@ On Claude Code 2.1.337 and Node 24.19.0 the fixture implementer and the integrat
 
 ## Evidence still required
 
+For eventual admission, a failed observation or incomplete candidate inventory makes that call unavailable. A fully observed structure outside the unit (including a different relay, an indirect descendant, or no authorized harness in a complete ancestry) is a nonmatch. Withholding all candidates in this fixture tests a missing inventory. It supplies no evidence about an actual OS or registry outage. The fixture's generic observation failure cannot distinguish every cause; qualifying that distinction is still required.
+
 | Gate | Evidence available and next test |
 | --- | --- |
 | Exclusive membership and excluded modes | The fixture distinguishes different sending processes. It cannot establish who can drive the **same** relay or where its output can go. On a candidate deployment, identify the supported harness or OS control for exclusive channel ownership and permitted recipients. Exercise the actual launch or attachment paths for separately hosted, background, team, nested, remote and differently scoped workers. A disabled option in this fixture or an instruction to a worker earns no pass. If a mode cannot be technically excluded, leave the configuration unqualified. |

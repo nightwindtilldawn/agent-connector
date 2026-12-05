@@ -61,8 +61,8 @@ async function compare(socket, candidates) {
   } catch {
     return { decision: "unavailable" };
   }
-  if (peer.depth !== 1) return { decision: "unavailable" };
-  return { peer, decision: samePeer(reference, peer) ? "match" : "nonmatch" };
+  const matches = peer.depth === 1 && samePeer(reference, peer);
+  return { peer, decision: matches ? "match" : "nonmatch" };
 }
 
 async function inspect(socket) {
