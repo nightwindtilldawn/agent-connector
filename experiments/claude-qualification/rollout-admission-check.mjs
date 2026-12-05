@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -45,6 +45,10 @@ function syntheticCollection(db, store, workspace, modelUrl) {
 }
 
 async function trial(authorizeFixture) {
+  const subscriptionFlags = process.argv.includes("--subscription-profile");
+  const projectCanary = "local-instructions-" + randomUUID();
+  const profileCanary = "user-instructions-" + randomUUID();
+  const taskPrompt = "Run the two disposable read checks " + randomUUID();
   const temp = await realpath(tmpdir());
   const root = await mkdtemp(join(temp, "ac-rollout-profile-"));
   const workspace = join(root, "workspace");
@@ -54,6 +58,7 @@ async function trial(authorizeFixture) {
   try {
     await mkdir(dataDir);
     await mkdir(workspace);
+    if (subscriptionFlags) await writeFile(join(workspace, authorizeFixture ? "CLAUDE.md" : "AGENTS.md"), projectCanary);
     const access = new AgentAccess(db);
     const admission = new ClaudeMemoryAdmission(access);
     const grants = new Grants();
@@ -102,7 +107,11 @@ async function trial(authorizeFixture) {
     let turn = 0, fixture;
     const ids = ["toolu_private_search", "toolu_private_source"];
     const inputs = [{ query: "disposable fixture" }, { revision: randomUUID(), digest: "a".repeat(64) }];
+    let modelInputBytes = 0;
     model = await startScriptedModel(false, false, undefined, undefined, (request) => {
+      const payload = JSON.stringify(request);
+      assert.ok(!payload.includes(projectCanary) && !payload.includes(profileCanary), "Unexpected source in the model context");
+      modelInputBytes += Buffer.byteLength(payload);
       assert.deepEqual(request.tools.map(t => t.name).sort(), [...nativeReadTools].sort());
       if (turn > 0) {
         const result = request.messages.at(-1).content.find(b => b.type === "tool_result" && b.tool_use_id === ids[turn - 1]);
@@ -131,7 +140,9 @@ async function trial(authorizeFixture) {
     const sessionId = randomUUID();
     const launchedAt = Date.now(), expiresAt = launchedAt + 60_000;
     const answer = await runSyntheticReadProfile({
-      root, workspace, sessionId, dataDir, model, prompt: "Run the two disposable read checks.",
+      subscriptionFlags,
+      prepareSyntheticConfig: configDir => writeFile(join(configDir, "CLAUDE.md"), profileCanary),
+      root, workspace, sessionId, dataDir, model, prompt: taskPrompt,
       onBound(value) {
         assert.ok(value.live());
         bound = value;
@@ -175,7 +186,17 @@ async function trial(authorizeFixture) {
       for (const table of ["knowledge_enrollments", "knowledge_revisions", "knowledge_read_units", "knowledge_read_debits", "audit_log"])
         assert.equal(count(table), 0, table);
     }
-    console.log(JSON.stringify({ arm: fixture ? "synthetic-loopback" : "unqualified", init, matchedDirectRelayCalls: observedCalls.length, requests,
+    if (subscriptionFlags) {
+      for (const name of ["claude", "profile", "temp"]) {
+        const dir = join(root, name);
+        for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          const bytes = await readFile(join(entry.parentPath, entry.name));
+          assert.ok(!bytes.includes(taskPrompt) && !(fixture && bytes.includes(fixture.quote)), "Task content persisted after exit");
+        }
+      }
+    }
+    console.log(JSON.stringify({ subscriptionFlags, modelInputBytes, arm: fixture ? "synthetic-loopback" : "unqualified", init, matchedDirectRelayCalls: observedCalls.length, requests,
       remainingReadUnits: store.view().units.length, readDebits: count("knowledge_read_debits"), auditRows: count("audit_log") }));
   } finally {
     await model?.close();
