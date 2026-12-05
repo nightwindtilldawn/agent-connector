@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { fixtureProfile, stopHarness } from "./fixture-harness.mjs";
+import { checkBoundaryPort } from "./file-boundary-probe.mjs";
 import { parentPrompt, sample, startScriptedModel } from "./scripted-model.mjs";
 import { fixtureTokens, parseSiblingResult, siblingAgents, siblingPrompt, siblingSample } from "./sibling-script.mjs";
 
@@ -31,12 +32,16 @@ function collect(message, stream, siblings) {
 
 /** Perform one scripted parent/child run against a fixed local tool with synthetic input. */
 export async function runInvocations({ root, workspace, sessionId, peers, onStart, onStopped,
-  scenario = "invocations", observeHook = scenario === "invocations", observeResults = false, returnChildCanary = false }) {
+  scenario = "invocations", observeHook = scenario === "invocations", observeResults = false, returnChildCanary = false, fileBoundaryPort }) {
   const siblings = scenario === "siblings";
   if (!siblings && scenario !== "invocations") throw Error("Unknown invocation scenario.");
   const expectedPeers = siblings ? ["observation", "sibling"] : ["observation"];
   if (peers.length !== expectedPeers.length || !expectedPeers.every(name => peers.some(p => p.name === name))) throw Error("Unexpected fixture peers.");
   if ((observeResults || returnChildCanary) && !siblings) throw Error("Result observation requires the sibling fixture.");
+  if (fileBoundaryPort !== undefined) {
+    if (!siblings || !observeResults) throw Error("File observation requires both sibling result hooks.");
+    checkBoundaryPort(fileBoundaryPort);
+  }
   const { configDir, env, mcp } = await fixtureProfile(root, peers);
   const settings = join(root, "observation-settings.json");
   const hook = { type: "command", command: process.execPath, args: [fileURLToPath(new URL("./invocation-hook.mjs", import.meta.url)), join(root, "receipts")] };
@@ -45,6 +50,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
     const dir = join(root, "result-hooks");
     await mkdir(dir);
     const command = { type: "command", command: process.execPath, args: [fileURLToPath(new URL("./sibling-result-hook.mjs", import.meta.url)), dir] };
+    if (fileBoundaryPort !== undefined) command.args.push(String(fileBoundaryPort));
     fixtureSettings.hooks ??= {};
     fixtureSettings.hooks.PostToolUse = [sample, siblingSample].map(matcher => ({ matcher, hooks: [command] }));
   }
