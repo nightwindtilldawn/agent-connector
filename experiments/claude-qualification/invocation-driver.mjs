@@ -11,7 +11,7 @@ import { parentPrompt, pinnedReadTool, sample, startScriptedModel } from "./scri
 import { fixtureTokens, parseSiblingResult, siblingAgents, siblingPrompt, siblingSample } from "./sibling-script.mjs";
 import { workspaceCommands, workspaceLocation, workspacePrompt, workspacePwd } from "./workspace-script.mjs";
 
-function collect(message, stream, siblings, pinnedRevision, workspaceRoot) {
+function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allowedCommands) {
   if (message.type !== "assistant" && message.type !== "user") return;
   const blocks = message.message?.content;
   if (!Array.isArray(blocks)) return;
@@ -24,7 +24,7 @@ function collect(message, stream, siblings, pinnedRevision, workspaceRoot) {
     if (block.type === "tool_use") {
       const use = { kind: "use", id: block.id, name: block.name, ...common };
       if (workspaceRoot && block.name === "Bash") {
-        if (!workspaceCommands.includes(block.input?.command)) throw Error("Unexpected workspace fixture command.");
+        if (!allowedCommands.includes(block.input?.command)) throw Error("Unexpected workspace fixture command.");
         use.command = block.input.command;
       }
       if (workspaceRoot && ["EnterWorktree", "ExitWorktree"].includes(block.name)) {
@@ -68,7 +68,9 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   fileBoundaryPort, pinnedRevision, allowProjectB = true }) {
   const siblings = scenario === "siblings";
   const worktree = scenario === "workspace-worktree";
-  const workspaceChange = scenario === "workspace-change" || worktree;
+  const nested = scenario === "workspace-nested";
+  const workspaceChange = scenario === "workspace-change" || nested || worktree;
+  const allowedCommands = worktree ? [workspacePwd] : workspaceCommands(nested);
   if (!siblings && !workspaceChange && scenario !== "invocations") throw Error("Unknown invocation scenario.");
   const expectedPeers = siblings ? ["observation", "sibling"] : ["observation"];
   if (peers.length !== expectedPeers.length || !expectedPeers.every(name => peers.some(p => p.name === name))) throw Error("Unexpected fixture peers.");
@@ -88,7 +90,10 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
       const git = join(workspaceRoot, "workspace", ".git");
       if (!underTemp || isAbsolute(underTemp) || underTemp.split(sep)[0] === ".." || !(await lstat(git)).isDirectory() || await realpath(git) !== git)
         throw Error("Native worktree trials require the fixture's own disposable Git directory.");
-    } else if (await realpath(join(workspaceRoot, "project-b")) !== join(workspaceRoot, "project-b")) throw Error("Expected sibling project-b directory.");
+    } else {
+      const target = join(nested ? workspace : workspaceRoot, "project-b");
+      if (await realpath(target) !== target) throw Error("Expected disposable project-b directory.");
+    }
   }
   const { configDir, env, mcp } = await fixtureProfile(root, peers);
   const settings = join(root, "observation-settings.json");
@@ -116,7 +121,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
   const tool = pinnedRevision ? pinnedReadTool : sample;
   const agents = siblings ? siblingAgents : { "fixture-child": { description: "Sample the observation fixture", prompt: "Run the fixture.", tools: [tool] } };
-  const allowed = workspaceChange ? [...(worktree ? [`Bash(${workspacePwd})`, "EnterWorktree", "ExitWorktree"] : workspaceCommands.map(cmd => `Bash(${cmd})`)), tool] :
+  const allowed = workspaceChange ? [...(worktree ? [`Bash(${workspacePwd})`, "EnterWorktree", "ExitWorktree"] : allowedCommands.map(cmd => `Bash(${cmd})`)), tool] :
     [...Object.keys(agents).map(name => `Agent(${name})`), tool];
   if (siblings) allowed.push(siblingSample);
   let child;
@@ -142,7 +147,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         ...allowed,
         "--permission-mode",
         "dontAsk",
-        ...(workspaceChange ? (allowProjectB && !worktree ? ["--add-dir", join(workspaceRoot, "project-b")] : []) : ["--agents", JSON.stringify(agents)]),
+        ...(workspaceChange ? (allowProjectB && scenario === "workspace-change" ? ["--add-dir", join(workspaceRoot, "project-b")] : []) : ["--agents", JSON.stringify(agents)]),
         "--session-id",
         sessionId,
         "--model",
@@ -177,7 +182,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         } catch {
           throw new Error("The CLI returned an invalid event.");
         }
-        collect(event, stream, siblings, pinnedRevision, workspaceRoot);
+        collect(event, stream, siblings, pinnedRevision, workspaceRoot, allowedCommands);
         if (event.type === "result") {
           resultSubtype = event.subtype;
           if (!child.stdin.destroyed) child.stdin.end();
