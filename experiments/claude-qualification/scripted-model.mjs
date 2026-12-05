@@ -1,8 +1,9 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { modelObservation, observationSample, siblingIds, siblingReply } from "./sibling-script.mjs";
 
-export const sample = "mcp__observation__sample";
+export const sample = observationSample;
 export const parentPrompt = "Run the local connector observation fixture.";
 const childPrompt = "Return the local observation for fixture child one.";
 const secondChildPrompt = "Return the local observation for fixture child two.";
@@ -78,15 +79,17 @@ function sendMessage(response, request, content) {
 }
 
 /** Private loopback Messages fixture with a fresh token. No provider requests or network forwarding. */
-export async function startScriptedModel() {
+export async function startScriptedModel(siblings = false) {
   const token = randomUUID();
+  const roles = siblings ? siblingIds : ["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"];
   const expected = Object.fromEntries(
-    ["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"].map((role) => [
+    roles.map((role) => [
       role,
       "toolu_fixture_" + randomUUID().replaceAll("-", ""),
     ]),
   );
   const steps = [];
+  const modelVisibility = [];
   const requests = { messages: 0, countTokens: 0, unexpectedPath: 0, rejected: 0 };
   let failure;
   const server = createServer(async (req, res) => {
@@ -95,15 +98,14 @@ export async function startScriptedModel() {
       return res.writeHead(403).end();
     }
     const path = req.url.split("?")[0];
-    if (path === "/v1/messages/count_tokens") {
+    const countTokens = path === "/v1/messages/count_tokens";
+    if (countTokens) {
       requests.countTokens++;
-      return res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":10}');
-    }
-    if (path !== "/v1/messages") {
+      if (!siblings) return res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":10}');
+    } else if (path !== "/v1/messages") {
       requests.unexpectedPath++;
       return res.writeHead(404).end();
-    }
-    requests.messages++;
+    } else requests.messages++;
     try {
       const chunks = [];
       let size = 0;
@@ -113,7 +115,18 @@ export async function startScriptedModel() {
         chunks.push(chunk);
       }
       const request = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      sendMessage(res, request, replyTo(request, steps, expected));
+      if (countTokens) {
+        // Token counting has no script phase or reliable native caller marker.
+        modelVisibility.push(modelObservation(request, "count-tokens", "unknown"));
+        return res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":10}');
+      }
+      if (siblings) {
+        const { phase, role, content } = siblingReply(request, expected);
+        if (steps.includes(phase)) throw Error("Claude repeated a sibling model phase: " + phase);
+        steps.push(phase);
+        modelVisibility.push(modelObservation(request, phase, role));
+        sendMessage(res, request, content);
+      } else sendMessage(res, request, replyTo(request, steps, expected));
     } catch (error) {
       failure = error instanceof SyntaxError ? "Invalid fixture request." : error.message;
       res
@@ -129,6 +142,7 @@ export async function startScriptedModel() {
     steps,
     expected,
     requests,
+    modelVisibility,
     failure: () => failure,
     close: () =>
       new Promise((resolve) => {

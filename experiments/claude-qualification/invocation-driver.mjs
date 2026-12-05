@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { fixtureProfile, stopHarness } from "./fixture-harness.mjs";
 import { parentPrompt, sample, startScriptedModel } from "./scripted-model.mjs";
+import { fixtureTokens, parseSiblingResult, siblingAgents, siblingPrompt, siblingSample } from "./sibling-script.mjs";
 
-function collect(message, stream) {
+function collect(message, stream, siblings) {
   if (message.type !== "assistant" && message.type !== "user") return;
   const blocks = message.message?.content;
   if (!Array.isArray(blocks)) return;
@@ -21,26 +22,41 @@ function collect(message, stream) {
     if (block.type === "tool_result") {
       const content = block.content;
       const text = typeof content === "string" ? content : content?.length === 1 && content[0].type === "text" ? content[0].text : null;
-      const receipt = typeof text === "string" && /^fixture-result:[a-f0-9-]{36}$/.test(text) ? text : null;
-      stream.push({ kind: "result", id: block.tool_use_id, isError: block.is_error === true, receipt, ...common });
+      const tokens = siblings ? { ...parseSiblingResult(text), ...fixtureTokens(content) }
+        : { receipt: typeof text === "string" && /^fixture-result:[a-f0-9-]{36}$/.test(text) ? text : null };
+      stream.push({ kind: "result", id: block.tool_use_id, isError: block.is_error === true, ...tokens, ...common });
     }
   }
 }
 
 /** Perform one scripted parent/child run against a fixed local tool with synthetic input. */
-export async function runInvocations({ root, workspace, sessionId, peers, onStart, onStopped, observeHook = true }) {
-  if (peers.length !== 1 || peers[0].name !== "observation") throw new Error("Expected only the observation peer.");
+export async function runInvocations({ root, workspace, sessionId, peers, onStart, onStopped,
+  scenario = "invocations", observeHook = scenario === "invocations", observeResults = false }) {
+  const siblings = scenario === "siblings";
+  if (!siblings && scenario !== "invocations") throw Error("Unknown invocation scenario.");
+  const expectedPeers = siblings ? ["observation", "sibling"] : ["observation"];
+  if (peers.length !== expectedPeers.length || !expectedPeers.every(name => peers.some(p => p.name === name))) throw Error("Unexpected fixture peers.");
+  if (observeResults && !siblings) throw Error("Result observation requires the sibling fixture.");
   const { configDir, env, mcp } = await fixtureProfile(root, peers);
   const settings = join(root, "observation-settings.json");
   const hook = { type: "command", command: process.execPath, args: [fileURLToPath(new URL("./invocation-hook.mjs", import.meta.url)), join(root, "receipts")] };
   const fixtureSettings = observeHook ? { hooks: { PreToolUse: [{ matcher: sample, hooks: [hook] }] } } : {};
+  if (observeResults) {
+    const dir = join(root, "result-hooks");
+    await mkdir(dir);
+    const command = { type: "command", command: process.execPath, args: [fileURLToPath(new URL("./sibling-result-hook.mjs", import.meta.url)), dir] };
+    fixtureSettings.hooks ??= {};
+    fixtureSettings.hooks.PostToolUse = [sample, siblingSample].map(matcher => ({ matcher, hooks: [command] }));
+  }
   await writeFile(settings, JSON.stringify(fixtureSettings), { flag: "wx" });
-  const model = await startScriptedModel();
+  const model = await startScriptedModel(siblings);
   env.ANTHROPIC_BASE_URL = model.url;
   env.ANTHROPIC_API_KEY = model.token;
   env.ENABLE_TOOL_SEARCH = "false";
   env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
-  const agents = { "fixture-child": { description: "Sample the observation fixture", prompt: "Run the fixture.", tools: [sample] } };
+  const agents = siblings ? siblingAgents : { "fixture-child": { description: "Sample the observation fixture", prompt: "Run the fixture.", tools: [sample] } };
+  const allowed = [...Object.keys(agents).map(name => `Agent(${name})`), sample];
+  if (siblings) allowed.push(siblingSample);
   let child;
   let stopped;
   let timeout;
@@ -61,8 +77,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         "--tools",
         "Agent",
         "--allowedTools",
-        "Agent(fixture-child)",
-        sample,
+        ...allowed,
         "--permission-mode",
         "dontAsk",
         "--agents",
@@ -89,7 +104,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
       child.stdin.write(
         JSON.stringify({
           type: "user",
-          message: { role: "user", content: parentPrompt },
+          message: { role: "user", content: siblings ? siblingPrompt : parentPrompt },
           parent_tool_use_id: null,
           session_id: sessionId,
         }) + "\n",
@@ -101,7 +116,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         } catch {
           throw new Error("The CLI returned an invalid event.");
         }
-        collect(event, stream);
+        collect(event, stream, siblings);
         if (event.type === "result") {
           resultSubtype = event.subtype;
           if (!child.stdin.destroyed) child.stdin.end();
@@ -117,7 +132,8 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
         timeout = setTimeout(() => reject(new Error("Fixture timed out.")), 60000);
       }),
     ]);
-    return { pid: child.pid, configDir, expected: model.expected, stream, resultSubtype, modelSteps: [...model.steps], modelRequests: { ...model.requests } };
+    return { pid: child.pid, configDir, expected: model.expected, stream, resultSubtype, modelSteps: [...model.steps], modelRequests: { ...model.requests },
+      ...(siblings && { modelVisibility: model.modelVisibility }) };
   } catch (error) {
     throw new Error(`${error.message} Model steps: ${model.steps.join(", ") || "none"}. ${model.failure() || ""}`);
   } finally {
