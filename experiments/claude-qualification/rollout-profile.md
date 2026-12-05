@@ -1,5 +1,7 @@
 # Claude single-task read profile
 
+Follow-up work evaluated the non-bare subscription configuration and the cost of a possible API fallback. [Subscription qualification](subscription-profile.md)
+
 **Real-data status: unqualified.** On December 5, 2026 the Windows CLI could search and read disposable markers using only the intended tools. The host had no direct Anthropic API key in the process environment. Effective recipient evidence under a genuine authenticated account is outstanding. The engine has no real-provider launch path here.
 
 ## Reproduce offline

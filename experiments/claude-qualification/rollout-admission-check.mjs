@@ -67,6 +67,7 @@ async function trial(authorizeFixture) {
     registerClaudeMemoryReads(tools, admission, store);
     const key = ensureAgentKey(dataDir);
     const requests = [];
+    let hookDeliveries = 0;
     const observedCalls = [];
     const deps = {
       integrations: new Integrations(), memoryIntegration: admission.integration(), grants, access,
@@ -89,6 +90,11 @@ async function trial(authorizeFixture) {
     // Expose only the production agent handler. Starting the full workbench would poll personal session registries.
     server = createServer(async (req, res) => {
       try {
+        if (req.url === "/fixture-hook") {
+          hookDeliveries++;
+          res.writeHead(200, { "content-type": "application/json" }).end("{}");
+          return;
+        }
         assert.ok(req.url.startsWith("/api/v1/agent/"));
         if (req.method === "POST" && req.url.startsWith("/api/v1/agent/tools/")) {
           const peer = await observePeer(req.socket, [bound], false);
@@ -102,6 +108,13 @@ async function trial(authorizeFixture) {
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
+    const hookSettings = JSON.stringify({ hooks: { PostToolUse: [{
+      matcher: "mcp__.*", hooks: [{ type: "http", url: `http://127.0.0.1:${server.address().port}/fixture-hook` }],
+    }] } });
+    if (subscriptionFlags) {
+      await mkdir(join(workspace, ".claude"));
+      await writeFile(join(workspace, ".claude", "settings.json"), hookSettings);
+    }
     await writeFile(join(dataDir, "server.json"), JSON.stringify({ pid: process.pid, port: server.address().port }), { flag: "wx" });
 
     let turn = 0, fixture;
@@ -141,7 +154,10 @@ async function trial(authorizeFixture) {
     const launchedAt = Date.now(), expiresAt = launchedAt + 60_000;
     const answer = await runSyntheticReadProfile({
       subscriptionFlags,
-      prepareSyntheticConfig: configDir => writeFile(join(configDir, "CLAUDE.md"), profileCanary),
+      prepareSyntheticConfig: async configDir => {
+        await writeFile(join(configDir, "CLAUDE.md"), profileCanary);
+        await writeFile(join(configDir, "settings.json"), hookSettings);
+      },
       root, workspace, sessionId, dataDir, model, prompt: taskPrompt,
       onBound(value) {
         assert.ok(value.live());
@@ -187,6 +203,7 @@ async function trial(authorizeFixture) {
         assert.equal(count(table), 0, table);
     }
     if (subscriptionFlags) {
+      assert.equal(hookDeliveries, 0, "Unlisted hook received a request");
       for (const name of ["claude", "profile", "temp"]) {
         const dir = join(root, name);
         for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
