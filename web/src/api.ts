@@ -231,6 +231,15 @@ export const messaging = {
 };
 
 export const api = {
+  claudeTaskView: (enrollment: string | null, items: string[], signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (enrollment) query.set("enrollment", enrollment);
+    for (const item of items) query.append("item", item);
+    return get<import("../../src/api-types.ts").ClaudeTaskView>("/api/v1/knowledge/claude-task?" + query, signal);
+  },
+  changeClaudeTask: (body: Record<string, unknown>) => post<{ ok: true }>("/api/v1/knowledge/claude-task", body),
+  runClaudeTask: (body: { enrollment: string; collection: string; epoch: string; prompt: string }, signal: AbortSignal) =>
+    post<{ answer: string }>("/api/v1/knowledge/claude-task", { action: "run", ...body }, signal),
   searchKnowledge: (enrollment: string, query: string, before: string | null, signal: AbortSignal) =>
     post<import("../../src/api-types.ts").EvidencePage>("/api/v1/knowledge/search", { enrollment, query, before }, signal),
   knowledgeRecords: (enrollment: string, item?: string, before?: string) =>
@@ -238,6 +247,7 @@ export const api = {
       "/api/v1/knowledge/records?" + new URLSearchParams({ enrollment, ...(item && { item }), ...(before && { before }) }),
     ),
   changeKnowledgeRecord: (data: {
+    intakeCollection?: string;
     action: "submit" | "correct" | "delete";
     enrollment: string;
     id: string;

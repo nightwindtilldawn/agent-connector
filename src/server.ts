@@ -40,6 +40,8 @@ import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.
 import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
+import type { ClaudeReadPilot } from "./knowledge/claude-read-pilot.ts";
+import type { AccessSubject } from "./messaging/access.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -135,6 +137,8 @@ function startOfToday() {
 }
 
 export interface ServerOptions {
+  /** Omitted in the released engine while the Claude rollout awaits qualification and owner approval. */
+  claudeReadPilot?: ClaudeReadPilot;
   db: Db;
   engine: Engine;
   requests: Requests;
@@ -146,7 +150,11 @@ export interface ServerOptions {
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
-  messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & { resetAgentKey?: () => void; policy?: PolicyStore };
+  messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {
+    resetAgentKey?: () => void;
+    onAccessRevoked?: (subject: AccessSubject) => void;
+    policy?: PolicyStore;
+  };
   /** The workbench key; by default the one in the data folder (created when there's none). */
   workbenchKey?: string;
   /** This run's id (tests pass a known one; otherwise random). */
@@ -156,6 +164,7 @@ export interface ServerOptions {
 }
 
 export function startServer({
+  claudeReadPilot,
   db,
   engine,
   requests,
@@ -310,6 +319,34 @@ export function startServer({
             return json(res, 200, auth.issuePairCode());
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
+          if (path === "/api/v1/knowledge/claude-task") {
+            if (!claudeReadPilot) return method === "GET" ? json(res, 200, { available: false }) : json(res, 403, { error: "Claude memory is disabled." });
+            try {
+              if (method === "GET") return json(res, 200, claudeReadPilot.view(url.searchParams.get("enrollment"), url.searchParams.getAll("item")));
+              if (method === "POST") {
+                const body = await readBody(req);
+                if (body.action === "run") {
+                  const disconnected = new AbortController();
+                  const onClose = () => disconnected.abort();
+                  res.once("close", onClose);
+                  try {
+                    if (res.destroyed) return;
+                    const answer = await claudeReadPilot.run(body, disconnected.signal, notify);
+                    return json(res, 200, answer);
+                  } finally {
+                    res.off("close", onClose);
+                  }
+                }
+                claudeReadPilot.change(body);
+                notify();
+                return json(res, 200, { ok: true });
+              }
+              return json(res, 405, { error: "Unsupported method." });
+            } catch {
+              // Process and provider errors can include prompts, paths and authentication details.
+              return json(res, 409, { error: "Claude memory is unavailable. Refresh the task settings." });
+            }
+          }
           // Agent access, projects, directions and pairs: the workbench's only (milestone 2).
           if (path === "/api/v1/knowledge/enrollment") {
             if (method === "GET") return json(res, 200, knowledge.view());
@@ -317,6 +354,7 @@ export function startServer({
               const body = await readBody(req);
               try {
                 const result = knowledge.change(body);
+                claudeReadPilot?.refreshScope();
                 notify();
                 return json(res, 200, result);
               } catch (error) {
@@ -611,6 +649,7 @@ export function startServer({
     process.on(signal, () => process.exit(0));
   }
 
+  if (claudeReadPilot) server.on("close", () => claudeReadPilot.close());
   server.listen(port, "127.0.0.1");
   return server;
 }

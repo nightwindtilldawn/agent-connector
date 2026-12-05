@@ -7,6 +7,17 @@ export interface EnrollmentView {
   active: { id: string; root: string; available: boolean } | null;
 }
 
+export type ClaudeTaskView =
+  | { available: false }
+  | {
+      available: true;
+      launchProfile: string;
+      profile: string | null;
+      epoch: string | null;
+      collection: { id: string; name: string; audience: string; includeNew: boolean; classified: string[] } | null;
+      active: { unit: string; enrollment: string } | null;
+    };
+
 export interface KnowledgePage {
   rows: KnowledgeRevision[];
   next: string | null;

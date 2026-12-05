@@ -4,7 +4,8 @@ import { Confirm } from "./settingsParts.tsx";
 import { api, ApiReadError, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 
-export function OwnerRecords({ enrollment, changes }: { enrollment: string; changes: EventTarget }) {
+export function OwnerRecords({ enrollment, changes, intake }: { enrollment: string; changes: EventTarget; intake?: { id: string; name: string } }) {
+  const [destination, setDestination] = useState("");
   const [before, setBefore] = useState<string>();
   const [older, setOlder] = useState<string>();
   const [rows, setRows] = useState<KnowledgeRevision[]>([]);
@@ -60,6 +61,7 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
     );
   }, [changes, enrollment, version, selected, before, older]);
   function edit(row: KnowledgeRevision | null) {
+    setDestination("");
     setOlder(undefined);
     setSelected(row);
     setBody(row?.body ?? "");
@@ -79,6 +81,7 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
         item: selected?.item ?? retryId,
         id: retryId,
         predecessor: selected?.id ?? null,
+        ...(!selected && intake && destination === intake.id && { intakeCollection: intake.id }),
         body,
         grounds,
       });
@@ -116,6 +119,15 @@ export function OwnerRecords({ enrollment, changes }: { enrollment: string; chan
         </button>
       )}
       <p>Paste a shareable project excerpt. Its text is pinned to a SHA-256 digest.</p>
+      {!selected && intake && (
+        <label>
+          Record audience{" "}
+          <select value={destination === intake.id ? destination : ""} disabled={busy} onChange={(e) => setDestination(e.target.value)}>
+            <option value="">Owner only</option>
+            <option value={intake.id}>Claude task collection · {intake.name}</option>
+          </select>
+        </label>
+      )}
       {rows.length > 0 && (
         <label>
           Recent records{" "}

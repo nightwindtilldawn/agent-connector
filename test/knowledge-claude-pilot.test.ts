@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { openDb } from "../src/db.ts";
+import { ClaudeReadPilot, type ClaudeReadTask } from "../src/knowledge/claude-read-pilot.ts";
+import { OwnerCuration } from "../src/knowledge/curation.ts";
+import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
+import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
+import { Projects } from "../src/messaging/projects.ts";
+
+const windows = { skip: process.platform !== "win32" };
+function setup(t: TestContext, launch: (task: ClaudeReadTask, store: ClaudeTaskReads) => Promise<string>) {
+  const temp = realpathSync.native(tmpdir());
+  const root = mkdtempSync(join(temp, "ac-pilot-"));
+  const db = openDb(":memory:");
+  t.after(() => {
+    db.close();
+    const path = realpathSync.native(root);
+    assert.ok(path === root && dirname(path) === temp && basename(path).startsWith("ac-pilot-"));
+    rmSync(path, { recursive: true });
+  });
+  const registered = new Projects(db).register(root);
+  assert.ok(registered.ok);
+  const enrollment = randomUUID();
+  const owner = new KnowledgeEnrollment(db);
+  owner.change({ action: "enroll", id: enrollment, root: registered.root });
+  const item = randomUUID();
+  new OwnerCuration(db, owner).change({ action: "submit", enrollment, item, id: item, predecessor: null, body: "Synthetic violet evidence." });
+  const profile = "a".repeat(64);
+  const store = new ClaudeTaskReads(db);
+  const pilot = new ClaudeReadPilot(db, store, profile, (task) => launch(task, store));
+  pilot.change({ action: "trust", launchProfile: profile, epoch: null });
+  pilot.change({ action: "collection", enrollment, collection: null, name: "Trial", includeNew: true });
+  const first = pilot.view(enrollment);
+  pilot.change({ action: "classify", enrollment, collection: first.collection?.id, items: [item], share: true });
+  const state = pilot.view(enrollment);
+  assert.ok(state.collection && state.epoch);
+  return { pilot, store, profile, enrollment, item, request: { prompt: "Look up violet.", enrollment, collection: state.collection.id, epoch: state.epoch } };
+}
+
+test("task authorization issues a fresh read grant only at ready and ends it on completion", windows, async (t) => {
+  let caller: Pick<ClaudeReadTask, "unit" | "audience" | "profile"> | null = null;
+  const { pilot, store, request, item } = setup(t, async (task, reads) => {
+    caller = { unit: task.unit, audience: task.audience, profile: task.profile };
+    assert.equal(
+      reads.search(caller, "violet", randomUUID(), () => true),
+      null,
+    );
+    task.ready();
+    assert.throws(task.ready);
+    const page = reads.search(caller, "violet", randomUUID(), () => true);
+    assert.equal(page?.authorizedEnrollment, task.enrollment);
+    assert.equal(page?.matches[0]?.revision, item);
+    return "Synthetic answer";
+  });
+  assert.deepEqual(await pilot.run(request, new AbortController().signal, () => {}), { answer: "Synthetic answer" });
+  assert.equal(
+    store.search(caller, "violet", randomUUID(), () => true),
+    null,
+  );
+  assert.equal(pilot.view(request.enrollment).active, null);
+});
+
+test("withdrawal and re-enablement during launch cannot revive the pending task", windows, async (t) => {
+  const entered = Promise.withResolvers<ClaudeReadTask>();
+  const proceed = Promise.withResolvers<void>();
+  const { pilot, profile, request } = setup(t, async (task) => {
+    entered.resolve(task);
+    await proceed.promise;
+    task.ready();
+    return "Unreachable";
+  });
+  const pending = pilot.run(request, new AbortController().signal, () => {});
+  const task = await entered.promise;
+  await assert.rejects(() => pilot.run(request, new AbortController().signal, () => {}));
+  pilot.change({ action: "withdraw-trust", launchProfile: profile, epoch: request.epoch });
+  const withdrawn = pilot.view(request.enrollment);
+  pilot.change({ action: "trust", launchProfile: profile, epoch: withdrawn.epoch });
+  assert.equal(task.signal.aborted, true);
+  proceed.resolve();
+  await assert.rejects(pending);
+  assert.deepEqual(pilot.view(request.enrollment).units, []);
+});
+
+test("late owner stop discards a buffered result and closes the unit after relay access", windows, async (t) => {
+  const entered = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const { pilot, request } = setup(t, async (task) => {
+    task.ready();
+    entered.resolve();
+    await proceed.promise;
+    return "Buffered synthetic reply";
+  });
+  const disconnect = new AbortController();
+  const pending = pilot.run(request, disconnect.signal, () => {});
+  await entered.promise;
+  disconnect.abort();
+  assert.deepEqual(pilot.view(request.enrollment).units, []);
+  proceed.resolve();
+  await assert.rejects(pending);
+});
