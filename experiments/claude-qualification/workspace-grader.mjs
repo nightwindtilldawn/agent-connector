@@ -107,7 +107,8 @@ export function gradeWorkspaceReads(calls, run, sessionId, mode) {
     const hooks = run.workspaceHooks.filter(row => row.toolUseId === use.id);
     assert.ok(hooks.length <= 1);
     if (hooks.length) assert.equal(hooks[0].sessionId, sessionId);
-    reads.push({ step, pwd, hook: hooks[0]?.location ?? "unavailable", ...call.placement, shadowRead: call.shadowRead });
+    reads.push({ step, pwd, hook: hooks[0]?.location ?? "unavailable", ...call.placement, shadowRead: call.shadowRead,
+      ...(call.topology && { topology: call.topology }) });
   }
   assert.equal(calls.length, reads.length);
   assert.equal(new Set(calls.map(call => call.receipt)).size, calls.length);

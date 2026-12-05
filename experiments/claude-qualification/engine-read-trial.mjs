@@ -29,6 +29,7 @@ import { gradePinnedReads } from "./pinned-read-grader.mjs";
 import { observePeer, samePeer } from "./observe-peer.mjs";
 import { gradeWorkspaceReads, prepareWorkspaceTrial, snapshotPlacement } from "./workspace-grader.mjs";
 import { createRemap } from "./project-remap.mjs";
+import { gradeTopology, prepareTopology } from "./project-topology.mjs";
 
 export async function trial(root, setStopped, mode = "baseline") {
   const dataDir = join(root, "fixture-engine");
@@ -46,7 +47,10 @@ export async function trial(root, setStopped, mode = "baseline") {
   const db = openDb(":memory:");
   const reads = new PinnedSourceReads(db);
   const projects = new Projects(db);
-  const moving = mode.startsWith("workspace-");
+  const topology = mode === "topology-registration" || mode === "topology-git";
+  const workspaceMode = topology ? "workspace-nested" : mode;
+  const moving = workspaceMode.startsWith("workspace-");
+  let compareTopology;
   const remap = mode === "project-remap" ? createRemap(projects, workspace) : null;
   const access = new AgentAccess(db);
   const audit = new AuditLog(db);
@@ -88,6 +92,7 @@ export async function trial(root, setStopped, mode = "baseline") {
         // Neither that comparison nor a diagnostic hook has qualified as fresh placement.
         const shadowContext = observation.placement.registryMatchesLaunch ? { unit, audience, workspace: peer.workspace } : null;
         observation.shadowRead = reads.read(grant, shadowContext, call.args.revision) !== null;
+        if (compareTopology) observation.topology = compareTopology(reads, grant, shadowContext, call.args.revision);
         audit.record({ kind: "system", component: "synthetic-read" }, "read", observation.placement.sameLifetime ? unit : null, "placement-unqualified");
         return { receipt, source: null };
       }
@@ -116,7 +121,8 @@ export async function trial(root, setStopped, mode = "baseline") {
     await once(server, "listening");
     const project = remap?.project ?? projects.register(workspace);
     assert.ok(project.ok);
-    if (moving) await prepareWorkspaceTrial(root, projects, project.root, mode);
+    if (topology) compareTopology = await prepareTopology(root, projects, project.root, mode === "topology-git");
+    else if (moving) await prepareWorkspaceTrial(root, projects, project.root, mode);
     await post("enrollment", { action: "enroll", root: project.root, id: enrollment });
     await post("records", { action: "submit", id: item, item, enrollment, predecessor: null, body: "Superseded synthetic measurement." });
     await post("records", { action: "correct", id: revision, item, enrollment, predecessor: item, body: quote, grounds: "Updated synthetic reading." });
@@ -132,7 +138,7 @@ export async function trial(root, setStopped, mode = "baseline") {
     const peers = [{ name: "observation", file, args, dataDir }];
     const run = await runInvocations({
       root, workspace, sessionId, peers, pinnedRevision: revision, observeHook: false,
-      ...(moving && { scenario: ["workspace-nested", "workspace-worktree"].includes(mode) ? mode : "workspace-change", allowProjectB: mode === "workspace-added" }),
+      ...(moving && { scenario: ["workspace-nested", "workspace-worktree"].includes(workspaceMode) ? workspaceMode : "workspace-change", allowProjectB: mode === "workspace-added" }),
       async onStart(value) {
         setStopped(false);
         harness = value;
@@ -145,7 +151,11 @@ export async function trial(root, setStopped, mode = "baseline") {
     });
     const rows = audit.recent(20).filter(row => row.action === "read");
     if (moving || remap) {
-      const report = remap ? remap.grade(run, sessionId, expected) : gradeWorkspaceReads(calls, run, sessionId, mode);
+      const report = remap ? remap.grade(run, sessionId, expected) : gradeWorkspaceReads(calls, run, sessionId, workspaceMode);
+      if (topology) {
+        gradeTopology(report, mode === "topology-git");
+        report.mode = mode;
+      }
       assert.equal(rows.length, calls.length);
       assert.ok(rows.every(row => row.outcome === "placement-unqualified"));
       assert.ok(!JSON.stringify(rows).includes(quote) && !JSON.stringify(rows).includes(revision));
