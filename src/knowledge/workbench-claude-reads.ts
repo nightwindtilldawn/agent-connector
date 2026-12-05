@@ -20,14 +20,20 @@ export function createWorkbenchClaudeReads(
 ) {
   const admission = new ClaudeMemoryAdmission(access);
   const enrollment = new KnowledgeEnrollment(db);
-  const host = { dataDir, admission, currentProject: () => enrollment.view().active };
+  const shutdown = new AbortController();
+  const host = { dataDir, admission, currentProject: () => enrollment.view().active, shutdownSignal: shutdown.signal };
   const launch = offline ? createLoopbackWorkbenchClaudeTaskLauncher({ ...host, ...offline }) : createWorkbenchClaudeTaskLauncher(host);
   const profile = offline ? LOOPBACK_WORKBENCH_READ_PROFILE : WORKBENCH_CLAUDE_READ_PROFILE;
   const store = new ClaudeTaskReads(db);
   registerClaudeMemoryReads(tools, admission, store);
+  const claudeReadPilot = new ClaudeReadPilot(db, store, profile, launch, NATIVE_TASK_DEADLINE_MS.subscription);
   return {
-    claudeReadPilot: new ClaudeReadPilot(db, store, profile, launch, NATIVE_TASK_DEADLINE_MS.subscription),
+    claudeReadPilot,
     memoryIntegration: admission.integration(),
     admission,
+    shutdown() {
+      shutdown.abort();
+      return claudeReadPilot.shutdown();
+    },
   };
 }

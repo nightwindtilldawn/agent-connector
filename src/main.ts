@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { config } from "./config.ts";
 import { openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
+import { installEngineShutdown } from "./engine-shutdown.ts";
 import { startServer } from "./server.ts";
 import { runningEngine } from "./server-file.ts";
 import { Requests } from "./requests.ts";
@@ -95,6 +96,7 @@ const quotas = new Quotas(
 // The port first: an engine that can't have it (one is already running) stops
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const server = startServer({
+  externalShutdown: true,
   startClaudeReads:
     process.platform === "win32" && process.argv.length === 3 && process.argv[2] === "--claude-memory-reads"
       ? () => (reads = createWorkbenchClaudeReads({ db, dataDir: config.dataDir, tools, access }))
@@ -136,16 +138,7 @@ server.on("listening", () => {
 // its agent asks in its own window. The exit handler then removes server.json,
 // only while it's still this process's. Run on its own (npm start), there is
 // no channel and none of this happens.
-function stop(why: string) {
-  console.log(`[engine] stopping: ${why}`);
-  server.closeAllConnections();
-  server.close();
-  process.exit(0);
-}
-process.on("message", (message: any) => {
-  if (message?.type === "shutdown") stop("the app asked");
-});
-process.on("disconnect", () => stop("the app that started it is gone"));
+installEngineShutdown(server, () => reads?.shutdown());
 
 function begin() {
   // The ledger's upkeep: old file-change records out, the write-ahead log emptied. At start, then daily.

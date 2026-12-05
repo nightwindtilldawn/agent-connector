@@ -137,6 +137,8 @@ function startOfToday() {
 }
 
 export interface ServerOptions {
+  /** The normal engine owns app disconnect and signals together so it can join native work. */
+  externalShutdown?: boolean;
   /** A prebuilt controller for isolated hosts with their own ledger. */
   claudeReadPilot?: ClaudeReadPilot;
   /** The persistent read store takes ownership of its grants only after this engine binds its port. */
@@ -166,6 +168,7 @@ export interface ServerOptions {
 }
 
 export function startServer({
+  externalShutdown = false,
   claudeReadPilot,
   startClaudeReads,
   db,
@@ -657,8 +660,10 @@ export function startServer({
       } catch {} // on the way out there is nowhere left to say so
     });
   });
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) {
-    process.on(signal, () => process.exit(0));
+  if (!externalShutdown) {
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) {
+      process.on(signal, () => process.exit(0));
+    }
   }
 
   server.on("close", () => claudeReadPilot?.close());

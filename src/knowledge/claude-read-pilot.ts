@@ -34,6 +34,8 @@ export class ClaudeReadPilot {
   private active: { unit: string; enrollment: string; collection: string; abort: AbortController } | null = null;
 
   private readonly taskMs: number;
+  private closing = false;
+  private finished?: Promise<void>;
 
   constructor(db: Db, store: ClaudeTaskReads, profile: string, launch: (task: ClaudeReadTask) => Promise<string>, taskMs = PILOT_TASK_MS) {
     this.enrollment = new KnowledgeEnrollment(db);
@@ -61,6 +63,12 @@ export class ClaudeReadPilot {
 
   close() {
     if (this.active) this.cancel(this.active.unit);
+  }
+
+  async shutdown() {
+    this.closing = true;
+    this.close();
+    await this.finished;
   }
 
   refreshScope() {
@@ -96,6 +104,7 @@ export class ClaudeReadPilot {
   async run(body: Record<string, unknown>, disconnected: AbortSignal, changed: () => void) {
     const { enrollment, collection, epoch, prompt } = body;
     if (
+      this.closing ||
       this.active ||
       disconnected.aborted ||
       !id(enrollment) ||
@@ -122,6 +131,8 @@ export class ClaudeReadPilot {
     const expiresAt = launchedAt + this.taskMs;
     const abort = new AbortController();
     this.active = { unit, enrollment, collection, abort };
+    const finished = Promise.withResolvers<void>();
+    this.finished = finished.promise;
     const cancel = () => this.cancel(unit);
     const timer = setTimeout(cancel, this.taskMs);
     timer.unref();
@@ -172,6 +183,8 @@ export class ClaudeReadPilot {
         this.store.revoke(unit);
       } finally {
         abort.abort();
+        this.finished = undefined;
+        finished.resolve();
         changed();
       }
     }
