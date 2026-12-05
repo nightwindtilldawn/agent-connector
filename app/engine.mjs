@@ -195,8 +195,8 @@ export async function startEngine({ projectDir, node, env = process.env, timeout
 }
 
 /**
- * Stops an engine this app started. Resolves to "clean" (it exited on its
- * own after "shutdown"), "killed" or "gone" (it had already exited).
+ * Stops an engine this app started. Returns "clean" for exit code zero, "failed" for
+ * a nonzero or signaled shutdown, "killed" after the deadline, or "gone" if already stopped.
  */
 export async function stopEngine({ child, dataDir, exit, deadlineMs = 5000 }) {
   if (child.exitCode !== null || child.signalCode !== null) return "gone";
@@ -206,7 +206,7 @@ export async function stopEngine({ child, dataDir, exit, deadlineMs = 5000 }) {
     // its channel is closed: it's ending anyway
   }
   const done = await Promise.race([exit.then(() => true), wait(deadlineMs).then(() => false)]);
-  if (done) return "clean";
+  if (done) return child.exitCode === 0 && child.signalCode === null ? "clean" : "failed";
   child.kill();
   await exit; // gone before its file goes
   removeServerFile(dataDir, child.pid);
