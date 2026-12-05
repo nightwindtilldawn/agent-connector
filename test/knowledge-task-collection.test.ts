@@ -9,8 +9,8 @@ import { OwnerCuration } from "../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { Projects } from "../src/messaging/projects.ts";
 
-for (const terminal of ["revocation", "expiry"])
-  test("task collection reads follow the grant across placements, changes and " + terminal, { skip: process.platform !== "win32" }, (t) => {
+for (const scenario of ["revocation", "expiry", "read-only"])
+  test("task collection reads enforce " + scenario + " on synthetic records", { skip: process.platform !== "win32" }, (t) => {
     const temp = realpathSync.native(tmpdir());
     const a = mkdtempSync(join(temp, "task-collection-"));
     const b = join(a, "nested-b");
@@ -21,7 +21,7 @@ for (const terminal of ["revocation", "expiry"])
     });
     mkdirSync(b);
     const scope = { unit: randomUUID(), audience: randomUUID(), enrollment: randomUUID(), collection: randomUUID(), expiresAt: Date.now() + 60000 };
-    const fixture = createTaskCollectionFixture({ ...scope, operations: ["search", "read"] });
+    const fixture = createTaskCollectionFixture({ ...scope, operations: scenario === "read-only" ? ["read"] : ["search", "read"] });
     const { db } = fixture;
     t.after(() => db.close());
     const projects = new Projects(db);
@@ -53,6 +53,13 @@ for (const terminal of ["revocation", "expiry"])
     }
     const caller = { unit: scope.unit, audience: scope.audience };
     const digest = records.read(scope.enrollment, item).rows[0].digest;
+    // Only one enrollment can be active. B's retained record still matches the same collection, audience and term.
+    assert.equal(db.prepare("SELECT body FROM knowledge_revisions WHERE id=?").get(foreignItem)?.body, "Violet B");
+    if (scenario === "read-only") {
+      assert.equal(fixture.read(caller, item, digest)?.quote, "Violet A");
+      assert.equal(fixture.search(caller, "violet"), null);
+      return;
+    }
     for (const workspace of [a, b, undefined]) {
       const observed = { ...caller, workspace };
       assert.deepEqual(fixture.search(observed, "violet"), [{ revision: item, digest }]);
@@ -76,7 +83,7 @@ for (const terminal of ["revocation", "expiry"])
     assert.equal(fixture.read(caller, successor, current.digest), null);
     classify.run(scope.enrollment, item, scope.collection, scope.audience);
     assert.equal(fixture.read(caller, successor, current.digest)?.revision, successor);
-    if (terminal === "revocation") fixture.revoke();
+    if (scenario === "revocation") fixture.revoke();
     else t.mock.timers.enable({ apis: ["Date"], now: scope.expiresAt });
     assert.equal(fixture.search(caller, "amber"), null);
     assert.equal(fixture.read(caller, successor, current.digest), null);

@@ -20,7 +20,8 @@ interface Observation {
 }
 
 export function createTaskCollectionFixture(scope: TaskScope) {
-  const grant = { ...scope, expiresAt: Math.min(scope.expiresAt, Date.now() + 8 * 60 * 60 * 1000), operations: new Set(scope.operations) };
+  const expiresAt = Number.isFinite(scope.expiresAt) ? Math.min(scope.expiresAt, Date.now() + 8 * 60 * 60 * 1000) : 0;
+  const grant = { ...scope, expiresAt, operations: new Set(scope.operations) };
   const db = openDb(":memory:");
   const enrollment = new KnowledgeEnrollment(db);
   db.exec(`CREATE TABLE fixture_record_scope (
@@ -29,9 +30,9 @@ export function createTaskCollectionFixture(scope: TaskScope) {
   )`);
   let revoked = false;
   function permits(caller: Observation | null, operation: "search" | "read") {
-    if (!Number.isFinite(grant.expiresAt) || Date.now() >= grant.expiresAt) revoked = true;
+    if (Date.now() >= grant.expiresAt) revoked = true;
     return !!caller && !!grant.unit && caller.unit === grant.unit && !!grant.audience && caller.audience === grant.audience &&
-      !revoked && grant.operations.has(operation) && enrollment.permits(grant.enrollment);
+      !revoked && !!grant.collection && grant.operations.has(operation) && enrollment.permits(grant.enrollment);
   }
 
   const visible = `FROM knowledge_revisions r JOIN fixture_record_scope s ON s.enrollment=r.enrollment AND s.item=r.item
