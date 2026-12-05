@@ -150,7 +150,15 @@ export class ClaudeReadPilot {
           granted = true;
         },
       });
-      if (!granted || abort.signal.aborted || Date.now() >= expiresAt || !this.store.view(enrollment).units.some((u) => u.unit === unit)) throw unavailable();
+      if (
+        typeof answer !== "string" ||
+        answer.length > 32768 ||
+        !granted ||
+        abort.signal.aborted ||
+        Date.now() >= expiresAt ||
+        !this.store.view(enrollment).units.some((u) => u.unit === unit)
+      )
+        throw unavailable();
       return { answer };
     } finally {
       clearTimeout(timer);

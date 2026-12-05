@@ -81,7 +81,7 @@ export class OwnerCuration {
     }
   }
 
-  change(request: unknown): void {
+  change(request: unknown): { sharedSourceChanged: boolean } {
     if (!request || typeof request !== "object") throw unavailable();
     const { action, enrollment, item, id, predecessor, body, grounds, intakeCollection } = request as Record<string, unknown>;
     if (!uuid(enrollment) || !uuid(item) || !uuid(id)) throw unavailable();
@@ -89,6 +89,7 @@ export class OwnerCuration {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (!this.enrollment.permits(enrollment)) throw unavailable();
+      let sharedSourceChanged = false;
       const current = this.db
         .prepare("SELECT id,body FROM knowledge_revisions WHERE enrollment=? AND item=? ORDER BY rowid DESC LIMIT 1")
         .get(enrollment, item);
@@ -96,7 +97,7 @@ export class OwnerCuration {
         if (!current || current.id !== predecessor) throw unavailable();
         if (current.body !== null) {
           this.db.prepare("UPDATE knowledge_revisions SET body=NULL, grounds=NULL, digest=NULL WHERE enrollment=? AND item=?").run(enrollment, item);
-          this.db.prepare("DELETE FROM knowledge_read_items WHERE enrollment=? AND item=?").run(enrollment, item);
+          sharedSourceChanged = !!this.db.prepare("DELETE FROM knowledge_read_items WHERE enrollment=? AND item=?").run(enrollment, item).changes;
           this.audit.record({ kind: "user" }, "knowledge-delete", item, "deleted");
         }
       } else if (action === "submit" || action === "correct") {
@@ -137,10 +138,13 @@ export class OwnerCuration {
               Date.now(),
               typeof intakeCollection === "string" ? intakeCollection : null,
             );
+          if (action === "correct")
+            sharedSourceChanged = !!this.db.prepare("SELECT 1 FROM knowledge_read_items WHERE enrollment=? AND item=?").get(enrollment, item);
           this.audit.record({ kind: "user" }, action === "correct" ? "knowledge-correct" : "knowledge-submit", id, "recorded");
         }
       } else throw unavailable();
       this.db.exec("COMMIT");
+      return { sharedSourceChanged };
     } catch (e) {
       this.db.exec("ROLLBACK");
       throw e;

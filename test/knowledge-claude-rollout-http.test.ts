@@ -234,4 +234,14 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
     [1, 1],
     "both tasks durably ended",
   );
+  await post(control, { action: "trust", launchProfile: profile, epoch: final.epoch });
+  started = Promise.withResolvers<ClaudeReadTask>();
+  finish = Promise.withResolvers<string>();
+  const third = http(control, owner, { ...command, epoch: (await state()).epoch });
+  await ready(third);
+  const thirdBind = await bind();
+  assert.equal((await tool(thirdBind.json.grant, "memory_get_source", { revision: item, digest })).json.result.source.quote, quote);
+  await post("/api/v1/knowledge/records", { action: "delete", enrollment, item, id: randomUUID(), predecessor: item });
+  assert.equal((await third).status, 409, "withdrawing a shared source suppresses its buffered answer");
+  assert.deepEqual((await state()).units, []);
 });

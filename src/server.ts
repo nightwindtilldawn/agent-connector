@@ -376,7 +376,8 @@ export function startServer({
               if (method === "GET")
                 return json(res, 200, curation.read(url.searchParams.get("enrollment") ?? "", url.searchParams.get("item"), url.searchParams.get("before")));
               if (method === "POST") {
-                curation.change(await readBody(req));
+                const { sharedSourceChanged } = curation.change(await readBody(req));
+                if (sharedSourceChanged) claudeReadPilot?.close();
                 notify();
                 return json(res, 200, { ok: true });
               }
