@@ -2,7 +2,8 @@ import type { Db } from "../db.ts";
 import type { AgentAccess } from "../messaging/access.ts";
 import type { AgentTools } from "../messaging/agent-tools.ts";
 import { ClaudeMemoryAdmission } from "./claude-admission.ts";
-import { ClaudeReadPilot, registerClaudeMemoryReads } from "./claude-read-pilot.ts";
+import type { ClaudeReadDeployment } from "./claude-read-deployment.ts";
+import { ClaudeReadPilot, PILOT_AUDIENCE, registerClaudeMemoryReads } from "./claude-read-pilot.ts";
 import {
   createLoopbackWorkbenchClaudeTaskLauncher,
   createWorkbenchClaudeTaskLauncher,
@@ -15,18 +16,38 @@ import { ClaudeTaskReads } from "./task-reads.ts";
 
 /** Called after acquiring the engine port. The offline recipient is supplied only by the generated-data harness. */
 export function createWorkbenchClaudeReads(
-  { db, dataDir, tools, access }: { db: Db; dataDir: string; tools: AgentTools; access: AgentAccess },
+  { db, dataDir, tools, access, deployment }: { db: Db; dataDir: string; tools: AgentTools; access: AgentAccess; deployment?: ClaudeReadDeployment },
   offline?: { modelUrl: string; modelToken: string },
 ) {
+  if (deployment && offline) throw Error("Pinned deployment requires the qualified subscription profile.");
   const admission = new ClaudeMemoryAdmission(access);
   const enrollment = new KnowledgeEnrollment(db);
+  const store = new ClaudeTaskReads(db);
+  const currentProject = () => {
+    const project = enrollment.view().active;
+    if (!deployment) return project;
+    if (!deployment.current()) return null;
+    const pin = deployment.pin;
+    if (!pin) return project;
+    if (!project?.available || project.id !== pin.enrollment || project.root !== pin.root) return null;
+    const collection = store.view(project.id, []).collection;
+    return collection?.id === pin.collection && collection.name === "Task evidence" && collection.audience === PILOT_AUDIENCE && !collection.includeNew
+      ? project
+      : null;
+  };
   const shutdown = new AbortController();
-  const host = { dataDir, admission, currentProject: () => enrollment.view().active, shutdownSignal: shutdown.signal };
+  const host = { dataDir, admission, currentProject, shutdownSignal: shutdown.signal };
   const launch = offline ? createLoopbackWorkbenchClaudeTaskLauncher({ ...host, ...offline }) : createWorkbenchClaudeTaskLauncher(host);
   const profile = offline ? LOOPBACK_WORKBENCH_READ_PROFILE : WORKBENCH_CLAUDE_READ_PROFILE;
-  const store = new ClaudeTaskReads(db);
   registerClaudeMemoryReads(tools, admission, store);
-  const claudeReadPilot = new ClaudeReadPilot(db, store, profile, launch, NATIVE_TASK_DEADLINE_MS.subscription);
+  const claudeReadPilot = new ClaudeReadPilot(
+    db,
+    store,
+    profile,
+    launch,
+    NATIVE_TASK_DEADLINE_MS.subscription,
+    deployment && (() => (deployment.pin ? currentProject() !== null : deployment.current())),
+  );
   return {
     claudeReadPilot,
     memoryIntegration: admission.integration(),

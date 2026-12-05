@@ -136,3 +136,24 @@ The workbench uses the normal ledger's existing rolling limits. Each unit may ma
 Real-data activation of the normal workbench is pending separate owner approval. The owner would be authorizing repeated, individually initiated tasks against the explicitly shared collection of the enrollment selected in Knowledge settings. Stage 7 messaging, proposal submission, verification and owner governance keep their existing authorities. The Trusted Local Agent profile accepts same-account process access to local data. [ADR 0003](../../docs/adr/0003-trusted-local-agent-profile.md) · [ADR 0004](../../docs/adr/0004-task-scoped-project-knowledge.md)
 
 The final review added three regression checks. Revoking the identified Claude session suppresses a buffered answer during teardown while an unrelated session revocation leaves delivery intact. An exclusive SQLite lock in the engine data directory prevents a competing port from taking over the ledger and releases on process exit. If the engine cannot confirm native teardown, it refuses subsequent tasks until restart and reports shutdown failure. The generated pre-identification check exercises this failure before any model call or grant, intentionally retaining scratch for inspection. Run it on Windows with `node experiments/claude-qualification/workbench-shutdown-check.mjs --pre-identification`.
+
+### Pinned desktop and CLI deployment
+
+For an owner-approved rollout, the Windows desktop and ordinary CLI read the same owner-local file, `claude-memory-reads.json`, in the engine data directory. The default location is `%LOCALAPPDATA%\agent-connector\claude-memory-reads.json`. An explicit `AGENT_CONNECTOR_DATA` selects another engine directory. Use a regular UTF-8 JSON file without a BOM, with this shape. The path and UUIDs below are examples.
+
+```json
+{
+  "version": 1,
+  "profile": "6add769c7f41e8bdadc2ff601a1af4fc49a0fdb2ab08464be078642d756ffdfd",
+  "projectRoot": "C:\\Projects\\approved-project",
+  "enrollment": "5f5db366-9f75-4556-94aa-6ecfa21779ec",
+  "collection": "f8be132d-b1ab-429a-aa1b-e5dba565e314",
+  "collectionName": "Task evidence"
+}
+```
+
+1. With the marker absent, start the maintenance engine with `--claude-memory-reads`. In the authenticated workbench, register and enroll the intended project, configure **Task evidence** with new records **Owner only**, and classify only the approved existing items. Capture the canonical project root and the current enrollment and collection IDs from the owner APIs. Leave Claude trust withdrawn and stop that engine.
+2. Write the marker in the selected data directory and restart the desktop or ordinary CLI. Both use the same engine startup. The marker pins the qualified subscription recipient and the exact ledger scope. The owner must still grant trust and initiate each task through the workbench.
+3. To withdraw, use **Withdraw Claude trust**, remove the marker, and restart normally. The running pinned host rechecks the file and scope before grant, memory access and final answer delivery. An observed removal, malformed marker or different pin ends that deployment for the rest of the engine process. A changed collection generation requires a new owner-approved marker.
+
+An invalid installed file disables the launch path even with the explicit flag. An unflagged engine with no marker offers no Claude task launcher. A maintenance engine started with only the explicit flag relinquishes its broader scope if it subsequently observes a marker. No marker installs a provider credential, grants trust, classifies an item or starts a task. The same-account deployment limitations in ADR 0003 apply.

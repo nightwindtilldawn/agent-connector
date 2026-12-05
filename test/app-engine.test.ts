@@ -4,6 +4,7 @@
 // with a hook held open, or by force once the deadline passes.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,6 +13,13 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { appBearer, findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
+import { openDb } from "../src/db.ts";
+import { CLAUDE_READ_MARKER } from "../src/knowledge/claude-read-deployment.ts";
+import { PILOT_AUDIENCE } from "../src/knowledge/claude-read-pilot.ts";
+import { WORKBENCH_CLAUDE_READ_PROFILE } from "../src/knowledge/claude-task-launcher.ts";
+import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
+import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
+import { Projects } from "../src/messaging/projects.ts";
 
 const projectDir = resolve(import.meta.dirname, "..");
 const root = mkdtempSync(join(tmpdir(), "agent-connector-app-"));
@@ -45,6 +53,67 @@ function envFor(dataDir: string, port: number) {
   };
 }
 const node = process.execPath;
+
+test("desktop starts the ordinary engine with a scoped deployment and leaves trust with the owner", { skip: process.platform !== "win32" }, async () => {
+  const dataDir = join(root, "pinned-engine"),
+    project = join(root, "enrolled-project");
+  mkdirSync(project);
+  const db = openDb(join(dataDir, "ledger.db"));
+  const enrollment = randomUUID();
+  try {
+    const registered = new Projects(db).register(project);
+    assert.ok(registered.ok);
+    new KnowledgeEnrollment(db).change({ action: "enroll", id: enrollment, root: registered.root });
+    const collection = new ClaudeTaskReads(db).configure(enrollment, { name: "Task evidence", audience: PILOT_AUDIENCE, includeNew: false }, null).collection!
+      .id;
+    writeFileSync(
+      join(dataDir, CLAUDE_READ_MARKER),
+      JSON.stringify({
+        version: 1,
+        profile: WORKBENCH_CLAUDE_READ_PROFILE,
+        projectRoot: registered.root,
+        enrollment,
+        collection,
+        collectionName: "Task evidence",
+      }),
+    );
+  } finally {
+    db.close();
+  }
+  const env = {
+    ...envFor(dataDir, await freePort()),
+    AGENT_CONNECTOR_RELAY_PORT: String(await freePort()),
+    AGENT_CONNECTOR_NO_CODEX_TRUST: "1",
+    HOME: homes,
+    USERPROFILE: homes,
+    APPDATA: homes,
+    LOCALAPPDATA: homes,
+    ANTIGRAVITY_HOME: homes,
+  };
+  const engine = await startEngine({ projectDir, node, env });
+  started.push(engine);
+  try {
+    const origin = "http://127.0.0.1:" + engine.info.port;
+    const headers = { authorization: "Bearer " + appBearer(readWorkbenchKey(dataDir)!, engine.info), origin, "content-type": "application/json" };
+    const url = origin + "/api/v1/knowledge/claude-task";
+    const initial = await fetch(url + "?enrollment=" + enrollment, { headers });
+    assert.equal(initial.status, 200);
+    const view = await initial.json();
+    assert.equal(view.launchProfile, WORKBENCH_CLAUDE_READ_PROFILE);
+    assert.equal(view.profile, null);
+    assert.deepEqual(view.units, []);
+    const change = (action: string, epoch: string | null) =>
+      fetch(url, { method: "POST", headers, body: JSON.stringify({ action, launchProfile: WORKBENCH_CLAUDE_READ_PROFILE, epoch }) });
+    assert.equal((await change("trust", null)).status, 200);
+    const trusted = await (await fetch(url + "?enrollment=" + enrollment, { headers })).json();
+    assert.equal(trusted.profile, WORKBENCH_CLAUDE_READ_PROFILE);
+    rmSync(join(dataDir, CLAUDE_READ_MARKER));
+    assert.equal((await change("trust", trusted.epoch)).status, 409);
+    assert.equal((await change("withdraw-trust", trusted.epoch)).status, 200);
+  } finally {
+    assert.equal(await stopEngine({ child: engine.child, dataDir, exit: engine.exit }), "clean");
+  }
+});
 
 test("Node is found on PATH, and an old or missing one is a message to act on", () => {
   const found = findNode({ PATH: dirname(process.execPath) });
