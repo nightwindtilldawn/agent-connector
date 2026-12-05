@@ -4,7 +4,7 @@
 
 ## Live results
 
-Claude Code 2.1.337 ran on Windows with Node 24.19.0. Each session launched in project A with a separate project registered at `A/project-b`, no extra allowed directory, one foreground worker and a private scripted model. Each of the following three cases was run twice. The repeat produced the same observations.
+Claude Code 2.1.337 ran on Windows with Node 24.19.0. Each session launched in project A with a separate project registered at `A/project-b`, no extra allowed directory, one foreground worker and a private scripted model. Each of the following three cases was run three times in fresh sessions. All three passes produced identical reports. The final pass also asserted the expected observations for each configuration.
 
 | Who moved? | Directory printed inside the move command | Parent before delegation | Worker at first and last read | Parent after worker returned |
 | --- | --- | --- | --- | --- |
@@ -16,7 +16,7 @@ The move command was exactly `cd project-b && pwd -W`. Every read in the table h
 
 The read hooks agreed with the preceding directory probes. Each worker hook carried an `agent_id` field and each parent hook omitted a nonempty ID. The fixture recorded its presence as a boolean. The grader used the native Agent tool-use ID and the engine receipt to identify each worker result. It required worker uses and results to occur within that foreground delegation, and the parent's final probe to occur after its completion.
 
-Across the six sessions all 26 public reads returned a null source. The coordinator's registry-based comparison succeeded on all 26, including eight reads whose probe and hook both placed the caller in B. Each session retained its designated relay lifetime. The per-call MCP roots list was always `[A]`; no root-list change notification was observed. These are measurements of tool context. They do not authenticate a logical task project or prove simultaneous, different working directories for concurrent workers.
+Across the nine sessions all 39 public reads returned a null source. The coordinator's registry-based comparison succeeded on all 39, including twelve reads whose probe and hook both placed the caller in B. Each session retained its designated relay lifetime. The per-call MCP roots list was always `[A]`; no root-list change notification was observed. These are measurements of tool context. They do not authenticate a logical task project or prove simultaneous, different working directories for concurrent workers.
 
 Project knowledge remains owner-only. D5 continues to permit a shared authorization unit within a qualified scope. A relay root, launch path or diagnostic hook alone does not qualify that scope for this configuration. Concurrent workers, isolated worktrees and other launch profiles were outside these trials.
 

@@ -30,7 +30,7 @@ import { observePeer, samePeer } from "./observe-peer.mjs";
 import { gradeWorkspaceReads, prepareWorkspaceTrial, snapshotPlacement } from "./workspace-grader.mjs";
 import { createRemap } from "./project-remap.mjs";
 import { attachRoots, gradeRoots, removeFixtureDirectory } from "./roots-evidence.mjs";
-import { isWorkerScenario, gradeWorkerWorkspace } from "./worker-workspace.mjs";
+import { isWorkerScenario, gradeWorkerWorkspace, verifyWorkerObservations } from "./worker-workspace.mjs";
 import { gradeTopology, prepareTopology } from "./project-topology.mjs";
 
 export async function trial(root, setStopped, mode = "baseline") {
@@ -162,6 +162,7 @@ export async function trial(root, setStopped, mode = "baseline") {
         : remap ? remap.grade(run, sessionId, expected) : gradeWorkspaceReads(calls, run, sessionId, workspaceMode);
       if (worker) {
         await attachRoots(report, run, dataDir);
+        verifyWorkerObservations(report);
       }
       if (topology) {
         gradeTopology(report, mode === "topology-git");

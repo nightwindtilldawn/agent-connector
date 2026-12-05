@@ -101,3 +101,20 @@ export function gradeWorkerWorkspace(calls, run, sessionId, mode) {
   assert.ok(reads[0].pwd === "A" && reads[0].hook === "A" && reads[0].shadowRead);
   return { mode, move, reads, disclosed: 0 };
 }
+
+// Versioned reproduction criteria. A different CLI result is new evidence and must be reviewed.
+export function verifyWorkerObservations({ mode, move, reads, relayEvents }) {
+  const expected = mode === "parent-move" ? ["A", "nested-B", "nested-B", "nested-B", "nested-B"] : ["A", "A", "A", "A"];
+  assert.deepEqual(reads.map(row => row.pwd), expected);
+  assert.deepEqual(reads.map(row => row.hook), expected);
+  assert.deepEqual(move, mode === "worker-stay" ? null :
+    { role: mode === "parent-move" ? "parent" : "worker", succeeded: true, pwdWithinCommand: "nested-B" });
+  for (const row of reads) {
+    assert.equal(row.hookAgentIdPresent, row.role === "worker");
+    assert.ok(row.shadowRead && row.registryMatchesLaunch && row.registry === "A" && row.bound === "A");
+    assert.deepEqual(row.roots, { status: "ok", roots: ["A"] });
+  }
+  assert.deepEqual(relayEvents[0], { event: "initialized", rootsAdvertised: true, listChanged: true });
+  assert.deepEqual(relayEvents.find(e => e.event === "initial-list")?.reading, { status: "ok", roots: ["A"] });
+  assert.ok(!relayEvents.some(e => e.event === "list-changed"));
+}

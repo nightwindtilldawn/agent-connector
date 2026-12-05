@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gradeWorkerWorkspace } from "./worker-workspace.mjs";
+import { gradeWorkerWorkspace, verifyWorkerObservations } from "./worker-workspace.mjs";
 
 test("worker reads require a native delegation span, a unique receipt, and a null public source", () => {
   const tool = "mcp__observation__memory_get_source";
@@ -37,4 +37,25 @@ test("worker reads require a native delegation span, a unique receipt, and a nul
   const index = run.stream.findIndex(e => e.kind === "result" && e.id === "delegate");
   run.stream.splice(5, 0, ...run.stream.splice(index, 1));
   assert.throws(grade);
+});
+
+test("a changed parent-move observation fails the reproduction check", () => {
+  const roots = { status: "ok", roots: ["A"] };
+  const makeReport = () => ({
+    mode: "parent-move", move: { role: "parent", succeeded: true, pwdWithinCommand: "nested-B" },
+    reads: ["parent", "parent", "worker", "worker", "parent"].map((role, i) => ({
+      role, pwd: i ? "nested-B" : "A", hook: i ? "nested-B" : "A", hookAgentIdPresent: role === "worker",
+      registry: "A", bound: "A", shadowRead: true, registryMatchesLaunch: true, roots,
+    })),
+    relayEvents: [{ event: "initialized", rootsAdvertised: true, listChanged: true }, { event: "initial-list", reading: roots }],
+  });
+  verifyWorkerObservations(makeReport());
+  for (const change of [{ pwd: "A" }, { hook: "unavailable" }, { hookAgentIdPresent: false }, { roots: { status: "ok", roots: [] } }]) {
+    const report = makeReport();
+    Object.assign(report.reads[2], change);
+    assert.throws(() => verifyWorkerObservations(report));
+  }
+  const report = makeReport();
+  report.relayEvents.push({ event: "list-changed" });
+  assert.throws(() => verifyWorkerObservations(report));
 });
