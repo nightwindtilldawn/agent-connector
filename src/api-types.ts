@@ -41,6 +41,7 @@ export interface EvidencePage {
 
 /** The immutable version of a source submitted explicitly by the workbench owner. */
 export interface KnowledgeRevision {
+  sharedCollection: string | null;
   id: string;
   item: string;
   predecessor: string | null;

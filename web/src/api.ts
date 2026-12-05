@@ -248,6 +248,7 @@ export const api = {
     ),
   changeKnowledgeRecord: (data: {
     intakeCollection?: string;
+    expectedCollection?: string | null;
     action: "submit" | "correct" | "delete";
     enrollment: string;
     id: string;

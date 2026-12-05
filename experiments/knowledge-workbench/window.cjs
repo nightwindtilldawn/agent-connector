@@ -96,6 +96,9 @@ app
       await click(check);
       await click(button("Share selected"));
       await wait("document.querySelector('.claude-task fieldset')?.textContent.includes('· Shared')");
+      await run("const editorRecord=document.querySelector('.owner-records select'); editorRecord.selectedIndex=0; editorRecord.dispatchEvent(new Event('change',{bubbles:true})); void 0;");
+      await run("const picker=Array.from(document.querySelectorAll('.owner-records select')).find(s=>s.options[0].text==='New submission'); picker.selectedIndex=1; picker.dispatchEvent(new Event('change',{bubbles:true})); void 0;");
+      await wait("document.querySelector('.owner-records')?.textContent.includes('Authorized tasks can read the corrected text')");
       await input(".claude-task textarea", "Synthetic memory task");
       await click(button("Authorize and run this task"));
       await wait("document.querySelector('[aria-label=\"Claude task result\"]')?.textContent==='Synthetic workbench task finished.'");

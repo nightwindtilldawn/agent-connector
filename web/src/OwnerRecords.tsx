@@ -81,6 +81,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         item: selected?.item ?? retryId,
         id: retryId,
         predecessor: selected?.id ?? null,
+        ...(selected && !deleting && { expectedCollection: selected.sharedCollection }),
         ...(!selected && intake && destination === intake.id && { intakeCollection: intake.id }),
         body,
         grounds,
@@ -119,6 +120,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         </button>
       )}
       <p>Paste a shareable project excerpt. Its text is pinned to a SHA-256 digest.</p>
+      {selected?.sharedCollection && <p>This record is shared with Claude. Authorized tasks can read the corrected text.</p>}
       {!selected && intake && (
         <label>
           Record audience{" "}

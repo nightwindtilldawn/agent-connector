@@ -26,6 +26,12 @@ The authenticated HTTP regression uses a synthetic process observation to exerci
 
 ### Path to the owner decision
 
+The candidate requires an empty plugin inventory. The installed 2.1.337 configuration reports four plugins and cannot pass that predicate. A different accepted profile would require independent evidence for its exact component identities, versions, content and executable recipients. A plugin count alone cannot establish them. The authenticated trial needs access to an existing authorized credential and provider allowance.
+
+The proposed pilot caps calls at 60 per unit and 180 per project per minute. Over a rolling eight hours, the caps are 200 items and 1,000,000 response bytes per unit, and 600 items and 3,000,000 bytes per project. Replacing the task leaves the project totals in effect. The narrower workbench task expires after 15 minutes.
+
+ADR 0004 applies the collection audience to each record across revisions. The owner editor identifies a shared record and explains who can read its corrected text. Saving a shared correction must carry the displayed collection version. A changed or missing shared audience rejects the edit. Successful corrections and deletions of shared sources cancel pending answers. Existing records and the ordinary intake start private.
+
 Use a fresh empty project and a supported, already authorized provider configuration for an authenticated synthetic trial. Verify policy retrieval at the genuine endpoint, the effective recipients and their configuration, and how changes invalidate the active task. Start with a fixed non-sensitive readiness prompt because the CLI emits init after its first input. Withhold both the owner's task text and the memory grant until recipient checks pass. Repeat the actual search/retrieval, withdrawal, timeout, process cleanup and transcript checks with synthetic markers on this profile. Keep credentials in the provider's supported authentication path outside Shared Memory.
 
 After this evidence passes on the integrated launcher, request one decision naming the enrollment, collection, configured provider, one-task limits, expiration and rollback. Until then, there is no production grant. Withdrawal prevents further reads; it cannot retract data already received by an authorized provider.

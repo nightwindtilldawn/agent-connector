@@ -277,6 +277,7 @@ export class ClaudeTaskReads {
       this.clock(),
     );
   }
+  // The schema permits one collection per enrollment. Changing its audience clears that enrollment's classified items.
   private readonly visible = `FROM knowledge_revisions r JOIN knowledge_read_items i ON i.enrollment=r.enrollment AND i.item=r.item
     WHERE r.enrollment=? AND r.body IS NOT NULL AND r.digest IS NOT NULL
     AND NOT EXISTS(SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=r.enrollment AND n.predecessor=r.id)`;

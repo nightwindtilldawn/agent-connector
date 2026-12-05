@@ -129,7 +129,7 @@ test("owner configures a bounded named intake; ordinary submissions, corrections
   assert.deepEqual(search("normal"), { authorizedEnrollment: enrollment, matches: [] });
   assert.equal(search("owner-selected")?.matches[0].revision, explicit);
   const successor = randomUUID();
-  f.curation.change({
+  const correction = {
     action: "correct",
     enrollment,
     item: explicit,
@@ -137,7 +137,10 @@ test("owner configures a bounded named intake; ordinary submissions, corrections
     predecessor: explicit,
     body: "Updated test result",
     grounds: "New sample",
-  });
+  };
+  assert.equal(f.curation.read(enrollment, explicit).rows[0].sharedCollection, current.id);
+  assert.throws(() => f.curation.change(correction), /audience changed/);
+  f.curation.change({ ...correction, expectedCollection: current.id });
   assert.equal(store.read(g, explicit, sha("Synthetic owner-selected"), randomUUID(), live), null);
   assert.equal(store.read(g, successor, sha("Updated test result"), randomUUID(), live)?.source.quote, "Updated test result");
   assert.throws(() =>

@@ -7,7 +7,9 @@ import { projectEvidence } from "./pinned-source.ts";
 
 const uuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const unavailable = () => new EnrollmentError("This project or revision is unavailable. Refresh the view.");
-const columns = "id, item, predecessor, digest, body, grounds, observed_at AS observedAt";
+const sharedCollection = `SELECT c.id FROM knowledge_read_items i JOIN knowledge_read_collections c ON c.enrollment=i.enrollment`;
+const columns = `r.id, r.item, predecessor, digest, body, grounds, observed_at AS observedAt,
+  (${sharedCollection} WHERE i.enrollment=r.enrollment AND i.item=r.item) AS sharedCollection`;
 
 function approvedText(value: unknown, max: number): string {
   if (typeof value !== "string" || !value.trim() || value.length > max || /\p{Cc}/u.test(value.replace(/[\r\n\t]/g, "")))
@@ -83,7 +85,7 @@ export class OwnerCuration {
 
   change(request: unknown): { sharedSourceChanged: boolean } {
     if (!request || typeof request !== "object") throw unavailable();
-    const { action, enrollment, item, id, predecessor, body, grounds, intakeCollection } = request as Record<string, unknown>;
+    const { action, enrollment, item, id, predecessor, body, grounds, intakeCollection, expectedCollection } = request as Record<string, unknown>;
     if (!uuid(enrollment) || !uuid(item) || !uuid(id)) throw unavailable();
     if (intakeCollection != null && (action !== "submit" || !uuid(intakeCollection))) throw unavailable();
     this.db.exec("BEGIN IMMEDIATE");
@@ -118,6 +120,11 @@ export class OwnerCuration {
             throw unavailable();
         } else {
           if (action === "submit" ? !!current : !current || current.id !== predecessor || current.body === null) throw unavailable();
+          if (action === "correct") {
+            const shared = this.db.prepare(`${sharedCollection} WHERE i.enrollment=? AND i.item=?`).get(enrollment, item)?.id ?? null;
+            if ((expectedCollection ?? null) !== shared) throw new EnrollmentError("The record audience changed. Select the record again before saving.");
+            sharedSourceChanged = shared !== null;
+          }
           if (typeof intakeCollection === "string") {
             if (!this.db.prepare("SELECT 1 FROM knowledge_read_collections WHERE enrollment=? AND id=? AND include_new=1").get(enrollment, intakeCollection))
               throw unavailable();
@@ -138,8 +145,6 @@ export class OwnerCuration {
               Date.now(),
               typeof intakeCollection === "string" ? intakeCollection : null,
             );
-          if (action === "correct")
-            sharedSourceChanged = !!this.db.prepare("SELECT 1 FROM knowledge_read_items WHERE enrollment=? AND item=?").get(enrollment, item);
           this.audit.record({ kind: "user" }, action === "correct" ? "knowledge-correct" : "knowledge-submit", id, "recorded");
         }
       } else throw unavailable();
