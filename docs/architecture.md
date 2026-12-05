@@ -198,6 +198,8 @@ user's own processes can't cross (another account, an AppContainer, a mandatory-
 confirmation); each would be one more credential source behind the same audiences. Every stage's design states
 its guarantees in these terms.
 
+**Trusted Local Agent for Stages 8 and 9.** The personal, single-owner deployment may opt in a named local installation and configuration for a particular engine. The approved profile covers supported connector routes. Same-account processes, including a manipulated trusted agent, may read or change Connector data and audit history, act as the owner or disclose data off the machine. Agent Connector provides no OS isolation in this profile. Credentials stay outside Shared Memory. Record approved model destinations, transcripts and hooks as recipients; withdrawal governs subsequent disclosures and cannot recall delivered copies. Remote or untrusted agents receive no inherited trust. Stronger isolation requires separate deployment qualification. [ADR 0003](adr/0003-trusted-local-agent-profile.md)
+
 **Guarantees are programmatic.** Enforced guards live in code, not in the policy file; configuration can only
 tighten or choose within bounds.
 

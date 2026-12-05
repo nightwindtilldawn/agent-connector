@@ -15,6 +15,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Measured file access from two Claude MCP relays and their configured result hooks on Windows. Both could read an owner-readable synthetic record outside the workspace. [D1 file-access results](docs/stage-8a-file-boundary.md)
 - Added a synthetic Windows test of two MCP relays in one Claude session and traced which callers, transcripts and hooks received their results. [Qualification report](docs/stage-8a-sibling-relays.md)
+- Adopted the [Trusted Local Agent profile](docs/adr/0003-trusted-local-agent-profile.md) for personal local development through Stages 8 and 9. Claude reads lead synthetic qualification. Real-data access requires separate owner approval.
 - Recorded D5 and its qualification criteria for ordinary project knowledge shared by one owner-authorized session and its qualified in-process workers. Project knowledge remains owner-only pending qualification and separate approval.
 - Windows qualification fixtures now measure Claude MCP discovery and actual tool calls through a shared relay. The [invocation results](docs/stage-8a-invocation-attribution.md) document why project knowledge remains owner-only.
 - The session inspector opens on **Plan** and shows native run checklists, their reported progress, revisions and linked conversation events. **Details** keeps session information, token usage and quota readings.
