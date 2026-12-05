@@ -162,7 +162,12 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
     return peer;
   } });
   try {
-    if (!subscription) model = await startScriptedModel(false, false, undefined, undefined, request => script(state, request, a, b, store.view().units));
+    if (!subscription) model = await startScriptedModel(false, false, undefined, undefined, async request => {
+      const answer = script(state, request, a, b, store.view().units);
+      // After receiving the null result, let the offline model outlast the 8s native drain.
+      if (boundary === "expiry" && state.deniedRead) await delay(11000, undefined, { ref: false });
+      return answer;
+    });
     const profile = hash("synthetic native owner task / " + (subscription ? "dedicated-personal-subscription" : model.url));
     const host = { root, dataDir, profile, admission, checkpoint: stage => { launchStage = stage; } };
     const launch = subscription ? createSubscriptionFixtureTaskLauncher(host) :
@@ -171,7 +176,10 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
       state.ownerSignal = task.signal;
       try { return await launch(task); } catch (err) {
         if (err instanceof SmokeRefusal) preflightRefusal = err;
-        if (err instanceof NativeTaskDeadline) state.nativeDeadline = true;
+        if (err instanceof NativeTaskDeadline) {
+          state.nativeDeadline = true;
+          state.forcedDrain = err.forcedDrain;
+        }
         if (err instanceof ClaudeTaskProtocolRefusal) protocol = { phase: err.phase, reason: err.reason, category: err.category };
         throw err;
       }
@@ -268,6 +276,7 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
         assert.ok(state.revoked && state.searched && state.nullResult);
         assert.deepEqual(state.sourceReplies, [true]);
         assert.equal(!!state.nativeDeadline, boundary === "expiry");
+        if (!subscription && boundary === "expiry") assert.equal(state.forcedDrain, true);
         assert.deepEqual(usage, state.debitsBeforeStop);
         assert.deepEqual(reply, { status: 409, body: { error: "Claude memory is unavailable. Refresh the task settings." } });
       } else if (race) {
@@ -287,7 +296,7 @@ export async function trial(root, dataDir, setStopped, subscription = false, bou
       assert.equal(after.active, null);
       assert.deepEqual(after.units, []);
       assert.equal(db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(state.unit).revoked, 1);
-      reports.push({ race, ...(boundary && { boundary, nullSourceResult: state.nullResult }), ...(state.nativeDeadline && { nativeDeadlineMs: nativeLimit, observedAgeMs: state.elapsedMs }),
+      reports.push({ race, ...(boundary && { boundary, nullSourceResult: state.nullResult }), ...(state.nativeDeadline && { nativeDeadlineMs: nativeLimit, observedAgeMs: state.elapsedMs, forcedDrain: state.forcedDrain }),
         ownerStatus: reply.status, ...(!subscription && { modelRequests: state.turn }), effectChecks: state.effects, debits: usage.length, audit: taskAudit.map(row => row.outcome) });
     }
     if (!subscription) assert.equal(model.requests.rejected + model.requests.unexpectedPath + model.requests.countTokens, 0);

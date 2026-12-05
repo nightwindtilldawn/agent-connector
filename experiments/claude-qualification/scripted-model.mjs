@@ -131,7 +131,7 @@ export async function startScriptedModel(siblings = false, returnChildCanary = f
         modelVisibility.push(modelObservation(request, "count-tokens", "unknown"));
         return res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":10}');
       }
-      if (profileReply) sendMessage(res, request, profileReply(request));
+      if (profileReply) sendMessage(res, request, await profileReply(request));
       else if (siblings) {
         const { phase, role, content } = siblingReply(request, expected, returnChildCanary);
         if (steps.includes(phase)) throw Error("Claude repeated a sibling model phase: " + phase);
