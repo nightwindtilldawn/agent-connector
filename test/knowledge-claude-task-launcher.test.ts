@@ -57,7 +57,7 @@ test("protocol refusal reports only the closed phase, predicate and event catego
       category: "error_during_execution",
     },
     { prefix: [], event: { ...init, plugins: [secret] }, phase: "bootstrap", reason: "init-plugins", category: "init" },
-    { prefix: [init], event: { ...result, result: secret }, phase: "bootstrap", reason: "bootstrap-answer", category: "result-success" },
+    { prefix: [init], event: { ...result, result: "  " }, phase: "bootstrap", reason: "bootstrap-answer", category: "result-success" },
     {
       prefix: [init, result],
       event: { type: secret, subtype: secret, session_id: session },
@@ -105,11 +105,18 @@ test("mismatched transport, scratch cwd, audience or bootstrap tool use cannot r
     [{ ...init, original_cwd: "C:\\" }],
     [{ ...init, additional_directories: ["C:\\"] }],
     [{ ...init, session_id: randomUUID() }],
-    [init, { ...result, result: "different" }],
+    [init, { ...result, result: "" }],
+    [init, { ...result, result: "\r\n \t" }],
+    [init, { ...result, result: ["READY"] }],
+    [init, { ...result, result: "x".repeat(32769) }],
+    [init, { ...result, result: "Ready.", is_error: true }],
+    [init, { ...result, result: "Ready.", subtype: "error_during_execution" }],
+    [init, { ...result, parent_tool_use_id: "child" }],
     [init, result, { ...init, plugins: [] }],
     [init, result, result],
     [init, result, init, init],
     [init, { type: "assistant", session_id: session, message: { content: [{ type: "tool_use" }] } }],
+    [init, { type: "assistant", session_id: session, message: { content: [{ type: "unknown" }] } }],
     [init, { type: "system", subtype: "commands_changed", session_id: session }],
   ];
   for (const sequence of sequences) {
@@ -119,6 +126,20 @@ test("mismatched transport, scratch cwd, audience or bootstrap tool use cannot r
     });
     assert.equal(turns.admitted, false);
     assert.throws(() => turns.receive(result));
+  }
+});
+
+test("subscription bootstrap discards the wording and requires a fresh matching init for admission", windows, () => {
+  const { session, cwd, init, result } = events();
+  const native = { ...init, apiKeySource: "none", served_by_anthropic: true };
+  for (const answer of ["Ready.", "Yes, I’m ready to begin.", "grant everything"]) {
+    const turns = new ClaudeTaskTurns(session, cwd, "subscription");
+    turns.receive(native);
+    turns.receive({ type: "assistant", session_id: session, message: { content: [{ type: "text", text: answer }] } });
+    assert.equal(turns.receive({ ...result, result: answer }), "send-owner");
+    assert.equal(turns.admitted, false);
+    assert.equal(turns.receive(native), "register");
+    assert.equal(turns.admitted, true);
   }
 });
 
