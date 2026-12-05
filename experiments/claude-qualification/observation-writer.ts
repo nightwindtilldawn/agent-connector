@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ProjectEvidence } from "../../src/api-types.ts";
 import type { Db } from "../../src/db.ts";
@@ -32,13 +32,14 @@ function isObservation(input: unknown): input is Observation {
 
 /** Disposable ledger shared by every grant in a fixture. Source authority is supplied by the admitting experiment. */
 export function createObservationWriter(db: Db) {
-  db.exec(`CREATE TABLE fixture_candidates (
+  db.exec(`CREATE TABLE IF NOT EXISTS fixture_candidates (
     id TEXT PRIMARY KEY, unit TEXT NOT NULL, request TEXT NOT NULL, project TEXT NOT NULL, enrollment TEXT NOT NULL,
     collection TEXT, audience TEXT NOT NULL, item TEXT NOT NULL, revision TEXT NOT NULL, digest TEXT NOT NULL,
     start INTEGER NOT NULL, end INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind='observation'),
     status TEXT NOT NULL DEFAULT 'candidate' CHECK(status='candidate'), UNIQUE(unit, request)
   )`);
-  const projectKey = randomBytes(32);
+  const projectKey = db.prepare("SELECT accounting_key FROM knowledge_read_settings WHERE singleton=1").get()?.accounting_key;
+  if (!(projectKey instanceof Uint8Array) || projectKey.length !== 32) throw Error("Missing fixture accounting key.");
   const audit = new AuditLog(db);
   const actor = { kind: "system", component: "synthetic-proposal-fixture" } as const;
   function deny(unit: string | null) {
@@ -60,7 +61,7 @@ export function createObservationWriter(db: Db) {
       const chars = Array.from(evidence.quote);
       if (evidence.revision !== input.revision || evidence.digest !== input.digest || input.end > chars.length ||
           !chars.slice(input.start, input.end).join("").trim()) return reject();
-      const project = createHmac("sha256", projectKey).update(authorized.project).digest("hex");
+      const project = createHmac("sha256", projectKey).update(JSON.stringify(["project", authorized.project])).digest("hex");
       const prior = db.prepare("SELECT * FROM fixture_candidates WHERE unit=? AND request=?").get(unit, request);
       let id;
       if (prior) {

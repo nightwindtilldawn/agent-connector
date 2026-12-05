@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { lookUpStartTimesAsync } from "../../src/live.ts";
 import { AgentTools } from "../../src/messaging/agent-tools.ts";
@@ -108,16 +109,18 @@ function ownerState(db) {
 
 export async function trial(root, setStopped, mode = "task-collection") {
   const retry = mode === "task-proposal-retry";
-  const proposals = mode === "task-proposals" || retry;
+  const durable = mode === "task-proposal-durable";
+  const proposals = mode === "task-proposals" || retry || durable;
   const sessionId = randomUUID();
   const scope = { enrollment: randomUUID(), unit: randomUUID(), audience: randomUUID(), collection: randomUUID(),
     operations: proposals ? ["search", "read", "propose"] : ["search", "read"], expiresAt: Date.now() + 120000 };
-  const fixture = createTaskCollectionFixture(scope);
+  const fixture = createTaskCollectionFixture(scope, undefined, durable ? root : undefined);
   const projects = new Projects(fixture.db);
   const audit = new AuditLog(fixture.db);
   const tools = new AgentTools();
   const calls = [];
   let committedRows, committedInput, afterWithdrawal;
+  let persistedCandidate;
   let harness, reference, approvedRecipient;
   const descriptors = [
     ["memory_search", "matches", { query: { type: "string" } }],
@@ -228,6 +231,7 @@ export async function trial(root, setStopped, mode = "task-collection") {
       assert.equal(writes.length, 3);
       assert.equal(writes.filter(row => row.outcome === "returned" && row.subject === scope.unit).length, 1);
       assert.equal(writes.filter(row => row.outcome === "unavailable" && row.subject === scope.unit).length, 2);
+      if (durable) persistedCandidate = candidate;
       console.log("5 native memory calls: A search, A source read from B, 1 A candidate from B, 1 rejected digest, 1 rejected after revocation. Owner source and governance rows unchanged.");
       return;
     }
@@ -246,5 +250,16 @@ export async function trial(root, setStopped, mode = "task-collection") {
     workbench.server.closeAllConnections();
     await new Promise(resolve => workbench.server.close(resolve));
     fixture.db.close();
+    if (persistedCandidate) {
+      const saved = new DatabaseSync(join(root, "proposal-fixture.sqlite"), { readOnly: true });
+      try {
+        assert.deepEqual(saved.prepare("SELECT * FROM fixture_candidates").all(), [persistedCandidate]);
+        assert.deepEqual(saved.prepare("SELECT subject, reason FROM audit_log WHERE action='propose'").all().map(r => [r.subject, r.reason]),
+          [[persistedCandidate.id, scope.unit]]);
+        const usage = saved.prepare("SELECT project, count(*) AS calls FROM knowledge_read_debits WHERE unit=? GROUP BY project").all(scope.unit);
+        assert.deepEqual(usage.map(r => [r.project, r.calls]), [[persistedCandidate.project, 2]]);
+        console.log("Reopened generated ledger: 1 unverified candidate, original unit and source provenance, 1 proposal audit event and 2 read debits.");
+      } finally { saved.close(); }
+    }
   }
 }
