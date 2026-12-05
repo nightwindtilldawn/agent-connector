@@ -201,7 +201,7 @@ export class ClaudeMemoryAdmission {
   }
 
   /** Reobserve at the last asynchronous boundary. The callback must perform its ledger transaction synchronously. */
-  async atEffect<T>(call: ToolCall, effect: (observed: MemoryObservation) => T): Promise<T | null> {
+  async atEffect<T>(call: ToolCall, effect: (observed: MemoryObservation) => T, denied: () => null = () => null): Promise<T | null> {
     const socket = call.peer;
     if (
       !socket ||
@@ -210,13 +210,13 @@ export class ClaudeMemoryAdmission {
       call.principal.trust !== "corroborated" ||
       !call.transportCurrent?.()
     )
-      return null;
+      return denied();
     const b = await this.identify(socket);
-    if (!b || b.reference.sessionId !== call.principal.sessionId) return null;
+    if (!b || b.reference.sessionId !== call.principal.sessionId) return denied();
     let active = true;
     const stillCurrent = () => active && !socket.destroyed && this.clock() < call.grantExpiresAt && !!call.transportCurrent?.() && this.current(b);
     try {
-      return stillCurrent() ? effect({ unit: b.unit, profile: b.profile, audience: b.audience, stillCurrent }) : null;
+      return stillCurrent() ? effect({ unit: b.unit, profile: b.profile, audience: b.audience, stillCurrent }) : denied();
     } finally {
       active = false;
     }

@@ -7,8 +7,10 @@ import { test } from "node:test";
 import { openDb } from "../src/db.ts";
 import { CLAUDE_MEMORY, ClaudeMemoryAdmission, type ClaudeMemoryRegistration } from "../src/knowledge/claude-admission.ts";
 import type { ObservedClaudePeer, observePeer } from "../src/knowledge/claude-peer.ts";
+import { registerClaudeMemoryReads } from "../src/knowledge/claude-read-pilot.ts";
+import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
 import { AgentAccess, type AccessSubject } from "../src/messaging/access.ts";
-import type { ToolCall } from "../src/messaging/agent-tools.ts";
+import { AgentTools, type ToolCall } from "../src/messaging/agent-tools.ts";
 import { isUnavailable } from "../src/messaging/integration.ts";
 import { runRelay } from "../src/relay/relay.ts";
 
@@ -117,6 +119,35 @@ test("Claude memory admission is ephemeral, exact-lifetime and independent of cl
   f.change(original);
   assert.equal(await read(), null);
   assert.throws(() => f.admission.register({ ...f.reg, unit: randomUUID(), reference: { ...original, sessionId: randomUUID() } }));
+});
+
+test("reads withdrawn during the final peer observation leave one content-free denial each", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const f = setup();
+  const tools = new AgentTools();
+  registerClaudeMemoryReads(tools, f.admission, new ClaudeTaskReads(db));
+  f.admission.register(f.reg);
+  const gate = Promise.withResolvers<void>();
+  f.wait(gate.promise);
+  const search = tools.get("memory_search")!.run({ ...f.call, args: { query: "private search text" } });
+  const read = tools.get("memory_get_source")!.run({ ...f.call, args: { revision: randomUUID(), digest: "f".repeat(64) } });
+  assert.equal(f.observations(), 2);
+  f.admission.end(f.reg.unit);
+  gate.resolve();
+  assert.deepEqual(await Promise.all([search, read]), [null, null]);
+  const rows = db.prepare("SELECT actor,action,subject,outcome,reason FROM audit_log ORDER BY action").all();
+  assert.deepEqual(
+    rows.map((row) => ({ ...row, actor: JSON.parse(String(row.actor)) })),
+    ["read", "search"].map((action) => ({
+      actor: { kind: "system", component: "knowledge-read" },
+      action,
+      subject: null,
+      outcome: "unavailable",
+      reason: null,
+    })),
+  );
+  assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_read_debits").get()?.n, 0);
 });
 
 test("two pending observations cannot authorize after revocation, stop, transport loss or expiry", async () => {
