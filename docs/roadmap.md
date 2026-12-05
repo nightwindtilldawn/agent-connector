@@ -20,7 +20,7 @@ aren't stages.
 | 5 | The app: its window and tray, the screen-edge waiting strip, conversation links, one engine per data folder | 1–4 | done (0.4.0) |
 | 6 | Statistics: token usage by period, agent, model, project and session | 1 | done (0.4.1) |
 | **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **Complete.** Milestones 1–2 shipped in 0.4.2 and milestones 3–7 in 0.5.0. [Stage 7 acceptance](stage-7-acceptance.md) |
-| 8 | Shared memory and Dreaming | 7 | 8A owner workbench merged. [D5](adr/0002-ordinary-knowledge-session-unit.md) redirects qualification to exclusive session-unit membership. Project knowledge stays owner-only pending the [acceptance gates](stage-8-design.md#6-acceptance-evidence) and separate owner approval. |
+| 8 | Shared memory and Dreaming | 7 | The owner workbench has shipped. Qualify Claude reads first, structured proposals second and Codex per thread independently. Real data requires separate owner approval. [Trusted Local Agent profile](adr/0003-trusted-local-agent-profile.md) · [Acceptance gates](stage-8-design.md#6-acceptance-evidence) |
 | 9 | AI Coop | 7, 8 | planned |
 | later | Team Reflection | 9 | possible |
 
@@ -91,10 +91,11 @@ evidence.
 | 8B Memory lifecycle | the hot budget and frozen, versioned snapshots; warm and cold memory; incremental updates and staleness; deterministic maintenance; source availability, expiry, invalidation and deletion |
 | 8C AI-assisted Dreaming | semantic consolidation, contradiction detection, relevance evaluation, evidence-grounded correction proposals; configurable triggers and budgets; explicit provider and data-egress controls |
 
-**Before 8A begins:** verified identity, with its threat model ([architecture.md §6](architecture.md#6-security-and-trust-model)),
-wherever memory authority depends on who is asking.
+**8A delivery order.** Exercise scoped memory on synthetic data under the accepted personal local profile. Establish live unit binding and current project placement for each adapter before enabling any identity-dependent operation. Preserve D4's two-harness handoff and independently scored pilot. [Architecture](architecture.md#6-security-and-trust-model) · [Stage 8 design](stage-8-design.md)
 
 ## Stage 9: AI Coop
+
+The same opt-in personal profile applies through Stage 9. OS containment, separate Windows principals and hostile-process qualification are deferred for this deployment. Revisit D1 before supporting a deployment that requires those guarantees. Trusting a local installation confers no remote-agent or team membership.
 
 Several agent sessions collaborate on structured tasks rather than unrestricted messaging alone. Leader-led
 collaboration first; room kept for peer-to-peer, sequential workflows and independent parallel review.

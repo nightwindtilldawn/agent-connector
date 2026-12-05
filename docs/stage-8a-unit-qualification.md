@@ -1,5 +1,7 @@
 # Stage 8A · Can a tool call be bound to one session unit?
 
+**Historical qualification record.** The measurements and gate descriptions below use the D1 in effect when these trials ran. The owner subsequently accepted same-account exposure for personal local development. Current qualification follows the [revised Stage 8 criteria](stage-8-design.md#6-acceptance-evidence). Agent access still requires independent live binding, scoped authorization and separate owner approval.
+
 **Status: unqualified.** The process comparison distinguished all three controlled Claude launches in the same workspace. This is evidence for one required identity check. The adapter still lacks evidence of exclusive access to the relay, enforced worker-mode exclusions, current workspace authorization and D1 containment. Project knowledge remains owner-only. [D5 and acceptance criteria](stage-8-design.md#6-acceptance-evidence)
 
 ## Actual calls through a shared fixture endpoint

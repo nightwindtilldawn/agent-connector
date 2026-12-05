@@ -1,5 +1,7 @@
 # Stage 8A · Claude Code adapter qualification
 
+**Historical qualification record.** The measurements and gate descriptions below use the D1 in effect when these trials ran. The owner subsequently accepted same-account exposure for personal local development. Current qualification follows the [revised Stage 8 criteria](stage-8-design.md#6-acceptance-evidence). Agent access still requires independent live binding, scoped authorization and separate owner approval.
+
 **Decision, 4 December 2026.** Keep project knowledge owner-only. The current Claude messaging adapter can corroborate a session at bind time. Admission for agent memory still needs evidence of the caller, process lifetime and project on each operation, plus an independently enforced boundary around the owner's data and credentials. No agent memory operation qualified.
 
 The implementation baseline is [main at 5feb0af](https://github.com/nightwindtilldawn/agent-connector/tree/5feb0af8be4d0b7960b88b86e296ec3361c0458e). The criteria are in [the approved design at bc9e0a4, §§2, 5–7](https://github.com/nightwindtilldawn/agent-connector/blob/bc9e0a475380ecb21f4f514293c1bd21ac6efde9/docs/stage-8-design.md). This assessment follows [the owner workbench milestone](https://github.com/nightwindtilldawn/agent-connector/pull/49).

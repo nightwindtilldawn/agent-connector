@@ -1,5 +1,7 @@
 # Stage 8A · Sibling relays and result recipients
 
+**Historical qualification record.** The measurements and gate descriptions below use the D1 in effect when these trials ran. The owner subsequently accepted same-account exposure for personal local development. Current qualification follows the [revised Stage 8 criteria](stage-8-design.md#6-acceptance-evidence). Agent access still requires independent live binding, scoped authorization and separate owner approval.
+
 **Project knowledge remains owner-only.** In a controlled Claude session with two MCP relays, the fixture endpoint could distinguish the direct child process serving each actual call and release a synthetic value only through the selected relay. A native Agent handoff also showed how a child’s result can reach its parent. The experiment establishes neither exclusive control of the selected relay nor containment of its recipients. [D5 decision](adr/0002-ordinary-knowledge-session-unit.md) · [Remaining gates](stage-8a-unit-qualification.md#evidence-still-required)
 
 ## Measured on Windows
