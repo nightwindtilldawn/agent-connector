@@ -48,4 +48,4 @@ Run `node experiments/claude-qualification/discovery-check.mjs` with local Windo
 
 ## Next qualification decision
 
-The [shared-relay invocation experiment](stage-8a-invocation-attribution.md) exercised actual top-level and subordinate calls. Logical caller evidence was incomplete at request time. Project knowledge remains owner-only. A future memory grant would require trustworthy per-invocation identity, current workspace authorization and D1 containment on the intended deployment. The second-harness handoff and pilot arm C remain pending.
+The [shared-relay invocation experiment](stage-8a-invocation-attribution.md) found incomplete worker attribution at request time. Under [D5](adr/0002-ordinary-knowledge-session-unit.md) the next question is whether each call can be bound exclusively to an owner-authorized unit of one session and its qualified in-process workers. Current workspace authorization, D1 containment, shared limits, effective withdrawal and separate owner approval remain gates. Project knowledge remains owner-only. The second-harness handoff and pilot arm C remain pending.

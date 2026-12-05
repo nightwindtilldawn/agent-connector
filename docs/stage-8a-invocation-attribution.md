@@ -38,6 +38,8 @@ node experiments/claude-qualification/invocation-check.mjs --without-fixture-hoo
 
 The runner supplies a fresh home, temporary workspace, CLI configuration, explicit MCP configuration and a scripted loopback Messages endpoint. The real CLI invokes the native Agent tool and the same empty-input sample tool for all callers. No external inference account is used. Runner output counts incoming model requests by category, including rejected requests and unexpected paths, and reports aggregate transport data and per-sample diagnostic evidence. These counters cover the loopback model only. The CLI is configured to suppress nonessential traffic. The experiment includes no host-wide network capture. Temporary profiles are removed after confirmed CLI shutdown.
 
-## Decision requiring owner review
+## Decision at the time of the experiment
 
 Before designing an agent knowledge grant, decide whether to pursue a protected source of per-invocation identity that positively identifies both top-level and subordinate callers and binds that identity to the request. Such a design would also need to establish freshness across reuse and reconnect, verify authority over the current workspace, and qualify D1 containment on the intended deployment. The [discovery qualification](stage-8a-claude-qualification.md) records related process and registry limits. This experiment introduces no production identity or access mechanism.
+
+The owner subsequently approved [D5](adr/0002-ordinary-knowledge-session-unit.md). Ordinary memory now requires proof of exclusive unit membership on each call. These six trials remain negative evidence for reliable per-worker attribution and do not establish exclusive membership. Agent access remains unqualified.

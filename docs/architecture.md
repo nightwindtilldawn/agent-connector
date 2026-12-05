@@ -110,6 +110,8 @@ The rules:
 
 ## 4. Concepts kept apart
 
+For ordinary project knowledge, project enrollment and session authorization are separate owner decisions. A qualified session unit includes the authorized live session and its qualified in-process workers. Each call must be bound to that unit. Its workers share its ordinary scope, aggregate limits, revocation and authorship. Messaging participation and verification use their own authority checks. [D5 decision](adr/0002-ordinary-knowledge-session-unit.md) · [Stage 8 acceptance criteria](stage-8-design.md#6-acceptance-evidence)
+
 | Concept | Meaning | Example |
 |---|---|---|
 | **Provider** | who serves the model | Anthropic, OpenAI, DeepSeek |
