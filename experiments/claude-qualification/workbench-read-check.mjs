@@ -11,29 +11,10 @@ import { fileURLToPath } from "node:url";
 import { appBearer, readServerFile, readWorkbenchKey, stopEngine } from "../../app/engine.mjs";
 import { freePort } from "../../test/workbench-client.ts";
 import { startScriptedModel } from "./scripted-model.mjs";
+import { client, fixtureHomes, startFixtureWorkbench } from "./workbench-read-fixture.mjs";
 
 const control = "/api/v1/knowledge/claude-task";
 const deployed = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
-
-function fixtureHomes(root) {
-  return {
-    AGENT_CONNECTOR_DATA: join(root, "engine"), AGENT_CONNECTOR_LOG: "0",
-    CLAUDE_CONFIG_DIR: join(root, "claude"), CODEX_HOME: join(root, "codex"),
-    GROK_HOME: join(root, "grok"), DSH_HOME: join(root, "deepseek"),
-    GROK_BOT_DIR: join(root, "grok-bot"), ANTIGRAVITY_HOME: join(root, "antigravity"),
-    APPDATA: join(root, "appdata"), LOCALAPPDATA: join(root, "local"),
-  };
-}
-
-function client(base, bearer) {
-  return async (path, body, authenticated = true) => {
-    const headers = { origin: base, "content-type": "application/json" };
-    if (authenticated) headers.authorization = "Bearer " + bearer;
-    const response = await fetch(base + path, { headers, method: body ? "POST" : "GET",
-      body: body && JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(body?.action === "run" ? 120000 : 5000) });
-    return { status: response.status, body: await response.json() };
-  };
-}
 
 async function checkStartup(root, enabled) {
   const port = await freePort(), homes = fixtureHomes(root), dataDir = homes.AGENT_CONNECTOR_DATA;
@@ -69,19 +50,8 @@ async function checkStartup(root, enabled) {
 
 async function checkTask(root, localTemp) {
   const { openDb } = await import("../../src/db.ts");
-  const { Engine } = await import("../../src/engine.ts");
-  const { createWorkbenchClaudeReads } = await import("../../src/knowledge/workbench-claude-reads.ts");
   const { nativeReadTools } = await import("../../src/knowledge/claude-read-launch.ts");
-  const { AgentAccess } = await import("../../src/messaging/access.ts");
-  const { ensureAgentKey } = await import("../../src/messaging/agent-key.ts");
-  const { AgentTools } = await import("../../src/messaging/agent-tools.ts");
   const { AuditLog } = await import("../../src/messaging/audit.ts");
-  const { BindLimiter, Grants } = await import("../../src/messaging/grants.ts");
-  const { Integrations } = await import("../../src/messaging/integration.ts");
-  const { Messenger } = await import("../../src/messaging/messenger.ts");
-  const { Projects } = await import("../../src/messaging/projects.ts");
-  const { Requests } = await import("../../src/requests.ts");
-  const { startServer } = await import("../../src/server.ts");
   const enrollment = randomUUID(), revision = randomUUID(), withheld = randomUUID();
   const query = "Generated fixture " + randomUUID(), visible = query + " shared " + randomUUID(), hidden = query + " owner-only " + randomUUID();
   const viewPath = control + "?enrollment=" + enrollment + "&item=" + revision + "&item=" + withheld;
@@ -118,16 +88,7 @@ async function checkTask(root, localTemp) {
     return text(result.source.quote);
   });
   try {
-    const projects = new Projects(db), access = new AgentAccess(db), tools = new AgentTools(), integrations = new Integrations();
-    const port = await freePort(), instance = randomUUID().replaceAll("-", ""), workbenchKey = randomUUID().replaceAll("-", "");
-    const key = ensureAgentKey(dataDir);
-    server = startServer({ db, dataDir, port, instance, workbenchKey, engine: new Engine(db, []), webDir: join(root, "web"),
-      requests: new Requests(), integrations,
-      startClaudeReads: () => createWorkbenchClaudeReads({ db, dataDir, tools, access }, { modelUrl: model.url, modelToken: model.token }),
-      messaging: { tools, projects, access, agentKey: () => key,
-        bindLimiter: new BindLimiter(), grants: new Grants(), messenger: new Messenger(db, integrations, { projects, access }) } });
-    await once(server, "listening");
-    owner = client("http://127.0.0.1:" + port, appBearer(workbenchKey, { instance, pid: process.pid }));
+    ({ server, owner } = await startFixtureWorkbench({ root, db, port: await freePort(), offline: { modelUrl: model.url, modelToken: model.token } }));
     const ok = async (path, body) => { const reply = await owner(path, body); assert.equal(reply.status, 200); return reply.body; };
     const project = await ok("/api/v1/messaging/projects", { action: "register", path: workspace });
     await ok("/api/v1/knowledge/enrollment", { action: "enroll", id: enrollment, root: project.root });
