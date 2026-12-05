@@ -83,8 +83,9 @@ export class OwnerCuration {
 
   change(request: unknown): void {
     if (!request || typeof request !== "object") throw unavailable();
-    const { action, enrollment, item, id, predecessor, body, grounds } = request as Record<string, unknown>;
+    const { action, enrollment, item, id, predecessor, body, grounds, intakeCollection } = request as Record<string, unknown>;
     if (!uuid(enrollment) || !uuid(item) || !uuid(id)) throw unavailable();
+    if (intakeCollection != null && (action !== "submit" || !uuid(intakeCollection))) throw unavailable();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (!this.enrollment.permits(enrollment)) throw unavailable();
@@ -95,6 +96,7 @@ export class OwnerCuration {
         if (!current || current.id !== predecessor) throw unavailable();
         if (current.body !== null) {
           this.db.prepare("UPDATE knowledge_revisions SET body=NULL, grounds=NULL, digest=NULL WHERE enrollment=? AND item=?").run(enrollment, item);
+          this.db.prepare("DELETE FROM knowledge_read_items WHERE enrollment=? AND item=?").run(enrollment, item);
           this.audit.record({ kind: "user" }, "knowledge-delete", item, "deleted");
         }
       } else if (action === "submit" || action === "correct") {
@@ -102,15 +104,39 @@ export class OwnerCuration {
         const reason = action === "correct" ? approvedText(grounds, 500) : null;
         if (action === "submit" ? id !== item || predecessor !== null : !uuid(predecessor) || item === id) throw unavailable();
         const digest = createHash("sha256").update(content).digest("hex");
-        const old = this.db.prepare("SELECT enrollment,item,predecessor,digest,grounds FROM knowledge_revisions WHERE id=?").get(id);
+        const old = this.db.prepare("SELECT enrollment,item,predecessor,digest,grounds,intake_collection FROM knowledge_revisions WHERE id=?").get(id);
         if (old) {
-          if (old.enrollment !== enrollment || old.item !== item || old.predecessor !== predecessor || old.digest !== digest || old.grounds !== reason)
+          if (
+            old.enrollment !== enrollment ||
+            old.item !== item ||
+            old.predecessor !== predecessor ||
+            old.digest !== digest ||
+            old.grounds !== reason ||
+            old.intake_collection !== (intakeCollection ?? null)
+          )
             throw unavailable();
         } else {
           if (action === "submit" ? !!current : !current || current.id !== predecessor || current.body === null) throw unavailable();
+          if (typeof intakeCollection === "string") {
+            if (!this.db.prepare("SELECT 1 FROM knowledge_read_collections WHERE enrollment=? AND id=? AND include_new=1").get(enrollment, intakeCollection))
+              throw unavailable();
+            this.db.prepare("INSERT INTO knowledge_read_items(enrollment,item) VALUES(?,?)").run(enrollment, item);
+          }
           this.db
-            .prepare("INSERT INTO knowledge_revisions (id,enrollment,item,predecessor,digest,body,grounds,observed_at) VALUES (?,?,?,?,?,?,?,?)")
-            .run(id, enrollment, item, predecessor as string | null, digest, content, reason, Date.now());
+            .prepare(
+              "INSERT INTO knowledge_revisions (id,enrollment,item,predecessor,digest,body,grounds,observed_at,intake_collection) VALUES (?,?,?,?,?,?,?,?,?)",
+            )
+            .run(
+              id,
+              enrollment,
+              item,
+              predecessor as string | null,
+              digest,
+              content,
+              reason,
+              Date.now(),
+              typeof intakeCollection === "string" ? intakeCollection : null,
+            );
           this.audit.record({ kind: "user" }, action === "correct" ? "knowledge-correct" : "knowledge-submit", id, "recorded");
         }
       } else throw unavailable();

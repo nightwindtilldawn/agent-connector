@@ -241,6 +241,42 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 12,
+    description: "Opt-in Claude task reads, private-by-default evidence and shared accounting",
+    up(db) {
+      db.exec(`
+        CREATE TABLE knowledge_read_settings (
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1), profile TEXT, epoch TEXT, engine TEXT, accounting_key BLOB NOT NULL
+        );
+        INSERT INTO knowledge_read_settings VALUES(1,NULL,NULL,NULL,randomblob(32));
+        CREATE TABLE knowledge_read_collections (
+          enrollment TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, audience TEXT NOT NULL, include_new INTEGER NOT NULL
+        );
+        CREATE TABLE knowledge_read_items (enrollment TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(enrollment,item));
+        ALTER TABLE knowledge_revisions ADD COLUMN intake_collection TEXT;
+        CREATE TABLE knowledge_read_units (unit TEXT PRIMARY KEY, revoked INTEGER NOT NULL);
+        CREATE TABLE knowledge_access_epochs (subject TEXT PRIMARY KEY, generation INTEGER NOT NULL);
+        INSERT INTO knowledge_access_epochs SELECT subject,1 FROM agent_access_revocations;
+        CREATE TRIGGER knowledge_access_revoked AFTER INSERT ON agent_access_revocations BEGIN
+          INSERT INTO knowledge_access_epochs(subject,generation) VALUES(NEW.subject,1)
+          ON CONFLICT(subject) DO UPDATE SET generation=generation+1;
+        END;
+        CREATE TABLE knowledge_read_debits (
+          unit TEXT NOT NULL, request TEXT NOT NULL, project TEXT NOT NULL, fingerprint TEXT NOT NULL,
+          at INTEGER NOT NULL, items INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(unit, request)
+        );
+        CREATE INDEX knowledge_read_unit_time ON knowledge_read_debits(unit,at);
+        CREATE INDEX knowledge_read_project_time ON knowledge_read_debits(project,at);
+        CREATE INDEX knowledge_read_debit_time ON knowledge_read_debits(at);
+        CREATE TRIGGER knowledge_read_enrollment_ended AFTER UPDATE OF withdrawn_at ON knowledge_enrollments
+        WHEN NEW.withdrawn_at IS NOT NULL BEGIN
+          DELETE FROM knowledge_read_items WHERE enrollment=NEW.id;
+          DELETE FROM knowledge_read_collections WHERE enrollment=NEW.id;
+        END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */
