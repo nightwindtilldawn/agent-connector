@@ -1,5 +1,7 @@
 # Stage 8A · A pinned excerpt through the engine HTTP API
 
+The [live workspace follow-up](stage-8a-live-workspace.md) measures which placement evidence changes while this relay and session continue running.
+
 **One Connector-launched Claude session retrieved a synthetic excerpt through the repository’s relay entry point and the engine HTTP API.** The owner selected Connector-launched Claude sessions as the first candidate in the Agent Connector project chat on 4 December 2026. Already-running sessions stay owner-only. The app ships without registration of this memory tool, and this experiment cannot grant access to real data. [Trusted Local Agent decision](https://github.com/nightwindtilldawn/agent-connector/pull/62)
 
 The runner starts the normal loopback HTTP server with an in-memory ledger, a disposable Claude registry, an experiment-only tool registration and a scripted loopback model. It enrolls a project, submits an excerpt and corrects it using authenticated workbench HTTP calls. The record and pinned revision have different IDs. The launcher starts Claude with one explicit MCP configuration and records the harness creation time. Before sending the prompt it independently identifies the designated direct Node child by executable, arguments and creation time. This run uses `src/relay/relay.ts` without a self-reported PID marker. [Launch check](../experiments/claude-qualification/controlled-launch-check.mjs)

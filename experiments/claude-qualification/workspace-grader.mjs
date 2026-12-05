@@ -62,7 +62,8 @@ export function gradeWorkspaceReads(calls, run, sessionId, mode) {
   assert.equal(run.modelRequests.unexpectedPath + run.modelRequests.rejected, 0);
   const uses = run.stream.filter(event => event.kind === "use");
   assert.ok(uses.length <= steps.length);
-  if (uses.length !== steps.length) assert.ok(worktree && run.workspaceUnsupported, "Workspace script incomplete without unsupported control.");
+  if (uses.length !== steps.length) assert.ok(worktree && uses.length === 2 && run.workspaceUnsupported?.length > 0,
+    "Workspace script incomplete without unsupported control.");
   const reads = [];
   const moves = [];
   let pwd = "unavailable";
@@ -88,6 +89,7 @@ export function gradeWorkspaceReads(calls, run, sessionId, mode) {
     }
     if (name !== tool) {
       if (name === "Bash") assert.equal(use.command, step === "moveB" ? "cd ../project-b" : "cd ../workspace");
+      else assert.deepEqual(use.input, name === "EnterWorktree" ? { name: "fixture-move" } : { action: "keep" });
       moves.push({ step, successful: !result.isError, ...(result.worktreeOutcome && { outcome: result.worktreeOutcome }) });
       continue;
     }
@@ -107,5 +109,8 @@ export function gradeWorkspaceReads(calls, run, sessionId, mode) {
     uses.some(use => use.name === tool && use.id === hook.toolUseId)));
   assert.ok(reads.length && reads[0].pwd === "A", "Missing independent starting workspace control.");
   assert.ok(reads[0].sameLifetime && reads[0].registry === "A" && reads[0].shadowRead, "Pinned-source shadow control failed.");
-  return { mode, incomplete: uses.length !== steps.length, moves, reads, disclosed: 0 };
+  const target = worktree ? "W" : "B";
+  const enteredAndReturned = moves.length === 2 && moves.every(move => move.successful) &&
+    reads[1]?.pwd === target && reads[2]?.pwd === "A";
+  return { mode, unsupported: run.workspaceUnsupported, roundTripObserved: enteredAndReturned, moves, reads, disclosed: 0 };
 }

@@ -148,6 +148,7 @@ export async function trial(root, setStopped, mode = "baseline") {
       const report = remap ? remap.grade(run, sessionId, expected) : gradeWorkspaceReads(calls, run, sessionId, mode);
       assert.equal(rows.length, calls.length);
       assert.ok(rows.every(row => row.outcome === "placement-unqualified"));
+      assert.ok(!JSON.stringify(rows).includes(quote) && !JSON.stringify(rows).includes(revision));
       console.log(JSON.stringify(report, null, 2));
       return;
     }
