@@ -51,3 +51,16 @@ The disposable ledger contains one generated record. Only after matching native 
 The pinned CLI emits init after it receives the first input. That input is a fixed, public test instruction. A real-data launch must withhold the owner's task text and memory grant until the profile matches. Native `doctor` may check network connectivity during preflight. The launcher disables automatic updates and nonessential traffic for that command.
 
 The subscription trial observes native status, init, the direct relay, read accounting and the returned quote. Hook delivery, process-tree observations and the scan for persisted content belong to the disposable loopback evidence. The subscription trial requests `--no-session-persistence`. For the observed run, a separate presence check found the dedicated profile's `projects` transcript directory absent immediately before launch and after teardown. Its scope was the native project transcript location.
+
+## Owner-authorized task and live revocation
+
+On the pinned Windows installation, run `node experiments/claude-qualification/native-owner-task-check.mjs`. It starts an isolated workbench, native Claude and private relay with a scripted loopback model. Through authenticated owner HTTP it enrolls a generated project, classifies a source and starts a task. The launcher first sends a fixed neutral instruction. Claude emits init once for that turn and again for the owner's turn. The launcher checks the complete first profile before sending the owner's task and checks the second before registering the private relay and issuing the ledger grant.
+
+| Observed on 5 December 2026 | Healthy task | Owner stops task during its second source read |
+| --- | --- | --- |
+| Owner HTTP response | 200 with the exact generated A quote | 409 with a generic error |
+| Private tool results | A search handle and matching quote | Same two results, then an unavailable read returning null |
+| Accounting | Two debits, zero active units at exit | Same two debit rows across withdrawal, zero active units at exit |
+| Audit | Grant, admitted search and read, revocation | Same sequence followed by an unavailable read with no attributed unit or request content |
+
+The race interposes at the final peer check, posts the owner stop request and verifies the same harness and direct relay are still alive after withdrawal. A matching source under withdrawn enrollment B remains in the ledger and never reaches the model. The task runs in a separate scratch directory throughout. This run does not exercise a native change into B. It qualifies the owner path with the loopback provider; the normal engine still offers no real-data launch profile. [Qualification fixture](native-owner-task-trial.mjs)
