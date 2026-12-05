@@ -42,16 +42,25 @@ export class ClaudeReadPilot {
   private active: { unit: string; enrollment: string; collection: string; sessionId?: string; abort: AbortController } | null = null;
 
   private readonly taskMs: number;
+  private readonly deploymentCurrent: () => boolean;
   private closing = false;
   private finished?: Promise<void>;
   private teardownFailure?: ClaudeTaskTeardownError;
 
-  constructor(db: Db, store: ClaudeTaskReads, profile: string, launch: (task: ClaudeReadTask) => Promise<string>, taskMs = PILOT_TASK_MS) {
+  constructor(
+    db: Db,
+    store: ClaudeTaskReads,
+    profile: string,
+    launch: (task: ClaudeReadTask) => Promise<string>,
+    taskMs = PILOT_TASK_MS,
+    deploymentCurrent = () => true,
+  ) {
     this.enrollment = new KnowledgeEnrollment(db);
     this.store = store;
     this.profile = profile;
     this.launch = launch;
     this.taskMs = taskMs;
+    this.deploymentCurrent = deploymentCurrent;
   }
 
   view(enrollment: string | null, items: readonly string[] = []) {
@@ -95,6 +104,7 @@ export class ClaudeReadPilot {
   change(body: Record<string, unknown>) {
     const { action, enrollment, collection } = body;
     if (action === "trust" || action === "withdraw-trust") {
+      if (action === "trust" && !this.deploymentCurrent()) throw unavailable();
       if (body.launchProfile !== this.profile || !nullableId(body.epoch)) throw unavailable();
       this.store.setTrust(action === "trust" ? this.profile : null, body.epoch);
       if (action === "withdraw-trust") this.close();
@@ -121,6 +131,7 @@ export class ClaudeReadPilot {
     const { enrollment, collection, epoch, prompt } = body;
     if (
       this.closing ||
+      !this.deploymentCurrent() ||
       this.teardownFailure ||
       this.active ||
       disconnected.aborted ||
@@ -167,7 +178,15 @@ export class ClaudeReadPilot {
         signal: abort.signal,
         expiresAt,
         ready: (sessionId, checkAccess) => {
-          if (deliveryAllowed || !id(sessionId) || this.active?.unit !== unit || abort.signal.aborted || Date.now() >= expiresAt || !checkAccess())
+          if (
+            deliveryAllowed ||
+            !id(sessionId) ||
+            this.active?.unit !== unit ||
+            abort.signal.aborted ||
+            Date.now() >= expiresAt ||
+            !checkAccess() ||
+            !this.deploymentCurrent()
+          )
             throw unavailable();
           this.store.grant({
             unit,
@@ -188,6 +207,7 @@ export class ClaudeReadPilot {
         typeof answer !== "string" ||
         answer.length > 32768 ||
         !deliveryAllowed?.() ||
+        !this.deploymentCurrent() ||
         abort.signal.aborted ||
         Date.now() >= expiresAt ||
         !this.store.view(enrollment).units.some((u) => u.unit === unit)

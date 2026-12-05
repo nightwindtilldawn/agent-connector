@@ -1,0 +1,9 @@
+# Codex thread-scoped read experiment
+
+On Windows, run `node experiments/codex-qualification/thread-read-check.mjs` from a checkout with the measured `codex.exe` on PATH. The fixture requires `codex-cli 0.173.0-alpha.4.1` and verifies SHA-256 `6c6b97a54db72d435dad217f7a428add2b40318f4cb077409ad1945bd7923541` before launching it. It creates a disposable Codex home, empty workspace and local scripted Responses endpoint. The owner’s existing threads and records are outside the experiment.
+
+One host-launched app-server on private stdio started two ephemeral threads in the same generated workspace. Each `thread/start` reported the fixture provider, read-only sandbox and `never` approval policy. Both threads received the same generated read tool, whose arguments were empty. The host held both `item/tool/call` requests open at once. Their native thread and turn IDs matched the host's independent `thread/start` and `turn/start` replies. The scripted provider's distinct call IDs supplied an independent check on which request belonged to which generated prompt. [OpenAI app-server protocol](https://developers.openai.com/codex/app-server)
+
+The fixture returned a fresh generated quote only for the selected thread's call. The other thread received `unavailable`. The scripted provider checked both tool-result histories for the matching call ID and expected content. Both turns completed. Closing stdio ended the app-server with exit code zero, and the fixture removed its temporary tree.
+
+This measures two independent root threads on one private client connection. Durable grants, restart and resume, subordinate threads, provider or hook recipients outside this profile, and revocation during a read remain open. The ordinary desktop MCP adapter retains its existing routing-only status. [Existing Codex evidence](../../docs/stage-8a-codex-thread-binding.md)

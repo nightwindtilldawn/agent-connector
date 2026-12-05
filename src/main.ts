@@ -43,6 +43,7 @@ import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
 import { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
+import { workbenchReadDeployment } from "./knowledge/claude-read-deployment.ts";
 
 // Reserve both the endpoint and the data directory before touching the ledger:
 // even opening an older ledger can migrate its schema.
@@ -132,13 +133,11 @@ const quotas = new Quotas(
 
 // The port first: an engine that can't have it (one is already running) stops
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
+const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
 const server = startServer({
   boundServer: endpoint,
   externalShutdown: true,
-  startClaudeReads:
-    process.platform === "win32" && process.argv.length === 3 && process.argv[2] === "--claude-memory-reads"
-      ? () => (reads = createWorkbenchClaudeReads({ db, dataDir: config.dataDir, tools, access }))
-      : undefined,
+  startClaudeReads: deployment ? () => (reads = createWorkbenchClaudeReads({ db, dataDir: config.dataDir, tools, access, deployment })) : undefined,
   db,
   integrations,
   engine,
