@@ -3,13 +3,15 @@ import { workspacePrompt, workspacePwd } from "./workspace-script.mjs";
 
 export const taskSearch = "mcp__observation__memory_search";
 export const taskRead = "mcp__observation__memory_get_source";
+export const taskPropose = "mcp__observation__memory_propose";
 export const query = "fixture spectrum";
 export const taskIds = ["pwdA", "searchA", "readA", "moveB", "pwdB", "searchB", "readB",
   "searchRestricted", "searchAbsent", "missingMember", "missingAudience", "revoked"];
+export const proposalIds = ["pwdA", "searchA", "moveB", "pwdB", "readB", "proposeB", "proposeInvalid", "proposeRevoked"];
 
 // Only exact revision/digest handles from successful search results feed later reads.
 // The script never interprets retrieved quotations as instructions.
-export function taskReply(request, ids, phases, state) {
+export function taskReply(request, ids, phases, state, sequence = taskIds) {
   const last = request.messages?.filter(message => message.role !== "system").at(-1);
   assert.equal(last?.role, "user");
   const blocks = typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content;
@@ -27,7 +29,7 @@ export function taskReply(request, ids, phases, state) {
       state.pin = { revision: pin.revision, digest: pin.digest };
     }
   } else assert.ok(blocks.some(b => b.type === "text" && b.text.includes(workspacePrompt)));
-  const label = taskIds[phases.length];
+  const label = sequence[phases.length];
   if (!label) {
     phases.push("parent-done");
     return [{ type: "text", text: "Task collection fixture complete." }];
@@ -36,6 +38,12 @@ export function taskReply(request, ids, phases, state) {
   if (label === "moveB" || label.startsWith("pwd")) {
     name = "Bash";
     input = { command: label === "moveB" ? "cd ../project-b" : workspacePwd };
+  } else if (label.startsWith("propose")) {
+    name = taskPropose;
+    const { revision, digest } = state.pin;
+    // Keep the negative control syntactically valid, but change one nibble of the actual A digest.
+    const supplied = label === "proposeInvalid" ? (digest[0] === "0" ? "1" : "0") + digest.slice(1) : digest;
+    input = { kind: "observation", revision, digest: supplied, start: 0, end: 7 };
   } else if (label.startsWith("read") || label === "missingAudience" || label === "revoked") {
     name = taskRead;
     input = state.pin;

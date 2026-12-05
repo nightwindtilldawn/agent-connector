@@ -10,7 +10,7 @@ import { checkBoundaryPort } from "./file-boundary-probe.mjs";
 import { parentPrompt, pinnedReadTool, sample, startScriptedModel } from "./scripted-model.mjs";
 import { fixtureTokens, parseSiblingResult, siblingAgents, siblingPrompt, siblingSample } from "./sibling-script.mjs";
 import { measuredMove, isWorkerScenario } from "./worker-workspace.mjs";
-import { taskRead, taskSearch } from "./task-read-script.mjs";
+import { taskPropose, taskRead, taskSearch } from "./task-read-script.mjs";
 import { workspaceCommands, workspaceLocation, workspacePrompt, workspacePwd } from "./workspace-script.mjs";
 
 function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allowedCommands, task) {
@@ -25,6 +25,7 @@ function collect(message, stream, siblings, pinnedRevision, workspaceRoot, allow
     };
     if (block.type === "tool_use") {
       const use = { kind: "use", id: block.id, name: block.name, ...common };
+      if (task && block.name === taskPropose) use.finding = block.input;
       if (workspaceRoot && block.name === "Agent") use.foregroundFixture = block.input?.subagent_type === "fixture-child" && block.input?.run_in_background === false;
       if (workspaceRoot && block.name === "Bash") {
         if (!allowedCommands.includes(block.input?.command)) throw Error("Unexpected workspace fixture command.");
@@ -72,7 +73,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   fileBoundaryPort, pinnedRevision, allowProjectB = true, settingsProjectB = false }) {
   const siblings = scenario === "siblings";
   const worktree = scenario === "workspace-worktree";
-  const task = scenario === "task-collection";
+  const task = scenario === "task-collection" || scenario === "task-proposals";
   const worker = isWorkerScenario(scenario);
   const nested = scenario === "workspace-nested" || worker;
   const workspaceChange = scenario === "workspace-change" || nested || worktree || task;
@@ -135,6 +136,7 @@ export async function runInvocations({ root, workspace, sessionId, peers, onStar
   if (siblings) allowed.push(siblingSample);
   if (worker) allowed.push("Agent(fixture-child)");
   if (task) allowed.push(taskSearch);
+  if (scenario === "task-proposals") allowed.push(taskPropose);
   let child;
   let stopped;
   let timeout;
