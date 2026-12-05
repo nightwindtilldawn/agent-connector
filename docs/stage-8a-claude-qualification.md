@@ -48,4 +48,6 @@ Run `node experiments/claude-qualification/discovery-check.mjs` with local Windo
 
 ## Next qualification decision
 
+The [D5 session-unit experiment](stage-8a-unit-qualification.md) compares actual calls from two concurrent sessions and a fresh launch with a reused session ID. Its results and outstanding gates are recorded separately from the discovery measurements above.
+
 The [shared-relay invocation experiment](stage-8a-invocation-attribution.md) found incomplete worker attribution at request time. Under [D5](adr/0002-ordinary-knowledge-session-unit.md) the next question is whether each call can be bound exclusively to an owner-authorized unit of one session and its qualified in-process workers. Current workspace authorization, D1 containment, shared limits, effective withdrawal and separate owner approval remain gates. Project knowledge remains owner-only. The second-harness handoff and pilot arm C remain pending.
