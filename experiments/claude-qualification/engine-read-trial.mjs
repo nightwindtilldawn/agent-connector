@@ -27,12 +27,14 @@ import { bindLaunchedClaudeRelay } from "./controlled-launch-reference.mjs";
 import { runInvocations } from "./invocation-driver.mjs";
 import { gradePinnedReads } from "./pinned-read-grader.mjs";
 import { observePeer, samePeer } from "./observe-peer.mjs";
+import { gradeWorkspaceReads, prepareWorkspaceTrial, snapshotPlacement } from "./workspace-grader.mjs";
+import { createRemap } from "./project-remap.mjs";
 
-export async function trial(root, setStopped) {
+export async function trial(root, setStopped, mode = "baseline") {
   const dataDir = join(root, "fixture-engine");
-  const workspace = join(root, "workspace");
+  const workspace = mode === "project-remap" ? join(root, "project-a", "workspace") : join(root, "workspace");
   assert.equal(process.env.AGENT_CONNECTOR_DATA, dataDir);
-  await mkdir(workspace);
+  await mkdir(workspace, { recursive: true });
   const sessionId = randomUUID();
   const unit = randomUUID();
   const audience = randomUUID();
@@ -44,6 +46,8 @@ export async function trial(root, setStopped) {
   const db = openDb(":memory:");
   const reads = new PinnedSourceReads(db);
   const projects = new Projects(db);
+  const moving = mode.startsWith("workspace-");
+  const remap = mode === "project-remap" ? createRemap(projects, workspace) : null;
   const access = new AgentAccess(db);
   const audit = new AuditLog(db);
   const grants = new Grants();
@@ -73,15 +77,30 @@ export async function trial(root, setStopped) {
     async run(call) {
       const receipt = "fixture-result:" + randomUUID();
       const ordinal = calls.length + 1;
-      calls.push({ receipt, n: ordinal });
+      const observation = { receipt, n: ordinal };
+      calls.push(observation);
       // Each handler checks its actual socket at use. Withhold only this call's inventory for the unavailable control.
-      const candidates = ordinal === 2 ? [] : [harness];
+      const candidates = mode === "baseline" && ordinal === 2 ? [] : [harness];
       const peer = await observePeer(call.peer, candidates).catch(() => null);
+      if (moving) {
+        observation.placement = snapshotPlacement({ peer, reference, principal: call.principal, projects, root, sessionId });
+        // Record what the launch/registry comparison would do with an actual synthetic pin.
+        // Neither that comparison nor a diagnostic hook has qualified as fresh placement.
+        const shadowContext = observation.placement.registryMatchesLaunch ? { unit, audience, workspace: peer.workspace } : null;
+        observation.shadowRead = reads.read(grant, shadowContext, call.args.revision) !== null;
+        audit.record({ kind: "system", component: "synthetic-read" }, "read", observation.placement.sameLifetime ? unit : null, "placement-unqualified");
+        return { receipt, source: null };
+      }
       const member = peer && reference && peer.depth === 1 && samePeer(reference, peer)
         && call.principal.agent === "claude" && call.principal.sessionId === sessionId;
       // Withdraw the source via the actual workbench while the last read is in flight.
-      if (ordinal === 7) await post("enrollment", { action: "withdraw", id: enrollment });
+      if (mode === "baseline" && ordinal === 7) await post("enrollment", { action: "withdraw", id: enrollment });
       const context = member ? { unit, audience, workspace: peer.workspace } : null;
+      if (remap) {
+        const source = remap.observe({ receipt, peer, reference, context, grant, revision: call.args.revision, reads });
+        audit.record({ kind: "system", component: "synthetic-read" }, "read", context?.unit ?? null, "placement-unqualified");
+        return { receipt, source };
+      }
       const source = reads.read(grant, context, call.args.revision);
       audit.record({ kind: "system", component: "synthetic-read" }, "read", context?.unit ?? null, source ? "disclosed" : "unavailable");
       return { receipt, source };
@@ -95,8 +114,9 @@ export async function trial(root, setStopped) {
   });
   try {
     await once(server, "listening");
-    const project = projects.register(workspace);
+    const project = remap?.project ?? projects.register(workspace);
     assert.ok(project.ok);
+    if (moving) await prepareWorkspaceTrial(root, projects, project.root, mode);
     await post("enrollment", { action: "enroll", root: project.root, id: enrollment });
     await post("records", { action: "submit", id: item, item, enrollment, predecessor: null, body: "Superseded synthetic measurement." });
     await post("records", { action: "correct", id: revision, item, enrollment, predecessor: item, body: quote, grounds: "Updated synthetic reading." });
@@ -112,6 +132,7 @@ export async function trial(root, setStopped) {
     const peers = [{ name: "observation", file, args, dataDir }];
     const run = await runInvocations({
       root, workspace, sessionId, peers, pinnedRevision: revision, observeHook: false,
+      ...(moving && { scenario: mode === "workspace-worktree" ? mode : "workspace-change", allowProjectB: mode === "workspace-added" }),
       async onStart(value) {
         setStopped(false);
         harness = value;
@@ -122,8 +143,15 @@ export async function trial(root, setStopped) {
       },
       onStopped() { setStopped(true); },
     });
-    gradePinnedReads(calls, run, sessionId, expected);
     const rows = audit.recent(20).filter(row => row.action === "read");
+    if (moving || remap) {
+      const report = remap ? remap.grade(run, sessionId, expected) : gradeWorkspaceReads(calls, run, sessionId, mode);
+      assert.equal(rows.length, calls.length);
+      assert.ok(rows.every(row => row.outcome === "placement-unqualified"));
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    gradePinnedReads(calls, run, sessionId, expected);
     assert.equal(rows.length, 7);
     assert.equal(rows.filter(row => row.outcome === "disclosed" && row.subject === unit).length, 5);
     assert.ok(!JSON.stringify(rows).includes(quote));

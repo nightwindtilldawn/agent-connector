@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 assert.equal(process.platform, "win32");
+const mode = process.argv[2] ?? "baseline";
+assert.ok(["baseline", "workspace-default", "workspace-added", "workspace-worktree", "project-remap"].includes(mode));
+assert.ok(process.argv.length <= 3);
 const temp = await realpath(tmpdir());
 const root = await mkdtemp(join(temp, "ac-engine-read-"));
 process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
@@ -16,7 +19,7 @@ let stopped = true;
 try {
   await mkdir(process.env.AGENT_CONNECTOR_DATA);
   const { trial } = await import("./engine-read-trial.mjs");
-  await trial(root, value => { stopped = value; });
+  await trial(root, value => { stopped = value; }, mode);
 } finally {
   if (stopped) {
     const target = await realpath(root);

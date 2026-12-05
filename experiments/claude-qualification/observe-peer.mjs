@@ -35,8 +35,12 @@ export async function observePeer(socket, harnesses) {
 }
 
 // A comparison for this experiment only. No authority is issued or exercised here.
-export function samePeer(first, next) {
-  return first.sessionId === next.sessionId && first.workspace === next.workspace &&
+export function samePeerLifetime(first, next) {
+  return first.sessionId === next.sessionId &&
     first.harnessPid === next.harnessPid && first.harnessStart === next.harnessStart &&
     first.relayPid === next.relayPid && first.relayStart === next.relayStart;
+}
+
+export function samePeer(first, next) {
+  return samePeerLifetime(first, next) && first.workspace === next.workspace;
 }
