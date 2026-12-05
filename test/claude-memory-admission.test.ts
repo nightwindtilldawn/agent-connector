@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
+import { openDb } from "../src/db.ts";
 import { CLAUDE_MEMORY, ClaudeMemoryAdmission, type ClaudeMemoryRegistration } from "../src/knowledge/claude-admission.ts";
 import type { ObservedClaudePeer, observePeer } from "../src/knowledge/claude-peer.ts";
-import type { AgentAccess, AccessSubject } from "../src/messaging/access.ts";
+import { AgentAccess, type AccessSubject } from "../src/messaging/access.ts";
 import type { ToolCall } from "../src/messaging/agent-tools.ts";
 import { isUnavailable } from "../src/messaging/integration.ts";
 import { runRelay } from "../src/relay/relay.ts";
@@ -174,5 +178,44 @@ test("private relay refuses unexpected provider credentials before starting stdi
     process.env[key] = "synthetic-value";
     await assert.rejects(runRelay({ client: CLAUDE_MEMORY }), { message: "The private memory relay cannot start with provider credentials." });
     delete process.env[key];
+  }
+});
+
+test("a second ledger writer's revoke and restore blocks a pending disclosure and subsequent binds", async (t) => {
+  const temp = realpathSync.native(tmpdir());
+  const dir = mkdtempSync(join(temp, "ac-memory-revoke-"));
+  const path = join(dir, "ledger.db");
+  const db = openDb(path);
+  const writer = openDb(path);
+  t.after(() => {
+    writer.close();
+    db.close();
+    const target = realpathSync.native(dir);
+    assert.ok(target === dir && dirname(target) === temp && basename(target).startsWith("ac-memory-revoke-"));
+    rmSync(target, { recursive: true, maxRetries: 3, retryDelay: 200 });
+  });
+  const external = new AgentAccess(writer);
+  for (const agent of ["claude", CLAUDE_MEMORY]) {
+    for (const kind of ["integration", "session"] as const) {
+      const f = setup();
+      const access = new AgentAccess(db);
+      const admission = new ClaudeMemoryAdmission(access, { now: () => f.reg.launchedAt, observePeer: f.observe });
+      admission.register(f.reg);
+      assert.equal(await admission.atEffect(f.call, () => true), true);
+      const gate = Promise.withResolvers<void>();
+      f.wait(gate.promise);
+      const pending = admission.atEffect(f.call, () => true);
+      assert.equal(f.observations(), 2);
+      const subject = kind === "integration" ? { kind, integration: agent } : { kind, agent, sessionId: f.reg.reference.sessionId };
+      assert.ok(external.revoke(subject));
+      assert.ok(external.restore(subject));
+      assert.ok(access.check({ ...f.call.principal, agent }, agent).ok);
+      gate.resolve();
+      assert.equal(await pending, null);
+      assert.equal(await admission.atEffect(f.call, () => true), null);
+      const identity = admission.integration().identity!;
+      const context = { integration: CLAUDE_MEMORY, connection: { clientPort: 31001, serverPort: 31000, destroyed: false } };
+      assert.equal((await identity.resolve(context)).ok, false);
+    }
   }
 });
