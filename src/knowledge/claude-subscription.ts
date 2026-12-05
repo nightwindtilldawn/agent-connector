@@ -26,15 +26,21 @@ export function personalSubscriptionInit(event: Record<string, unknown>) {
   return event.apiKeySource === "none" && (event.served_by_anthropic === undefined || event.served_by_anthropic === true);
 }
 
-export function subscriptionLimitAllowsTask(info: unknown) {
-  if (!info || typeof info !== "object") return false;
+export function subscriptionLimitRefusal(info: unknown) {
+  if (!info || typeof info !== "object") return "limit-unknown-status";
   const limit = info as Record<string, unknown>;
-  return (
-    (limit.status === "allowed" || (limit.status === "allowed_warning" && limit.overageEnabled === false)) &&
-    limit.errorCode === undefined &&
-    (limit.isUsingOverage === undefined || limit.isUsingOverage === false) &&
-    (limit.overageEnabled === undefined || limit.overageEnabled === false)
-  );
+  if (limit.isUsingOverage === true) return "limit-overage-in-use";
+  if (limit.overageEnabled === true) return "limit-overage-enabled";
+  if (limit.status === "rejected") return "limit-rejected";
+  if (limit.errorCode !== undefined) return "limit-error-reported";
+  if (limit.status !== "allowed" && limit.status !== "allowed_warning") return "limit-unknown-status";
+  if ((limit.isUsingOverage !== undefined && limit.isUsingOverage !== false) || (limit.overageEnabled !== undefined && limit.overageEnabled !== false))
+    return "limit-unknown-overage";
+  if (limit.status === "allowed_warning" && limit.overageEnabled !== false) return "limit-warning-unspecified";
+}
+
+export function subscriptionLimitAllowsTask(info: unknown) {
+  return subscriptionLimitRefusal(info) === undefined;
 }
 const bundledIds = builtinReadPlugins.map((n) => n + "@builtin");
 
