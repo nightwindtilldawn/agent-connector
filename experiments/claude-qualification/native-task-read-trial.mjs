@@ -151,6 +151,11 @@ export async function trial(root, setStopped) {
     assert.equal(rows.length, 9);
     assert.equal(rows.filter(row => row.outcome === "unavailable").length, 3);
     assert.ok(rows.every(row => row.subject === null || row.subject === scope.unit));
+    const usage = fixture.db.prepare("SELECT count(*) AS calls, sum(items) AS items, sum(bytes) AS bytes FROM fixture_task_debits WHERE unit=?").get(scope.unit);
+    const encodedSize = value => Buffer.byteLength(JSON.stringify(value), "utf8");
+    assert.equal(usage.calls, 6);
+    assert.equal(usage.items, 22);
+    assert.equal(usage.bytes, 2 * (encodedSize(expected.matches) + encodedSize(expected.source) + encodedSize([])));
     console.log("9 native memory calls. A and B each returned the same 10 of 12 permitted A revisions and the exact selected A excerpt. Restricted and absent searches each returned zero. Unknown member, unavailable recipient and revoked grant each returned null.");
   } finally {
     workbench.server.closeAllConnections();

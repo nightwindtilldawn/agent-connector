@@ -13,7 +13,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- Approved [one project grant per task session](docs/adr/0004-task-scoped-project-knowledge.md) for synthetic qualification. The in-memory read experiment searches eligible collection records and retrieves their exact revisions across working-directory changes. Real project knowledge remains owner-only.
+- Approved [one project grant per task session](docs/adr/0004-task-scoped-project-knowledge.md) for synthetic qualification. A [native Claude trial](experiments/claude-qualification/native-task-reads.md) searches an in-memory collection and retrieves exact revisions in both project directories. Synthetic reads share unit and project limits. Real project knowledge remains owner-only.
 - Owners can search current excerpts in the enrolled project and inspect a result's source, revision, observation time and SHA-256 digest in Knowledge settings.
 
 - Added a [synthetic structured-proposal experiment](docs/stage-8a-structured-proposal.md) for bounded references to owner-pinned excerpts, with separate candidate status, shared limits and retry checks.

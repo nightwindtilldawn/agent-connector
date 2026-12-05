@@ -1,7 +1,9 @@
 // Isolated query-boundary experiment. Only the coordinator holds the in-memory DB.
+import { randomUUID } from "node:crypto";
 import { openDb } from "../../src/db.ts";
 import { KnowledgeEnrollment } from "../../src/knowledge/enrollment.ts";
 import { projectEvidence } from "../../src/knowledge/pinned-source.ts";
+import { createTaskReadAccounting } from "./task-read-accounting.ts";
 
 interface TaskScope {
   unit: string;
@@ -19,42 +21,58 @@ interface Observation {
   workspace?: string;
 }
 
-export function createTaskCollectionFixture(scope: TaskScope) {
-  const expiresAt = Number.isFinite(scope.expiresAt) ? Math.min(scope.expiresAt, Date.now() + 8 * 60 * 60 * 1000) : 0;
-  const grant = { ...scope, expiresAt, operations: new Set(scope.operations) };
+export function createTaskCollectionFixture(initial: TaskScope, limits?: Parameters<typeof createTaskReadAccounting>[1]) {
   const db = openDb(":memory:");
   const enrollment = new KnowledgeEnrollment(db);
+  const accounting = createTaskReadAccounting(db, limits);
+  const issued = new Set<string>();
   db.exec(`CREATE TABLE fixture_record_scope (
     enrollment TEXT NOT NULL, item TEXT NOT NULL, collection TEXT NOT NULL, audience TEXT NOT NULL,
     PRIMARY KEY (enrollment, item)
   )`);
-  let revoked = false;
-  function permits(caller: Observation | null, operation: "search" | "read") {
-    if (Date.now() >= grant.expiresAt) revoked = true;
-    return !!caller && !!grant.unit && caller.unit === grant.unit && !!grant.audience && caller.audience === grant.audience &&
-      !revoked && !!grant.collection && grant.operations.has(operation) && enrollment.permits(grant.enrollment);
-  }
-
+  const root = db.prepare("SELECT root FROM knowledge_enrollments WHERE id=? AND withdrawn_at IS NULL");
   const visible = `FROM knowledge_revisions r JOIN fixture_record_scope s ON s.enrollment=r.enrollment AND s.item=r.item
     WHERE r.enrollment=? AND s.collection=? AND s.audience=? AND r.body IS NOT NULL AND r.digest IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM knowledge_revisions next WHERE next.enrollment=r.enrollment AND next.predecessor=r.id)`;
-  const scopeArgs = [grant.enrollment, grant.collection, grant.audience];
   const matches = db.prepare(`SELECT r.id AS revision, r.digest ${visible}
     AND instr(lower(r.body), lower(?)) > 0 ORDER BY r.rowid DESC LIMIT 10`);
   const exact = db.prepare(`SELECT r.item AS source, r.id AS revision, r.digest, r.observed_at AS observedAt, r.body AS quote
     ${visible} AND r.id=? AND r.digest=?`);
-  return {
-    db,
-    revoke() { revoked = true; },
-    search(caller: Observation | null, query: string) {
-      if (typeof query !== "string" || !query.trim() || query.length > 200 || query.includes("\0") || !permits(caller, "search")) return null;
-      const rows = matches.all(...scopeArgs, query.trim());
-      return permits(caller, "search") ? rows.map(row => ({ revision: String(row.revision), digest: String(row.digest) })) : null;
-    },
-    read(caller: Observation | null, revision: string, digest: string) {
-      if (typeof revision !== "string" || typeof digest !== "string" || !permits(caller, "read")) return null;
-      const row = exact.get(...scopeArgs, revision, digest) as Parameters<typeof projectEvidence>[0] | undefined;
-      return row && permits(caller, "read") ? projectEvidence(row) : null;
-    },
-  };
+
+  // Coordinator-only setup. All live units use this ledger. Ending a task never makes its unit reusable.
+  function authorize(scope: TaskScope) {
+    if (issued.has(scope.unit)) throw Error("This task unit already received a grant.");
+    issued.add(scope.unit);
+    const expiresAt = Number.isFinite(scope.expiresAt) ? Math.min(scope.expiresAt, Date.now() + 8 * 60 * 60 * 1000) : 0;
+    const grant = { ...scope, expiresAt, operations: new Set(scope.operations) };
+    const scopeArgs = [grant.enrollment, grant.collection, grant.audience];
+    let revoked = false;
+    function permits(caller: Observation | null, operation: "search" | "read") {
+      if (Date.now() >= grant.expiresAt) revoked = true;
+      return !!caller && !!grant.unit && caller.unit === grant.unit && !!grant.audience && caller.audience === grant.audience &&
+        !revoked && !!grant.collection && grant.operations.has(operation) && enrollment.permits(grant.enrollment);
+    }
+    function disclose<T extends object | null>(
+      caller: Observation | null, operation: "search" | "read", request: string, args: string[], result: T,
+    ): T | null {
+      const project = root.get(grant.enrollment)?.root;
+      if (typeof project !== "string" || !permits(caller, operation)) return null;
+      return accounting.admit({ ...grant, project }, operation, request, args, result, () => permits(caller, operation)) ? result : null;
+    }
+    return {
+      revoke() { revoked = true; },
+      search(caller: Observation | null, query: string, request: string = randomUUID()) {
+        if (typeof query !== "string" || !query.trim() || query.length > 200 || query.includes("\0") || !permits(caller, "search")) return null;
+        const term = query.trim();
+        const rows = matches.all(...scopeArgs, term).map(row => ({ revision: String(row.revision), digest: String(row.digest) }));
+        return disclose(caller, "search", request, [term], rows);
+      },
+      read(caller: Observation | null, revision: string, digest: string, request: string = randomUUID()) {
+        if (typeof revision !== "string" || typeof digest !== "string" || !permits(caller, "read")) return null;
+        const row = exact.get(...scopeArgs, revision, digest) as Parameters<typeof projectEvidence>[0] | undefined;
+        return disclose(caller, "read", request, [revision, digest], row ? projectEvidence(row) : null);
+      },
+    };
+  }
+  return { db, authorize, ...authorize(initial) };
 }

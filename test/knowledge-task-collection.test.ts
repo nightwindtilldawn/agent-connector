@@ -9,7 +9,7 @@ import { OwnerCuration } from "../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { Projects } from "../src/messaging/projects.ts";
 
-for (const scenario of ["revocation", "expiry", "read-only"])
+for (const scenario of ["revocation", "expiry", "read-only", "shared limits"])
   test("task collection reads enforce " + scenario + " on synthetic records", { skip: process.platform !== "win32" }, (t) => {
     const temp = realpathSync.native(tmpdir());
     const a = mkdtempSync(join(temp, "task-collection-"));
@@ -21,7 +21,9 @@ for (const scenario of ["revocation", "expiry", "read-only"])
     });
     mkdirSync(b);
     const scope = { unit: randomUUID(), audience: randomUUID(), enrollment: randomUUID(), collection: randomUUID(), expiresAt: Date.now() + 60000 };
-    const fixture = createTaskCollectionFixture({ ...scope, operations: scenario === "read-only" ? ["read"] : ["search", "read"] });
+    const limits =
+      scenario === "shared limits" ? { unit: { callsPerMinute: 2, items: 2, bytes: 4096 }, project: { callsPerMinute: 3, items: 3, bytes: 8192 } } : undefined;
+    const fixture = createTaskCollectionFixture({ ...scope, operations: scenario === "read-only" ? ["read"] : ["search", "read"] }, limits);
     const { db } = fixture;
     t.after(() => db.close());
     const projects = new Projects(db);
@@ -55,6 +57,21 @@ for (const scenario of ["revocation", "expiry", "read-only"])
     const digest = records.read(scope.enrollment, item).rows[0].digest;
     // Only one enrollment can be active. B's retained record still matches the same collection, audience and term.
     assert.equal(db.prepare("SELECT body FROM knowledge_revisions WHERE id=?").get(foreignItem)?.body, "Violet B");
+    if (scenario === "shared limits") {
+      const second = { ...caller, unit: randomUUID() };
+      const peer = fixture.authorize({ ...scope, unit: second.unit, operations: ["read"] });
+      assert.throws(() => fixture.authorize({ ...scope, enrollment: foreign, operations: ["read"] }));
+      const retry = randomUUID();
+      assert.deepEqual(fixture.search(caller, "violet", retry), [{ revision: item, digest }]);
+      assert.deepEqual(fixture.search({ ...caller, workspace: b }, "violet", retry), [{ revision: item, digest }]);
+      assert.equal(fixture.read(caller, item, digest)?.quote, "Violet A");
+      assert.equal(fixture.read({ ...caller, workspace: b }, item, digest), null);
+      assert.equal(peer.read(second, item, digest)?.quote, "Violet A");
+      assert.equal(peer.read(second, item, digest), null);
+      fixture.revoke();
+      assert.equal(fixture.search(caller, "violet", retry), null);
+      return;
+    }
     if (scenario === "read-only") {
       assert.equal(fixture.read(caller, item, digest)?.quote, "Violet A");
       assert.equal(fixture.search(caller, "violet"), null);
