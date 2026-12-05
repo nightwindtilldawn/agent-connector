@@ -18,6 +18,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Adopted the [Trusted Local Agent profile](docs/adr/0003-trusted-local-agent-profile.md) for personal local development through Stages 8 and 9. Claude reads lead synthetic qualification. Real-data access requires separate owner approval.
 - Recorded D5 and its qualification criteria for ordinary project knowledge shared by one owner-authorized session and its qualified in-process workers. Project knowledge remains owner-only pending qualification and separate approval.
 - Windows qualification fixtures now measure Claude MCP discovery and actual tool calls through a shared relay. The [invocation results](docs/stage-8a-invocation-attribution.md) document why project knowledge remains owner-only.
+- Checked Codex thread routing across concurrent calls, unavailable evidence and loss of messaging grants. The [Codex qualification report](docs/stage-8a-codex-thread-binding.md) records the limits of the released adapter and a candidate interface for further testing.
 - The session inspector opens on **Plan** and shows native run checklists, their reported progress, revisions and linked conversation events. **Details** keeps session information, token usage and quota readings.
 - **Pull replies** (`docs/pull-replies-design.md`; reviewed by Claude and Codex, checked live Codex → Claude Code
   and Claude Code → Claude Code, merged in PR #50, 2026-12-04). An agent that waits inside its turn for an answer no longer
