@@ -13,6 +13,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Added a [synthetic structured-proposal experiment](docs/stage-8a-structured-proposal.md) for bounded references to owner-pinned excerpts, with separate candidate status, shared limits and retry checks.
 - Measured file access from two Claude MCP relays and their configured result hooks on Windows. Both could read an owner-readable synthetic record outside the workspace. [D1 file-access results](docs/stage-8a-file-boundary.md)
 - Added a synthetic Windows test of two MCP relays in one Claude session and traced which callers, transcripts and hooks received their results. [Qualification report](docs/stage-8a-sibling-relays.md)
 - Adopted the [Trusted Local Agent profile](docs/adr/0003-trusted-local-agent-profile.md) for personal local development through Stages 8 and 9. Claude reads lead synthetic qualification. Real-data access requires separate owner approval.
