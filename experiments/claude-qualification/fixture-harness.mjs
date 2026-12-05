@@ -27,9 +27,14 @@ export async function stopHarness(child, closed) {
 export async function fixtureProfile(root, peers) {
   const mcpServers = Object.create(null);
   if (!peers.length) throw new Error("The fixture requires at least one MCP peer.");
-  for (const { name, file, args } of peers) {
+  for (const { name, file, args, dataDir } of peers) {
     if (!name || Object.hasOwn(mcpServers, name)) throw new Error("Each fixture peer needs a distinct name.");
     mcpServers[name] = { type: "stdio", command: process.execPath, args: [file, ...args] };
+    // The installed relay can use this fixture's discovery files without a wrapper process.
+    if (dataDir !== undefined) {
+      if (dataDir !== join(root, "fixture-engine")) throw Error("Expected this launch's disposable engine directory.");
+      mcpServers[name].env = { AGENT_CONNECTOR_DATA: dataDir };
+    }
   }
   const configDir = join(root, "claude");
   const profile = join(root, "profile");
