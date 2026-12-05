@@ -20,7 +20,7 @@ aren't stages.
 | 5 | The app: its window and tray, the screen-edge waiting strip, conversation links, one engine per data folder | 1–4 | done (0.4.0) |
 | 6 | Statistics: token usage by period, agent, model, project and session | 1 | done (0.4.1) |
 | **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **Complete.** Milestones 1–2 shipped in 0.4.2 and milestones 3–7 in 0.5.0. [Stage 7 acceptance](stage-7-acceptance.md) |
-| 8 | Shared memory and Dreaming | 7 | 8A owner workbench merged. [Shared-relay invocation trials](stage-8a-invocation-attribution.md) found incomplete caller evidence. Project knowledge stays owner-only pending reliable invocation identity, workspace authorization and deployment containment. |
+| 8 | Shared memory and Dreaming | 7 | 8A owner workbench merged. [D5](adr/0002-ordinary-knowledge-session-unit.md) redirects qualification to exclusive session-unit membership. Project knowledge stays owner-only pending the [acceptance gates](stage-8-design.md#6-acceptance-evidence) and separate owner approval. |
 | 9 | AI Coop | 7, 8 | planned |
 | later | Team Reflection | 9 | possible |
 
@@ -41,7 +41,7 @@ The milestone table records the implementation and release history. [Stage 7 mil
 ## Stage 8: shared memory and Dreaming
 
 A bounded, evidence-grounded, privacy-preserving knowledge base shared between agent sessions, kept accurate over
-time. Its design is written when the stage begins.
+time. The [Stage 8 design](stage-8-design.md) records approved scope, authority and rollout gates.
 
 It develops the **Shared Knowledge** domain of Unified Shared Context ([architecture.md §3](architecture.md#unified-shared-context))
 and its lifecycle: provenance, revision references, temporal validity, permission boundaries, and decisions

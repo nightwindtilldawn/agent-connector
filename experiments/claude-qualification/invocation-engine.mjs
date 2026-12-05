@@ -9,9 +9,19 @@ import { observePeer } from "./observe-peer.mjs";
 // The endpoint implements only discovery, a fixture-only bind and an empty-input tool returning an opaque receipt.
 // There is no database, workbench account, project store or route to the real engine.
 export async function startObserver(root, sessionId) {
+  let harness;
+  const endpoint = await startSampleEndpoint(root, async (socket) => {
+    if (!harness) throw Error("Fixture harness unavailable.");
+    const snapshot = evidenceAtCall(root, harness.configDir, sessionId);
+    return { snapshot, peer: await observePeer(socket, [harness]) };
+  });
+  return { ...endpoint, setHarness(value) { harness = value; } };
+}
+
+// The observation callback sees the incoming socket. Only the later grader needs the sample receipt and request metadata.
+export async function startSampleEndpoint(root, observe) {
   const key = randomUUID();
   const marker = randomUUID();
-  let harness;
   const running = new Set();
   const overlap = [];
   let peak = 0;
@@ -58,15 +68,13 @@ export async function startObserver(root, sessionId) {
         if (json.length > 65536) throw Error("Oversized fixture request.");
       }
       const body = JSON.parse(json);
-      if (!body.arguments || Object.keys(body.arguments).length || !harness) throw Error("Unexpected sample invocation.");
+      if (!body.arguments || Object.keys(body.arguments).length) throw Error("Unexpected sample invocation.");
       const call = {
         connection,
         receipt: "fixture-result:" + randomUUID(),
         relay: body.relayId,
         envSession: body.envSessionId,
         meta: body.meta ?? {},
-        snapshot: evidenceAtCall(root, harness.configDir, sessionId),
-        peer: null,
       };
       const index = calls.length;
       calls.push(call);
@@ -75,7 +83,7 @@ export async function startObserver(root, sessionId) {
       running.add(index);
       peak = Math.max(running.size, peak);
       try {
-        call.peer = await observePeer(socket, [harness]);
+        Object.assign(call, await observe(socket));
         reply(200, { result: call.receipt });
       } finally {
         running.delete(index);
@@ -98,9 +106,6 @@ export async function startObserver(root, sessionId) {
   }
   return {
     dataDir,
-    setHarness: (value) => {
-      harness = value;
-    },
     report() {
       if (failed) throw failed;
       return { calls, traffic, peak, overlap };
