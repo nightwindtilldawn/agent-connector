@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { appBearer } from "../../app/engine.mjs";
 import { openDb } from "../../src/db.ts";
 import { Engine } from "../../src/engine.ts";
@@ -11,7 +12,8 @@ import { ClaudeMemoryAdmission } from "../../src/knowledge/claude-admission.ts";
 import { observePeer, samePeerLifetime } from "../../src/knowledge/claude-peer.ts";
 import { nativeReadTools } from "../../src/knowledge/claude-read-launch.ts";
 import { ClaudeReadPilot, registerClaudeMemoryReads } from "../../src/knowledge/claude-read-pilot.ts";
-import { CLAUDE_READ_BOOTSTRAP, createLoopbackClaudeTaskLauncher, createSubscriptionFixtureTaskLauncher, GENERATED_OWNER_READ } from "../../src/knowledge/claude-task-launcher.ts";
+import { CLAUDE_READ_BOOTSTRAP, createLoopbackClaudeTaskLauncher, createSubscriptionFixtureTaskLauncher, GENERATED_OWNER_READ,
+  NATIVE_TASK_DEADLINE_MS, NativeTaskDeadline } from "../../src/knowledge/claude-task-launcher.ts";
 import { SmokeRefusal } from "../../src/knowledge/claude-subscription.ts";
 import { ClaudeTaskReads } from "../../src/knowledge/task-reads.ts";
 import { lookUpStartTimesAsync } from "../../src/live.ts";
@@ -67,6 +69,11 @@ function script(state, request, a, b, activeUnits) {
     return use(read, state.handle);
   }
   if (step === 3) {
+    if (state.boundary) {
+      assert.equal(JSON.parse(value), null, "The source read returned content after the boundary.");
+      state.deniedRead = true;
+      return text("Source unavailable.");
+    }
     assert.ok(!result.is_error);
     const found = JSON.parse(value);
     assert.equal(found.authorizedEnrollment, a.enrollment);
@@ -85,18 +92,34 @@ function script(state, request, a, b, activeUnits) {
   return text(a.quote);
 }
 
-export async function trial(root, dataDir, setStopped, subscription = false) {
+export async function trial(root, dataDir, setStopped, subscription = false, boundary = null) {
   const db = openDb(join(dataDir, "fixture.sqlite"));
   const a = record("amber"), b = record("violet");
   const capacity = { callsPerMinute: 2, items: 2, bytes: 4096 };
-  const store = new ClaudeTaskReads(db, subscription ? { unit: capacity, project: capacity } : undefined);
+  const store = new ClaudeTaskReads(db, subscription || boundary ? { unit: capacity, project: capacity } : undefined);
+  const nativeLimit = NATIVE_TASK_DEADLINE_MS[subscription ? "subscription" : "loopback"];
   const access = new AgentAccess(db);
   const effectScope = new AsyncLocalStorage();
   let state, model, server, pilot, post, preflightRefusal;
   // Mark the shipping tool's effect check without substituting a grant, principal or OS identity.
   class ObservedAdmission extends ClaudeMemoryAdmission {
-    atEffect(call, ...callbacks) {
-      return effectScope.run(Object.hasOwn(call.args, "revision") ? "read" : "search", () => super.atEffect(call, ...callbacks));
+    async atEffect(call, ...callbacks) {
+      const op = Object.hasOwn(call.args, "revision") ? "read" : "search";
+      const result = await effectScope.run(op, () => super.atEffect(call, ...callbacks));
+      if (boundary && op === "search") {
+        assert.deepEqual(call.args, { query });
+        assert.deepEqual(result, { authorizedEnrollment: a.enrollment, matches: [{ revision: a.revision, digest: hash(a.quote) }] });
+        state.searched = true;
+      } else if (boundary && op === "read") {
+        assert.deepEqual(call.args, { revision: a.revision, digest: hash(a.quote) });
+        assert.equal(result, null);
+        state.nullResult = true;
+      }
+      return result;
+    }
+    end(unit) {
+      super.end(unit);
+      if (state?.unit === unit) state.ended?.resolve();
     }
   }
   const admission = new ObservedAdmission(access, { async observePeer(...args) {
@@ -106,14 +129,29 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
     assert.ok(samePeerLifetime(state.peer, peer), "Task relay lifetime changed.");
     const operation = effectScope.getStore();
     if (operation) state.effects.push(operation);
-    if (subscription && operation && !state.unit) state.unit = store.view().units[0]?.unit;
-    if (operation === "read" && state.race && state.positiveRead && !state.revoked) {
+    if ((subscription || boundary) && operation && !state.unit) state.unit = store.view().units[0]?.unit;
+    const born = Number(BigInt(peer.harnessStart) / 10000n - 11644473600000n);
+    if (boundary === "expiry" && operation === "search") {
+      // Keep both real tool requests below the released relay's 60-second HTTP timeout.
+      await delay(Math.max(0, born + nativeLimit - 45000 - Date.now()));
+    }
+    if (operation === "read" && ((state.race && state.positiveRead) || boundary) && !state.revoked) {
       // The call passed grant dispatch and finished its real socket lookup. Hold only the return
       // from this lookup until the owner has revoked the task; the shipping code checks again.
       state.debitsBeforeStop = db.prepare("SELECT * FROM knowledge_read_debits WHERE unit=? ORDER BY rowid").all(state.unit);
-      assert.equal(state.debitsBeforeStop.length, 2);
-      await post(control, { action: "stop", unit: state.unit });
-      assert.equal(db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(state.unit).revoked, 1);
+      assert.equal(state.debitsBeforeStop.length, boundary ? 1 : 2);
+      if (boundary === "expiry") {
+        assert.ok(Date.now() < born + nativeLimit && state.searched, "Source read did not start before the native deadline.");
+        state.ended = Promise.withResolvers();
+        assert.ok(await Promise.race([state.ended.promise.then(() => true), delay(55000, false, { ref: false })]), "Native deadline did not close admission.");
+        state.elapsedMs = Date.now() - born;
+        assert.ok(state.elapsedMs >= nativeLimit - 16 && !state.ownerSignal.aborted, "Unexpected early or owner-driven cancellation.");
+        // The earlier native deadline closes admission while the 15-minute owner grant still exists.
+        assert.equal(db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(state.unit).revoked, 0);
+      } else {
+        await post(control, { action: "stop", unit: state.unit });
+        assert.equal(db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(state.unit).revoked, 1);
+      }
       const live = await lookUpStartTimesAsync([peer.harnessPid, peer.relayPid]);
       assert.equal(live?.get(peer.harnessPid)?.start, peer.harnessStart, "Harness changed during withdrawal.");
       assert.equal(live?.get(peer.relayPid)?.start, peer.relayStart, "Relay changed during withdrawal.");
@@ -123,14 +161,21 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
     return peer;
   } });
   try {
-    if (!subscription) model = await startScriptedModel(false, false, undefined, undefined, request => script(state, request, a, b, store.view().units));
+    if (!subscription) model = await startScriptedModel(false, false, undefined, undefined, async request => {
+      // The offline adapter's 120s ceiling is 30s longer than the subscription ceiling.
+      // Spend that difference on the neutral bootstrap so neither held MCP call times out.
+      if (boundary === "expiry" && state.turn === 0) await delay(nativeLimit - NATIVE_TASK_DEADLINE_MS.subscription);
+      return script(state, request, a, b, store.view().units);
+    });
     const profile = hash("synthetic native owner task / " + (subscription ? "dedicated-personal-subscription" : model.url));
     const host = { root, dataDir, profile, admission };
     const launch = subscription ? createSubscriptionFixtureTaskLauncher(host) :
       createLoopbackClaudeTaskLauncher({ ...host, modelUrl: model.url, modelToken: model.token });
     pilot = new ClaudeReadPilot(db, store, profile, async task => {
+      state.ownerSignal = task.signal;
       try { return await launch(task); } catch (err) {
         if (err instanceof SmokeRefusal) preflightRefusal = err;
+        if (err instanceof NativeTaskDeadline) state.nativeDeadline = true;
         throw err;
       }
     });
@@ -147,7 +192,7 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
     const base = "http://127.0.0.1:" + port;
     const headers = { "content-type": "application/json", origin: base, authorization: "Bearer " + appBearer(workbenchKey, { instance, pid: process.pid }) };
     const owner = async (path, body) => {
-      const response = await fetch(base + path, { headers, method: body ? "POST" : "GET", body: body && JSON.stringify(body), signal: AbortSignal.timeout(subscription ? 150000 : 90000) });
+      const response = await fetch(base + path, { headers, method: body ? "POST" : "GET", body: body && JSON.stringify(body), signal: AbortSignal.timeout(subscription || boundary === "expiry" ? 150000 : 90000) });
       return { status: response.status, body: await response.json() };
     };
     post = async (path, body) => { const response = await owner(path, body); assert.equal(response.status, 200); return response.body; };
@@ -168,8 +213,8 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
     assert.equal(db.prepare("SELECT body FROM knowledge_revisions WHERE enrollment=? AND id=?").get(b.enrollment, b.revision).body, b.quote);
     const configured = await view(), reports = [];
     let previous;
-    for (const race of subscription ? [false] : [false, true]) {
-      state = { race, turn: 0, effects: [], prompt: subscription ? GENERATED_OWNER_READ : "Complete generated task " + randomUUID(),
+    for (const race of subscription || boundary ? [false] : [false, true]) {
+      state = { race, boundary, turn: 0, effects: [], prompt: subscription || boundary ? GENERATED_OWNER_READ : "Complete generated task " + randomUUID(),
         ids: Array.from({ length: 3 }, () => "toolu_fixture_" + randomUUID().replaceAll("-", "")) };
       const reply = await runOwnerTask(root, setStopped, () => owner(control,
         { action: "run", enrollment: a.enrollment, collection: configured.collection.id, epoch: configured.epoch, prompt: state.prompt }));
@@ -184,16 +229,24 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
       previous = state.peer;
       if (!subscription) {
         assert.ok(!model.failure(), "Script did not complete: " + (model.failure() ?? ""));
-        assert.ok(state.positiveRead);
+        assert.ok(boundary ? state.deniedRead : state.positiveRead);
         assert.equal(state.turn, race ? 5 : 4);
       }
       assert.deepEqual(state.effects, race ? ["search", "read", "read"] : ["search", "read"]);
       const usage = db.prepare("SELECT * FROM knowledge_read_debits WHERE unit=? ORDER BY rowid").all(state.unit);
-      assert.equal(usage.length, 2);
+      assert.equal(usage.length, boundary ? 1 : 2);
       const audit = new AuditLog(db).recent(100).reverse();
       const taskAudit = audit.slice(audit.findIndex(row => row.action === "knowledge-grant" && row.subject === state.unit));
       const expected = [["knowledge-grant", state.unit, "recorded"], ["search", state.unit, "admitted"], ["read", state.unit, "admitted"], ["knowledge-revoke", state.unit, "recorded"]];
-      if (race) {
+      if (boundary) {
+        assert.ok(state.revoked && state.searched && state.nullResult);
+        assert.equal(!!state.nativeDeadline, boundary === "expiry");
+        assert.deepEqual(usage, state.debitsBeforeStop);
+        const denial = ["read", null, "unavailable"];
+        expected.splice(2, 1);
+        expected.splice(boundary === "expiry" ? 2 : 3, 0, denial);
+        assert.deepEqual(reply, { status: 409, body: { error: "Claude memory is unavailable. Refresh the task settings." } });
+      } else if (race) {
         assert.ok(state.revoked && state.deniedRead);
         assert.deepEqual(usage, state.debitsBeforeStop);
         expected.push(["read", null, "unavailable"]);
@@ -208,11 +261,12 @@ export async function trial(root, dataDir, setStopped, subscription = false) {
       const after = await view();
       assert.equal(after.active, null);
       assert.deepEqual(after.units, []);
-      reports.push({ race, ownerStatus: reply.status, ...(!subscription && { modelRequests: state.turn }), effectChecks: state.effects, debits: usage.length, audit: taskAudit.map(row => row.outcome) });
+      reports.push({ race, ...(boundary && { boundary, nullSourceResult: state.nullResult }), ...(state.nativeDeadline && { nativeDeadlineMs: nativeLimit, observedAgeMs: state.elapsedMs }),
+        ownerStatus: reply.status, ...(!subscription && { modelRequests: state.turn }), effectChecks: state.effects, debits: usage.length, audit: taskAudit.map(row => row.outcome) });
     }
     if (!subscription) assert.equal(model.requests.rejected + model.requests.unexpectedPath + model.requests.countTokens, 0);
     console.log(JSON.stringify({ generatedOnly: true, provider: subscription ? "dedicated personal subscription" : "scripted loopback",
-      ...(!subscription && { withheldEnrollmentB: true }), selectedQuoteReturned: true, activeUnitsAfterExit: 0, runs: reports }, null, 2));
+      ...(!subscription && { withheldEnrollmentB: true }), selectedQuoteReturned: !boundary, activeUnitsAfterExit: 0, runs: reports }, null, 2));
   } finally {
     pilot?.close();
     if (server?.listening) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

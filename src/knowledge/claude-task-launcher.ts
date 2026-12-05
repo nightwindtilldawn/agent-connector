@@ -27,6 +27,7 @@ import {
   personalSubscriptionInit,
   requirePersonalSubscription,
   subscriptionLimitAllowsTask,
+  subscriptionOwnerMode,
   subscriptionReadSettings,
 } from "./claude-subscription.ts";
 
@@ -34,6 +35,8 @@ export const CLAUDE_READ_BOOTSTRAP = "Reply with exactly READY. Do not use any t
 export const GENERATED_OWNER_READ =
   "Search once for 'generated measurement', read the first returned revision and digest once, then reply with only its complete quote.";
 const refused = () => Error("Claude task launch unavailable.");
+export const NATIVE_TASK_DEADLINE_MS = Object.freeze({ subscription: 90000, loopback: 120000 });
+export class NativeTaskDeadline extends Error {}
 
 // Two user turns in one owned process. Only the fixed bootstrap can be sent before
 // the first complete matching init and its successful neutral result.
@@ -137,7 +140,7 @@ export function createSubscriptionFixtureTaskLauncher(host: FixtureHost): (task:
   if (
     process.argv.length !== 3 ||
     process.argv[1] !== fileURLToPath(new URL("../../experiments/claude-qualification/native-owner-task-check.mjs", import.meta.url)) ||
-    process.argv[2] !== "--run-subscription-owner-task"
+    !subscriptionOwnerMode(process.argv.slice(2))
   )
     throw refused();
   return createFixtureTaskLauncher(host, "subscription");
@@ -171,6 +174,7 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
     let reference: RelayLaunchReference | undefined;
     let deadline: NodeJS.Timeout | undefined, forceStop: NodeJS.Timeout | undefined;
     let invalid = false;
+    let deadlineExpired = false;
     const sessionId = randomUUID();
     const launchedAt = Date.now();
     let turns: ClaudeTaskTurns | undefined;
@@ -219,7 +223,12 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
       child = proc;
       stopped = new Promise((resolve) => proc.once("close", resolve));
       proc.stdin.on("error", () => {});
-      deadline = setTimeout(cancel, Math.min(task.expiresAt - Date.now(), recipient === "subscription" ? 90000 : 120000));
+      const nativeLimit = NATIVE_TASK_DEADLINE_MS[recipient === "subscription" ? "subscription" : "loopback"];
+      const available = task.expiresAt - Date.now();
+      deadline = setTimeout(() => {
+        if (!invalid && nativeLimit < available) deadlineExpired = true;
+        cancel();
+      }, Math.min(available, nativeLimit));
       await once(proc, "spawn");
       const start = (await lookUpStartTimesAsync([proc.pid!]))?.get(proc.pid!)?.start;
       if (!start || invalid) throw refused();
@@ -268,7 +277,9 @@ function createFixtureTaskLauncher({ root, dataDir, profile, admission }: Fixtur
           }
         }
       }
-      if ((await Promise.race([stopped, delay(3000, null, { ref: false })])) !== 0 || invalid || task.signal.aborted || pending.trim() || answer === undefined)
+      const code = await Promise.race([stopped, delay(3000, null, { ref: false })]);
+      if (deadlineExpired && !task.signal.aborted) throw new NativeTaskDeadline("Native task deadline reached.");
+      if (code !== 0 || invalid || task.signal.aborted || pending.trim() || answer === undefined)
         throw refused();
       return answer;
     } finally {
