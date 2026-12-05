@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { appBearer } from "../../app/engine.mjs";
 import { openDb } from "../../src/db.ts";
@@ -25,6 +25,7 @@ import { Projects } from "../../src/messaging/projects.ts";
 import { Requests } from "../../src/requests.ts";
 import { startServer } from "../../src/server.ts";
 import { freePort } from "../../test/workbench-client.ts";
+import { runOwnerTask } from "./owner-task-cleanup.mjs";
 import { startScriptedModel } from "./scripted-model.mjs";
 
 const control = "/api/v1/knowledge/claude-task";
@@ -160,15 +161,10 @@ export async function trial(root, dataDir, setStopped) {
     for (const race of [false, true]) {
       state = { race, turn: 0, effects: [], prompt: "Complete generated task " + randomUUID(),
         ids: Array.from({ length: 3 }, () => "toolu_fixture_" + randomUUID().replaceAll("-", "")) };
-      setStopped(false);
-      const reply = await owner(control, { action: "run", enrollment: a.enrollment, collection: configured.collection.id, epoch: configured.epoch, prompt: state.prompt });
-      // The adapter removes each task directory only after it has confirmed native shutdown.
-      if (!(await readdir(root)).some(name => name.startsWith("task-"))) setStopped(true);
+      const reply = await runOwnerTask(root, setStopped, () => owner(control,
+        { action: "run", enrollment: a.enrollment, collection: configured.collection.id, epoch: configured.epoch, prompt: state.prompt }));
       assert.ok(state.peer, `No native peer after ${state.turn} model requests (HTTP ${reply.status}).`);
-      const { harnessPid, harnessStart, relayPid, relayStart } = state.peer;
-      const live = await lookUpStartTimesAsync([harnessPid, relayPid]);
-      assert.ok(live && live.get(harnessPid)?.start !== harnessStart && live.get(relayPid)?.start !== relayStart, "Native shutdown unconfirmed.");
-      setStopped(true);
+      const { harnessStart, relayStart } = state.peer;
       if (previous) {
         assert.notEqual(previous.sessionId, state.peer.sessionId);
         assert.notEqual(previous.harnessStart, harnessStart);
