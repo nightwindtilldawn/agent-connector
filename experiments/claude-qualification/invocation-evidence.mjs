@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 // Inspect only the coordinator's disposable profile. Take this snapshot at receipt of the HTTP call,
 // before any asynchronous OS lookup; a later observation cannot establish availability at admission.
-export function evidenceAtCall(root, configDir, sessionId) {
+export function evidenceAtCall(root, configDir, sessionId, onTranscriptRow) {
   const transcripts = [];
   const hooks = [];
   let incomplete = false;
@@ -38,6 +38,7 @@ export function evidenceAtCall(root, configDir, sessionId) {
       if (!line) continue;
       try {
         const row = JSON.parse(line);
+        onTranscriptRow?.(row, placement, agent);
         if (row.type !== "assistant" || !Array.isArray(row.message?.content)) continue;
         for (const part of row.message.content) {
           if (part.type === "tool_use" && part.name === "mcp__observation__sample" && typeof part.id === "string") {
