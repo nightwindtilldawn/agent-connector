@@ -16,6 +16,7 @@ import { setupGrokTls } from "./grok-tls-fixture.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
+import { config } from "../src/config.ts";
 import { migrate, SCHEMA_VERSION } from "../src/migrations.ts";
 import { cleanTitle, escapeBody, frame } from "../src/messaging/framing.ts";
 import { ancestry, connectionOwnerAsync, FreshRead, ownerFromNetstat, parseProcessTable, processTableAsync } from "../src/messaging/process-tree.ts";
@@ -801,6 +802,61 @@ test("Codex identity: the thread from _meta, cross-checked; routing trust; a gra
   const closed = await resolver.resolve({ integration: "codex", meta: { threadId: T1 } });
   assert.ok(!closed.ok && /isn't open/.test(closed.reason));
   assert.equal(resolver.grantContextKey({ integration: "codex", meta: { threadId: T1 } }), `codex:${T1}`);
+});
+
+test("Codex qualification: two synthetic thread contexts share one relay and remain routing-only across rechecks", async (t) => {
+  const dataDir = mkdtempSync(join(root, "codex-routing-"));
+  const savedHome = config.codexHome;
+  config.codexHome = dataDir;
+  t.after(() => {
+    config.codexHome = savedHome;
+  });
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const threads = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const loaded = new Map<string, boolean | "unknown">();
+  for (const id of threads) {
+    db.prepare("INSERT INTO sessions (key, agent, session_id, cwd) VALUES (?, 'codex', ?, ?)").run("codex:" + id, id, dataDir);
+    loaded.set(id, true);
+  }
+  const adapter = codexIntegration(db, { threadOpen: (id) => loaded.get(id) ?? false });
+  const grants = new Grants();
+  const api = await startAgentApi(new Integrations().register(adapter), grants, dataDir);
+  t.after(api.close);
+  const relay = new RelayClient({ client: "codex" }, { AGENT_CONNECTOR_DATA: dataDir });
+  const clients = threads.map((threadId) => () => relay.call("whoami", {}, { threadId }));
+  async function checkBoth() {
+    const calls = await Promise.all(clients.map((call) => call()));
+    for (const [i, call] of calls.entries()) {
+      assert.ok(call.ok);
+      const principal = call.result as AgentSessionPrincipal;
+      assert.equal(principal.sessionId, threads[i]);
+      assert.equal(principal.trust, "routing");
+      assert.deepEqual(principal.evidence, [{ kind: "client-asserted", source: "mcp:_meta.threadId" }]);
+    }
+    assert.equal(grants.size, 2);
+  }
+
+  await checkBoth();
+  await checkBoth(); // Reuse the grants across concurrent calls.
+  const missing = await relay.call("whoami", {}, undefined);
+  assert.ok(!missing.ok && String(missing.result).includes("didn't say which Codex thread"));
+  loaded.set(threads[0], "unknown");
+  const unavailable = await clients[0]();
+  assert.ok(!unavailable.ok && String(unavailable.result).includes("couldn't be checked"));
+  assert.equal(grants.size, 2);
+  loaded.set(threads[0], true);
+  await checkBoth();
+  loaded.set(threads[1], false);
+  const closed = await clients[1]();
+  assert.ok(!closed.ok && String(closed.result).includes("isn't open"));
+  assert.equal(grants.size, 1);
+  assert.ok((await clients[0]()).ok);
+  grants.revokeAll(); // The grant-state loss that a restart causes. No real Codex process is restarted here.
+  assert.equal(grants.size, 0);
+  loaded.set(threads[1], true);
+  await checkBoth();
+  assert.ok(!adapter.tools?.some((tool) => tool.startsWith("memory_")));
 });
 
 test("Codex's session source: the session list's visibility rules, and open now; the same rule hides a thread from both", async () => {
