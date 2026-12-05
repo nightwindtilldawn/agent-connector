@@ -137,7 +137,7 @@ function startOfToday() {
 }
 
 export interface ServerOptions {
-  claimDataDirectory?: () => void;
+  boundServer?: ReturnType<typeof createServer>;
   /** The normal engine owns app disconnect and signals together so it can join native work. */
   externalShutdown?: boolean;
   /** A prebuilt controller for isolated hosts with their own ledger. */
@@ -169,7 +169,7 @@ export interface ServerOptions {
 }
 
 export function startServer({
-  claimDataDirectory,
+  boundServer,
   externalShutdown = false,
   claudeReadPilot,
   startClaudeReads,
@@ -286,7 +286,8 @@ export function startServer({
     }
   }, 2000).unref();
 
-  const server = createServer(async (req, res) => {
+  const server = boundServer ?? createServer();
+  server.on("request", async (req, res) => {
     if (!hosts.has(req.headers.host ?? "")) return json(res, 403, { error: "unknown host" });
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
@@ -646,8 +647,7 @@ export function startServer({
   // Tell the hook where to find this server once the port is ours, and forget
   // it on the way out. An engine that never bound the port (another one has
   // it) registers no cleanup, and the pid check keeps a newer engine's file.
-  server.on("listening", () => {
-    claimDataDirectory?.();
+  function publish() {
     if (startClaudeReads && messaging) {
       const reads = startClaudeReads();
       claudeReadPilot = reads.claudeReadPilot;
@@ -662,7 +662,7 @@ export function startServer({
         removeServerFile(dataDir);
       } catch {} // on the way out there is nowhere left to say so
     });
-  });
+  }
   if (!externalShutdown) {
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) {
       process.on(signal, () => process.exit(0));
@@ -670,6 +670,10 @@ export function startServer({
   }
 
   server.on("close", () => claudeReadPilot?.close());
-  server.listen(port, "127.0.0.1");
+  if (boundServer) publish();
+  else {
+    server.once("listening", publish);
+    server.listen(port, "127.0.0.1");
+  }
   return server;
 }

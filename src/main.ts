@@ -1,5 +1,8 @@
 // Starts the engine and the workbench server.
 import { join, resolve } from "node:path";
+import { once } from "node:events";
+import { mkdirSync } from "node:fs";
+import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
@@ -41,25 +44,37 @@ import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
 import { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
 
-let directoryLock: DatabaseSync;
-function claimDataDirectory() {
-  // Check the HTTP port first so a port collision keeps its own diagnostic. Claim
-  // the directory before replacing read grants or publishing this engine's identity.
-  directoryLock = new DatabaseSync(join(config.dataDir, "engine-lock.sqlite"));
-  try {
-    directoryLock.exec("BEGIN EXCLUSIVE");
-  } catch (error) {
-    if ((error as { errcode?: number }).errcode !== 5) throw error;
-    console.error("Agent Connector is already running in this data directory.");
-    process.exit(1);
+// Reserve both the endpoint and the data directory before touching the ledger:
+// even opening an older ledger can migrate its schema.
+const endpoint = createServer();
+endpoint.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code !== "EADDRINUSE") console.error(error);
+  else {
+    const running = runningEngine(config.dataDir);
+    console.error(
+      running?.port === config.port
+        ? `Agent Connector is already running (pid ${running.pid}): http://127.0.0.1:${config.port}`
+        : `Port ${config.port} is in use by another program. Set AGENT_CONNECTOR_PORT to another port.`,
+    );
   }
-  // Older engines have no directory lock. A slow owner can miss an HTTP probe;
-  // a live published PID is enough to refuse takeover, even if ownership is uncertain.
-  const published = readServerFile(config.dataDir);
-  if (published && Number.isSafeInteger(published.pid) && published.pid > 0 && published.pid !== process.pid && alive(published.pid)) {
-    console.error(`This data directory names a live process (pid ${published.pid}). Check the existing engine before starting another.`);
-    process.exit(1);
-  }
+  process.exit(1);
+});
+endpoint.listen(config.port, "127.0.0.1");
+await once(endpoint, "listening");
+mkdirSync(config.dataDir, { recursive: true });
+const directoryLock = new DatabaseSync(join(config.dataDir, "engine-lock.sqlite"));
+try {
+  directoryLock.exec("BEGIN EXCLUSIVE");
+} catch (error) {
+  if ((error as { errcode?: number }).errcode !== 5) throw error;
+  console.error("Agent Connector is already running in this data directory.");
+  process.exit(1);
+}
+// A live legacy owner may be too busy to answer an HTTP probe.
+const published = readServerFile(config.dataDir);
+if (published && Number.isSafeInteger(published.pid) && published.pid > 0 && published.pid !== process.pid && alive(published.pid)) {
+  console.error(`This data directory names a live process (pid ${published.pid}). Check the existing engine before starting another.`);
+  process.exit(1);
 }
 logToFile(config.dataDir);
 const db = openDb(join(config.dataDir, "ledger.db"));
@@ -118,7 +133,7 @@ const quotas = new Quotas(
 // The port first: an engine that can't have it (one is already running) stops
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const server = startServer({
-  claimDataDirectory,
+  boundServer: endpoint,
   externalShutdown: true,
   startClaudeReads:
     process.platform === "win32" && process.argv.length === 3 && process.argv[2] === "--claude-memory-reads"
@@ -135,25 +150,7 @@ const server = startServer({
   messaging,
   workbenchKey: ensureWorkbenchKey(config.dataDir),
 });
-server.on("error", (error: any) => {
-  if (error.code !== "EADDRINUSE") console.error(error);
-  else {
-    const running = runningEngine(config.dataDir);
-    console.error(
-      running?.port === config.port
-        ? `Agent Connector is already running (pid ${running.pid}): http://127.0.0.1:${config.port}`
-        : `Port ${config.port} is in use by another program. Set AGENT_CONNECTOR_PORT to another port.`,
-    );
-  }
-  process.exit(1);
-});
-server.on("listening", () => {
-  process.once("exit", () => directoryLock.close());
-  console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
-  const relay = superviseRelay(config.dataDir, config.relayPort);
-  server.once("close", relay.stop);
-  begin();
-});
+process.once("exit", () => directoryLock.close());
 
 // Started by the Agent Connector app (app/engine.mjs), the engine has a channel
 // to it, and stops when told to or when the app is gone. Every connection is
@@ -163,6 +160,10 @@ server.on("listening", () => {
 // only while it's still this process's. Run on its own (npm start), there is
 // no channel and none of this happens.
 installEngineShutdown(server, () => reads?.shutdown());
+console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
+const relay = superviseRelay(config.dataDir, config.relayPort);
+server.once("close", relay.stop);
+begin();
 
 function begin() {
   // The ledger's upkeep: old file-change records out, the write-ahead log emptied. At start, then daily.
