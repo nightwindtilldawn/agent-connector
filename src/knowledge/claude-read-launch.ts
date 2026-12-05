@@ -105,7 +105,7 @@ function exactNames(observed: unknown, expected: readonly string[]): boolean {
   return Array.isArray(observed) && observed.length === expected.length && expected.every((name) => observed.includes(name));
 }
 
-// Pinned bare binary only. Match the observed build's bundled implementations and active
+// Pinned Windows build only. Match the observed build's bundled implementations and active
 // surfaces; the separate provider, policy, socket and authorization checks still apply.
 export function matchesClaudeReadInit(event: Record<string, unknown>, sessionId: string): boolean {
   const { tools, mcp_servers: servers, plugins } = event;

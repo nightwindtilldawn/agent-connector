@@ -244,4 +244,4 @@ async function trial(authorizeFixture, omitVerbs = false) {
 
 await trial(false);
 await trial(true);
-if (!process.argv.includes("--subscription-profile")) await trial(true, true);
+await trial(true, true);

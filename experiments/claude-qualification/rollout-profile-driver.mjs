@@ -27,23 +27,21 @@ export async function runSyntheticReadProfile({ root, workspace, sessionId, data
   env.ANTHROPIC_API_KEY = model.token;
   env.ANTHROPIC_BASE_URL = model.url;
   const args = claudeReadArgs(sessionId, mcp);
-  if (omitVerbs) {
-    if (subscriptionFlags) throw Error("Plugin contrast requires the baseline launch.");
-    args.unshift("--settings", JSON.stringify({ enabledPlugins: { "cc-plugin-verbs@builtin": false } }));
-  }
+  const pluginChange = omitVerbs ? { enabledPlugins: { "cc-plugin-verbs@builtin": false } } : {};
   if (subscriptionFlags) {
-    // Keep native sign-in available. Safe mode suppressed the designated MCP relay on the pinned build.
+    // Safe mode did not yield a designated relay before the pre-prompt deadline on the pinned build.
     const bare = args.indexOf("--bare");
     if (bare < 0) throw Error("Baseline launch changed.");
     const settings = join(root, "subscription-settings.json");
     await writeFile(settings, JSON.stringify({
+      ...pluginChange,
       disableClaudeAiConnectors: true,
       pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "managed-only" } } },
     }), { flag: "wx" });
     args.splice(bare, 1, "--system-prompt-snapshot", "off", "--settings", settings);
     env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
     await prepareSyntheticConfig?.(configDir);
-  }
+  } else if (omitVerbs) args.unshift("--settings", JSON.stringify(pluginChange));
   const child = spawn(exe, args, { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
   const stopped = once(child, "close");
   child.stdin.on("error", () => {});
