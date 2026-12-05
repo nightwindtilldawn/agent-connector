@@ -15,10 +15,16 @@ async function closesWithin(closed, milliseconds) {
   }
 }
 
-/** Launch a disposable Windows Claude CLI using a private, freshly created root and an existing workspace.
- * The caller starts the observation endpoint, supplies the named stdio MCP peers, and owns cleanup of these directories.
- */
-export async function startHarness({ root, workspace, sessionId, peers }) {
+/** Stop just this fixture CLI, including when an early process exit races with closing stdin. */
+export async function stopHarness(child, closed) {
+  if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
+  if (await closesWithin(closed, 3000)) return;
+  child.kill();
+  if (!(await closesWithin(closed, 3000))) throw new Error("The disposable Claude CLI did not exit.");
+}
+
+/** Prepare a private profile and explicit named MCP peers. The caller owns the temporary directory. */
+export async function fixtureProfile(root, peers) {
   const mcpServers = Object.create(null);
   if (!peers.length) throw new Error("The fixture requires at least one MCP peer.");
   for (const { name, file, args } of peers) {
@@ -42,6 +48,11 @@ export async function startHarness({ root, workspace, sessionId, peers }) {
     ANTHROPIC_BASE_URL: "http://127.0.0.1:0",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1",
   });
+  return { configDir, mcp, env };
+}
+
+export async function startHarness({ root, workspace, sessionId, peers }) {
+  const { configDir, mcp, env } = await fixtureProfile(root, peers);
   // Leaving stdin open permits normal MCP discovery. No prompt, SDK command or model request is submitted.
   const child = spawn("claude.exe", [
     "--bare", "--restricted", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcp,
@@ -56,11 +67,5 @@ export async function startHarness({ root, workspace, sessionId, peers }) {
     throw new Error("Could not launch the disposable Claude CLI. Check that claude.exe is on PATH.");
   }
   let stopping;
-  async function shutdown() {
-    if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
-    if (await closesWithin(closed, 3000)) return;
-    child.kill();
-    if (!(await closesWithin(closed, 3000))) throw new Error("The disposable Claude CLI did not exit.");
-  }
-  return { pid: child.pid, configDir, stop: () => (stopping ??= shutdown()) };
+  return { pid: child.pid, configDir, stop: () => (stopping ??= stopHarness(child, closed)) };
 }
