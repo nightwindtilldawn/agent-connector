@@ -105,7 +105,7 @@ export function readRelayConfig(dataDir: string) {
   };
 }
 
-const builtinReadPlugins = ["cc-plugin-agents-md", "cc-plugin-plugin-authoring", "cc-plugin-privacy", "cc-plugin-verbs"];
+export const builtinReadPlugins = Object.freeze(["cc-plugin-agents-md", "cc-plugin-plugin-authoring", "cc-plugin-privacy", "cc-plugin-verbs"]);
 const builtinReadAgents = ["claude", "Explore", "general-purpose", "Plan", "statusline-setup"];
 
 function exactNames(observed: unknown, expected: readonly string[]): boolean {

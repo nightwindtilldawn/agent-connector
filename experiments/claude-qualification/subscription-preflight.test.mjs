@@ -6,7 +6,8 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runSubscriptionSmokeRead } from "./rollout-profile-driver.mjs";
-import { personalPolicy, personalSubscription, pinnedSubscriptionPlugins, subscriptionReadSettings } from "./subscription-preflight.mjs";
+import { createSubscriptionFixtureTaskLauncher } from "../../src/knowledge/claude-task-launcher.ts";
+import { personalPolicy, personalSubscription, pinnedSubscriptionPlugins, subscriptionLimitAllowsTask, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
 
 test("only a recognized first-party personal account without a reported API key passes", () => {
   const pro = { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "pro" };
@@ -31,14 +32,26 @@ test("unknown or contradictory diagnostics and plugin inventory close preflight"
     assert.equal(pinnedSubscriptionPlugins(other), false);
 });
 
+test("an affirmative overage signal ends even an otherwise allowed task", () => {
+  assert.ok(subscriptionLimitAllowsTask({ status: "allowed" }));
+  assert.ok(subscriptionLimitAllowsTask({ status: "allowed_warning", overageEnabled: false }));
+  for (const info of [{ status: "allowed", overageEnabled: true }, { status: "allowed", isUsingOverage: true },
+    { status: "allowed_warning" }, { status: "allowed", errorCode: "credits_required" }, { status: "rejected" }, {}])
+    assert.equal(subscriptionLimitAllowsTask(info), false);
+});
+
 test("external transport requires its operator entry point and exact opt-in", () => {
   assert.throws(() => runSubscriptionSmokeRead({}), /Explicit subscription smoke opt-in required/);
+  assert.throws(() => createSubscriptionFixtureTaskLauncher({}), /Claude task launch unavailable/);
   const script = fileURLToPath(new URL("./subscription-smoke.mjs", import.meta.url));
   for (const args of [[], ["--invalid"], ["--run-subscription-smoke", "custom-prompt"]]) {
     const res = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 5000, windowsHide: true });
     assert.equal(res.status, 1);
     assert.match(res.stderr, /Choose --preflight or --run-subscription-smoke/);
   }
+  const owner = fileURLToPath(new URL("./native-owner-task-check.mjs", import.meta.url));
+  const custom = spawnSync(process.execPath, [owner, "--run-subscription-owner-task", "custom-prompt"], { encoding: "utf8", timeout: 5000, windowsHide: true });
+  assert.equal(custom.status, 1);
 });
 
 test("preflight with no dedicated profile returns a content-free refusal before calling Claude", async () => {
@@ -50,6 +63,14 @@ test("preflight with no dedicated profile returns a content-free refusal before 
     assert.equal(res.status, 1);
     assert.equal(res.stderr.trim(), "Dedicated native profile missing or redirected.");
     assert.equal(res.stdout, "");
+    if (process.platform === "win32") {
+      const owner = fileURLToPath(new URL("./native-owner-task-check.mjs", import.meta.url));
+      const denied = spawnSync(process.execPath, [owner, "--run-subscription-owner-task"], { env: { ...process.env, LOCALAPPDATA: root },
+        encoding: "utf8", timeout: 15000, windowsHide: true });
+      assert.equal(denied.status, 1);
+      assert.match(denied.stderr, /Dedicated native profile missing or redirected\./);
+      assert.ok(!denied.stdout.includes("selectedQuoteReturned"));
+    }
   } finally {
     const target = await realpath(root);
     assert.ok(target === root && dirname(target) === temp && basename(target).startsWith("ac-absent-profile-"));

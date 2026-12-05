@@ -9,7 +9,7 @@ import { claudeReadArgs, isolatedClaudeEnvironment, pinnedClaudeExecutable, read
 import { lookUpStartTimesAsync } from "../../src/live.ts";
 import { bindLaunchedClaudeRelay } from "./controlled-launch-reference.mjs";
 import { stopHarness } from "./fixture-harness.mjs";
-import { dedicatedConfigDir, requirePersonalSubscription, SmokeRefusal, subscriptionReadSettings } from "./subscription-preflight.mjs";
+import { dedicatedConfigDir, personalSubscriptionInit, requirePersonalSubscription, SmokeRefusal, subscriptionLimitAllowsTask, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
 
 /** onBound and onStopped are synchronous. onBound freezes the OS-observed direct peer before a single fixture prompt.
  * All event recipients are the calling experiment. No conversation output is logged by the driver. */
@@ -90,12 +90,12 @@ async function runReadProfile({ root, workspace, sessionId, dataDir, model, prom
       while ((newline = pending.indexOf("\n")) !== -1) {
         const event = JSON.parse(pending.slice(0, newline));
         pending = pending.slice(newline + 1);
-        if (genuine && event.type === "rate_limit_event" && (event.rate_limit_info?.isUsingOverage === true || event.rate_limit_info?.status === "rejected"))
+        if (genuine && event.type === "rate_limit_event" && !subscriptionLimitAllowsTask(event.rate_limit_info))
           throw new SmokeRefusal("Native subscription reported a limit or overage; smoke stopped.");
         if (event.type === "system" && event.subtype === "init") {
           if (initialized || event.session_id !== sessionId) throw Error("Unexpected fixture session.");
           initialized = true;
-          if (genuine && (event.apiKeySource !== "none" || event.served_by_anthropic === false))
+          if (genuine && !personalSubscriptionInit(event))
             throw new SmokeRefusal("Native init did not corroborate subscription-only first-party access.");
           onInit?.(event);
         }

@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SmokeRefusal } from "../../src/knowledge/claude-subscription.ts";
 import { removeOwnerFixture } from "./owner-task-cleanup.mjs";
 
 assert.equal(process.platform, "win32");
-assert.equal(process.argv.length, 2);
+const subscription = process.argv.length === 3 && process.argv[2] === "--run-subscription-owner-task";
+if (!subscription && process.argv.length !== 2) throw Error("Use no arguments for loopback or exactly --run-subscription-owner-task.");
 const temp = await realpath(tmpdir());
 const root = await mkdtemp(join(temp, "ac-pilot-native-"));
 Object.assign(process.env, {
@@ -22,7 +24,12 @@ let stopped = true;
 try {
   await mkdir(process.env.AGENT_CONNECTOR_DATA);
   const { trial } = await import("./native-owner-task-trial.mjs");
-  await trial(root, process.env.AGENT_CONNECTOR_DATA, value => { stopped = value; });
+  await trial(root, process.env.AGENT_CONNECTOR_DATA, value => { stopped = value; }, subscription);
+} catch (error) {
+  if (!subscription) throw error;
+  // Assertions and native errors may contain a raw model answer or account metadata.
+  console.error(error instanceof SmokeRefusal ? error.message : "Subscription owner-task qualification incomplete.");
+  process.exitCode = 1;
 } finally {
   await removeOwnerFixture(root, temp, stopped);
 }

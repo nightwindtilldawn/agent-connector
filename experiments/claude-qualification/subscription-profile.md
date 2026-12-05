@@ -64,3 +64,17 @@ On the pinned Windows installation, run `node experiments/claude-qualification/n
 | Audit | Grant, admitted search and read, revocation | Same sequence followed by an unavailable read with no attributed unit or request content |
 
 The race interposes at the final peer check, posts the owner stop request and verifies the same harness and direct relay are still alive after withdrawal. A matching source under withdrawn enrollment B remains in the ledger and never reaches the model. The task runs in a separate scratch directory throughout. This run does not exercise a native change into B. It qualifies the owner path with the loopback provider; the normal engine still offers no real-data launch profile. [Qualification fixture](native-owner-task-trial.mjs)
+
+## Dedicated subscription through the owner API
+
+The same isolated owner fixture has one explicit subscription mode. It requires the dedicated native sign-in, disabled paid usage credits, and separate authorization for a genuine synthetic trial:
+
+```
+node experiments/claude-qualification/native-owner-task-check.mjs --run-subscription-owner-task
+```
+
+This submits one fixed search/read task, with generated records in the temporary engine. The launcher shares the native account, policy and plugin preflight with the earlier smoke. It checks the expected native authentication source and effective capabilities on both the neutral and owner turns. First-party evidence comes from the native account status and the host's fixed provider configuration. If native init includes its additional first-party marker, it must agree. The launcher accepts neither a query nor a provider URL from the operator. Native rate-limit events indicating enabled overage, active overage, required credits or rejection end the task.
+
+An owner-task pass requires the generated A quote in the authenticated owner HTTP response, exactly one search and one source debit, the grant/revocation audit sequence, no active unit, and confirmed harness and relay shutdown. The dedicated login directory remains outside fixture cleanup. The fixture cannot inspect the genuine provider's request bodies or count its requests.
+
+During preparation the missing-profile control refused before Claude started. The two-turn authentication predicates and credit refusals passed local tests. The default loopback run exercised the healthy and stopped tasks. Genuine owner-task success, teardown, stop-during-read and expiry are still separate evidence requirements. This command exercises the healthy case only; the earlier one-turn genuine smoke does not establish them. Real project data remains owner-only.
