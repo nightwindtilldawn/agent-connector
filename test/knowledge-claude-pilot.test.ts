@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
-import { ClaudeReadPilot, type ClaudeReadTask } from "../src/knowledge/claude-read-pilot.ts";
+import { ClaudeReadPilot, type ClaudeReadTask, ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
 import { OwnerCuration } from "../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
@@ -49,8 +49,9 @@ test("task authorization issues a fresh read grant only at ready and ends it on 
       reads.search(caller, "violet", randomUUID(), () => true),
       null,
     );
-    task.ready();
-    assert.throws(task.ready);
+    const sessionId = randomUUID();
+    task.ready(sessionId, () => true);
+    assert.throws(() => task.ready(sessionId, () => true));
     const page = reads.search(caller, "violet", randomUUID(), () => true);
     assert.equal(page?.authorizedEnrollment, task.enrollment);
     assert.equal(page?.matches[0]?.revision, item);
@@ -70,7 +71,7 @@ test("withdrawal and re-enablement during launch cannot revive the pending task"
   const { pilot, profile, request } = setup(t, async (task) => {
     entered.resolve(task);
     await proceed.promise;
-    task.ready();
+    task.ready(randomUUID(), () => true);
     return "Unreachable";
   });
   const pending = pilot.run(request, new AbortController().signal, () => {});
@@ -89,7 +90,7 @@ test("late owner stop discards a buffered result and closes the unit after relay
   const entered = Promise.withResolvers<void>();
   const proceed = Promise.withResolvers<void>();
   const { pilot, request } = setup(t, async (task) => {
-    task.ready();
+    task.ready(randomUUID(), () => true);
     entered.resolve();
     await proceed.promise;
     return "Buffered synthetic reply";
@@ -101,4 +102,36 @@ test("late owner stop discards a buffered result and closes the unit after relay
   assert.deepEqual(pilot.view(request.enrollment).units, []);
   proceed.resolve();
   await assert.rejects(pending);
+});
+
+test("shutdown distinguishes a cleanly cancelled launch from unconfirmed native teardown", windows, async (t) => {
+  for (const unconfirmed of [false, true]) {
+    const launching = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const { pilot, request } = setup(t, async () => {
+      launching.resolve();
+      await gate.promise;
+      throw unconfirmed ? new ClaudeTaskTeardownError() : Error("Cancelled launch.");
+    });
+    const run = pilot.run(request, new AbortController().signal, () => {});
+    await launching.promise;
+    const joined = pilot.shutdown();
+    gate.resolve();
+    await assert.rejects(run);
+    if (unconfirmed) await assert.rejects(joined, ClaudeTaskTeardownError);
+    else await joined;
+  }
+});
+
+test("a teardown failure before shutdown prevents another native launch and remains visible to a later join", windows, async (t) => {
+  let launches = 0;
+  const { pilot, request } = setup(t, async () => {
+    launches++;
+    throw new ClaudeTaskTeardownError();
+  });
+  const run = () => pilot.run(request, new AbortController().signal, () => {});
+  await assert.rejects(run, ClaudeTaskTeardownError);
+  await assert.rejects(run);
+  assert.equal(launches, 1);
+  await assert.rejects(pilot.shutdown(), ClaudeTaskTeardownError);
 });

@@ -11,7 +11,7 @@ import { CLAUDE_MEMORY, ClaudeMemoryAdmission } from "../src/knowledge/claude-ad
 import type { RelayLaunchReference } from "../src/knowledge/claude-peer.ts";
 import { ClaudeReadPilot, type ClaudeReadTask, PILOT_TASK_MS, registerClaudeMemoryReads } from "../src/knowledge/claude-read-pilot.ts";
 import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
-import { AgentAccess } from "../src/messaging/access.ts";
+import { type AccessSubject, AgentAccess } from "../src/messaging/access.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { BindLimiter, Grants } from "../src/messaging/grants.ts";
 import { Integrations } from "../src/messaging/integration.ts";
@@ -42,6 +42,8 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
   let launchCount = 0;
   let started = Promise.withResolvers<ClaudeReadTask>();
   let finish = Promise.withResolvers<string>();
+  let cleanup: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined;
+  let launchedSession = "";
   // Only the startup/process evidence below is synthetic. HTTP auth, relay grants, last-use
   // admission, policy checks, disclosure, accounting and owner mutations execute the shipping code.
   const admission = new ClaudeMemoryAdmission(access, {
@@ -62,7 +64,8 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
       relayStart: String(n * 10 + 1),
     };
     peer = reference;
-    admission.register({
+    launchedSession = reference.sessionId;
+    const deliveryAllowed = admission.register({
       unit: task.unit,
       profile: task.profile,
       audience: task.audience,
@@ -75,19 +78,23 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
     const aborted = () => finish.resolve("Discard this synthetic answer.");
     task.signal.addEventListener("abort", aborted, { once: true });
     try {
-      task.ready();
+      task.ready(reference.sessionId, deliveryAllowed);
       started.resolve(task);
       return await finish.promise;
     } finally {
       admission.end(task.unit);
       peer = null;
       task.signal.removeEventListener("abort", aborted);
+      if (cleanup) {
+        cleanup.entered.resolve();
+        await cleanup.release.promise;
+      }
     }
   });
   registerClaudeMemoryReads(tools, admission, store);
   const key = randomBytes(24).toString("hex"),
     port = await freePort();
-  const server = startServer({
+  const options = {
     db,
     dataDir,
     webDir: join(root, "web"),
@@ -95,21 +102,30 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
     engine: new Engine(db, []),
     requests: new Requests(),
     integrations,
-    claudeReadPilot: pilot,
     instance: WORKBENCH_INSTANCE,
     workbenchKey: WORKBENCH_KEY,
     messaging: {
       agentKey: () => key,
+      onAccessRevoked: (subject: AccessSubject) => {
+        admission.revokeSubject(subject);
+        pilot.revokeSubject(subject);
+      },
       tools,
       projects,
       access,
       grants: new Grants(),
       bindLimiter: new BindLimiter(),
-      memoryIntegration: admission.integration(),
       messenger: new Messenger(db, integrations, { projects, access }),
     },
-  });
+  };
+  let starts = 0;
+  const startClaudeReads = () => {
+    starts++;
+    return { claudeReadPilot: pilot, memoryIntegration: admission.integration() };
+  };
+  const server = startServer({ ...options, startClaudeReads });
   t.after(async () => {
+    cleanup?.release.resolve();
     pilot.close();
     finish.resolve("Fixture shutdown");
     server.closeAllConnections();
@@ -120,6 +136,10 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
     rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   });
   await once(server, "listening");
+  const competitor = startServer({ ...options, startClaudeReads });
+  const [bindError] = await once(competitor, "error");
+  assert.equal(bindError.code, "EADDRINUSE");
+  assert.equal(starts, 1, "an engine that loses the port must not replace the active read store");
   const base = "http://127.0.0.1:" + port;
   const control = "/api/v1/knowledge/claude-task";
   const owner = { authorization: APP_BEARER, origin: base };
@@ -235,6 +255,46 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
     "both tasks durably ended",
   );
   await post(control, { action: "trust", launchProfile: profile, epoch: final.epoch });
+  for (const scenario of ["unrelated", "claude", CLAUDE_MEMORY, "external-restore"]) {
+    started = Promise.withResolvers<ClaudeReadTask>();
+    finish = Promise.withResolvers<string>();
+    cleanup = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+    const pending = http(control, owner, { ...command, epoch: (await state()).epoch });
+    const task = await ready(pending);
+    const bound = await bind();
+    const response = await tool(bound.json.grant, "memory_get_source", { revision: item, digest });
+    assert.equal(response.json.result.source.quote, quote);
+    finish.resolve(quote);
+    await cleanup.entered.promise;
+    assert.equal(peer, null, "The private relay has already lost admission.");
+    if (scenario === "external-restore") {
+      const subject = { kind: "session", agent: CLAUDE_MEMORY, sessionId: launchedSession } as const;
+      const writer = openDb(join(dataDir, "test.sqlite"));
+      try {
+        const external = new AgentAccess(writer);
+        assert.ok(external.revoke(subject));
+        assert.ok(external.restore(subject));
+      } finally {
+        writer.close();
+      }
+      assert.equal(task.signal.aborted, false, "This write bypassed the in-process callback.");
+    } else {
+      const matches = scenario !== "unrelated";
+      const session = matches ? scenario + ":" + launchedSession : "claude:" + randomUUID();
+      await post("/api/v1/messaging/access", { action: "revoke", session });
+      assert.equal(task.signal.aborted, matches);
+      if (matches) assert.deepEqual((await state()).units, []);
+    }
+    cleanup.release.resolve();
+    const delivered = await pending;
+    if (scenario === "unrelated") assert.deepEqual(delivered, { status: 200, json: { answer: quote } });
+    else {
+      assert.equal(delivered.status, 409);
+      assert.ok(!JSON.stringify(delivered.json).includes(quote));
+    }
+    assert.deepEqual((await state()).units, []);
+    cleanup = undefined;
+  }
   started = Promise.withResolvers<ClaudeReadTask>();
   finish = Promise.withResolvers<string>();
   const third = http(control, owner, { ...command, epoch: (await state()).epoch });

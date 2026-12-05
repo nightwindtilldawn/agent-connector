@@ -1,8 +1,14 @@
 // Starts the engine and the workbench server.
 import { join, resolve } from "node:path";
+import { once } from "node:events";
+import { mkdirSync } from "node:fs";
+import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
 import { openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
+import { installEngineShutdown } from "./engine-shutdown.ts";
 import { startServer } from "./server.ts";
 import { runningEngine } from "./server-file.ts";
 import { Requests } from "./requests.ts";
@@ -26,7 +32,7 @@ import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { workbenchIntegrations } from "./messaging/integrations/index.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
-import { AgentAccess } from "./messaging/access.ts";
+import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
 import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
@@ -36,7 +42,40 @@ import { SessionView } from "./messaging/session-view.ts";
 import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
+import { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
 
+// Reserve both the endpoint and the data directory before touching the ledger:
+// even opening an older ledger can migrate its schema.
+const endpoint = createServer();
+endpoint.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code !== "EADDRINUSE") console.error(error);
+  else {
+    const running = runningEngine(config.dataDir);
+    console.error(
+      running?.port === config.port
+        ? `Agent Connector is already running (pid ${running.pid}): http://127.0.0.1:${config.port}`
+        : `Port ${config.port} is in use by another program. Set AGENT_CONNECTOR_PORT to another port.`,
+    );
+  }
+  process.exit(1);
+});
+endpoint.listen(config.port, "127.0.0.1");
+await once(endpoint, "listening");
+mkdirSync(config.dataDir, { recursive: true });
+const directoryLock = new DatabaseSync(join(config.dataDir, "engine-lock.sqlite"));
+try {
+  directoryLock.exec("BEGIN EXCLUSIVE");
+} catch (error) {
+  if ((error as { errcode?: number }).errcode !== 5) throw error;
+  console.error("Agent Connector is already running in this data directory.");
+  process.exit(1);
+}
+// A live legacy owner may be too busy to answer an HTTP probe.
+const published = readServerFile(config.dataDir);
+if (published && Number.isSafeInteger(published.pid) && published.pid > 0 && published.pid !== process.pid && alive(published.pid)) {
+  console.error(`This data directory names a live process (pid ${published.pid}). Check the existing engine before starting another.`);
+  process.exit(1);
+}
 logToFile(config.dataDir);
 const db = openDb(join(config.dataDir, "ledger.db"));
 const engine = new Engine(db, TRANSCRIPT_AGENTS);
@@ -58,6 +97,7 @@ const toolDeps = { messenger, view: new SessionView(integrations, projects, acce
 const tools = new AgentTools().register(whoamiTool).register(listSessionsTool(toolDeps)).register(sendMessageTool(toolDeps)).register(getRepliesTool(toolDeps));
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
+let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
 // Expired grants and empty rate windows go on a timer, not only when presented again.
 setInterval(() => {
   grants.sweep();
@@ -77,6 +117,12 @@ const messaging = {
   resetAgentKey: () => {
     agentKey = rotateAgentKey(config.dataDir);
     grants.revokeAll();
+    reads?.admission.reset();
+    reads?.claudeReadPilot.close();
+  },
+  onAccessRevoked: (subject: AccessSubject) => {
+    reads?.admission.revokeSubject(subject);
+    reads?.claudeReadPilot.revokeSubject(subject);
   },
 };
 const quotas = new Quotas(
@@ -87,6 +133,12 @@ const quotas = new Quotas(
 // The port first: an engine that can't have it (one is already running) stops
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const server = startServer({
+  boundServer: endpoint,
+  externalShutdown: true,
+  startClaudeReads:
+    process.platform === "win32" && process.argv.length === 3 && process.argv[2] === "--claude-memory-reads"
+      ? () => (reads = createWorkbenchClaudeReads({ db, dataDir: config.dataDir, tools, access }))
+      : undefined,
   db,
   integrations,
   engine,
@@ -98,24 +150,7 @@ const server = startServer({
   messaging,
   workbenchKey: ensureWorkbenchKey(config.dataDir),
 });
-server.on("error", (error: any) => {
-  if (error.code !== "EADDRINUSE") console.error(error);
-  else {
-    const running = runningEngine(config.dataDir);
-    console.error(
-      running?.port === config.port
-        ? `Agent Connector is already running (pid ${running.pid}): http://127.0.0.1:${config.port}`
-        : `Port ${config.port} is in use by another program. Set AGENT_CONNECTOR_PORT to another port.`,
-    );
-  }
-  process.exit(1);
-});
-server.on("listening", () => {
-  console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
-  const relay = superviseRelay(config.dataDir, config.relayPort);
-  server.once("close", relay.stop);
-  begin();
-});
+process.once("exit", () => directoryLock.close());
 
 // Started by the Agent Connector app (app/engine.mjs), the engine has a channel
 // to it, and stops when told to or when the app is gone. Every connection is
@@ -124,16 +159,11 @@ server.on("listening", () => {
 // its agent asks in its own window. The exit handler then removes server.json,
 // only while it's still this process's. Run on its own (npm start), there is
 // no channel and none of this happens.
-function stop(why: string) {
-  console.log(`[engine] stopping: ${why}`);
-  server.closeAllConnections();
-  server.close();
-  process.exit(0);
-}
-process.on("message", (message: any) => {
-  if (message?.type === "shutdown") stop("the app asked");
-});
-process.on("disconnect", () => stop("the app that started it is gone"));
+installEngineShutdown(server, () => reads?.shutdown());
+console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
+const relay = superviseRelay(config.dataDir, config.relayPort);
+server.once("close", relay.stop);
+begin();
 
 function begin() {
   // The ledger's upkeep: old file-change records out, the write-ahead log emptied. At start, then daily.

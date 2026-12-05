@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { readServerFile } from "../../app/engine.mjs";
@@ -23,7 +23,7 @@ import {
   readRelayConfig,
   restrictedReadSettings,
 } from "./claude-read-launch.ts";
-import { type ClaudeReadTask, PILOT_AUDIENCE } from "./claude-read-pilot.ts";
+import { type ClaudeReadTask, ClaudeTaskTeardownError, PILOT_AUDIENCE } from "./claude-read-pilot.ts";
 import {
   dedicatedConfigDir,
   personalSubscriptionInit,
@@ -40,6 +40,13 @@ export const APPROVED_PROJECT_QUERY = "Agent Connector PR #84 and PR #85";
 export const APPROVED_PROJECT_READ = `Search once for '${APPROVED_PROJECT_QUERY}', read the returned revision and digest once, and reply with only its complete quote.`;
 export const APPROVED_PROJECT_PROFILE = createHash("sha256")
   .update("agent-connector/approved-project-read/v1/claude-2.1.337/first-party-personal/task-evidence-84-85")
+  .digest("hex");
+const workbenchProfile = `agent-connector/workbench-read/v1/${CLAUDE_READ_BUILD}/${CLAUDE_READ_MODEL}/`;
+export const WORKBENCH_CLAUDE_READ_PROFILE = createHash("sha256")
+  .update(workbenchProfile + "first-party-personal")
+  .digest("hex");
+export const LOOPBACK_WORKBENCH_READ_PROFILE = createHash("sha256")
+  .update(workbenchProfile + "generated-loopback")
   .digest("hex");
 const refused = () => Error("Claude task launch unavailable.");
 export const NATIVE_TASK_DEADLINE_MS = Object.freeze({ subscription: 90000, loopback: 120000 });
@@ -187,18 +194,44 @@ interface TaskHost {
   checkpoint?: (stage: "launch" | "preflight" | "spawn" | "relay-reference" | "bootstrap-stream" | "owner-stream" | "register" | "result") => void;
 }
 
-/** Generated-only qualification launchers. The host engine and relay run against a disposable fixture. */
-export function createLoopbackClaudeTaskLauncher(
-  host: TaskHost & { modelUrl: string; modelToken: string; stageExpiryTrial?: boolean },
-): (task: ClaudeReadTask) => Promise<string> {
-  const { modelUrl, modelToken } = host;
+interface WorkbenchTaskHost {
+  dataDir: string;
+  admission: ClaudeMemoryAdmission;
+  shutdownSignal?: AbortSignal;
+  currentProject(): { id: string; root: string; available: boolean } | null;
+}
+
+interface LoopbackProvider {
+  modelUrl: string;
+  modelToken: string;
+}
+
+function loopbackProvider({ modelUrl, modelToken }: LoopbackProvider) {
   if (
     !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(modelUrl) ||
     new URL(modelUrl).origin !== modelUrl ||
     !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(modelToken)
   )
     throw refused();
-  return createTaskLauncher(host, { modelUrl, modelToken }, host.stageExpiryTrial === true);
+  return { modelUrl, modelToken };
+}
+
+/** The workbench supplies its own enrollment lookup. No transport or launch setting comes from the owner task. */
+export function createWorkbenchClaudeTaskLauncher({ dataDir, admission, currentProject, shutdownSignal }: WorkbenchTaskHost) {
+  return createTaskLauncher({ dataDir, admission, profile: WORKBENCH_CLAUDE_READ_PROFILE }, "subscription", { currentProject, shutdownSignal });
+}
+
+/** Generated qualification only. Both the engine data and the enrollment must live in one temporary fixture. */
+export function createLoopbackWorkbenchClaudeTaskLauncher(host: WorkbenchTaskHost & LoopbackProvider) {
+  const { dataDir, admission, currentProject, shutdownSignal } = host;
+  return createTaskLauncher({ dataDir, admission, profile: LOOPBACK_WORKBENCH_READ_PROFILE }, loopbackProvider(host), { currentProject, shutdownSignal });
+}
+
+/** Generated-only qualification launchers. The host engine and relay run against a disposable fixture. */
+export function createLoopbackClaudeTaskLauncher(
+  host: TaskHost & { modelUrl: string; modelToken: string; stageExpiryTrial?: boolean },
+): (task: ClaudeReadTask) => Promise<string> {
+  return createTaskLauncher(host, loopbackProvider(host), { root: host.root, stageExpiryTrial: host.stageExpiryTrial === true });
 }
 
 export function createSubscriptionFixtureTaskLauncher(host: TaskHost): (task: ClaudeReadTask) => Promise<string> {
@@ -208,7 +241,7 @@ export function createSubscriptionFixtureTaskLauncher(host: TaskHost): (task: Cl
     !subscriptionOwnerMode(process.argv.slice(2))
   )
     throw refused();
-  return createTaskLauncher(host, "subscription", subscriptionOwnerMode(process.argv.slice(2)) === "expiry");
+  return createTaskLauncher(host, "subscription", { root: host.root, stageExpiryTrial: subscriptionOwnerMode(process.argv.slice(2)) === "expiry" });
 }
 
 /** The operator supplies the independently enrolled project. Claude still runs in its empty scratch workspace. */
@@ -228,7 +261,7 @@ export function createApprovedProjectReadLauncher(host: TaskHost & { projectRoot
     !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(enrollment)
   )
     throw refused();
-  const launch = createTaskLauncher(host, "subscription", false, projectRoot);
+  const launch = createTaskLauncher(host, "subscription", { root: host.root, approvedProject: projectRoot });
   let consumed = false;
   return async (task: ClaudeReadTask) => {
     if (consumed) throw refused();
@@ -239,36 +272,67 @@ export function createApprovedProjectReadLauncher(host: TaskHost & { projectRoot
 }
 
 function createTaskLauncher(
-  { root, dataDir, profile, admission, checkpoint }: TaskHost,
-  recipient: { modelUrl: string; modelToken: string } | "subscription",
-  stageExpiryTrial: boolean,
-  approvedProject?: string,
+  { dataDir: hostData, profile, admission, checkpoint }: Omit<TaskHost, "root">,
+  recipient: LoopbackProvider | "subscription",
+  scope: { root: string; stageExpiryTrial?: boolean; approvedProject?: string } | Pick<WorkbenchTaskHost, "currentProject" | "shutdownSignal">,
 ) {
   if (!/^[a-f0-9]{64}$/.test(profile)) throw refused();
+  const workbench = "currentProject" in scope;
+  const shutdownSignal = workbench ? scope.shutdownSignal : undefined;
+  const dataDir = workbench ? canonicalPath(resolve(hostData)) : hostData;
   return async (task: ClaudeReadTask) => {
+    if (shutdownSignal?.aborted) throw refused();
     checkpoint?.("launch");
     const temp = await realpath(tmpdir());
+    const root = workbench ? temp : scope.root;
+    const prefix = workbench ? "ac-workbench-claude-" : "task-";
+    const projectCurrent = () => {
+      if (!workbench) return true;
+      const project = scope.currentProject();
+      return project?.available === true && project.id === task.enrollment && project.root === task.workspace && canonicalPath(task.workspace) === project.root;
+    };
     if (
       task.signal.aborted ||
+      !Number.isFinite(task.expiresAt) ||
       Date.now() >= task.expiresAt ||
       task.profile !== profile ||
-      (recipient === "subscription" && task.prompt !== (approvedProject ? APPROVED_PROJECT_READ : GENERATED_OWNER_READ)) ||
-      (await realpath(root)) !== root ||
-      dirname(root) !== temp ||
-      !basename(root).startsWith("ac-pilot-native-") ||
+      !dataDir ||
       (await realpath(dataDir)) !== dataDir ||
-      dirname(dataDir) !== root ||
-      (approvedProject
-        ? task.workspace !== approvedProject || canonicalPath(task.workspace) !== approvedProject
-        : canonicalPath(dirname(await realpath(task.workspace))) !== canonicalPath(root)) ||
       canonicalPath(task.workspace) === canonicalPath(dataDir) ||
       readServerFile(dataDir)?.pid !== process.pid
     )
       throw refused();
+    if (workbench) {
+      if (
+        task.audience !== PILOT_AUDIENCE ||
+        typeof task.prompt !== "string" ||
+        !task.prompt.trim() ||
+        task.prompt.length > 4000 ||
+        !projectCurrent() ||
+        within(root, task.workspace) ||
+        within(root, dataDir)
+      )
+        throw refused();
+      if (recipient !== "subscription") {
+        const fixture = dirname(dataDir);
+        if (dirname(fixture) !== temp || !basename(fixture).startsWith("ac-workbench-test-") || dirname(task.workspace) !== fixture) throw refused();
+      }
+    } else if (
+      (await realpath(root)) !== root ||
+      dirname(root) !== temp ||
+      !basename(root).startsWith("ac-pilot-native-") ||
+      dirname(dataDir) !== root ||
+      (recipient === "subscription" && task.prompt !== (scope.approvedProject ? APPROVED_PROJECT_READ : GENERATED_OWNER_READ)) ||
+      (scope.approvedProject
+        ? task.workspace !== scope.approvedProject || canonicalPath(task.workspace) !== scope.approvedProject
+        : canonicalPath(dirname(await realpath(task.workspace))) !== canonicalPath(root))
+    )
+      throw refused();
+    if (shutdownSignal?.aborted) throw refused();
     checkpoint?.("preflight");
     const subscriptionDir = recipient === "subscription" ? await dedicatedConfigDir() : undefined;
     const exe = await pinnedClaudeExecutable();
-    const dir = await mkdtemp(join(root, "task-"));
+    const dir = await mkdtemp(join(root, prefix));
     const workspace = join(dir, "workspace");
     let child: ReturnType<typeof spawn> | undefined;
     let stopped: Promise<number | null> | undefined;
@@ -293,14 +357,22 @@ function createTaskLauncher(
       turns?.close();
       admission.end(task.unit);
       child?.stdin?.end();
-      if (draining && live()) {
+      if (draining && live() && !shutdownSignal?.aborted) {
         // Revoke at once. A native call already underway can receive its refusal and finish;
         // suppress every later result and bound the time the revoked process can survive.
         forceStop = setTimeout(force, 8000);
       } else force();
     };
+    const shutdown = () => {
+      clearTimeout(forceStop);
+      // An earlier owner stop may already be draining the active call.
+      if (invalid) force();
+      else cancel();
+    };
     task.signal.addEventListener("abort", cancel, { once: true });
+    shutdownSignal?.addEventListener("abort", shutdown, { once: true });
     try {
+      if (shutdownSignal?.aborted || task.signal.aborted) throw refused();
       for (const sub of ["workspace", "profile", "temp", "claude"]) await mkdir(join(dir, sub));
       const cwd = canonicalPath(workspace);
       if (!cwd) throw refused();
@@ -313,15 +385,16 @@ function createTaskLauncher(
       env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
       const configDir = subscriptionDir ?? join(dir, "claude");
       if (recipient === "subscription") {
+        if (invalid || shutdownSignal?.aborted) throw refused();
         env.CLAUDE_CONFIG_DIR = configDir;
-        await requirePersonalSubscription(exe, env, workspace);
+        await requirePersonalSubscription(exe, env, workspace, shutdownSignal);
       } else {
         env.ANTHROPIC_BASE_URL = recipient.modelUrl;
         env.ANTHROPIC_API_KEY = recipient.modelToken;
       }
       const args = claudeReadArgs(sessionId, mcp, settings);
       if (recipient === "subscription") args[args.indexOf("--max-turns") + 1] = "4";
-      if (invalid || task.signal.aborted || Date.now() >= task.expiresAt) throw refused();
+      if (invalid || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent() || shutdownSignal?.aborted) throw refused();
       checkpoint?.("spawn");
       const proc = spawn(exe, args, { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
       child = proc;
@@ -348,7 +421,7 @@ function createTaskLauncher(
       if (invalid || !live()) throw refused();
       // Leave the fixture idle, with no prompt, grant or active tool. A 30s tool hold
       // emits an unqualified progress event on the pinned CLI. Keep that refusal intact.
-      if (stageExpiryTrial) {
+      if (!workbench && scope.stageExpiryTrial) {
         await delay(Math.max(0, cutoff - performance.now() - 48000), undefined, { signal: task.signal });
         if (invalid || !live()) throw refused();
       }
@@ -373,12 +446,13 @@ function createTaskLauncher(
           const event = parsed as Record<string, unknown>;
           const action = turns.receive(event);
           if (action === "send-owner") {
-            if (!live() || task.signal.aborted || Date.now() >= task.expiresAt) throw refused();
+            if (!live() || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent() || shutdownSignal?.aborted) throw refused();
             checkpoint?.("owner-stream");
             send(task.prompt);
           } else if (action === "register") {
+            if (!projectCurrent() || shutdownSignal?.aborted) throw refused();
             checkpoint?.("register");
-            admission.register({
+            const deliveryAllowed = admission.register({
               unit: task.unit,
               profile,
               audience: task.audience,
@@ -386,9 +460,9 @@ function createTaskLauncher(
               reference,
               launchedAt,
               expiresAt: task.expiresAt,
-              live: () => !invalid && !task.signal.aborted && !!turns?.admitted && live(),
+              live: () => !invalid && !task.signal.aborted && !!turns?.admitted && live() && projectCurrent(),
             });
-            task.ready();
+            task.ready(reference.sessionId, deliveryAllowed);
           } else if (action === "complete" && typeof event.result === "string") {
             checkpoint?.("result");
             answer = event.result;
@@ -398,7 +472,8 @@ function createTaskLauncher(
       }
       const code = await Promise.race([stopped, delay(3000, null, { ref: false })]);
       if (deadlineExpired && !task.signal.aborted) throw new NativeTaskDeadline(forcedDeadlineDrain);
-      if (code !== 0 || invalid || task.signal.aborted || pending.trim() || answer === undefined) throw refused();
+      if (code !== 0 || invalid || task.signal.aborted || pending.trim() || answer === undefined || !projectCurrent() || shutdownSignal?.aborted)
+        throw refused();
       return answer;
     } catch (error) {
       // Destroying this still-streaming child after its deadline grace period can interrupt
@@ -408,13 +483,16 @@ function createTaskLauncher(
       }
       throw error;
     } finally {
-      await cleanup();
+      await cleanup().catch(() => {
+        throw new ClaudeTaskTeardownError();
+      });
     }
 
     async function cleanup() {
       clearTimeout(deadline);
       clearTimeout(forceStop);
       task.signal.removeEventListener("abort", cancel);
+      shutdownSignal?.removeEventListener("abort", shutdown);
       admission.end(task.unit);
       if (live()) child?.kill();
       if (stopped) {
@@ -440,7 +518,7 @@ function createTaskLauncher(
         }
       }
       const target = await realpath(dir);
-      if (target !== dir || dirname(target) !== root || !basename(target).startsWith("task-")) throw refused();
+      if (target !== dir || dirname(target) !== root || !basename(target).startsWith(prefix)) throw refused();
       await rm(target, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
     }
   };

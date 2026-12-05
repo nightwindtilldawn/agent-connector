@@ -4,7 +4,8 @@
 // with a hook held open, or by force once the deadline passes.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
@@ -124,6 +125,28 @@ test("a stale server.json is no running engine, and the new engine replaces it",
   assert.equal(await stopEngine({ child: engine.child, dataDir, exit: engine.exit }), "clean");
 });
 
+test("a different port cannot take over the same data directory, and a crash releases ownership", async () => {
+  const dataDir = join(root, "same-ledger");
+  const first = await startEngine({ projectDir, node, env: envFor(dataDir, await freePort()) });
+  started.push(first);
+  const other = envFor(dataDir, await freePort());
+  const second = spawnSync(node, [join(projectDir, "src/main.ts"), "--claude-memory-reads"], {
+    env: other,
+    encoding: "utf8",
+    timeout: 5000,
+    windowsHide: true,
+  });
+  assert.equal(second.status, 1);
+  assert.match(second.stderr, /already running/);
+  assert.equal((await runningEngine(dataDir))?.pid, first.child.pid);
+  const exit = once(first.child, "exit");
+  first.child.kill("SIGKILL");
+  await exit;
+  const restarted = await startEngine({ projectDir, node, env: other });
+  started.push(restarted);
+  assert.equal(await stopEngine({ child: restarted.child, dataDir, exit: restarted.exit }), "clean");
+});
+
 test("a port another program holds: the engine's own message, and nothing deleted", async () => {
   const dataDir = join(root, "taken");
   mkdirSync(dataDir, { recursive: true });
@@ -139,6 +162,37 @@ test("a port another program holds: the engine's own message, and nothing delete
   } finally {
     await new Promise((r) => holder.close(r));
   }
+});
+
+test("the desktop supervisor reports an engine that rejects task teardown during shutdown", async () => {
+  const lifecycle = new URL("../src/engine-shutdown.ts", import.meta.url).href;
+  const script = `
+    import { createServer } from "node:http";
+    import { installEngineShutdown } from ${JSON.stringify(lifecycle)};
+    const server = createServer();
+    installEngineShutdown(server, async () => { throw Error("Generated unconfirmed teardown."); });
+    server.listen(0, "127.0.0.1", () => process.send("ready"));
+  `;
+  const child = spawn(node, ["--input-type=module", "-e", script], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true });
+  started.push({ child });
+  const exit = once(child, "exit");
+  await once(child, "message");
+  assert.equal(await stopEngine({ child, dataDir: root, exit }), "failed");
+  assert.deepEqual(await exit, [1, null]);
+});
+
+test("an engine terminated by a signal during shutdown is reported as failed", async () => {
+  const script = 'process.on("message", () => process.send("stopping")); process.send("ready");';
+  const child = spawn(node, ["-e", script], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true });
+  started.push({ child });
+  const exit = new Promise((resolve) => child.once("exit", resolve));
+  await once(child, "message");
+  const stopping = once(child, "message");
+  const outcome = stopEngine({ child, dataDir: root, exit });
+  await stopping;
+  child.kill("SIGKILL");
+  assert.equal(await outcome, "failed");
+  assert.equal(child.signalCode, "SIGKILL");
 });
 
 test("an engine that ignores shutdown is killed after the deadline, and only its own file is removed", async () => {

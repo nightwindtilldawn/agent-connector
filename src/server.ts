@@ -137,8 +137,13 @@ function startOfToday() {
 }
 
 export interface ServerOptions {
-  /** Omitted in the released engine while the Claude rollout awaits qualification and owner approval. */
+  boundServer?: ReturnType<typeof createServer>;
+  /** The normal engine owns app disconnect and signals together so it can join native work. */
+  externalShutdown?: boolean;
+  /** A prebuilt controller for isolated hosts with their own ledger. */
   claudeReadPilot?: ClaudeReadPilot;
+  /** The persistent read store takes ownership of its grants only after this engine binds its port. */
+  startClaudeReads?: () => { claudeReadPilot: ClaudeReadPilot; memoryIntegration: NonNullable<AgentApiDeps["memoryIntegration"]> };
   db: Db;
   engine: Engine;
   requests: Requests;
@@ -164,7 +169,10 @@ export interface ServerOptions {
 }
 
 export function startServer({
+  boundServer,
+  externalShutdown = false,
   claudeReadPilot,
+  startClaudeReads,
   db,
   engine,
   requests,
@@ -278,7 +286,8 @@ export function startServer({
     }
   }, 2000).unref();
 
-  const server = createServer(async (req, res) => {
+  const server = boundServer ?? createServer();
+  server.on("request", async (req, res) => {
     if (!hosts.has(req.headers.host ?? "")) return json(res, 403, { error: "unknown host" });
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
@@ -638,19 +647,33 @@ export function startServer({
   // Tell the hook where to find this server once the port is ours, and forget
   // it on the way out. An engine that never bound the port (another one has
   // it) registers no cleanup, and the pid check keeps a newer engine's file.
-  server.on("listening", () => {
+  function publish() {
+    if (startClaudeReads && messaging) {
+      const reads = startClaudeReads();
+      claudeReadPilot = reads.claudeReadPilot;
+      messaging.memoryIntegration = reads.memoryIntegration;
+    }
     publishServerFile(dataDir, { port, hookKey, pid: process.pid, instance });
     process.on("exit", () => {
+      try {
+        claudeReadPilot?.close();
+      } catch {} // Process exit still invalidates the private relay binding.
       try {
         removeServerFile(dataDir);
       } catch {} // on the way out there is nowhere left to say so
     });
-  });
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) {
-    process.on(signal, () => process.exit(0));
+  }
+  if (!externalShutdown) {
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) {
+      process.on(signal, () => process.exit(0));
+    }
   }
 
-  if (claudeReadPilot) server.on("close", () => claudeReadPilot.close());
-  server.listen(port, "127.0.0.1");
+  server.on("close", () => claudeReadPilot?.close());
+  if (boundServer) publish();
+  else {
+    server.once("listening", publish);
+    server.listen(port, "127.0.0.1");
+  }
   return server;
 }

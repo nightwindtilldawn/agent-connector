@@ -7,6 +7,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { publishServerFile, readServerFile, removeServerFile, runningEngine, serverFilePath } from "../src/server-file.ts";
 
@@ -209,6 +210,40 @@ test("a taken port is another program's when the running engine holds a differen
     await new Promise((r) => holder.close(r));
     running.child.kill();
     await running.exited;
+  }
+});
+
+test("an unresponsive live legacy owner keeps its directory across ports", async () => {
+  const dataDir = join(root, "legacy-owner");
+  mkdirSync(dataDir);
+  const ledgerPath = join(dataDir, "ledger.db");
+  const seed = new DatabaseSync(ledgerPath);
+  seed.exec("CREATE TABLE legacy_record(id INTEGER PRIMARY KEY); PRAGMA user_version=1");
+  seed.close();
+  const legacy = createServer((socket) => socket.on("error", () => {}));
+  await new Promise<void>((r) => legacy.listen(0, "127.0.0.1", r));
+  try {
+    const published = JSON.stringify({ port: (legacy.address() as AddressInfo).port, pid: process.pid, token: "legacy" });
+    writeFileSync(serverFilePath(dataDir), published);
+    const challenger = engine(dataDir, await freePort());
+    assert.equal(await challenger.exited, 1);
+    assert.match(challenger.output(), /names a live process/);
+    assert.equal(readFileSync(serverFilePath(dataDir), "utf8"), published);
+    const ledger = new DatabaseSync(ledgerPath, { readOnly: true });
+    try {
+      assert.equal(ledger.prepare("PRAGMA user_version").get()?.user_version, 1);
+      assert.deepEqual(
+        ledger
+          .prepare("SELECT name FROM sqlite_schema")
+          .all()
+          .map((r) => r.name),
+        ["legacy_record"],
+      );
+    } finally {
+      ledger.close();
+    }
+  } finally {
+    await new Promise<void>((resolve) => legacy.close(() => resolve()));
   }
 });
 

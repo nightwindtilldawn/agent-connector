@@ -101,8 +101,8 @@ foreach ($base in $roots) {
 foreach ($p in $paths) { if (Test-Path -LiteralPath $p -ErrorAction Stop) { Write-Output 'present'; exit 0 } }
 Write-Output 'absent'`;
 
-export async function requirePersonalSubscription(exe: string, env: NodeJS.ProcessEnv, workspace: string) {
-  const opts = { env, cwd: workspace, windowsHide: true, timeout: 10000, maxBuffer: 128 * 1024 };
+export async function requirePersonalSubscription(exe: string, env: NodeJS.ProcessEnv, workspace: string, signal?: AbortSignal) {
+  const opts = { env, cwd: workspace, windowsHide: true, timeout: 10000, maxBuffer: 128 * 1024, signal };
   const invoke = promisify(execFile);
   let policy: string;
   try {

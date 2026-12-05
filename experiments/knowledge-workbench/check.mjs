@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 const dir = mkdtempSync(join(tmpdir(), "ac-knowledge-ui-"));
 for (const variable of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGENT_CONNECTOR_DATA", "GROK_HOME", "DSH_HOME", "GROK_BOT_DIR"]) {
   process.env[variable] = join(dir, variable);
@@ -31,7 +31,7 @@ const pilotPreview = process.argv.includes("--claude-pilot");
 const { ClaudeReadPilot } = await import("../../src/knowledge/claude-read-pilot.ts");
 const { ClaudeTaskReads } = await import("../../src/knowledge/task-reads.ts");
 const pilot = pilotPreview ? new ClaudeReadPilot(db, new ClaudeTaskReads(db), "a".repeat(64), async task => {
-  task.ready();
+  task.ready(randomUUID(), () => true);
   return "Synthetic workbench task finished.";
 }) : undefined;
 const server = startServer({

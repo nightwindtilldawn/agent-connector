@@ -67,7 +67,7 @@ export class ClaudeMemoryAdmission {
     this.startedAt = this.clock();
   }
 
-  register(reg: ClaudeMemoryRegistration): void {
+  register(reg: ClaudeMemoryRegistration): () => boolean {
     const reference = Object.freeze({ ...reg.reference });
     const { unit, profile, audience } = reg;
     const { sessionId, harnessPid, relayPid, harnessStart, relayStart } = reference;
@@ -121,6 +121,9 @@ export class ClaudeMemoryAdmission {
     this.usedHarnesses.add(processLifetime);
     this.sessions.set(sessionId, binding);
     if (!this.current(binding)) throw Error(refused.reason);
+    // The transport is closed before the owner receives the answer. Retain only the
+    // durable access check for that delivery, including revocation followed by restore.
+    return () => this.accessCurrent(binding);
   }
 
   end(unit: string): void {
@@ -140,16 +143,17 @@ export class ClaudeMemoryAdmission {
 
   private current(b: Binding): boolean {
     if (this.sessions.get(b.reference.sessionId) !== b) return false;
-    if (
-      this.clock() < b.expiresAt &&
-      b.live() &&
+    if (this.clock() < b.expiresAt && b.live() && this.accessCurrent(b)) return true;
+    this.sessions.delete(b.reference.sessionId);
+    return false;
+  }
+
+  private accessCurrent(b: Binding): boolean {
+    return (
       this.access.check(b.principal, CLAUDE_MEMORY).ok &&
       this.access.check({ ...b.principal, agent: "claude" }, CLAUDE_MEMORY).ok &&
       this.access.epoch(b.subjects) === b.epoch
-    )
-      return true;
-    this.sessions.delete(b.reference.sessionId);
-    return false;
+    );
   }
 
   private async identify(socket?: ClaudeSocket): Promise<Binding | false | null> {

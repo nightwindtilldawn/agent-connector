@@ -12,6 +12,7 @@ export type ClaudeTaskView =
   | {
       available: true;
       launchProfile: string;
+      taskMs: number;
       profile: string | null;
       epoch: string | null;
       collection: { id: string; name: string; audience: string; includeNew: boolean; classified: string[] } | null;

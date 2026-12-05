@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "../db.ts";
+import type { AccessSubject } from "../messaging/access.ts";
 import type { AgentTools } from "../messaging/agent-tools.ts";
 import { CLAUDE_MEMORY, type ClaudeMemoryAdmission } from "./claude-admission.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
@@ -7,6 +8,13 @@ import type { ClaudeTaskReads } from "./task-reads.ts";
 
 export const PILOT_TASK_MS = 15 * 60_000;
 export const PILOT_AUDIENCE = "748bbf51-0518-4984-bab3-d3f95f47d348";
+
+/** Native process or scratch cleanup failed. Keep that failure visible to the engine's shutdown join. */
+export class ClaudeTaskTeardownError extends Error {
+  constructor() {
+    super("Native Claude task teardown could not be confirmed.");
+  }
+}
 
 /** The trusted launch adapter owns the process, its profile, and its verified runtime callbacks. No HTTP-supplied configuration. */
 export interface ClaudeReadTask {
@@ -18,7 +26,7 @@ export interface ClaudeReadTask {
   prompt: string;
   signal: AbortSignal;
   expiresAt: number;
-  ready(): void;
+  ready(verifiedSessionId: string, deliveryAllowed: () => boolean): void;
 }
 
 const unavailable = () => new EnrollmentError("Claude memory is unavailable for this task. Refresh its settings.");
@@ -31,13 +39,19 @@ export class ClaudeReadPilot {
   private readonly store: ClaudeTaskReads;
   private readonly profile: string;
   private readonly launch: (task: ClaudeReadTask) => Promise<string>;
-  private active: { unit: string; enrollment: string; collection: string; abort: AbortController } | null = null;
+  private active: { unit: string; enrollment: string; collection: string; sessionId?: string; abort: AbortController } | null = null;
 
-  constructor(db: Db, store: ClaudeTaskReads, profile: string, launch: (task: ClaudeReadTask) => Promise<string>) {
+  private readonly taskMs: number;
+  private closing = false;
+  private finished?: Promise<void>;
+  private teardownFailure?: ClaudeTaskTeardownError;
+
+  constructor(db: Db, store: ClaudeTaskReads, profile: string, launch: (task: ClaudeReadTask) => Promise<string>, taskMs = PILOT_TASK_MS) {
     this.enrollment = new KnowledgeEnrollment(db);
     this.store = store;
     this.profile = profile;
     this.launch = launch;
+    this.taskMs = taskMs;
   }
 
   view(enrollment: string | null, items: readonly string[] = []) {
@@ -46,6 +60,7 @@ export class ClaudeReadPilot {
       available: true as const,
       ...this.store.view(enrollment ?? undefined, items),
       launchProfile: this.profile,
+      taskMs: this.taskMs,
       active: this.active && { unit: this.active.unit, enrollment: this.active.enrollment },
     };
   }
@@ -57,6 +72,19 @@ export class ClaudeReadPilot {
 
   close() {
     if (this.active) this.cancel(this.active.unit);
+  }
+
+  revokeSubject(subject: AccessSubject) {
+    const agent = subject.kind === "session" ? subject.agent : subject.integration;
+    if (agent !== "claude" && agent !== CLAUDE_MEMORY) return;
+    if (subject.kind === "integration" || this.active?.sessionId === subject.sessionId) this.close();
+  }
+
+  async shutdown() {
+    this.closing = true;
+    this.close();
+    await this.finished;
+    if (this.teardownFailure) throw this.teardownFailure;
   }
 
   refreshScope() {
@@ -92,6 +120,8 @@ export class ClaudeReadPilot {
   async run(body: Record<string, unknown>, disconnected: AbortSignal, changed: () => void) {
     const { enrollment, collection, epoch, prompt } = body;
     if (
+      this.closing ||
+      this.teardownFailure ||
       this.active ||
       disconnected.aborted ||
       !id(enrollment) ||
@@ -115,14 +145,16 @@ export class ClaudeReadPilot {
       throw unavailable();
     const unit = randomUUID();
     const launchedAt = Date.now();
-    const expiresAt = launchedAt + PILOT_TASK_MS;
+    const expiresAt = launchedAt + this.taskMs;
     const abort = new AbortController();
     this.active = { unit, enrollment, collection, abort };
+    const finished = Promise.withResolvers<void>();
+    this.finished = finished.promise;
     const cancel = () => this.cancel(unit);
-    const timer = setTimeout(cancel, PILOT_TASK_MS);
+    const timer = setTimeout(cancel, this.taskMs);
     timer.unref();
     disconnected.addEventListener("abort", cancel, { once: true });
-    let granted = false;
+    let deliveryAllowed: (() => boolean) | undefined;
     try {
       changed();
       const answer = await this.launch({
@@ -134,8 +166,9 @@ export class ClaudeReadPilot {
         prompt,
         signal: abort.signal,
         expiresAt,
-        ready: () => {
-          if (granted || this.active?.unit !== unit || abort.signal.aborted || Date.now() >= expiresAt) throw unavailable();
+        ready: (sessionId, checkAccess) => {
+          if (deliveryAllowed || !id(sessionId) || this.active?.unit !== unit || abort.signal.aborted || Date.now() >= expiresAt || !checkAccess())
+            throw unavailable();
           this.store.grant({
             unit,
             epoch,
@@ -147,19 +180,23 @@ export class ClaudeReadPilot {
             launchedAt,
             expiresAt,
           });
-          granted = true;
+          this.active.sessionId = sessionId;
+          deliveryAllowed = checkAccess;
         },
       });
       if (
         typeof answer !== "string" ||
         answer.length > 32768 ||
-        !granted ||
+        !deliveryAllowed?.() ||
         abort.signal.aborted ||
         Date.now() >= expiresAt ||
         !this.store.view(enrollment).units.some((u) => u.unit === unit)
       )
         throw unavailable();
       return { answer };
+    } catch (error) {
+      if (error instanceof ClaudeTaskTeardownError) this.teardownFailure = error;
+      throw error;
     } finally {
       clearTimeout(timer);
       disconnected.removeEventListener("abort", cancel);
@@ -168,6 +205,8 @@ export class ClaudeReadPilot {
         this.store.revoke(unit);
       } finally {
         abort.abort();
+        this.finished = undefined;
+        finished.resolve();
         changed();
       }
     }
