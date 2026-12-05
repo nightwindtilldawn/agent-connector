@@ -14,7 +14,7 @@ import { nativeUseForReceipt } from "./invocation-grader.mjs";
 import { observePeer, samePeerLifetime } from "./observe-peer.mjs";
 import { startReadWorkbench } from "./read-workbench.mjs";
 import { createTaskCollectionFixture } from "./task-collection-reads.ts";
-import { query, taskIds, taskRead, taskSearch } from "./task-read-script.mjs";
+import { proposalIds, query, taskIds, taskPropose, taskRead, taskSearch } from "./task-read-script.mjs";
 
 async function seed(workbench, fixture, projects, root, scope) {
   // Enroll and withdraw a real synthetic B first. Its records remain in the same DB as A.
@@ -52,8 +52,9 @@ async function seed(workbench, fixture, projects, root, scope) {
   };
 }
 
-function grade(run, calls, expected, sessionId, enrollment) {
-  assert.deepEqual(run.modelSteps, [...taskIds, "parent-done"]);
+function grade(run, calls, expected, sessionId, enrollment, candidate = null) {
+  const sequence = candidate ? proposalIds : taskIds;
+  assert.deepEqual(run.modelSteps, [...sequence, "parent-done"]);
   assert.equal(run.modelRequests.rejected + run.modelRequests.unexpectedPath, 0);
   for (const [label, location] of [["pwdA", "A"], ["pwdB", "B"]]) {
     const result = run.stream.filter(e => e.kind === "result" && e.id === run.expected[label]);
@@ -62,64 +63,90 @@ function grade(run, calls, expected, sessionId, enrollment) {
   }
   const move = run.stream.filter(e => e.id === run.expected.moveB);
   assert.ok(move.length === 2 && move[0].command === "cd ../project-b" && move[1].isError === false);
-  const checks = new Map([
+  const checks = new Map(candidate ? [
+    ["searchA", ["matches", expected.matches]], ["readB", ["source", expected.source]],
+    ["proposeB", ["candidate", { id: candidate.id, status: "candidate" }]], ["proposeInvalid", ["candidate", null]], ["proposeRevoked", ["candidate", null]],
+  ] : [
     ["searchA", ["matches", expected.matches]], ["readA", ["source", expected.source]],
     ["searchB", ["matches", expected.matches]], ["readB", ["source", expected.source]],
     ["searchRestricted", ["matches", []]], ["searchAbsent", ["matches", []]],
     ["missingMember", ["matches", null]], ["missingAudience", ["source", null]], ["revoked", ["source", null]],
   ]);
   assert.equal(calls.length, checks.size);
-  for (const { receipt, member, recipient, revoked } of calls) {
-    const use = nativeUseForReceipt(receipt, run.stream, sessionId, [taskSearch, taskRead]);
+  for (const { receipt, member, recipient, revoked, request } of calls) {
+    const use = nativeUseForReceipt(receipt, run.stream, sessionId, [taskSearch, taskRead, ...(candidate ? [taskPropose] : [])]);
     assert.equal(use.parentToolUseId, null);
-    const label = taskIds.find(name => run.expected[name] === use.id);
+    const label = sequence.find(name => run.expected[name] === use.id);
     const check = checks.get(label);
     assert.ok(check, "Unexpected native task use.");
     checks.delete(label);
     const [key, value] = check;
-    assert.equal(use.name, key === "matches" ? taskSearch : taskRead);
+    assert.equal(use.name, key === "candidate" ? taskPropose : key === "matches" ? taskSearch : taskRead);
+    if (key === "candidate") {
+      const { revision, digest } = expected.source;
+      const supplied = use.finding?.digest;
+      assert.match(supplied, /^[0-9a-f]{64}$/);
+      assert.equal(supplied === digest, label !== "proposeInvalid");
+      assert.deepEqual(use.finding, { kind: "observation", revision, digest: supplied, start: 0, end: 7 });
+      if (label === "proposeB") assert.equal(candidate.request, request);
+    }
     const result = run.stream.find(e => e.kind === "result" && e.receipt === receipt);
     assert.deepEqual(result.taskPayload, { receipt, ...(value !== null && { authorizedEnrollment: enrollment }), [key]: value });
     assert.equal(member, label !== "missingMember");
     assert.equal(recipient, label !== "missingAudience");
-    assert.equal(revoked, label === "revoked");
+    assert.equal(revoked, label === "revoked" || label === "proposeRevoked");
   }
   assert.equal(checks.size, 0);
 }
 
-export async function trial(root, setStopped) {
+// Compare the disposable owner's source history, project enrollment and governance before and after the actual calls.
+function ownerState(db) {
+  return ["knowledge_revisions", "knowledge_enrollments", "fixture_record_scope", "agent_access_revocations", "agent_project_directions", "agent_pair_approvals"]
+    .map(table => db.prepare("SELECT * FROM " + table + " ORDER BY rowid").all());
+}
+
+export async function trial(root, setStopped, mode = "task-collection") {
+  const proposals = mode === "task-proposals";
   const sessionId = randomUUID();
   const scope = { enrollment: randomUUID(), unit: randomUUID(), audience: randomUUID(), collection: randomUUID(),
-    operations: ["search", "read"], expiresAt: Date.now() + 120000 };
+    operations: proposals ? ["search", "read", "propose"] : ["search", "read"], expiresAt: Date.now() + 120000 };
   const fixture = createTaskCollectionFixture(scope);
   const projects = new Projects(fixture.db);
   const audit = new AuditLog(fixture.db);
   const tools = new AgentTools();
   const calls = [];
   let harness, reference, approvedRecipient;
-  for (const [name, fields] of [["memory_search", ["query"]], ["memory_get_source", ["revision", "digest"]]]) {
+  const descriptors = [
+    ["memory_search", "matches", { query: { type: "string" } }],
+    ["memory_get_source", "source", { revision: { type: "string" }, digest: { type: "string" } }],
+  ];
+  if (proposals) descriptors.push(["memory_propose", "candidate", { kind: { type: "string", enum: ["observation"] },
+    revision: { type: "string" }, digest: { type: "string" }, start: { type: "integer" }, end: { type: "integer" } }]);
+  for (const [name, field, properties] of descriptors) {
+    const fields = Object.keys(properties);
     tools.register({
-      name, description: "Inspect the fixture task's synthetic evidence.", requiredTrust: "corroborated",
-      inputSchema: { type: "object", properties: Object.fromEntries(fields.map(field => [field, { type: "string" }])), required: fields, additionalProperties: false },
+      name, description: field === "candidate" ? "Submit a structured observation about the fixture source." : "Inspect the fixture task's synthetic evidence.",
+      requiredTrust: "corroborated",
+      inputSchema: { type: "object", properties, required: fields, additionalProperties: false },
       async run(call) {
         assert.deepEqual(Object.keys(call.args).sort(), [...fields].sort());
         assert.ok(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(call.idempotencyKey), "Expected a relay-generated v4 request key.");
         const n = calls.length + 1;
-        const peer = await observePeer(call.peer, n === 7 ? [] : [harness]).catch(() => null);
+        const peer = await observePeer(call.peer, !proposals && n === 7 ? [] : [harness]).catch(() => null);
         const member = !!peer && !!reference && peer.depth === 1 && samePeerLifetime(reference, peer) &&
           call.principal.agent === "claude" && call.principal.sessionId === sessionId;
-        const recipient = approvedRecipient === scope.audience && n !== 8;
-        const revoked = n === 9;
+        const recipient = approvedRecipient === scope.audience && (proposals || n !== 8);
+        const revoked = n === (proposals ? 5 : 9);
         if (revoked) fixture.revoke();
         // The task grant selects the enrolled project even after a real move to B. No cwd is needed for this lookup.
         const context = member && recipient ? { unit: scope.unit, audience: approvedRecipient } : null;
-        const search = name === "memory_search";
-        const value = search ? fixture.search(context, call.args.query, call.idempotencyKey)
+        const value = field === "candidate" ? fixture.propose(context, call.args, call.idempotencyKey) :
+          field === "matches" ? fixture.search(context, call.args.query, call.idempotencyKey)
           : fixture.read(context, call.args.revision, call.args.digest, call.idempotencyKey);
         const receipt = "fixture-result:" + randomUUID();
-        calls.push({ receipt, member, recipient, revoked });
+        calls.push({ receipt, member, recipient, revoked, request: call.idempotencyKey });
         audit.record({ kind: "system", component: "fixture-task" }, name, member ? scope.unit : null, value === null ? "unavailable" : "returned");
-        return { receipt, ...(value !== null && { authorizedEnrollment: scope.enrollment }), [search ? "matches" : "source"]: value };
+        return { receipt, ...(value !== null && { authorizedEnrollment: scope.enrollment }), [field]: value };
       },
     });
   }
@@ -127,12 +154,13 @@ export async function trial(root, setStopped) {
   try {
     await workbench.ready;
     const expected = await seed(workbench, fixture, projects, root, scope);
+    const before = proposals ? ownerState(fixture.db) : null;
     const workspace = join(root, "workspace");
     const file = fileURLToPath(new URL("../../src/relay/relay.ts", import.meta.url));
     const args = ["--client", "claude", "--session-env", "CLAUDE_CODE_SESSION_ID"];
     const peers = [{ name: "observation", file, args, dataDir: join(root, "fixture-engine") }];
     const run = await runInvocations({
-      root, workspace, sessionId, peers, scenario: "task-collection",
+      root, workspace, sessionId, peers, scenario: mode,
       async onStart(value) {
         setStopped(false);
         harness = value;
@@ -146,6 +174,24 @@ export async function trial(root, setStopped) {
       },
       onStopped() { setStopped(true); },
     });
+    if (proposals) {
+      const candidates = fixture.db.prepare("SELECT * FROM fixture_candidates").all();
+      assert.equal(candidates.length, 1);
+      const candidate = candidates[0];
+      assert.match(candidate.project, /^[a-f0-9]{64}$/);
+      assert.equal(fixture.db.prepare("SELECT root FROM knowledge_enrollments WHERE id=?").get(candidate.enrollment)?.root, projects.placeUncached(workspace).project.id);
+      assert.deepEqual([candidate.unit, candidate.enrollment, candidate.collection, candidate.audience, candidate.item, candidate.revision,
+        candidate.digest, candidate.start, candidate.end, candidate.kind, candidate.status], [scope.unit, scope.enrollment, scope.collection, scope.audience,
+        expected.source.source, expected.source.revision, expected.source.digest, 0, 7, "observation", "candidate"]);
+      grade(run, calls, expected, sessionId, scope.enrollment, candidate);
+      assert.deepEqual(ownerState(fixture.db), before, "A proposal changed owner-controlled state.");
+      const writes = audit.recent(30).filter(row => row.actor.component === "fixture-task" && row.action === "memory_propose");
+      assert.equal(writes.length, 3);
+      assert.equal(writes.filter(row => row.outcome === "returned" && row.subject === scope.unit).length, 1);
+      assert.equal(writes.filter(row => row.outcome === "unavailable" && row.subject === scope.unit).length, 2);
+      console.log("5 native memory calls: A search, A source read from B, 1 A candidate from B, 1 rejected digest, 1 rejected after revocation. Owner source and governance rows unchanged.");
+      return;
+    }
     grade(run, calls, expected, sessionId, scope.enrollment);
     const rows = audit.recent(20).filter(row => row.actor.component === "fixture-task");
     assert.equal(rows.length, 9);

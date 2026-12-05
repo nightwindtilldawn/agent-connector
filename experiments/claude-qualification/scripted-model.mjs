@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { modelObservation, observationSample, siblingIds, siblingReply } from "./sibling-script.mjs";
 import { workspaceIds, workspaceReply } from "./workspace-script.mjs";
-import { taskIds, taskReply } from "./task-read-script.mjs";
+import { proposalIds, taskIds, taskReply } from "./task-read-script.mjs";
 import { isWorkerScenario, workerReply, workerUseIds } from "./worker-workspace.mjs";
 
 export const sample = observationSample;
@@ -89,9 +89,10 @@ export async function startScriptedModel(siblings = false, returnChildCanary = f
   const worktree = workspaceScenario === "workspace-worktree";
   const workspaceUnsupported = [];
   const worker = isWorkerScenario(workspaceScenario);
-  const task = workspaceScenario === "task-collection";
+  const task = workspaceScenario === "task-collection" || workspaceScenario === "task-proposals";
+  const taskSequence = workspaceScenario === "task-proposals" ? proposalIds : taskIds;
   const taskState = {};
-  const roles = task ? taskIds : worker ? workerUseIds(workspaceScenario) : workspaceScenario ? workspaceIds(worktree) : siblings ? siblingIds : ["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"];
+  const roles = task ? taskSequence : worker ? workerUseIds(workspaceScenario) : workspaceScenario ? workspaceIds(worktree) : siblings ? siblingIds : ["first", "batchA", "batchB", "mixed", "delegate", "child", "delegate2", "child2", "last"];
   const expected = Object.fromEntries(
     roles.map((role) => [
       role,
@@ -136,7 +137,7 @@ export async function startScriptedModel(siblings = false, returnChildCanary = f
         steps.push(phase);
         modelVisibility.push(modelObservation(request, phase, role));
         sendMessage(res, request, content);
-      } else if (task) sendMessage(res, request, taskReply(request, expected, steps, taskState));
+      } else if (task) sendMessage(res, request, taskReply(request, expected, steps, taskState, taskSequence));
       else if (worker) sendMessage(res, request, workerReply(request, expected, steps, pinnedRevision, workspaceScenario));
       else if (workspaceScenario) sendMessage(res, request, workspaceReply(request, expected, steps, pinnedRevision, pinnedReadTool, worktree, workspaceUnsupported, workspaceScenario === "workspace-nested"));
       else sendMessage(res, request, replyTo(request, steps, expected, pinnedRevision));

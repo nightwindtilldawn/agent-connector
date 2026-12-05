@@ -21,3 +21,9 @@ Run from the repository root with Node 24, dependencies and `claude.exe` on PATH
 ```powershell
 node experiments/claude-qualification/engine-read-check.mjs task-collection
 ```
+
+## Structured observation from B
+
+Run `node experiments/claude-qualification/engine-read-check.mjs task-proposals` for the separate write trial. The scripted session searched A, moved its shell to B, read the A revision returned by the search, and proposed a typed observation spanning the first seven code points of that revision. The owner-selected collection and audience came from the bound A task. Neither appeared in the model's proposal arguments.
+
+Across five native memory calls, one proposal returned a candidate ID. The handler recorded exactly one candidate with the same ID and request key, unit author, A enrollment, source item, revision, digest, collection, audience and span. A one-nibble digest mismatch returned no candidate. A repeat using the correct revision and digest after grant revocation also returned no candidate. The workbench's source history, enrollment, record classifications, access revocations, project messaging directions and pair approvals matched their snapshots before the run. This is an unverified observation in the temporary candidate store. The existing read-only scenario continues to run with a separate read grant.
