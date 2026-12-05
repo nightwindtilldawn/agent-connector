@@ -57,6 +57,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- Measured live Claude working-directory changes and project remapping using synthetic reads. The session registry stayed at the launch folder during a Bash round trip. [Workspace qualification](docs/stage-8a-live-workspace.md)
+
 - A reply may answer a message handed over by `get_replies` (`retrieved`) as well as one the recipient's runtime
   recorded (`observed`). Ledger schema 9; an older Agent Connector refuses the newer ledger.
 - The participation skill and bootstrap templates (`experiments/participation-skill/`) say how and when to use
