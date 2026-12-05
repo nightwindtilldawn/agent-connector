@@ -1,5 +1,7 @@
 # Stage 8A · Windows file access from relays and hooks
 
+**Historical result under the original D1.** The owner subsequently accepted ADR 0003 at `b600710` for personal local development through Stages 8 and 9. The failed containment result below documents the exposure accepted for that profile. Its final isolation decision now applies only to deployments that require protection from same-account processes. Current qualification focuses on supported API paths, beginning with Connector-launched Claude sessions. Real project data remains owner-only pending qualification and separate owner approval. [Revised architecture and acceptance criteria](https://github.com/nightwindtilldawn/agent-connector/pull/62)
+
 **Selective file containment failed in the tested Claude Code profile.** Four relay processes and all eight configured PostToolUse hook invocations read an owner-readable synthetic record outside the task workspace. The profile remains unqualified for agent access to project knowledge. D5 still treats an enrolled session and its qualified in-process helpers as one author for ordinary operations. This measurement concerns filesystem access by processes attached to that session. [Stage 8 design](stage-8-design.md) · [Previous sibling-relay results](stage-8a-sibling-relays.md)
 
 ## What ran
