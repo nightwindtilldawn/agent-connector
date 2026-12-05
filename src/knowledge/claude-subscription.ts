@@ -6,6 +6,20 @@ import { builtinReadPlugins, restrictedReadSettings } from "./claude-read-launch
 
 export class SmokeRefusal extends Error {}
 
+export function subscriptionOwnerMode(args: readonly string[]): "healthy" | "stop" | "expiry" | null {
+  if (args.length !== 1) return null;
+  switch (args[0]) {
+    case "--run-subscription-owner-task":
+      return "healthy";
+    case "--run-subscription-owner-stop":
+      return "stop";
+    case "--run-subscription-owner-expiry":
+      return "expiry";
+    default:
+      return null;
+  }
+}
+
 // The account, fixed child environment and native auth source establish the provider profile.
 // The pinned CLI may omit the extra provider marker. An explicit contradiction closes the gate.
 export function personalSubscriptionInit(event: Record<string, unknown>) {

@@ -82,3 +82,18 @@ During preparation the missing-profile control refused before Claude started. Th
 In a subsequent genuine diagnostic attempt, the first turn returned a successful native result. Its wording failed the exact `READY` check. The fixture observed no bound peer and no knowledge effects. That attempt remains a failed qualification.
 
 The launcher now discards the text of a successful, bounded, nonempty bootstrap reply. The reply establishes that the tool-free turn completed. Session identity, recipients and authority come from the native peer, the verified configuration on both turns and the owner’s scoped grant. The launcher continues to reject child events and unrecognized or tool-use content during bootstrap. Only the second verified native init permits registration and grant issuance. Offline tests cover alternate wording and malformed replies.
+
+### Stop and expiry during a subscription source read
+
+Each explicit command runs one generated task under the same account, preflight, four-turn ceiling and two-call disclosure budget as the healthy subscription control.
+
+```powershell
+node experiments/claude-qualification/native-owner-task-check.mjs --run-subscription-owner-stop
+node experiments/claude-qualification/native-owner-task-check.mjs --run-subscription-owner-expiry
+```
+
+Both cases admit the search, then hold the source read at its final OS peer observation. The stop case sends the authenticated owner stop request. The expiry case waits for the launcher's 90-second deadline. The process spends part of that time idle before its neutral bootstrap so the active tool calls stay under the pinned CLI's 30-second progress-event threshold. The normal profile checks still apply on both turns.
+
+Passing requires a completed private HTTP response containing only a null result, the generic owner HTTP 409 response, one unchanged search debit, and confirmed cleanup. The stop audit records revocation before the unavailable read. At native expiry, admission closes while the 15-minute owner grant still exists. The unavailable read precedes the pilot's durable revocation on teardown. The provider's request and response bodies are outside the genuine fixture's observations.
+
+The corresponding local commands use `--loopback-owner-stop` and `--loopback-owner-expiry`. The offline launcher retains its 120-second deadline and the scripted model checks the null tool result directly.

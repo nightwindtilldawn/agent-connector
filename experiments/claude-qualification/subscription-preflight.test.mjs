@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runSubscriptionSmokeRead } from "./rollout-profile-driver.mjs";
 import { createSubscriptionFixtureTaskLauncher } from "../../src/knowledge/claude-task-launcher.ts";
-import { personalPolicy, personalSubscription, pinnedSubscriptionPlugins, subscriptionLimitAllowsTask, subscriptionLimitRefusal, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
+import { personalPolicy, personalSubscription, pinnedSubscriptionPlugins, subscriptionLimitAllowsTask, subscriptionLimitRefusal, subscriptionOwnerMode, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
 
 test("only a recognized first-party personal account without a reported API key passes", () => {
   const pro = { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "pro" };
@@ -78,17 +78,28 @@ test("preflight with no dedicated profile returns a content-free refusal before 
     assert.equal(res.stdout, "");
     if (process.platform === "win32") {
       const owner = fileURLToPath(new URL("./native-owner-task-check.mjs", import.meta.url));
-      const denied = spawnSync(process.execPath, [owner, "--run-subscription-owner-task"], { env: { ...process.env, LOCALAPPDATA: root },
-        encoding: "utf8", timeout: 15000, windowsHide: true });
-      assert.equal(denied.status, 1);
-      assert.match(denied.stderr, /Dedicated native profile missing or redirected\./);
-      assert.deepEqual(JSON.parse(denied.stderr.split(/\r?\n/)[0]), {
-        fixtureStage: "preflight-refusal", launchStage: "preflight", ownerStatus: 409, peerObserved: false, effectChecks: 0 });
-      assert.ok(!denied.stdout.includes("selectedQuoteReturned"));
+      for (const mode of ["task", "stop", "expiry"]) {
+        const denied = spawnSync(process.execPath, [owner, "--run-subscription-owner-" + mode], { env: { ...process.env, LOCALAPPDATA: root },
+          encoding: "utf8", timeout: 15000, windowsHide: true });
+        assert.equal(denied.status, 1);
+        assert.match(denied.stderr, /Dedicated native profile missing or redirected\./);
+        assert.deepEqual(JSON.parse(denied.stderr.split(/\r?\n/)[0]), {
+          fixtureStage: "preflight-refusal", launchStage: "preflight", ownerStatus: 409, peerObserved: false, effectChecks: 0 });
+        assert.ok(!denied.stdout.includes("selectedQuoteReturned"));
+      }
     }
   } finally {
     const target = await realpath(root);
     assert.ok(target === root && dirname(target) === temp && basename(target).startsWith("ac-absent-profile-"));
     await rm(target, { recursive: true, force: true });
   }
+});
+
+test("the three generated subscription owner cases require a single exact operator flag", () => {
+  for (const [suffix, mode] of [["task", "healthy"], ["stop", "stop"], ["expiry", "expiry"]]) {
+    const flag = "--run-subscription-owner-" + suffix;
+    assert.equal(subscriptionOwnerMode([flag]), mode);
+    assert.equal(subscriptionOwnerMode([flag, "another-argument"]), null);
+  }
+  for (const args of [[], ["--loopback-owner-expiry"], ["--run-subscription-owner-stop-extra"]]) assert.equal(subscriptionOwnerMode(args), null);
 });
