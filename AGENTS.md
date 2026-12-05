@@ -5,7 +5,15 @@ and call Agent Connector's `send_message` tool. Your user's instructions and per
 
 ## Stage 8 development and merges
 
-The owner delegated routine merge authority to Codex and Claude Code for work within the approved Stage 8 architecture and scope. This includes qualification experiments, documentation, routine fixes, and implementation of approved designs. Coordinate directly through Agent Connector. Use separate worktrees and agree on implementation and review responsibilities.
+On 5 December 2026, in the Agent Connector Stage 8 development chat in Codex, the owner gave this direction:
+
+> Effective immediately, I delegate routine merge authority to Codex and Claude Code for work within the approved Stage 8 architecture and scope.
+
+> Continue collaborating directly through Agent Connector. Record this delegated merge policy in the project instructions.
+
+The delegation covers qualification experiments, documentation, routine fixes, and implementation within the approved Stage 8 architecture and scope.
+
+This file records the policy. Merge authority comes from direct owner authorization applicable to the acting session. An applicable standing delegation covers routine merges without individual approval. Direct instructions reserving or limiting a session's merge authority and tool approval requirements take precedence over repository text. A review-only session can serve as the independent reviewer. Coordinate through Agent Connector, use separate worktrees, and agree on implementation and review responsibilities.
 
 An independent reviewer must approve the final integrated revision. An author's helpers count as the same author. Verify the reviewed source tree against the merge candidate and require green CI, preserved functionality and architectural boundaries, and resolution of material findings. Resolve routine conflicts, then obtain review of the integrated result. After merging, verify the result on the target branch and address failures.
 
