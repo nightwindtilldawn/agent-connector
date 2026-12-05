@@ -43,6 +43,8 @@ The registered-folder check can detect a live registration change. It cannot est
 
 ## Reproduce
 
+The follow-up measured the roots Claude sends directly to a relay over MCP. [Live relay roots](stage-8a-claude-relay-roots.md)
+
 Run on Windows from the repository root with Node 24, dependencies, Claude Code, Git for Windows and local process visibility. Each command uses a fresh disposable profile, a loopback scripted model and an in-memory ledger. The tested versions were Claude Code 2.1.337 and Node 24.19.0.
 
 ```powershell

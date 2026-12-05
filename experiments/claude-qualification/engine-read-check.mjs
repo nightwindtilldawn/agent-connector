@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 assert.equal(process.platform, "win32");
 const mode = process.argv[2] ?? "baseline";
 assert.ok(["baseline", "workspace-default", "workspace-added", "workspace-nested", "workspace-worktree", "project-remap",
-  "topology-registration", "topology-git"].includes(mode));
+  "topology-registration", "topology-git", "roots-added", "roots-nested", "roots-settings", "roots-settings-remove"].includes(mode));
 assert.ok(process.argv.length <= 3);
 const temp = await realpath(tmpdir());
 const root = await mkdtemp(join(temp, "ac-engine-read-"));
