@@ -1,0 +1,136 @@
+// Only this synthetic composition registers the memory tool. The shipped engine does not.
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { appBearer } from "../../app/engine.mjs";
+import { openDb } from "../../src/db.ts";
+import { Engine } from "../../src/engine.ts";
+import { PinnedSourceReads } from "../../src/knowledge/pinned-source.ts";
+import { lookUpStartTimesAsync } from "../../src/live.ts";
+import { AgentAccess } from "../../src/messaging/access.ts";
+import { ensureAgentKey } from "../../src/messaging/agent-key.ts";
+import { AgentTools } from "../../src/messaging/agent-tools.ts";
+import { AuditLog } from "../../src/messaging/audit.ts";
+import { BindLimiter, Grants } from "../../src/messaging/grants.ts";
+import { Integrations } from "../../src/messaging/integration.ts";
+import { claudeIntegration } from "../../src/messaging/integrations/claude.ts";
+import { Messenger } from "../../src/messaging/messenger.ts";
+import { Projects } from "../../src/messaging/projects.ts";
+import { Requests } from "../../src/requests.ts";
+import { startServer } from "../../src/server.ts";
+import { ledgerOwners } from "../../src/session-hierarchy.ts";
+import { freePort } from "../../test/workbench-client.ts";
+import { bindLaunchedClaudeRelay } from "./controlled-launch-reference.mjs";
+import { runInvocations } from "./invocation-driver.mjs";
+import { gradePinnedReads } from "./pinned-read-grader.mjs";
+import { observePeer, samePeer } from "./observe-peer.mjs";
+
+export async function trial(root, setStopped) {
+  const dataDir = join(root, "fixture-engine");
+  const workspace = join(root, "workspace");
+  assert.equal(process.env.AGENT_CONNECTOR_DATA, dataDir);
+  await mkdir(workspace);
+  const sessionId = randomUUID();
+  const unit = randomUUID();
+  const audience = randomUUID();
+  const enrollment = randomUUID();
+  const item = randomUUID();
+  const revision = randomUUID();
+  const quote = "Synthetic test measurement " + randomUUID();
+  const digest = createHash("sha256").update(quote).digest("hex");
+  const db = openDb(":memory:");
+  const reads = new PinnedSourceReads(db);
+  const projects = new Projects(db);
+  const access = new AgentAccess(db);
+  const audit = new AuditLog(db);
+  const grants = new Grants();
+  const tools = new AgentTools();
+  const adapter = claudeIntegration();
+  const name = "memory_get_source";
+  assert.ok(!adapter.tools.includes(name));
+  const integrations = new Integrations({ ownerOf: ledgerOwners(db) })
+    .register({ ...adapter, tools: [name] });
+  const key = ensureAgentKey(dataDir);
+  const workbenchKey = randomBytes(24).toString("hex");
+  const instance = randomBytes(16).toString("hex");
+  const port = await freePort();
+  const base = "http://127.0.0.1:" + port;
+  const headers = { authorization: "Bearer " + appBearer(workbenchKey, { instance, pid: process.pid, port }), "content-type": "application/json" };
+  async function post(path, body) {
+    const res = await fetch(base + "/api/v1/knowledge/" + path, { method: "POST", headers, body: JSON.stringify(body) });
+    assert.equal(res.status, 200, "Disposable owner operation failed: " + path);
+    await res.body?.cancel();
+  }
+  let harness, reference, grant;
+  const calls = [];
+  tools.register({
+    name, description: "Inspect the pinned synthetic measurement.",
+    requiredTrust: "corroborated",
+    inputSchema: { type: "object", properties: { revision: { type: "string" } }, required: ["revision"], additionalProperties: false },
+    async run(call) {
+      const receipt = "fixture-result:" + randomUUID();
+      const ordinal = calls.length + 1;
+      calls.push({ receipt, n: ordinal });
+      // Each handler checks its actual socket at use. Withhold only this call's inventory for the unavailable control.
+      const candidates = ordinal === 2 ? [] : [harness];
+      const peer = await observePeer(call.peer, candidates).catch(() => null);
+      const member = peer && reference && peer.depth === 1 && samePeer(reference, peer)
+        && call.principal.agent === "claude" && call.principal.sessionId === sessionId;
+      // Withdraw the source via the actual workbench while the last read is in flight.
+      if (ordinal === 7) await post("enrollment", { action: "withdraw", id: enrollment });
+      const context = member ? { unit, audience, workspace: peer.workspace } : null;
+      const source = reads.read(grant, context, call.args.revision);
+      audit.record({ kind: "system", component: "synthetic-read" }, "read", context?.unit ?? null, source ? "disclosed" : "unavailable");
+      return { receipt, source };
+    },
+  });
+  const server = startServer({
+    db, engine: new Engine(db, []), requests: new Requests(), webDir: join(root, "web"), dataDir, port,
+    integrations, workbenchKey, instance,
+    messaging: { tools, grants, projects, access, agentKey: () => key, bindLimiter: new BindLimiter(),
+      messenger: new Messenger(db, integrations, { projects, access }) },
+  });
+  try {
+    await once(server, "listening");
+    const project = projects.register(workspace);
+    assert.ok(project.ok);
+    await post("enrollment", { action: "enroll", root: project.root, id: enrollment });
+    await post("records", { action: "submit", id: item, item, enrollment, predecessor: null, body: "Superseded synthetic measurement." });
+    await post("records", { action: "correct", id: revision, item, enrollment, predecessor: item, body: quote, grounds: "Updated synthetic reading." });
+    const ownerView = await fetch(base + "/api/v1/knowledge/records?enrollment=" + enrollment, { headers });
+    assert.equal(ownerView.status, 200);
+    const { rows: ownerRows } = await ownerView.json();
+    assert.equal(ownerRows.length, 1);
+    assert.equal(ownerRows[0].id, revision);
+    const expected = { version: 1, kind: "project-evidence", provenance: "owner-submission", source: item, revision, digest,
+      observedAt: ownerRows[0].observedAt, quote };
+    const file = fileURLToPath(new URL("../../src/relay/relay.ts", import.meta.url));
+    const args = ["--client", "claude", "--session-env", "CLAUDE_CODE_SESSION_ID"];
+    const peers = [{ name: "observation", file, args, dataDir }];
+    const run = await runInvocations({
+      root, workspace, sessionId, peers, pinnedRevision: revision, observeHook: false,
+      async onStart(value) {
+        setStopped(false);
+        harness = value;
+        const harnessStart = (await lookUpStartTimesAsync([value.pid]))?.get(value.pid)?.start;
+        assert.ok(harnessStart);
+        reference = await bindLaunchedClaudeRelay(harness, { sessionId, workspace, harnessStart, relayFile: file, relayArgs: args, peers });
+        grant = { unit, audience, enrollment, revision, digest, expiresAt: Date.now() + 120000 };
+      },
+      onStopped() { setStopped(true); },
+    });
+    gradePinnedReads(calls, run, sessionId, expected);
+    const rows = audit.recent(20).filter(row => row.action === "read");
+    assert.equal(rows.length, 7);
+    assert.equal(rows.filter(row => row.outcome === "disclosed" && row.subject === unit).length, 5);
+    assert.ok(!JSON.stringify(rows).includes(quote));
+    console.log("7 native reads through engine HTTP: 5 disclosed; 1 peer unavailable; 1 enrollment withdrawn before disclosure.");
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    db.close();
+  }
+}
