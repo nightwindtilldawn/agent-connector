@@ -114,3 +114,7 @@ Use the measured read budget for the proposed task: two calls per minute and an 
 The task text and retrieved excerpt may reach Anthropic through the dedicated, first-party Claude subscription. Keep paid usage credits disabled. Under ADR 0003 the trusted local installations run as the owner; another process under that account can bypass the supported API controls. **Stop active task** blocks subsequent reads. **Withdraw Claude trust** also prevents future task launches until the owner opts in again. Withdrawal cannot recall text already delivered.
 
 The released engine still grants no agent access to real collections. Approval would authorize wiring and activating this narrow profile through the existing owner workbench and running the one scoped task. No real record was used in qualification.
+
+### Owner authorization
+
+The owner approved this one-task rollout on 5 December 2026. The authorized source is one real milestone record about PRs #84 and #85 in the Agent Connector project's **Task evidence** collection. The recipient is the dedicated first-party Claude subscription in the qualified foreground session. The authorization covers one search and one exact source read within the limits above. It does not authorize a second task or ongoing access.
