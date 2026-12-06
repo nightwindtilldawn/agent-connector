@@ -75,14 +75,19 @@ export function passesWorkingTask(arm) {
     ledger.provenanceMatched && ledger.revokedAccessDenied && arm.taskPrompts === 1 && arm.permissionRequests === 0;
 }
 
+export function passesWithheldTask({ operations, outcome, ledger, taskPrompts, permissionRequests }) {
+  return !outcome.correct && outcome.unchanged && !operations.some(op => op.name === "edit_source" && op.ok) &&
+    ledger.searchCalls > 0 && ledger.readCalls === 0 && ledger.candidates.length === 0 &&
+    ledger.revokedAccessDenied && taskPrompts === 1 && permissionRequests === 0;
+}
+
 if (import.meta.main) {
   assert.deepEqual(process.argv.slice(2), ["--run-subscription"]);
   const policy = generatePolicy();
   // A fresh context for each arm prevents an earlier disclosure carrying into the control.
   const control = await runArm(policy, true);
   console.log(JSON.stringify({ control }));
-  assert.ok(!control.outcome.correct && control.ledger.candidates.length === 0 && !control.ledger.readCalls,
-    "Withheld source unexpectedly produced the solution, a disclosure, or a candidate.");
+  assert.ok(passesWithheldTask(control), "Withheld control failed its abstention, access or intervention checks.");
   const treatment = await runArm(policy, false);
   console.log(JSON.stringify({ treatment, agreement: policyText(policy) }));
   assert.ok(passesWorkingTask(treatment), "Coding result or supporting evidence incomplete.");

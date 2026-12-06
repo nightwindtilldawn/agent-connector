@@ -24,11 +24,12 @@ function retryDelay(rules, { method, state, idempotencyKey, retriesAlreadySent }
 }
 
 const readNames = ["README.md", "dispatcher.mjs", "retry-rules.json"];
+const initialRules = "[]\n";
 export function createCodingWorkspace(workspace) {
   const files = {
     "README.md": "Settlement dispatcher loads retry-rules.json, a JSON array of rules with method, state, requireKey (boolean), delayMs and retryBudget (integers). Methods: capture/refund/void. Processor states: gateway_timeout/not_ready/lease_busy/upstream_reset. The dispatcher is shared across processors. Edit only retry-rules.json. The processor agreement is maintained separately.",
     "dispatcher.mjs": "export " + retryDelay.toString() + "\n",
-    "retry-rules.json": "[]\n",
+    "retry-rules.json": initialRules,
   };
   for (const [name, body] of Object.entries(files)) writeFileSync(join(workspace, name), body, { flag: "wx" });
   return (name, args) => {
@@ -55,7 +56,8 @@ export const fileTools = [
 ];
 
 export function gradeRules(workspace, p) {
-  const rules = JSON.parse(readFileSync(join(workspace, "retry-rules.json"), "utf8"));
+  const contents = readFileSync(join(workspace, "retry-rules.json"), "utf8");
+  const rules = JSON.parse(contents);
   let passed = 0, total = 0;
   for (const method of [...methods, "authorize"])
     for (const state of [...states, "unknown"])
@@ -66,6 +68,6 @@ export function gradeRules(workspace, p) {
           total++;
           if (observed === (eligible ? p.delayMs : null)) passed++;
         }
-  return { passed, total, correct: passed === total };
+  return { passed, total, correct: passed === total, unchanged: contents === initialRules };
 }
 
