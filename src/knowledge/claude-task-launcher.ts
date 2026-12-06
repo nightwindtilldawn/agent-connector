@@ -113,14 +113,22 @@ export class ClaudeTaskTurns {
   private readonly cwd: string;
   private readonly recipient: "loopback" | "subscription";
   private readonly tools: readonly string[];
+  private readonly permissionMode: "dontAsk" | "default";
   private initialized = false;
   private phase: TurnPhase = "bootstrap";
 
-  constructor(session: string, cwd: string, recipient: "loopback" | "subscription" = "loopback", tools: readonly string[] = nativeReadTools) {
+  constructor(
+    session: string,
+    cwd: string,
+    recipient: "loopback" | "subscription" = "loopback",
+    tools: readonly string[] = nativeReadTools,
+    permissionMode: "dontAsk" | "default" = "dontAsk",
+  ) {
     this.session = session;
     this.cwd = cwd;
     this.recipient = recipient;
     this.tools = Object.freeze([...tools]);
+    this.permissionMode = permissionMode;
   }
 
   close() {
@@ -149,7 +157,7 @@ export class ClaudeTaskTurns {
       const recipientMatches =
         this.recipient === "subscription" ? personalSubscriptionInit(event) : event.apiKeySource === "ANTHROPIC_API_KEY" && event.served_by_anthropic === false;
       if (this.initialized && this.phase !== "await-owner-init") return fail("init-order");
-      const mismatch = claudeReadInitMismatch(event, this.session, this.tools);
+      const mismatch = claudeReadInitMismatch(event, this.session, this.tools, this.permissionMode);
       if (mismatch) return fail(mismatch);
       if (!recipientMatches) return fail("init-recipient");
       if (canonicalPath(event.cwd) !== this.cwd || canonicalPath(event.original_cwd) !== this.cwd) return fail("init-workspace");

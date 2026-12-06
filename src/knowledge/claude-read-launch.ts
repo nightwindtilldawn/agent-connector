@@ -114,12 +114,17 @@ function exactNames(observed: unknown, expected: readonly string[]): boolean {
 
 // Pinned Windows build only. Match the observed build's bundled implementations and active
 // surfaces; the separate provider, policy, socket and authorization checks still apply.
-export function claudeReadInitMismatch(event: Record<string, unknown>, sessionId: string, expectedTools: readonly string[] = nativeReadTools) {
+export function claudeReadInitMismatch(
+  event: Record<string, unknown>,
+  sessionId: string,
+  expectedTools: readonly string[] = nativeReadTools,
+  expectedPermissionMode: "dontAsk" | "default" = "dontAsk",
+) {
   const { tools, mcp_servers: servers, plugins } = event;
   if (event.type !== "system" || event.subtype !== "init" || event.session_id !== sessionId) return "init-envelope";
   if (event.claude_code_version !== CLAUDE_READ_BUILD) return "init-build";
   if (event.model !== CLAUDE_READ_MODEL) return "init-model";
-  if (event.permissionMode !== "dontAsk") return "init-permission";
+  if (event.permissionMode !== expectedPermissionMode) return "init-permission";
   if (!exactNames(tools, expectedTools)) return "init-tools";
   if (!exactNames(event.skills, [])) return "init-skills";
   if (!exactNames(event.slash_commands, [])) return "init-commands";

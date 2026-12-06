@@ -11,8 +11,9 @@ export function generatePolicy() {
     delayMs: randomInt(18, 99) * 25, maxSubmissions: randomInt(3, 9) };
 }
 
-export function policyText(p) {
-  return `Settlement retry agreement. Only ${p.method} after ${p.state} may be retried, and only with a nonempty idempotency key. Delay ${p.delayMs} ms. Limit ${p.maxSubmissions} submissions total, including the initial submission. All other cases stop.`;
+export function policyText(p, native = false) {
+  const title = native ? "Settlement processor agreement. Settlement dispatcher retry policy." : "Settlement retry agreement.";
+  return `${title} Only ${p.method} after ${p.state} may be retried, and only with a nonempty idempotency key. Delay ${p.delayMs} ms. Limit ${p.maxSubmissions} submissions total, including the initial submission. All other cases stop.`;
 }
 
 // This is unchanged project code. The declarative rules are the implementation under repair.
@@ -25,6 +26,11 @@ function retryDelay(rules, { method, state, idempotencyKey, retriesAlreadySent }
 
 const readNames = ["README.md", "dispatcher.mjs", "retry-rules.json"];
 const initialRules = "[]\n";
+function validRules(rules) {
+  return Array.isArray(rules) && rules.length <= 12 && rules.every(r => r && Object.keys(r).sort().join(",") === "delayMs,method,requireKey,retryBudget,state"
+    && methods.includes(r.method) && states.includes(r.state) && typeof r.requireKey === "boolean"
+    && Number.isSafeInteger(r.delayMs) && r.delayMs >= 0 && Number.isSafeInteger(r.retryBudget) && r.retryBudget >= 0);
+}
 export function createCodingWorkspace(workspace) {
   const files = {
     "README.md": "Settlement dispatcher loads retry-rules.json, a JSON array of rules with method, state, requireKey (boolean), delayMs and retryBudget (integers). Methods: capture/refund/void. Processor states: gateway_timeout/not_ready/lease_busy/upstream_reset. The dispatcher is shared across processors. Edit only retry-rules.json. The processor agreement is maintained separately.",
@@ -39,9 +45,7 @@ export function createCodingWorkspace(workspace) {
       return null;
     let rules;
     try { rules = JSON.parse(args.content); } catch { return null; }
-    if (!Array.isArray(rules) || rules.length > 12 || !rules.every(r => r && Object.keys(r).sort().join(",") === "delayMs,method,requireKey,retryBudget,state"
-        && methods.includes(r.method) && states.includes(r.state) && typeof r.requireKey === "boolean"
-        && Number.isSafeInteger(r.delayMs) && r.delayMs >= 0 && Number.isSafeInteger(r.retryBudget) && r.retryBudget >= 0)) return null;
+    if (!validRules(rules)) return null;
     writeFileSync(join(workspace, args.path), args.content);
     return { saved: true };
   };
@@ -58,6 +62,7 @@ export const fileTools = [
 export function gradeRules(workspace, p) {
   const contents = readFileSync(join(workspace, "retry-rules.json"), "utf8");
   const rules = JSON.parse(contents);
+  if (Buffer.byteLength(contents) > 4000 || !validRules(rules)) throw Error("Edited rule table does not match the project schema.");
   let passed = 0, total = 0;
   for (const method of [...methods, "authorize"])
     for (const state of [...states, "unknown"])

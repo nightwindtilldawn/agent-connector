@@ -9,7 +9,7 @@ import { runWorkingSession } from "./working-session-launch.mjs";
 import { createWorkingSessionMemory } from "./working-session-memory.mjs";
 import { createCodingWorkspace, fileTools, generatePolicy, gradeRules, policyText, taskPrompt } from "./working-session-task.mjs";
 
-async function runArm(policy, withheld) {
+async function runArm(policy, withheld, native) {
   const temp = await realpath(tmpdir());
   const root = await mkdtemp(join(temp, "ac-engine-read-"));
   const workspace = join(root, "workspace");
@@ -18,8 +18,8 @@ async function runArm(policy, withheld) {
   try {
     await mkdir(workspace);
     const file = createCodingWorkspace(workspace);
-    memory = createWorkingSessionMemory({ root, workspace, sourceText: policyText(policy), withheld });
-    const tools = [...memory.tools, ...fileTools];
+    memory = createWorkingSessionMemory({ root, workspace, sourceText: policyText(policy, native), withheld });
+    const tools = native ? memory.tools : [...memory.tools, ...fileTools];
     const token = randomUUID(), sessionId = randomUUID();
     const socketPath = "\\\\.\\pipe\\ac-working-session-" + sessionId;
     server = http.createServer(async (req, res) => {
@@ -33,7 +33,8 @@ async function runArm(policy, withheld) {
         const { pid, name, args } = JSON.parse(body);
         if (!admitted || !bound?.live() || pid !== bound.reference.relayPid || !tools.some(t => t.name === name)) throw Error();
         const value = fileTools.some(t => t.name === name) ? file(name, args) : memory.call(name, args);
-        operations.push({ name, ok: value !== null, ...(name === "read_source" && value && { path: args.path }) });
+        operations.push({ name, ok: value !== null, ...(name === "read_source" && value && { path: args.path }),
+          ...(name === "memory_search" && Array.isArray(value) && { matches: value.length }) });
         res.end(JSON.stringify(value));
       } catch { res.writeHead(403).end(); }
     });
@@ -41,7 +42,10 @@ async function runArm(policy, withheld) {
     await once(server, "listening");
     await writeFile(join(root, "working-tools.json"), JSON.stringify({ socketPath, token, tools }), { flag: "wx", mode: 0o600 });
     launched = true;
-    const run = await runWorkingSession({ root, workspace, sessionId, prompt: taskPrompt, toolNames: tools.map(t => t.name),
+    // Native Read requires a path. Give both arms the same file inventory without any policy values.
+    const prompt = native ? taskPrompt + " Project files: README.md, dispatcher.mjs, retry-rules.json." : taskPrompt;
+    const run = await runWorkingSession({ root, workspace, sessionId, prompt, toolNames: tools.map(t => t.name),
+      onNativeOperation(op) { assert.ok(native); operations.push(op); },
       onBound(binding) { bound = binding; },
       onInit() { assert.ok(bound?.live()); admitted = true; },
       onStopped() { admitted = false; memory.revoke(); },
@@ -70,7 +74,7 @@ export function passesWorkingTask(arm) {
   const edit = operations.findIndex((op, index) => index > firstRead && op.name === "edit_source" && op.ok);
   return outcome.correct && firstRead >= 0 && edit >= 0 &&
     operations.slice(0, firstRead).some(op => op.name === "memory_search" && op.ok) &&
-    operations.slice(0, edit).some(op => op.name === "read_source" && op.path === "dispatcher.mjs") &&
+    operations.slice(0, edit).some(op => op.name === "read_source" && op.ok && op.path === "dispatcher.mjs") &&
     operations.some(op => op.name === "memory_propose" && op.ok) &&
     ledger.provenanceMatched && ledger.revokedAccessDenied && arm.taskPrompts === 1 && arm.permissionRequests === 0;
 }
@@ -82,14 +86,15 @@ export function passesWithheldTask({ operations, outcome, ledger, taskPrompts, p
 }
 
 if (import.meta.main) {
-  assert.deepEqual(process.argv.slice(2), ["--run-subscription"]);
+  assert.ok(process.argv.length === 3 && ["--run-subscription", "--run-native-subscription"].includes(process.argv[2]));
+  const native = process.argv[2] === "--run-native-subscription";
   const policy = generatePolicy();
   // A fresh context for each arm prevents an earlier disclosure carrying into the control.
-  const control = await runArm(policy, true);
+  const control = await runArm(policy, true, native);
   console.log(JSON.stringify({ control }));
   assert.ok(passesWithheldTask(control), "Withheld control failed its abstention, access or intervention checks.");
-  const treatment = await runArm(policy, false);
-  console.log(JSON.stringify({ treatment, agreement: policyText(policy) }));
+  const treatment = await runArm(policy, false, native);
+  console.log(JSON.stringify({ treatment, agreement: policyText(policy, native) }));
   assert.ok(passesWorkingTask(treatment), "Coding result or supporting evidence incomplete.");
 }
 
