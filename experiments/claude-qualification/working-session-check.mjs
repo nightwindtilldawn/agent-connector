@@ -18,7 +18,7 @@ async function runArm(policy, withheld, native) {
   try {
     await mkdir(workspace);
     const file = createCodingWorkspace(workspace);
-    memory = createWorkingSessionMemory({ root, workspace, sourceText: policyText(policy, native), withheld });
+    memory = createWorkingSessionMemory({ root, workspace, sourceText: policyText(policy), withheld, useKeywords: native });
     const tools = native ? memory.tools : [...memory.tools, ...fileTools];
     const token = randomUUID(), sessionId = randomUUID();
     const socketPath = "\\\\.\\pipe\\ac-working-session-" + sessionId;
@@ -94,7 +94,7 @@ if (import.meta.main) {
   console.log(JSON.stringify({ control }));
   assert.ok(passesWithheldTask(control), "Withheld control failed its abstention, access or intervention checks.");
   const treatment = await runArm(policy, false, native);
-  console.log(JSON.stringify({ treatment, agreement: policyText(policy, native) }));
+  console.log(JSON.stringify({ treatment, agreement: policyText(policy) }));
   assert.ok(passesWorkingTask(treatment), "Coding result or supporting evidence incomplete.");
 }
 

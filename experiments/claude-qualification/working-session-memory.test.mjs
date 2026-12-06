@@ -6,15 +6,16 @@ import test from "node:test";
 import { createWorkingSessionMemory } from "./working-session-memory.mjs";
 
 for (const withheld of [false, true]) {
-  test(withheld ? "withheld project policy has no search result or candidate" : "proposal requires a read and cites the exact retrieved passage", () => {
+  for (const useKeywords of [false, true]) {
+  test(`${useKeywords ? "Keyword" : "Literal"}: ${withheld ? "withheld source stays unavailable" : "proposal cites retrieved passage"}`, () => {
     const temp = realpathSync.native(tmpdir());
     const root = realpathSync.native(mkdtempSync(join(temp, "ac-engine-read-")));
     try {
       const workspace = join(root, "workspace");
       mkdirSync(workspace);
       const sourceText = "Retry policy 🐛. Discard pending work after eight attempts.";
-      const memory = createWorkingSessionMemory({ root, workspace, sourceText, withheld });
-      const found = memory.call("memory_search", { query: "retry" });
+      const memory = createWorkingSessionMemory({ root, workspace, sourceText, withheld, useKeywords });
+      const found = memory.call("memory_search", { query: useKeywords ? "settlement retry agreement" : "retry" });
       if (withheld) {
         assert.deepEqual(found, []);
         assert.deepEqual(memory.finish(), { candidate: null, candidates: [], provenanceMatched: false, searchCalls: 1, readCalls: 0, readDebits: 1, proposalAudit: 0, revokedAccessDenied: true });
@@ -41,4 +42,5 @@ for (const withheld of [false, true]) {
       rmSync(root, { recursive: true, force: true });
     }
   });
+  }
 }

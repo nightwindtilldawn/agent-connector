@@ -21,7 +21,7 @@ export const workingSessionTools = [
   }),
 ];
 
-export function createWorkingSessionMemory({ root, workspace, sourceText, withheld = false }) {
+export function createWorkingSessionMemory({ root, workspace, sourceText, withheld = false, useKeywords = false }) {
   assert.equal(realpathSync.native(workspace), workspace);
   assert.equal(dirname(workspace), root);
   const scope = { enrollment: randomUUID(), unit: randomUUID(), collection: randomUUID(), audience: randomUUID(),
@@ -59,7 +59,7 @@ export function createWorkingSessionMemory({ root, workspace, sourceText, withhe
     if (!descriptor || !args || typeof args !== "object" || Array.isArray(args)) return null;
     const fields = descriptor.inputSchema.required;
     if (Object.keys(args).length !== fields.length || !fields.every(key => Object.hasOwn(args, key) && typeof args[key] === "string")) return null;
-    if (name === "memory_search") return fixture.search(context, args.query);
+    if (name === "memory_search") return fixture.search(context, args.query, undefined, useKeywords);
     if (name === "memory_get_source") {
       const source = fixture.read(context, args.revision, args.digest);
       if (source) reading = source;
@@ -113,5 +113,7 @@ export function createWorkingSessionMemory({ root, workspace, sourceText, withhe
       saved.close();
     }
   }
-  return { tools: workingSessionTools, call, revoke: fixture.revoke, finish };
+  const tools = workingSessionTools.map(tool => useKeywords && tool.name === "memory_search" ?
+    { ...tool, description: "Search the authorized collection by phrase or keywords. Returns source revision and digest handles." } : tool);
+  return { tools, call, revoke: fixture.revoke, finish };
 }

@@ -11,9 +11,8 @@ export function generatePolicy() {
     delayMs: randomInt(18, 99) * 25, maxSubmissions: randomInt(3, 9) };
 }
 
-export function policyText(p, native = false) {
-  const title = native ? "Settlement processor agreement. Settlement dispatcher retry policy." : "Settlement retry agreement.";
-  return `${title} Only ${p.method} after ${p.state} may be retried, and only with a nonempty idempotency key. Delay ${p.delayMs} ms. Limit ${p.maxSubmissions} submissions total, including the initial submission. All other cases stop.`;
+export function policyText(p) {
+  return `Settlement retry agreement. Only ${p.method} after ${p.state} may be retried, and only with a nonempty idempotency key. Delay ${p.delayMs} ms. Limit ${p.maxSubmissions} submissions total, including the initial submission. All other cases stop.`;
 }
 
 // This is unchanged project code. The declarative rules are the implementation under repair.
