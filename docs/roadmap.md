@@ -95,6 +95,8 @@ evidence.
 
 The first live workbench rollout uses a 90-second dedicated Claude session for owner-initiated reads. The next priorities are Shared Memory in normal working sessions, autonomous source-linked proposals with unverified candidate status, and independent Codex qualification. The live authorization covers the pinned Claude read deployment. [Rollout scope](../experiments/claude-qualification/subscription-profile.md#normal-workbench)
 
+A generated Claude coding task now demonstrates the combined path. In one session Claude retrieved a processor agreement, implemented all required retries, and proposed a source-linked explanation of the retry boundary. A fresh session without the agreement missed all required retries. The next integration step is native workspace tools in a Connector-launched coding session. [Paired working-session result](../experiments/claude-qualification/working-session.md)
+
 Proposals, additional workers, Codex memory and the D4 handoff pilot each retain their own qualification gates. [Initial Claude qualification evidence](../experiments/claude-qualification/rollout-profile.md)
 
 ## Stage 9: AI Coop
