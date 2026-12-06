@@ -17,6 +17,7 @@ import {
   claudeReadArgs,
   claudeReadInitMismatch,
   isolatedClaudeEnvironment,
+  nativeReadTools,
   pinnedClaudeExecutable,
   readRelay,
   readRelayArgs,
@@ -111,13 +112,15 @@ export class ClaudeTaskTurns {
   private readonly session: string;
   private readonly cwd: string;
   private readonly recipient: "loopback" | "subscription";
+  private readonly tools: readonly string[];
   private initialized = false;
   private phase: TurnPhase = "bootstrap";
 
-  constructor(session: string, cwd: string, recipient: "loopback" | "subscription" = "loopback") {
+  constructor(session: string, cwd: string, recipient: "loopback" | "subscription" = "loopback", tools: readonly string[] = nativeReadTools) {
     this.session = session;
     this.cwd = cwd;
     this.recipient = recipient;
+    this.tools = Object.freeze([...tools]);
   }
 
   close() {
@@ -146,7 +149,7 @@ export class ClaudeTaskTurns {
       const recipientMatches =
         this.recipient === "subscription" ? personalSubscriptionInit(event) : event.apiKeySource === "ANTHROPIC_API_KEY" && event.served_by_anthropic === false;
       if (this.initialized && this.phase !== "await-owner-init") return fail("init-order");
-      const mismatch = claudeReadInitMismatch(event, this.session);
+      const mismatch = claudeReadInitMismatch(event, this.session, this.tools);
       if (mismatch) return fail(mismatch);
       if (!recipientMatches) return fail("init-recipient");
       if (canonicalPath(event.cwd) !== this.cwd || canonicalPath(event.original_cwd) !== this.cwd) return fail("init-workspace");

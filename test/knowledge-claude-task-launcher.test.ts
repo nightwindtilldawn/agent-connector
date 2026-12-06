@@ -38,6 +38,19 @@ function events() {
 }
 
 const windows = { skip: process.platform !== "win32" };
+test("coding fixture tools require an explicit host profile and a second matching init", windows, () => {
+  const { session, cwd, init, result } = events();
+  const coded = { ...init, tools: [...nativeReadTools, "mcp__connector-memory__edit_source"] };
+  assert.throws(() => new ClaudeTaskTurns(session, cwd).receive(coded), ClaudeTaskProtocolRefusal);
+  const tools = [...coded.tools];
+  const fixture = new ClaudeTaskTurns(session, cwd, "loopback", tools);
+  tools.push("Bash");
+  fixture.receive(coded);
+  assert.equal(fixture.receive(result), "send-owner");
+  assert.throws(() => fixture.receive({ ...coded, tools }), ClaudeTaskProtocolRefusal);
+  assert.equal(fixture.admitted, false);
+});
+
 test("protocol refusal reports only the closed phase, predicate and event category", windows, () => {
   const { session, cwd, init, result } = events();
   const secret = "private native payload must never appear";
