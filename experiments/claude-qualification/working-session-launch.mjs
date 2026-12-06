@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { claudeReadArgs, isolatedClaudeEnvironment, nativeReadTools, pinnedClaudeExecutable, readServer } from "../../src/knowledge/claude-read-launch.ts";
 import { dedicatedConfigDir, requirePersonalSubscription, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
 import { CLAUDE_READ_BOOTSTRAP, ClaudeTaskProtocolRefusal, ClaudeTaskTurns } from "../../src/knowledge/claude-task-launcher.ts";
@@ -13,11 +14,13 @@ import { lookUpStartTimesAsync } from "../../src/live.ts";
 import { canonicalPath } from "../../src/messaging/projects.ts";
 import { stopHarness } from "./fixture-harness.mjs";
 import { launchReference } from "./launch-reference.mjs";
+import { validateNativeFile } from "./native-file-guard.mjs";
+import { nativeFileSettings, nativePermissionReply } from "./native-file-probe-protocol.mjs";
 
 const operator = fileURLToPath(new URL("./working-session-check.mjs", import.meta.url));
 const relayFile = fileURLToPath(new URL("./working-session-relay.mjs", import.meta.url));
 const suffixes = ["memory_search", "memory_get_source", "memory_propose", "read_source", "edit_source"];
-const qualifiedTools = suffixes.map(name => `mcp__${readServer}__${name}`);
+const nativeFileNames = ["Read", "Edit"];
 const refused = () => Error("Synthetic working-session launch unavailable.");
 
 // Check presence only. Never inspect, print or remove entries in the dedicated login profile.
@@ -40,17 +43,22 @@ export async function runWorkingSession(options) {
   }
 }
 
-async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, onInit, onStopped }, status) {
-  if (process.argv.length !== 3 || process.argv[1] !== operator || process.argv[2] !== "--run-subscription") throw refused();
+async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, onInit, onStopped, onNativeOperation }, status) {
+  const native = process.argv[2] === "--run-native-subscription";
+  if (process.argv.length !== 3 || process.argv[1] !== operator || (!native && process.argv[2] !== "--run-subscription")) throw refused();
+  const names = native ? suffixes.slice(0, 3) : suffixes;
+  const memoryTools = names.map(name => `mcp__${readServer}__${name}`);
+  const qualifiedTools = native ? [...memoryTools, ...nativeFileNames] : memoryTools;
+  if (native && typeof onNativeOperation !== "function") throw refused();
   const temp = await realpath(tmpdir());
   if (await realpath(root) !== root || dirname(root) !== temp || !basename(root).startsWith("ac-engine-read-") ||
       workspace !== join(root, "workspace") || await realpath(workspace) !== workspace ||
       typeof prompt !== "string" || !prompt.trim() || prompt.length > 8192 ||
-      !Array.isArray(toolNames) || toolNames.length !== suffixes.length || !suffixes.every(name => toolNames.includes(name)) ||
+      !Array.isArray(toolNames) || toolNames.length !== names.length || !names.every(name => toolNames.includes(name)) ||
       ![onBound, onInit, onStopped].every(fn => typeof fn === "function")) throw refused();
   const cwd = canonicalPath(workspace);
   if (!cwd) throw refused();
-  const turns = new ClaudeTaskTurns(sessionId, cwd, "subscription", qualifiedTools);
+  const turns = new ClaudeTaskTurns(sessionId, cwd, "subscription", qualifiedTools, native ? "default" : "dontAsk");
   status.phase = "recipient";
   const configDir = await dedicatedConfigDir();
   const exe = await pinnedClaudeExecutable();
@@ -64,12 +72,17 @@ async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, 
     type: "stdio", command: process.execPath, args: [relayFile, workspace],
     env: { CLAUDE_CONFIG_DIR: join(root, "relay-config"), ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "" },
   } } }), { flag: "wx" });
-  await writeFile(settings, JSON.stringify(subscriptionReadSettings(true)), { flag: "wx" });
+  await writeFile(settings, JSON.stringify({ ...subscriptionReadSettings(true), ...(native && nativeFileSettings()) }), { flag: "wx" });
   await requirePersonalSubscription(exe, env, workspace);
   status.phase = "transcript-preflight";
   await requireTranscriptDirectoryAbsent(configDir);
   const args = claudeReadArgs(sessionId, mcp, settings);
-  args.splice(args.indexOf("--allowedTools") + 1, nativeReadTools.length, ...qualifiedTools);
+  args.splice(args.indexOf("--allowedTools") + 1, nativeReadTools.length, ...memoryTools);
+  if (native) {
+    args[args.indexOf("--tools") + 1] = nativeFileNames.join(",");
+    args[args.indexOf("--permission-mode") + 1] = "default";
+    args.push("--permission-prompt-tool", "stdio");
+  }
   args[args.indexOf("--system-prompt") + 1] = "You are a software engineer working on a generated project. Complete the user's coding task.";
   args[args.indexOf("--max-turns") + 1] = "12";
   status.phase = "spawn";
@@ -88,6 +101,10 @@ async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, 
   let deadline, reference;
   const toolOrder = [];
   const assistantTurns = new Set();
+  const fileUses = new Map();
+  const approved = new Set();
+  const permissionRequests = new Set();
+  const resolved = new Set();
   let completed = false;
   function send(content) {
     if (!live()) throw refused();
@@ -111,6 +128,22 @@ async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, 
       while ((newline = pending.indexOf("\n")) !== -1) {
         const event = JSON.parse(pending.slice(0, newline));
         pending = pending.slice(newline + 1);
+        if (native && event.type === "control_request") {
+          status.phase = "native-permission";
+          const reply = nativePermissionReply({ event, sessionId, workspace, admitted: turns.admitted && live(), seen: permissionRequests });
+          const request = event.request;
+          if (reply.response.response.behavior !== "allow") {
+            child.stdin.write(JSON.stringify(reply) + "\n");
+            throw refused();
+          }
+          if (typeof request.tool_use_id !== "string" || !request.tool_use_id || approved.has(request.tool_use_id)) throw refused();
+          const intent = fileUses.get(request.tool_use_id);
+          if (intent?.tool !== request.tool_name || !isDeepStrictEqual(intent.input, request.input)) throw refused();
+          approved.add(request.tool_use_id);
+          child.stdin.write(JSON.stringify(reply) + "\n");
+          status.phase = "coding-task";
+          continue;
+        }
         // The coding turn can emit progress while reasoning. This carries no grant or task content.
         if (turns.admitted && event.type === "system" && event.subtype === "thinking_tokens" &&
             event.session_id === sessionId && event.parent_tool_use_id == null) continue;
@@ -130,11 +163,32 @@ async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, 
             if (block.type !== "tool_use") continue;
             const index = qualifiedTools.indexOf(block.name);
             if (index < 0) throw refused();
-            toolOrder.push(suffixes[index]);
+            if (index < names.length) toolOrder.push(names[index]);
+            else {
+              status.phase = "native-intent";
+              toolOrder.push(block.name);
+              const path = validateNativeFile(workspace, block.name, block.input);
+              if (!path || typeof block.id !== "string" || fileUses.has(block.id)) throw refused();
+              fileUses.set(block.id, { tool: block.name, input: block.input, path });
+              status.phase = "coding-task";
+            }
+          }
+        }
+        if (native && turns.admitted && event.type === "user" && Array.isArray(event.message?.content)) {
+          for (const result of event.message.content) {
+            if (result.type !== "tool_result" || !fileUses.has(result.tool_use_id)) continue;
+            status.phase = "native-result";
+            if (resolved.has(result.tool_use_id) || (result.is_error !== undefined && typeof result.is_error !== "boolean")) throw refused();
+            const { tool, path } = fileUses.get(result.tool_use_id);
+            if (!approved.has(result.tool_use_id)) throw refused();
+            resolved.add(result.tool_use_id);
+            onNativeOperation({ name: tool === "Read" ? "read_source" : "edit_source", path, ok: result.is_error !== true });
+            status.phase = "coding-task";
           }
         }
         if (action === "complete") {
-          if (!Array.isArray(event.permission_denials) || event.permission_denials.length) throw refused();
+          if (!Array.isArray(event.permission_denials) || event.permission_denials.length ||
+              resolved.size !== fileUses.size || resolved.size !== approved.size) throw refused();
           completed = true;
           withdraw();
           child.stdin.end();
@@ -142,7 +196,8 @@ async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, 
       }
     }
     if ((await closed) !== 0 || !completed || pending.trim()) throw refused();
-    return { taskPrompts: 1, bootstrapPrompts: 1, permissionRequests: 0, taskTurns: assistantTurns.size, toolOrder,
+    return { taskPrompts: 1, bootstrapPrompts: 1, permissionRequests: 0, ...(native && { automatedFilePermissions: approved.size }),
+      taskTurns: assistantTurns.size, toolOrder,
       confirmedStopped: true, transcriptDirectoryAbsentBeforeAndAfter: true };
   }
   try {

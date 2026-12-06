@@ -54,6 +54,9 @@ export function createTaskCollectionFixture(initial: TaskScope, limits = DEFAULT
       AND NOT EXISTS (SELECT 1 FROM knowledge_revisions next WHERE next.enrollment=r.enrollment AND next.predecessor=r.id)`;
   const matches = db.prepare(`SELECT r.id AS revision, r.digest ${visible}
     AND instr(lower(r.body), lower(?)) > 0 ORDER BY r.rowid DESC LIMIT 10`);
+  const keywordMatches = db.prepare(`SELECT r.id AS revision, r.digest,
+    (SELECT count(*) FROM json_each(?) WHERE instr(lower(r.body), value)>0) AS hits
+    ${visible} AND hits>0 ORDER BY hits DESC,r.rowid DESC LIMIT 10`);
   const exact = db.prepare(`SELECT r.item AS source, r.id AS revision, r.digest, r.observed_at AS observedAt, r.body AS quote
     ${visible} AND r.id=? AND r.digest=?`);
 
@@ -85,11 +88,15 @@ export function createTaskCollectionFixture(initial: TaskScope, limits = DEFAULT
     }
     return {
       revoke() { revoked = true; },
-      search(caller: Observation | null, query: string, request: string = randomUUID()) {
+      search(caller: Observation | null, query: string, request: string = randomUUID(), useKeywords = false) {
         if (typeof query !== "string" || !query.trim() || query.length > 200 || query.includes("\0")) return null;
         const term = query.trim();
-        return disclose(caller, "search", request, [term], () =>
-          matches.all(...scopeArgs, term).map(row => ({ revision: String(row.revision), digest: String(row.digest) })));
+        const words = [...new Set(term.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu))].slice(0, 12);
+        return disclose(caller, "search", request, useKeywords ? ["keywords", term] : [term], () => {
+          let rows = matches.all(...scopeArgs, term);
+          if (useKeywords && !rows.length && words.length) rows = keywordMatches.all(JSON.stringify(words), ...scopeArgs);
+          return rows.map(row => ({ revision: String(row.revision), digest: String(row.digest) }));
+        });
       },
       read(caller: Observation | null, revision: string, digest: string, request: string = randomUUID()) {
         if (typeof revision !== "string" || typeof digest !== "string") return null;

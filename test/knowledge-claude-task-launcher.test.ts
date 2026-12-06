@@ -38,6 +38,16 @@ function events() {
 }
 
 const windows = { skip: process.platform !== "win32" };
+test("native coding permission mode is pinned for both turns and the deployed profile still requires dontAsk", windows, () => {
+  const { session, cwd, init, result } = events();
+  const native = { ...init, permissionMode: "default", tools: [...nativeReadTools, "Read", "Edit"] };
+  assert.throws(() => new ClaudeTaskTurns(session, cwd).receive({ ...init, permissionMode: "default" }), ClaudeTaskProtocolRefusal);
+  const turns = new ClaudeTaskTurns(session, cwd, "loopback", native.tools, "default");
+  turns.receive(native);
+  assert.equal(turns.receive(result), "send-owner");
+  assert.throws(() => turns.receive({ ...native, permissionMode: "dontAsk" }), ClaudeTaskProtocolRefusal);
+  assert.equal(turns.admitted, false);
+});
 test("coding fixture tools require an explicit host profile and a second matching init", windows, () => {
   const { session, cwd, init, result } = events();
   const coded = { ...init, tools: [...nativeReadTools, "mcp__connector-memory__edit_source"] };
