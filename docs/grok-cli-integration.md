@@ -6,6 +6,13 @@ default-deny tool authorization: Grok declares only `whoami`, so it can't send y
 declares the messaging tools and passes its three live checks, §11) is the remaining work. Section 11 is the
 implementation and acceptance record; earlier sections keep the design and the original live TUI evidence.
 
+**Sender candidate, 9 December 2026.** The development branch declares `whoami`, `list_sessions` and
+`send_message` for Grok CLI. The HTTPS relay already discovers the engine's per-integration tool list.
+A disposable Windows test uses the supervised relay, the real messaging core, generated Grok session
+evidence and a simulated recipient. It checks recipient discovery, refusal of a reply request before
+reservation, and a lost engine response after dispatch. Retrying returned the journaled message ID with
+one dispatch and one unit of allowance used. The live Grok TUI and recipient checks in §11 remain open.
+
 ## 1. Objective and scope
 
 Upgrade **Grok CLI** from a view-only integration (sessions, conversations, usage) to a **sender-capable
