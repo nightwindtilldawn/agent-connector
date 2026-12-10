@@ -255,7 +255,7 @@ architecture they build is in [docs/architecture.md](docs/architecture.md); what
 
 ### Grok CLI identity relay
 
-The engine supervises an opt-in HTTPS MCP relay on 127.0.0.1:4322. The Grok endpoint exposes `whoami`.
+The engine supervises an opt-in HTTPS MCP relay on 127.0.0.1:4322. The development branch exposes `whoami`, `list_sessions` and `send_message` for Grok CLI.
 Set `AGENT_CONNECTOR_GROK_TLS_CERT` and `AGENT_CONNECTOR_GROK_TLS_KEY` on the engine and installer to
 the PEM certificate chain and protected private key. The certificate must cover IP 127.0.0.1. The Grok
 process must trust its issuer. For a private issuer, start Grok with `GROK_EXTRA_CA_BUNDLE` pointing
@@ -265,8 +265,8 @@ client to the relay. The Grok session header provides routing evidence.
 Use the same data directory and `AGENT_CONNECTOR_RELAY_PORT` for the engine and installer. Run
 `npm run grok:relay -- install` before opening a fresh Grok TUI. For an alternative installation set
 `AGENT_CONNECTOR_GROK_EXE` on the engine to the trusted executable's absolute path. A visible session
-can call `whoami` after the engine checks its runtime evidence and grants access. Grok sending remains planned.
-[Grok CLI integration and pending sender checks](docs/grok-cli-integration.md)
+can call `whoami` after the engine checks its runtime evidence and grants access. Once messaging is enabled, it can send a one-way message to an eligible recipient under the project's usual policy.
+[Grok CLI integration and sender qualification](docs/grok-cli-integration.md)
 
 Use `npm run grok:relay -- status` to inspect installation. `rotate` replaces the installation bearer,
 `revoke-credential` discards it, and `remove` also removes the managed configuration. A subsequent
