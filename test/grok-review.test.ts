@@ -125,13 +125,16 @@ test("Grok installer recognizes its entry after Grok rewrites config.toml withou
   assert.equal(readFileSync(file, "utf8"), "\uFEFF" + ui.slice(1));
   // Our exact shape without this data folder's installation record (written by hand, or by another data folder)
   // is never adopted: status says so, remove and install refuse, and nothing changes.
+  const elsewhere = join(dir, "elsewhere", "config.toml");
+  mkdirSync(join(dir, "elsewhere"));
+  writeFileSync(elsewhere, "");
   for (const record of [
     null,
-    { config: join(dir, "elsewhere", "config.toml"), url: "https://127.0.0.1:54023/mcp/grok" },
-    { config: file, url: "https://127.0.0.1:54024/mcp/grok" },
+    { config: realpathSync.native(elsewhere), url: "https://127.0.0.1:54023/mcp/grok" },
+    { config: realpathSync.native(file), url: "https://127.0.0.1:54024/mcp/grok" },
   ]) {
     rmSync(installationFile(dir), { force: true });
-    if (record) writeFileSync(installationFile(dir), JSON.stringify({ schema: "grok-installation/1", ...record }));
+    if (record) writeFileSync(installationFile(dir), JSON.stringify({ schema: "grok-installation/1", installations: [record] }));
     writeFileSync(file, original + entry() + ui);
     writeFileSync(keyFile, "k".repeat(48));
     assert.match(run("status")!, /^not managed: .*no record of installing it/);
@@ -145,6 +148,7 @@ test("Grok installer recognizes its entry after Grok rewrites config.toml withou
   assert.equal(run("status"), "not installed");
   writeFileSync(file, original);
   run("remove");
+  rmSync(installationFile(dir), { force: true });
   // An entry that differs from ours in any way is someone else's: never adopted or removed.
   run("install");
   for (const foreign of [entry("enabled = false\n"), entry().replace(keyFile, join(dir, "other-key")), entry().replace("{{session_id}}", "fixed")]) {
@@ -154,6 +158,54 @@ test("Grok installer recognizes its entry after Grok rewrites config.toml withou
     run("remove");
     assert.equal(readFileSync(file, "utf8"), original + foreign);
   }
+});
+
+test("one data folder installed into several Grok homes: each home's record and the shared credential survive the others", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grok-homes-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await setupGrokTls(t, dir);
+  const keyFile = join(dir, "grok-mcp-tls-key");
+  const homeA = join(dir, "home-a");
+  const homeB = join(dir, "home-b");
+  for (const h of [homeA, homeB]) mkdirSync(h);
+  const run = (action: string, home: string) => manageGrok(action, undefined, home, dir, 54025);
+  const unmark = (home: string) => {
+    const f = join(home, "config.toml");
+    writeFileSync(f, readFileSync(f, "utf8").replace(/^# (?:>>>|<<<) Agent Connector Grok MCP\r?\n/gm, ""));
+  };
+  run("install", homeA);
+  unmark(homeA);
+  assert.match(run("status", homeA)!, /rewrote/);
+  // Remove against a home with nothing installed: A's record and the credential stay.
+  assert.match(run("remove", homeB)!, /Kept the credential: it is still installed in /);
+  assert.match(run("status", homeA)!, /rewrote/);
+  assert.ok(existsSync(keyFile));
+  // Install and remove in B leave A recognized.
+  run("install", homeB);
+  unmark(homeB);
+  assert.match(run("status", homeA)!, /rewrote/);
+  assert.match(run("status", homeB)!, /rewrote/);
+  run("remove", homeB);
+  assert.equal(run("status", homeB), "not installed");
+  assert.match(run("status", homeA)!, /rewrote/);
+  assert.ok(existsSync(keyFile), "A still uses the credential");
+  // Another spelling of A's home (case, on Windows) is the same file.
+  if (process.platform === "win32") assert.match(run("status", homeA.toUpperCase())!, /rewrote/);
+  // The same relative spelling from two folders names two files.
+  const cwd = process.cwd();
+  t.after(() => process.chdir(cwd));
+  process.chdir(join(homeA, ".."));
+  assert.match(run("status", "home-a")!, /rewrote/);
+  mkdirSync(join(homeB, "home-a"));
+  writeFileSync(join(homeB, "home-a", "config.toml"), readFileSync(join(homeA, "config.toml")));
+  process.chdir(homeB);
+  assert.match(run("status", "home-a")!, /^not managed: /, "a copy elsewhere isn't A's installation");
+  process.chdir(cwd);
+  // The last installation's removal discards the credential and the record.
+  run("remove", homeA);
+  assert.equal(run("status", homeA), "not installed");
+  assert.equal(existsSync(keyFile), false);
+  assert.equal(existsSync(installationFile(dir)), false);
 });
 
 test("bounded slow process checks serve twelve independent Grok sessions and retry temporary discovery failures", async (t) => {

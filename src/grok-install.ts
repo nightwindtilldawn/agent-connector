@@ -3,7 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { parse } from "smol-toml";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { canonicalPath } from "./messaging/projects.ts";
 import { config } from "./config.ts";
 import { readSecret, rotateSecret } from "./secret-file.ts";
 import { grokKeyFile } from "./messaging/integrations/grok.ts";
@@ -71,20 +72,34 @@ export function withoutRewrittenEntry(text: string, parsed: Record<string, unkno
   return result;
 }
 
-/** Written by install, removed by remove: which config file and URL this data folder installed into. */
+/**
+ * Which Grok config files this data folder installed into, and with which URL: written by install, an entry dropped
+ * by remove. One data folder (one credential) can serve several Grok homes, so the record is a list, and the
+ * credential is discarded only when the last installation is removed. Files are named by their canonical absolute
+ * path (canonicalPath: on-disk case, links resolved), so another spelling of the same file matches and the same
+ * relative spelling from two folders doesn't.
+ */
 export const installationFile = (dir: string) => join(dir, "grok-installation.json");
-function readInstallation(dir: string): { config: string; url: string } | null {
+export interface Installation {
+  config: string;
+  url: string;
+}
+/** The canonical identity of a config file; null when it doesn't exist. */
+const fileIdentity = (file: string) => canonicalPath(resolve(file));
+function readInstallations(dir: string): Installation[] {
   try {
     const v = JSON.parse(readFileSync(installationFile(dir), "utf8"));
-    return v?.schema === "grok-installation/1" && typeof v.config === "string" && typeof v.url === "string" ? v : null;
+    if (v?.schema !== "grok-installation/1" || !Array.isArray(v.installations)) return [];
+    return v.installations.filter((i: Installation) => typeof i?.config === "string" && typeof i.url === "string");
   } catch {
-    return null;
+    return [];
   }
 }
-function writeInstallation(dir: string, configFile: string, url: string) {
+function writeInstallations(dir: string, installations: Installation[]) {
   const target = installationFile(dir);
+  if (!installations.length) return rmSync(target, { force: true });
   const tmp = `${target}.${randomUUID()}`;
-  writeFileSync(tmp, JSON.stringify({ schema: "grok-installation/1", config: configFile, url }) + "\n", { flag: "wx" });
+  writeFileSync(tmp, JSON.stringify({ schema: "grok-installation/1", installations }) + "\n", { flag: "wx" });
   renameSync(tmp, target);
 }
 
@@ -132,8 +147,11 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
     // installation record names this file and that URL; then the file without it is the base. An entry of our shape
     // with no such record is someone else's to remove: it is reported, never adopted.
     const shapedUrl = pos < 0 ? rewrittenEntryUrl(parsed, key) : null;
-    const record = shapedUrl ? readInstallation(dir) : null;
-    const owned = shapedUrl !== null && record?.config === file && record.url === shapedUrl;
+    // Installations whose config file is gone are forgotten; the others are kept whatever happens to this one.
+    const here = fileIdentity(file);
+    const recorded = readInstallations(dir).filter((i) => existsSync(i.config));
+    const elsewhere = recorded.filter((i) => i.config !== here);
+    const owned = shapedUrl !== null && recorded.some((i) => i.config === here && i.url === shapedUrl);
     const unproven = shapedUrl !== null && !owned;
     const rewritten = owned ? withoutRewrittenEntry(current, parsed, parseConfig) : null;
     const base = rewritten ?? (pos < 0 ? current : current.slice(0, pos) + current.slice(stop + end.length).replace(/^\r?\n/, ""));
@@ -184,7 +202,8 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
     if (action !== "install" && action !== "remove") throw Error("Expected install, status, rotate, remove, or revoke-credential");
     if (action === "remove" && unproven) throw Error(unprovenHelp);
     if (action === "remove" && !installed) {
-      rmSync(installationFile(dir), { force: true });
+      writeInstallations(dir, elsewhere);
+      if (elsewhere.length) return `Nothing installed in ${file}. Kept the credential: it is still installed in ${elsewhere.map((i) => i.config).join(", ")}.`;
       rmSync(oldKey, { force: true });
       rmSync(key, { force: true });
       return;
@@ -221,12 +240,16 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
     }
     if (legacy || action === "install") rmSync(oldKey, { force: true });
     if (action === "remove") {
-      rmSync(key, { force: true });
-      rmSync(installationFile(dir), { force: true });
+      writeInstallations(dir, elsewhere);
+      if (!elsewhere.length) rmSync(key, { force: true });
     }
     if (action === "install" && !readSecret(key)) rotateSecret(key);
     // What lets a later run recognize this entry if Grok rewrites the file without the markers.
-    if (action === "install") writeInstallation(dir, file, `https://127.0.0.1:${port}/mcp/grok`);
+    if (action === "install") {
+      const identity = fileIdentity(file);
+      if (!identity) throw Error(`Installed, but ${file} can't be resolved to record the installation.`);
+      writeInstallations(dir, [...elsewhere.filter((i) => i.config !== identity), { config: identity, url: `https://127.0.0.1:${port}/mcp/grok` }]);
+    }
   } finally {
     homeLock?.close();
     lock?.close();
