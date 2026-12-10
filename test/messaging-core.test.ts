@@ -540,6 +540,31 @@ test("acceptance: a requested reply needs a way back (return channel), checked b
   assert.match((await t.send(A1, toB1, "answer me", { requireReply: true })).reason!, /replies between these projects/);
 });
 
+test("acceptance: a sender-only agent's first contact is held; approval dispatches it once, still marked not to reply; decline dispatches nothing", async () => {
+  const mute = fakeAgent("mute", { q1: P1, q2: P1 }, { noDelivery: true });
+  const t = setup({ firstContactApproval: true }, [mute.integration]);
+  const Q1 = who("mute", "q1", P1);
+  // A reply-required first contact is refused outright: it never waits for the user.
+  const asked = await t.send(Q1, toB2, "answer me", { requireReply: true });
+  assert.equal(asked.state, "denied");
+  assert.match(asked.reason!, /reply was requested.*can't receive/);
+  const held = await t.send(Q1, toB2, "fyi");
+  assert.equal(held.state, "held");
+  assert.equal(t.beta.dispatched.length, 0);
+  assert.equal(t.messenger.exchanges.get(t.messenger.journal.get(held.id!)!.exchangeId), undefined, "nothing reserved while held");
+  const released = await t.messenger.approve(held.id!);
+  assert.equal(released.state, "queued");
+  assert.equal(t.beta.dispatched.length, 1);
+  assert.match(t.beta.dispatched[0].text, /can't receive messages through Agent Connector, so don't reply/);
+  assert.equal((await t.messenger.approve(held.id!)).state, "queued", "approving again dispatches nothing more");
+  assert.equal(t.beta.dispatched.length, 1);
+  // Another sender-only session's first contact, declined: denied, never dispatched.
+  const other = await t.send(who("mute", "q2", P1), toB2, "fyi too");
+  assert.equal(other.state, "held");
+  assert.equal(t.messenger.decline(other.id!).state, "denied");
+  assert.equal(t.beta.dispatched.length, 1);
+});
+
 // ---- limiters ----
 
 test("acceptance: concurrent sends on one exchange budget: exactly N accepted, used never above N", async () => {
