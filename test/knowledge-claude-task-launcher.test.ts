@@ -276,6 +276,12 @@ test("every protocol refusal classifies as a material change by its predicate; o
   ];
   for (const [reason, frames] of cases) assert.deepEqual(refusal(frames), { material: true, reason }, reason);
   assert.deepEqual(classifyQualificationFailure("AssertionError: expected 2 debits"), { material: false, reason: "failed" });
+  // A changed surface decides even after a limit refusal, in either order.
+  for (const lines of [
+    ["[claude-task] protocol refusal: bootstrap limit-rejected rate_limit_event", "[claude-task] protocol refusal: init init-tools system"],
+    ["[claude-task] protocol refusal: init init-tools system", "[claude-task] protocol refusal: bootstrap limit-rejected rate_limit_event"],
+  ])
+    assert.deepEqual(classifyQualificationFailure(lines.join("\n")), { material: true, reason: "init init-tools" });
   // An exhausted or overage-drawing plan is the account's state, not a changed build.
   assert.deepEqual(classifyQualificationFailure("[claude-task] protocol refusal: bootstrap limit-overage-in-use rate_limit_event"), {
     material: false,

@@ -31,7 +31,7 @@ When Claude Code updates itself:
    - `--genuine` adds the arms that submit generated tasks to the owner's dedicated subscription. They have no paid fallback and a 90-second native deadline.
    - A timed-out arm has its process tree stopped. If its exit can't be confirmed, the qualification aborts.
 2. **Compatible.** Every check passed. Recording requires `--genuine` and a clean tree, because the registry grants subscription use and the report must name a reproducible revision. A run without them reports but never records, so it can't replace existing evidence. With `--record`, the runner writes the report to `experiments/claude-qualification/compatibility/<version>.json` and registers the build for `read` and `observe`. Submit both in a PR for independent review and merge under the delegated merge policy. No owner decision is needed. Restart the app to use the new build.
-3. **Material change.** The runner treats every native protocol refusal as a material change and reports its predicate. That covers any launch refused for these reasons:
+3. **Material change.** The runner treats every native protocol refusal other than a subscription limit as a material change and reports its predicate. It decides on any such refusal in an arm's output, even after a limit refusal. That covers any launch refused for these reasons:
    - a different model, permission mode, tool list, builtin inventory, MCP server, workspace or recipient;
    - an unknown system event, a missing init or an event after close;
    - an event out of order.
@@ -39,7 +39,7 @@ When Claude Code updates itself:
    Do not register the build. If the difference changes capabilities, permissions or recipients, escalate to the owner: accepting it requires a new surface label, so every profile changes and the owner must trust again.
 
    A content-free event that changes none of these is a compatibility tolerance. Handle it in the launcher with an exact shape check and a regression test, and submit it for independent review.
-4. **Failed.** Any other failure needs investigation before the build can be registered. A subscription limit refusal (`limit-…`) reflects the plan, not the build: for example, the guard refuses a task once the plan draws on extra usage. Rerun when the plan allows it. Nothing is recorded meanwhile.
+4. **Failed.** Any other failure needs investigation before the build can be registered. An arm that runs past ten minutes fails. The runner stops its process tree and aborts the whole run if, within 15 seconds, taskkill can't report the tree stopped or the arm's exit isn't seen. A subscription limit refusal (`limit-…`) reflects the plan, not the build: for example, the guard refuses a task once the plan draws on extra usage. Rerun when the plan allows it. Nothing is recorded meanwhile.
 
 Until a build is registered, the launcher refuses it and native tasks are unavailable. Nothing falls back to an unqualified build. Builds that weren't qualified stay unregistered even after a later build passes. The one-shot approved project read (`operators/claude-project-read.mjs`) was approved for 2.1.337 alone and stays bound to that build.
 

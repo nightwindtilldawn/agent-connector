@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
 import { classifyQualificationFailure, parseQualifiedBuilds } from "../../src/knowledge/qualified-builds.ts";
+import { stopTree } from "./stop-tree.mjs";
 
 const flags = new Set(process.argv.slice(2));
 const known = ["--genuine", "--recheck", "--record"];
@@ -60,6 +61,7 @@ function run(cwd, script, args) {
   return new Promise((resolve, reject) => {
     const started = Date.now();
     const child = spawn(process.execPath, [join("experiments", "claude-qualification", script), ...args], { cwd, windowsHide: true });
+    const closed = new Promise((done) => child.once("close", done));
     let output = "";
     const keep = (chunk) => {
       output = (output + chunk).slice(-20000);
@@ -68,19 +70,18 @@ function run(cwd, script, args) {
     child.stderr.on("data", keep);
     let timedOut = false;
     const timer = setTimeout(
-      () => {
+      async () => {
         timedOut = true;
-        const kill = spawnSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], {
-          windowsHide: true,
-        });
-        const confirm = setTimeout(() => reject(Error(`${script} timed out and its process tree did not exit.`)), 15000);
-        child.once("close", () => clearTimeout(confirm));
-        if (kill.status !== 0 && child.exitCode === null) reject(Error(`${script} timed out and its process tree could not be stopped.`));
+        // The kill and the exit confirmation share one deadline. Unconfirmed, descendants may still run: abort.
+        if (await stopTree(child.pid, closed)) resolve({ ok: false, ms: Date.now() - started, reason: "timeout", material: false });
+        else reject(Error(`${script} timed out and its process tree could not be confirmed stopped.`));
       },
       10 * 60 * 1000,
     );
     child.on("close", (code) => {
       clearTimeout(timer);
+      // A timed-out arm is settled by the stop above, once the whole tree is confirmed stopped.
+      if (timedOut) return;
       // A check prints its status summary last, as one line or indented JSON.
       const lines = output.split(/\r?\n/).filter((l) => l.trim() && !/^\[[a-z-]+\]/.test(l));
       let summary = lines.at(-1);
@@ -91,8 +92,8 @@ function run(cwd, script, args) {
           break;
         } catch {}
       }
-      const ok = code === 0 && !timedOut;
-      const failure = ok ? null : timedOut ? { material: false, reason: "timeout" } : classifyQualificationFailure(output);
+      const ok = code === 0;
+      const failure = ok ? null : classifyQualificationFailure(output);
       resolve({ ok, ms: Date.now() - started, summary: ok ? summary : undefined, reason: failure?.reason ?? null, material: failure?.material ?? false });
     });
   });
@@ -116,6 +117,8 @@ const entry = { version, sha256, qualified: today, evidence, profiles: ["read", 
 const revision = git("rev-parse", "HEAD").trim();
 // Untracked files are copied too, so they count. The evidence being written doesn't.
 const dirty = git("status", "--porcelain").split("\n").some((l) => l.trim() && !l.slice(3).startsWith("experiments/claude-qualification/compatibility/"));
+// Refuse before spending allowance on a run that could not be recorded.
+if (dirty && flags.has("--record")) throw Error("Commit every change before recording: the report must name a clean revision.");
 const temp = realpathSync.native(tmpdir());
 const copy = mkdtempSync(join(temp, "ac-claude-compat-"));
 const results = [];

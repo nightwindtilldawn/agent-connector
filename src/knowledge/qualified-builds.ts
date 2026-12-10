@@ -70,8 +70,11 @@ export async function fileSha256(path: string) {
  * and anything else are failures that need investigation or a later rerun.
  */
 export function classifyQualificationFailure(output: string): { material: boolean; reason: string } {
-  const refusal = /\[(?:claude|codex)-task\] protocol refusal: (\S+) (\S+)/.exec(output);
-  if (!refusal) return { material: false, reason: "failed" };
+  const refusals = [...output.matchAll(/\[(?:claude|codex)-task\] protocol refusal: (\S+) (\S+)/g)];
+  if (!refusals.length) return { material: false, reason: "failed" };
   // A subscription limit refusal reports the account's state, not the build: rerun once the plan allows it.
-  return { material: !refusal[2].startsWith("limit-"), reason: `${refusal[1]} ${refusal[2]}` };
+  // Any other refusal in the same output still decides, whatever the order.
+  const material = refusals.find((r) => !r[2].startsWith("limit-"));
+  const shown = material ?? refusals[0];
+  return { material: material !== undefined, reason: `${shown[1]} ${shown[2]}` };
 }
