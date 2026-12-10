@@ -14,17 +14,71 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Added
 
 - Grok CLI can list eligible sessions and send one-way messages through its opt-in HTTPS relay. Reply-required sends are refused before they use the message allowance.
-
 - Added opt-in task-scoped Claude reads to the normal Windows workbench. The owner chooses the project collection and authorizes each task. Standard startup keeps memory reads disabled. [Workbench rollout](experiments/claude-qualification/subscription-profile.md#normal-workbench)
-
 - Added synthetic checks for a subscription-compatible Claude read launch and for relay retries after owner withdrawal. [Subscription qualification](experiments/claude-qualification/subscription-profile.md)
-
 - Staged a default-off Claude read pilot with owner-selected collections, time-limited task grants, durable shared budgets and immediate withdrawal. The workbench and private relay can be exercised against disposable data. [Native qualification results](experiments/claude-qualification/rollout-profile.md)
-
 - Added synthetic task-scoped proposals for a bounded observation on an eligible evidence revision. A proposal records its author unit and source audience, uses shared limits and records a candidate without changing verification or governance state. [Native Claude trial](experiments/claude-qualification/native-task-reads.md)
   - The generated working-session trial can persist the candidate and audit in SQLite and verify both after reopening the ledger. [Durable proposal evidence](docs/stage-8a-structured-proposal.md#durable-candidate-in-a-working-session)
 - Approved [one project grant per task session](docs/adr/0004-task-scoped-project-knowledge.md) for synthetic qualification. A [native Claude trial](experiments/claude-qualification/native-task-reads.md) searches an in-memory collection and retrieves exact revisions in both project directories. Synthetic reads share unit and project limits. Real project knowledge remains owner-only.
 - Owners can search current excerpts in the enrolled project and inspect a result's source, revision, observation time and SHA-256 digest in Knowledge settings.
+
+### Changed
+
+- Measured live Claude working-directory changes and project remapping using synthetic reads. The session registry stayed at the launch folder during a Bash round trip. [Workspace qualification](docs/stage-8a-live-workspace.md)
+
+### Fixed
+
+- A Grok CLI session left in Grok's registry after a crash no longer shows as open once Windows reuses its process
+  id for another program. Presence drops the row when the process started after the session opened or is neither
+  `grok.exe` nor the executable set in `AGENT_CONNECTOR_GROK_EXE`. A dropped row stays hidden when the check is
+  repeated, and presence never waits for the check. Merged in PR #96, 2026-12-10.
+- The Grok relay installer no longer loses track of its entry when Grok rewrites `~/.grok/config.toml`. Changing
+  a setting in Grok, such as the permission mode with Shift+Tab, drops the installer's marker comments. `remove`
+  then left the server configured and `status` said "not installed". `install` now also records which config
+  files and URLs it installed into. Removing one Grok home's installation keeps the others' records and the
+  shared credential. With that record, an unmarked entry of exactly the installer's shape is recognized:
+  `status` reports it, `remove` takes it out (keeping comments), and `install` restores the markers. Without the
+  record, such an entry is reported with how to remove it by hand, and nothing is changed. Installations made
+  before this release have no record yet: run `install` once to add it. Merged in PR #97, 2026-12-10. [Grok CLI integration](docs/grok-cli-integration.md#6-failed-or-unsupported-kept-so-they-arent-repeated) [Grok CLI integration](docs/grok-cli-integration.md#3-implementation-and-validation-checkpoint)
+
+### Planned
+
+- **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
+  built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
+  agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The
+  participation experiment becomes the basis for conformance tests. The engine stays authoritative.
+
+- **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
+  the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
+  (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
+  distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
+  Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
+  back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
+  wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
+  otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
+  cross a 100% → 150% display while a row arrives, unplug the strip's display.
+- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
+  readings over time, so how long things wait for you and how close you run to your limits can be shown later.
+- **Stop for more agents.** Codex: tested on a running turn (2026-12-01): Agent Connector's own `codex
+  app-server` answers `turn/interrupt` with "thread not found", because the turn runs inside the Codex app's
+  process; loading the thread into a second process to reach it would risk two writers on one conversation, so
+  Codex gets no Stop until it offers a way in from outside (e.g. a hook that can end a turn). DeepSeek Harness
+  (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
+  Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
+  replies after a stop could go straight in.
+- **The later stages** (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in `docs/roadmap.md`,
+  with the architecture in `docs/architecture.md` (including the Unified Shared Context direction).
+
+## [0.5.1] - 2026-12-04
+
+Owners can enroll projects and curate project knowledge in the workbench; project knowledge stays owner-only.
+Agents can collect replies during an active turn, and reply delivery recovers from interrupted handoffs. The
+session inspector shows the native Run Plan, and the top bar has better keyboard navigation, currency-aware
+balances and quota rings. **Back up the data folder before upgrading:** the first launch upgrades the ledger from
+schema 8 to schema 11, which v0.5.0 can't open. The [release notes](https://github.com/nightwindtilldawn/agent-connector/releases/tag/v0.5.1)
+say how to back up and roll back.
+
+### Added
 
 - Added a [synthetic structured-proposal experiment](docs/stage-8a-structured-proposal.md) for bounded references to owner-pinned excerpts, with separate candidate status, shared limits and retry checks.
 - Measured file access from two Claude MCP relays and their configured result hooks on Windows. Both could read an owner-readable synthetic record outside the workspace. [D1 file-access results](docs/stage-8a-file-boundary.md)
@@ -69,8 +123,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Exercised a pinned owner excerpt through native Claude parent and worker tool calls against disposable storage. [Synthetic read results](docs/stage-8a-first-read.md)
 
 ### Changed
-
-- Measured live Claude working-directory changes and project remapping using synthetic reads. The session registry stayed at the launch folder during a Bash round trip. [Workspace qualification](docs/stage-8a-live-workspace.md)
 
 - A reply may answer a message handed over by `get_replies` (`retrieved`) as well as one the recipient's runtime
   recorded (`observed`). Ledger schema 9; an older Agent Connector refuses the newer ledger.
@@ -145,46 +197,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Claude Code messaging now asks the caller to retry when a partial registry read hides its session. Its existing
   grant can resume after the registry recovers. A confirmed session change still revokes the grant.
 - Workspace attribution tests wait for the Git baseline and verify named and unnamed edits even when snapshot capture is delayed.
-- A Grok CLI session left in Grok's registry after a crash no longer shows as open once Windows reuses its process
-  id for another program. Presence drops the row when the process started after the session opened or is neither
-  `grok.exe` nor the executable set in `AGENT_CONNECTOR_GROK_EXE`. A dropped row stays hidden when the check is
-  repeated, and presence never waits for the check.
-- The Grok relay installer no longer loses track of its entry when Grok rewrites `~/.grok/config.toml`. Changing
-  a setting in Grok, such as the permission mode with Shift+Tab, drops the installer's marker comments. `remove`
-  then left the server configured and `status` said "not installed". `install` now also records which config
-  files and URLs it installed into. Removing one Grok home's installation keeps the others' records and the
-  shared credential. With that record, an unmarked entry of exactly the installer's shape is recognized:
-  `status` reports it, `remove` takes it out (keeping comments), and `install` restores the markers. Without the
-  record, such an entry is reported with how to remove it by hand, and nothing is changed. Installations made
-  before this release have no record yet: run `install` once to add it. [Grok CLI integration](docs/grok-cli-integration.md#6-failed-or-unsupported-kept-so-they-arent-repeated) [Grok CLI integration](docs/grok-cli-integration.md#3-implementation-and-validation-checkpoint)
-
-### Planned
-
-- **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
-  built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
-  agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The
-  participation experiment becomes the basis for conformance tests. The engine stays authoritative.
-
-- **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
-  the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
-  (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
-  distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
-  Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
-  back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
-  wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
-  otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
-  cross a 100% → 150% display while a row arrives, unplug the strip's display.
-- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
-  readings over time, so how long things wait for you and how close you run to your limits can be shown later.
-- **Stop for more agents.** Codex: tested on a running turn (2026-12-01): Agent Connector's own `codex
-  app-server` answers `turn/interrupt` with "thread not found", because the turn runs inside the Codex app's
-  process; loading the thread into a second process to reach it would risk two writers on one conversation, so
-  Codex gets no Stop until it offers a way in from outside (e.g. a hook that can end a turn). DeepSeek Harness
-  (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
-  Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
-  replies after a stop could go straight in.
-- **The later stages** (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in `docs/roadmap.md`,
-  with the architecture in `docs/architecture.md` (including the Unified Shared Context direction).
 
 ## [0.5.0] - 2026-12-04
 
@@ -1011,7 +1023,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.0...v0.4.1
