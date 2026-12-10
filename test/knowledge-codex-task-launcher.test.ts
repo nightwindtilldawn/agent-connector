@@ -305,8 +305,9 @@ test("pilot profiles name the case and memory tools and the recipient; pilot mod
     assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), modelUrl, pilot }), /unavailable/);
     assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl, pilot }), /unavailable/);
     assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, false), modelUrl, pilot, observations: false }), /unavailable/);
-    // Pilot tasks never draw on paid credits.
-    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), subscription: true, pilot, credits: true }), /unavailable/);
+    // Purchased credits are an explicit owner opt-in, and only for the genuine recipient.
+    assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), subscription: true, pilot, credits: true }), "function");
+    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, false), modelUrl, pilot, credits: true }), /unavailable/);
   }
   assert.notEqual(codexPilotProfile("none", false), codexPilotProfile("read", false));
 });

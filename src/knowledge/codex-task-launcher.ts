@@ -348,7 +348,7 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
   const caseOps: readonly CaseOperation[] = pilot ? CASE_OPERATIONS : [];
   const subscription = host.subscription === true;
   if (subscription === (host.modelUrl !== undefined) || (host.credits === true && !subscription)) throw refused();
-  if (pilot && (host.observations !== undefined || host.credits === true)) throw refused();
+  if (pilot && host.observations !== undefined) throw refused();
   // Outside the pilot, genuine evidence covers subscription reads only. Pilot capabilities come from the registry.
   if (!pilot && subscription && observe) throw refused();
   const expected = pilot ? codexPilotProfile(pilot.memory, subscription) : subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe);
@@ -513,7 +513,8 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
         const limits = await request("account/rateLimits/read", undefined);
         const reason =
           codexSubscriptionRefusal(await request("account/read", { refreshToken: false }), limits, host.credits === true) ??
-          (pilot ? pilotUsageRefusal(limits) : undefined);
+          // On owner-approved credits, the preflight above still refuses once they run out or spend control is reached.
+          (pilot && host.credits !== true ? pilotUsageRefusal(limits) : undefined);
         if (pilot) host.credit?.("before", creditBalance(limits));
         if (reason) throw new CodexTaskProtocolRefusal("preflight", reason);
       }

@@ -20,7 +20,7 @@ export const ROLE_MEMORY = Object.freeze({ A: "none", B: "none", C: "read", "pre
  * `genuine` uses the owner's dedicated subscriptions; otherwise `models` holds the scripted loopback endpoints and the
  * role is appended to the prompt for the script. Records are content-free apart from the returned answer.
  */
-export function pilotTasks({ genuine, models }) {
+export function pilotTasks({ genuine, models, credits: codexCredits = false }) {
   /** One isolated task on one harness, through ClaudeReadPilot so the unit, grant, trust and audit are the engine's own. */
   async function runTask(engine, harness, role, packet, prompt, limitMs, setup) {
     const memory = ROLE_MEMORY[role];
@@ -34,7 +34,7 @@ export function pilotTasks({ genuine, models }) {
       launch = createCodexTaskLauncher({
         store: engine.store,
         profile,
-        ...(genuine ? { subscription: true } : { modelUrl: models.codex.url }),
+        ...(genuine ? { subscription: true, ...(codexCredits && { credits: true }) } : { modelUrl: models.codex.url }),
         pilot: { packet, memory },
         // Memory calls are counted from the audit below, for both harnesses alike.
         checkpoint: (stage) => stage.startsWith("call:case_") && count(stage.slice(5)),
@@ -118,7 +118,8 @@ export function pilotTasks({ genuine, models }) {
    */
   let baseline;
   function creditsChanged({ before, after }) {
-    if (before === undefined) return false; // Refused before the account was read: nothing ran on the plan.
+    // With the owner's credits approval, the balance is recorded, and the launcher refuses once credits run out.
+    if (codexCredits || before === undefined) return false; // Refused before the account was read: nothing ran on the plan.
     baseline ??= before;
     const lower = (v) => v == null || baseline == null || !(Number(v) >= Number(baseline));
     return lower(before) || (after !== undefined && lower(after));

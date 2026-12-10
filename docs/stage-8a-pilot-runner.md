@@ -67,6 +67,7 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
   - **Headroom.** A task starts only if every reported included-usage window is below 90%.
   - **Credit balance.** The balance is read before and after each task. If it is lower than the first reading, or unreadable once a task ran, the runner logs that task and stops.
   - The committed smoke evidence records only whether the balance changed, never the balance.
+  - **Owner-approved credits.** `--codex-credits` lets pilot Codex tasks draw on purchased credits. The owner approved it on 10 December for the Codex smoke, the measured pilot and the review, instead of waiting for the included-usage reset. Balances are then recorded rather than enforced, and the preflight still refuses once credits run out or spend control is reached.
 - **Refusals.** A refused task never ran its condition, so the runner logs it and aborts that case. An aborted case is reported and rerun whole with fresh tasks. A timeout is a result, not a refusal.
 - **Output.** `--out` must be outside the checkout. It receives:
   - the prompts and their digests;

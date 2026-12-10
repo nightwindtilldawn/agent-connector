@@ -5,7 +5,8 @@
 //
 // `--cases` is the folder holding the frozen case-N.zip archives. Each is verified against its frozen digest.
 // `--rehearse` uses scripted models on 127.0.0.1. `--execute` uses the owner's dedicated Claude subscription and
-// ChatGPT sign-in, never paid usage. Raw answers, the condition mapping and timings go to `--out`, which must be
+// ChatGPT sign-in; paid Codex credits only with `--codex-credits`, which needs the owner's explicit approval.
+// Raw answers, the condition mapping and timings go to `--out`, which must be
 // outside this checkout; only the masked answers file is for the scorer. The answer key is never read here.
 import { randomInt, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -79,7 +80,9 @@ async function run() {
     JSON.stringify(Object.fromEntries(Object.entries(PILOT_PROMPTS).map(([k, v]) => [k, { sha256: sha(v), text: v }])), null, 2),
   );
   const models = genuine ? {} : { claude: await startClaudeScripted(), codex: await startCodexScripted() };
-  const { runTask } = pilotTasks({ genuine, models });
+  // Purchased Codex credits only with the owner's explicit approval, named on the command line.
+  const credits = genuine && args.includes("--codex-credits");
+  const { runTask } = pilotTasks({ genuine, models, credits });
   const other = (harness) => (harness === "codex" ? "claude" : "codex");
   const answers = [];
 

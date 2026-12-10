@@ -34,7 +34,9 @@ const packet = new CasePacket(
   ]),
 );
 
-const { runTask } = pilotTasks({ genuine: true, models: {} });
+// Purchased Codex credits only with the owner's explicit approval, named on the command line.
+const credits = harness === "codex" && process.argv.includes("--codex-credits");
+const { runTask } = pilotTasks({ genuine: true, models: {}, credits });
 const engine = await startPilotEngine();
 const tasks = [];
 try {
@@ -73,7 +75,7 @@ const checks = {
   memoryToolsWorked: tasks.some((t) => (t.toolCalls.memory_search ?? 0) > 0) && tasks.some((t) => (t.toolCalls.memory_read ?? 0) > 0),
   preparerMarked: prep.candidatesAdded > 0 && (prep.toolCalls?.memory_propose ?? 0) > 0,
 };
-const result = { harness, revision, at: new Date().toISOString(), qualified: Object.values(checks).every(Boolean), checks, tasks };
+const result = { harness, revision, codexCredits: credits, at: new Date().toISOString(), qualified: Object.values(checks).every(Boolean), checks, tasks };
 const out = fileURLToPath(new URL("./results/", import.meta.url));
 mkdirSync(out, { recursive: true });
 writeFileSync(`${out}${result.at.slice(0, 10)}-smoke-${harness}.json`, `${JSON.stringify(result, null, 2)}\n`);
