@@ -7,6 +7,7 @@ import {
   isolatedClaudeEnvironment,
   matchesClaudeReadInit,
   nativeObserveTools,
+  nativePilotTools,
   nativeReadTools,
   observeClaudeReadProfile,
   parseQualifiedBuilds,
@@ -76,7 +77,7 @@ test("init must name the hashed build, and that build must be registered", () =>
     QUALIFIED_CLAUDE_BUILDS.map((b) => [b.version, b.profiles]),
     [
       ["2.1.337", ["read"]],
-      ["2.1.341", ["read", "observe"]],
+      ["2.1.341", ["read", "observe", "pilot"]],
     ],
   );
   for (const { version } of QUALIFIED_CLAUDE_BUILDS) assert.ok(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: version }, session, version));
@@ -91,6 +92,10 @@ test("a malformed build registry admits no build", () => {
   const good = { version: "9.9.9", sha256: "a".repeat(64), qualified: "2026-12-10", evidence: "report", profiles: ["read"] };
   assert.equal(parseQualifiedBuilds([good]).length, 1);
   assert.equal(parseQualifiedBuilds([{ ...good, profiles: ["read", "observe"] }]).length, 1);
+  // The pilot capability names its own evidence, and only with that capability.
+  const pilot = { ...good, profiles: ["read", "observe", "pilot"], pilotEvidence: "smoke" };
+  assert.equal(parseQualifiedBuilds([pilot])[0]?.pilotEvidence, "smoke");
+  assert.equal(parseQualifiedBuilds([good])[0]?.pilotEvidence, undefined);
   for (const raw of [
     null,
     {},
@@ -107,6 +112,10 @@ test("a malformed build registry admits no build", () => {
     [{ ...good, profiles: ["read", "read"] }],
     [{ ...good, profiles: ["read", "write"] }],
     [{ ...good, profiles: "read" }],
+    [{ ...good, profiles: ["read", "pilot"] }],
+    [{ ...good, pilotEvidence: "smoke" }],
+    [{ ...pilot, pilotEvidence: "" }],
+    [{ ...pilot, pilotEvidence: 1 }],
     [good, { ...good, version: "9.9.10" }],
     [good, { ...good, sha256: "b".repeat(64) }],
     [good, null],
@@ -172,4 +181,26 @@ test("only the two qualified memory tool sets reach the native argv; observation
   assert.throws(() => claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, [...nativeObserveTools]));
   assert.throws(() => claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, [...nativeReadTools, "Bash"]));
   assert.equal(new Set([LOOPBACK_WORKBENCH_OBSERVE_PROFILE, LOOPBACK_WORKBENCH_READ_PROFILE, WORKBENCH_CLAUDE_READ_PROFILE]).size, 3);
+});
+
+test("pilot roles get the case tools, their memory tools, and every other offered pilot tool disallowed", () => {
+  const between = (args: string[], from: string, to: string) => args.slice(args.indexOf(from) + 1, args.indexOf(to));
+  const caseTools = [`mcp__${readServer}__case_list`, `mcp__${readServer}__case_read`];
+  for (const [memory, extra] of [
+    ["none", []],
+    ["read", [...nativeReadTools]],
+    ["observe", [...nativeObserveTools]],
+  ] as const) {
+    const tools = nativePilotTools[memory];
+    const args = claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, tools);
+    assert.deepEqual(between(args, "--allowedTools", "--disallowedTools"), [...caseTools, ...extra]);
+    const disallowed = between(args, "--disallowedTools", "--permission-mode");
+    assert.deepEqual(
+      disallowed.filter((t) => t.startsWith("mcp__")),
+      nativePilotTools.observe.filter((t) => !tools.includes(t)),
+    );
+    assert.match(args[args.indexOf("--system-prompt") + 1], memory === "none" ? /case file tools\.$/ : /memory tools\.$/);
+  }
+  // Only the frozen lists qualify: an equal copy is still refused.
+  assert.throws(() => claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, [...nativePilotTools.read]));
 });

@@ -13,7 +13,10 @@ import {
   CodexTaskProtocolRefusal,
   CodexTaskThread,
   codexCallKey,
+  codexPilotProfile,
   codexSubscriptionRefusal,
+  creditBalance,
+  pilotUsageRefusal,
   createCodexTaskLauncher,
   QUALIFIED_CODEX_BUILDS,
   QUALIFIED_CODEX_SUBSCRIPTION_BUILDS,
@@ -228,10 +231,11 @@ test("profiles pin the Codex surface and tools, and the launcher accepts only it
 test("the subscription recipient has its own profile and needs exactly one recipient", () => {
   const store = {} as ClaudeTaskReads;
   assert.notEqual(CODEX_SUBSCRIPTION_READ_PROFILE, CODEX_LOOPBACK_READ_PROFILE);
-  // The subscription registry is separate and lists only what genuine evidence exercised: reads.
+  // The subscription registry is separate and lists only what genuine evidence exercised: reads, and the pilot's
+  // observations. Outside the pilot, subscription observations stay refused below.
   assert.deepEqual(
     QUALIFIED_CODEX_SUBSCRIPTION_BUILDS.map((b) => [b.version, b.profiles]),
-    [[version, ["read"]]],
+    [[version, ["read", "observe", "pilot"]]],
   );
   assert.throws(() => createCodexTaskLauncher({ store, profile: codexSubscriptionProfile(true), subscription: true, observations: true }), /unavailable/);
   assert.equal(typeof createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE, subscription: true }), "function");
@@ -285,4 +289,41 @@ test("the subscription preflight requires a ChatGPT sign-in and ordinary include
   assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(true, { credits: null }), true), "limit-ordinary-usage");
   const { rateLimitReachedType: _, ...unreported } = snapshot;
   assert.equal(codexSubscriptionRefusal(chatgpt, { ...ok, rateLimitsByLimitId: { codex: unreported } }), "limit-reached");
+});
+
+test("pilot profiles name the case and memory tools and the recipient; pilot mode refuses the other recipient options", async () => {
+  const { CasePacket } = await import("../src/knowledge/case-packet.ts");
+  const packet = new CasePacket("0".repeat(64), new Map([["task.txt", "Question?"]]));
+  const store = {} as ClaudeTaskReads;
+  const modelUrl = "http://127.0.0.1:4555/v1";
+  const memories = ["none", "read", "observe"] as const;
+  const profiles = memories.flatMap((m) => [codexPilotProfile(m, false), codexPilotProfile(m, true)]);
+  assert.equal(new Set([...profiles, CODEX_LOOPBACK_READ_PROFILE, CODEX_LOOPBACK_OBSERVE_PROFILE, CODEX_SUBSCRIPTION_READ_PROFILE]).size, 9);
+  for (const memory of memories) {
+    const pilot = { packet, memory };
+    assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, false), modelUrl, pilot }), "function");
+    assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), subscription: true, pilot }), "function");
+    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), modelUrl, pilot }), /unavailable/);
+    assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl, pilot }), /unavailable/);
+    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, false), modelUrl, pilot, observations: false }), /unavailable/);
+    // Purchased credits are an explicit owner opt-in, and only for the genuine recipient.
+    assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), subscription: true, pilot, credits: true }), "function");
+    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, false), modelUrl, pilot, credits: true }), /unavailable/);
+  }
+  assert.notEqual(codexPilotProfile("none", false), codexPilotProfile("read", false));
+});
+
+test("pilot tasks need headroom in every included-usage window and report the credit balance", () => {
+  const window = (usedPercent: unknown) => ({ usedPercent, windowDurationMins: 300, resetsAt: 1 });
+  const limits = (primary: unknown, secondary: unknown = null, credits: unknown = null) => {
+    const codex = { limitId: "codex", primary, secondary, credits, spendControlReached: false, rateLimitReachedType: null };
+    return { ordinaryUsageAllowed: true, rateLimits: codex, rateLimitsByLimitId: { codex } };
+  };
+  assert.equal(pilotUsageRefusal(limits(window(10))), undefined);
+  assert.equal(pilotUsageRefusal(limits(window(10), window(89.9))), undefined);
+  for (const bad of [limits(window(90)), limits(window(10), window(95)), limits(window("10")), limits(null), limits(window(10), 5), null, {}])
+    assert.equal(pilotUsageRefusal(bad), "limit-headroom", JSON.stringify(bad));
+  assert.equal(creditBalance(limits(window(10), null, { hasCredits: true, unlimited: false, balance: "151.66" })), "151.66");
+  assert.equal(creditBalance(limits(window(10))), null);
+  assert.equal(creditBalance(null), null);
 });

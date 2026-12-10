@@ -17,7 +17,9 @@ import {
   claudeReadArgs,
   claudeReadInitMismatch,
   isolatedClaudeEnvironment,
+  isPilotTools,
   nativeObserveTools,
+  nativePilotTools,
   nativeReadTools,
   type QualifiedClaudeBuild,
   qualifiedClaudeExecutable,
@@ -26,6 +28,7 @@ import {
   readRelayConfig,
   restrictedReadSettings,
 } from "./claude-read-launch.ts";
+import { pilotQualifying } from "./case-packet.ts";
 import { type ClaudeReadTask, ClaudeTaskTeardownError, PILOT_AUDIENCE } from "./claude-read-pilot.ts";
 import {
   dedicatedConfigDir,
@@ -63,6 +66,17 @@ export const LOOPBACK_WORKBENCH_OBSERVE_PROFILE = createHash("sha256")
 export const WORKBENCH_CLAUDE_OBSERVE_PROFILE = createHash("sha256")
   .update(observeProfile + "first-party-personal")
   .digest("hex");
+/** Frozen acceptance pilot profiles, in the pilot runner's private engine only. They name the recipient and every tool. */
+export const claudePilotProfile = (tools: readonly string[], recipient: "subscription" | "loopback") =>
+  createHash("sha256")
+    .update(
+      `agent-connector/claude-pilot/v1/${CLAUDE_READ_SURFACE}/${CLAUDE_READ_MODEL}/${tools.join(",")}/${recipient === "subscription" ? "first-party-personal" : "generated-loopback"}`,
+    )
+    .digest("hex");
+/** A pilot task may read every case file and work for up to its frozen limit, so its turn and stream bounds are larger. */
+const PILOT_MAX_TURNS = "60";
+const PILOT_STREAM_BYTES = 16 * 1024 * 1024;
+const PILOT_PROMPT_CHARS = 8000;
 const refused = () => Error("Claude task launch unavailable.");
 export const NATIVE_TASK_DEADLINE_MS = Object.freeze({ subscription: 90000, loopback: 120000 });
 export class NativeTaskDeadline extends Error {
@@ -133,9 +147,16 @@ export class ClaudeTaskProtocolRefusal extends Error {
   }
 }
 
-/** Observation tools run only on a build qualified for the observe profile. */
-export function buildQualifiedFor(build: Pick<QualifiedClaudeBuild, "profiles">, tools: readonly string[]) {
-  return build.profiles.includes("read") && (!tools.some((t) => t.endsWith("__memory_propose")) || build.profiles.includes("observe"));
+/**
+ * Observation tools run only on a build qualified for the observe profile. Case-file tools need the pilot capability
+ * on a genuine recipient; a generated loopback rehearsal sends nothing anywhere.
+ */
+export function buildQualifiedFor(build: Pick<QualifiedClaudeBuild, "profiles">, tools: readonly string[], genuine = true) {
+  return (
+    build.profiles.includes("read") &&
+    (!tools.some((t) => t.endsWith("__memory_propose")) || build.profiles.includes("observe")) &&
+    (!genuine || !tools.some((t) => t.endsWith("__case_read")) || build.profiles.includes("pilot"))
+  );
 }
 
 /** Content-free by construction. The compatibility qualification classifies failures by this line. */
@@ -310,6 +331,22 @@ export function createSubscriptionFixtureTaskLauncher(host: TaskHost): (task: Cl
   return createTaskLauncher(host, "subscription", { root: host.root, stageExpiryTrial: subscriptionOwnerMode(process.argv.slice(2)) === "expiry" });
 }
 
+/**
+ * Frozen acceptance pilot only. The runner's private engine lives in `root`, an `ac-pilot-run-` folder under TEMP,
+ * and serves the case-file tools there. Genuine runs come only from the pilot runner or its smoke check.
+ */
+export function createPilotClaudeTaskLauncher(
+  host: TaskHost & { tools: readonly string[]; deadlineMs: number; loopback?: { modelUrl: string; modelToken: string } },
+) {
+  if (!isPilotTools(host.tools) || !Number.isSafeInteger(host.deadlineMs) || host.deadlineMs < 1000 || host.deadlineMs > 20 * 60 * 1000) throw refused();
+  if (!host.loopback) {
+    const runners = ["run-pilot.mjs", "pilot-smoke.mjs"].map((f) => fileURLToPath(new URL(`../../experiments/handoff-pilot/${f}`, import.meta.url)));
+    if (!runners.includes(process.argv[1])) throw refused();
+  }
+  const recipient = host.loopback ? loopbackProvider(host.loopback) : "subscription";
+  return createTaskLauncher(host, recipient, { pilot: { root: host.root, deadlineMs: host.deadlineMs } }, host.tools);
+}
+
 /** The operator supplies the independently enrolled project. Claude still runs in its empty scratch workspace. */
 export function createApprovedProjectReadLauncher(host: TaskHost & { projectRoot: string; enrollment: string }) {
   const { projectRoot, enrollment } = host;
@@ -339,21 +376,27 @@ export function createApprovedProjectReadLauncher(host: TaskHost & { projectRoot
 function createTaskLauncher(
   { dataDir: hostData, profile, admission, checkpoint }: Omit<TaskHost, "root">,
   recipient: LoopbackProvider | "subscription",
-  scope: { root: string; stageExpiryTrial?: boolean; approvedProject?: string } | Pick<WorkbenchTaskHost, "currentProject" | "shutdownSignal">,
+  scope:
+    | { root: string; stageExpiryTrial?: boolean; approvedProject?: string }
+    | Pick<WorkbenchTaskHost, "currentProject" | "shutdownSignal">
+    | { pilot: { root: string; deadlineMs: number } },
   tools: readonly string[] = nativeReadTools,
 ) {
   if (!/^[a-f0-9]{64}$/.test(profile)) throw refused();
   const workbench = "currentProject" in scope;
+  const pilot = "pilot" in scope ? scope.pilot : undefined;
   // Observations need the workbench and the matching observe profile: generated loopback, or the marker-selected subscription.
   const observeProfile = recipient === "subscription" ? WORKBENCH_CLAUDE_OBSERVE_PROFILE : LOOPBACK_WORKBENCH_OBSERVE_PROFILE;
-  if (tools !== nativeReadTools && (tools !== nativeObserveTools || !workbench || profile !== observeProfile)) throw refused();
+  if (pilot) {
+    if (!isPilotTools(tools) || profile !== claudePilotProfile(tools, recipient === "subscription" ? "subscription" : "loopback")) throw refused();
+  } else if (tools !== nativeReadTools && (tools !== nativeObserveTools || !workbench || profile !== observeProfile)) throw refused();
   const shutdownSignal = workbench ? scope.shutdownSignal : undefined;
   const dataDir = workbench ? canonicalPath(resolve(hostData)) : hostData;
   return async (task: ClaudeReadTask) => {
     if (shutdownSignal?.aborted) throw refused();
     checkpoint?.("launch");
     const temp = await realpath(tmpdir());
-    const root = workbench ? temp : scope.root;
+    const root = workbench ? temp : pilot ? pilot.root : (scope as { root: string }).root;
     const prefix = workbench ? "ac-workbench-claude-" : "task-";
     const projectCurrent = () => {
       if (!workbench) return true;
@@ -386,13 +429,25 @@ function createTaskLauncher(
         const fixture = dirname(dataDir);
         if (dirname(fixture) !== temp || !basename(fixture).startsWith("ac-workbench-test-") || dirname(task.workspace) !== fixture) throw refused();
       }
+    } else if (pilot) {
+      if (
+        (await realpath(root)) !== root ||
+        dirname(root) !== temp ||
+        !basename(root).startsWith("ac-pilot-run-") ||
+        dirname(dataDir) !== root ||
+        typeof task.prompt !== "string" ||
+        !task.prompt.trim() ||
+        task.prompt.length > PILOT_PROMPT_CHARS ||
+        canonicalPath(dirname(await realpath(task.workspace))) !== canonicalPath(root)
+      )
+        throw refused();
     } else if (
       (await realpath(root)) !== root ||
       dirname(root) !== temp ||
       !basename(root).startsWith("ac-pilot-native-") ||
       dirname(dataDir) !== root ||
-      (recipient === "subscription" && task.prompt !== (scope.approvedProject ? APPROVED_PROJECT_READ : GENERATED_OWNER_READ)) ||
-      (scope.approvedProject
+      (recipient === "subscription" && task.prompt !== ("approvedProject" in scope && scope.approvedProject ? APPROVED_PROJECT_READ : GENERATED_OWNER_READ)) ||
+      ("approvedProject" in scope && scope.approvedProject
         ? task.workspace !== scope.approvedProject || canonicalPath(task.workspace) !== scope.approvedProject
         : canonicalPath(dirname(await realpath(task.workspace))) !== canonicalPath(root))
     )
@@ -403,7 +458,8 @@ function createTaskLauncher(
     const qualified = await qualifiedClaudeExecutable();
     // The owner approved the one-shot project read for this build only. A later compatible build doesn't extend it.
     if ("approvedProject" in scope && scope.approvedProject && qualified.build.version !== APPROVED_PROJECT_BUILD) throw refused();
-    if (!buildQualifiedFor(qualified.build, tools)) throw refused();
+    // The genuine pilot smoke qualifies the pilot capability; other genuine pilot launches need the registry's.
+    if (!buildQualifiedFor(qualified.build, tools, recipient === "subscription" && !(pilot && pilotQualifying()))) throw refused();
     const exe = qualified.exe;
     const dir = await mkdtemp(join(root, prefix));
     const workspace = join(dir, "workspace");
@@ -467,14 +523,15 @@ function createTaskLauncher(
       }
       const args = claudeReadArgs(sessionId, mcp, settings, tools);
       // Search, read, up to three observations and the answer fit the observe profile's turn budget.
-      if (recipient === "subscription") args[args.indexOf("--max-turns") + 1] = tools === nativeObserveTools ? "6" : "4";
+      if (pilot) args[args.indexOf("--max-turns") + 1] = PILOT_MAX_TURNS;
+      else if (recipient === "subscription") args[args.indexOf("--max-turns") + 1] = tools === nativeObserveTools ? "6" : "4";
       if (invalid || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent() || shutdownSignal?.aborted) throw refused();
       checkpoint?.("spawn");
       const proc = spawn(exe, args, { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
       child = proc;
       stopped = new Promise((resolve) => proc.once("close", resolve));
       proc.stdin.on("error", () => {});
-      const nativeLimit = NATIVE_TASK_DEADLINE_MS[recipient === "subscription" ? "subscription" : "loopback"];
+      const nativeLimit = pilot ? pilot.deadlineMs : NATIVE_TASK_DEADLINE_MS[recipient === "subscription" ? "subscription" : "loopback"];
       const available = task.expiresAt - Date.now();
       const cutoff = performance.now() + Math.min(available, nativeLimit);
       deadline = setTimeout(
@@ -495,7 +552,7 @@ function createTaskLauncher(
       if (invalid || !live()) throw refused();
       // Leave the fixture idle, with no prompt, grant or active tool. A 30s tool hold
       // emits an unqualified progress event on the pinned CLI. Keep that refusal intact.
-      if (!workbench && scope.stageExpiryTrial) {
+      if ("stageExpiryTrial" in scope && scope.stageExpiryTrial) {
         await delay(Math.max(0, cutoff - performance.now() - 48000), undefined, { signal: task.signal });
         if (invalid || !live()) throw refused();
       }
@@ -509,7 +566,7 @@ function createTaskLauncher(
       let answer: string | undefined;
       for await (const chunk of proc.stdout) {
         bytes += Buffer.byteLength(chunk);
-        if (bytes > 524288) throw refused();
+        if (bytes > (pilot ? PILOT_STREAM_BYTES : 524288)) throw refused();
         if (invalid) continue;
         pending += chunk;
         const lines = pending.split("\n");
@@ -550,6 +607,8 @@ function createTaskLauncher(
         throw refused();
       return answer;
     } catch (error) {
+      // Before any cleanup: when the failure was seen decides whether the deadline caused it.
+      task.failing?.();
       // Content-free by construction: the closed phase, the failed predicate and the event category. Operators and the
       // compatibility qualification use it to tell a changed native surface from other failures.
       if (error instanceof ClaudeTaskProtocolRefusal) console.log(protocolRefusalLine(error));

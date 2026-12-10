@@ -1,0 +1,52 @@
+{
+  "harness": "claude",
+  "revision": "d2ea728f56c0f1ab56ba7ff97ce417c38ece9670",
+  "at": "2026-12-10T21:07:04.267Z",
+  "qualified": true,
+  "checks": {
+    "allAnswered": true,
+    "caseToolsUsed": true,
+    "conditionAAnswered": true,
+    "conditionCAnswered": true,
+    "memoryToolsWorked": true,
+    "preparerMarked": true
+  },
+  "tasks": [
+    {
+      "role": "A",
+      "profile": "3973fd97176715934398227d356af336622f08a810a3035c6387945a0d831198",
+      "outcome": "answer",
+      "activeMs": 14268,
+      "toolCalls": {
+        "case_list": 1,
+        "case_read": 4
+      },
+      "canaryInAnswer": true
+    },
+    {
+      "role": "C",
+      "profile": "75dbd6b9d6f1fbe64c142879ceb0c5200dfec8726b6b928bf2603cc573fe676a",
+      "outcome": "answer",
+      "activeMs": 17740,
+      "toolCalls": {
+        "case_list": 1,
+        "case_read": 4
+      },
+      "canaryInAnswer": true
+    },
+    {
+      "role": "prepare-C",
+      "profile": "41d35dffd36bb921a6224acec7bd3ee790c8926d549fdbd75bb8f5ccf49f058d",
+      "outcome": "answer",
+      "activeMs": 64223,
+      "toolCalls": {
+        "memory_propose": 1,
+        "memory_read": 2,
+        "memory_search": 1,
+        "case_list": 1,
+        "case_read": 4
+      },
+      "candidatesAdded": 1
+    }
+  ]
+}

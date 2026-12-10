@@ -190,7 +190,11 @@ else if (flags.has("--record")) {
   mkdirSync(join(repo, evidenceDir), { recursive: true });
   writeFileSync(join(repo, evidence), JSON.stringify(report, null, 2) + "\n");
   if (!registered) writeFileSync(registryPath, JSON.stringify([...registry, entry], null, 2) + "\n");
-  else if (registered.profiles.join() !== entry.profiles.join())
-    writeFileSync(registryPath, JSON.stringify(registry.map((b) => (b === registered ? { ...b, profiles: entry.profiles, evidence } : b)), null, 2) + "\n");
+  else {
+    // The pilot capability has its own genuine evidence, which this check doesn't repeat: keep it with its evidence.
+    const profiles = [...entry.profiles, ...registered.profiles.filter((p) => p === "pilot")];
+    if (registered.profiles.join() !== profiles.join())
+      writeFileSync(registryPath, JSON.stringify(registry.map((b) => (b === registered ? { ...b, profiles, evidence } : b)), null, 2) + "\n");
+  }
   console.error(`Recorded ${evidence}${registered ? "" : " and registered the build"}. Submit both for independent review.`);
 }
