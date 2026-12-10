@@ -4,17 +4,140 @@
 // judged by how recently their transcript moved.
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { realpath } from "node:fs/promises";
+import { join, win32 } from "node:path";
 import { config } from "./config.ts";
 import type { LiveState } from "./api-types.ts";
 export type { LiveState } from "./api-types.ts";
-import { grokOpenSessions } from "./agents/grok.ts";
+import { grokActiveEntries } from "./agents/grok.ts";
+import { canonicalPath } from "./messaging/projects.ts";
 
 // Which Grok CLI sessions are open, read at most once a second.
 let grokOpen = { at: 0, ids: new Set<string>() };
 export function openGrokSessions(): Set<string> {
-  if (Date.now() - grokOpen.at > 1000) grokOpen = { at: Date.now(), ids: grokOpenSessions() };
+  if (Date.now() - grokOpen.at > 1000) grokOpen = { at: Date.now(), ids: grokSessionsPresent() };
   return grokOpen.ids;
+}
+
+/** A FILETIME (100 ns ticks since 1601, as text) in ms since the epoch. */
+const fileTimeMs = (ticks: string) => Number(BigInt(ticks) / 10_000n - 11_644_473_600_000n);
+
+/**
+ * Canonical paths (projects.ts's canonicalPath) resolved in the background, for checks that must not touch the file
+ * system on the event loop, such as presence: an offline drive or a slow share would stall the engine on every scan.
+ * `get` answers what's known (the canonical path, or null when it doesn't resolve) or undefined until the first
+ * resolution finishes; an answer older than `ttlMs` is refreshed in the background and kept meanwhile.
+ */
+export class BackgroundCanon {
+  private known = new Map<string, { canonical: string | null; at: number }>();
+  private pending = new Set<string>();
+  private readonly resolve: (path: string) => Promise<string>;
+  private readonly ttlMs: number;
+  private readonly max: number;
+  private readonly now: () => number;
+  constructor(resolve: (path: string) => Promise<string> = (p) => realpath(p), ttlMs = 60_000, max = 256, now: () => number = Date.now) {
+    this.resolve = resolve;
+    this.ttlMs = ttlMs;
+    this.max = max;
+    this.now = now;
+  }
+
+  get(path: string): string | null | undefined {
+    const k = this.known.get(path);
+    if (!k || this.now() - k.at >= this.ttlMs) this.refresh(path);
+    return this.known.get(path)?.canonical;
+  }
+
+  private refresh(path: string) {
+    if (this.pending.has(path) || this.pending.size >= 16) return;
+    // Relative and drive-relative spellings are refused before anything is resolved.
+    if (canonicalPath(path, (p) => p) === null) return this.store(path, null);
+    this.pending.add(path);
+    this.resolve(path)
+      .then(
+        (real) => canonicalPath(path, () => real),
+        () => null,
+      )
+      .then((canonical) => {
+        this.pending.delete(path);
+        this.store(path, canonical);
+      });
+  }
+
+  private store(path: string, canonical: string | null) {
+    this.known.delete(path);
+    this.known.set(path, { canonical, at: this.now() });
+    if (this.known.size > this.max) this.known.delete(this.known.keys().next().value as string);
+  }
+}
+
+const grokCanon = new BackgroundCanon();
+
+// Registry rows (session, pid, opened) last found not to be Grok's, per evidence cache, with the process start that
+// was rejected (null: Windows said no such process). Such a row stays hidden while its evidence is refreshed, and
+// while a lookup for that same process can't name its image, so it doesn't flash back.
+const grokMismatched = new WeakMap<ProcessEvidence, Map<string, string | null>>();
+
+export interface GrokPresenceOptions {
+  /** The executable the user configured (AGENT_CONNECTOR_GROK_EXE), if any. PATH is never searched here. */
+  configured?: () => string | undefined;
+  /** Where the configured executable's and images' canonical paths are resolved. */
+  canon?: BackgroundCanon;
+}
+
+/**
+ * Grok CLI's open sessions, for the session list (presence): never waits for a lookup and never touches the file
+ * system beyond the registry. Grok's registry keeps a row after a crash, and Windows reuses pids, so a row is dropped
+ * once its process is known to be gone (or Windows won't say for that pid: another user's), to have started after the
+ * session opened, or to be another program. A new or changed row not known yet is shown and checked in the
+ * background; one already found not to be Grok's stays hidden until fresh evidence says otherwise. The image counts as
+ * Grok's when it's named grok(.exe) or is the configured executable (AGENT_CONNECTOR_GROK_EXE, compared by canonical
+ * path, resolved in the background). Messaging eligibility is stricter (src/messaging/integrations/grok.ts).
+ */
+export function grokSessionsPresent(
+  evidence: ProcessEvidence = processEvidence,
+  home = config.grokHome,
+  { configured = () => process.env.AGENT_CONNECTOR_GROK_EXE || undefined, canon = grokCanon }: GrokPresenceOptions = {},
+): Set<string> {
+  const open = new Set<string>();
+  const unknown: number[] = [];
+  const before = grokMismatched.get(evidence);
+  const mismatched = new Map<string, string | null>();
+  // true or false, or undefined while the comparison can't be made yet.
+  const grokImage = (path: string): boolean | undefined => {
+    if (/^grok(\.exe)?$/i.test(win32.basename(path))) return true;
+    const exe = configured();
+    if (!exe) return false;
+    const want = canon.get(exe);
+    if (want === null) return false;
+    const have = canon.get(path);
+    return want === undefined || have === undefined ? undefined : have === want;
+  };
+  for (const row of grokActiveEntries(home)) {
+    const key = JSON.stringify([row.sessionId, row.pid, row.opened ?? null]);
+    const e = evidence.peek(row.pid);
+    if (e === undefined) unknown.push(row.pid);
+    const rejected = before?.has(key);
+    let hide: { start: string | null } | undefined;
+    if (e?.kind === "none") hide = { start: null };
+    else if (e?.kind === "start") {
+      // The pid's process is newer than the session (a second's grace: presence errs toward showing a session).
+      if (row.opened !== undefined && fileTimeMs(e.start) > row.opened + 1000) hide = { start: e.start };
+      else {
+        const image = e.path === null ? undefined : grokImage(e.path);
+        // An image that can't be named or compared now doesn't clear an earlier rejection of this same process.
+        if (image === false || (image === undefined && rejected && before?.get(key) === e.start)) hide = { start: e.start };
+      }
+    } else if (rejected) hide = { start: before?.get(key) ?? null }; // can't tell now: keep the last answer
+    if (hide) {
+      mismatched.set(key, hide.start);
+      continue;
+    }
+    open.add(row.sessionId);
+  }
+  grokMismatched.set(evidence, mismatched);
+  if (unknown.length) void evidence.get(unknown);
+  return open;
 }
 
 export interface ClaudeProcess {
