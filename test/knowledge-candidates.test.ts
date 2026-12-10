@@ -403,3 +403,44 @@ test("owner candidate pages hold 50 rows and continue from a cursor", windows, (
   );
   assert.equal(second.next, null);
 });
+
+test("a reading unit receives current unverified observations on the exact revision, recomputed on every read", windows, (t) => {
+  const f = setup(t);
+  const item = f.submit(BODY);
+  const digest = sha(BODY);
+  const proposer = f.authorize();
+  const reader = f.authorize(["search", "read"]);
+  const read = (g = reader) => f.store.read(g, item, digest, randomUUID(), live);
+  assert.deepEqual(read()?.observations, []);
+  const late = f.store.propose(proposer, { revision: item, digest, start: 10, end: 20 }, randomUUID(), live)!;
+  const early = f.store.propose(proposer, { revision: item, digest, start: 0, end: 9 }, randomUUID(), live)!;
+  const expected = (c: typeof early, start: number, end: number) => ({
+    id: c.candidate.id,
+    kind: "observation",
+    status: "candidate",
+    verification: "unverified",
+    start,
+    end,
+  });
+  // Span references only: the reader already holds the quote, and no author or free text is disclosed.
+  assert.deepEqual(read()?.observations, [expected(early, 0, 9), expected(late, 10, 20)]);
+  assert.equal(read()?.source.quote, BODY);
+  f.curation.dismissCandidate({ enrollment: f.enrollment, id: late.candidate.id });
+  assert.deepEqual(read()?.observations, [expected(early, 0, 9)]);
+  // Another receiving audience sees none of this audience's observations.
+  const other = randomUUID();
+  const moved = f.store.configure(f.enrollment, { name: "Task evidence", audience: other, includeNew: true }, f.store.view(f.enrollment).collection!.id);
+  f.store.classify(f.enrollment, moved.collection!.id, [item], true);
+  assert.deepEqual(read(f.authorize(["search", "read"], other))?.observations, []);
+});
+
+test("an observation on a deleted revision is never returned to a reader", windows, (t) => {
+  const f = setup(t);
+  const keep = f.submit("A second shared record keeps the collection readable.");
+  const item = f.submit(BODY);
+  f.store.propose(f.authorize(), { revision: item, digest: sha(BODY), start: 0, end: 9 }, randomUUID(), live);
+  f.curation.change({ action: "delete", enrollment: f.enrollment, item, predecessor: item, id: item });
+  const reader = f.authorize(["search", "read"]);
+  assert.equal(f.store.read(reader, item, sha(BODY), randomUUID(), live), null);
+  assert.deepEqual(f.store.read(reader, keep, sha("A second shared record keeps the collection readable."), randomUUID(), live)?.observations, []);
+});

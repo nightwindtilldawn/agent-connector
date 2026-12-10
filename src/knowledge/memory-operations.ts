@@ -35,7 +35,9 @@ export const memorySearch: MemoryOperation = Object.freeze<MemoryOperation>({
 export const memoryGetSource: MemoryOperation = Object.freeze<MemoryOperation>({
   name: "memory_get_source",
   operation: "read",
-  description: "Retrieve the authorized, current evidence revision identified by a search handle.",
+  description:
+    "Retrieve the authorized, current evidence revision identified by a search handle, with any unverified observations " +
+    "agent tasks filed on it. Observation start and end count Unicode code points in the quote (end exclusive).",
   inputSchema: {
     type: "object",
     properties: { revision: { type: "string" }, digest: { type: "string" } },
