@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Grok CLI can list eligible sessions and send one-way messages through its opt-in HTTPS relay. Reply-required sends are refused before they use the message allowance.
+
 - Added opt-in task-scoped Claude reads to the normal Windows workbench. The owner chooses the project collection and authorizes each task. Standard startup keeps memory reads disabled. [Workbench rollout](experiments/claude-qualification/subscription-profile.md#normal-workbench)
 
 - Added synthetic checks for a subscription-compatible Claude read launch and for relay retries after owner withdrawal. [Subscription qualification](experiments/claude-qualification/subscription-profile.md)
@@ -150,8 +152,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
   agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The
   participation experiment becomes the basis for conformance tests. The engine stays authoritative.
-
-- Grok CLI one-way sending through the shared M4 tools, pending live checks for delivery, reply refusal before budget reservation, and duplicate prevention on retry.
 
 - **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
   the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area

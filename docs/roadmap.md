@@ -35,7 +35,7 @@ versioned events and the audit log.
 
 The milestone table records the implementation and release history. [Stage 7 milestones](stage-7-design.md#11-milestones)
 
-**Grok CLI as a sender:** the whoami-only foundation is merged (PR #37); sending waits for its sender phase.
+**Grok CLI as a sender:** the identity foundation shipped in v0.5.0. One-way sending passed the three live sender checks on the development branch.
 [grok-cli-integration.md](grok-cli-integration.md). Sender qualification is separate from the released Stage 7 scope.
 
 ## Stage 8: shared memory and Dreaming

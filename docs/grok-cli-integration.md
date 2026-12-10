@@ -2,9 +2,25 @@
 
 **Release status, 4 December 2026.** The whoami-only foundation shipped in **v0.5.0** (PR #37, `21b37a5`, from
 `codex/grok-foundation`). Stage 7 milestone 4's messaging tools shipped in the same release (PR #39, `d2418c2`), with
-default-deny tool authorization: Grok declares only `whoami`, so it can't send yet. The **sender phase** (Grok
-declares the messaging tools and passes its three live checks, §11) is the remaining work. Section 11 is the
-implementation and acceptance record; earlier sections keep the design and the original live TUI evidence.
+default-deny tool authorization. That release exposed only `whoami` for Grok.
+
+**Unreleased sender candidate.** Grok CLI now declares `whoami`, `list_sessions` and `send_message`.
+The supervised HTTPS relay discovers these tools from the engine. The project's ordinary messaging grants,
+first-contact policy, budgets and revocations apply. Grok has no return channel.
+
+**Live Windows qualification on the sender code at `fcb402b`.** In a disposable project using Grok CLI
+1.0.106 and Claude Code 2.1.341, a one-way message reached Claude and its journal entry became
+`observed`. The incoming Claude transcript contained the same message ID and marker, and Claude echoed the marker.
+In a second trial the engine refused a reply-required send before reserving any exchange allowance or
+calling the delivery adapter. The recipient transcript had no matching marker. For a permitted send, a
+test observer discarded the first queued response from the engine. The relay retried and received the
+same message ID. The observer counted one reservation and one dispatch, the exchange used one unit,
+and Claude received the marker once. A fresh MCP call from Grok starts a separate logical send.
+
+Both trials used ordinary foreground sessions, a disposable TLS issuer and disabled first-contact approval
+in the isolated test policy. Grok workers and the default first-contact approval prompt were outside this
+live run. One early call returned a temporary discovery refusal before the engine indexed the session.
+It produced no journaled send. The trial proceeded after discovery completed.
 
 ## 1. Objective and scope
 
@@ -345,7 +361,7 @@ exposed list), then verify with disposable sessions:
 The full regression run on Windows passed Biome, both TypeScript checks and all 239 tests, with zero skipped. Two fresh TLS-configured TUIs appeared concurrently in the Grok registry and isolated ledger. Both native MCP tool results on the rebased TLS foundation matched the full session ID, workspace and distinct Git project for their respective registry and ledger rows. Each reported routing trust. The engine logged both bindings. The test configurations, bearer and TLS private keys were removed and the isolated listeners stopped.
 
 The ordinary two-TUI binding check passed on the foundation reviewed at `592d996`. The foundation subsequently
-merged in PR #37. The three sender checks above remain open.
+merged in PR #37. The live sender results at the top of this document complete these three checks on the development branch.
 Keep keys, receipts, session IDs and probe configuration outside the repository.
 
 ## Revision history

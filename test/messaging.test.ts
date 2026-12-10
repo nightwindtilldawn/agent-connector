@@ -29,6 +29,9 @@ import { trustOf, type AgentSessionPrincipal } from "../src/messaging/principal.
 import { Integrations, type AgentIntegration } from "../src/messaging/integration.ts";
 import { Messenger } from "../src/messaging/messenger.ts";
 import { AgentTools, whoamiTool } from "../src/messaging/agent-tools.ts";
+import { getRepliesTool, listSessionsTool, sendMessageTool } from "../src/messaging/messaging-tools.ts";
+import { DEFAULT_POLICY } from "../src/messaging/policy.ts";
+import { SessionView } from "../src/messaging/session-view.ts";
 import { handleAgentApi } from "../src/messaging/agent-api.ts";
 import { ensureAgentKey, keyMatches, rotateAgentKey } from "../src/messaging/agent-key.ts";
 import { claudeDelivery, claudeIdentity, claudeIntegration, claudeSessions } from "../src/messaging/integrations/claude.ts";
@@ -954,13 +957,13 @@ function startAgentApi(
   integrations: Integrations,
   grants: Grants,
   dataDir: string,
-  opts: { tools?: AgentTools; access?: AgentAccess; bindLimiter?: BindLimiter } = {},
+  opts: { tools?: AgentTools; access?: AgentAccess; bindLimiter?: BindLimiter; projects?: Projects; dropQueuedResponse?: () => boolean } = {},
 ) {
   const tools = opts.tools ?? new AgentTools().register(whoamiTool);
   const ledger = openDb(":memory:");
   const access = opts.access ?? new AgentAccess(ledger);
   const bindLimiter = opts.bindLimiter ?? new BindLimiter();
-  const projects = new Projects(ledger);
+  const projects = opts.projects ?? new Projects(ledger);
   const messenger = new Messenger(ledger, integrations, { projects, access });
   const key = ensureAgentKey(dataDir);
   const readBody = (req: IncomingMessage) =>
@@ -970,6 +973,10 @@ function startAgentApi(
       req.on("end", () => resolve(s ? JSON.parse(s) : {}));
     });
   const json = (res: ServerResponse, status: number, body: unknown) => {
+    if ((body as { result?: { state?: string } })?.result?.state === "queued" && opts.dropQueuedResponse?.()) {
+      res.destroy();
+      return;
+    }
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   };
@@ -1065,7 +1072,7 @@ test("shipped declarations keep tool permissions independent of reply channels",
     const messaging = ["whoami", "list_sessions", "send_message", "get_replies"];
     assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, messaging);
     assert.deepEqual(codexIntegration(db).tools, messaging);
-    assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami"]);
+    assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami", "list_sessions", "send_message"]);
     const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
     const { toolAllowed } = await import("../src/messaging/integration.ts");
     const channel = new ClaudeChannel(join(root, "delivery-only"));
@@ -1576,14 +1583,28 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
   t.after(() => db.close());
   const ca = await setupGrokTls(t, dir);
   let access = new AgentAccess(db);
-  const tools = new AgentTools().register(whoamiTool).register({
-    ...whoamiTool,
-    name: "send_message",
-    run: async () => {
-      throw Error("Forbidden tool executed");
+  const projects = new Projects(db);
+  assert.ok(projects.register(dirs[0]).ok);
+  const recipient = { agent: "receiver", sessionId: "r1", title: null, workspace: dirs[0] };
+  const deliveries: string[] = [];
+  integrations.register({
+    id: recipient.agent,
+    sessions: { eligibility: () => ({ ok: true, session: recipient }), list: () => [recipient] },
+    delivery: {
+      availability: () => ({ ok: true, needsWake: false }),
+      async dispatch(_session, message) {
+        deliveries.push(message.id);
+        return { state: "queued", receipt: message.id };
+      },
+      observe: () => "pending",
     },
   });
-  let api = await startAgentApi(integrations, grants, dir, { access, tools });
+  const policy = () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: false });
+  const messenger = new Messenger(db, integrations, { projects, access, policy });
+  const deps = { messenger, integrations, policy, view: new SessionView(integrations, projects, access) };
+  const tools = new AgentTools().register(whoamiTool).register(listSessionsTool(deps)).register(sendMessageTool(deps)).register(getRepliesTool(deps));
+  let dropped = 0;
+  let api = await startAgentApi(integrations, grants, dir, { access, tools, projects, dropQueuedResponse: () => dropped++ === 0 });
   async function control(action: string, subject: { session?: string; integration?: string }) {
     let status = 0;
     await handleMessagingWorkbench({} as IncomingMessage, {} as ServerResponse, "/api/v1/messaging/access", "POST", {
@@ -1600,10 +1621,10 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
   const direct = new RelayClient({ client: "grok" }, { AGENT_CONNECTOR_DATA: dir });
   assert.deepEqual(
     (await direct.listTools()).map((t) => t.name),
-    ["whoami"],
+    ["whoami", "list_sessions", "send_message"],
   );
   assert.equal((await direct.call("whoami", {}, { grokSessionId: a })).ok, true);
-  assert.deepEqual(await direct.call("send_message", {}, { grokSessionId: a }), { ok: false, result: "Tool is unavailable for this integration." });
+  assert.deepEqual(await direct.call("get_replies", {}, { grokSessionId: a }), { ok: false, result: "Tool is unavailable for this integration." });
 
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
@@ -1615,7 +1636,7 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
   const relay = superviseRelay(dir, relayPort);
   const key = () => readSecret(grokKeyFile(dir))!;
   const initial = key();
-  async function call(id: string, token = key(), name = "whoami") {
+  async function call(id: string, token = key(), name = "whoami", args: Record<string, unknown> = {}) {
     const r = await new Promise<{ status: number; body: string }>((resolve, reject) => {
       const req = request(
         `https://127.0.0.1:${relayPort}/mcp/grok`,
@@ -1636,7 +1657,7 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
         },
       );
       req.on("error", reject);
-      req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {}, _meta: { grokSessionId: b } } }));
+      req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { grokSessionId: b } } }));
     });
     if (r.status !== 200) return { status: r.status };
     const result = JSON.parse(r.body).result;
@@ -1665,7 +1686,22 @@ test("Grok HTTP calls isolate runtime identities, rebind after grant loss, and r
       assert.equal(status, 403);
     }
     await assert.rejects(fetch(url), /fetch failed/);
-    assert.equal((await call(a, initial, "send_message")).principal, null);
+    assert.equal((await call(a, initial, "get_replies")).principal, null);
+    const listing = await call(a, initial, "list_sessions");
+    assert.ok(listing.principal.sessions.some((s: { id: string; canReceive: boolean }) => s.id === "receiver:r1" && s.canReceive));
+    const message = { to: "receiver:r1", text: "Generated sender check" };
+    const denied = (await call(a, initial, "send_message", { ...message, require_reply: true })).principal;
+    assert.match(denied.reason, /reply was requested.*can't receive/);
+    assert.equal(messenger.exchanges.get(denied.id), undefined);
+    assert.equal(deliveries.length, 0);
+    const sent = (await call(a, initial, "send_message", message)).principal;
+    assert.equal(sent.state, "queued");
+    assert.equal(dropped, 2, "the relay retried after losing the first queued response");
+    assert.deepEqual(deliveries, [sent.id]);
+    assert.equal(messenger.exchanges.get(sent.id)?.used, 1);
+    const author = messenger.journal.get(sent.id)?.from;
+    assert.ok(author?.kind === "agent-session");
+    assert.equal(author.sessionId, a);
     const pathStatus = await new Promise((resolve) =>
       request(new URL("/api/v1/agent/tools", url), { ca }, (res) => {
         res.resume();
