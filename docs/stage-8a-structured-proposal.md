@@ -1,5 +1,7 @@
 # Stage 8A · Synthetic structured proposal
 
+The product version of this store, with owner review, is described in [Observation candidates](stage-8a-observation-candidates.md).
+
 This experiment starts after a coordinator has determined the session unit and its current workspace. It exercises proposal handling against the pinned-source read in a fresh in-memory ledger. It has no registered tool, live grant issuer, production storage or access to the owner's project knowledge.
 
 A candidate is one observation referring to a nonempty span of an owner-pinned source. The input identifies the revision, digest, request ID and half-open offsets measured in Unicode code points. The fixture permits up to 256 code points and rejects additional fields and free text. It checks the current unit, explicit proposal grant, audience, project placement, enrollment, revision, digest and expiry. The response contains an opaque candidate ID and candidate status.

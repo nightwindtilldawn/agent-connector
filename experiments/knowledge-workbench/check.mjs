@@ -27,13 +27,22 @@ mkdirSync(project);
 new Projects(db).register(project);
 const engine = new Engine(db, []);
 // Isolated UI fixture. The ordinary engine has no qualified launch adapter.
-const pilotPreview = process.argv.includes("--claude-pilot");
+const observationsPreview = process.argv.includes("--claude-observations");
+const pilotPreview = process.argv.includes("--claude-pilot") || observationsPreview;
 const { ClaudeReadPilot } = await import("../../src/knowledge/claude-read-pilot.ts");
 const { ClaudeTaskReads } = await import("../../src/knowledge/task-reads.ts");
-const pilot = pilotPreview ? new ClaudeReadPilot(db, new ClaudeTaskReads(db), "a".repeat(64), async task => {
+const reads = pilotPreview ? new ClaudeTaskReads(db) : undefined;
+const pilot = pilotPreview ? new ClaudeReadPilot(db, reads, "a".repeat(64), async task => {
   task.ready(randomUUID(), () => true);
+  if (observationsPreview) {
+    // Stands in for the model: cite the first word of the first shared match. Only a task the owner opted in can propose.
+    const caller = { unit: task.unit, audience: task.audience, profile: task.profile };
+    const hit = reads.search(caller, "synthetic", randomUUID(), () => true)?.matches[0];
+    const filed = hit && reads.propose(caller, { revision: hit.revision, digest: hit.digest, start: 0, end: 7 }, randomUUID(), () => true);
+    return filed ? "Synthetic observation filed." : "Synthetic task had no observation authority.";
+  }
   return "Synthetic workbench task finished.";
-}) : undefined;
+}, undefined, undefined, observationsPreview) : undefined;
 const server = startServer({
   claudeReadPilot: pilot,
   db,
@@ -60,7 +69,7 @@ try {
   const child = spawn(electron, ["experiments/knowledge-workbench/window.cjs"], {
     stdio: "inherit",
     windowsHide: true,
-    env: { ...process.env, KNOWLEDGE_PREVIEW_URL: origin + "/#pair=" + code, KNOWLEDGE_PREVIEW_PROFILE: join(dir, "profile"), KNOWLEDGE_PILOT_PREVIEW: String(pilotPreview) },
+    env: { ...process.env, KNOWLEDGE_PREVIEW_URL: origin + "/#pair=" + code, KNOWLEDGE_PREVIEW_PROFILE: join(dir, "profile"), KNOWLEDGE_PILOT_PREVIEW: String(pilotPreview), KNOWLEDGE_OBSERVATIONS_PREVIEW: String(observationsPreview) },
   });
   const killed = setTimeout(() => child.kill(), 45000);
   const result = await new Promise((r) => child.on("close", r));

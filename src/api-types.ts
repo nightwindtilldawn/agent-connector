@@ -17,6 +17,8 @@ export type ClaudeTaskView =
       epoch: string | null;
       collection: { id: string; name: string; audience: string; includeNew: boolean; classified: string[] } | null;
       active: { unit: string; enrollment: string } | null;
+      /** Whether this engine's launch profile offers the unverified observation tool. */
+      observations: boolean;
     };
 
 export interface KnowledgePage {
@@ -37,6 +39,31 @@ export interface ProjectEvidence {
 
 export interface EvidencePage {
   rows: ProjectEvidence[];
+  next: string | null;
+}
+
+/** An agent's unverified observation. It stores references only; the excerpt is read from the cited revision. */
+export interface KnowledgeCandidate {
+  id: string;
+  kind: "observation";
+  status: "candidate" | "dismissed";
+  /** The opaque task unit that proposed it. */
+  author: string;
+  item: string;
+  revision: string;
+  /** Null once the owner deleted the cited text. */
+  digest: string | null;
+  start: number;
+  end: number;
+  proposedAt: number;
+  /** Null once the cited text was deleted or no longer matches the digest. */
+  excerpt: string | null;
+  /** The cited revision is still the item's latest revision. */
+  current: boolean;
+}
+
+export interface CandidatePage {
+  rows: KnowledgeCandidate[];
   next: string | null;
 }
 

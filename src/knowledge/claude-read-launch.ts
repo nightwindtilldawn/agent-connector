@@ -13,6 +13,8 @@ export const readRelay = fileURLToPath(new URL("../relay/relay.ts", import.meta.
 export const readRelayArgs = Object.freeze(["--client", "claude-memory", "--session-env", "CLAUDE_CODE_SESSION_ID"]);
 export const readServer = "connector-memory";
 export const nativeReadTools = Object.freeze(["memory_search", "memory_get_source"].map((name) => `mcp__${readServer}__${name}`));
+/** Generated qualification only: the read tools plus unverified observations. */
+export const nativeObserveTools = Object.freeze([...nativeReadTools, `mcp__${readServer}__memory_propose`]);
 
 export async function pinnedClaudeExecutable(): Promise<string> {
   if (process.platform !== "win32") throw Error("Claude memory launcher requires Windows qualification.");
@@ -30,7 +32,8 @@ export function restrictedReadSettings() {
   };
 }
 
-export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?: string): string[] {
+export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?: string, tools: readonly string[] = nativeReadTools): string[] {
+  if (tools !== nativeReadTools && tools !== nativeObserveTools) throw Error("Unqualified memory tool set.");
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(sessionId)) throw Error("Invalid launcher session ID.");
   return [
     ...(settingsFile ? ["--system-prompt-snapshot", "off", "--settings", settingsFile] : ["--bare"]),
@@ -45,7 +48,7 @@ export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?
     "--tools",
     "",
     "--allowedTools",
-    ...nativeReadTools,
+    ...tools,
     "--disallowedTools",
     "ListMcpResourcesTool",
     "ReadMcpResourceTool",
@@ -57,7 +60,9 @@ export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?
     "--model",
     CLAUDE_READ_MODEL,
     "--system-prompt",
-    "Complete one task using the authorized project memory search and source tools.",
+    tools === nativeObserveTools
+      ? "Complete one task using the authorized project memory search, source and observation tools."
+      : "Complete one task using the authorized project memory search and source tools.",
     "--max-turns",
     "6",
     "--input-format",

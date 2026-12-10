@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { EvidencePage, KnowledgeRevision, KnowledgePage } from "../api-types.ts";
+import type { CandidatePage, EvidencePage, KnowledgeCandidate, KnowledgeRevision, KnowledgePage } from "../api-types.ts";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
 import { EnrollmentError, type KnowledgeEnrollment } from "./enrollment.ts";
@@ -83,6 +83,78 @@ export class OwnerCuration {
     }
   }
 
+  /** Agent observations for the enrolled project, newest first. Excerpts are resolved from the cited revision at read time. */
+  candidates(enrollment: string, before?: string | null): CandidatePage {
+    if (!uuid(enrollment) || (before != null && !uuid(before))) throw unavailable();
+    this.db.exec("BEGIN");
+    try {
+      // Eligibility is read in the same snapshot as the rows, so a withdrawal committed elsewhere cannot slip between them.
+      if (!this.enrollment.permits(enrollment)) throw unavailable();
+      let position: number | null = null;
+      if (before) {
+        const anchor = this.db.prepare("SELECT rowid AS position FROM knowledge_candidates WHERE enrollment=? AND id=?").get(enrollment, before);
+        if (!anchor) throw new EnrollmentError("This page changed. Return to the latest page.");
+        position = Number(anchor.position);
+      }
+      const found = this.db
+        .prepare(
+          `SELECT c.id,c.status,c.author_unit AS author,c.item,c.revision,c.digest,c.span_start AS start,c.span_end AS end,c.proposed_at AS proposedAt,
+            r.body,r.digest AS citedDigest,
+            EXISTS(SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=c.enrollment AND n.predecessor=c.revision) AS superseded
+          FROM knowledge_candidates c LEFT JOIN knowledge_revisions r ON r.id=c.revision AND r.enrollment=c.enrollment
+          WHERE c.enrollment=? AND (? IS NULL OR c.rowid < ?) ORDER BY c.rowid DESC LIMIT 51`,
+        )
+        .all(enrollment, position, position);
+      const more = found.length > 50;
+      if (more) found.pop();
+      const rows = found.map((c): KnowledgeCandidate => {
+        const [start, end] = [Number(c.start), Number(c.end)];
+        const digest = typeof c.digest === "string" ? c.digest : null;
+        const excerpt = digest && typeof c.body === "string" && c.citedDigest === digest ? Array.from(c.body).slice(start, end).join("") : null;
+        return {
+          id: String(c.id),
+          kind: "observation",
+          status: c.status === "dismissed" ? "dismissed" : "candidate",
+          author: String(c.author),
+          item: String(c.item),
+          revision: String(c.revision),
+          digest,
+          start,
+          end,
+          proposedAt: Number(c.proposedAt),
+          excerpt,
+          current: excerpt !== null && !c.superseded,
+        };
+      });
+      this.db.exec("COMMIT");
+      return { rows, next: more ? rows[rows.length - 1].id : null };
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  /** The owner sets an observation aside. It stays listed as dismissed; no verification state changes. */
+  dismissCandidate(request: unknown): void {
+    if (!request || typeof request !== "object") throw unavailable();
+    const { enrollment, id } = request as Record<string, unknown>;
+    if (!uuid(enrollment) || !uuid(id)) throw unavailable();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.enrollment.permits(enrollment)) throw unavailable();
+      const found = this.db.prepare("SELECT status FROM knowledge_candidates WHERE id=? AND enrollment=?").get(id, enrollment);
+      if (!found) throw unavailable();
+      if (found.status !== "dismissed") {
+        this.db.prepare("UPDATE knowledge_candidates SET status='dismissed' WHERE id=?").run(id);
+        this.audit.record({ kind: "user" }, "knowledge-dismiss", id, "dismissed");
+      }
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
   change(request: unknown): { sharedSourceChanged: boolean } {
     if (!request || typeof request !== "object") throw unavailable();
     const { action, enrollment, item, id, predecessor, body, grounds, intakeCollection, expectedCollection } = request as Record<string, unknown>;
@@ -99,6 +171,8 @@ export class OwnerCuration {
         if (!current || current.id !== predecessor) throw unavailable();
         if (current.body !== null) {
           this.db.prepare("UPDATE knowledge_revisions SET body=NULL, grounds=NULL, digest=NULL WHERE enrollment=? AND item=?").run(enrollment, item);
+          // Observations keep their references but not the deleted text's digest.
+          this.db.prepare("UPDATE knowledge_candidates SET digest=NULL WHERE enrollment=? AND item=?").run(enrollment, item);
           sharedSourceChanged = !!this.db.prepare("DELETE FROM knowledge_read_items WHERE enrollment=? AND item=?").run(enrollment, item).changes;
           this.audit.record({ kind: "user" }, "knowledge-delete", item, "deleted");
         }

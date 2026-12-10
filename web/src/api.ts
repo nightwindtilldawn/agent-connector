@@ -238,8 +238,14 @@ export const api = {
     return get<import("../../src/api-types.ts").ClaudeTaskView>("/api/v1/knowledge/claude-task?" + query, signal);
   },
   changeClaudeTask: (body: Record<string, unknown>) => post<{ ok: true }>("/api/v1/knowledge/claude-task", body),
-  runClaudeTask: (body: { enrollment: string; collection: string; epoch: string; prompt: string }, signal: AbortSignal) =>
+  runClaudeTask: (body: { enrollment: string; collection: string; epoch: string; prompt: string; observe?: boolean }, signal: AbortSignal) =>
     post<{ answer: string }>("/api/v1/knowledge/claude-task", { action: "run", ...body }, signal),
+  knowledgeCandidates: (enrollment: string, before: string | null, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").CandidatePage>(
+      "/api/v1/knowledge/candidates?" + new URLSearchParams({ enrollment, ...(before && { before }) }),
+      signal,
+    ),
+  dismissCandidate: (enrollment: string, id: string) => post<{ ok: true }>("/api/v1/knowledge/candidates", { action: "dismiss", enrollment, id }),
   searchKnowledge: (enrollment: string, query: string, before: string | null, signal: AbortSignal) =>
     post<import("../../src/api-types.ts").EvidencePage>("/api/v1/knowledge/search", { enrollment, query, before }, signal),
   knowledgeRecords: (enrollment: string, item?: string, before?: string) =>

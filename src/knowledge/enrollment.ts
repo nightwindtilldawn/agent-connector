@@ -92,6 +92,7 @@ export class KnowledgeEnrollment {
         if (!this.db.prepare("SELECT 1 FROM knowledge_enrollments WHERE id = ? AND withdrawn_at IS NOT NULL").get(id))
           throw new EnrollmentError("Select a withdrawn enrollment.");
         const erased = this.db.prepare("UPDATE knowledge_revisions SET body=NULL, grounds=NULL, digest=NULL WHERE enrollment=? AND body IS NOT NULL").run(id);
+        this.db.prepare("UPDATE knowledge_candidates SET digest=NULL WHERE enrollment=?").run(id);
         this.db.prepare("UPDATE knowledge_enrollments SET display_label=NULL WHERE id=?").run(id);
         if (erased.changes) this.audit.record({ kind: "user" }, "knowledge-erase", id, "deleted");
       } else if (action === "withdraw") {

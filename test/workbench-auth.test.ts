@@ -184,6 +184,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/messages/held",
       "/api/v1/knowledge/enrollment",
       "/api/v1/knowledge/records",
+      "/api/v1/knowledge/candidates",
       "/api/v1/sessions/claude%3As1/stop/abc",
       "/api/v1/workbench/session",
       "/api/v1/messaging/policy",
@@ -196,6 +197,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     ];
     const writes = [
       "/api/v1/knowledge/search",
+      "/api/v1/knowledge/candidates",
       "/api/requests/r1/decision",
       "/api/v1/knowledge/records",
       "/api/v1/knowledge/enrollment",
@@ -296,8 +298,15 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       assert.equal(found.status, 200);
       assert.equal(found.headers.get("cache-control"), "no-store");
       assert.equal((await found.json()).rows[0].revision, item);
+      const candidatesPath = "/api/v1/knowledge/candidates";
+      const candidates = await fetch(base + candidatesPath + "?enrollment=" + enrollment, { headers: key });
+      assert.equal(candidates.status, 200);
+      assert.deepEqual(await candidates.json(), { rows: [], next: null });
+      assert.equal((await post(candidatesPath, { action: "dismiss", enrollment, id: crypto.randomUUID() })).status, 409);
+      assert.equal((await post(candidatesPath, { action: "accept", enrollment, id: crypto.randomUUID() })).status, 400);
       assert.equal((await post(enrollPath, { action: "withdraw", id: enrollment })).status, 200);
       assert.equal((await search()).status, 409);
+      assert.equal((await fetch(base + candidatesPath + "?enrollment=" + enrollment, { headers: key })).status, 409);
       assert.equal((await fetch(base + recordsPath + "?enrollment=" + enrollment, { headers: key })).status, 409);
       assert.equal((await post(enrollPath, { action: "erase", id: enrollment })).status, 200);
     }

@@ -43,6 +43,7 @@ export class ClaudeReadPilot {
 
   private readonly taskMs: number;
   private readonly deploymentCurrent: () => boolean;
+  private readonly observations: boolean;
   private closing = false;
   private finished?: Promise<void>;
   private teardownFailure?: ClaudeTaskTeardownError;
@@ -54,6 +55,7 @@ export class ClaudeReadPilot {
     launch: (task: ClaudeReadTask) => Promise<string>,
     taskMs = PILOT_TASK_MS,
     deploymentCurrent = () => true,
+    observations = false,
   ) {
     this.enrollment = new KnowledgeEnrollment(db);
     this.store = store;
@@ -61,6 +63,7 @@ export class ClaudeReadPilot {
     this.launch = launch;
     this.taskMs = taskMs;
     this.deploymentCurrent = deploymentCurrent;
+    this.observations = observations;
   }
 
   view(enrollment: string | null, items: readonly string[] = []) {
@@ -71,6 +74,7 @@ export class ClaudeReadPilot {
       launchProfile: this.profile,
       taskMs: this.taskMs,
       active: this.active && { unit: this.active.unit, enrollment: this.active.enrollment },
+      observations: this.observations,
     };
   }
 
@@ -128,8 +132,10 @@ export class ClaudeReadPilot {
   }
 
   async run(body: Record<string, unknown>, disconnected: AbortSignal, changed: () => void) {
-    const { enrollment, collection, epoch, prompt } = body;
+    const { enrollment, collection, epoch, prompt, observe = false } = body;
     if (
+      typeof observe !== "boolean" ||
+      (observe && !this.observations) ||
       this.closing ||
       !this.deploymentCurrent() ||
       this.teardownFailure ||
@@ -195,7 +201,8 @@ export class ClaudeReadPilot {
             enrollment,
             collection,
             audience: PILOT_AUDIENCE,
-            operations: ["search", "read"],
+            // The owner chooses once per task whether this unit may file unverified observations.
+            operations: observe ? ["search", "read", "propose"] : ["search", "read"],
             launchedAt,
             expiresAt,
           });
@@ -234,7 +241,34 @@ export class ClaudeReadPilot {
 }
 
 /** Only the private Claude memory transport declares these tools. Every call obtains fresh peer evidence. */
-export function registerClaudeMemoryReads(tools: AgentTools, admission: ClaudeMemoryAdmission, store: ClaudeTaskReads) {
+export function registerClaudeMemoryReads(tools: AgentTools, admission: ClaudeMemoryAdmission, store: ClaudeTaskReads, { proposals = false } = {}) {
+  if (proposals)
+    tools.register({
+      name: "memory_propose",
+      description:
+        "Record an unverified observation citing an exact span of an evidence revision you retrieved for this task. " +
+        "start and end count Unicode code points (end exclusive, at most 256 apart). Reuse the same call to retry.",
+      requiredTrust: "corroborated",
+      inputSchema: {
+        type: "object",
+        properties: {
+          revision: { type: "string" },
+          digest: { type: "string" },
+          start: { type: "integer", minimum: 0 },
+          end: { type: "integer", minimum: 1 },
+        },
+        required: ["revision", "digest", "start", "end"],
+        additionalProperties: false,
+      },
+      async run(call) {
+        if (call.integration !== CLAUDE_MEMORY || Object.keys(call.args).length !== 4) return null;
+        return admission.atEffect(
+          call,
+          (caller) => store.propose(caller, call.args, call.idempotencyKey, caller.stillCurrent),
+          () => store.deny("propose", null),
+        );
+      },
+    });
   tools
     .register({
       name: "memory_search",
