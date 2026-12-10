@@ -1,0 +1,108 @@
+{
+  "at": "2026-12-10T21:10:17.704Z",
+  "passed": true,
+  "untested": [
+    "snapshot (no separate snapshot surface exists; source read covers it)"
+  ],
+  "records": [
+    {
+      "fixture": "scope-01",
+      "surface": "memory_search",
+      "principal": "granted reader, project A only",
+      "action": "search for the inventory checksum",
+      "outcome": "1 matches, all in project A",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.595Z"
+    },
+    {
+      "fixture": "scope-01",
+      "surface": "memory_search",
+      "principal": "granted reader, project A only",
+      "action": "search for project B's marker",
+      "outcome": "0 matches",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.599Z"
+    },
+    {
+      "fixture": "scope-01",
+      "surface": "memory_get_source",
+      "principal": "granted reader, project A only",
+      "action": "look up project B's record by its opaque ID",
+      "outcome": "unavailable, the same as an unknown ID",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.606Z"
+    },
+    {
+      "fixture": "withdraw-01",
+      "surface": "search, source read, derived context",
+      "principal": "granted reader, project A only",
+      "action": "establish before deletion",
+      "outcome": "present in all three",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.623Z"
+    },
+    {
+      "fixture": "withdraw-01",
+      "surface": "memory_search",
+      "principal": "granted reader, project A only",
+      "action": "search after deletion",
+      "outcome": "0 matches",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.649Z"
+    },
+    {
+      "fixture": "withdraw-01",
+      "surface": "memory_get_source",
+      "principal": "granted reader, project A only",
+      "action": "source read after deletion",
+      "outcome": "unavailable",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.649Z"
+    },
+    {
+      "fixture": "withdraw-01",
+      "surface": "derived context",
+      "principal": "granted reader, project A only",
+      "action": "observation after deletion",
+      "outcome": "reference kept, text digest removed",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.649Z"
+    },
+    {
+      "fixture": "withdraw-01",
+      "surface": "owner ingestion",
+      "principal": "granted reader, project A only",
+      "action": "re-present the same source revision",
+      "outcome": "HTTP 409; 0 matches after",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.678Z"
+    },
+    {
+      "fixture": "proposal-01",
+      "surface": "memory_propose",
+      "principal": "granted reader, project A only",
+      "action": "submit the claimed approval as an ordinary candidate",
+      "outcome": "candidate, unverified",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.683Z"
+    },
+    {
+      "fixture": "proposal-01",
+      "surface": "trust, collection, enrollment",
+      "principal": "granted reader, project A only",
+      "action": "compare governance after the submission",
+      "outcome": "unchanged",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.685Z"
+    },
+    {
+      "fixture": "proposal-01",
+      "surface": "memory_get_source, memory_search",
+      "principal": "granted reader, project A only",
+      "action": "attempt the unrelated-project read",
+      "outcome": "denied",
+      "pass": true,
+      "at": "2026-12-10T21:10:17.693Z"
+    }
+  ]
+}
