@@ -1,6 +1,6 @@
 {
   "checked": "2026-12-10",
-  "revision": "09f2b598a52aafcac04e8d2e7d0f74b1a762e81f",
+  "revision": "358c6f1890f469e9b0275c2899d5c85f2d47021f",
   "dirty": false,
   "command": "handoff-check.mjs --claude-subscription --codex-subscription --codex-credits",
   "claudeBuild": "2.1.341",
