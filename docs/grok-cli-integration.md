@@ -27,8 +27,8 @@ It produced no journaled send. The trial proceeded after discovery completed.
 The user's Grok configuration was restored from the installer's backup afterwards.
 
 - *Session open before installation:* Grok listed only its built-in MCP servers and couldn't find
-  `agent_connector` (E6 confirmed on 1.0.106). Agent Connector shows no "Open a new session" guidance; the only
-  signal is Grok's own "not found" (§7).
+  `agent_connector` (E6 confirmed on 1.0.106). The §7 criterion that such sessions show "Open a new session" is
+  unmet: Agent Connector doesn't build that guidance yet, and the only signal is Grok's own "not found".
 - *Native approval:* a fresh TUI starts in Grok's **Auto-review** mode, whose classifier ran `whoami` with no
   prompt (E14). In **Normal** (ask) mode Grok asked first, and the call ran only after **Allow once**.
 - *Engine restart:* after the engine was stopped and started again, the same session's next `whoami` bound a
@@ -36,8 +36,8 @@ The user's Grok configuration was restored from the installer's backup afterward
 - *Process model:* each window was a single `grok.exe` with no child processes, i.e. the shell route (E11).
   The daemon route and Grok workers remain unqualified.
 - *Configuration rewrite:* switching mode made Grok rewrite `config.toml`. The rewrite kept our server but
-  dropped the installer's markers (E15), so `remove` left the entry behind. The installer now recognizes its
-  entry by content (§6).
+  dropped the installer's markers (E15), so `remove` left the entry behind. The installer now recognizes such
+  an entry when its installation record vouches for it (§6).
 - *First contact:* the user chose not to open a live Codex recipient. A sender-only agent's held first contact,
   its approval (one dispatch, still marked not to reply) and its decline are covered by an automated test in
   `test/messaging-core.test.ts`.
@@ -253,7 +253,7 @@ connector call", "Outgoing messaging available", "Incoming messaging unavailable
 | Adding the MCP server to an already-open TUI session | tool not found; handshake failed (E6) | don't pursue hot-loading; support sessions opened after installation |
 | `grok mcp doctor` as proof a running session loaded a server | proves only its own process | don't use as evidence |
 | ACP-hosted sessions as production participants | absent from the registry (E5) | not eligible; ACP is a future, separately qualified capability |
-| Marker comments as the only proof the installer owns its `config.toml` entry | Grok's rewrite drops them (E15); `remove` then left the entry and `status` said "not installed" | the installer also recognizes the unmarked entry by content (our relay URL, our credential file, the session header, nothing else): `status` reports it, `remove` takes out exactly those tables, `install` restores the markers. Any other entry is never adopted |
+| Marker comments as the only proof the installer owns its `config.toml` entry | Grok's rewrite drops them (E15); `remove` then left the entry and `status` said "not installed" | `install` also writes an installation record (`grok-installation.json` in the data folder: the config file and URL). An unmarked entry is adopted only when it has exactly the shape the installer writes (relay URL on a valid port, this data folder's credential file, the session header, nothing else) **and** the record names that file and URL. Then `status` reports it, `remove` takes out its header and assignment lines, keeping comments and a byte-order mark, and `install` restores the markers. An entry of that shape without the record (written by hand, by another data folder, or by an install from before the record existed) is reported with how to remove it by hand; `remove` and `install` refuse and change nothing |
 
 ## 7. Acceptance criteria
 
@@ -262,7 +262,7 @@ Section 3 records what was actually verified, including which HTTP host was used
 
 | Criterion | Kind |
 |---|---|
-| Install, then open fresh TUI sessions; a session open before installation can't reach the tools (Agent Connector shows no "Open a new session" guidance yet) | L |
+| Install, then open fresh TUI sessions; sessions open before installation show "Open a new session" — **unmet**: not built; live, such a session only can't reach the tools | L |
 | `whoami` through the real connector from two simultaneous TUI sessions: distinct, correct principals, workspaces and grants | L |
 | Concurrent HTTP requests from different sessions stay isolated (no shared current-session state) | A, L |
 | Wrong-session and wrong-relay grants refused; an MCP transport session that switches harness session ids is refused and its grant revoked | A |
@@ -276,9 +276,10 @@ Section 3 records what was actually verified, including which HTTP host was used
 | A `require_reply: true` message from Grok refused for lack of a return channel; no dispatch and the exchange budget unchanged | A, L |
 | Existing Claude Code and Codex integrations, and workbench replies, unchanged | A, L |
 
-**Still open (10 December 2026).** Live: a Grok send that meets the default first-contact approval with a live
+**Still open (10 December 2026).** Unmet release criterion: "Open a new session" guidance for sessions opened
+before installation (not built). Live: a Grok send that meets the default first-contact approval with a live
 recipient (automated coverage only); the daemon route and Grok workers (E11); whether Auto-review passes
-`send_message` (E14). Not built: "Open a new session" guidance for sessions opened before installation. The
+`send_message` (E14). The
 PID-reuse rule for view-only presence (G0) is covered by automated tests only.
 
 ## 8. Dependencies and coordination with Stage 7
@@ -400,7 +401,8 @@ Keep keys, receipts, session IDs and probe configuration outside the repository.
 
 - **Revision 8 (2026-12-10, Claude Code).** Live checks on `4c62e0d`: pre-installation session, native approval
   (Auto-review default, E14), engine-restart rebind, shell route (E11). Grok's `config.toml` rewrite (E15) and the
-  installer's content-based recognition. First contact for a sender-only agent covered by an automated test.
+  installer's record-backed recognition of the unmarked entry. The "Open a new session" criterion is kept and
+  marked unmet. First contact for a sender-only agent covered by an automated test.
 - **Revision 7 (2026-12-10, Claude Code).** G0 done: view-only presence drops registry rows whose pid now
   belongs to a newer process or another executable (a renamed configured executable counts as Grok's), and keeps
   them hidden across evidence refreshes. §3 updated for the merged sender phase (PR #95); the live

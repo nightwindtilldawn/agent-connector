@@ -26,43 +26,68 @@ function withoutEmptyServers(config: Record<string, unknown>) {
 /**
  * Grok rewrites config.toml when a setting changes in its UI (Shift+Tab saves the permission mode, for example). The
  * rewrite keeps our server but drops the comment markers around it, as `[mcp_servers.agent_connector]` and
- * `[mcp_servers.agent_connector.headers]` tables. Recognize that entry as ours by its content (our relay URL, our
- * credential file, the session header and nothing else), and return the file without it. Null when there is no such
- * entry; throws when an entry is there but can't be removed cleanly.
+ * `[mcp_servers.agent_connector.headers]` tables. This says whether the unmarked entry has exactly the shape the
+ * installer writes (our relay URL on a valid port, our credential file, the session header and nothing else) and
+ * returns its URL. A shape alone proves nothing about who wrote it: manageGrok adopts it only with its installation
+ * record (installationFile).
  */
-export function withoutRewrittenEntry(text: string, parsed: Record<string, unknown>, keyFile: string, parse: (s: string) => Record<string, unknown>) {
+export function rewrittenEntryUrl(parsed: Record<string, unknown>, keyFile: string): string | null {
   const servers = parsed.mcp_servers;
   if (!isTable(servers) || !Object.hasOwn(servers, "agent_connector")) return null;
   const entry = servers.agent_connector;
-  if (
-    !isTable(entry) ||
-    !isDeepStrictEqual(Object.keys(entry).sort(), ["bearer_token_file", "headers", "url"]) ||
-    entry.bearer_token_file !== keyFile ||
-    typeof entry.url !== "string" ||
-    !/^https:\/\/127\.0\.0\.1:\d+\/mcp\/grok$/.test(entry.url) ||
-    // smol-toml's tables have a null prototype, so compare keys and value, not the object.
-    !isTable(entry.headers) ||
-    !isDeepStrictEqual(Object.keys(entry.headers), ["x-mcp-session-id"]) ||
-    entry.headers["x-mcp-session-id"] !== "{{session_id}}"
-  )
-    return null;
-  const lines = text.split(/(?<=\n)/);
+  if (!isTable(entry) || !isDeepStrictEqual(Object.keys(entry).sort(), ["bearer_token_file", "headers", "url"])) return null;
+  const port = typeof entry.url === "string" ? /^https:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/mcp\/grok$/.exec(entry.url)?.[1] : undefined;
+  if (!port || Number(port) > 65535 || entry.bearer_token_file !== keyFile) return null;
+  // smol-toml's tables have a null prototype, so compare keys and value, not the object.
+  const headers = entry.headers;
+  if (!isTable(headers) || !isDeepStrictEqual(Object.keys(headers), ["x-mcp-session-id"]) || headers["x-mcp-session-id"] !== "{{session_id}}") return null;
+  return entry.url as string;
+}
+
+/**
+ * The file without the unmarked `[mcp_servers.agent_connector]` and `[mcp_servers.agent_connector.headers]` tables:
+ * their header lines, assignments and blank lines go; comments stay where they are (one may explain the next table);
+ * a leading byte-order mark stays. Throws when the result doesn't parse to exactly the original minus our entry.
+ */
+export function withoutRewrittenEntry(text: string, parsed: Record<string, unknown>, parse: (s: string) => Record<string, unknown>) {
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const lines = text.slice(bom.length).split(/(?<=\n)/);
   const header = /^[ \t]*\[[ \t]*mcp_servers\.agent_connector(?:\.headers)?[ \t]*\][ \t]*(?:#.*)?\r?\n?$/;
   const kept: string[] = [];
   let skipping = false;
   for (const line of lines) {
     if (/^[ \t]*\[/.test(line)) skipping = header.test(line);
-    if (!skipping) kept.push(line);
+    if (!skipping || /^[ \t]*#/.test(line)) kept.push(line);
   }
   let result = kept.join("");
   // Blank lines the removed tables leave at the end of the file.
   if (/\n$/.test(text)) result = result.replace(/(?:\r?\n[ \t]*)+$/, "") + (result.trim() ? (text.endsWith("\r\n") ? "\r\n" : "\n") : "");
+  result = bom + result;
+  const servers = parsed.mcp_servers as Record<string, unknown>;
   const { agent_connector: _ours, ...others } = servers;
   const expected = sameKind(parsed, { ...parsed, mcp_servers: sameKind(servers, others) });
   if (!isDeepStrictEqual(withoutEmptyServers(parse(result)), withoutEmptyServers(expected)))
     throw Error("Grok rewrote the Agent Connector entry in a form that can't be removed safely; remove [mcp_servers.agent_connector] by hand.");
   return result;
 }
+
+/** Written by install, removed by remove: which config file and URL this data folder installed into. */
+export const installationFile = (dir: string) => join(dir, "grok-installation.json");
+function readInstallation(dir: string): { config: string; url: string } | null {
+  try {
+    const v = JSON.parse(readFileSync(installationFile(dir), "utf8"));
+    return v?.schema === "grok-installation/1" && typeof v.config === "string" && typeof v.url === "string" ? v : null;
+  } catch {
+    return null;
+  }
+}
+function writeInstallation(dir: string, configFile: string, url: string) {
+  const target = installationFile(dir);
+  const tmp = `${target}.${randomUUID()}`;
+  writeFileSync(tmp, JSON.stringify({ schema: "grok-installation/1", config: configFile, url }) + "\n", { flag: "wx" });
+  renameSync(tmp, target);
+}
+
 export function manageGrok(action: string, _legacyId?: string, home = config.grokHome, dir = config.dataDir, port = config.relayPort) {
   const key = grokKeyFile(dir),
     file = join(home, "config.toml");
@@ -103,10 +128,17 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
       throw Error("Ambiguous Grok MCP installation block");
     const pos = markers[0]?.index ?? -1;
     const stop = markers[1]?.index ?? -1;
-    // Without markers, Grok may have rewritten our block (see withoutRewrittenEntry): then the file without it is the base.
-    const rewritten = pos < 0 ? withoutRewrittenEntry(current, parsed, key, parseConfig) : null;
+    // Without markers, Grok may have rewritten our block (rewrittenEntryUrl). It is ours only when this data folder's
+    // installation record names this file and that URL; then the file without it is the base. An entry of our shape
+    // with no such record is someone else's to remove: it is reported, never adopted.
+    const shapedUrl = pos < 0 ? rewrittenEntryUrl(parsed, key) : null;
+    const record = shapedUrl ? readInstallation(dir) : null;
+    const owned = shapedUrl !== null && record?.config === file && record.url === shapedUrl;
+    const unproven = shapedUrl !== null && !owned;
+    const rewritten = owned ? withoutRewrittenEntry(current, parsed, parseConfig) : null;
     const base = rewritten ?? (pos < 0 ? current : current.slice(0, pos) + current.slice(stop + end.length).replace(/^\r?\n/, ""));
     const installed = pos >= 0 || rewritten !== null;
+    const unprovenHelp = `${file} has an [mcp_servers.agent_connector] entry without the installer's markers, and this data folder has no record of installing it. Remove that entry (and its headers table) by hand, then run install.`;
     const unmanaged = parseConfig(base);
     let legacy = false;
     const oldKey = join(dir, "grok-mcp-key");
@@ -130,25 +162,29 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
     if (action === "install" && Object.hasOwn(unmanaged, "mcp_servers")) {
       const servers = unmanaged.mcp_servers;
       if (!servers || typeof servers !== "object" || Array.isArray(servers) || servers instanceof Date) throw Error("Expected mcp_servers to be a TOML table");
-      if (Object.hasOwn(servers, "agent_connector")) throw Error("Unmanaged MCP entry already exists");
+      if (Object.hasOwn(servers, "agent_connector")) throw Error(unproven ? unprovenHelp : "Unmanaged MCP entry already exists");
     }
     if (action === "status")
       return legacy
         ? "legacy HTTP installation; upgrade required"
-        : !installed
-          ? "not installed"
-          : !readSecret(key)
-            ? "revoked"
-            : rewritten !== null
-              ? "installed (Grok rewrote the managed block; install restores its markers); each session must bind"
-              : "installed; each session must bind";
+        : unproven
+          ? "not managed: " + unprovenHelp
+          : !installed
+            ? "not installed"
+            : !readSecret(key)
+              ? "revoked"
+              : rewritten !== null
+                ? "installed (Grok rewrote the managed block; install restores its markers); each session must bind"
+                : "installed; each session must bind";
     if (action === "rotate") {
       if (legacy || !installed || !readSecret(key)) throw Error("Install explicitly before rotating");
       rotateSecret(key);
       return;
     }
     if (action !== "install" && action !== "remove") throw Error("Expected install, status, rotate, remove, or revoke-credential");
+    if (action === "remove" && unproven) throw Error(unprovenHelp);
     if (action === "remove" && !installed) {
+      rmSync(installationFile(dir), { force: true });
       rmSync(oldKey, { force: true });
       rmSync(key, { force: true });
       return;
@@ -184,8 +220,13 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
       }
     }
     if (legacy || action === "install") rmSync(oldKey, { force: true });
-    if (action === "remove") rmSync(key, { force: true });
+    if (action === "remove") {
+      rmSync(key, { force: true });
+      rmSync(installationFile(dir), { force: true });
+    }
     if (action === "install" && !readSecret(key)) rotateSecret(key);
+    // What lets a later run recognize this entry if Grok rewrites the file without the markers.
+    if (action === "install") writeInstallation(dir, file, `https://127.0.0.1:${port}/mcp/grok`);
   } finally {
     homeLock?.close();
     lock?.close();

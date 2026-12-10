@@ -151,9 +151,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   repeated, and presence never waits for the check.
 - The Grok relay installer no longer loses track of its entry when Grok rewrites `~/.grok/config.toml`. Changing
   a setting in Grok, such as the permission mode with Shift+Tab, drops the installer's marker comments. `remove`
-  then left the server configured and `status` said "not installed". The installer now recognizes its own entry
-  by content: `status` reports it, `remove` takes it out, and `install` restores the markers. Any other entry is
-  left alone. [Grok CLI integration](docs/grok-cli-integration.md#6-failed-or-unsupported-kept-so-they-arent-repeated) [Grok CLI integration](docs/grok-cli-integration.md#3-implementation-and-validation-checkpoint)
+  then left the server configured and `status` said "not installed". `install` now also records which config
+  file and URL it installed. With that record, an unmarked entry of exactly the installer's shape is recognized:
+  `status` reports it, `remove` takes it out (keeping comments), and `install` restores the markers. Without the
+  record, such an entry is reported with how to remove it by hand, and nothing is changed. Installations made
+  before this release have no record yet: run `install` once to add it. [Grok CLI integration](docs/grok-cli-integration.md#6-failed-or-unsupported-kept-so-they-arent-repeated) [Grok CLI integration](docs/grok-cli-integration.md#3-implementation-and-validation-checkpoint)
 
 ### Planned
 

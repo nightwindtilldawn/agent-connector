@@ -7,7 +7,7 @@ import { ProcessEvidence } from "../src/live.ts";
 import { setupGrokTls } from "./grok-tls-fixture.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { manageGrok } from "../src/grok-install.ts";
+import { installationFile, manageGrok } from "../src/grok-install.ts";
 import { grokExecutable } from "../src/agents/grok-presence.ts";
 import { grokIntegration } from "../src/messaging/integrations/grok.ts";
 
@@ -109,6 +109,42 @@ test("Grok installer recognizes its entry after Grok rewrites config.toml withou
   writeFileSync(file, original + entry());
   run("remove");
   assert.equal(readFileSync(file, "utf8"), original, "a trailing entry leaves no blank lines behind");
+  // A comment before the next table explains that table: removing and reinstalling keep it.
+  const note = '\n# Ask before each tool on this machine.\n[ui]\npermission_mode = "ask"\n';
+  run("install");
+  writeFileSync(file, original + entry() + note);
+  run("install");
+  assert.match(readFileSync(file, "utf8"), /# Ask before each tool on this machine\.\n\[ui\]/);
+  writeFileSync(file, original + entry() + note);
+  run("remove");
+  assert.equal(readFileSync(file, "utf8"), original + note);
+  // A byte-order mark before our tables (the first thing in the file) stays, and the tables still go.
+  run("install");
+  writeFileSync(file, "\uFEFF" + entry().slice(1) + ui);
+  run("remove");
+  assert.equal(readFileSync(file, "utf8"), "\uFEFF" + ui.slice(1));
+  // Our exact shape without this data folder's installation record (written by hand, or by another data folder)
+  // is never adopted: status says so, remove and install refuse, and nothing changes.
+  for (const record of [
+    null,
+    { config: join(dir, "elsewhere", "config.toml"), url: "https://127.0.0.1:54023/mcp/grok" },
+    { config: file, url: "https://127.0.0.1:54024/mcp/grok" },
+  ]) {
+    rmSync(installationFile(dir), { force: true });
+    if (record) writeFileSync(installationFile(dir), JSON.stringify({ schema: "grok-installation/1", ...record }));
+    writeFileSync(file, original + entry() + ui);
+    writeFileSync(keyFile, "k".repeat(48));
+    assert.match(run("status")!, /^not managed: .*no record of installing it/);
+    assert.throws(() => run("remove"), /Remove that entry .* by hand/);
+    assert.throws(() => run("install"), /Remove that entry .* by hand/);
+    assert.equal(readFileSync(file, "utf8"), original + entry() + ui);
+    assert.ok(existsSync(keyFile), "the credential stays too");
+  }
+  // A port install can't write isn't our shape at all.
+  writeFileSync(file, original + entry().replace(":54023/", ":99999/"));
+  assert.equal(run("status"), "not installed");
+  writeFileSync(file, original);
+  run("remove");
   // An entry that differs from ours in any way is someone else's: never adopted or removed.
   run("install");
   for (const foreign of [entry("enabled = false\n"), entry().replace(keyFile, join(dir, "other-key")), entry().replace("{{session_id}}", "fixed")]) {
