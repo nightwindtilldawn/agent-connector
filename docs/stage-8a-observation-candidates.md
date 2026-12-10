@@ -1,6 +1,6 @@
 # Stage 8A · Observation candidates
 
-This step moves the synthetic structured proposal into the product ledger and the owner workbench. It implements the first part of design §5 step 2 and the candidate part of step 3. A Connector-launched Claude task may file an **unverified observation**: a typed reference to an exact span of a shared evidence revision it is authorized to read. Only the generated-data loopback harness enables this. The subscription workbench deployment and the normal engine stay read-only. [Synthetic fixture](stage-8a-structured-proposal.md) · [Stage 8 design](stage-8-design.md#5-minimal-implementation-after-approval)
+This step moves the synthetic structured proposal into the product ledger and the owner workbench. It implements the first part of design §5 step 2 and the candidate part of step 3. A Connector-launched Claude task may file an **unverified observation**: a typed reference to an exact span of a shared evidence revision it is authorized to read. The generated-data loopback harness enables it, and so does a deployment marker that names the observe profile. Neither the normal engine nor a marker naming the read profile offers it. [Real-data rollout](#real-data-rollout) [Synthetic fixture](stage-8a-structured-proposal.md) · [Stage 8 design](stage-8-design.md#5-minimal-implementation-after-approval)
 
 ## What a candidate is
 
@@ -50,10 +50,27 @@ The Electron check runs a stand-in launcher that proposes one span. The owner op
 
 The Electron check runs from a copy outside the project folder, because Electron does not start under that folder's low integrity label.
 
-**Not yet run: the native Claude check.** `node experiments/claude-qualification/workbench-read-check.mjs observe` enables observations in the generated loopback workbench and opts the task in. A scripted model then searches, reads and calls `memory_propose` through the relay. The check verifies the receipt, the owner-visible entry, the unchanged read debits and the content-free audit. Without `observe`, the same runner checks that a read-only task files nothing. The launcher accepts only the qualified Claude CLI 2.1.337 by digest. On 10 December `~/.local/bin/claude.exe` resolved to 2.1.341, so every native workbench launch is refused until the owner requalifies a build. That includes the existing subscription read deployment. The earlier native durable-proposal trial used the experiment fixture, not this store.
+**Native qualification, 10 December, Claude CLI 2.1.341.** Two native arms ran:
+
+- **Generated:** `node experiments/claude-qualification/workbench-read-check.mjs observe` enables observations in the generated loopback workbench and opts the task in. A scripted model searches, reads and calls `memory_propose` through the relay. The check verifies the receipt, the owner-visible entry, the unchanged read debits and the content-free audit. Without `observe`, the same runner checks that a read-only task files nothing.
+- **Genuine:** `--run-subscription-observe` runs the deployment's own observe-profile launcher against the dedicated first-party subscription on generated records. The real model searched, read the exact revision and filed an observation on the instructed span. The owner page showed it, the audit recorded only the unit, outcome and candidate ID, and the task ended with zero active units.
+
+Both arms passed. The genuine arm surfaced 2.1.341's new `thinking_tokens` event, which is now tolerated in its exact content-free shape. [Compatibility qualification](claude-compatibility.md)
+
+## Real-data rollout
+
+On 10 December the owner approved bounded real-data observations within the Agent Connector project's explicitly shared **Task evidence** collection, subject to this qualification and independent review. The approval keeps these limits:
+
+- 10 observation requests per unit;
+- 50 new candidates per project in any 8-hour window.
+
+Observations stay unverified and cannot change authoritative knowledge or governance.
+
+To enable it, the deployment marker names the observe profile instead of the read profile. Its pinned project, enrollment and collection stay the same. [Marker format](../experiments/claude-qualification/subscription-profile.md#pinned-desktop-and-cli-deployment) The owner then trusts the observe profile once in Knowledge settings. Each task stays read-only unless the owner ticks **Allow unverified observations for this task**.
+
+The observe profile allows six model turns instead of four: search, read, up to three observations and the answer. The 90-second native deadline is unchanged. Restoring the marker's read profile ends observation access. Read access continues after the owner trusts that profile again.
 
 ## Still owner-gated
 
-- Proposals on real project knowledge, and their limits.
 - Conflict reports (`memory_report_conflict`), privacy filtering of free text and the fixed mechanical check. This store accepts no free text.
 - A second qualified adapter (Codex), the D4 two-harness handoff and the frozen pilot.

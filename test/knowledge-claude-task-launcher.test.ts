@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { CLAUDE_READ_BUILD, CLAUDE_READ_MODEL, nativeReadTools, readServer } from "../src/knowledge/claude-read-launch.ts";
+import { CLAUDE_READ_MODEL, nativeReadTools, QUALIFIED_CLAUDE_BUILDS, readServer } from "../src/knowledge/claude-read-launch.ts";
+
+const CLAUDE_READ_BUILD = QUALIFIED_CLAUDE_BUILDS.at(-1)!.version;
 import { ClaudeTaskProtocolRefusal, ClaudeTaskTurns } from "../src/knowledge/claude-task-launcher.ts";
 import { canonicalPath } from "../src/messaging/projects.ts";
 
@@ -117,6 +119,45 @@ test("only the complete neutral turn releases a task, and its result closes admi
   assert.equal(turns.receive({ ...result, result: "generated answer" }), "complete");
   assert.equal(turns.admitted, false);
   assert.throws(() => turns.receive(result));
+});
+
+test("content-free thinking progress is tolerated inside a turn; any other shape or position still fails", windows, () => {
+  type Events = ReturnType<typeof events>;
+  const tick = (e: Events) => ({
+    type: "system",
+    subtype: "thinking_tokens",
+    session_id: e.session,
+    uuid: randomUUID(),
+    estimated_tokens: 120,
+    estimated_tokens_delta: 40,
+  });
+  const healthy = events();
+  healthy.turns.receive(healthy.init);
+  healthy.turns.receive(tick(healthy));
+  assert.equal(healthy.turns.receive(healthy.result), "send-owner");
+  assert.equal(healthy.turns.receive(healthy.init), "register");
+  healthy.turns.receive(tick(healthy));
+  assert.equal(healthy.turns.admitted, true);
+  assert.equal(healthy.turns.receive({ ...healthy.result, result: "generated answer" }), "complete");
+  const refused = (prefix: (e: Events) => Record<string, unknown>[], event: (e: Events) => Record<string, unknown>) => {
+    const e = events();
+    for (const frame of prefix(e)) e.turns.receive(frame);
+    assert.throws(() => e.turns.receive(event(e)), ClaudeTaskProtocolRefusal);
+    assert.equal(e.turns.admitted, false);
+  };
+  refused(() => [], tick);
+  refused((e) => [e.init, e.result], tick);
+  for (const change of [
+    { text: "thought" },
+    { estimated_tokens: "120" },
+    { estimated_tokens_delta: 1.5 },
+    { subtype: "thinking" },
+    { session_id: randomUUID() },
+  ])
+    refused(
+      (e) => [e.init, e.result, e.init],
+      (e) => ({ ...tick(e), ...change }),
+    );
 });
 
 test("mismatched transport, scratch cwd, audience or bootstrap tool use cannot release the owner prompt", windows, () => {

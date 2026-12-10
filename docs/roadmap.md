@@ -103,16 +103,12 @@ A generated Claude coding task now demonstrates the combined path with native Re
 
 Proposals, additional workers, Codex memory and the D4 handoff pilot each retain their own qualification gates. [Initial Claude qualification evidence](../experiments/claude-qualification/rollout-profile.md)
 
-**8A status, 10 December.** Unverified observation candidates now have a product ledger, a per-task owner opt-in and an owner review list. They are enabled only for generated data. [Observation candidates](stage-8a-observation-candidates.md) The rest of 8A needs owner decisions:
+**8A status, 10 December.** Unverified observation candidates have a product ledger, a per-task owner opt-in and an owner review list. [Observation candidates](stage-8a-observation-candidates.md) The owner then directed the rest of 8A:
 
-- **Claude build.** The launcher accepts only Claude CLI 2.1.337. The installed CLI is now 2.1.341, so native workbench tasks are refused until a build is requalified.
-- **Real data.** Observations on real project knowledge, and their limits, need separate approval.
-- **Codex.** Choose one way forward:
-  1. A Connector-launched app-server adapter, as described in [Codex thread binding](stage-8a-codex-thread-binding.md#installed-interface-and-next-candidate). It keeps the exclusive-membership gate and is the largest piece of work.
-  2. Accept the released adapter's client-asserted thread metadata for synthetic D4 only. This is the cheapest option, but it relaxes a §6 gate, which is a policy change.
-  3. Run D4 with a second Claude configuration instead of Codex. This needs an amendment to D4.
-
-  Option 1 is recommended. The D4 handoff and the frozen pilot follow whichever option is chosen.
+- **Claude builds.** Claude CLI 2.1.341 is requalified. Compatible future builds follow a repeatable [compatibility qualification](claude-compatibility.md) without an owner decision. Changes to capabilities, permissions or recipients still escalate.
+- **Real data.** Observations are approved for the Agent Connector project's shared Task evidence collection, with the existing limits. Native qualification on the observe profile passed.
+- **Codex.** Option 1: a Connector-launched app-server adapter, as described in [Codex thread binding](stage-8a-codex-thread-binding.md#installed-interface-and-next-candidate). It reuses the existing memory, authorization, accounting and audit, and keeps the core provider-independent.
+- **Next.** The D4 two-harness handoff, then the frozen acceptance pilot.
 
 ## Stage 9: AI Coop
 

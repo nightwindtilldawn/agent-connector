@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import {
-  CLAUDE_READ_BUILD,
   CLAUDE_READ_MODEL,
   claudeReadArgs,
   isolatedClaudeEnvironment,
@@ -10,9 +9,13 @@ import {
   nativeObserveTools,
   nativeReadTools,
   observeClaudeReadProfile,
+  parseQualifiedBuilds,
+  QUALIFIED_CLAUDE_BUILDS,
   readRelayConfig,
   readServer,
 } from "../src/knowledge/claude-read-launch.ts";
+
+const CLAUDE_READ_BUILD = QUALIFIED_CLAUDE_BUILDS.at(-1)!.version;
 
 function bareInit(session: string) {
   return {
@@ -65,6 +68,37 @@ test("bare init requires the pinned build and exact builtin sources, tools, peer
     { claude_code_version: "different" },
   ])
     assert.equal(matchesClaudeReadInit({ ...init, ...changed }, session), false);
+});
+
+test("every registered build passes init with the same surface; an unregistered version does not", () => {
+  const session = randomUUID();
+  assert.deepEqual(
+    QUALIFIED_CLAUDE_BUILDS.map((b) => b.version),
+    ["2.1.337", "2.1.341"],
+  );
+  for (const { version } of QUALIFIED_CLAUDE_BUILDS) assert.ok(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: version }, session));
+  for (const version of ["2.1.340", "2.1.342", "", undefined])
+    assert.equal(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: version }, session), false);
+});
+
+test("a malformed build registry admits no build", () => {
+  const good = { version: "9.9.9", sha256: "a".repeat(64), qualified: "2026-12-10", evidence: "report" };
+  assert.equal(parseQualifiedBuilds([good]).length, 1);
+  for (const raw of [
+    null,
+    {},
+    [],
+    [{ ...good, extra: 1 }],
+    [{ ...good, version: "9.9" }],
+    [{ ...good, sha256: "A".repeat(64) }],
+    [{ ...good, sha256: "a".repeat(63) }],
+    [{ ...good, qualified: "10 Dec" }],
+    [{ ...good, evidence: "" }],
+    [good, { ...good, version: "9.9.10" }],
+    [good, { ...good, sha256: "b".repeat(64) }],
+    [good, null],
+  ])
+    assert.deepEqual(parseQualifiedBuilds(raw), [], JSON.stringify(raw));
 });
 
 test("a fresh session remains closed until init and cannot regain the match after a change", () => {

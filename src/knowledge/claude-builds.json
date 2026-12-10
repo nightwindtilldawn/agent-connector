@@ -1,0 +1,14 @@
+[
+  {
+    "version": "2.1.337",
+    "sha256": "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a",
+    "qualified": "2026-12-05",
+    "evidence": "experiments/claude-qualification/subscription-profile.md"
+  },
+  {
+    "version": "2.1.341",
+    "sha256": "80d2f1b12bd1934b9f288bed736e910388289075671e373a6dbfd6ae5aa1c806",
+    "qualified": "2026-12-10",
+    "evidence": "experiments/claude-qualification/compatibility/2.1.341.json"
+  }
+]

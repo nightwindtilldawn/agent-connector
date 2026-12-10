@@ -23,7 +23,7 @@ export function client(base, bearer) {
   };
 }
 
-export async function startFixtureWorkbench({ root, db, port, offline, externalShutdown = false }) {
+export async function startFixtureWorkbench({ root, db, port, offline, deployment, externalShutdown = false }) {
   const dataDir = join(root, "engine");
   let reads;
   const { Engine } = await import("../../src/engine.ts");
@@ -43,7 +43,7 @@ export async function startFixtureWorkbench({ root, db, port, offline, externalS
   const key = ensureAgentKey(dataDir);
   const server = startServer({ db, dataDir, port, instance, workbenchKey, engine: new Engine(db, []), webDir: join(root, "web"),
       requests: new Requests(), integrations, externalShutdown,
-      startClaudeReads: () => (reads = createWorkbenchClaudeReads({ db, dataDir, tools, access }, offline)),
+      startClaudeReads: () => (reads = createWorkbenchClaudeReads({ db, dataDir, tools, access, deployment }, offline)),
       messaging: { tools, projects, access, agentKey: () => key,
         bindLimiter: new BindLimiter(), grants: new Grants(), messenger: new Messenger(db, integrations, { projects, access }) } });
   if (shutdown) shutdown.installEngineShutdown(server, () => reads.shutdown());
