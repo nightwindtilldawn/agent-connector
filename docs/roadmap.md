@@ -117,10 +117,22 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 - The owner approved purchased Codex credits for that run, because included usage was exhausted.
 - Real-data Codex access remains unapproved.
 
-**Next: the frozen acceptance pilot.**
+**Frozen acceptance pilot, 10 December.** The owner chose to run it through Agent Connector and approved autonomous implementation, review, rehearsal, execution and reporting. That approval comes with fixed terms:
+- the cases, questions, scoring criteria and thresholds stay unchanged;
+- the scorer stays independent and conditions stay masked;
+- only included usage on the existing accounts;
+- the pilot stays separate from production data and settings;
+- the answer key never reaches preparers or receivers.
+
+Progress so far:
+- The runner rehearses all four cases.
+- The safety probes pass.
+- Claude passed its genuine pilot smoke.
+- The Codex smoke and independent review are next, then the measured pilot. [Pilot runner](stage-8a-pilot-runner.md)
+
+Key facts:
 - The case archives are in the owner's untracked `reports/8A-review-2026-12-03/cases`; their digests match.
 - The protocol is on the unmerged branch `codex/expansion-docs`.
-- It needs isolated receivers, independent preparers and an independent scorer. Bring the owner a practical plan before running it.
 
 ## Stage 9: AI Coop
 
