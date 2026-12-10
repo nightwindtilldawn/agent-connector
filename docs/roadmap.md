@@ -110,6 +110,25 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 - **Codex.** Option 1: a Connector-launched app-server adapter. It reuses the existing memory, authorization, accounting and audit, and keeps the core provider-independent. Its generated qualification passed. [Codex app-server adapter](stage-8a-codex-app-server.md)
 - **Next.** The D4 two-harness handoff, then the frozen acceptance pilot.
 
+**Resume here (paused 10 December).** The Claude subscription began drawing on extra usage, so genuine Claude runs are paused until the owner says the plan allows them.
+
+1. **PR #102** (`claude/claude-compat`): Claude 2.1.341, the build registry and the observe profile.
+   - All 7 review findings from Codex chat "1" are fixed in `fb37b47` and `4a22ce3`.
+   - Generated arms pass. The genuine arms were refused with `limit-overage-in-use`, so the evidence still names `e954556`.
+   - To finish: `node experiments/claude-qualification/compat-qualify.mjs --recheck --genuine --record` from a clean commit. Commit the report, then request the one allowed re-review from Codex "1".
+   - After merge: fast-forward the main checkout and point the deployment marker at the observe profile `e29825…`. The owner restarts the app and trusts that profile.
+2. **The Codex PR** (`claude/codex-adapter`, stacked on #102): the app-server adapter, shared memory operations, observations returned with source reads, and the D4 rehearsal.
+   - Rebase onto #102 once it merges.
+   - The Codex report names a commit that no longer exists. Regenerate it with `compat-qualify.mjs --codex --recheck --record`.
+   - Rerun `app-server-check.mjs` and `experiments/d4-handoff/handoff-check.mjs`. Both are generated-only and send nothing to any provider.
+   - Then request one Codex review.
+3. **Genuine D4.**
+   - Add a subscription recipient to the Codex adapter. It needs a dedicated `CODEX_HOME` that the owner signs in to once; never copy login files.
+   - Run `handoff-check.mjs --claude-subscription` with a genuine Codex receiver.
+4. **Then** the frozen acceptance pilot.
+
+Pending owner answers: whether to keep working while the plan draws on extra usage, and whether the leftover generated fixture folders in TEMP (`ac-d4-handoff-*`, `ac-codex-check-*`, `ac-codex-task-*`, `ac-workbench-shutdown-*`) may be deleted.
+
 ## Stage 9: AI Coop
 
 The same opt-in personal profile applies through Stage 9. OS containment, separate Windows principals and hostile-process qualification are deferred for this deployment. Revisit D1 before supporting a deployment that requires those guarantees. Trusting a local installation confers no remote-agent or team membership.
