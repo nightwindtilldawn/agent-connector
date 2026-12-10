@@ -2,7 +2,7 @@
   "version": "0.174.0-alpha.17",
   "sha256": "c1ef067ded4f73a84d01bef762949b2003e0d69a12d08397b362b343c199d20a",
   "checked": "2026-12-10",
-  "revision": "06ef2d14d67909e4e873369a2f5f7362ecee3a96",
+  "revision": "f69c7467625165eb8e2318e592267894e5f8578c",
   "dirty": false,
   "genuine": false,
   "verdict": "compatible",
@@ -11,14 +11,14 @@
       "name": "app-server adapter",
       "command": "app-server-check.mjs",
       "ok": true,
-      "ms": 13834,
+      "ms": 14171,
       "summary": {
         "provider": "generated loopback",
         "results": [
           {
             "arm": "read",
             "outcome": "answer",
-            "ms": 1236,
+            "ms": 1274,
             "modelRequests": 3,
             "debits": 2,
             "audit": [
@@ -38,7 +38,7 @@
           {
             "arm": "observe",
             "outcome": "answer",
-            "ms": 724,
+            "ms": 784,
             "modelRequests": 4,
             "debits": 2,
             "audit": [
@@ -65,7 +65,7 @@
           {
             "arm": "bad-args",
             "outcome": "answer",
-            "ms": 699,
+            "ms": 772,
             "modelRequests": 4,
             "debits": 2,
             "audit": [
@@ -87,7 +87,7 @@
           {
             "arm": "stop",
             "outcome": "refused",
-            "ms": 708,
+            "ms": 830,
             "modelRequests": 2,
             "debits": 1,
             "audit": [
@@ -104,7 +104,7 @@
           {
             "arm": "deadline",
             "outcome": "refused",
-            "ms": 8154,
+            "ms": 8167,
             "modelRequests": 2,
             "debits": 1,
             "audit": [
@@ -122,7 +122,7 @@
             "userInput": "refused by Codex",
             "arm": "user-input",
             "outcome": "answer",
-            "ms": 689,
+            "ms": 710,
             "modelRequests": 4,
             "debits": 2,
             "audit": [
