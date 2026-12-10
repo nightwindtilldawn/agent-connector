@@ -1,0 +1,153 @@
+{
+  "version": "0.174.0-alpha.17",
+  "sha256": "c1ef067ded4f73a84d01bef762949b2003e0d69a12d08397b362b343c199d20a",
+  "checked": "2026-12-10",
+  "revision": "49bba65c903576a14a7f4b714cdc39aa87a96198",
+  "dirty": false,
+  "genuine": false,
+  "verdict": "compatible",
+  "checks": [
+    {
+      "name": "app-server adapter",
+      "command": "app-server-check.mjs",
+      "ok": true,
+      "ms": 14739,
+      "summary": {
+        "provider": "generated loopback",
+        "results": [
+          {
+            "arm": "read",
+            "outcome": "answer",
+            "ms": 1380,
+            "modelRequests": 3,
+            "debits": 2,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "read:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search",
+              "call:read",
+              "result"
+            ]
+          },
+          {
+            "arm": "observe",
+            "outcome": "answer",
+            "ms": 843,
+            "modelRequests": 4,
+            "debits": 2,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "read:admitted",
+              "propose:candidate",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search",
+              "call:read",
+              "call:propose",
+              "result"
+            ],
+            "observation": {
+              "receipt": "candidate",
+              "ownerVisible": true,
+              "contentFreeAudit": true
+            }
+          },
+          {
+            "arm": "bad-args",
+            "outcome": "answer",
+            "ms": 844,
+            "modelRequests": 4,
+            "debits": 2,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:unavailable",
+              "search:admitted",
+              "read:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search",
+              "call:search",
+              "call:read",
+              "result"
+            ]
+          },
+          {
+            "arm": "stop",
+            "outcome": "refused",
+            "ms": 766,
+            "modelRequests": 2,
+            "debits": 1,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search"
+            ]
+          },
+          {
+            "arm": "deadline",
+            "outcome": "refused",
+            "ms": 8195,
+            "modelRequests": 2,
+            "debits": 1,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search"
+            ]
+          },
+          {
+            "userInput": "refused by Codex",
+            "arm": "user-input",
+            "outcome": "answer",
+            "ms": 956,
+            "modelRequests": 4,
+            "debits": 2,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "read:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search",
+              "call:read",
+              "result"
+            ]
+          },
+          {
+            "arm": "two-thread attribution",
+            "build": "0.174.0-alpha.17",
+            "threads": 2,
+            "callsAttributed": 2,
+            "ephemeralResumeRefused": true
+          }
+        ]
+      }
+    }
+  ]
+}
