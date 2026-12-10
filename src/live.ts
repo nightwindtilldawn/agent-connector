@@ -9,6 +9,8 @@ import { config } from "./config.ts";
 import type { LiveState } from "./api-types.ts";
 export type { LiveState } from "./api-types.ts";
 import { grokActiveEntries } from "./agents/grok.ts";
+import { grokExecutable } from "./agents/grok-presence.ts";
+import { canonicalPath } from "./messaging/projects.ts";
 
 // Which Grok CLI sessions are open, read at most once a second.
 let grokOpen = { at: 0, ids: new Set<string>() };
@@ -20,26 +22,57 @@ export function openGrokSessions(): Set<string> {
 /** A FILETIME (100 ns ticks since 1601, as text) in ms since the epoch. */
 const fileTimeMs = (ticks: string) => Number(BigInt(ticks) / 10_000n - 11_644_473_600_000n);
 
+// Registry rows (session, pid, opened) last found not to be Grok's, per evidence cache: a row stays hidden while its
+// evidence is refreshed, so it doesn't flash back each time the cached answer expires.
+const grokMismatched = new WeakMap<ProcessEvidence, Set<string>>();
+
 /**
  * Grok CLI's open sessions, for the session list (presence): never waits for a lookup. Grok's registry keeps a row
- * after a crash, and Windows reuses pids, so a row is dropped once its process is known to be gone, to have started
- * after the session opened, or to be another program. One not known yet is shown and checked in the background.
- * Messaging eligibility is stricter (src/messaging/integrations/grok.ts).
+ * after a crash, and Windows reuses pids, so a row is dropped once its process is known to be gone (or Windows won't
+ * say for that pid: another user's), to have started after the session opened, or to be another program. A new or
+ * changed row not known yet is shown and checked in the background; one already found not to be Grok's stays hidden
+ * until fresh evidence says otherwise. The image counts as Grok's when it's named grok(.exe) or is the configured
+ * executable (AGENT_CONNECTOR_GROK_EXE). Messaging eligibility is stricter (src/messaging/integrations/grok.ts).
  */
-export function grokSessionsPresent(evidence: ProcessEvidence = processEvidence, home = config.grokHome): Set<string> {
+export function grokSessionsPresent(
+  evidence: ProcessEvidence = processEvidence,
+  home = config.grokHome,
+  executable: () => string = grokExecutable,
+): Set<string> {
   const open = new Set<string>();
   const unknown: number[] = [];
+  const before = grokMismatched.get(evidence);
+  const mismatched = new Set<string>();
+  let configured: string | null | undefined; // resolved once per scan, and only when a name doesn't say
+  const grokImage = (path: string) => {
+    if (/^grok(\.exe)?$/i.test(win32.basename(path))) return true;
+    if (configured === undefined) {
+      try {
+        configured = canonicalPath(executable());
+      } catch {
+        configured = null;
+      }
+    }
+    return configured !== null && canonicalPath(path) === configured;
+  };
   for (const row of grokActiveEntries(home)) {
+    const key = JSON.stringify([row.sessionId, row.pid, row.opened ?? null]);
     const e = evidence.peek(row.pid);
     if (e === undefined) unknown.push(row.pid);
-    if (e?.kind === "none") continue; // gone, or not the user's
-    if (e?.kind === "start") {
-      // The pid's process is newer than the session (a second's grace: presence errs toward showing a session).
-      if (row.opened !== undefined && fileTimeMs(e.start) > row.opened + 1000) continue;
-      if (e.path && !/^grok(\.exe)?$/i.test(win32.basename(e.path))) continue; // the pid belongs to another program
+    // undefined: can't tell now (not looked up yet, or the lookup failed).
+    let mismatch: boolean | undefined;
+    if (e?.kind === "none") mismatch = true;
+    else if (e?.kind === "start")
+      mismatch =
+        // The pid's process is newer than the session (a second's grace: presence errs toward showing a session).
+        (row.opened !== undefined && fileTimeMs(e.start) > row.opened + 1000) || (e.path !== null && !grokImage(e.path));
+    if (mismatch ?? before?.has(key)) {
+      mismatched.add(key);
+      continue;
     }
     open.add(row.sessionId);
   }
+  grokMismatched.set(evidence, mismatched);
   if (unknown.length) void evidence.get(unknown);
   return open;
 }

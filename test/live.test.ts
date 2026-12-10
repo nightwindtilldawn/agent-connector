@@ -178,11 +178,14 @@ test("Grok presence drops a registry row whose pid is gone, newer than the sessi
       { session_id: "dead", pid: 2 ** 22 + 12345, opened_at: new Date(opened).toISOString() },
     ]),
   );
-  const present = async (answer: { start: string; path: string | null } | null) => {
+  const notConfigured = () => {
+    throw Error("not configured");
+  };
+  const present = async (answer: { start: string; path: string | null } | null, executable: () => string = notConfigured) => {
     const evidence = new ProcessEvidence({ lookUp: async (pids) => new Map(pids.map((p) => [p, answer])) });
-    const before = [...grokSessionsPresent(evidence, grokHome)].sort();
+    const before = [...grokSessionsPresent(evidence, grokHome, executable)].sort();
     await evidence.get([process.pid]);
-    return { before, after: [...grokSessionsPresent(evidence, grokHome)].sort() };
+    return { before, after: [...grokSessionsPresent(evidence, grokHome, executable)].sort() };
   };
   // Before anything is known, every row with a living pid shows; the lookup runs in the background.
   const grok = await present({ start: ticks(opened - 5000), path: "C:\\Users\\x\\.grok\\bin\\grok.exe" });
@@ -196,8 +199,57 @@ test("Grok presence drops a registry row whose pid is gone, newer than the sessi
   assert.deepEqual((await present({ start: ticks(opened - 5000), path: "C:\\Windows\\notepad.exe" })).after, []);
   // Windows won't name the image: judged by the start time alone.
   assert.deepEqual((await present({ start: ticks(opened - 5000), path: null })).after, ["no-time", "open"]);
-  // Windows won't say anything (another user's): not shown.
+  // Windows won't say anything for this pid (another user's): not shown.
   assert.deepEqual((await present(null)).after, []);
+  // A renamed image counts when it is the configured executable (AGENT_CONNECTOR_GROK_EXE), and only then.
+  const renamed = join(home, "renamed-cli.exe");
+  writeFileSync(renamed, "");
+  const image = { start: ticks(opened - 5000), path: renamed };
+  assert.deepEqual((await present(image, () => renamed)).after, ["no-time", "open"]);
+  assert.deepEqual((await present(image)).after, []);
+});
+
+test("Grok presence keeps a row found not to be Grok's hidden while its evidence is refreshed; new rows are judged afresh", async () => {
+  const grokHome = join(home, "grok-expiry");
+  mkdirSync(grokHome, { recursive: true });
+  const opened = Date.parse("2026-12-10T12:00:00.000Z");
+  const ticks = (ms: number) => String((BigInt(ms) + 11_644_473_600_000n) * 10_000n);
+  const rows = (openedAt: number) =>
+    writeFileSync(
+      join(grokHome, "active_sessions.json"),
+      JSON.stringify([{ session_id: "stale", pid: process.pid, opened_at: new Date(openedAt).toISOString() }]),
+    );
+  let clock = 1_000_000;
+  let path = "C:\\Windows\\notepad.exe";
+  const { lookUp, stats } = fakeLookUp((pids) => new Map(pids.map((p) => [p, { start: ticks(opened - 5000), path }])), 1);
+  const evidence = new ProcessEvidence({ lookUp, now: () => clock });
+  const scan = () => [
+    ...grokSessionsPresent(evidence, grokHome, () => {
+      throw Error("not configured");
+    }),
+  ];
+  rows(opened);
+  assert.deepEqual(scan(), ["stale"], "unknown at first: shown");
+  await evidence.get([process.pid]);
+  assert.deepEqual(scan(), []);
+  // The cached answer expires: the row stays hidden while the lookup runs again, and after it.
+  clock += 10 * 60_000 + 1;
+  assert.deepEqual(scan(), []);
+  await evidence.get([process.pid]);
+  assert.deepEqual(scan(), []);
+  assert.equal(stats.calls, 2, "the expired answer was looked up again");
+  // A changed row (a new opened_at) isn't held back by the old row's mismatch: while its evidence is being
+  // refreshed it shows, as any new row does, and the fresh answer decides.
+  clock += 10 * 60_000 + 1;
+  rows(opened + 1);
+  assert.deepEqual(scan(), ["stale"]);
+  await evidence.get([process.pid]);
+  assert.deepEqual(scan(), []);
+  // Fresh evidence that the pid is Grok's brings a hidden row back.
+  path = "C:\\x\\grok.exe";
+  clock += 10 * 60_000 + 1;
+  await evidence.get([process.pid]);
+  assert.deepEqual(scan(), ["stale"]);
 });
 
 test("start times match within a second, and only when Windows says one", () => {
