@@ -15,6 +15,8 @@ import {
   codexCallKey,
   codexPilotProfile,
   codexSubscriptionRefusal,
+  creditBalance,
+  pilotUsageRefusal,
   createCodexTaskLauncher,
   QUALIFIED_CODEX_BUILDS,
   QUALIFIED_CODEX_SUBSCRIPTION_BUILDS,
@@ -307,4 +309,19 @@ test("pilot profiles name the case and memory tools and the recipient; pilot mod
     assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), subscription: true, pilot, credits: true }), /unavailable/);
   }
   assert.notEqual(codexPilotProfile("none", false), codexPilotProfile("read", false));
+});
+
+test("pilot tasks need headroom in every included-usage window and report the credit balance", () => {
+  const window = (usedPercent: unknown) => ({ usedPercent, windowDurationMins: 300, resetsAt: 1 });
+  const limits = (primary: unknown, secondary: unknown = null, credits: unknown = null) => {
+    const codex = { limitId: "codex", primary, secondary, credits, spendControlReached: false, rateLimitReachedType: null };
+    return { ordinaryUsageAllowed: true, rateLimits: codex, rateLimitsByLimitId: { codex } };
+  };
+  assert.equal(pilotUsageRefusal(limits(window(10))), undefined);
+  assert.equal(pilotUsageRefusal(limits(window(10), window(89.9))), undefined);
+  for (const bad of [limits(window(90)), limits(window(10), window(95)), limits(window("10")), limits(null), limits(window(10), 5), null, {}])
+    assert.equal(pilotUsageRefusal(bad), "limit-headroom", JSON.stringify(bad));
+  assert.equal(creditBalance(limits(window(10), null, { hasCredits: true, unlimited: false, balance: "151.66" })), "151.66");
+  assert.equal(creditBalance(limits(window(10))), null);
+  assert.equal(creditBalance(null), null);
 });

@@ -145,6 +145,35 @@ export function codexSubscriptionRefusal(account: unknown, limits: unknown, cred
   return limits.ordinaryUsageAllowed !== true ? "limit-ordinary-usage" : "limit-reached";
 }
 
+/**
+ * Pilot tasks start only with headroom in every reported included-usage window, so a task is unlikely to run past the
+ * plan. Returns the refusal reason, or undefined.
+ */
+export const PILOT_USAGE_CEILING = 90;
+export function pilotUsageRefusal(limits: unknown) {
+  const codex =
+    isObject(limits) && isObject(limits.rateLimitsByLimitId) && isObject(limits.rateLimitsByLimitId.codex)
+      ? limits.rateLimitsByLimitId.codex
+      : isObject(limits)
+        ? limits.rateLimits
+        : undefined;
+  if (!isObject(codex) || !isObject(codex.primary)) return "limit-headroom";
+  for (const window of [codex.primary, codex.secondary])
+    if (window !== null && window !== undefined && (!isObject(window) || typeof window.usedPercent !== "number" || !(window.usedPercent < PILOT_USAGE_CEILING)))
+      return "limit-headroom";
+}
+
+/** The purchased-credit balance as reported, or null. Pilot runs compare it before and after every task. */
+export function creditBalance(limits: unknown): string | null {
+  const codex =
+    isObject(limits) && isObject(limits.rateLimitsByLimitId) && isObject(limits.rateLimitsByLimitId.codex)
+      ? limits.rateLimitsByLimitId.codex
+      : isObject(limits)
+        ? limits.rateLimits
+        : undefined;
+  return isObject(codex) && isObject(codex.credits) && typeof codex.credits.balance === "string" ? codex.credits.balance : null;
+}
+
 const refused = () => Error("Codex task launch unavailable.");
 const ALLOWED_ITEMS = new Set(["userMessage", "agentMessage", "reasoning", "dynamicToolCall"]);
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -307,6 +336,8 @@ export interface CodexTaskHost {
   /** Pilot runner only: this task's frozen case packet, and the memory tools its role adds. */
   pilot?: { packet: CasePacket; memory: PilotMemory };
   checkpoint?(stage: string): void;
+  /** Pilot subscription tasks: the purchased-credit balance at preflight and after the answer. */
+  credit?(when: "before" | "after", balance: string | null): void;
 }
 
 /** Launches one Codex task per pilot run. Refused unless the host names the profile of its recipient. */
@@ -479,11 +510,11 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       thread.initialized(await request("initialize", { clientInfo: { name: "agent-connector", version: "0.1.0" }, capabilities: { experimentalApi: true } }));
       write({ method: "initialized" });
       if (subscription) {
-        const reason = codexSubscriptionRefusal(
-          await request("account/read", { refreshToken: false }),
-          await request("account/rateLimits/read", undefined),
-          host.credits === true,
-        );
+        const limits = await request("account/rateLimits/read", undefined);
+        const reason =
+          codexSubscriptionRefusal(await request("account/read", { refreshToken: false }), limits, host.credits === true) ??
+          (pilot ? pilotUsageRefusal(limits) : undefined);
+        if (pilot) host.credit?.("before", creditBalance(limits));
         if (reason) throw new CodexTaskProtocolRefusal("preflight", reason);
       }
       const threadId = thread.threadStarted(
@@ -505,6 +536,11 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       if (!thread.completed || !live()) throw refused();
       host.checkpoint?.("result");
       const answer = thread.answer as string;
+      if (pilot && subscription) {
+        // An unreadable balance is reported as null; the runner then treats the task's usage as unverified.
+        const after = await request("account/rateLimits/read", undefined).then(creditBalance, () => null);
+        host.credit?.("after", after);
+      }
       await teardown(true);
       return answer;
     } catch (error) {

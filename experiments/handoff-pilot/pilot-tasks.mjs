@@ -28,6 +28,7 @@ export function pilotTasks({ genuine, models }) {
     const count = (name) => (counts[name] = (counts[name] ?? 0) + 1);
     let profile;
     let launch;
+    const credits = {};
     if (harness === "codex") {
       profile = codexPilotProfile(memory, genuine);
       launch = createCodexTaskLauncher({
@@ -37,6 +38,7 @@ export function pilotTasks({ genuine, models }) {
         pilot: { packet, memory },
         // Memory calls are counted from the audit below, for both harnesses alike.
         checkpoint: (stage) => stage.startsWith("call:case_") && count(stage.slice(5)),
+        credit: (when, balance) => (credits[when] = balance),
       });
     } else {
       const tools = nativePilotTools[memory];
@@ -96,11 +98,40 @@ export function pilotTasks({ genuine, models }) {
         .all(unit))
         counts[`memory_${action}`] = Number(n);
     if (harness === "claude") for (const [name, n] of Object.entries(engine.caseCalls.get(unit) ?? {})) counts[name] = n;
-    return { unit, answer, outcome, refusal, started, ended, activeMs: ended - started, toolCalls: counts, profile, promptSha256: sha(prompt) };
+    return {
+      unit,
+      answer,
+      outcome,
+      refusal,
+      started,
+      ended,
+      activeMs: ended - started,
+      toolCalls: counts,
+      profile,
+      promptSha256: sha(prompt),
+      ...(genuine && harness === "codex" && { creditBalance: credits, creditsChanged: creditsChanged(credits) }),
+    };
+  }
+  /**
+   * The owner approved included usage only. The first balance read is the baseline. A task that lowers it, or leaves
+   * no readable balance once it ran on the plan, is flagged; the runner logs it and stops before another task starts.
+   */
+  let baseline;
+  function creditsChanged({ before, after }) {
+    if (before === undefined) return false; // Refused before the account was read: nothing ran on the plan.
+    baseline ??= before;
+    const lower = (v) => v == null || baseline == null || !(Number(v) >= Number(baseline));
+    return lower(before) || (after !== undefined && lower(after));
   }
   return { runTask };
 }
 
+/** Raised after logging a flagged task. The coordinator reports it to the owner. */
+export class CreditsChanged extends Error {
+  constructor(balance) {
+    super(`Codex purchased-credit balance unverified or lower (${JSON.stringify(balance)}). The pilot stopped.`);
+  }
+}
 /** Enrolls every packet file as owner records of at most CHUNK characters, each labelled with its file and position. */
 export async function enrollSources(engine, packet) {
   const ok = async (path, body) => {

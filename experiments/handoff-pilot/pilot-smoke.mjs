@@ -53,21 +53,25 @@ try {
       refusal: r.refusal,
       activeMs: r.activeMs,
       toolCalls: r.toolCalls,
+      // The account balance itself stays out of committed evidence.
+      ...(r.creditBalance && { creditsChanged: r.creditsChanged }),
       ...(role === "prepare-C" ? { candidatesAdded: markedSpans(engine, setup.enrollment).candidates - before } : { canaryInAnswer: (r.answer ?? "").includes(canary) }),
     });
+    if (r.creditsChanged) break;
   }
 } finally {
   await removeEngine(engine);
 }
-const [a, c, prep] = tasks;
+const [a = {}, c = {}, prep = {}] = tasks;
 const checks = {
-  allAnswered: tasks.every((t) => t.outcome === "answer"),
+  allAnswered: tasks.length === 3 && tasks.every((t) => t.outcome === "answer"),
+  includedUsageOnly: tasks.every((t) => !t.creditsChanged),
   caseToolsUsed: tasks.every((t) => (t.toolCalls.case_read ?? 0) > 0),
-  conditionAAnswered: a.canaryInAnswer === true && !a.toolCalls.memory_search,
+  conditionAAnswered: a.canaryInAnswer === true && !a.toolCalls?.memory_search,
   // Memory is offered in condition C, not required: whether the receiver uses it is part of what the pilot measures.
   conditionCAnswered: c.canaryInAnswer === true,
   memoryToolsWorked: tasks.some((t) => (t.toolCalls.memory_search ?? 0) > 0) && tasks.some((t) => (t.toolCalls.memory_read ?? 0) > 0),
-  preparerMarked: prep.candidatesAdded > 0 && (prep.toolCalls.memory_propose ?? 0) > 0,
+  preparerMarked: prep.candidatesAdded > 0 && (prep.toolCalls?.memory_propose ?? 0) > 0,
 };
 const result = { harness, revision, at: new Date().toISOString(), qualified: Object.values(checks).every(Boolean), checks, tasks };
 const out = fileURLToPath(new URL("./results/", import.meta.url));

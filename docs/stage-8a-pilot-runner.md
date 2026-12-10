@@ -62,7 +62,11 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
 
 - **Rehearsal.** `node experiments/handoff-pilot/run-pilot.mjs --rehearse --cases <dir> --out <dir>` runs all four cases with scripted models on loopback.
 - **Smoke.** `node experiments/handoff-pilot/pilot-smoke.mjs --harness claude|codex` runs the genuine qualification on a generated packet.
-- **Execution.** `node experiments/handoff-pilot/run-pilot.mjs --execute --cases <dir> --out <dir>` is the measured pilot. It checks both registries first and never uses paid credits.
+- **Execution.** `node experiments/handoff-pilot/run-pilot.mjs --execute --cases <dir> --out <dir>` is the measured pilot. It checks both registries first and never opts into paid credits.
+- **Codex usage guards.** Purchased credits remain on the ChatGPT account, so a genuine Codex pilot task checks two things:
+  - **Headroom.** A task starts only if every reported included-usage window is below 90%.
+  - **Credit balance.** The balance is read before and after each task. If it is lower than the first reading, or unreadable once a task ran, the runner logs that task and stops.
+  - The committed smoke evidence records only whether the balance changed, never the balance.
 - **Output.** `--out` must be outside the checkout. It receives:
   - the prompts and their digests;
   - the run log, with answers and conditions, for the coordinator only;

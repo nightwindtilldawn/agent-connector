@@ -12,7 +12,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPilotEngine } from "./pilot-engine.mjs";
-import { boundedHandoff, enrollSources, markedSpans, pilotTasks, removeEngine, sha } from "./pilot-tasks.mjs";
+import { boundedHandoff, CreditsChanged, enrollSources, markedSpans, pilotTasks, removeEngine, sha } from "./pilot-tasks.mjs";
 import { PILOT_PROMPTS } from "./prompts.mjs";
 import { startClaudeScripted, startCodexScripted } from "./scripted-agents.mjs";
 
@@ -92,6 +92,8 @@ async function run() {
       const full = { mode, case: Number(n), maskedId: randomUUID(), sourceZipSha256: frozen.sha256, ...rest };
       if (entry.role === "receive") answers.push({ maskedId: full.maskedId, case: Number(n), answer });
       appendFileSync(runLog, `${JSON.stringify({ ...full, answer })}\n`);
+      // Logged first, then stopped: no further task starts once purchased credits may have been used.
+      if (entry.creditsChanged) throw new CreditsChanged(entry.creditBalance);
     };
     try {
       const setup = await enrollSources(engine, packet);
