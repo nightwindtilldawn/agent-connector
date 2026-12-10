@@ -242,8 +242,11 @@ is over it goes as a message instead. Each answer arrives one way only. See
 ## Status
 
 Stages 1–7 are complete. Stage 7's messaging infrastructure shipped in 0.4.2. Version 0.5.0 added messaging
-between Claude Code and Codex, exchange controls, session hierarchy and Messaging settings.
-[Read the v0.5.0 release notes.](https://github.com/nightwindtilldawn/agent-connector/releases/tag/v0.5.0)
+between Claude Code and Codex, exchange controls, session hierarchy and Messaging settings
+([release notes](https://github.com/nightwindtilldawn/agent-connector/releases/tag/v0.5.0)). The latest release,
+0.5.1, added owner-only project enrollment and knowledge curation, reply collection during an active turn, the
+native Run Plan in the session inspector, and currency-aware balances with quota rings
+([release notes](https://github.com/nightwindtilldawn/agent-connector/releases/tag/v0.5.1)).
 The stages, what each depends on and what comes
 after (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are in [docs/roadmap.md](docs/roadmap.md); the
 architecture they build is in [docs/architecture.md](docs/architecture.md); what changed in each version is in

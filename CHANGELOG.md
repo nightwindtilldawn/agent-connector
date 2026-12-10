@@ -11,6 +11,45 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ## [Unreleased]
 
+### Planned
+
+- **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
+  built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
+  agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The
+  participation experiment becomes the basis for conformance tests. The engine stays authoritative.
+
+- Grok CLI one-way sending through the shared M4 tools, pending live checks for delivery, reply refusal before budget reservation, and duplicate prevention on retry.
+
+- **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
+  the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
+  (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
+  distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
+  Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
+  back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
+  wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
+  otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
+  cross a 100% → 150% display while a row arrives, unplug the strip's display.
+- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
+  readings over time, so how long things wait for you and how close you run to your limits can be shown later.
+- **Stop for more agents.** Codex: tested on a running turn (2026-12-01): Agent Connector's own `codex
+  app-server` answers `turn/interrupt` with "thread not found", because the turn runs inside the Codex app's
+  process; loading the thread into a second process to reach it would risk two writers on one conversation, so
+  Codex gets no Stop until it offers a way in from outside (e.g. a hook that can end a turn). DeepSeek Harness
+  (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
+  Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
+  replies after a stop could go straight in.
+- **The later stages** (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in `docs/roadmap.md`,
+  with the architecture in `docs/architecture.md` (including the Unified Shared Context direction).
+
+## [0.5.1] - 2026-12-04
+
+Owners can enroll projects and curate project knowledge in the workbench; project knowledge stays owner-only.
+Agents can collect replies during an active turn, and reply delivery recovers from interrupted handoffs. The
+session inspector shows the native Run Plan, and the top bar has better keyboard navigation, currency-aware
+balances and quota rings. **Back up the data folder before upgrading:** the first launch upgrades the ledger from
+schema 8 to schema 11, which v0.5.0 can't open. The [release notes](https://github.com/nightwindtilldawn/agent-connector/releases/tag/v0.5.1)
+say how to back up and roll back.
+
 ### Added
 
 - Added a [synthetic structured-proposal experiment](docs/stage-8a-structured-proposal.md) for bounded references to owner-pinned excerpts, with separate candidate status, shared limits and retry checks.
@@ -130,36 +169,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Claude Code messaging now asks the caller to retry when a partial registry read hides its session. Its existing
   grant can resume after the registry recovers. A confirmed session change still revokes the grant.
 - Workspace attribution tests wait for the Git baseline and verify named and unnamed edits even when snapshot capture is delayed.
-
-### Planned
-
-- **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
-  built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
-  agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The
-  participation experiment becomes the basis for conformance tests. The engine stays authoritative.
-
-- Grok CLI one-way sending through the shared M4 tools, pending live checks for delivery, reply refusal before budget reservation, and duplicate prevention on retry.
-
-- **Stage 5, later: a draggable strip** (designed, reviewed by DeepSeek and Codex, not built). A grip about 24px wide at
-  the leading edge of the lone row and the counter, plus the header's empty space, as a native drag area
-  (`app-region: drag`), so clicks keep their meaning and Windows moves the window. Saved as a corner plus two
-  distances in DIP within that display's work area, clamped; snapped on release within 16px of the usual margin.
-  Placement and the row budget measured on the strip's own display, not the primary; a missing display falls
-  back to the preset and keeps the saved spot. While dragging (`will-move` → `moved`), size, order and hiding
-  wait and apply once on release. The four corners stay in Settings as resets; "Custom · bottom right" shows
-  otherwise. Must keep the strip from ever taking focus. Real-app tests: drag the counter while typing elsewhere,
-  cross a 100% → 150% display while a row arrives, unplug the strip's display.
-- **Later (after Stage 6, not tied to a stage):** record each approval and question (when it came, when and how it was settled) and plan-limit
-  readings over time, so how long things wait for you and how close you run to your limits can be shown later.
-- **Stop for more agents.** Codex: tested on a running turn (2026-12-01): Agent Connector's own `codex
-  app-server` answers `turn/interrupt` with "thread not found", because the turn runs inside the Codex app's
-  process; loading the thread into a second process to reach it would risk two writers on one conversation, so
-  Codex gets no Stop until it offers a way in from outside (e.g. a hook that can end a turn). DeepSeek Harness
-  (through its plugin) and Antigravity (through its sidecar) are to investigate. And for Claude Code: if Claude
-  Code ever lets a plugin stop a turn on the user's behalf while staying open to that user's next message,
-  replies after a stop could go straight in.
-- **The later stages** (Stage 8 shared memory and Dreaming, Stage 9 AI Coop) are planned in `docs/roadmap.md`,
-  with the architecture in `docs/architecture.md` (including the Unified Shared Context direction).
 
 ## [0.5.0] - 2026-12-04
 
@@ -986,7 +995,8 @@ The first version on GitHub (commit `3347e7b`).
   requests waiting.
 - **Open in Grok Bot / DeepSeek Harness** links.
 
-[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/nightwindtilldawn/agent-connector/compare/v0.4.0...v0.4.1
