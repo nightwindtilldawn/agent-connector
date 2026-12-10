@@ -1,6 +1,7 @@
-// Windows-only Claude CLI compatibility qualification. See docs/claude-compatibility.md.
+// Windows-only native client compatibility qualification. See docs/claude-compatibility.md.
 //
 //   node experiments/claude-qualification/compat-qualify.mjs [--genuine] [--recheck] [--record]
+//   node experiments/claude-qualification/compat-qualify.mjs --codex [--recheck] [--record]
 //
 // Identifies the installed native client by digest. In a disposable copy of this checkout, registers it as a
 // candidate and runs every applicable native check against it. The candidate is never registered in this checkout
@@ -12,18 +13,28 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { codexExecutable } from "../../src/agents/codex-hook-review.ts";
 import { installedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
-import { classifyQualificationFailure, parseQualifiedBuilds } from "../../src/knowledge/qualified-builds.ts";
-import { stopTree } from "./stop-tree.mjs";
+import { classifyQualificationFailure, fileSha256, parseQualifiedBuilds } from "../../src/knowledge/qualified-builds.ts";
+import { stopTree } from "../../src/knowledge/process-tree.ts";
 
 const flags = new Set(process.argv.slice(2));
-const known = ["--genuine", "--recheck", "--record"];
+const known = ["--genuine", "--recheck", "--record", "--codex"];
 if (process.platform !== "win32" || [...flags].some((f) => !known.includes(f)) || flags.size !== process.argv.length - 2)
   throw Error("Run on Windows with any of " + known.join(", ") + ".");
 const repo = fileURLToPath(new URL("../../", import.meta.url));
-const registryPath = join(repo, "src", "knowledge", "claude-builds.json");
+const codex = flags.has("--codex");
+// Codex serves only the generated loopback recipient so far, so its generated arms are the full qualification.
+// Genuine Codex arms will need the owner's dedicated Codex profile.
+if (codex && flags.has("--genuine")) throw Error("Codex has generated arms only.");
+const harness = codex ? "codex" : "claude";
+const registryFile = join("src", "knowledge", `${harness}-builds.json`);
+const registryPath = join(repo, registryFile);
+const scripts = join("experiments", `${harness}-qualification`);
+const evidenceDir = `experiments/${harness}-qualification/compatibility/`;
+const versionPattern = codex ? /^\d+\.\d+\.\d+(?:-[0-9a-z.]+)?$/ : undefined;
 
-const generated = [
+const claudeGenerated = [
   ["workbench read", "workbench-read-check.mjs"],
   ["workbench observation", "workbench-read-check.mjs", "observe"],
   ["workbench shutdown", "workbench-shutdown-check.mjs"],
@@ -32,7 +43,7 @@ const generated = [
   ["owner expiry", "native-owner-task-check.mjs", "--loopback-owner-expiry"],
   ["admission and negative controls", "rollout-admission-check.mjs", "--subscription-profile"],
 ];
-const genuine = [
+const claudeGenuine = [
   ["subscription preflight", "subscription-smoke.mjs", "--preflight"],
   ["subscription smoke", "subscription-smoke.mjs", "--run-subscription-smoke"],
   ["subscription owner task", "native-owner-task-check.mjs", "--run-subscription-owner-task"],
@@ -41,7 +52,10 @@ const genuine = [
   ["subscription observation", "workbench-read-check.mjs", "--run-subscription-observe"],
 ];
 
-if (flags.has("--record") && !flags.has("--genuine")) throw Error("Recording needs every arm, including --genuine: the registry grants subscription use.");
+const generated = codex ? [["app-server adapter", "app-server-check.mjs"]] : claudeGenerated;
+const genuine = codex ? [] : claudeGenuine;
+if (flags.has("--record") && !codex && !flags.has("--genuine"))
+  throw Error("Recording needs every arm, including --genuine: the registry grants subscription use.");
 
 function git(...args) {
   const out = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
@@ -51,16 +65,24 @@ function git(...args) {
 
 function installedVersion(exe) {
   const out = spawnSync(exe, ["--version"], { encoding: "utf8", timeout: 30000, windowsHide: true, env: { ...process.env, DISABLE_AUTOUPDATER: "1" } });
-  const match = /^(\d+\.\d+\.\d+) /.exec(out.stdout ?? "");
-  if (!match) throw Error("Could not read the installed Claude version.");
+  const match = (codex ? /^codex-cli (\S+)\s*$/ : /^(\d+\.\d+\.\d+) /).exec(out.stdout ?? "");
+  if (!match || (versionPattern && !versionPattern.test(match[1]))) throw Error(`Could not read the installed ${harness} version.`);
   return match[1];
+}
+
+async function installed() {
+  if (!codex) return installedClaudeExecutable();
+  const found = codexExecutable();
+  if (!found) throw Error("Codex is not installed.");
+  const exe = realpathSync.native(found);
+  return { exe, sha256: await fileSha256(exe) };
 }
 
 // A timed-out arm's tree is stopped. If its exit can't be confirmed, its descendants may still run: abort.
 function run(cwd, script, args) {
   return new Promise((resolve, reject) => {
     const started = Date.now();
-    const child = spawn(process.execPath, [join("experiments", "claude-qualification", script), ...args], { cwd, windowsHide: true });
+    const child = spawn(process.execPath, [join(scripts, script), ...args], { cwd, windowsHide: true });
     const closed = new Promise((done) => child.once("close", done));
     let output = "";
     const keep = (chunk) => {
@@ -73,7 +95,9 @@ function run(cwd, script, args) {
       async () => {
         timedOut = true;
         // The kill and the exit confirmation share one deadline. Unconfirmed, descendants may still run: abort.
-        if (await stopTree(child.pid, closed)) resolve({ ok: false, ms: Date.now() - started, reason: "timeout", material: false });
+        // An arm already known to have exited is not killed: its PID no longer proves ownership.
+        const exited = child.exitCode !== null || child.signalCode !== null;
+        if (!exited && (await stopTree(child.pid, closed))) resolve({ ok: false, ms: Date.now() - started, reason: "timeout", material: false });
         else reject(Error(`${script} timed out and its process tree could not be confirmed stopped.`));
       },
       10 * 60 * 1000,
@@ -99,9 +123,9 @@ function run(cwd, script, args) {
   });
 }
 
-const { exe, sha256 } = await installedClaudeExecutable();
+const { exe, sha256 } = await installed();
 const version = installedVersion(exe);
-const registry = parseQualifiedBuilds(JSON.parse(readFileSync(registryPath, "utf8")));
+const registry = parseQualifiedBuilds(JSON.parse(readFileSync(registryPath, "utf8")), versionPattern);
 const registered = registry.find((b) => b.sha256 === sha256);
 if (registered && registered.version !== version) throw Error("The registry names this digest with a different version.");
 if (!registered && registry.some((b) => b.version === version)) throw Error(`Version ${version} is registered with a different digest. Escalate to the owner.`);
@@ -111,16 +135,16 @@ if (registered && !flags.has("--recheck")) {
 }
 
 const today = new Date().toISOString().slice(0, 10);
-const evidence = `experiments/claude-qualification/compatibility/${version}.json`;
-// A full run covers the read and observe arms on both recipients.
+const evidence = `${evidenceDir}${version}.json`;
+// A full run covers the read and observe arms on every recipient the harness serves.
 const entry = { version, sha256, qualified: today, evidence, profiles: ["read", "observe"] };
 const revision = git("rev-parse", "HEAD").trim();
 // Untracked files are copied too, so they count. The evidence being written doesn't.
-const dirty = git("status", "--porcelain").split("\n").some((l) => l.trim() && !l.slice(3).startsWith("experiments/claude-qualification/compatibility/"));
+const dirty = git("status", "--porcelain").split("\n").some((l) => l.trim() && !l.slice(3).startsWith(evidenceDir));
 // Refuse before spending allowance on a run that could not be recorded.
 if (dirty && flags.has("--record")) throw Error("Commit every change before recording: the report must name a clean revision.");
 const temp = realpathSync.native(tmpdir());
-const copy = mkdtempSync(join(temp, "ac-claude-compat-"));
+const copy = mkdtempSync(join(temp, `ac-${harness}-compat-`));
 const results = [];
 try {
   // Tracked and new files only. Ignored state, ledgers and node_modules stay behind.
@@ -133,14 +157,14 @@ try {
   if (install.status !== 0) throw Error("npm ci failed in the qualification copy.");
   // Only the candidate is registered in the copy. An arm that launched any other installed build is refused,
   // so a mid-run update cannot be credited to this digest.
-  writeFileSync(join(copy, "src", "knowledge", "claude-builds.json"), JSON.stringify([entry], null, 2) + "\n");
+  writeFileSync(join(copy, registryFile), JSON.stringify([entry], null, 2) + "\n");
   for (const [name, script, ...args] of [...generated, ...(flags.has("--genuine") ? genuine : [])]) {
     process.stderr.write(`${name}... `);
     const result = await run(copy, script, args);
     process.stderr.write(result.ok ? "passed\n" : `failed (${result.reason})\n`);
     results.push({ name, command: [script, ...args].join(" "), ...result });
   }
-  if ((await installedClaudeExecutable()).sha256 !== sha256) throw Error("The installed build changed during qualification. Run it again.");
+  if ((await installed()).sha256 !== sha256) throw Error("The installed build changed during qualification. Run it again.");
 } finally {
   rmSync(copy, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
@@ -163,7 +187,7 @@ if (verdict !== "compatible") process.exitCode = 1;
 else if (flags.has("--record")) {
   // Evidence must name a clean, reproducible revision. A rejected record leaves the existing evidence untouched.
   if (dirty) throw Error("Commit every change before recording: the report must name a clean revision.");
-  mkdirSync(join(repo, "experiments", "claude-qualification", "compatibility"), { recursive: true });
+  mkdirSync(join(repo, evidenceDir), { recursive: true });
   writeFileSync(join(repo, evidence), JSON.stringify(report, null, 2) + "\n");
   if (!registered) writeFileSync(registryPath, JSON.stringify([...registry, entry], null, 2) + "\n");
   else if (registered.profiles.join() !== entry.profiles.join())

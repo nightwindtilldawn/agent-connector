@@ -360,7 +360,23 @@ export class ClaudeTaskReads {
           .prepare(`SELECT r.item AS source,r.id AS revision,r.digest,r.body AS quote,r.observed_at AS observedAt
         ${this.visible} AND r.id=? AND r.digest=?`)
           .get(g.enrollment, revision, hash) as Parameters<typeof projectEvidence>[0] | undefined;
-        return row ? { authorizedEnrollment: g.enrollment, source: projectEvidence(row) } : null;
+        if (!row) return null;
+        // Unverified observations on this exact revision, recomputed under the live grant on every read. Dismissed,
+        // deleted and erased candidates drop out. They are span references into the quote above, so a reader learns
+        // only that an agent task flagged that span.
+        const observations = this.db
+          .prepare(`SELECT id,span_start AS start,span_end AS end FROM knowledge_candidates
+            WHERE enrollment=? AND audience=? AND revision=? AND digest=? AND status='candidate' ORDER BY span_start,span_end,id LIMIT 20`)
+          .all(g.enrollment, g.audience, revision, hash)
+          .map((r) => ({
+            id: String(r.id),
+            kind: "observation" as const,
+            status: "candidate" as const,
+            verification: "unverified" as const,
+            start: Number(r.start),
+            end: Number(r.end),
+          }));
+        return { authorizedEnrollment: g.enrollment, source: projectEvidence(row), observations };
       },
       current,
     );

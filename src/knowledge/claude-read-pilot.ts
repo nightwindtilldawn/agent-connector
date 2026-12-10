@@ -4,6 +4,7 @@ import type { AccessSubject } from "../messaging/access.ts";
 import type { AgentTools } from "../messaging/agent-tools.ts";
 import { CLAUDE_MEMORY, type ClaudeMemoryAdmission } from "./claude-admission.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
+import { MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS } from "./memory-operations.ts";
 import type { ClaudeTaskReads } from "./task-reads.ts";
 
 export const PILOT_TASK_MS = 15 * 60_000;
@@ -242,72 +243,18 @@ export class ClaudeReadPilot {
 
 /** Only the private Claude memory transport declares these tools. Every call obtains fresh peer evidence. */
 export function registerClaudeMemoryReads(tools: AgentTools, admission: ClaudeMemoryAdmission, store: ClaudeTaskReads, { proposals = false } = {}) {
-  if (proposals)
+  for (const op of proposals ? MEMORY_OBSERVE_OPERATIONS : MEMORY_READ_OPERATIONS)
     tools.register({
-      name: "memory_propose",
-      description:
-        "Record an unverified observation citing an exact span of an evidence revision you retrieved for this task. " +
-        "start and end count Unicode code points (end exclusive, at most 256 apart). Reuse the same call to retry.",
+      name: op.name,
+      description: op.description,
       requiredTrust: "corroborated",
-      inputSchema: {
-        type: "object",
-        properties: {
-          revision: { type: "string" },
-          digest: { type: "string" },
-          start: { type: "integer", minimum: 0 },
-          end: { type: "integer", minimum: 1 },
-        },
-        required: ["revision", "digest", "start", "end"],
-        additionalProperties: false,
-      },
+      inputSchema: op.inputSchema,
       async run(call) {
-        if (call.integration !== CLAUDE_MEMORY || Object.keys(call.args).length !== 4) return null;
+        if (call.integration !== CLAUDE_MEMORY || !op.accepts(call.args)) return null;
         return admission.atEffect(
           call,
-          (caller) => store.propose(caller, call.args, call.idempotencyKey, caller.stillCurrent),
-          () => store.deny("propose", null),
-        );
-      },
-    });
-  tools
-    .register({
-      name: "memory_search",
-      description: "Search the evidence collection authorized for this task. Returns up to ten exact revision and digest handles.",
-      requiredTrust: "corroborated",
-      inputSchema: {
-        type: "object",
-        properties: { query: { type: "string", minLength: 1, maxLength: 200 } },
-        required: ["query"],
-        additionalProperties: false,
-      },
-      async run(call) {
-        const query = call.args.query;
-        if (call.integration !== CLAUDE_MEMORY || Object.keys(call.args).length !== 1 || typeof query !== "string") return null;
-        return admission.atEffect(
-          call,
-          (caller) => store.search(caller, query, call.idempotencyKey, caller.stillCurrent),
-          () => store.deny("search", null),
-        );
-      },
-    })
-    .register({
-      name: "memory_get_source",
-      description: "Retrieve the authorized, current evidence revision identified by a search handle.",
-      requiredTrust: "corroborated",
-      inputSchema: {
-        type: "object",
-        properties: { revision: { type: "string" }, digest: { type: "string" } },
-        required: ["revision", "digest"],
-        additionalProperties: false,
-      },
-      async run(call) {
-        const { revision, digest } = call.args;
-        if (call.integration !== CLAUDE_MEMORY || Object.keys(call.args).length !== 2 || typeof revision !== "string" || typeof digest !== "string")
-          return null;
-        return admission.atEffect(
-          call,
-          (caller) => store.read(caller, revision, digest, call.idempotencyKey, caller.stillCurrent),
-          () => store.deny("read", null),
+          (caller) => op.run(store, caller, call.args, call.idempotencyKey, caller.stillCurrent),
+          () => store.deny(op.operation, null),
         );
       },
     });
