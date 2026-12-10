@@ -37,29 +37,47 @@ export function planArguments(args: Record<string, unknown>): { ok: true; steps:
   return { ok: true, steps };
 }
 
-/** Keeps one report. A repeated request (the relay's idempotency key) is kept once. */
-export function addPlanReport(db: Db, session: string, request: string, steps: PlanInput[], at = Date.now()): { ok: true } | { ok: false; reason: string } {
+/**
+ * Keeps one report. The relay's idempotency key names one request: an exact replay is answered as before without
+ * using the allowance again, and the same key with a different plan is refused rather than silently dropped.
+ */
+export function addPlanReport(
+  db: Db,
+  session: string,
+  request: string,
+  steps: PlanInput[],
+  at = Date.now(),
+): { ok: true; replay: boolean } | { ok: false; reason: string } {
+  const body = JSON.stringify({ steps });
+  const earlier = db.prepare("SELECT schema, body FROM plan_reports WHERE session = ? AND request = ?").get(session, request) as
+    | { schema: string; body: string }
+    | undefined;
+  if (earlier) {
+    if (earlier.schema === PLAN_SCHEMA && earlier.body === body) return { ok: true, replay: true };
+    return { ok: false, reason: "This request was already used for a different plan. Publish the new plan as a new call." };
+  }
   const recent = db.prepare("SELECT COUNT(*) AS n FROM plan_reports WHERE session = ? AND at > ?").get(session, at - 60_000) as { n: number };
   if (recent.n >= PLAN_LIMITS.perMinute) return { ok: false, reason: "Too many plan updates this minute: publish again when a step changes." };
-  db.prepare("INSERT OR IGNORE INTO plan_reports(session, at, schema, body, request) VALUES (?, ?, ?, ?, ?)").run(
-    session,
-    at,
-    PLAN_SCHEMA,
-    JSON.stringify({ steps }),
-    request,
-  );
+  db.prepare("INSERT INTO plan_reports(session, at, schema, body, request) VALUES (?, ?, ?, ?, ?)").run(session, at, PLAN_SCHEMA, body, request);
   db.prepare("DELETE FROM plan_reports WHERE session = ? AND id NOT IN (SELECT id FROM plan_reports WHERE session = ? ORDER BY at DESC, id DESC LIMIT ?)").run(
     session,
     session,
     PLAN_LIMITS.perSession,
   );
-  db.prepare("DELETE FROM plan_reports WHERE at < ?").run(at - PLAN_LIMITS.retainMs);
-  return { ok: true };
+  prunePlanReports(db, at);
+  return { ok: true, replay: false };
 }
 
-/** A session's reports, oldest first. Rows of an unknown schema are skipped. */
-export function planReports(db: Db, session: string): PublishedPlan[] {
-  const rows = db.prepare("SELECT id, at, schema, body FROM plan_reports WHERE session = ? ORDER BY at, id").all(session) as Array<{
+/** Removes reports past their retention. Run with each new report and with the ledger's daily upkeep. */
+export function prunePlanReports(db: Db, now = Date.now()): number {
+  return Number(db.prepare("DELETE FROM plan_reports WHERE at < ?").run(now - PLAN_LIMITS.retainMs).changes);
+}
+
+/** A session's reports still within retention, oldest first. Rows of an unknown schema are skipped. */
+export function planReports(db: Db, session: string, now = Date.now()): PublishedPlan[] {
+  const rows = db
+    .prepare("SELECT id, at, schema, body FROM plan_reports WHERE session = ? AND at >= ? ORDER BY at, id")
+    .all(session, now - PLAN_LIMITS.retainMs) as Array<{
     id: number;
     at: number;
     schema: string;
@@ -78,7 +96,8 @@ export function planReports(db: Db, session: string): PublishedPlan[] {
   return plans;
 }
 
-export function publishPlanTool(db: Db): AgentTool {
+/** `published` is told about each newly kept report, so open Plan panels refresh without a transcript write. */
+export function publishPlanTool(db: Db, published?: (session: string) => void): AgentTool {
   return {
     name: "publish_plan",
     description:
@@ -111,8 +130,10 @@ export function publishPlanTool(db: Db): AgentTool {
     async run(call) {
       const plan = planArguments(call.args);
       if (!plan.ok) return { published: false, reason: plan.reason };
-      const kept = addPlanReport(db, sessionKey(call.principal), call.idempotencyKey, plan.steps);
+      const session = sessionKey(call.principal);
+      const kept = addPlanReport(db, session, call.idempotencyKey, plan.steps);
       if (!kept.ok) return { published: false, reason: kept.reason };
+      if (!kept.replay) published?.(session);
       const done = plan.steps.filter((s) => s.status === "completed").length;
       return { published: true, shown: `${done} of ${plan.steps.length} steps completed` };
     },

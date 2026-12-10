@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { hasTranscriptSource, type PlanStatus, type PlanView, type RunPlan } from "../../src/run-plan.ts";
 import { timeAgo } from "./api.ts";
+import { headingLine, reportedBy, runOver, updatedAt } from "./plan-view.ts";
 
 const states: Record<PlanStatus, [string, string]> = {
   pending: ["○", "Pending"],
@@ -9,15 +10,6 @@ const states: Record<PlanStatus, [string, string]> = {
   blocked: ["!", "Blocked"],
   waiting: ["Ⅱ", "Waiting"],
 };
-
-/** How the panel names the tool that reported a plan. */
-const viaName = (via: string) => (via === "publish_plan" ? "Agent Connector's publish_plan" : via);
-
-/** When the plan was last reported, if its records say. */
-function updatedAt(plan: RunPlan): number | undefined {
-  const times = [...plan.revisions.map((r) => r.at), ...plan.headings.map((h) => h.at)].filter((t): t is number => t !== undefined);
-  return times.length ? Math.max(...times) : undefined;
-}
 
 /** A step's words, linked to the event that reported them when the transcript has one. */
 function SourceText({ source, text, onSource }: { source: string; text: string; onSource: (id: string) => void }) {
@@ -36,30 +28,27 @@ function objectiveLabel(plan: RunPlan, previous: boolean) {
 }
 
 /** Codex's running summary: the objectives the agent named, the latest first while the run goes on. */
-function Headings({ plan, onSource }: { plan: RunPlan; onSource: (id: string) => void }) {
-  const last = plan.headings.length - 1;
+function Headings({ plan, carried, onSource }: { plan: RunPlan; carried: boolean; onSource: (id: string) => void }) {
   return (
     <>
       <h2>Running summary</h2>
       <ol>
         {plan.headings.map((h, i) => {
-          // Only the latest objective of a running run is current; one the agent moved on from is worded as done.
-          const current = i === last && plan.state === "running";
-          const interrupted = i === last && plan.state === "interrupted";
+          const line = headingLine(plan, i, carried);
           return (
-            <li key={h.id} className={"run-step " + (current ? "in_progress" : "heading")}>
+            <li key={h.id} className={"run-step " + (line.current ? "in_progress" : "heading")}>
               <span className="run-mark" aria-hidden="true">
-                {current ? "◐" : "•"}
+                {line.current ? "◐" : "•"}
               </span>
               <div>
-                <SourceText source={h.source} text={current || interrupted ? h.active : h.done} onSource={onSource} />
-                {(current || interrupted) && <small>{current ? "Current objective" : "Interrupted"}</small>}
+                <SourceText source={h.source} text={line.text} onSource={onSource} />
+                {line.note && <small>{line.note}</small>}
               </div>
             </li>
           );
         })}
       </ol>
-      <p className="run-attribution">Reported by the agent with {viaName(plan.headings[last].via)}</p>
+      <p className="run-attribution">{reportedBy(plan.headings[plan.headings.length - 1].via)}</p>
     </>
   );
 }
@@ -73,7 +62,7 @@ function Checklist({ view, onSource }: { view: PlanView; onSource: (id: string) 
   const revision = plan.revisions[index];
   const done = revision?.steps.filter((s) => s.status === "completed").length ?? 0;
   // Statuses of a run that is over, or of an earlier run, are as they were last reported.
-  const settled = previous || (plan.scope === "run" && plan.state !== "running");
+  const settled = previous || runOver(plan);
   const updated = updatedAt(plan);
   return (
     <div className={"run-plan" + (previous ? " previous" : "")}>
@@ -99,7 +88,7 @@ function Checklist({ view, onSource }: { view: PlanView; onSource: (id: string) 
           </div>
           {revision.steps.length > 0 && <progress aria-label="Agent-reported step completion" value={done} max={revision.steps.length} />}
           <p className="run-attribution">
-            Reported by the agent with {viaName(revision.via)}
+            {reportedBy(revision.via)}
             {revision.at ? ` · ${timeAgo(revision.at)}` : ""}
           </p>
           <ol>
@@ -118,8 +107,8 @@ function Checklist({ view, onSource }: { view: PlanView; onSource: (id: string) 
           </ol>
         </>
       )}
-      {plan.headings.length > 0 && <Headings plan={plan} onSource={onSource} />}
-      {!previous && plan.scope === "run" && plan.state !== "running" && (
+      {plan.headings.length > 0 && <Headings plan={plan} carried={previous} onSource={onSource} />}
+      {!previous && runOver(plan) && (
         <p className="run-attribution">{plan.state === "interrupted" ? "This run was interrupted." : "This run has ended."} Statuses are as last reported.</p>
       )}
       {latest > 0 && (

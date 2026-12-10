@@ -71,16 +71,16 @@ function claudePlans(sessionId: string): PlanAdapter {
     read(v, offset) {
       const at = toMs(v.timestamp);
       plan.advance(at);
-      if (v.sessionId !== sessionId || v.isSidechain || requestCopy(v) || v.isCompactSummary || (v.isMeta && v.origin?.kind !== "peer")) return;
+      if (v.sessionId !== sessionId || v.isSidechain || requestCopy(v) || v.isCompactSummary) return;
       const id = v.uuid ?? "o" + offset;
-      if (v.type === "user" && claudePrompt(v) && !interrupted(v)) {
-        // A background task's result is a turn Claude Code starts itself to continue the same work.
-        if (v.origin?.kind === "task-notification" && plan.run) plan.resume();
-        else {
-          plan.start(id, promptWords(v), at);
-          if (plan.run) plan.run.peerObjective = v.origin?.kind === "peer";
-          calls.clear();
-        }
+      // A background task's result is a turn Claude Code starts itself to continue the same work, whether or not
+      // the record is marked as metadata.
+      if (v.type === "user" && v.origin?.kind === "task-notification" && plan.run && !interrupted(v)) plan.resume();
+      else if (v.isMeta && v.origin?.kind !== "peer") return;
+      else if (v.type === "user" && claudePrompt(v) && !interrupted(v)) {
+        plan.start(id, promptWords(v), at);
+        if (plan.run) plan.run.peerObjective = v.origin?.kind === "peer";
+        calls.clear();
       }
       if (v.type === "system" && v.subtype === "turn_duration") plan.end("ended");
       if (v.type === "user" && interrupted(v)) plan.end("interrupted");

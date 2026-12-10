@@ -37,7 +37,7 @@ import { PolicyStore } from "./messaging/policy.ts";
 import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
-import { publishPlanTool } from "./plan-reports.ts";
+import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
 import { Messenger } from "./messaging/messenger.ts";
@@ -101,7 +101,7 @@ const tools = new AgentTools()
   .register(listSessionsTool(toolDeps))
   .register(sendMessageTool(toolDeps))
   .register(getRepliesTool(toolDeps))
-  .register(publishPlanTool(db));
+  .register(publishPlanTool(db, () => engine.emit("change")));
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
 let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
@@ -176,6 +176,8 @@ function begin() {
     try {
       const { removed, logPages } = tidyLedger(db);
       console.log(`[ledger] tidied: ${removed} old file-change record(s) dropped, ${logPages < 0 ? "log busy, emptied next time" : "log emptied"}`);
+      const plans = prunePlanReports(db);
+      if (plans) console.log(`[plans] retention: ${plans} old published plan(s) removed`);
       const kept = messenger.retain();
       if (kept.cleared || kept.removed) console.log(`[messages] retention: text cleared from ${kept.cleared}, ${kept.removed} old message(s) removed`);
     } catch (error: any) {

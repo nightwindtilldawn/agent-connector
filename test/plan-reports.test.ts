@@ -13,7 +13,7 @@ import { claude } from "../src/agents/claude.ts";
 import { codex, summaryHeading } from "../src/agents/codex.ts";
 import { grok } from "../src/agents/grok.ts";
 import { hasTranscriptSource } from "../src/run-plan.ts";
-import { addPlanReport, PLAN_LIMITS, planArguments, planReports, publishPlanTool } from "../src/plan-reports.ts";
+import { addPlanReport, PLAN_LIMITS, planArguments, planReports, prunePlanReports, publishPlanTool } from "../src/plan-reports.ts";
 import { AgentTools, whoamiTool } from "../src/messaging/agent-tools.ts";
 import { Integrations, type AgentIntegration } from "../src/messaging/integration.ts";
 import { Grants, BindLimiter } from "../src/messaging/grants.ts";
@@ -184,6 +184,15 @@ test("Claude: a background task's result continues the run; batched TaskCreate r
     toolUseResult: { success: true, taskId: "1", updatedFields: ["status"], statusChange: { from: "pending", to: "completed" } },
   });
   assert.equal(reader.plan.steps[0].status, "completed");
+  // A notification marked as metadata continues the run too, and the next task update still applies.
+  record(1700, "system", undefined, { subtype: "turn_duration" });
+  record(1750, "user", "<task-notification><status>completed</status></task-notification>", { origin: { kind: "task-notification" }, isMeta: true });
+  assert.deepEqual([reader.plan.view().plan?.id, reader.plan.view().plan?.state], [run, "running"]);
+  record(1800, "assistant", [{ type: "tool_use", name: "TaskUpdate", id: "u2", input: { taskId: "2", status: "completed" } }]);
+  record(1801, "user", [{ type: "tool_result", tool_use_id: "u2" }], {
+    toolUseResult: { success: true, taskId: "2", updatedFields: ["status"], statusChange: { from: "pending", to: "completed" } },
+  });
+  assert.equal(reader.plan.steps[1].status, "completed");
   // A prompt from the person (or another agent) is a new run.
   record(2000, "user", "Something else", { origin: { kind: "human" } });
   view = reader.plan.view();
@@ -236,7 +245,8 @@ test("publish_plan: checked arguments, one row per request, a rate limit and bou
       assert.equal(planArguments(bad).ok, false, JSON.stringify(bad).slice(0, 60));
 
     const principal = { agent: "claude", sessionId: "s1" } as AgentSessionPrincipal;
-    const tool = publishPlanTool(db);
+    const announced: string[] = [];
+    const tool = publishPlanTool(db, (session) => announced.push(session));
     const call = (args: object, idempotencyKey: string) =>
       tool.run({ principal, args: args as Record<string, unknown>, idempotencyKey, meta: undefined, grantExpiresAt: 0 });
     const plan = {
@@ -246,8 +256,13 @@ test("publish_plan: checked arguments, one row per request, a rate limit and bou
       ],
     };
     assert.deepEqual(await call(plan, "r1"), { published: true, shown: "1 of 2 steps completed" });
-    await call(plan, "r1");
+    assert.deepEqual(announced, ["claude:s1"], "open panels are told about a new plan");
+    assert.deepEqual(await call(plan, "r1"), { published: true, shown: "1 of 2 steps completed" }, "an exact replay is answered as before");
     assert.equal(planReports(db, "claude:s1").length, 1, "a repeated request is kept once");
+    assert.equal(announced.length, 1, "a replay changes nothing to announce");
+    const conflict = await call({ plan: [{ step: "Something else", status: "pending" }] }, "r1");
+    assert.equal((conflict as { published: boolean }).published, false, "the same request id with a different plan is refused, not dropped");
+    assert.equal(planReports(db, "claude:s1")[0].steps[0].text, "Read");
     assert.deepEqual(await call({ plan: [] }, "r2"), { published: false, reason: "plan must list 1 to 30 steps." });
     assert.equal(planReports(db, "claude:other").length, 0, "reports belong to the calling session");
 
@@ -255,17 +270,29 @@ test("publish_plan: checked arguments, one row per request, a rate limit and bou
     const now = 10 * 60_000;
     for (let i = 0; i < PLAN_LIMITS.perMinute; i++) assert.ok(addPlanReport(db, "codex:t", "m" + i, [{ text: "x", status: "pending" }], now + i).ok);
     assert.equal(addPlanReport(db, "codex:t", "over", [{ text: "x", status: "pending" }], now + 100).ok, false);
+    assert.deepEqual(
+      addPlanReport(db, "codex:t", "m" + (PLAN_LIMITS.perMinute - 1), [{ text: "x", status: "pending" }], now + 100),
+      { ok: true, replay: true },
+      "a retry of the last accepted report isn't charged against the allowance",
+    );
     assert.ok(addPlanReport(db, "codex:u", "other", [{ text: "x", status: "pending" }], now + 100).ok, "another session has its own allowance");
     // Each session keeps its newest perSession reports; anything older than retainMs goes.
     for (let i = 0; i < PLAN_LIMITS.perSession + 5; i++) addPlanReport(db, "grok:g", "k" + i, [{ text: "step " + i, status: "pending" }], now + i * 61_000);
-    const kept = planReports(db, "grok:g");
+    const last = now + (PLAN_LIMITS.perSession + 4) * 61_000;
+    const kept = planReports(db, "grok:g", last);
     assert.equal(kept.length, PLAN_LIMITS.perSession);
     assert.equal(kept.at(-1)?.steps[0].text, "step " + (PLAN_LIMITS.perSession + 4));
-    addPlanReport(db, "grok:h", "late", [{ text: "x", status: "pending" }], now + PLAN_LIMITS.retainMs + 200 * 61_000);
-    assert.equal(planReports(db, "codex:t").length, 0, "expired reports are removed");
+    // Past retention a report isn't shown, even before anything removes it, and upkeep removes it.
+    const later = now + PLAN_LIMITS.retainMs + 200 * 61_000;
+    const rows = (session: string) => (db.prepare("SELECT COUNT(*) AS n FROM plan_reports WHERE session = ?").get(session) as { n: number }).n;
+    assert.equal(planReports(db, "codex:u", later).length, 0, "an expired report isn't shown");
+    assert.equal(rows("codex:u"), 1, "nothing has removed it yet");
+    assert.ok(prunePlanReports(db, later) > 0);
+    assert.equal(rows("codex:u"), 0, "upkeep removes expired reports");
+    addPlanReport(db, "grok:h", "late", [{ text: "x", status: "pending" }], later);
     // A row of a schema this version doesn't know is skipped, not misread.
-    db.prepare("INSERT INTO plan_reports(session, at, schema, body, request) VALUES ('grok:h', 1, 'plan/9', '{}', 'future')").run();
-    assert.equal(planReports(db, "grok:h").length, 1);
+    db.prepare("INSERT INTO plan_reports(session, at, schema, body, request) VALUES ('grok:h', ?, 'plan/9', '{}', 'future')").run(later);
+    assert.equal(planReports(db, "grok:h", later).length, 1);
   } finally {
     db.close();
   }
@@ -282,7 +309,7 @@ test("the conversation view shows published plans for an agent without native ru
     let view = conversationView(db, engine, "grok:g1", 300, true);
     assert.equal(grok.planReader, undefined);
     assert.equal(view?.supported, false, "no native planning records and nothing published");
-    addPlanReport(db, "grok:g1", "r", [{ text: "Only step", status: "in_progress" }], 5);
+    addPlanReport(db, "grok:g1", "r", [{ text: "Only step", status: "in_progress" }]);
     view = conversationView(db, engine, "grok:g1", 300, true);
     assert.equal(view?.supported, true);
     assert.equal(view?.plan?.scope, "session");

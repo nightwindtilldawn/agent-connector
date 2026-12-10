@@ -47,8 +47,10 @@ So the Agent Connector relay offers one tool every connected agent can call: Cla
   its own session's panel. Claude Code's in-process sub-agents share their parent's relay
   ([Claude qualification](stage-8a-claude-qualification.md)), so their plans appear on the parent's panel.
 - **Storage:** the engine keeps the plan in `plan_reports` (migration 14) as schema `plan/1`, keyed by session.
-  The relay's idempotency key keeps a retried call from being stored twice. Each session may publish at most 20
-  plans a minute. Each session keeps its newest 100, and none older than 30 days.
+  The relay's idempotency key names one request. An exact retry gets the same answer, without being stored again
+  or counted against the allowance. The same key with a different plan is refused. Each session may publish at
+  most 20 plans a minute and keeps its newest 100. Plans older than 30 days are never shown, and the ledger's daily
+  upkeep removes them. A newly stored plan tells open pages to refresh, even when no transcript changes.
 - **Placement:** the panel puts each published plan in the run that was going when it arrived, by time. Plans
   published after a run's end marker stay with that run. An agent whose harness has no run records here (Grok
   CLI) shows its published plans as the session's, with no claim about a current run.
