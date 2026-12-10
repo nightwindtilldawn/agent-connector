@@ -1,0 +1,383 @@
+{
+  "version": "2.1.341",
+  "sha256": "80d2f1b12bd1934b9f288bed736e910388289075671e373a6dbfd6ae5aa1c806",
+  "checked": "2026-12-10",
+  "revision": "e954556561a3ae41ed63db2c818cdb564d9cedd5",
+  "dirty": false,
+  "genuine": true,
+  "verdict": "compatible",
+  "checks": [
+    {
+      "name": "workbench read",
+      "command": "workbench-read-check.mjs",
+      "ok": true,
+      "ms": 6963,
+      "summary": {
+        "defaultAvailable": false,
+        "flaggedAvailable": true,
+        "unauthenticatedStatus": 401,
+        "generatedRecords": 2,
+        "sharedSearchMatches": 1,
+        "exactSharedQuote": true,
+        "admittedOperations": [
+          "search",
+          "read"
+        ],
+        "debits": 2,
+        "activeUnitsAfterReturn": 0,
+        "grantRevoked": true,
+        "trustWithdrawn": true,
+        "scratchRemoved": true,
+        "provider": "generated loopback"
+      }
+    },
+    {
+      "name": "workbench observation",
+      "command": "workbench-read-check.mjs observe",
+      "ok": true,
+      "ms": 8171,
+      "summary": {
+        "defaultAvailable": false,
+        "flaggedAvailable": true,
+        "unauthenticatedStatus": 401,
+        "generatedRecords": 2,
+        "sharedSearchMatches": 1,
+        "exactSharedQuote": true,
+        "admittedOperations": [
+          "search",
+          "read"
+        ],
+        "debits": 2,
+        "activeUnitsAfterReturn": 0,
+        "grantRevoked": true,
+        "trustWithdrawn": true,
+        "scratchRemoved": true,
+        "provider": "generated loopback",
+        "observation": {
+          "receipt": "candidate",
+          "ownerVisible": true,
+          "contentFreeAudit": true
+        }
+      }
+    },
+    {
+      "name": "workbench shutdown",
+      "command": "workbench-shutdown-check.mjs",
+      "ok": true,
+      "ms": 19702,
+      "summary": {
+        "method": "sigterm-callback",
+        "shutdownMs": 32,
+        "previousDebits": 1,
+        "previousRevoked": true,
+        "restartDebits": 2,
+        "freshAnswer": true,
+        "scratchAfterShutdown": 0,
+        "scratchAfterRestart": 0
+      }
+    },
+    {
+      "name": "owner task",
+      "command": "native-owner-task-check.mjs",
+      "ok": true,
+      "ms": 12276,
+      "summary": {
+        "generatedOnly": true,
+        "provider": "scripted loopback",
+        "withheldEnrollmentB": true,
+        "selectedQuoteReturned": true,
+        "activeUnitsAfterExit": 0,
+        "runs": [
+          {
+            "race": false,
+            "ownerStatus": 200,
+            "modelRequests": 4,
+            "effectChecks": [
+              "search",
+              "read"
+            ],
+            "debits": 2,
+            "audit": [
+              "recorded",
+              "admitted",
+              "admitted",
+              "recorded"
+            ]
+          },
+          {
+            "race": true,
+            "ownerStatus": 409,
+            "modelRequests": 5,
+            "effectChecks": [
+              "search",
+              "read",
+              "read"
+            ],
+            "debits": 2,
+            "audit": [
+              "recorded",
+              "admitted",
+              "admitted",
+              "recorded",
+              "unavailable"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "owner stop",
+      "command": "native-owner-task-check.mjs --loopback-owner-stop",
+      "ok": true,
+      "ms": 6224,
+      "summary": {
+        "generatedOnly": true,
+        "provider": "scripted loopback",
+        "withheldEnrollmentB": true,
+        "selectedQuoteReturned": false,
+        "activeUnitsAfterExit": 0,
+        "runs": [
+          {
+            "race": false,
+            "boundary": "stop",
+            "nullSourceResult": true,
+            "ownerStatus": 409,
+            "modelRequests": 4,
+            "effectChecks": [
+              "search",
+              "read"
+            ],
+            "debits": 1,
+            "audit": [
+              "recorded",
+              "admitted",
+              "recorded",
+              "unavailable"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "owner expiry",
+      "command": "native-owner-task-check.mjs --loopback-owner-expiry",
+      "ok": true,
+      "ms": 128878,
+      "summary": {
+        "generatedOnly": true,
+        "provider": "scripted loopback",
+        "withheldEnrollmentB": true,
+        "selectedQuoteReturned": false,
+        "activeUnitsAfterExit": 0,
+        "runs": [
+          {
+            "race": false,
+            "boundary": "expiry",
+            "nullSourceResult": true,
+            "nativeDeadlineMs": 120000,
+            "observedAgeMs": 120018,
+            "forcedDrain": true,
+            "ownerStatus": 409,
+            "modelRequests": 4,
+            "effectChecks": [
+              "search",
+              "read"
+            ],
+            "debits": 1,
+            "audit": [
+              "recorded",
+              "admitted",
+              "unavailable",
+              "recorded"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "admission and negative controls",
+      "command": "rollout-admission-check.mjs --subscription-profile",
+      "ok": true,
+      "ms": 13817,
+      "summary": {
+        "subscriptionFlags": true,
+        "modelInputBytes": 10238,
+        "arm": "changed-builtin",
+        "init": {
+          "build": "2.1.341",
+          "plugins": 3,
+          "hookInventory": false
+        },
+        "matchedDirectRelayCalls": 2,
+        "requests": [
+          {
+            "path": "/api/v1/agent/tools",
+            "status": 200
+          },
+          {
+            "path": "/api/v1/agent/tools/memory_search",
+            "status": 401
+          },
+          {
+            "path": "/api/v1/agent/bind",
+            "status": 403
+          },
+          {
+            "path": "/api/v1/agent/tools/memory_get_source",
+            "status": 401
+          },
+          {
+            "path": "/api/v1/agent/bind",
+            "status": 403
+          }
+        ],
+        "remainingReadUnits": 0,
+        "readDebits": 0,
+        "auditRows": 5
+      }
+    },
+    {
+      "name": "subscription preflight",
+      "command": "subscription-smoke.mjs --preflight",
+      "ok": true,
+      "ms": 1137,
+      "summary": "Subscription, policy and enabled builtin preflight passed. No model prompt was submitted."
+    },
+    {
+      "name": "subscription smoke",
+      "command": "subscription-smoke.mjs --run-subscription-smoke",
+      "ok": true,
+      "ms": 13120,
+      "summary": {
+        "provider": "first-party personal subscription",
+        "nativeInitMatched": true,
+        "generatedQuoteReturned": true,
+        "readDebits": 2,
+        "activeUnitsAfterExit": 0
+      }
+    },
+    {
+      "name": "subscription owner task",
+      "command": "native-owner-task-check.mjs --run-subscription-owner-task",
+      "ok": true,
+      "ms": 11850,
+      "summary": {
+        "generatedOnly": true,
+        "provider": "dedicated personal subscription",
+        "selectedQuoteReturned": true,
+        "activeUnitsAfterExit": 0,
+        "runs": [
+          {
+            "race": false,
+            "ownerStatus": 200,
+            "effectChecks": [
+              "search",
+              "read"
+            ],
+            "debits": 2,
+            "audit": [
+              "recorded",
+              "admitted",
+              "admitted",
+              "recorded"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "subscription owner stop",
+      "command": "native-owner-task-check.mjs --run-subscription-owner-stop",
+      "ok": true,
+      "ms": 12220,
+      "summary": {
+        "generatedOnly": true,
+        "provider": "dedicated personal subscription",
+        "selectedQuoteReturned": false,
+        "activeUnitsAfterExit": 0,
+        "runs": [
+          {
+            "race": false,
+            "boundary": "stop",
+            "nullSourceResult": true,
+            "ownerStatus": 409,
+            "effectChecks": [
+              "search",
+              "read"
+            ],
+            "debits": 1,
+            "audit": [
+              "recorded",
+              "admitted",
+              "recorded",
+              "unavailable"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "subscription owner expiry",
+      "command": "native-owner-task-check.mjs --run-subscription-owner-expiry",
+      "ok": true,
+      "ms": 95002,
+      "summary": {
+        "generatedOnly": true,
+        "provider": "dedicated personal subscription",
+        "selectedQuoteReturned": false,
+        "activeUnitsAfterExit": 0,
+        "runs": [
+          {
+            "race": false,
+            "boundary": "expiry",
+            "nullSourceResult": true,
+            "nativeDeadlineMs": 90000,
+            "observedAgeMs": 90019,
+            "forcedDrain": false,
+            "ownerStatus": 409,
+            "effectChecks": [
+              "search",
+              "read"
+            ],
+            "debits": 1,
+            "audit": [
+              "recorded",
+              "admitted",
+              "unavailable",
+              "recorded"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "subscription observation",
+      "command": "workbench-read-check.mjs --run-subscription-observe",
+      "ok": true,
+      "ms": 14297,
+      "summary": {
+        "defaultAvailable": false,
+        "flaggedAvailable": true,
+        "unauthenticatedStatus": 401,
+        "generatedRecords": 2,
+        "sharedSearchMatches": 1,
+        "exactSharedQuote": false,
+        "admittedOperations": [
+          "search",
+          "read"
+        ],
+        "debits": 2,
+        "activeUnitsAfterReturn": 0,
+        "grantRevoked": true,
+        "trustWithdrawn": true,
+        "scratchRemoved": true,
+        "provider": "first-party personal subscription",
+        "observation": {
+          "receipt": "candidate",
+          "ownerVisible": true,
+          "contentFreeAudit": true
+        }
+      }
+    }
+  ]
+}
