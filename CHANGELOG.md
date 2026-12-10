@@ -148,7 +148,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - A Grok CLI session left in Grok's registry after a crash no longer shows as open once Windows reuses its process
   id for another program. Presence drops the row when the process started after the session opened or is neither
   `grok.exe` nor the executable set in `AGENT_CONNECTOR_GROK_EXE`. A dropped row stays hidden when the check is
-  repeated, and presence never waits for the check. [Grok CLI integration](docs/grok-cli-integration.md#3-implementation-and-validation-checkpoint)
+  repeated, and presence never waits for the check.
+- The Grok relay installer no longer loses track of its entry when Grok rewrites `~/.grok/config.toml`. Changing
+  a setting in Grok, such as the permission mode with Shift+Tab, drops the installer's marker comments. `remove`
+  then left the server configured and `status` said "not installed". The installer now recognizes its own entry
+  by content: `status` reports it, `remove` takes it out, and `install` restores the markers. Any other entry is
+  left alone. [Grok CLI integration](docs/grok-cli-integration.md#6-failed-or-unsupported-kept-so-they-arent-repeated) [Grok CLI integration](docs/grok-cli-integration.md#3-implementation-and-validation-checkpoint)
 
 ### Planned
 

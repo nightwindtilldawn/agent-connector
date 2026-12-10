@@ -70,6 +70,56 @@ test("Grok installer preserves existing TOML, handles interrupted installer lock
   assert.equal(readFileSync(file, "utf8"), original);
 });
 
+test("Grok installer recognizes its entry after Grok rewrites config.toml without the markers", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grok-rewrite-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = join(dir, "home");
+  mkdirSync(home);
+  const file = join(home, "config.toml");
+  const keyFile = join(dir, "grok-mcp-tls-key");
+  const run = (action: string) => manageGrok(action, undefined, home, dir, 54023);
+  await setupGrokTls(t, dir);
+  const original = '[cli]\nauto_update = true\n\n[privacy]\nprivacy_banner_acked = "2026-11-29T01:11:53Z"\n';
+  // What Grok 1.0.106 wrote after Shift+Tab saved the permission mode: our tables, unmarked, then its own setting.
+  const entry = (extra = "") =>
+    `\n[mcp_servers.agent_connector]\nurl = "https://127.0.0.1:54023/mcp/grok"\nbearer_token_file = '${keyFile}'\n${extra}\n[mcp_servers.agent_connector.headers]\nx-mcp-session-id = "{{session_id}}"\n`;
+  const ui = '\n[ui]\npermission_mode = "ask"\n';
+  writeFileSync(file, original);
+  run("install");
+  const key = readFileSync(keyFile, "utf8");
+  writeFileSync(file, original + entry() + ui);
+  assert.match(run("status")!, /rewrote/);
+  run("rotate");
+  assert.notEqual(readFileSync(keyFile, "utf8"), key, "rotation works on the rewritten entry");
+  // Install restores the markers and keeps Grok's own setting and the credential.
+  const rotated = readFileSync(keyFile, "utf8");
+  run("install");
+  const restored = readFileSync(file, "utf8");
+  assert.match(restored, /# >>> Agent Connector Grok MCP/);
+  assert.match(restored, /permission_mode = "ask"/);
+  assert.equal(readFileSync(keyFile, "utf8"), rotated);
+  assert.match(run("status")!, /^installed; each session must bind$/);
+  // Remove takes out exactly our tables, wherever they sit, and the credential.
+  writeFileSync(file, original + entry() + ui);
+  run("remove");
+  assert.equal(readFileSync(file, "utf8"), original + ui);
+  assert.equal(existsSync(keyFile), false);
+  assert.equal(run("status"), "not installed");
+  run("install");
+  writeFileSync(file, original + entry());
+  run("remove");
+  assert.equal(readFileSync(file, "utf8"), original, "a trailing entry leaves no blank lines behind");
+  // An entry that differs from ours in any way is someone else's: never adopted or removed.
+  run("install");
+  for (const foreign of [entry("enabled = false\n"), entry().replace(keyFile, join(dir, "other-key")), entry().replace("{{session_id}}", "fixed")]) {
+    writeFileSync(file, original + foreign);
+    assert.equal(run("status"), "not installed");
+    assert.throws(() => run("install"), /Unmanaged MCP entry already exists/);
+    run("remove");
+    assert.equal(readFileSync(file, "utf8"), original + foreign);
+  }
+});
+
 test("bounded slow process checks serve twelve independent Grok sessions and retry temporary discovery failures", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "grok-evidence-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

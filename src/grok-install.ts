@@ -12,6 +12,57 @@ import { grokTls } from "./relay/grok-tls.ts";
 
 const begin = "# >>> Agent Connector Grok MCP";
 const end = "# <<< Agent Connector Grok MCP";
+
+const isTable = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
+/** A shallow copy of `entries` with `like`'s prototype (smol-toml's tables have none), so deep comparisons hold. */
+const sameKind = (like: object, entries: object): Record<string, unknown> => Object.assign(Object.create(Object.getPrototypeOf(like)), entries);
+/** A parsed config with an empty `mcp_servers` table dropped, so "removed our only server" compares equal either way. */
+function withoutEmptyServers(config: Record<string, unknown>) {
+  const out = sameKind(config, config);
+  if (isTable(out.mcp_servers) && Object.keys(out.mcp_servers).length === 0) delete out.mcp_servers;
+  return out;
+}
+
+/**
+ * Grok rewrites config.toml when a setting changes in its UI (Shift+Tab saves the permission mode, for example). The
+ * rewrite keeps our server but drops the comment markers around it, as `[mcp_servers.agent_connector]` and
+ * `[mcp_servers.agent_connector.headers]` tables. Recognize that entry as ours by its content (our relay URL, our
+ * credential file, the session header and nothing else), and return the file without it. Null when there is no such
+ * entry; throws when an entry is there but can't be removed cleanly.
+ */
+export function withoutRewrittenEntry(text: string, parsed: Record<string, unknown>, keyFile: string, parse: (s: string) => Record<string, unknown>) {
+  const servers = parsed.mcp_servers;
+  if (!isTable(servers) || !Object.hasOwn(servers, "agent_connector")) return null;
+  const entry = servers.agent_connector;
+  if (
+    !isTable(entry) ||
+    !isDeepStrictEqual(Object.keys(entry).sort(), ["bearer_token_file", "headers", "url"]) ||
+    entry.bearer_token_file !== keyFile ||
+    typeof entry.url !== "string" ||
+    !/^https:\/\/127\.0\.0\.1:\d+\/mcp\/grok$/.test(entry.url) ||
+    // smol-toml's tables have a null prototype, so compare keys and value, not the object.
+    !isTable(entry.headers) ||
+    !isDeepStrictEqual(Object.keys(entry.headers), ["x-mcp-session-id"]) ||
+    entry.headers["x-mcp-session-id"] !== "{{session_id}}"
+  )
+    return null;
+  const lines = text.split(/(?<=\n)/);
+  const header = /^[ \t]*\[[ \t]*mcp_servers\.agent_connector(?:\.headers)?[ \t]*\][ \t]*(?:#.*)?\r?\n?$/;
+  const kept: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (/^[ \t]*\[/.test(line)) skipping = header.test(line);
+    if (!skipping) kept.push(line);
+  }
+  let result = kept.join("");
+  // Blank lines the removed tables leave at the end of the file.
+  if (/\n$/.test(text)) result = result.replace(/(?:\r?\n[ \t]*)+$/, "") + (result.trim() ? (text.endsWith("\r\n") ? "\r\n" : "\n") : "");
+  const { agent_connector: _ours, ...others } = servers;
+  const expected = sameKind(parsed, { ...parsed, mcp_servers: sameKind(servers, others) });
+  if (!isDeepStrictEqual(withoutEmptyServers(parse(result)), withoutEmptyServers(expected)))
+    throw Error("Grok rewrote the Agent Connector entry in a form that can't be removed safely; remove [mcp_servers.agent_connector] by hand.");
+  return result;
+}
 export function manageGrok(action: string, _legacyId?: string, home = config.grokHome, dir = config.dataDir, port = config.relayPort) {
   const key = grokKeyFile(dir),
     file = join(home, "config.toml");
@@ -52,7 +103,10 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
       throw Error("Ambiguous Grok MCP installation block");
     const pos = markers[0]?.index ?? -1;
     const stop = markers[1]?.index ?? -1;
-    const base = pos < 0 ? current : current.slice(0, pos) + current.slice(stop + end.length).replace(/^\r?\n/, "");
+    // Without markers, Grok may have rewritten our block (see withoutRewrittenEntry): then the file without it is the base.
+    const rewritten = pos < 0 ? withoutRewrittenEntry(current, parsed, key, parseConfig) : null;
+    const base = rewritten ?? (pos < 0 ? current : current.slice(0, pos) + current.slice(stop + end.length).replace(/^\r?\n/, ""));
+    const installed = pos >= 0 || rewritten !== null;
     const unmanaged = parseConfig(base);
     let legacy = false;
     const oldKey = join(dir, "grok-mcp-key");
@@ -81,18 +135,20 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
     if (action === "status")
       return legacy
         ? "legacy HTTP installation; upgrade required"
-        : pos < 0
+        : !installed
           ? "not installed"
-          : readSecret(key)
-            ? "installed; each session must bind"
-            : "revoked";
+          : !readSecret(key)
+            ? "revoked"
+            : rewritten !== null
+              ? "installed (Grok rewrote the managed block; install restores its markers); each session must bind"
+              : "installed; each session must bind";
     if (action === "rotate") {
-      if (legacy || pos < 0 || !readSecret(key)) throw Error("Install explicitly before rotating");
+      if (legacy || !installed || !readSecret(key)) throw Error("Install explicitly before rotating");
       rotateSecret(key);
       return;
     }
     if (action !== "install" && action !== "remove") throw Error("Expected install, status, rotate, remove, or revoke-credential");
-    if (action === "remove" && pos < 0) {
+    if (action === "remove" && !installed) {
       rmSync(oldKey, { force: true });
       rmSync(key, { force: true });
       return;
