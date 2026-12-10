@@ -11,6 +11,8 @@ export interface QualifiedBuild {
   sha256: string;
   qualified: string;
   evidence: string;
+  /** The genuine pilot smoke result. Present exactly when the build lists the pilot capability. */
+  pilotEvidence?: string;
   profiles: readonly QualifiedProfile[];
 }
 
@@ -25,7 +27,11 @@ export function parseQualifiedBuilds(raw: unknown, version = /^\d+\.\d+\.\d+$/):
     if (
       !entry ||
       typeof entry !== "object" ||
-      Object.keys(entry).sort().join(",") !== "evidence,profiles,qualified,sha256,version" ||
+      Object.keys(entry).sort().join(",") !==
+        (Array.isArray(entry.profiles) && entry.profiles.includes("pilot")
+          ? "evidence,pilotEvidence,profiles,qualified,sha256,version"
+          : "evidence,profiles,qualified,sha256,version") ||
+      ("pilotEvidence" in entry && (typeof entry.pilotEvidence !== "string" || !entry.pilotEvidence)) ||
       typeof entry.version !== "string" ||
       !version.test(entry.version) ||
       typeof entry.sha256 !== "string" ||
@@ -44,6 +50,7 @@ export function parseQualifiedBuilds(raw: unknown, version = /^\d+\.\d+\.\d+$/):
         sha256: entry.sha256,
         qualified: entry.qualified,
         evidence: entry.evidence,
+        ...(entry.pilotEvidence && { pilotEvidence: entry.pilotEvidence }),
         profiles: Object.freeze([...entry.profiles]),
       }),
     );

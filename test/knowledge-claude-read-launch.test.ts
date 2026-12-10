@@ -77,7 +77,7 @@ test("init must name the hashed build, and that build must be registered", () =>
     QUALIFIED_CLAUDE_BUILDS.map((b) => [b.version, b.profiles]),
     [
       ["2.1.337", ["read"]],
-      ["2.1.341", ["read", "observe"]],
+      ["2.1.341", ["read", "observe", "pilot"]],
     ],
   );
   for (const { version } of QUALIFIED_CLAUDE_BUILDS) assert.ok(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: version }, session, version));
@@ -92,6 +92,10 @@ test("a malformed build registry admits no build", () => {
   const good = { version: "9.9.9", sha256: "a".repeat(64), qualified: "2026-12-10", evidence: "report", profiles: ["read"] };
   assert.equal(parseQualifiedBuilds([good]).length, 1);
   assert.equal(parseQualifiedBuilds([{ ...good, profiles: ["read", "observe"] }]).length, 1);
+  // The pilot capability names its own evidence, and only with that capability.
+  const pilot = { ...good, profiles: ["read", "observe", "pilot"], pilotEvidence: "smoke" };
+  assert.equal(parseQualifiedBuilds([pilot])[0]?.pilotEvidence, "smoke");
+  assert.equal(parseQualifiedBuilds([good])[0]?.pilotEvidence, undefined);
   for (const raw of [
     null,
     {},
@@ -108,6 +112,10 @@ test("a malformed build registry admits no build", () => {
     [{ ...good, profiles: ["read", "read"] }],
     [{ ...good, profiles: ["read", "write"] }],
     [{ ...good, profiles: "read" }],
+    [{ ...good, profiles: ["read", "pilot"] }],
+    [{ ...good, pilotEvidence: "smoke" }],
+    [{ ...pilot, pilotEvidence: "" }],
+    [{ ...pilot, pilotEvidence: 1 }],
     [good, { ...good, version: "9.9.10" }],
     [good, { ...good, sha256: "b".repeat(64) }],
     [good, null],
