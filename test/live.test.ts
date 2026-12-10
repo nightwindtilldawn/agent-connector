@@ -6,7 +6,9 @@ import { test } from "node:test";
 
 const home = mkdtempSync(join(tmpdir(), "ac-live-"));
 process.env.CLAUDE_CONFIG_DIR = home;
-const { claudeProcesses, claudeSessionsVerified, grokSessionsPresent, lookUpStartTimesAsync, ProcessEvidence, sameStart } = await import("../src/live.ts");
+const { BackgroundCanon, claudeProcesses, claudeSessionsVerified, grokSessionsPresent, lookUpStartTimesAsync, ProcessEvidence, sameStart } = await import(
+  "../src/live.ts"
+);
 
 const register = (name: string, v: object) => {
   mkdirSync(join(home, "sessions"), { recursive: true });
@@ -165,11 +167,22 @@ test("process evidence is shared: a Claude Code registry scan leaves other consu
   assert.deepEqual(evidence.peek(other), { kind: "start", start: START, path: "C:\\x\\grok.exe" });
 });
 
+const ticks = (ms: number) => String((BigInt(ms) + 11_644_473_600_000n) * 10_000n);
+const settle = () => new Promise((r) => setImmediate(r));
+/** A background resolver that answers at once (identity) and counts what it was asked. */
+const countingCanon = () => {
+  const asked: string[] = [];
+  const resolve = async (p: string) => {
+    asked.push(p);
+    return p;
+  };
+  return { asked, canon: new BackgroundCanon(resolve) };
+};
+
 test("Grok presence drops a registry row whose pid is gone, newer than the session, or another program; never waits", async () => {
   const grokHome = join(home, "grok");
   mkdirSync(grokHome, { recursive: true });
   const opened = Date.parse("2026-12-10T12:00:00.000Z");
-  const ticks = (ms: number) => String((BigInt(ms) + 11_644_473_600_000n) * 10_000n);
   writeFileSync(
     join(grokHome, "active_sessions.json"),
     JSON.stringify([
@@ -178,14 +191,14 @@ test("Grok presence drops a registry row whose pid is gone, newer than the sessi
       { session_id: "dead", pid: 2 ** 22 + 12345, opened_at: new Date(opened).toISOString() },
     ]),
   );
-  const notConfigured = () => {
-    throw Error("not configured");
-  };
-  const present = async (answer: { start: string; path: string | null } | null, executable: () => string = notConfigured) => {
+  const present = async (answer: { start: string; path: string | null } | null, configured?: string) => {
     const evidence = new ProcessEvidence({ lookUp: async (pids) => new Map(pids.map((p) => [p, answer])) });
-    const before = [...grokSessionsPresent(evidence, grokHome, executable)].sort();
+    const options = { configured: () => configured, canon: countingCanon().canon };
+    const before = [...grokSessionsPresent(evidence, grokHome, options)].sort();
     await evidence.get([process.pid]);
-    return { before, after: [...grokSessionsPresent(evidence, grokHome, executable)].sort() };
+    grokSessionsPresent(evidence, grokHome, options);
+    await settle(); // background path resolution
+    return { before, after: [...grokSessionsPresent(evidence, grokHome, options)].sort() };
   };
   // Before anything is known, every row with a living pid shows; the lookup runs in the background.
   const grok = await present({ start: ticks(opened - 5000), path: "C:\\Users\\x\\.grok\\bin\\grok.exe" });
@@ -202,54 +215,114 @@ test("Grok presence drops a registry row whose pid is gone, newer than the sessi
   // Windows won't say anything for this pid (another user's): not shown.
   assert.deepEqual((await present(null)).after, []);
   // A renamed image counts when it is the configured executable (AGENT_CONNECTOR_GROK_EXE), and only then.
-  const renamed = join(home, "renamed-cli.exe");
-  writeFileSync(renamed, "");
-  const image = { start: ticks(opened - 5000), path: renamed };
-  assert.deepEqual((await present(image, () => renamed)).after, ["no-time", "open"]);
+  const image = { start: ticks(opened - 5000), path: "C:\\tools\\renamed-cli.exe" };
+  assert.deepEqual((await present(image, "C:\\tools\\renamed-cli.exe")).after, ["no-time", "open"]);
+  assert.deepEqual((await present(image, "C:\\tools\\other.exe")).after, []);
   assert.deepEqual((await present(image)).after, []);
+});
+
+test("Grok presence never searches PATH or resolves paths on the scan without a configured executable", async () => {
+  const grokHome = join(home, "grok-default");
+  mkdirSync(grokHome, { recursive: true });
+  writeFileSync(
+    join(grokHome, "active_sessions.json"),
+    JSON.stringify([{ session_id: "s", pid: process.pid, opened_at: new Date(Date.parse("2026-12-10T12:00:00Z")).toISOString() }]),
+  );
+  const saved = process.env.AGENT_CONNECTOR_GROK_EXE;
+  delete process.env.AGENT_CONNECTOR_GROK_EXE;
+  try {
+    const evidence = new ProcessEvidence({
+      lookUp: async (pids) => new Map(pids.map((p) => [p, { start: ticks(Date.parse("2026-12-10T11:00:00Z")), path: "C:\\Windows\\notepad.exe" }])),
+    });
+    const { asked, canon } = countingCanon();
+    grokSessionsPresent(evidence, grokHome, { canon }); // the default `configured`: the environment
+    await evidence.get([process.pid]);
+    for (let i = 0; i < 3; i++) {
+      assert.deepEqual([...grokSessionsPresent(evidence, grokHome, { canon })], []);
+      await settle();
+    }
+    assert.deepEqual(asked, [], "nothing resolved: only the name rule applies");
+  } finally {
+    if (saved !== undefined) process.env.AGENT_CONNECTOR_GROK_EXE = saved;
+  }
 });
 
 test("Grok presence keeps a row found not to be Grok's hidden while its evidence is refreshed; new rows are judged afresh", async () => {
   const grokHome = join(home, "grok-expiry");
   mkdirSync(grokHome, { recursive: true });
   const opened = Date.parse("2026-12-10T12:00:00.000Z");
-  const ticks = (ms: number) => String((BigInt(ms) + 11_644_473_600_000n) * 10_000n);
   const rows = (openedAt: number) =>
     writeFileSync(
       join(grokHome, "active_sessions.json"),
       JSON.stringify([{ session_id: "stale", pid: process.pid, opened_at: new Date(openedAt).toISOString() }]),
     );
   let clock = 1_000_000;
-  let path = "C:\\Windows\\notepad.exe";
+  let path: string | null = "C:\\Windows\\notepad.exe";
   const { lookUp, stats } = fakeLookUp((pids) => new Map(pids.map((p) => [p, { start: ticks(opened - 5000), path }])), 1);
   const evidence = new ProcessEvidence({ lookUp, now: () => clock });
-  const scan = () => [
-    ...grokSessionsPresent(evidence, grokHome, () => {
-      throw Error("not configured");
-    }),
-  ];
+  const options = { configured: () => undefined, canon: countingCanon().canon };
+  const scan = () => [...grokSessionsPresent(evidence, grokHome, options)];
+  const expire = () => {
+    clock += 10 * 60_000 + 1;
+  };
   rows(opened);
   assert.deepEqual(scan(), ["stale"], "unknown at first: shown");
   await evidence.get([process.pid]);
   assert.deepEqual(scan(), []);
   // The cached answer expires: the row stays hidden while the lookup runs again, and after it.
-  clock += 10 * 60_000 + 1;
+  expire();
   assert.deepEqual(scan(), []);
   await evidence.get([process.pid]);
   assert.deepEqual(scan(), []);
   assert.equal(stats.calls, 2, "the expired answer was looked up again");
+  // The same process (same start), but this time Windows doesn't name the image: no evidence it changed, still hidden.
+  path = null;
+  expire();
+  assert.deepEqual(scan(), []);
+  await evidence.get([process.pid]);
+  assert.deepEqual(scan(), []);
   // A changed row (a new opened_at) isn't held back by the old row's mismatch: while its evidence is being
   // refreshed it shows, as any new row does, and the fresh answer decides.
-  clock += 10 * 60_000 + 1;
+  path = "C:\\Windows\\notepad.exe";
+  expire();
   rows(opened + 1);
   assert.deepEqual(scan(), ["stale"]);
   await evidence.get([process.pid]);
   assert.deepEqual(scan(), []);
-  // Fresh evidence that the pid is Grok's brings a hidden row back.
+  // Fresh evidence that the image is Grok's brings a hidden row back.
   path = "C:\\x\\grok.exe";
-  clock += 10 * 60_000 + 1;
+  expire();
   await evidence.get([process.pid]);
   assert.deepEqual(scan(), ["stale"]);
+});
+
+test("background canonical paths: resolved off the scan, kept while refreshed, relative spellings refused", async () => {
+  let clock = 0;
+  const asked: string[] = [];
+  let answer = (p: string) => p.toUpperCase();
+  const canon = new BackgroundCanon(
+    async (p) => {
+      asked.push(p);
+      return answer(p);
+    },
+    1000,
+    256,
+    () => clock,
+  );
+  assert.equal(canon.get("C:\\a\\b.exe"), undefined, "not known until resolved");
+  assert.equal(canon.get("C:\\a\\b.exe"), undefined);
+  await settle();
+  assert.equal(canon.get("C:\\a\\b.exe"), "C:\\A\\B.EXE");
+  assert.deepEqual(asked, ["C:\\a\\b.exe"], "one resolution in flight at a time");
+  clock += 1000;
+  answer = () => {
+    throw Error("offline");
+  };
+  assert.equal(canon.get("C:\\a\\b.exe"), "C:\\A\\B.EXE", "the old answer is kept while refreshing");
+  await settle();
+  assert.equal(canon.get("C:\\a\\b.exe"), null, "a path that no longer resolves");
+  assert.equal(canon.get("relative.exe"), null);
+  assert.equal(asked.length, 2, "relative spellings are never resolved");
 });
 
 test("start times match within a second, and only when Windows says one", () => {

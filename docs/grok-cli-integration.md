@@ -58,7 +58,7 @@ unqualified.
 | Item | Status | Reference |
 |---|---|---|
 | Grok CLI sessions, conversations, usage, titles | implemented (view-only) | `src/agents/grok.ts` |
-| Grok open-session check (G0) | implemented: a registry row counts as open while its pid lives, until the shared process evidence shows the pid is gone or Windows won't report it (another user's process), the process started more than a second after `opened_at`, or its image is neither named `grok(.exe)` nor the configured `AGENT_CONNECTOR_GROK_EXE`; then the row is dropped, and it stays hidden while that evidence is refreshed. A new or changed row is shown until its evidence arrives, and also while a lookup fails or times out (a temporary failure, unlike Windows refusing to report that pid). Never waits for a lookup | `grokSessionsPresent()`, `src/live.ts`; rows from `grokActiveEntries()`, `src/agents/grok.ts` |
+| Grok open-session check (G0) | implemented: a registry row counts as open while its pid lives, until the shared process evidence shows the pid is gone or Windows won't report it (another user's process), the process started more than a second after `opened_at`, or its image is neither named `grok(.exe)` nor the configured `AGENT_CONNECTOR_GROK_EXE` (compared by canonical path, resolved in the background; PATH is not searched); then the row is dropped, and it stays hidden while that evidence is refreshed or while a lookup of the same process can't name its image. A new or changed row is shown until its evidence arrives, and also while a lookup fails or times out (a temporary failure, unlike Windows refusing to report that pid). Never waits for a lookup | `grokSessionsPresent()`, `src/live.ts`; rows from `grokActiveEntries()`, `src/agents/grok.ts` |
 | Claude Code's equivalent check | implemented **with** a process start-time check against PID reuse | `src/live.ts:40-47` |
 | Identity resolver for Grok | implemented, merged (PR #37): routing trust, process and registry evidence | `src/messaging/integrations/grok.ts` |
 | Integrations with identity but no delivery | supported by the interface (`identity`, `delivery`, `interrupt` are each optional) | `src/messaging/integration.ts:66-70` |
@@ -173,7 +173,8 @@ interface already allows that (§3).
 - View-only presence uses the registry and PID liveness, then drops a row once the shared process evidence
   shows the pid now belongs to a newer process or another executable, or Windows won't report it (G0). The image
   is Grok's when it is named `grok(.exe)` or is the configured executable. A dropped row stays hidden while its
-  evidence is refreshed. Presence never waits for a lookup and allows a second of timestamp grace. Sender eligibility checks the configured process image and creation time
+  evidence is refreshed. Presence never waits for a lookup, never resolves paths on the scan itself, and allows a
+  second of timestamp grace. Sender eligibility checks the configured process image and creation time
   strictly and independently.
 - **A possible later upgrade, unqualified (U):** attributing the HTTP connection to its process through the TCP
   table (E13) and matching it with the registry's pid would make Grok identity *corroborated* on the shell
