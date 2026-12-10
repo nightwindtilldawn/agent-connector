@@ -4,17 +4,44 @@
 // judged by how recently their transcript moved.
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { config } from "./config.ts";
 import type { LiveState } from "./api-types.ts";
 export type { LiveState } from "./api-types.ts";
-import { grokOpenSessions } from "./agents/grok.ts";
+import { grokActiveEntries } from "./agents/grok.ts";
 
 // Which Grok CLI sessions are open, read at most once a second.
 let grokOpen = { at: 0, ids: new Set<string>() };
 export function openGrokSessions(): Set<string> {
-  if (Date.now() - grokOpen.at > 1000) grokOpen = { at: Date.now(), ids: grokOpenSessions() };
+  if (Date.now() - grokOpen.at > 1000) grokOpen = { at: Date.now(), ids: grokSessionsPresent() };
   return grokOpen.ids;
+}
+
+/** A FILETIME (100 ns ticks since 1601, as text) in ms since the epoch. */
+const fileTimeMs = (ticks: string) => Number(BigInt(ticks) / 10_000n - 11_644_473_600_000n);
+
+/**
+ * Grok CLI's open sessions, for the session list (presence): never waits for a lookup. Grok's registry keeps a row
+ * after a crash, and Windows reuses pids, so a row is dropped once its process is known to be gone, to have started
+ * after the session opened, or to be another program. One not known yet is shown and checked in the background.
+ * Messaging eligibility is stricter (src/messaging/integrations/grok.ts).
+ */
+export function grokSessionsPresent(evidence: ProcessEvidence = processEvidence, home = config.grokHome): Set<string> {
+  const open = new Set<string>();
+  const unknown: number[] = [];
+  for (const row of grokActiveEntries(home)) {
+    const e = evidence.peek(row.pid);
+    if (e === undefined) unknown.push(row.pid);
+    if (e?.kind === "none") continue; // gone, or not the user's
+    if (e?.kind === "start") {
+      // The pid's process is newer than the session (a second's grace: presence errs toward showing a session).
+      if (row.opened !== undefined && fileTimeMs(e.start) > row.opened + 1000) continue;
+      if (e.path && !/^grok(\.exe)?$/i.test(win32.basename(e.path))) continue; // the pid belongs to another program
+    }
+    open.add(row.sessionId);
+  }
+  if (unknown.length) void evidence.get(unknown);
+  return open;
 }
 
 export interface ClaudeProcess {

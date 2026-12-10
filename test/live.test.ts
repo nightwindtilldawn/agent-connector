@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 const home = mkdtempSync(join(tmpdir(), "ac-live-"));
 process.env.CLAUDE_CONFIG_DIR = home;
-const { claudeProcesses, claudeSessionsVerified, lookUpStartTimesAsync, ProcessEvidence, sameStart } = await import("../src/live.ts");
+const { claudeProcesses, claudeSessionsVerified, grokSessionsPresent, lookUpStartTimesAsync, ProcessEvidence, sameStart } = await import("../src/live.ts");
 
 const register = (name: string, v: object) => {
   mkdirSync(join(home, "sessions"), { recursive: true });
@@ -163,6 +163,41 @@ test("process evidence is shared: a Claude Code registry scan leaves other consu
     await claudeSessionsVerified(evidence);
   }
   assert.deepEqual(evidence.peek(other), { kind: "start", start: START, path: "C:\\x\\grok.exe" });
+});
+
+test("Grok presence drops a registry row whose pid is gone, newer than the session, or another program; never waits", async () => {
+  const grokHome = join(home, "grok");
+  mkdirSync(grokHome, { recursive: true });
+  const opened = Date.parse("2026-12-10T12:00:00.000Z");
+  const ticks = (ms: number) => String((BigInt(ms) + 11_644_473_600_000n) * 10_000n);
+  writeFileSync(
+    join(grokHome, "active_sessions.json"),
+    JSON.stringify([
+      { session_id: "open", pid: process.pid, opened_at: new Date(opened).toISOString() },
+      { session_id: "no-time", pid: process.pid },
+      { session_id: "dead", pid: 2 ** 22 + 12345, opened_at: new Date(opened).toISOString() },
+    ]),
+  );
+  const present = async (answer: { start: string; path: string | null } | null) => {
+    const evidence = new ProcessEvidence({ lookUp: async (pids) => new Map(pids.map((p) => [p, answer])) });
+    const before = [...grokSessionsPresent(evidence, grokHome)].sort();
+    await evidence.get([process.pid]);
+    return { before, after: [...grokSessionsPresent(evidence, grokHome)].sort() };
+  };
+  // Before anything is known, every row with a living pid shows; the lookup runs in the background.
+  const grok = await present({ start: ticks(opened - 5000), path: "C:\\Users\\x\\.grok\\bin\\grok.exe" });
+  assert.deepEqual(grok.before, ["no-time", "open"]);
+  assert.deepEqual(grok.after, ["no-time", "open"]);
+  // Started within a second after opened_at (timestamp rounding): still shown.
+  assert.deepEqual((await present({ start: ticks(opened + 500), path: "C:\\x\\GROK.EXE" })).after, ["no-time", "open"]);
+  // The pid now belongs to a process started after the session opened: that row goes.
+  assert.deepEqual((await present({ start: ticks(opened + 60_000), path: "C:\\x\\grok.exe" })).after, ["no-time"]);
+  // Another program: both rows naming the pid go.
+  assert.deepEqual((await present({ start: ticks(opened - 5000), path: "C:\\Windows\\notepad.exe" })).after, []);
+  // Windows won't name the image: judged by the start time alone.
+  assert.deepEqual((await present({ start: ticks(opened - 5000), path: null })).after, ["no-time", "open"]);
+  // Windows won't say anything (another user's): not shown.
+  assert.deepEqual((await present(null)).after, []);
 });
 
 test("start times match within a second, and only when Windows says one", () => {

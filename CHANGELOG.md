@@ -145,6 +145,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Claude Code messaging now asks the caller to retry when a partial registry read hides its session. Its existing
   grant can resume after the registry recovers. A confirmed session change still revokes the grant.
 - Workspace attribution tests wait for the Git baseline and verify named and unnamed edits even when snapshot capture is delayed.
+- A Grok CLI session left in Grok's registry after a crash no longer shows as open once Windows reuses its process
+  id for another program. Presence drops the row when the process started after the session opened or isn't
+  `grok.exe`, and never waits for the check. [Grok CLI integration](docs/grok-cli-integration.md#3-implementation-and-validation-checkpoint)
 
 ### Planned
 

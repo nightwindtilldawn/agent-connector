@@ -142,23 +142,38 @@ export const grok: Agent = {
   },
 };
 
+/** A row of active_sessions.json whose pid is running (not yet checked to be Grok's). */
+export interface GrokActiveEntry {
+  sessionId: string;
+  pid: number;
+  /** When the session opened (ms since the epoch), when the row says. */
+  opened?: number;
+}
+
 /**
- * Grok CLI sessions open right now, by session id: active_sessions.json
- * lists them with the CLI's process id, kept only while that process lives.
+ * The registry's sessions whose pid is alive: active_sessions.json lists open
+ * sessions with the CLI's process id. A pid alone can belong to another
+ * program after Windows reuses it; live.ts's openGrokSessions() checks that.
  */
-export function grokOpenSessions(home = config.grokHome): Set<string> {
-  const open = new Set<string>();
+export function grokActiveEntries(home = config.grokHome): GrokActiveEntry[] {
+  const out: GrokActiveEntry[] = [];
   const list = readJson(join(home, "active_sessions.json"));
   for (const entry of Array.isArray(list) ? list : []) {
     if (typeof entry?.session_id !== "string" || typeof entry?.pid !== "number") continue;
     try {
       process.kill(entry.pid, 0);
-      open.add(entry.session_id);
     } catch (e: any) {
-      if (e?.code === "EPERM") open.add(entry.session_id); // alive, someone else's to signal
+      if (e?.code !== "EPERM") continue; // EPERM: alive, someone else's to signal
     }
+    const opened = typeof entry.opened_at === "string" ? Date.parse(entry.opened_at) : Number.NaN;
+    out.push({ sessionId: entry.session_id, pid: entry.pid, ...(Number.isFinite(opened) ? { opened } : {}) });
   }
-  return open;
+  return out;
+}
+
+/** The ids of grokActiveEntries(): unverified, for callers that only need the registry's word. */
+export function grokOpenSessions(home = config.grokHome): Set<string> {
+  return new Set(grokActiveEntries(home).map((e) => e.sessionId));
 }
 
 /**

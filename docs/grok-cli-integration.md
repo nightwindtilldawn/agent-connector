@@ -58,13 +58,13 @@ unqualified.
 | Item | Status | Reference |
 |---|---|---|
 | Grok CLI sessions, conversations, usage, titles | implemented (view-only) | `src/agents/grok.ts` |
-| Grok open-session check | implemented: an entry counts as open if its pid is alive. **No start-time or executable check**, so a stale entry whose pid was reused by another program counts as open | `grokOpenSessions()`, `src/agents/grok.ts:146-162`; used by `src/live.ts:105` |
+| Grok open-session check (G0) | implemented: a registry row counts as open while its pid lives, until the shared process evidence shows the process started more than a second after `opened_at` or runs another executable; then the row is dropped. Never waits for a lookup | `grokSessionsPresent()`, `src/live.ts`; rows from `grokActiveEntries()`, `src/agents/grok.ts` |
 | Claude Code's equivalent check | implemented **with** a process start-time check against PID reuse | `src/live.ts:40-47` |
 | Identity resolver for Grok | implemented, merged (PR #37): routing trust, process and registry evidence | `src/messaging/integrations/grok.ts` |
 | Integrations with identity but no delivery | supported by the interface (`identity`, `delivery`, `interrupt` are each optional) | `src/messaging/integration.ts:66-70` |
 | Agent API, grants, `whoami` | implemented (milestone 1), stdio relay only | `src/messaging/agent-api.ts`, `grants.ts`, `src/relay/relay.ts` |
 | HTTP MCP transport | implemented, merged (PR #37): opt-in supervised HTTPS relay, installation bearer | `src/relay/grok-http.ts`, `grok-tls.ts`, `supervisor.ts`, `src/grok-install.ts` |
-| Messaging tools (`list_sessions`, `send_message`) | implemented, merged (milestone 4, PR #39); **not enabled for Grok**: it declares only `whoami` until the sender phase | stage-7-design §15 |
+| Messaging tools (`list_sessions`, `send_message`) | implemented, merged (milestone 4, PR #39); enabled for Grok in the sender phase (PR #95), one-way only, unreleased | stage-7-design §15; `src/messaging/integrations/grok.ts` |
 | Grant lifecycle hardening, canonical workspace identity, durable revocation | implemented, merged (PR #34), released in 0.4.2 | stage-7-design §7.2–§7.3 |
 | Workbench authentication | implemented, merged (PR #34), released in 0.4.2 | stage-7-design §7.11 |
 
@@ -81,9 +81,9 @@ verification. Cross-grant rejection and revocation are covered by automated test
 identity binding only. Both temporary configurations and the installation key were removed and the test
 engine and relay stopped.
 
-**Milestone boundary.** The registered agent tool is `whoami`. Production authorization, budgets and the live
-one-way `send_message` acceptance check depend on the shared Stage 7 messaging milestones. Branch-level sender
-binding is qualified separately from those milestones.
+**Milestone boundary.** Grok declares `whoami`, `list_sessions` and `send_message` (PR #95). Authorization,
+budgets and the journal are the shared Stage 7 ones. The live one-way checks are recorded at the top of this
+document; the live checks still open are listed in §7.
 
 ## 4. Evidence register
 
@@ -170,8 +170,10 @@ interface already allows that (§3).
   a retry with the existing grant. The adapter shares in-flight reads. See §11 for the shared provider dependency.
 - **Not eligible by design, for now:** ACP-hosted sessions, which don't appear in the registry (E5); the daemon
   route until it's qualified (E11); remote sessions.
-- View-only presence follows the existing registry and PID liveness behavior. Sender eligibility checks the
-  process image and creation time independently.
+- View-only presence uses the registry and PID liveness, then drops a row once the shared process evidence
+  shows the pid now belongs to a newer process or another executable (G0). It never waits for a lookup and
+  allows a second of timestamp grace. Sender eligibility checks the configured process image and creation time
+  strictly and independently.
 - **A possible later upgrade, unqualified (U):** attributing the HTTP connection to its process through the TCP
   table (E13) and matching it with the registry's pid would make Grok identity *corroborated* on the shell
   route. It depends on the relay reporting the client connection's port to the engine, which the engine would
@@ -249,6 +251,12 @@ Section 3 records what was actually verified, including which HTTP host was used
 | A `require_reply: true` message from Grok refused for lack of a return channel; no dispatch and the exchange budget unchanged | A, L |
 | Existing Claude Code and Codex integrations, and workbench replies, unchanged | A, L |
 
+**Not yet checked live (10 December 2026).** The live record covers two-TUI `whoami`, one permitted one-way
+send, the reply-required refusal and the lost-response retry. Not yet recorded: sessions opened before
+installation; Grok's native approval prompt for Agent Connector tools; rebinding after a real engine restart;
+a Grok send that meets the default first-contact approval; Grok workers. The PID-reuse rule for view-only
+presence (G0) is covered by automated tests only.
+
 ## 8. Dependencies and coordination with Stage 7
 
 Grok work must not block Stage 7's core milestones, and the shared files below must not be changed by two agents
@@ -256,7 +264,7 @@ at once.
 
 | Phase | Delivers | Depends on | Suggested owner |
 |---|---|---|---|
-| G0 | fix the shared Grok presence check (start time, executable) | nothing | Codex |
+| G0 | fix the shared Grok presence check (start time, executable) — done | nothing | Claude Code |
 | G1 | HTTP relay transport, installation credential and installer, Grok identity resolver, `whoami` from Grok | PR #34 merged; the approved §5.1 option A; milestone 2's grant lifecycle, canonical workspace identity and durable revocation | Codex (transport, resolver, installer); Claude Code (review of shared changes, security review) |
 | G2 | sending from Grok; the return-channel guard | milestones 3–4 (`send_message`, guards, limiters) | Claude Code (guard, in the core); Codex (Grok live tests) |
 | G3 | live acceptance (§7) | G1–G2 | Codex runs; Claude Code reviews |
@@ -366,6 +374,9 @@ Keep keys, receipts, session IDs and probe configuration outside the repository.
 
 ## Revision history
 
+- **Revision 7 (2026-12-10, Claude Code).** G0 done: view-only presence drops registry rows whose pid now
+  belongs to a newer process or another executable. §3 updated for the merged sender phase (PR #95); the live
+  checks still open are listed under §7.
 - **Revision 6 (2026-12-02, status update by the Stage 7 core owner).** Foundation merged (PR #37); M4 merged
   with default-deny tool authorization (PR #39); §3's table, §11's catalog default and handoff brought up to
   date. The evidence records are unchanged.
