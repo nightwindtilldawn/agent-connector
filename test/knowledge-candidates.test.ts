@@ -83,7 +83,13 @@ test("upgrading a v12 ledger adds empty candidate tables and grants no proposal 
     db,
     MIGRATIONS.filter((m) => m.version <= 12),
   );
-  assert.deepEqual(migrate(db), [13]);
+  assert.deepEqual(
+    migrate(
+      db,
+      MIGRATIONS.filter((m) => m.version <= 13),
+    ),
+    [13],
+  );
   for (const table of ["knowledge_candidates", "knowledge_candidate_requests", "knowledge_read_units"])
     assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n, 0);
   assert.deepEqual(new ClaudeTaskReads(db).view(), { profile: null, epoch: null, collection: null, units: [] });

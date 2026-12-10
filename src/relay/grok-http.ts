@@ -33,7 +33,9 @@ export function grokHttp(dir: string) {
       res.writeHead(403).end();
       return;
     }
-    const server = relayServer(client, () => ({ grokSessionId: id }));
+    // Stateless: only the initialization answer carries the instructions.
+    const instructions = payload.method === "initialize" ? await client.instructions() : undefined;
+    const server = relayServer(client, () => ({ grokSessionId: id }), instructions);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.once("close", () => {
       void server.close().catch(() => {});

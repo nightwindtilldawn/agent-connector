@@ -50,7 +50,7 @@ export function grokIntegration(
   }
   return {
     id: "grok",
-    tools: ["whoami", "list_sessions", "send_message"],
+    tools: ["whoami", "list_sessions", "send_message", "publish_plan"],
     workbench: {
       state(id, file) {
         if (!openGrokSessions().has(id)) return "closed";

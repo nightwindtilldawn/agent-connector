@@ -167,16 +167,17 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       }
       // Pre-bind discovery carries no authority. Legacy relays get only the common catalog.
       const scopes = integration ? [integration] : integrations.all().filter((i) => i.identity);
-      json(res, 200, {
-        tools: tools
-          .list()
-          .filter(
-            (t) =>
-              scopes.length > 0 &&
-              scopes.every((i) => toolAllowed(i, t.name)) &&
-              (!privateMemory || !toolAllowed(privateMemory, t.name) || integration === privateMemory),
-          ),
-      });
+      const listed = tools
+        .list()
+        .filter(
+          (t) =>
+            scopes.length > 0 &&
+            scopes.every((i) => toolAllowed(i, t.name)) &&
+            (!privateMemory || !toolAllowed(privateMemory, t.name) || integration === privateMemory),
+        );
+      // Instructions describe only the tools listed here, so the private memory relay gets none of the others'.
+      const instructions = tools.instructions(listed.map((t) => t.name));
+      json(res, 200, { tools: listed, ...(instructions && { instructions }) });
 
       return true;
     }

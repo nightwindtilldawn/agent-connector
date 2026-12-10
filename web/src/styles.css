@@ -390,6 +390,14 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .run-source { display:block; text-align:left; border:0; padding:2px 0; background:transparent; color:inherit; font:inherit; overflow-wrap:anywhere; cursor:pointer; text-decoration:underline; text-decoration-color:var(--color-border-control); text-underline-offset:3px; }
 .run-source:hover { color:var(--color-accent-fg); }
 .run-revision select { max-width:100%; color:var(--color-fg-primary); background:var(--color-bg-surface); border:1px solid var(--color-border-control); border-radius:4px; padding:3px; }
+.run-source-text { display:block; padding:2px 0; }
+.run-empty p { margin:0 0 8px; }
+/* An earlier run's plan: marked as such, and never drawn as live. */
+.run-stale { margin:0 0 16px; padding:8px 10px; border-radius:5px; background:var(--color-warning-bg); color:var(--color-warning-fg); }
+.run-stale p { margin:3px 0 0; font-size:12px; }
+.run-plan.previous .run-step { color:var(--color-fg-secondary); }
+.run-plan.previous .run-step.in_progress { background:none; }
+.run-plan.previous .run-mark { color:var(--color-fg-muted); }
 .plan-source-notice { display:flex; gap:8px; align-items:center; padding:6px 12px; border-bottom:1px solid var(--color-border-subtle); }
 .plan-source-notice button { color:var(--color-accent-fg); background:transparent; border:0; text-decoration:underline; cursor:pointer; }
 

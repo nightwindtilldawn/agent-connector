@@ -301,6 +301,21 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 14,
+    description: "Plans agents publish through Agent Connector for the owner's Plan panel (src/plan-reports.ts)",
+    up(db) {
+      // One row per published checklist. `session` is the ledger's session key; `body` follows `schema`.
+      db.exec(`
+        CREATE TABLE plan_reports (
+          id INTEGER PRIMARY KEY, session TEXT NOT NULL, at INTEGER NOT NULL, schema TEXT NOT NULL,
+          body TEXT NOT NULL, request TEXT NOT NULL, UNIQUE(session, request)
+        );
+        CREATE INDEX plan_report_order ON plan_reports(session, at);
+        CREATE INDEX plan_report_time ON plan_reports(at);
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

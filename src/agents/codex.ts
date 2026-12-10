@@ -71,6 +71,28 @@ export function codexSpawn(meta: any): { parent: SessionRef | "unknown"; role: S
 
 const clip = (text: string, max = 1500) => (text.length > max ? text.slice(0, max) + `\n… (${text.length - max} more characters)` : text);
 
+/**
+ * Codex Desktop's running summary (codex_app's update_running_summary): one objective per stretch of work, named as
+ * [doing, done, subject] or as two whole headings. Any other shape is one the app refuses.
+ */
+export function summaryHeading(labels: unknown): { active: string; done: string } | undefined {
+  if (!Array.isArray(labels) || !labels.every((l) => typeof l === "string" && l.trim() && !/[\r\n]/.test(l))) return;
+  const [doing, done, subject] = labels.map((l: string) => l.trim());
+  if (labels.length === 3) return { active: doing + " " + subject, done: done + " " + subject };
+  if (labels.length === 2) return { active: doing, done };
+}
+
+/** A completed running-summary call that the app accepted, from its native item event. */
+function runningSummary(p: any) {
+  const item = p?.type === "item_completed" ? p.item : undefined;
+  if (item?.type !== "McpToolCall" || item.server !== "codex_app" || item.tool !== "update_running_summary") return;
+  if (item.status !== "completed" || item.result?.isError !== false) return;
+  return summaryHeading(item.arguments?.labels);
+}
+
+/** Running-summary headings have no transcript row of their own: their source view is made on demand. */
+const SUMMARY_SOURCE = "codex-summary:";
+
 function codexPlans(sessionId: string): PlanAdapter {
   const plan = new PlanReader();
   const pending = new Map<string, { source: string; rows: PlanInput[] }>();
@@ -85,11 +107,13 @@ function codexPlans(sessionId: string): PlanAdapter {
         own = true;
         startedAt = toMs(p.timestamp) ?? toMs(v.timestamp);
       }
-      if (!own || (toMs(v.timestamp) ?? 0) < (startedAt ?? 0)) return;
+      const at = toMs(v.timestamp);
+      if (!own || (at ?? 0) < (startedAt ?? 0)) return;
+      plan.advance(at);
       if (v.type === "event_msg" && p.type === "task_started") {
         const id = p.turn_id ?? "o" + offset;
         if (plan.run?.id !== id) pending.clear();
-        plan.start(id);
+        plan.start(id, undefined, at);
       }
       if (!plan.active || !plan.run) return;
       if (v.type === "event_msg") {
@@ -102,10 +126,14 @@ function codexPlans(sessionId: string): PlanAdapter {
               (call) => call.rows.length === rows.length && call.rows.every((r, i) => r.text === rows[i].text && r.status === rows[i].status),
             );
             const source = matches.length === 1 ? matches[0].source : "native-plan:" + offset;
-            plan.snapshot(source, rows);
+            plan.snapshot(source, rows, { via: "update_plan", at });
           }
         }
-        if (p.type === "task_complete" || p.type === "turn_aborted") plan.active = false;
+        // Batched with other calls in one exec: the item event is the call's own, with its own result.
+        const heading = runningSummary(p);
+        if (heading) plan.heading(SUMMARY_SOURCE + offset, heading, { via: "update_running_summary", at });
+        if (p.type === "task_complete") plan.end("ended");
+        if (p.type === "turn_aborted") plan.end("interrupted");
         if (p.type === "user_message" && !plan.run.objective && typeof p.message === "string") plan.run.objective = p.message;
         return;
       }
@@ -129,7 +157,8 @@ function codexPlans(sessionId: string): PlanAdapter {
       if (p.type === "function_call_output") {
         const call = pending.get(p.call_id);
         pending.delete(p.call_id);
-        if (call && typeof p.output === "string" && /^Plan updated\.?$/i.test(p.output.trim())) plan.snapshot(call.source, call.rows);
+        if (call && typeof p.output === "string" && /^Plan updated\.?$/i.test(p.output.trim()))
+          plan.snapshot(call.source, call.rows, { via: "update_plan", at });
       }
     },
   };
@@ -240,6 +269,8 @@ export const codex: Agent = {
         },
       ];
     }
+    const heading = source === SUMMARY_SOURCE + offset && v.type === "event_msg" ? runningSummary(v.payload) : undefined;
+    if (heading) return [{ id: source!, role: "tool", planEvent: true, at: toMs(v.timestamp), text: "Running summary: " + heading.active }];
     if (v.type !== "response_item") return [];
     const p = v.payload ?? {};
     const id = p.id ?? `o${offset}`;

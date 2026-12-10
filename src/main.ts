@@ -37,6 +37,7 @@ import { PolicyStore } from "./messaging/policy.ts";
 import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
+import { publishPlanTool } from "./plan-reports.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
 import { Messenger } from "./messaging/messenger.ts";
@@ -95,7 +96,12 @@ const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);
 const messenger = new Messenger(db, integrations, { projects, access, policy: () => policy.get() });
 const toolDeps = { messenger, view: new SessionView(integrations, projects, access), integrations, policy: () => policy.get() };
-const tools = new AgentTools().register(whoamiTool).register(listSessionsTool(toolDeps)).register(sendMessageTool(toolDeps)).register(getRepliesTool(toolDeps));
+const tools = new AgentTools()
+  .register(whoamiTool)
+  .register(listSessionsTool(toolDeps))
+  .register(sendMessageTool(toolDeps))
+  .register(getRepliesTool(toolDeps))
+  .register(publishPlanTool(db));
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
 let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;

@@ -117,9 +117,9 @@ app where it has one: Codex, DeepSeek Harness and Grok Bot (`src/open-app.ts`).
 
 ## Run Plan
 
-Select a session to see its latest run in the right panel. **Plan** shows the objective and checklist when the native transcript records them. Select a task to open its source event, or choose an earlier revision. Completion is reported by the agent. **Details** contains session information, token usage and quota readings.
+Select a session to see its latest run in the right panel. **Plan** shows the objective and what the agent reported about its plan: a checklist, Codex's running summary, or both. Select a step to open its source event, or choose an earlier revision. Completion is reported by the agent and never inferred from conversation text. When the latest run hasn't reported a plan, the most recent earlier one is shown under **From an earlier run**. **Details** contains session information, token usage and quota readings.
 
-Claude Code's successful `TodoWrite`, `TaskCreate` and `TaskUpdate` records are supported. The checklist covers the selected run. Earlier tasks in a session-wide Claude task list are outside that view. Codex needs a structured plan update or a direct `update_plan` call with its matching success result. Some Codex configurations disable the tool or store only an opaque Code Mode wrapper. Those logs can have an empty Plan tab even if the agent discusses a checklist.
+Claude Code's successful `TodoWrite`, `TaskCreate` and `TaskUpdate` records are read, but interactive Claude Code sessions aren't offered those tools. Codex's `update_plan` and Codex Desktop's `update_running_summary` are read. Any agent connected through the relay can also publish its checklist with Agent Connector's `publish_plan` tool. See [Run Plan in ordinary work](docs/run-plan.md).
 
 ## Plan limits
 

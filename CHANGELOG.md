@@ -21,7 +21,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - The generated working-session trial can persist the candidate and audit in SQLite and verify both after reopening the ledger. [Durable proposal evidence](docs/stage-8a-structured-proposal.md#durable-candidate-in-a-working-session)
 - Approved [one project grant per task session](docs/adr/0004-task-scoped-project-knowledge.md) for synthetic qualification. A [native Claude trial](experiments/claude-qualification/native-task-reads.md) searches an in-memory collection and retrieves exact revisions in both project directories. Synthetic reads share unit and project limits. Real project knowledge remains owner-only.
 - Owners can search current excerpts in the enrolled project and inspect a result's source, revision, observation time and SHA-256 digest in Knowledge settings.
-- Claude tasks can file unverified observations, which are exact span references to shared evidence. The owner opts in per task, reviews them under **Agent observations** in Knowledge settings and can dismiss them. Only the generated-data harness enables this. The workbench deployment stays read-only (merged in PR #101, 2026-12-10). [Observation candidates](docs/stage-8a-observation-candidates.md)
+- Claude tasks can file unverified observations, which are exact span references to shared evidence. The owner opts in per task, reviews them under **Agent observations** in Knowledge settings and can dismiss them. Only the generated-data harness enables this.
+- **`publish_plan`.** Claude Code, Codex and Grok CLI sessions can show their checklist in the Plan panel through the Agent Connector relay. Interactive Claude Code sessions have no native planning tool to read. The engine keeps each plan as `plan/1` (migration 14), with limits per session, and places it in the run that was going when it arrived. Only the owner sees it. The relay now passes the engine's one-line tool guidance on as MCP server instructions, so agents learn about the tool without loading it first. [Run Plan in ordinary work](docs/run-plan.md)
+- `experiments/run-plan-survey/survey.ts` counts what the Plan panel would show for the owner's recent Claude Code and Codex sessions. It prints numbers only. The workbench deployment stays read-only (merged in PR #101, 2026-12-10). [Observation candidates](docs/stage-8a-observation-candidates.md)
 
 ### Changed
 
@@ -29,6 +31,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **The Plan panel no longer shows "No plan for this run yet" through ordinary work.** Checked against the owner's real sessions ([findings](docs/run-plan.md#why-it-showed-no-plan-for-this-run-yet)). The panel now reads Codex Desktop's running summary (`update_running_summary`), which Codex reports in most turns from inside batched `exec` calls. When the latest run hasn't reported a plan, the most recent earlier one is shown under a **From an earlier run** banner and never drawn as live. A finished Claude Code background task continues its run instead of starting a new one. Ended and interrupted runs say so, and their statuses read "when last reported". Batched TaskCreate results keep their tasks.
 - The Electron knowledge check's Claude pilot mode no longer times out after sharing a record. It reselects the record until the list has refreshed (merged in PR #101, 2026-12-10).
 - A Grok CLI session left in Grok's registry after a crash no longer shows as open once Windows reuses its process
   id for another program. Presence drops the row when the process started after the session opened or is neither
