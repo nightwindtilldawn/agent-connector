@@ -488,7 +488,7 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       clearTimeout(deadline);
       task.signal.removeEventListener("abort", stop);
       lines.close();
-      await releaseCodexTask({ pid: child.pid, closed, dir, root, prefix });
+      await releaseCodexTask({ pid: child.pid, exited: child.exitCode !== null || child.signalCode !== null, closed, dir, root, prefix });
     }
   };
 }
@@ -497,16 +497,21 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
  * Stops the server's process tree and only then removes the task's scratch folder. If the tree can't be confirmed
  * stopped, or the folder isn't the one this task created, the scratch is kept and teardown fails: the pilot then
  * refuses further tasks, and no answer is released.
+ *
+ * A server that has already exited is never killed: its PID no longer proves ownership, because Windows may have
+ * reassigned it. Its descendants can't be confirmed stopped either, so teardown fails closed.
  */
 export async function releaseCodexTask(task: {
   pid: number | undefined;
+  /** The server's exit was already observed (exit code or signal). */
+  exited: boolean;
   closed: Promise<unknown>;
   dir: string;
   root: string;
   prefix: string;
   stop?: typeof stopTree;
 }) {
-  const stopped = task.pid !== undefined && (await (task.stop ?? stopTree)(task.pid, task.closed));
+  const stopped = task.pid !== undefined && !task.exited && (await (task.stop ?? stopTree)(task.pid, task.closed));
   const target = await realpath(task.dir).catch(() => undefined);
   if (!stopped || target !== task.dir || dirname(task.dir) !== task.root || !basename(task.dir).startsWith(task.prefix)) throw new ClaudeTaskTeardownError();
   try {

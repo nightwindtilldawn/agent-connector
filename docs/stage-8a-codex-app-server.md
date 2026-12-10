@@ -77,11 +77,11 @@ Codex updates follow the same [compatibility qualification](claude-compatibility
 - **Preflight.** Before any thread exists, the task requires:
   - `account/read` to report a ChatGPT account;
   - `account/rateLimits/read` to report ordinary included usage as allowed, with no reached limit or spend control.
-  - Anything else refuses the task, so by default it never draws on credits beyond the plan. A `limit-…` refusal reflects the plan, not the build.
+  - Anything else refuses the task, so by default a task can start only within included usage. A `limit-…` refusal reflects the plan, not the build.
   - With `credits: true`, which needs the owner's approval for the run, a task may instead draw on the plan's purchased credits once included usage is exhausted. Credits must remain, and spend control must be reported explicitly as not reached. Missing or malformed fields refuse.
   - The preflight is a snapshot before the turn, not a cap inside it. A short task that starts within included usage could cross into credits if the plan runs out mid-turn. The app-server offers no option that forbids that.
 - **Turn.** The thread uses the same disabled builtins, read-only sandbox, `never` approvals and checks as the generated profile, with provider `openai` and low reasoning effort.
-- **Teardown.** The task's process tree must be confirmed stopped before its scratch folder is removed. The kill and the exit confirmation share one deadline. Otherwise the scratch is kept, teardown fails, the answer isn't released and the pilot refuses further tasks.
+- **Teardown.** The task's process tree must be confirmed stopped before its scratch folder is removed. The kill and the exit confirmation share one deadline. A server already known to have exited is never killed, because its PID may have been reassigned; teardown then fails closed. Otherwise the scratch is kept, teardown fails, the answer isn't released and the pilot refuses further tasks.
 
 ## D4 handoff
 

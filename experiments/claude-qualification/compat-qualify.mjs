@@ -95,7 +95,9 @@ function run(cwd, script, args) {
       async () => {
         timedOut = true;
         // The kill and the exit confirmation share one deadline. Unconfirmed, descendants may still run: abort.
-        if (await stopTree(child.pid, closed)) resolve({ ok: false, ms: Date.now() - started, reason: "timeout", material: false });
+        // An arm already known to have exited is not killed: its PID no longer proves ownership.
+        const exited = child.exitCode !== null || child.signalCode !== null;
+        if (!exited && (await stopTree(child.pid, closed))) resolve({ ok: false, ms: Date.now() - started, reason: "timeout", material: false });
         else reject(Error(`${script} timed out and its process tree could not be confirmed stopped.`));
       },
       10 * 60 * 1000,

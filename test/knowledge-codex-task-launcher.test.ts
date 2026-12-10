@@ -168,19 +168,35 @@ test("teardown removes the scratch only once the whole tree is confirmed stopped
   const made = () => mkdtempSync(join(root, prefix));
   const exited = Promise.resolve();
   const ok = made();
-  await releaseCodexTask({ pid: 1, closed: exited, dir: ok, root, prefix, stop: async () => true });
+  await releaseCodexTask({ pid: 1, exited: false, closed: exited, dir: ok, root, prefix, stop: async () => true });
   assert.equal(existsSync(ok), false);
   // A failed or unconfirmed stop keeps the scratch and fails teardown, so no answer is released.
   for (const stop of [async () => false]) {
     const kept = made();
-    await assert.rejects(releaseCodexTask({ pid: 1, closed: exited, dir: kept, root, prefix, stop }), ClaudeTaskTeardownError);
+    await assert.rejects(releaseCodexTask({ pid: 1, exited: false, closed: exited, dir: kept, root, prefix, stop }), ClaudeTaskTeardownError);
     assert.equal(existsSync(kept), true);
   }
   const noPid = made();
-  await assert.rejects(releaseCodexTask({ pid: undefined, closed: exited, dir: noPid, root, prefix, stop: async () => true }), ClaudeTaskTeardownError);
+  await assert.rejects(
+    releaseCodexTask({ pid: undefined, exited: false, closed: exited, dir: noPid, root, prefix, stop: async () => true }),
+    ClaudeTaskTeardownError,
+  );
   assert.equal(existsSync(noPid), true);
+  // A server already known to have exited is never killed: its PID may belong to another process now.
+  let kills = 0;
+  const spy = async () => {
+    kills++;
+    return true;
+  };
+  const gone = made();
+  await assert.rejects(releaseCodexTask({ pid: 1, exited: true, closed: exited, dir: gone, root, prefix, stop: spy }), ClaudeTaskTeardownError);
+  assert.equal(kills, 0);
+  assert.equal(existsSync(gone), true);
   const foreign = mkdtempSync(join(root, "other-"));
-  await assert.rejects(releaseCodexTask({ pid: 1, closed: exited, dir: foreign, root, prefix, stop: async () => true }), ClaudeTaskTeardownError);
+  await assert.rejects(
+    releaseCodexTask({ pid: 1, exited: false, closed: exited, dir: foreign, root, prefix, stop: async () => true }),
+    ClaudeTaskTeardownError,
+  );
   assert.equal(existsSync(foreign), true);
 });
 
