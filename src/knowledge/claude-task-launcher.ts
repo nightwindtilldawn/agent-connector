@@ -607,6 +607,8 @@ function createTaskLauncher(
         throw refused();
       return answer;
     } catch (error) {
+      // Before any cleanup: when the failure was seen decides whether the deadline caused it.
+      task.failing?.();
       // Content-free by construction: the closed phase, the failed predicate and the event category. Operators and the
       // compatibility qualification use it to tell a changed native surface from other failures.
       if (error instanceof ClaudeTaskProtocolRefusal) console.log(protocolRefusalLine(error));

@@ -231,8 +231,19 @@ test("pilot engine: a case-only unit is refused memory, and teardown failure at 
     };
     const { runTask: refused } = pilotTasks({ genuine: false, models: { claude: { url: "", token: "" } }, launchers: { claude: refusing } });
     assert.equal((await refused(engine, "claude", "A", packet, "prompt", 3000, setup)).outcome, "refused");
-    const waiting = () => async (task: { signal: AbortSignal }) => {
+    // A refusal seen before the deadline stays a refusal even when its cleanup runs past it.
+    const slowCleanup = () => async (task: { failing?: () => void }) => {
+      await new Promise((r) => setTimeout(r, 2600));
+      task.failing?.();
+      await new Promise((r) => setTimeout(r, 1000));
+      throw Error("Claude task protocol unavailable.");
+    };
+    const { runTask: slow } = pilotTasks({ genuine: false, models: { claude: { url: "", token: "" } }, launchers: { claude: slowCleanup } });
+    assert.equal((await slow(engine, "claude", "A", packet, "prompt", 3000, setup)).outcome, "refused");
+    const waiting = () => async (task: { signal: AbortSignal; failing?: () => void }) => {
       await new Promise((r) => task.signal.addEventListener("abort", r, { once: true }));
+      task.failing?.();
+      await new Promise((r) => setTimeout(r, 500));
       throw Error("Claude task launch unavailable.");
     };
     const { runTask: deadline } = pilotTasks({ genuine: false, models: { claude: { url: "", token: "" } }, launchers: { claude: waiting } });

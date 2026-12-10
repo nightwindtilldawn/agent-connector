@@ -29,6 +29,8 @@ export interface ClaudeReadTask {
   signal: AbortSignal;
   expiresAt: number;
   ready(verifiedSessionId: string, deliveryAllowed: () => boolean): void;
+  /** Launchers call this as soon as they decide the task failed, before any cleanup, to fix when it failed. */
+  failing?(): void;
 }
 
 const unavailable = () => new EnrollmentError("Claude memory is unavailable for this task. Refresh its settings.");
@@ -184,6 +186,7 @@ export class ClaudeReadPilot {
     this.finished = finished.promise;
     const cancel = () => this.cancel(unit);
     let expired = false;
+    let failedAt: number | undefined;
     const timer = setTimeout(() => {
       expired = true;
       cancel();
@@ -202,6 +205,9 @@ export class ClaudeReadPilot {
         prompt,
         signal: abort.signal,
         expiresAt,
+        failing: () => {
+          failedAt ??= Date.now();
+        },
         ready: (sessionId, checkAccess) => {
           if (
             deliveryAllowed ||
@@ -242,8 +248,9 @@ export class ClaudeReadPilot {
       return { answer };
     } catch (error) {
       if (error instanceof ClaudeTaskTeardownError) this.teardownFailure = error;
-      // Only the engine's own deadline, already passed when the task failed, makes a time-limit outcome.
-      else if (expired || Date.now() >= expiresAt) throw new ClaudeTaskDeadline();
+      // Only the deadline itself makes a time-limit outcome: it had passed when the launcher first saw the failure, or
+      // the launcher never reported one. A failure seen earlier stays a refusal, however long its cleanup took.
+      else if ((expired || Date.now() >= expiresAt) && (failedAt === undefined || failedAt >= expiresAt)) throw new ClaudeTaskDeadline();
       throw error;
     } finally {
       clearTimeout(timer);

@@ -550,6 +550,8 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       await teardown(true);
       return answer;
     } catch (error) {
+      // Before any cleanup: when the failure was seen decides whether the deadline caused it.
+      task.failing?.();
       if (error instanceof ClaudeTaskTeardownError) throw error;
       if (error instanceof CodexTaskProtocolRefusal) console.log(`[codex-task] protocol refusal: ${error.phase} ${error.reason}`);
       // A teardown failure takes precedence: the pilot then refuses further tasks.
