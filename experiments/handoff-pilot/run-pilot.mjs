@@ -94,6 +94,8 @@ async function run() {
       appendFileSync(runLog, `${JSON.stringify({ ...full, answer })}\n`);
       // Logged first, then stopped: no further task starts once purchased credits may have been used.
       if (entry.creditsChanged) throw new CreditsChanged(entry.creditBalance);
+      // A refused task never ran its condition. The case stops, is reported as aborted, and can be rerun whole.
+      if (entry.outcome === "refused") throw Error(`Case ${n} aborted: the ${entry.role} task was refused (${entry.refusal}).`);
     };
     try {
       const setup = await enrollSources(engine, packet);

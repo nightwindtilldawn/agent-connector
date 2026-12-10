@@ -67,6 +67,7 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
   - **Headroom.** A task starts only if every reported included-usage window is below 90%.
   - **Credit balance.** The balance is read before and after each task. If it is lower than the first reading, or unreadable once a task ran, the runner logs that task and stops.
   - The committed smoke evidence records only whether the balance changed, never the balance.
+- **Refusals.** A refused task never ran its condition, so the runner logs it and aborts that case. An aborted case is reported and rerun whole with fresh tasks. A timeout is a result, not a refusal.
 - **Output.** `--out` must be outside the checkout. It receives:
   - the prompts and their digests;
   - the run log, with answers and conditions, for the coordinator only;
