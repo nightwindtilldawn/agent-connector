@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  CODEX_LOOPBACK_MODEL,
+  CODEX_LOOPBACK_OBSERVE_PROFILE,
+  CODEX_LOOPBACK_READ_PROFILE,
+  CodexTaskProtocolRefusal,
+  CodexTaskThread,
+  codexCallKey,
+  createCodexTaskLauncher,
+  QUALIFIED_CODEX_BUILDS,
+} from "../src/knowledge/codex-task-launcher.ts";
+import type { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
+
+const windows = { skip: process.platform !== "win32" };
+const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-codex-unit-"));
+test.after(() => rmSync(scratch, { recursive: true, force: true }));
+const [home, workspace, elsewhere] = ["home", "workspace", "elsewhere"].map((d) => {
+  mkdirSync(join(scratch, d));
+  return join(scratch, d);
+});
+const version = "0.174.0-alpha.17";
+const threadId = "01a25f86-c566-7391-89ac-1d3e1380fc77";
+const turnId = "01a25f86-c587-7a73-af2d-71bb51d07ad6";
+const tools = ["memory_search", "memory_get_source"];
+
+const init = { codexHome: home, platformFamily: "windows", userAgent: `agent-connector/${version} (Windows 10.0; x86_64) unknown` };
+const started = (change: Record<string, unknown> = {}, thread: Record<string, unknown> = {}) => ({
+  thread: { id: threadId, ephemeral: true, cliVersion: version, environments: [], ...thread },
+  model: CODEX_LOOPBACK_MODEL,
+  modelProvider: "ac-generated",
+  cwd: workspace,
+  instructionSources: [],
+  approvalPolicy: "never",
+  sandbox: { type: "readOnly" },
+  ...change,
+});
+const call = (change: Record<string, unknown> = {}) => ({
+  threadId,
+  turnId,
+  callId: "call_1",
+  namespace: null,
+  tool: "memory_search",
+  arguments: { query: "x" },
+  ...change,
+});
+
+function running() {
+  const t = new CodexTaskThread({ home, workspace, version, model: CODEX_LOOPBACK_MODEL, provider: "ac-generated", tools });
+  t.initialized(init);
+  t.threadStarted(started());
+  t.turnStarted({ turn: { id: turnId, status: "inProgress" } });
+  return t;
+}
+const refusal = (reason: string) => (e: unknown) => e instanceof CodexTaskProtocolRefusal && e.reason === reason;
+
+test("a task completes only through initialize, the exact thread, one turn and its final agent message", windows, () => {
+  const t = running();
+  assert.equal(t.notification("thread/status/changed", { threadId, status: { type: "active" } }), false);
+  assert.equal(t.notification("item/started", { threadId, turnId, item: { type: "dynamicToolCall", namespace: null, tool: "memory_search" } }), false);
+  assert.equal(t.toolCall(call()), "memory_search");
+  assert.equal(t.toolCall(call({ callId: "call_2", tool: "memory_get_source" })), "memory_get_source");
+  const items = [
+    { type: "agentMessage", text: "first" },
+    { type: "agentMessage", text: "final" },
+  ];
+  assert.equal(t.notification("turn/completed", { threadId, turn: { id: turnId, status: "completed", items } }), true);
+  assert.equal(t.answer, "final");
+  // Status and usage updates may follow; they cannot change the answer, and no call is accepted after completion.
+  assert.equal(t.notification("thread/tokenUsage/updated", { threadId }), false);
+  assert.throws(() => t.toolCall(call({ callId: "call_3" })), refusal("order"));
+});
+
+test("the server must report this home, Windows and the registered build", windows, () => {
+  const fresh = () => new CodexTaskThread({ home, workspace, version, model: CODEX_LOOPBACK_MODEL, provider: "ac-generated", tools });
+  assert.throws(() => fresh().initialized({ ...init, codexHome: elsewhere }), refusal("init-home"));
+  assert.throws(() => fresh().initialized({ ...init, platformFamily: "unix" }), refusal("init-platform"));
+  assert.throws(() => fresh().initialized({ ...init, userAgent: "agent-connector/0.175.0 (Windows)" }), refusal("init-build"));
+  assert.throws(() => fresh().threadStarted(started()), refusal("order"));
+});
+
+test("a thread with another build, model, workspace, instructions, environment or permission is refused", windows, () => {
+  const cases: [Record<string, unknown>, Record<string, unknown>, string][] = [
+    [{}, { ephemeral: false }, "thread-build"],
+    [{}, { cliVersion: "0.175.0" }, "thread-build"],
+    [{}, { id: "not-a-thread" }, "thread-id"],
+    [{ model: "gpt-5" }, {}, "thread-model"],
+    [{ modelProvider: "openai" }, {}, "thread-model"],
+    [{ cwd: home }, {}, "thread-workspace"],
+    [{ cwd: join(workspace, "missing") }, {}, "thread-workspace"],
+    [{ instructionSources: ["C:\\AGENTS.md"] }, {}, "thread-instructions"],
+    [{}, { environments: [{ id: "local" }] }, "thread-environments"],
+    [{ approvalPolicy: "on-request" }, {}, "thread-permission"],
+    [{ sandbox: { type: "workspaceWrite" } }, {}, "thread-permission"],
+  ];
+  for (const [change, thread, reason] of cases) {
+    const t = new CodexTaskThread({ home, workspace, version, model: CODEX_LOOPBACK_MODEL, provider: "ac-generated", tools });
+    t.initialized(init);
+    assert.throws(() => t.threadStarted(started(change, thread)), refusal(reason), reason);
+  }
+});
+
+test("calls naming another thread, turn, tool, namespace, a reused call or non-object arguments end the task", windows, () => {
+  const cases: [Record<string, unknown>, string][] = [
+    [{ threadId: randomUUID() }, "foreign-thread"],
+    [{ turnId: "another-turn" }, "foreign-turn"],
+    [{ tool: "exec_command" }, "tool"],
+    [{ tool: "memory_propose" }, "tool"],
+    [{ namespace: "memory" }, "tool"],
+    [{ callId: "" }, "call-id"],
+    [{ arguments: ["x"] }, "arguments"],
+    [{ arguments: null }, "arguments"],
+  ];
+  for (const [change, reason] of cases) assert.throws(() => running().toolCall(call(change)), refusal(reason), reason);
+  const t = running();
+  t.toolCall(call());
+  assert.throws(() => t.toolCall(call()), refusal("call-id"));
+});
+
+test("any other item type, a foreign turn, an error or a failed turn ends the task", windows, () => {
+  for (const type of ["commandExecution", "fileChange", "mcpToolCall", "webSearch", "imageView", "collabAgentToolCall", "plan"])
+    assert.throws(() => running().notification("item/started", { threadId, turnId, item: { type } }), refusal("item-type"), type);
+  assert.throws(
+    () => running().notification("item/started", { threadId, turnId, item: { type: "dynamicToolCall", namespace: null, tool: "memory_propose" } }),
+    refusal("item-tool"),
+  );
+  assert.throws(() => running().notification("item/completed", { threadId, turnId: "other", item: { type: "agentMessage" } }), refusal("item-turn"));
+  assert.throws(() => running().notification("thread/status/changed", { threadId: randomUUID() }), refusal("foreign-thread"));
+  assert.throws(() => running().notification("error", { threadId }), refusal("error"));
+  assert.throws(() => running().notification("turn/completed", { threadId, turn: { id: "other", status: "completed", items: [] } }), refusal("foreign-turn"));
+  assert.throws(
+    () => running().notification("turn/completed", { threadId, turn: { id: turnId, status: "interrupted", items: [{ type: "agentMessage", text: "x" }] } }),
+    refusal("turn-status"),
+  );
+  assert.throws(() => running().notification("turn/completed", { threadId, turn: { id: turnId, status: "completed", items: [] } }), refusal("no-answer"));
+});
+
+test("call keys are stable per binding, turn and call, in the store's UUID form", () => {
+  const binding = randomUUID();
+  const key = codexCallKey(binding, turnId, "call_1");
+  assert.match(key, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.equal(codexCallKey(binding, turnId, "call_1"), key);
+  assert.notEqual(codexCallKey(binding, turnId, "call_2"), key);
+  assert.notEqual(codexCallKey(randomUUID(), turnId, "call_1"), key);
+});
+
+test("profiles pin the Codex surface and tools, and the launcher accepts only its generated loopback profile", () => {
+  assert.deepEqual(
+    QUALIFIED_CODEX_BUILDS.map((b) => b.version),
+    [version],
+  );
+  assert.notEqual(CODEX_LOOPBACK_READ_PROFILE, CODEX_LOOPBACK_OBSERVE_PROFILE);
+  const store = {} as ClaudeTaskReads;
+  const modelUrl = "http://127.0.0.1:4555/v1";
+  assert.equal(typeof createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl }), "function");
+  assert.equal(typeof createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_OBSERVE_PROFILE, modelUrl, observations: true }), "function");
+  assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_OBSERVE_PROFILE, modelUrl }), /unavailable/);
+  assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl, observations: true }), /unavailable/);
+  for (const url of ["https://127.0.0.1:4555/v1", "http://localhost:4555/v1", "http://127.0.0.1:4555/v2", "http://10.0.0.1:4555/v1"])
+    assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl: url }), /unavailable/, url);
+});

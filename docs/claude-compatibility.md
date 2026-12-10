@@ -56,6 +56,10 @@ Until a build is registered, the launcher refuses it and native tasks are unavai
 
 The launcher logs a refused task as `[claude-task] protocol refusal: <phase> <predicate> <event category>`. The log line carries no content, and the runner uses it to classify failures.
 
+## Codex
+
+The [Codex app-server adapter](stage-8a-codex-app-server.md) follows the same process with its own registry, [`codex-builds.json`](../src/knowledge/codex-builds.json): `node experiments/claude-qualification/compat-qualify.mjs --codex --record`. It runs the generated adapter check. Genuine Codex arms will follow once a dedicated Codex profile exists. The Codex surface is labeled `CODEX_SURFACE`. A refused executable, home, build, model, workspace, instruction source, environment, permission, item type or tool is a material change.
+
 ## Qualified builds
 
 | Build | Date | Result |

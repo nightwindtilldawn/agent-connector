@@ -107,7 +107,7 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 
 - **Claude builds.** Claude CLI 2.1.341 is requalified. Compatible future builds follow a repeatable [compatibility qualification](claude-compatibility.md) without an owner decision. Changes to capabilities, permissions or recipients still escalate.
 - **Real data.** Observations are approved for the Agent Connector project's shared Task evidence collection, with the existing limits. Native qualification on the observe profile passed.
-- **Codex.** Option 1: a Connector-launched app-server adapter, as described in [Codex thread binding](stage-8a-codex-thread-binding.md#installed-interface-and-next-candidate). It reuses the existing memory, authorization, accounting and audit, and keeps the core provider-independent.
+- **Codex.** Option 1: a Connector-launched app-server adapter. It reuses the existing memory, authorization, accounting and audit, and keeps the core provider-independent. Its generated qualification passed. [Codex app-server adapter](stage-8a-codex-app-server.md)
 - **Next.** The D4 two-harness handoff, then the frozen acceptance pilot.
 
 ## Stage 9: AI Coop

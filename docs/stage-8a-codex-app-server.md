@@ -1,0 +1,69 @@
+# Stage 8A · Codex app-server adapter
+
+On 10 December the owner chose option 1 from the [Codex thread binding](stage-8a-codex-thread-binding.md#installed-interface-and-next-candidate) evaluation: a Connector-launched app-server adapter. It reuses the existing memory, authorization, accounting and audit, and the core memory system stays provider-independent. This step qualifies the adapter with generated data and a scripted model. A genuine Codex recipient, harness choice in the workbench and the D4 handoff come next.
+
+## Shared memory operations
+
+[`memory-operations.ts`](../src/knowledge/memory-operations.ts) defines `memory_search`, `memory_get_source` and `memory_propose` once. Each operation has its description, input schema, exact argument shape and store call.
+
+- The Claude transport registers its relay tools from this table.
+- The Codex adapter declares the same table as dynamic tools.
+
+Neither harness reaches the store any other way. The store still applies grants, the per-unit and per-project limits, debits and the content-free audit.
+
+## Binding
+
+For each task, the engine starts `codex app-server` on stdio pipes that only it holds. The working directory is an empty scratch workspace. `CODEX_HOME`, the user profile, temp and app data all point inside a disposable directory, so the server loads no user configuration, instructions, plugins, skills or sign-in.
+
+The task's unit is bound to that process, that thread and the current turn.
+
+1. **Executable.** The launcher hashes the Codex executable and refuses a digest that isn't in [`codex-builds.json`](../src/knowledge/codex-builds.json). The server must then report a registered version, Windows and the disposable home.
+2. **Thread.** The engine starts one ephemeral thread with the memory tools as dynamic tools, `read-only` sandbox, approval policy `never` and no environments. The thread must report the registered version, the expected model and provider, the scratch workspace, no instruction sources, no environments, approval policy `never` and a read-only sandbox.
+3. **Grant.** Only then does the pilot grant the unit, with the owner's per-task observation choice.
+4. **Calls.** Each `item/tool/call` must name this thread, this turn, a declared tool with no namespace, a fresh call ID and object arguments. Anything else ends the task.
+
+   An accepted call reaches the store with the unit as caller. Its request key is derived from the binding, turn and call, so a duplicate delivery can't file twice. A wrong argument shape is denied by the store with a content-free audit entry, and the task continues.
+5. **Turn items.** Items may only be user and agent messages, reasoning and the declared dynamic tool calls. Shell commands, file changes, MCP calls, web search, image views and sub-agents end the task, as does any other server request, an error, or a turn that fails or ends without an answer.
+6. **Teardown.** Completion, owner stop, the deadline, trust withdrawal and engine shutdown all stop the process tree and remove the scratch directory. The unit is then revoked. An unconfirmed teardown blocks further tasks.
+
+A refused task logs `[codex-task] protocol refusal: <phase> <predicate>`, with no content.
+
+Origin rests on the pipes. Only the engine can write requests to this server, and Codex delivers calls only for the threads it serves. The generated probe below checks that each call names the thread and turn that made it.
+
+## Native surface
+
+The profile turns off these Codex builtins:
+
+- shell and unified exec;
+- image viewing and generation;
+- goals and multi-agent;
+- web search;
+- hooks, plugins and apps;
+- computer use, browser use and the in-app browser;
+- sleep, shell snapshots and memories.
+
+The model is then offered the memory tools and `request_user_input`. Outside Plan mode Codex answers `request_user_input` itself as unavailable, so the call never reaches the engine. If it ever did, the engine would refuse it and end the task.
+
+## Generated qualification
+
+`node experiments/codex-qualification/app-server-check.mjs` runs the registered build against a scripted Responses endpoint on 127.0.0.1. It uses generated records and an owner-shared collection, and submits nothing to any provider. On 10 December, `codex-cli 0.174.0-alpha.17` passed every arm:
+
+| Arm | Result |
+|---|---|
+| Read | Exact quote, search and read admitted, 2 debits, unit revoked, scratch removed |
+| Observation | Receipt and owner-visible candidate with the cited excerpt, content-free audit |
+| Refused argument shape | Denied with an `unavailable` audit entry, then a normal read |
+| Owner stop | Refused mid-task after the search, process stopped, scratch removed |
+| Deadline | Refused at the 8-second test limit, process stopped, scratch removed |
+| `request_user_input` | Answered by Codex as unavailable, no request reached the engine |
+| Two threads, one server | Each call named the thread and turn that made it; a new server could not resume an ephemeral thread |
+
+Every model request offered exactly the memory tools and `request_user_input`.
+
+Codex updates follow the same [compatibility qualification](claude-compatibility.md) as Claude: `node experiments/claude-qualification/compat-qualify.mjs --codex --record`.
+
+## Next
+
+- **Genuine recipient.** Run tasks on a dedicated Codex profile signed in to the owner's ChatGPT plan, then qualify the genuine arms. The sign-in is a one-time owner step; login files are never copied.
+- **Workbench.** Let the owner choose the harness for a task, with trust per harness profile.
+- **D4 handoff.** One harness files an observation, and the other searches and reads the same evidence.

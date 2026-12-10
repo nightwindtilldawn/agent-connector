@@ -1,0 +1,72 @@
+import type { ClaudeTaskReads, ReadObservation } from "./task-reads.ts";
+
+/**
+ * The project memory operations a task-scoped agent can call, independent of how its harness delivers them.
+ * Each harness adapter establishes who is calling and whether the caller is still current. The adapter then
+ * calls `run`, and the store applies grants, accounting, limits and audit. A rejected input shape is denied
+ * by the store, with a content-free audit entry.
+ */
+export interface MemoryOperation {
+  name: "memory_search" | "memory_get_source" | "memory_propose";
+  operation: "search" | "read" | "propose";
+  description: string;
+  inputSchema: Record<string, unknown>;
+  /** Exact argument shape. Anything else is denied before the store sees it. */
+  accepts(args: Record<string, unknown>): boolean;
+  run(store: ClaudeTaskReads, caller: ReadObservation, args: Record<string, unknown>, requestId: string, current: () => boolean): unknown;
+}
+
+const exactly = (args: Record<string, unknown>, keys: string[]) => Object.keys(args).length === keys.length && keys.every((k) => k in args);
+
+export const memorySearch: MemoryOperation = Object.freeze<MemoryOperation>({
+  name: "memory_search",
+  operation: "search",
+  description: "Search the evidence collection authorized for this task. Returns up to ten exact revision and digest handles.",
+  inputSchema: {
+    type: "object",
+    properties: { query: { type: "string", minLength: 1, maxLength: 200 } },
+    required: ["query"],
+    additionalProperties: false,
+  },
+  accepts: (args) => exactly(args, ["query"]) && typeof args.query === "string",
+  run: (store, caller, args, requestId, current) => store.search(caller, args.query as string, requestId, current),
+});
+
+export const memoryGetSource: MemoryOperation = Object.freeze<MemoryOperation>({
+  name: "memory_get_source",
+  operation: "read",
+  description: "Retrieve the authorized, current evidence revision identified by a search handle.",
+  inputSchema: {
+    type: "object",
+    properties: { revision: { type: "string" }, digest: { type: "string" } },
+    required: ["revision", "digest"],
+    additionalProperties: false,
+  },
+  accepts: (args) => exactly(args, ["revision", "digest"]) && typeof args.revision === "string" && typeof args.digest === "string",
+  run: (store, caller, args, requestId, current) => store.read(caller, args.revision as string, args.digest as string, requestId, current),
+});
+
+export const memoryPropose: MemoryOperation = Object.freeze<MemoryOperation>({
+  name: "memory_propose",
+  operation: "propose",
+  description:
+    "Record an unverified observation citing an exact span of an evidence revision you retrieved for this task. " +
+    "start and end count Unicode code points (end exclusive, at most 256 apart). Reuse the same call to retry.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      revision: { type: "string" },
+      digest: { type: "string" },
+      start: { type: "integer", minimum: 0 },
+      end: { type: "integer", minimum: 1 },
+    },
+    required: ["revision", "digest", "start", "end"],
+    additionalProperties: false,
+  },
+  // The store validates types and bounds; only the key set is fixed here.
+  accepts: (args) => exactly(args, ["revision", "digest", "start", "end"]),
+  run: (store, caller, args, requestId, current) => store.propose(caller, args, requestId, current),
+});
+
+export const MEMORY_READ_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memorySearch, memoryGetSource]);
+export const MEMORY_OBSERVE_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memorySearch, memoryGetSource, memoryPropose]);
