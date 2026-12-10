@@ -12,7 +12,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { installedClaudeExecutable, parseQualifiedBuilds } from "../../src/knowledge/claude-read-launch.ts";
+import { installedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
+import { classifyQualificationFailure, parseQualifiedBuilds } from "../../src/knowledge/qualified-builds.ts";
 
 const flags = new Set(process.argv.slice(2));
 const known = ["--genuine", "--recheck", "--record"];
@@ -39,9 +40,7 @@ const genuine = [
   ["subscription observation", "workbench-read-check.mjs", "--run-subscription-observe"],
 ];
 
-// Refusals that mean the build changed what the owner trusted: tools, builtins, model, permissions or recipient.
-// The launcher logs `[claude-task] protocol refusal: <phase> <reason> <category>`; an unknown event type is `event-type`.
-const material = /protocol refusal: \S+ (init-(?:build|model|permission|tools|skills|commands|agents|directories|server|plugins|recipient|workspace)|event-type|init-order|bootstrap-content) \S+/;
+if (flags.has("--record") && !flags.has("--genuine")) throw Error("Recording needs every arm, including --genuine: the registry grants subscription use.");
 
 function git(...args) {
   const out = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
@@ -56,8 +55,9 @@ function installedVersion(exe) {
   return match[1];
 }
 
+// A timed-out arm's tree is stopped. If its exit can't be confirmed, its descendants may still run: abort.
 function run(cwd, script, args) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const started = Date.now();
     const child = spawn(process.execPath, [join("experiments", "claude-qualification", script), ...args], { cwd, windowsHide: true });
     let output = "";
@@ -66,7 +66,19 @@ function run(cwd, script, args) {
     };
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);
-    const timer = setTimeout(() => child.kill(), 10 * 60 * 1000);
+    let timedOut = false;
+    const timer = setTimeout(
+      () => {
+        timedOut = true;
+        const kill = spawnSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], {
+          windowsHide: true,
+        });
+        const confirm = setTimeout(() => reject(Error(`${script} timed out and its process tree did not exit.`)), 15000);
+        child.once("close", () => clearTimeout(confirm));
+        if (kill.status !== 0 && child.exitCode === null) reject(Error(`${script} timed out and its process tree could not be stopped.`));
+      },
+      10 * 60 * 1000,
+    );
     child.on("close", (code) => {
       clearTimeout(timer);
       // A check prints its status summary last, as one line or indented JSON.
@@ -79,8 +91,9 @@ function run(cwd, script, args) {
           break;
         } catch {}
       }
-      const reason = code === 0 ? null : (output.match(material)?.[0].replace("protocol refusal: ", "") ?? "failed");
-      resolve({ ok: code === 0, ms: Date.now() - started, summary: code === 0 ? summary : undefined, reason });
+      const ok = code === 0 && !timedOut;
+      const failure = ok ? null : timedOut ? { material: false, reason: "timeout" } : classifyQualificationFailure(output);
+      resolve({ ok, ms: Date.now() - started, summary: ok ? summary : undefined, reason: failure?.reason ?? null, material: failure?.material ?? false });
     });
   });
 }
@@ -98,7 +111,8 @@ if (registered && !flags.has("--recheck")) {
 
 const today = new Date().toISOString().slice(0, 10);
 const evidence = `experiments/claude-qualification/compatibility/${version}.json`;
-const entry = { version, sha256, qualified: today, evidence };
+// A full run covers the read and observe arms on both recipients.
+const entry = { version, sha256, qualified: today, evidence, profiles: ["read", "observe"] };
 const revision = git("rev-parse", "HEAD").trim();
 // Untracked files are copied too, so they count. The evidence being written doesn't.
 const dirty = git("status", "--porcelain").split("\n").some((l) => l.trim() && !l.slice(3).startsWith("experiments/claude-qualification/compatibility/"));
@@ -114,19 +128,22 @@ try {
   }
   const install = spawnSync("npm ci --no-audit --no-fund --ignore-scripts", { cwd: copy, shell: true, encoding: "utf8", windowsHide: true });
   if (install.status !== 0) throw Error("npm ci failed in the qualification copy.");
-  if (!registered) writeFileSync(join(copy, "src", "knowledge", "claude-builds.json"), JSON.stringify([...registry, entry], null, 2) + "\n");
+  // Only the candidate is registered in the copy. An arm that launched any other installed build is refused,
+  // so a mid-run update cannot be credited to this digest.
+  writeFileSync(join(copy, "src", "knowledge", "claude-builds.json"), JSON.stringify([entry], null, 2) + "\n");
   for (const [name, script, ...args] of [...generated, ...(flags.has("--genuine") ? genuine : [])]) {
     process.stderr.write(`${name}... `);
     const result = await run(copy, script, args);
     process.stderr.write(result.ok ? "passed\n" : `failed (${result.reason})\n`);
     results.push({ name, command: [script, ...args].join(" "), ...result });
   }
+  if ((await installedClaudeExecutable()).sha256 !== sha256) throw Error("The installed build changed during qualification. Run it again.");
 } finally {
   rmSync(copy, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 const failed = results.filter((r) => !r.ok);
-const verdict = !failed.length ? "compatible" : failed.some((r) => r.reason !== "failed") ? "material-change" : "failed";
+const verdict = !failed.length ? "compatible" : failed.some((r) => r.material) ? "material-change" : "failed";
 const report = {
   version,
   sha256,
@@ -141,8 +158,12 @@ console.log(JSON.stringify(report, null, 2));
 if (verdict === "material-change") console.error("The build changed the trusted surface, recipient or permissions. Escalate to the owner; do not register it.");
 if (verdict !== "compatible") process.exitCode = 1;
 else if (flags.has("--record")) {
+  // Evidence must name a clean, reproducible revision. A rejected record leaves the existing evidence untouched.
+  if (dirty) throw Error("Commit every change before recording: the report must name a clean revision.");
   mkdirSync(join(repo, "experiments", "claude-qualification", "compatibility"), { recursive: true });
   writeFileSync(join(repo, evidence), JSON.stringify(report, null, 2) + "\n");
   if (!registered) writeFileSync(registryPath, JSON.stringify([...registry, entry], null, 2) + "\n");
+  else if (registered.profiles.join() !== entry.profiles.join())
+    writeFileSync(registryPath, JSON.stringify(registry.map((b) => (b === registered ? { ...b, profiles: entry.profiles, evidence } : b)), null, 2) + "\n");
   console.error(`Recorded ${evidence}${registered ? "" : " and registered the build"}. Submit both for independent review.`);
 }

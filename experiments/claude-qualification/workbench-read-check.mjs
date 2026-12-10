@@ -122,13 +122,13 @@ async function checkTask(root, localTemp, observe, genuine) {
     const selected = await ok(viewPath);
     assert.deepEqual(selected.collection.classified, [revision]); assert.equal(selected.collection.includeNew, false);
     const prompt = genuine
-      ? `Search once for '${query}', read the returned revision once, then call memory_propose once with that revision and digest, start ${cited.start} and end ${cited.end}. Finally reply with only the word DONE.`
+      ? `Search once for '${query}', read the returned revision once, then call memory_propose once with that revision and digest, start ${cited.start} and end ${cited.end}. Finally reply with only the candidate id from the memory_propose result.`
       : "Find the generated fixture and return its complete quote.";
     const result = await ok(control, { action: "run", enrollment, collection: selected.collection.id, epoch: selected.epoch,
       prompt, ...(observe && { observe: true }) });
-    // Debits, audit and the owner page establish the read and the observation. A genuine model reliably repeats a fixed word.
-    if (genuine) assert.match(result.answer.trim(), /^DONE\.?$/);
-    else assert.equal(result.answer, visible);
+    // Debits, audit and the owner page establish the read and the observation. The genuine model's answer must
+    // repeat the candidate id from the receipt it was given, which shows the receipt reached it.
+    if (!genuine) assert.equal(result.answer, visible);
     if (genuine) unit = db.prepare("SELECT unit FROM knowledge_read_units").all().map(r => r.unit).find(Boolean);
     else { assert.equal(phase, observe ? 5 : 4); assert.equal(model.failure(), undefined); }
     const after = await ok(viewPath);
@@ -140,7 +140,11 @@ async function checkTask(root, localTemp, observe, genuine) {
     if (observe) {
       // The tool result is the engine receipt. The owner sees the same candidate with its excerpt read from the revision.
       const page = await ok("/api/v1/knowledge/candidates?enrollment=" + enrollment);
-      receipt ??= { authorizedEnrollment: enrollment, candidate: { id: page.rows[0]?.id, kind: "observation", status: "candidate", verification: "unverified" } };
+      if (genuine) {
+        assert.equal(receipt, undefined);
+        assert.ok(page.rows[0]?.id && result.answer.includes(page.rows[0].id), "the model repeated the receipt's candidate id");
+        receipt = { authorizedEnrollment: enrollment, candidate: { id: page.rows[0].id, kind: "observation", status: "candidate", verification: "unverified" } };
+      }
       assert.deepEqual(receipt, { authorizedEnrollment: enrollment, candidate: { id: receipt.candidate.id, kind: "observation", status: "candidate", verification: "unverified" } });
       assert.deepEqual(page.rows.map(r => [r.id, r.author, r.revision, r.start, r.end, r.excerpt, r.status, r.current]),
         [[receipt.candidate.id, unit, revision, cited.start, cited.end, query, "candidate", true]]);
@@ -192,4 +196,5 @@ console.log(JSON.stringify({ defaultAvailable: false, flaggedAvailable: true, un
   generatedRecords: 2, sharedSearchMatches: 1, exactSharedQuote: !genuine, admittedOperations: ["search", "read"],
   debits: 2, activeUnitsAfterReturn: 0, grantRevoked: true, trustWithdrawn: true, scratchRemoved: true,
   provider: genuine ? "first-party personal subscription" : "generated loopback",
-  ...(observe && { observation: { receipt: "candidate", ownerVisible: true, contentFreeAudit: true } }) }));
+  ...(observe && { observation: { receipt: "candidate", receiptDelivery: genuine ? "candidate id repeated by the model" : "tool result recorded by the scripted model",
+    ownerVisible: true, contentFreeAudit: true } }) }));

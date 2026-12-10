@@ -53,7 +53,7 @@ The Electron check runs from a copy outside the project folder, because Electron
 **Native qualification, 10 December, Claude CLI 2.1.341.** Two native arms ran:
 
 - **Generated:** `node experiments/claude-qualification/workbench-read-check.mjs observe` enables observations in the generated loopback workbench and opts the task in. A scripted model searches, reads and calls `memory_propose` through the relay. The check verifies the receipt, the owner-visible entry, the unchanged read debits and the content-free audit. Without `observe`, the same runner checks that a read-only task files nothing.
-- **Genuine:** `--run-subscription-observe` runs the deployment's own observe-profile launcher against the dedicated first-party subscription on generated records. The real model searched, read the exact revision and filed an observation on the instructed span. The owner page showed it, the audit recorded only the unit, outcome and candidate ID, and the task ended with zero active units.
+- **Genuine:** `--run-subscription-observe` runs the deployment's own observe-profile launcher against the dedicated first-party subscription on generated records. The real model searched, read the exact revision and filed an observation on the instructed span. It then replied with the candidate ID from its receipt. The owner page showed the same candidate, the audit recorded only the unit, outcome and candidate ID, and the task ended with zero active units.
 
 Both arms passed. The genuine arm surfaced 2.1.341's new `thinking_tokens` event, which is now tolerated in its exact content-free shape. [Compatibility qualification](claude-compatibility.md)
 

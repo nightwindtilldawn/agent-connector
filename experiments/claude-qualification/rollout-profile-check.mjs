@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { isolatedClaudeEnvironment, nativeReadTools, observeClaudeReadProfile, pinnedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
+import { isolatedClaudeEnvironment, nativeReadTools, observeClaudeReadProfile, qualifiedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
 import { lookUpStartTimesAsync } from "../../src/live.ts";
 import { runSyntheticReadProfile } from "./rollout-profile-driver.mjs";
 import { observePeer, samePeer } from "./observe-peer.mjs";
@@ -66,13 +66,13 @@ async function endpoint(root, authorize) {
 }
 
 async function check() {
-  const exe = await pinnedClaudeExecutable();
+  const { exe, build } = await qualifiedClaudeExecutable();
   const temp = await realpath(tmpdir());
   const root = await mkdtemp(join(temp, "ac-rollout-profile-"));
   const workspace = join(root, "workspace");
   const configDir = join(root, "claude");
   const sessionId = randomUUID();
-  const profile = observeClaudeReadProfile(sessionId);
+  const profile = observeClaudeReadProfile(sessionId, build.version);
   let engine, model, harness, reference;
   let turns = 0;
   const ordering = [];

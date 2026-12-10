@@ -19,6 +19,7 @@ import {
   isolatedClaudeEnvironment,
   nativeObserveTools,
   nativeReadTools,
+  type QualifiedClaudeBuild,
   qualifiedClaudeExecutable,
   readRelay,
   readRelayArgs,
@@ -94,9 +95,10 @@ function thinkingProgress(event: Record<string, unknown>) {
     event.subtype === "thinking_tokens" &&
     Object.keys(event).sort().join(",") === "estimated_tokens,estimated_tokens_delta,session_id,subtype,type,uuid" &&
     Number.isSafeInteger(event.estimated_tokens) &&
+    (event.estimated_tokens as number) >= 0 &&
     Number.isSafeInteger(event.estimated_tokens_delta) &&
     typeof event.uuid === "string" &&
-    event.uuid.length <= 64
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(event.uuid)
   );
 }
 
@@ -131,11 +133,22 @@ export class ClaudeTaskProtocolRefusal extends Error {
   }
 }
 
+/** Observation tools run only on a build qualified for the observe profile. */
+export function buildQualifiedFor(build: Pick<QualifiedClaudeBuild, "profiles">, tools: readonly string[]) {
+  return build.profiles.includes("read") && (!tools.some((t) => t.endsWith("__memory_propose")) || build.profiles.includes("observe"));
+}
+
+/** Content-free by construction. The compatibility qualification classifies failures by this line. */
+export function protocolRefusalLine(error: ClaudeTaskProtocolRefusal) {
+  return `[claude-task] protocol refusal: ${error.phase} ${error.reason} ${error.category}`;
+}
+
 // Two user turns in one owned process. Only the fixed bootstrap can be sent before
 // the first complete matching init and its successful neutral result.
 export class ClaudeTaskTurns {
   private readonly session: string;
   private readonly cwd: string;
+  private readonly build: string;
   private readonly recipient: "loopback" | "subscription";
   private readonly tools: readonly string[];
   private readonly permissionMode: "dontAsk" | "default";
@@ -145,12 +158,14 @@ export class ClaudeTaskTurns {
   constructor(
     session: string,
     cwd: string,
+    build: string,
     recipient: "loopback" | "subscription" = "loopback",
     tools: readonly string[] = nativeReadTools,
     permissionMode: "dontAsk" | "default" = "dontAsk",
   ) {
     this.session = session;
     this.cwd = cwd;
+    this.build = build;
     this.recipient = recipient;
     this.tools = Object.freeze([...tools]);
     this.permissionMode = permissionMode;
@@ -184,7 +199,7 @@ export class ClaudeTaskTurns {
       const recipientMatches =
         this.recipient === "subscription" ? personalSubscriptionInit(event) : event.apiKeySource === "ANTHROPIC_API_KEY" && event.served_by_anthropic === false;
       if (this.initialized && this.phase !== "await-owner-init") return fail("init-order");
-      const mismatch = claudeReadInitMismatch(event, this.session, this.tools, this.permissionMode);
+      const mismatch = claudeReadInitMismatch(event, this.session, this.build, this.tools, this.permissionMode);
       if (mismatch) return fail(mismatch);
       if (!recipientMatches) return fail("init-recipient");
       if (canonicalPath(event.cwd) !== this.cwd || canonicalPath(event.original_cwd) !== this.cwd) return fail("init-workspace");
@@ -388,6 +403,7 @@ function createTaskLauncher(
     const qualified = await qualifiedClaudeExecutable();
     // The owner approved the one-shot project read for this build only. A later compatible build doesn't extend it.
     if ("approvedProject" in scope && scope.approvedProject && qualified.build.version !== APPROVED_PROJECT_BUILD) throw refused();
+    if (!buildQualifiedFor(qualified.build, tools)) throw refused();
     const exe = qualified.exe;
     const dir = await mkdtemp(join(root, prefix));
     const workspace = join(dir, "workspace");
@@ -433,7 +449,7 @@ function createTaskLauncher(
       for (const sub of ["workspace", "profile", "temp", "claude"]) await mkdir(join(dir, sub));
       const cwd = canonicalPath(workspace);
       if (!cwd) throw refused();
-      turns = new ClaudeTaskTurns(sessionId, cwd, recipient === "subscription" ? "subscription" : "loopback", tools);
+      turns = new ClaudeTaskTurns(sessionId, cwd, qualified.build.version, recipient === "subscription" ? "subscription" : "loopback", tools);
       const mcp = join(dir, "mcp.json");
       await writeFile(mcp, JSON.stringify(readRelayConfig(dataDir)), { flag: "wx" });
       const settings = join(dir, "settings.json");
@@ -536,7 +552,7 @@ function createTaskLauncher(
     } catch (error) {
       // Content-free by construction: the closed phase, the failed predicate and the event category. Operators and the
       // compatibility qualification use it to tell a changed native surface from other failures.
-      if (error instanceof ClaudeTaskProtocolRefusal) console.log(`[claude-task] protocol refusal: ${error.phase} ${error.reason} ${error.category}`);
+      if (error instanceof ClaudeTaskProtocolRefusal) console.log(protocolRefusalLine(error));
       // Destroying this still-streaming child after its deadline grace period can interrupt
       // the async iterator before the final exit check. Cleanup is still independently required.
       if (forcedDeadlineDrain && !task.signal.aborted && (error as NodeJS.ErrnoException)?.code === "ERR_STREAM_PREMATURE_CLOSE") {

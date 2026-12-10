@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
-import { createReadStream, readFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fileSha256, loadQualifiedBuilds, parseQualifiedBuilds, type QualifiedBuild } from "./qualified-builds.ts";
 
 /**
  * The native surface that read and observe profiles name: tools, builtins, settings and model. It is labeled by the
@@ -12,47 +11,11 @@ import { fileURLToPath } from "node:url";
  */
 export const CLAUDE_READ_SURFACE = "2.1.337";
 
-export interface QualifiedClaudeBuild {
-  version: string;
-  sha256: string;
-  qualified: string;
-  evidence: string;
-}
+export type QualifiedClaudeBuild = QualifiedBuild;
+export { parseQualifiedBuilds };
 
-/** Windows x64 builds that passed the compatibility qualification. A malformed registry admits no build. */
-export function parseQualifiedBuilds(raw: unknown): readonly QualifiedClaudeBuild[] {
-  if (!Array.isArray(raw) || !raw.length) return Object.freeze([]);
-  const builds: QualifiedClaudeBuild[] = [];
-  for (const entry of raw) {
-    if (
-      !entry ||
-      typeof entry !== "object" ||
-      Object.keys(entry).sort().join(",") !== "evidence,qualified,sha256,version" ||
-      typeof entry.version !== "string" ||
-      !/^\d+\.\d+\.\d+$/.test(entry.version) ||
-      typeof entry.sha256 !== "string" ||
-      !/^[0-9a-f]{64}$/.test(entry.sha256) ||
-      typeof entry.qualified !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(entry.qualified) ||
-      typeof entry.evidence !== "string" ||
-      !entry.evidence ||
-      builds.some((b) => b.version === entry.version || b.sha256 === entry.sha256)
-    )
-      return Object.freeze([]);
-    builds.push(Object.freeze({ version: entry.version, sha256: entry.sha256, qualified: entry.qualified, evidence: entry.evidence }));
-  }
-  return Object.freeze(builds);
-}
-
-function loadQualifiedBuilds() {
-  try {
-    return parseQualifiedBuilds(JSON.parse(readFileSync(new URL("./claude-builds.json", import.meta.url), "utf8")));
-  } catch {
-    return parseQualifiedBuilds(null);
-  }
-}
-
-export const QUALIFIED_CLAUDE_BUILDS = loadQualifiedBuilds();
+/** Windows x64 builds that passed the [compatibility qualification](../../docs/claude-compatibility.md), with the profiles each was qualified for. */
+export const QUALIFIED_CLAUDE_BUILDS = loadQualifiedBuilds(new URL("./claude-builds.json", import.meta.url));
 export const CLAUDE_READ_MODEL = "claude-sonnet-4-6";
 export const readRelay = fileURLToPath(new URL("../relay/relay.ts", import.meta.url));
 export const readRelayArgs = Object.freeze(["--client", "claude-memory", "--session-env", "CLAUDE_CODE_SESSION_ID"]);
@@ -65,9 +28,7 @@ export const nativeObserveTools = Object.freeze([...nativeReadTools, `mcp__${rea
 export async function installedClaudeExecutable(): Promise<{ exe: string; sha256: string }> {
   if (process.platform !== "win32") throw Error("Claude memory launcher requires Windows qualification.");
   const exe = await realpath(join(homedir(), ".local", "bin", "claude.exe"));
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(exe)) hash.update(chunk);
-  return { exe, sha256: hash.digest("hex") };
+  return { exe, sha256: await fileSha256(exe) };
 }
 
 /** The installed client, only if its exact digest is a registered build. Native init must then report a registered version. */
@@ -179,12 +140,14 @@ function exactNames(observed: unknown, expected: readonly string[]): boolean {
 export function claudeReadInitMismatch(
   event: Record<string, unknown>,
   sessionId: string,
+  build: string,
   expectedTools: readonly string[] = nativeReadTools,
   expectedPermissionMode: "dontAsk" | "default" = "dontAsk",
 ) {
   const { tools, mcp_servers: servers, plugins } = event;
   if (event.type !== "system" || event.subtype !== "init" || event.session_id !== sessionId) return "init-envelope";
-  if (!QUALIFIED_CLAUDE_BUILDS.some((b) => b.version === event.claude_code_version)) return "init-build";
+  // The init must report the version of the exact executable the launcher hashed, and that build must be registered.
+  if (event.claude_code_version !== build || !QUALIFIED_CLAUDE_BUILDS.some((b) => b.version === build)) return "init-build";
   if (event.model !== CLAUDE_READ_MODEL) return "init-model";
   if (event.permissionMode !== expectedPermissionMode) return "init-permission";
   if (!exactNames(tools, expectedTools)) return "init-tools";
@@ -201,13 +164,13 @@ export function claudeReadInitMismatch(
     return "init-plugins";
 }
 
-export function matchesClaudeReadInit(event: Record<string, unknown>, sessionId: string): boolean {
-  return claudeReadInitMismatch(event, sessionId) === undefined;
+export function matchesClaudeReadInit(event: Record<string, unknown>, sessionId: string, build: string): boolean {
+  return claudeReadInitMismatch(event, sessionId, build) === undefined;
 }
 
 /** Observe the one-task driver's ordered native output. A second init or further system event
  * requires requalification. Only the measured init sequence is admitted for this narrow profile. */
-export function observeClaudeReadProfile(sessionId: string) {
+export function observeClaudeReadProfile(sessionId: string, build: string) {
   let initialized = false;
   let invalid = false;
   return {
@@ -215,7 +178,7 @@ export function observeClaudeReadProfile(sessionId: string) {
       if (event.type !== "system") return;
       // The native CLI emits a UI refresh before reporting the first effective configuration.
       if (!initialized && event.subtype === "ui_invalidate") return;
-      if (initialized || !matchesClaudeReadInit(event, sessionId)) invalid = true;
+      if (initialized || !matchesClaudeReadInit(event, sessionId, build)) invalid = true;
       initialized = true;
     },
     matches: () => initialized && !invalid,

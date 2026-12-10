@@ -42,7 +42,7 @@ function bareInit(session: string) {
 test("bare init requires the pinned build and exact builtin sources, tools, peer, model and effective capabilities", () => {
   const session = randomUUID();
   const init = bareInit(session);
-  assert.ok(matchesClaudeReadInit(init, session));
+  assert.ok(matchesClaudeReadInit(init, session, CLAUDE_READ_BUILD));
   for (const changed of [
     { plugins: undefined },
     { plugins: [] },
@@ -67,23 +67,30 @@ test("bare init requires the pinned build and exact builtin sources, tools, peer
     { session_id: randomUUID() },
     { claude_code_version: "different" },
   ])
-    assert.equal(matchesClaudeReadInit({ ...init, ...changed }, session), false);
+    assert.equal(matchesClaudeReadInit({ ...init, ...changed }, session, CLAUDE_READ_BUILD), false);
 });
 
-test("every registered build passes init with the same surface; an unregistered version does not", () => {
+test("init must name the hashed build, and that build must be registered", () => {
   const session = randomUUID();
   assert.deepEqual(
-    QUALIFIED_CLAUDE_BUILDS.map((b) => b.version),
-    ["2.1.337", "2.1.341"],
+    QUALIFIED_CLAUDE_BUILDS.map((b) => [b.version, b.profiles]),
+    [
+      ["2.1.337", ["read"]],
+      ["2.1.341", ["read", "observe"]],
+    ],
   );
-  for (const { version } of QUALIFIED_CLAUDE_BUILDS) assert.ok(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: version }, session));
+  for (const { version } of QUALIFIED_CLAUDE_BUILDS) assert.ok(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: version }, session, version));
+  // Another registered version than the executable the launcher hashed is refused.
+  assert.equal(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: "2.1.337" }, session, "2.1.341"), false);
+  assert.equal(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: "2.1.341" }, session, "2.1.337"), false);
   for (const version of ["2.1.340", "2.1.342", "", undefined])
-    assert.equal(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: version }, session), false);
+    assert.equal(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: version }, session, version as string), false);
 });
 
 test("a malformed build registry admits no build", () => {
-  const good = { version: "9.9.9", sha256: "a".repeat(64), qualified: "2026-12-10", evidence: "report" };
+  const good = { version: "9.9.9", sha256: "a".repeat(64), qualified: "2026-12-10", evidence: "report", profiles: ["read"] };
   assert.equal(parseQualifiedBuilds([good]).length, 1);
+  assert.equal(parseQualifiedBuilds([{ ...good, profiles: ["read", "observe"] }]).length, 1);
   for (const raw of [
     null,
     {},
@@ -94,6 +101,12 @@ test("a malformed build registry admits no build", () => {
     [{ ...good, sha256: "a".repeat(63) }],
     [{ ...good, qualified: "10 Dec" }],
     [{ ...good, evidence: "" }],
+    [{ ...good, profiles: undefined }],
+    [{ ...good, profiles: [] }],
+    [{ ...good, profiles: ["observe"] }],
+    [{ ...good, profiles: ["read", "read"] }],
+    [{ ...good, profiles: ["read", "write"] }],
+    [{ ...good, profiles: "read" }],
     [good, { ...good, version: "9.9.10" }],
     [good, { ...good, sha256: "b".repeat(64) }],
     [good, null],
@@ -110,7 +123,7 @@ test("a fresh session remains closed until init and cannot regain the match afte
     { type: "system", subtype: "hook_started" },
     { type: "system", subtype: "unrecognized" },
   ]) {
-    const profile = observeClaudeReadProfile(session);
+    const profile = observeClaudeReadProfile(session, CLAUDE_READ_BUILD);
     profile.observe({ type: "system", subtype: "ui_invalidate" });
     assert.equal(profile.matches(), false);
     profile.observe(init);
@@ -121,7 +134,7 @@ test("a fresh session remains closed until init and cannot regain the match afte
     profile.observe(init);
     assert.equal(profile.matches(), false);
   }
-  const before = observeClaudeReadProfile(session);
+  const before = observeClaudeReadProfile(session, CLAUDE_READ_BUILD);
   before.observe({ type: "system", subtype: "hook_started" });
   before.observe(init);
   assert.equal(before.matches(), false);
