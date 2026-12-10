@@ -1,13 +1,14 @@
 // Windows-only D4 handoff on generated records: one harness files an unverified observation and another retrieves it
 // with its source. See docs/stage-8a-d4-handoff.md.
 //
-//   node experiments/d4-handoff/handoff-check.mjs [--claude-subscription] [--codex-subscription]
+//   node experiments/d4-handoff/handoff-check.mjs [--claude-subscription] [--codex-subscription [--codex-credits]]
 //
 // Claude proposes through the engine workbench, with the production observe launcher. By default it uses a scripted
 // loopback model; `--claude-subscription` sends one generated task to the owner's dedicated Claude subscription.
 // Codex then receives through the Connector-launched app-server adapter on the same ledger. By default it uses a
 // scripted Responses endpoint on 127.0.0.1; `--codex-subscription` sends one generated task through the owner's
-// dedicated ChatGPT sign-in. Trust moves from the Claude profile to the Codex profile in between.
+// dedicated ChatGPT sign-in; `--codex-credits`, approved by the owner per run, lets it draw on purchased credits when
+// the plan's included usage is exhausted. Trust moves from the Claude profile to the Codex profile in between.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
@@ -21,8 +22,9 @@ import { fixtureHomes, startFixtureWorkbench } from "../claude-qualification/wor
 const args = process.argv.slice(2);
 const claudeGenuine = args.includes("--claude-subscription");
 const codexGenuine = args.includes("--codex-subscription");
-if (process.platform !== "win32" || args.length !== Number(claudeGenuine) + Number(codexGenuine))
-  throw Error("Run on Windows with no argument, --claude-subscription and/or --codex-subscription.");
+const codexCredits = args.includes("--codex-credits");
+if (process.platform !== "win32" || args.length !== Number(claudeGenuine) + Number(codexGenuine) + Number(codexCredits) || (codexCredits && !codexGenuine))
+  throw Error("Run on Windows with no argument, --claude-subscription and/or --codex-subscription [--codex-credits].");
 const control = "/api/v1/knowledge/claude-task";
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const points = (text) => Array.from(text);
@@ -155,7 +157,7 @@ async function handoff(root) {
     const store = new ClaudeTaskReads(db);
     const codexProfile = codexGenuine ? CODEX_SUBSCRIPTION_READ_PROFILE : CODEX_LOOPBACK_READ_PROFILE;
     const launcher = createCodexTaskLauncher(
-      codexGenuine ? { store, profile: codexProfile, subscription: true } : { store, profile: codexProfile, modelUrl: codexModel.url },
+      codexGenuine ? { store, profile: codexProfile, subscription: true, credits: codexCredits } : { store, profile: codexProfile, modelUrl: codexModel.url },
     );
     const pilot = new ClaudeReadPilot(db, store, codexProfile, launcher, 120000);
     pilot.change({ action: "trust", launchProfile: codexProfile, epoch: pilot.view(enrollment).epoch });
@@ -202,7 +204,7 @@ async function handoff(root) {
       proposer: { harness: "claude", provider: claudeGenuine ? "first-party personal subscription" : "generated loopback", debits: debits(claudeUnit), audit: actions(claudeUnit) },
       receiver: {
         harness: "codex",
-        provider: codexGenuine ? "ChatGPT subscription (dedicated sign-in)" : "generated loopback",
+        provider: codexGenuine ? `ChatGPT subscription (dedicated sign-in${codexCredits ? ", credits allowed" : ""})` : "generated loopback",
         debits: debits(codexUnit),
         audit: actions(codexUnit),
         observationReceived: codexGenuine

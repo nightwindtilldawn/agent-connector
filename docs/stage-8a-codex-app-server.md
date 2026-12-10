@@ -72,7 +72,8 @@ Codex updates follow the same [compatibility qualification](claude-compatibility
 - **Preflight.** Before any thread exists, the task requires:
   - `account/read` to report a ChatGPT account;
   - `account/rateLimits/read` to report ordinary included usage as allowed, with no reached limit or spend control.
-  - Anything else refuses the task, so it never draws on credits beyond the plan. A `limit-…` refusal reflects the plan, not the build.
+  - Anything else refuses the task, so by default it never draws on credits beyond the plan. A `limit-…` refusal reflects the plan, not the build.
+  - With `credits: true`, which needs the owner's approval for the run, a task may instead draw on the plan's purchased credits once included usage is exhausted. It still requires credits to remain, and it stops at the plan's spend control.
 - **Turn.** The thread uses the same disabled builtins, read-only sandbox, `never` approvals and checks as the generated profile, with provider `openai` and low reasoning effort.
 
 ## Next

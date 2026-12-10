@@ -106,14 +106,17 @@ export const CODEX_SUBSCRIPTION_READ_PROFILE = codexSubscriptionProfile(false);
 
 /**
  * The subscription preflight, before any thread exists: a ChatGPT sign-in, and ordinary included usage allowed.
+ * With `credits`, an owner-approved run may instead draw on the plan's purchased credits, never beyond them.
  * Returns the refusal reason, or undefined. `limit-` reasons describe the plan, not the build.
  */
-export function codexSubscriptionRefusal(account: unknown, limits: unknown) {
+export function codexSubscriptionRefusal(account: unknown, limits: unknown, credits = false) {
   if (!isObject(account) || !isObject(account.account) || account.account.type !== "chatgpt") return "account-chatgpt";
   if (!isObject(limits)) return "limit-unknown";
-  if (limits.ordinaryUsageAllowed !== true) return "limit-ordinary-usage";
   const codex = isObject(limits.rateLimitsByLimitId) && isObject(limits.rateLimitsByLimitId.codex) ? limits.rateLimitsByLimitId.codex : limits.rateLimits;
-  if (!isObject(codex) || codex.rateLimitReachedType != null || codex.spendControlReached === true) return "limit-reached";
+  if (!isObject(codex) || codex.spendControlReached === true) return "limit-reached";
+  if (limits.ordinaryUsageAllowed === true && codex.rateLimitReachedType == null) return;
+  if (credits && isObject(codex.credits) && codex.credits.hasCredits === true) return;
+  return limits.ordinaryUsageAllowed !== true ? "limit-ordinary-usage" : "limit-reached";
 }
 
 const refused = () => Error("Codex task launch unavailable.");
@@ -261,6 +264,8 @@ export interface CodexTaskHost {
   modelUrl?: string;
   /** The genuine recipient: the owner's ChatGPT sign-in in the dedicated home. Exclusive with modelUrl. */
   subscription?: boolean;
+  /** Owner-approved only: the subscription task may draw on purchased credits when included usage is exhausted. */
+  credits?: boolean;
   observations?: boolean;
   checkpoint?(stage: string): void;
 }
@@ -270,7 +275,7 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
   const observe = host.observations === true;
   const ops = operations(observe);
   const subscription = host.subscription === true;
-  if (subscription === (host.modelUrl !== undefined)) throw refused();
+  if (subscription === (host.modelUrl !== undefined) || (host.credits === true && !subscription)) throw refused();
   if (host.profile !== (subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe))) throw refused();
   const model = subscription ? CODEX_SUBSCRIPTION_MODEL : CODEX_LOOPBACK_MODEL;
   const recipient = subscription
@@ -416,7 +421,11 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       thread.initialized(await request("initialize", { clientInfo: { name: "agent-connector", version: "0.1.0" }, capabilities: { experimentalApi: true } }));
       write({ method: "initialized" });
       if (subscription) {
-        const reason = codexSubscriptionRefusal(await request("account/read", { refreshToken: false }), await request("account/rateLimits/read", undefined));
+        const reason = codexSubscriptionRefusal(
+          await request("account/read", { refreshToken: false }),
+          await request("account/rateLimits/read", undefined),
+          host.credits === true,
+        );
         if (reason) throw new CodexTaskProtocolRefusal("preflight", reason);
       }
       const threadId = thread.threadStarted(

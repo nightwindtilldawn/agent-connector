@@ -172,6 +172,11 @@ test("the subscription recipient has its own profile and needs exactly one recip
   assert.equal(typeof createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE, subscription: true }), "function");
   assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, subscription: true }), /unavailable/);
   assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE }), /unavailable/);
+  assert.equal(typeof createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE, subscription: true, credits: true }), "function");
+  assert.throws(
+    () => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl: "http://127.0.0.1:4555/v1", credits: true }),
+    /unavailable/,
+  );
   assert.throws(
     () => createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE, subscription: true, modelUrl: "http://127.0.0.1:4555/v1" }),
     /unavailable/,
@@ -196,4 +201,15 @@ test("the subscription preflight requires a ChatGPT sign-in and ordinary include
     codexSubscriptionRefusal(chatgpt, { ...ok, rateLimitsByLimitId: null, rateLimits: { ...snapshot, spendControlReached: true } }),
     "limit-reached",
   );
+  // An owner-approved run may draw on purchased credits once included usage is exhausted, but never past them.
+  const withCredits = (hasCredits: boolean, extra = {}) => ({
+    ...ok,
+    ordinaryUsageAllowed: false,
+    rateLimitsByLimitId: { codex: { ...reached, credits: { hasCredits, unlimited: false, balance: hasCredits ? "10" : "0" }, ...extra } },
+  });
+  assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(true)), "limit-ordinary-usage");
+  assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(true), true), undefined);
+  assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(false), true), "limit-ordinary-usage");
+  assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(true, { spendControlReached: true }), true), "limit-reached");
+  assert.equal(codexSubscriptionRefusal({ account: { type: "apiKey" } }, withCredits(true), true), "account-chatgpt");
 });
