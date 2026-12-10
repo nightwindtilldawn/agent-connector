@@ -7,6 +7,7 @@ import {
   claudeReadArgs,
   isolatedClaudeEnvironment,
   matchesClaudeReadInit,
+  nativeObserveTools,
   nativeReadTools,
   observeClaudeReadProfile,
   readRelayConfig,
@@ -109,4 +110,19 @@ test("candidate builds child argv and environment without inherited owner settin
     ANTHROPIC_AUTH_TOKEN: "",
     CLAUDE_CODE_OAUTH_TOKEN: "",
   });
+});
+
+test("only the two qualified memory tool sets reach the native argv; observations change the profile pin", async () => {
+  const { LOOPBACK_WORKBENCH_OBSERVE_PROFILE, LOOPBACK_WORKBENCH_READ_PROFILE, WORKBENCH_CLAUDE_READ_PROFILE } = await import(
+    "../src/knowledge/claude-task-launcher.ts"
+  );
+  const allowed = (args: string[]) => args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--disallowedTools"));
+  const read = claudeReadArgs(randomUUID(), "fixture-mcp.json");
+  assert.deepEqual(allowed(read), [...nativeReadTools]);
+  const observe = claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, nativeObserveTools);
+  assert.deepEqual(allowed(observe), [...nativeReadTools, `mcp__${readServer}__memory_propose`]);
+  assert.match(observe[observe.indexOf("--system-prompt") + 1], /observation tools/);
+  assert.throws(() => claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, [...nativeObserveTools]));
+  assert.throws(() => claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, [...nativeReadTools, "Bash"]));
+  assert.equal(new Set([LOOPBACK_WORKBENCH_OBSERVE_PROFILE, LOOPBACK_WORKBENCH_READ_PROFILE, WORKBENCH_CLAUDE_READ_PROFILE]).size, 3);
 });

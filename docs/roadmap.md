@@ -103,6 +103,17 @@ A generated Claude coding task now demonstrates the combined path with native Re
 
 Proposals, additional workers, Codex memory and the D4 handoff pilot each retain their own qualification gates. [Initial Claude qualification evidence](../experiments/claude-qualification/rollout-profile.md)
 
+**8A status, 10 December.** Unverified observation candidates now have a product ledger, a per-task owner opt-in and an owner review list. They are enabled only for generated data. [Observation candidates](stage-8a-observation-candidates.md) The rest of 8A needs owner decisions:
+
+- **Claude build.** The launcher accepts only Claude CLI 2.1.337. The installed CLI is now 2.1.341, so native workbench tasks are refused until a build is requalified.
+- **Real data.** Observations on real project knowledge, and their limits, need separate approval.
+- **Codex.** Choose one way forward:
+  1. A Connector-launched app-server adapter, as described in [Codex thread binding](stage-8a-codex-thread-binding.md#installed-interface-and-next-candidate). It keeps the exclusive-membership gate and is the largest piece of work.
+  2. Accept the released adapter's client-asserted thread metadata for synthetic D4 only. This is the cheapest option, but it relaxes a §6 gate, which is a policy change.
+  3. Run D4 with a second Claude configuration instead of Codex. This needs an amendment to D4.
+
+  Option 1 is recommended. The D4 handoff and the frozen pilot follow whichever option is chosen.
+
 ## Stage 9: AI Coop
 
 The same opt-in personal profile applies through Stage 9. OS containment, separate Windows principals and hostile-process qualification are deferred for this deployment. Revisit D1 before supporting a deployment that requires those guarantees. Trusting a local installation confers no remote-agent or team membership.

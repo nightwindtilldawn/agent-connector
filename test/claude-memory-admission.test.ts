@@ -250,3 +250,38 @@ test("a second ledger writer's revoke and restore blocks a pending disclosure an
     }
   }
 });
+
+test("the observation tool exists only when the engine enables it, and its denials are content-free", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const f = setup();
+  const readOnly = new AgentTools();
+  registerClaudeMemoryReads(readOnly, f.admission, new ClaudeTaskReads(db));
+  assert.equal(readOnly.get("memory_propose"), undefined);
+  assert.deepEqual(f.admission.integration().tools, ["memory_search", "memory_get_source"]);
+  const admission = new ClaudeMemoryAdmission(f.access, { observePeer: f.observe, now: () => f.reg.launchedAt, proposals: true });
+  assert.deepEqual(admission.integration().tools, ["memory_search", "memory_get_source", "memory_propose"]);
+  const tools = new AgentTools();
+  registerClaudeMemoryReads(tools, admission, new ClaudeTaskReads(db), { proposals: true });
+  const propose = tools.get("memory_propose")!;
+  admission.register(f.reg);
+  const finding = { revision: randomUUID(), digest: "f".repeat(64), start: 0, end: 4 };
+  // The store holds no grant for this unit: the call is admitted by the transport and refused by the store.
+  assert.equal(await propose.run({ ...f.call, args: finding }), null);
+  assert.equal(await propose.run({ ...f.call, args: { ...finding, note: "private synthetic text" } }), null);
+  assert.equal(await propose.run({ ...f.call, integration: "claude", args: finding }), null);
+  admission.end(f.reg.unit);
+  assert.equal(await propose.run({ ...f.call, args: finding }), null);
+  const rows = db.prepare("SELECT actor,action,subject,outcome,reason FROM audit_log ORDER BY id").all();
+  assert.deepEqual(
+    rows.map((row) => ({ ...row, actor: JSON.parse(String(row.actor)) })),
+    [f.reg.unit, null].map((subject) => ({
+      actor: { kind: "system", component: "knowledge-propose" },
+      action: "propose",
+      subject,
+      outcome: "unavailable",
+      reason: null,
+    })),
+  );
+  assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_candidates").get()?.n, 0);
+});

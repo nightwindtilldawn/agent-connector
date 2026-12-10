@@ -5,6 +5,7 @@ import { watchQuery } from "./watchQuery.ts";
 import { OwnerRecords } from "./OwnerRecords.tsx";
 import { EvidenceSearch } from "./EvidenceSearch.tsx";
 import { ClaudeTaskSettings } from "./ClaudeTaskSettings.tsx";
+import { AgentObservations } from "./AgentObservations.tsx";
 import type { EnrollmentView } from "../../src/api-types.ts";
 
 export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
@@ -90,6 +91,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
               />
             )}
             {view.active.available && <EvidenceSearch key={"search-" + view.active.id} changes={changes} enrollment={view.active.id} />}
+            {view.active.available && <AgentObservations key={"observations-" + view.active.id} changes={changes} enrollment={view.active.id} />}
           </>
         ) : (
           view &&

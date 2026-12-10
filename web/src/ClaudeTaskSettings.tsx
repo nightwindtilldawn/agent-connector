@@ -18,6 +18,7 @@ export function ClaudeTaskSettings({
   const [next, setNext] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [prompt, setPrompt] = useState("");
+  const [observe, setObserve] = useState(false);
   const [answer, setAnswer] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -65,7 +66,7 @@ export function ClaudeTaskSettings({
         </button>
       </p>
     ) : null;
-  const { collection, epoch, profile, launchProfile, active } = state;
+  const { collection, epoch, profile, launchProfile, active, observations } = state;
   async function change(request: Record<string, unknown>) {
     setError("");
     setPending(true);
@@ -87,7 +88,10 @@ export function ClaudeTaskSettings({
     setError("");
     setPending(true);
     try {
-      const res = await api.runClaudeTask({ enrollment, collection: collection.id, epoch, prompt }, controller.signal);
+      const res = await api.runClaudeTask(
+        { enrollment, collection: collection.id, epoch, prompt, ...(observations && observe && { observe: true }) },
+        controller.signal,
+      );
       if (!controller.signal.aborted) setAnswer(res.answer);
     } catch (e) {
       if (!controller.signal.aborted) setError((e as Error).message);
@@ -179,6 +183,13 @@ export function ClaudeTaskSettings({
               Task for Claude
               <textarea maxLength={4000} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
             </label>
+            {observations && (
+              <label>
+                <input type="checkbox" checked={observe} onChange={(e) => setObserve(e.target.checked)} /> Allow unverified observations for this task
+                <br />
+                <small>Claude can cite exact spans of shared records. Observations stay unverified and change no record.</small>
+              </label>
+            )}
             <button type="button" disabled={pending || !!active || !prompt.trim() || !epoch} onClick={run}>
               Authorize and run this task
             </button>

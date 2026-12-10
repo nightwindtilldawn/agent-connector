@@ -21,6 +21,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - The generated working-session trial can persist the candidate and audit in SQLite and verify both after reopening the ledger. [Durable proposal evidence](docs/stage-8a-structured-proposal.md#durable-candidate-in-a-working-session)
 - Approved [one project grant per task session](docs/adr/0004-task-scoped-project-knowledge.md) for synthetic qualification. A [native Claude trial](experiments/claude-qualification/native-task-reads.md) searches an in-memory collection and retrieves exact revisions in both project directories. Synthetic reads share unit and project limits. Real project knowledge remains owner-only.
 - Owners can search current excerpts in the enrolled project and inspect a result's source, revision, observation time and SHA-256 digest in Knowledge settings.
+- Claude tasks can file unverified observations, which are exact span references to shared evidence. The owner opts in per task, reviews them under **Agent observations** in Knowledge settings and can dismiss them. Only the generated-data harness enables this. The workbench deployment stays read-only. [Observation candidates](docs/stage-8a-observation-candidates.md)
 
 ### Changed
 
@@ -28,6 +29,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- The Electron knowledge check's Claude pilot mode no longer times out after sharing a record. It reselects the record until the list has refreshed.
 - A Grok CLI session left in Grok's registry after a crash no longer shows as open once Windows reuses its process
   id for another program. Presence drops the row when the process started after the session opened or is neither
   `grok.exe` nor the executable set in `AGENT_CONNECTOR_GROK_EXE`. A dropped row stays hidden when the check is

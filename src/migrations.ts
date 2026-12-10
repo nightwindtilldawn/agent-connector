@@ -277,6 +277,30 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 13,
+    description: "Unverified agent observation candidates that reference an exact evidence span",
+    up(db) {
+      // A candidate stores references only. Its text is always resolved from the cited revision,
+      // so deleting or withdrawing the source leaves no derived copy behind.
+      db.exec(`
+        CREATE TABLE knowledge_candidates (
+          id TEXT PRIMARY KEY, enrollment TEXT NOT NULL, collection TEXT NOT NULL, audience TEXT NOT NULL,
+          item TEXT NOT NULL, revision TEXT NOT NULL, digest TEXT,
+          span_start INTEGER NOT NULL, span_end INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind='observation'),
+          author_unit TEXT NOT NULL, proposed_at INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'candidate' CHECK(status IN ('candidate','dismissed')),
+          UNIQUE(enrollment, revision, span_start, span_end)
+        );
+        CREATE INDEX knowledge_candidate_order ON knowledge_candidates(enrollment, proposed_at);
+        CREATE TABLE knowledge_candidate_requests (
+          unit TEXT NOT NULL, request TEXT NOT NULL, candidate TEXT NOT NULL, project TEXT NOT NULL,
+          created INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(unit, request)
+        );
+        CREATE INDEX knowledge_candidate_project_time ON knowledge_candidate_requests(project, at);
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

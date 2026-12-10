@@ -17,6 +17,7 @@ import {
   claudeReadArgs,
   claudeReadInitMismatch,
   isolatedClaudeEnvironment,
+  nativeObserveTools,
   nativeReadTools,
   pinnedClaudeExecutable,
   readRelay,
@@ -48,6 +49,10 @@ export const WORKBENCH_CLAUDE_READ_PROFILE = createHash("sha256")
   .digest("hex");
 export const LOOPBACK_WORKBENCH_READ_PROFILE = createHash("sha256")
   .update(workbenchProfile + "generated-loopback")
+  .digest("hex");
+/** A distinct trust pin: the observation tool changes the native tool surface the owner trusts. Generated data only. */
+export const LOOPBACK_WORKBENCH_OBSERVE_PROFILE = createHash("sha256")
+  .update(`agent-connector/workbench-observe/v1/${CLAUDE_READ_BUILD}/${CLAUDE_READ_MODEL}/generated-loopback`)
   .digest("hex");
 const refused = () => Error("Claude task launch unavailable.");
 export const NATIVE_TASK_DEADLINE_MS = Object.freeze({ subscription: 90000, loopback: 120000 });
@@ -233,9 +238,15 @@ export function createWorkbenchClaudeTaskLauncher({ dataDir, admission, currentP
 }
 
 /** Generated qualification only. Both the engine data and the enrollment must live in one temporary fixture. */
-export function createLoopbackWorkbenchClaudeTaskLauncher(host: WorkbenchTaskHost & LoopbackProvider) {
+export function createLoopbackWorkbenchClaudeTaskLauncher(host: WorkbenchTaskHost & LoopbackProvider & { observations?: boolean }) {
   const { dataDir, admission, currentProject, shutdownSignal } = host;
-  return createTaskLauncher({ dataDir, admission, profile: LOOPBACK_WORKBENCH_READ_PROFILE }, loopbackProvider(host), { currentProject, shutdownSignal });
+  const observe = host.observations === true;
+  return createTaskLauncher(
+    { dataDir, admission, profile: observe ? LOOPBACK_WORKBENCH_OBSERVE_PROFILE : LOOPBACK_WORKBENCH_READ_PROFILE },
+    loopbackProvider(host),
+    { currentProject, shutdownSignal },
+    observe ? nativeObserveTools : nativeReadTools,
+  );
 }
 
 /** Generated-only qualification launchers. The host engine and relay run against a disposable fixture. */
@@ -286,8 +297,12 @@ function createTaskLauncher(
   { dataDir: hostData, profile, admission, checkpoint }: Omit<TaskHost, "root">,
   recipient: LoopbackProvider | "subscription",
   scope: { root: string; stageExpiryTrial?: boolean; approvedProject?: string } | Pick<WorkbenchTaskHost, "currentProject" | "shutdownSignal">,
+  tools: readonly string[] = nativeReadTools,
 ) {
   if (!/^[a-f0-9]{64}$/.test(profile)) throw refused();
+  // Observations are offered only to the generated loopback workbench, never to a subscription recipient.
+  if (tools !== nativeReadTools && (tools !== nativeObserveTools || recipient === "subscription" || profile !== LOOPBACK_WORKBENCH_OBSERVE_PROFILE))
+    throw refused();
   const workbench = "currentProject" in scope;
   const shutdownSignal = workbench ? scope.shutdownSignal : undefined;
   const dataDir = workbench ? canonicalPath(resolve(hostData)) : hostData;
@@ -387,7 +402,7 @@ function createTaskLauncher(
       for (const sub of ["workspace", "profile", "temp", "claude"]) await mkdir(join(dir, sub));
       const cwd = canonicalPath(workspace);
       if (!cwd) throw refused();
-      turns = new ClaudeTaskTurns(sessionId, cwd, recipient === "subscription" ? "subscription" : "loopback");
+      turns = new ClaudeTaskTurns(sessionId, cwd, recipient === "subscription" ? "subscription" : "loopback", tools);
       const mcp = join(dir, "mcp.json");
       await writeFile(mcp, JSON.stringify(readRelayConfig(dataDir)), { flag: "wx" });
       const settings = join(dir, "settings.json");
@@ -403,7 +418,7 @@ function createTaskLauncher(
         env.ANTHROPIC_BASE_URL = recipient.modelUrl;
         env.ANTHROPIC_API_KEY = recipient.modelToken;
       }
-      const args = claudeReadArgs(sessionId, mcp, settings);
+      const args = claudeReadArgs(sessionId, mcp, settings, tools);
       if (recipient === "subscription") args[args.indexOf("--max-turns") + 1] = "4";
       if (invalid || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent() || shutdownSignal?.aborted) throw refused();
       checkpoint?.("spawn");

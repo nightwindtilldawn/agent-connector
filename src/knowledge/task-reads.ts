@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
@@ -6,7 +6,8 @@ import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { projectEvidence } from "./pinned-source.ts";
 import { createReadMeter, DEFAULT_READ_LIMITS, type ReadLimits, TASK_LIFETIME_MS } from "./read-budget.ts";
 
-type Operation = "search" | "read";
+type Operation = "search" | "read" | "propose";
+const operationNames: readonly Operation[] = ["search", "read", "propose"];
 export interface ReadObservation {
   unit: string;
   audience: string;
@@ -25,11 +26,42 @@ export interface CollectionSettings {
   audience: string;
   includeNew: boolean;
 }
+export interface ProposalLimits {
+  /** Accepted proposal requests for one unit, including duplicates of an existing candidate. */
+  unit: number;
+  /** New candidates for one registered project within one task lifetime. */
+  project: number;
+}
+/** Synthetic qualification defaults. A real-data rollout needs the owner's explicit approval of its limits. */
+export const DEFAULT_PROPOSAL_LIMITS: ProposalLimits = Object.freeze({ unit: 10, project: 50 });
+/** The engine-assigned envelope returned to the proposing unit. */
+export interface CandidateReceipt {
+  authorizedEnrollment: string;
+  candidate: { id: string; kind: "observation"; status: "candidate" | "dismissed"; verification: "unverified" };
+}
 export { DEFAULT_READ_LIMITS, TASK_LIFETIME_MS };
 const uuid = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
 const digest = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 const unavailable = () => new EnrollmentError("Task read access is unavailable. Refresh the workbench.");
 const maxSelection = 50;
+const maxSpan = 256;
+
+interface Observation {
+  revision: string;
+  digest: string;
+  start: number;
+  end: number;
+}
+// Typed references only. No free text, path, destination, collection or audience comes from the caller.
+function observation(input: unknown): Observation | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const f = input as Record<string, unknown>;
+  if (Object.keys(f).sort().join(",") !== "digest,end,revision,start") return null;
+  const { revision, digest: hash, start, end } = f;
+  if (!uuid(revision) || !digest(hash) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return null;
+  const [s, e] = [start as number, end as number];
+  return s >= 0 && e > s && e - s <= maxSpan ? { revision, digest: hash, start: s, end: e } : null;
+}
 
 /** One instance for each engine boot. Only the owner control plane can call the setup methods. */
 export class ClaudeTaskReads {
@@ -40,15 +72,24 @@ export class ClaudeTaskReads {
   private readonly enrollments: KnowledgeEnrollment;
   private readonly audit: AuditLog;
   private readonly meter: ReturnType<typeof createReadMeter>;
+  private readonly projectKey: (root: string) => string;
+  private readonly proposalLimits: ProposalLimits;
 
-  constructor(db: Db, limits: ReadLimits = DEFAULT_READ_LIMITS, clock = Date.now) {
+  constructor(db: Db, limits: ReadLimits = DEFAULT_READ_LIMITS, clock = Date.now, proposalLimits: ProposalLimits = DEFAULT_PROPOSAL_LIMITS) {
     this.db = db;
     this.clock = clock;
+    if (![proposalLimits.unit, proposalLimits.project].every((n) => Number.isSafeInteger(n) && n >= 0)) throw unavailable();
+    this.proposalLimits = { ...proposalLimits };
     this.enrollments = new KnowledgeEnrollment(db);
     this.audit = new AuditLog(db);
     const key = db.prepare("SELECT accounting_key AS key FROM knowledge_read_settings WHERE singleton=1").get()?.key;
     if (!(key instanceof Uint8Array) || key.length !== 32) throw unavailable();
     this.meter = createReadMeter(db, "knowledge_read_debits", key, limits, clock, TASK_LIFETIME_MS);
+    // The same opaque project identity as read accounting, so re-enrolling a project restores no capacity.
+    this.projectKey = (root) =>
+      createHmac("sha256", key)
+        .update(JSON.stringify(["project", root]))
+        .digest("hex");
     this.transaction(() => {
       db.prepare("UPDATE knowledge_read_settings SET engine=? WHERE singleton=1").run(this.engine);
       db.exec("UPDATE knowledge_read_units SET revoked=1 WHERE revoked=0");
@@ -181,8 +222,8 @@ export class ClaudeTaskReads {
       !Number.isSafeInteger(input.expiresAt) ||
       !Array.isArray(input.operations) ||
       !input.operations.length ||
-      input.operations.length > 2 ||
-      !input.operations.every((op) => op === "search" || op === "read")
+      input.operations.length > operationNames.length ||
+      !input.operations.every((op) => operationNames.includes(op))
     )
       throw unavailable();
     const grant = { ...input, operations: [...new Set(input.operations)], expiresAt: Math.min(input.expiresAt, input.launchedAt + TASK_LIFETIME_MS) };
@@ -232,7 +273,7 @@ export class ClaudeTaskReads {
 
   private disclose<T extends object | null>(
     caller: ReadObservation | null,
-    operation: Operation,
+    operation: "search" | "read",
     request: string,
     args: string[],
     select: (g: ReadUnitGrant) => T,
@@ -269,7 +310,7 @@ export class ClaudeTaskReads {
   }
   deny(operation: Operation, caller: ReadObservation | null) {
     this.audit.record(
-      { kind: "system", component: "knowledge-read" },
+      { kind: "system", component: operation === "propose" ? "knowledge-propose" : "knowledge-read" },
       operation,
       caller && uuid(caller.unit) ? caller.unit : null,
       "unavailable",
@@ -323,5 +364,102 @@ export class ClaudeTaskReads {
       },
       current,
     );
+  }
+
+  /**
+   * File one unverified observation on an exact span of a current revision the unit may read.
+   * The engine derives the project, collection, audience and author from the live grant. A retry
+   * with the same request key returns the original candidate only while the caller remains
+   * authorized. The same span proposed by another unit resolves to the existing candidate.
+   * Nothing here changes a revision, a verification facet or any governance state.
+   */
+  propose(caller: ReadObservation | null, input: unknown, requestId: string, current = () => false): CandidateReceipt | null {
+    const finding = observation(input);
+    const g = caller && this.units.get(caller.unit);
+    if (
+      !finding ||
+      !g ||
+      caller.profile !== g.profile ||
+      caller.audience !== g.audience ||
+      !g.operations.includes("propose") ||
+      !uuid(requestId) ||
+      current() !== true ||
+      !this.valid(g)
+    )
+      return this.deny("propose", caller);
+    const root = this.db.prepare("SELECT root FROM knowledge_enrollments WHERE id=? AND withdrawn_at IS NULL").get(g.enrollment)?.root;
+    if (typeof root !== "string") return this.deny("propose", caller);
+    const project = this.projectKey(root);
+    const source = () =>
+      this.db.prepare(`SELECT r.item,r.body,r.digest ${this.visible} AND r.id=? AND r.digest=?`).get(g.enrollment, finding.revision, finding.digest) as
+        | { item: string; body: string; digest: string }
+        | undefined;
+    const actor = { kind: "system", component: "knowledge-propose" } as const;
+    let outcome: "candidate" | "duplicate" | "replayed" | "conflict" | "limited" | "unavailable" = "unavailable";
+    let receipt: CandidateReceipt | null = null;
+    const now = this.clock();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const cited = source();
+      const chars = cited ? Array.from(cited.body) : [];
+      if (cited && finding.end <= chars.length && chars.slice(finding.start, finding.end).join("").trim()) {
+        const prior = this.db
+          .prepare(`SELECT c.id,c.enrollment,c.revision,c.digest,c.span_start AS start,c.span_end AS end,c.status
+            FROM knowledge_candidate_requests q JOIN knowledge_candidates c ON c.id=q.candidate WHERE q.unit=? AND q.request=?`)
+          .get(g.unit, requestId);
+        let id: string | null = null;
+        let status: "candidate" | "dismissed" = "candidate";
+        if (prior) {
+          const same =
+            prior.enrollment === g.enrollment &&
+            prior.revision === finding.revision &&
+            prior.digest === finding.digest &&
+            prior.start === finding.start &&
+            prior.end === finding.end;
+          outcome = same ? "replayed" : "conflict";
+          if (same) [id, status] = [String(prior.id), prior.status === "dismissed" ? "dismissed" : "candidate"];
+        } else {
+          const existing = this.db
+            .prepare("SELECT id,status FROM knowledge_candidates WHERE enrollment=? AND revision=? AND span_start=? AND span_end=?")
+            .get(g.enrollment, finding.revision, finding.start, finding.end);
+          const unitUsed = Number(this.db.prepare("SELECT count(*) AS n FROM knowledge_candidate_requests WHERE unit=?").get(g.unit)?.n);
+          const projectUsed = Number(
+            this.db
+              .prepare("SELECT count(*) AS n FROM knowledge_candidate_requests WHERE project=? AND created=1 AND at>?")
+              .get(project, now - TASK_LIFETIME_MS)?.n,
+          );
+          if (unitUsed >= this.proposalLimits.unit || (!existing && projectUsed >= this.proposalLimits.project)) outcome = "limited";
+          else {
+            if (existing) {
+              [id, status] = [String(existing.id), existing.status === "dismissed" ? "dismissed" : "candidate"];
+              outcome = "duplicate";
+            } else {
+              id = randomUUID();
+              this.db
+                .prepare(`INSERT INTO knowledge_candidates(id,enrollment,collection,audience,item,revision,digest,span_start,span_end,kind,author_unit,proposed_at)
+                  VALUES(?,?,?,?,?,?,?,?,?,'observation',?,?)`)
+                .run(id, g.enrollment, g.collection, g.audience, cited.item, finding.revision, finding.digest, finding.start, finding.end, g.unit, now);
+              outcome = "candidate";
+            }
+            this.db
+              .prepare("INSERT INTO knowledge_candidate_requests(unit,request,candidate,project,created,at) VALUES(?,?,?,?,?,?)")
+              .run(g.unit, requestId, id, project, Number(outcome === "candidate"), now);
+          }
+        }
+        // Recheck the grant, the live caller and the cited revision immediately before commit.
+        if (id && current() === true && this.valid(g) && isDeepStrictEqual(cited, source())) {
+          receipt = { authorizedEnrollment: g.enrollment, candidate: { id, kind: "observation", status, verification: "unverified" } };
+          this.audit.record(actor, "propose", g.unit, outcome, id, now);
+          this.db.exec("COMMIT");
+          return receipt;
+        }
+        if (id) outcome = "unavailable";
+      }
+    } finally {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+    }
+    // Content-free: the unit and an enumerated outcome only.
+    this.audit.record(actor, "propose", g.unit, outcome, null, now);
+    return null;
   }
 }

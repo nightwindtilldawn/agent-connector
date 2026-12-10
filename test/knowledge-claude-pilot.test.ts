@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -12,7 +12,7 @@ import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
 import { Projects } from "../src/messaging/projects.ts";
 
 const windows = { skip: process.platform !== "win32" };
-function setup(t: TestContext, launch: (task: ClaudeReadTask, store: ClaudeTaskReads) => Promise<string>) {
+function setup(t: TestContext, launch: (task: ClaudeReadTask, store: ClaudeTaskReads) => Promise<string>, observations = false) {
   const temp = realpathSync.native(tmpdir());
   const root = mkdtempSync(join(temp, "ac-pilot-"));
   const db = openDb(":memory:");
@@ -31,7 +31,7 @@ function setup(t: TestContext, launch: (task: ClaudeReadTask, store: ClaudeTaskR
   new OwnerCuration(db, owner).change({ action: "submit", enrollment, item, id: item, predecessor: null, body: "Synthetic violet evidence." });
   const profile = "a".repeat(64);
   const store = new ClaudeTaskReads(db);
-  const pilot = new ClaudeReadPilot(db, store, profile, (task) => launch(task, store));
+  const pilot = new ClaudeReadPilot(db, store, profile, (task) => launch(task, store), undefined, undefined, observations);
   pilot.change({ action: "trust", launchProfile: profile, epoch: null });
   pilot.change({ action: "collection", enrollment, collection: null, name: "Trial", includeNew: true });
   const first = pilot.view(enrollment);
@@ -134,4 +134,26 @@ test("a teardown failure before shutdown prevents another native launch and rema
   await assert.rejects(run);
   assert.equal(launches, 1);
   await assert.rejects(pilot.shutdown(), ClaudeTaskTeardownError);
+});
+
+test("observations are a per-task owner choice, offered only by an engine whose launch profile includes them", windows, async (t) => {
+  const BODY = "Synthetic violet evidence.";
+  const digest = createHash("sha256").update(BODY).digest("hex");
+  const outcomes: Array<string | null> = [];
+  const launch = async (task: ClaudeReadTask, reads: ClaudeTaskReads) => {
+    const caller = { unit: task.unit, audience: task.audience, profile: task.profile };
+    task.ready(randomUUID(), () => true);
+    const revision = reads.search(caller, "violet", randomUUID(), () => true)!.matches[0].revision;
+    outcomes.push(reads.propose(caller, { revision, digest, start: 10, end: 16 }, randomUUID(), () => true)?.candidate.status ?? null);
+    return "Synthetic answer";
+  };
+  const plain = setup(t, launch);
+  assert.equal(plain.pilot.view(plain.enrollment).observations, false);
+  for (const observe of [true, "yes"]) await assert.rejects(plain.pilot.run({ ...plain.request, observe }, new AbortController().signal, () => {}));
+  await plain.pilot.run(plain.request, new AbortController().signal, () => {});
+  const enabled = setup(t, launch, true);
+  assert.equal(enabled.pilot.view(enabled.enrollment).observations, true);
+  await enabled.pilot.run(enabled.request, new AbortController().signal, () => {});
+  await enabled.pilot.run({ ...enabled.request, observe: true }, new AbortController().signal, () => {});
+  assert.deepEqual(outcomes, [null, null, "candidate"]);
 });

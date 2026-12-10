@@ -96,12 +96,30 @@ app
       await click(check);
       await click(button("Share selected"));
       await wait("document.querySelector('.claude-task fieldset')?.textContent.includes('· Shared')");
-      await run("const editorRecord=document.querySelector('.owner-records select'); editorRecord.selectedIndex=0; editorRecord.dispatchEvent(new Event('change',{bubbles:true})); void 0;");
-      await run("const picker=Array.from(document.querySelectorAll('.owner-records select')).find(s=>s.options[0].text==='New submission'); picker.selectedIndex=1; picker.dispatchEvent(new Event('change',{bubbles:true})); void 0;");
-      await wait("document.querySelector('.owner-records')?.textContent.includes('Authorized tasks can read the corrected text')");
+      // Selecting a record copies the listed row. Reselect until the list has refreshed after sharing.
+      const sharedNote = "document.querySelector('.owner-records')?.textContent.includes('Authorized tasks can read the corrected text')";
+      for (let attempt = 0; !(await run("Boolean(" + sharedNote + ")")); attempt++) {
+        if (attempt === 40) throw Error("UI check timed out: " + sharedNote);
+        await run("(()=>{const editorRecord=document.querySelector('.owner-records select'); editorRecord.selectedIndex=0; editorRecord.dispatchEvent(new Event('change',{bubbles:true}));})()");
+        await run("(()=>{const picker=Array.from(document.querySelectorAll('.owner-records select')).find(s=>s.options[0].text==='New submission'); picker.selectedIndex=1; picker.dispatchEvent(new Event('change',{bubbles:true}));})()");
+        await new Promise((r) => setTimeout(r, 250));
+      }
       await input(".claude-task textarea", "Synthetic memory task");
+      const observations = process.env.KNOWLEDGE_OBSERVATIONS_PREVIEW === "true";
+      const allow = "Array.from(document.querySelectorAll('.claude-task label')).find(l=>l.textContent.includes('Allow unverified observations'))?.querySelector('input')";
+      if (observations) {
+        await click(allow);
+        await wait(allow + ".checked");
+      } else if (await run("!!(" + allow + ")")) throw Error("A read-only engine offered observations.");
       await click(button("Authorize and run this task"));
       await wait("document.querySelector('[aria-label=\"Claude task result\"]')?.textContent==='Synthetic workbench task finished.'");
+      if (observations) {
+        const summary = "document.querySelector('.agent-observations summary')?.textContent";
+        await wait(summary + "?.includes('“Revised”') && " + summary + ".includes('Unverified')");
+        await click("document.querySelector('.agent-observations summary')");
+        await click(button("Dismiss"));
+        await wait(summary + "?.includes('Dismissed')");
+      } else if (await run("!!document.querySelector('.agent-observations')")) throw Error("Observations appeared without an opted-in task.");
       await click(button("Withdraw Claude trust"));
       await wait(button("Trust this Claude configuration"));
     } else if (await run("!!document.querySelector('.claude-task')")) throw Error("Disabled engine exposed Claude authorization controls.");
@@ -112,6 +130,7 @@ app
     await click(button("Withdraw access"));
     await wait("!document.querySelector('.owner-records')");
     await wait("!document.querySelector('.evidence-search')");
+    await wait("!document.querySelector('.agent-observations')");
     await click(button("Delete retained revisions"));
     await click(button("Delete retained text"));
     await wait("!Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Delete retained revisions')");

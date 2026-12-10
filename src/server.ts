@@ -395,6 +395,22 @@ export function startServer({
               throw error;
             }
           }
+          // Unverified agent observations: owner review only. Dismissal changes no source or verification state.
+          if (path === "/api/v1/knowledge/candidates") {
+            try {
+              if (method === "GET") return json(res, 200, curation.candidates(url.searchParams.get("enrollment") ?? "", url.searchParams.get("before")));
+              if (method === "POST") {
+                const body = await readBody(req);
+                if (body?.action !== "dismiss") return json(res, 400, { error: "Unsupported observation action." });
+                curation.dismissCandidate(body);
+                notify();
+                return json(res, 200, { ok: true });
+              }
+            } catch (error) {
+              if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
           if (path === "/api/v1/messaging/sign-out-browsers" && method === "POST") {
             if ((await readBody(req))?.confirmed !== true) return json(res, 400, { error: "Confirm signing out browsers." });
             auth.signOutBrowsers();
