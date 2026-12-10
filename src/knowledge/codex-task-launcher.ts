@@ -336,8 +336,11 @@ export interface CodexTaskHost {
   /** Pilot runner only: this task's frozen case packet, and the memory tools its role adds. */
   pilot?: { packet: CasePacket; memory: PilotMemory };
   checkpoint?(stage: string): void;
-  /** Pilot subscription tasks: the purchased-credit balance at preflight and after the answer. */
-  credit?(when: "before" | "after", balance: string | null): void;
+  /**
+   * Pilot subscription tasks: the purchased-credit balance at preflight and after the answer. Returning false at
+   * preflight refuses the task before any turn starts.
+   */
+  credit?(when: "before" | "after", balance: string | null): boolean | undefined;
 }
 
 /** Launches one Codex task per pilot run. Refused unless the host names the profile of its recipient. */
@@ -515,8 +518,10 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
           codexSubscriptionRefusal(await request("account/read", { refreshToken: false }), limits, host.credits === true) ??
           // On owner-approved credits, the preflight above still refuses once they run out or spend control is reached.
           (pilot && host.credits !== true ? pilotUsageRefusal(limits) : undefined);
-        if (pilot) host.credit?.("before", creditBalance(limits));
+        // The runner may refuse the task here, before any turn, when it cannot verify the balance.
+        const accepted = pilot ? host.credit?.("before", creditBalance(limits)) !== false : true;
         if (reason) throw new CodexTaskProtocolRefusal("preflight", reason);
+        if (!accepted) throw new CodexTaskProtocolRefusal("preflight", "credit-unverified");
       }
       const threadId = thread.threadStarted(
         await request("thread/start", {

@@ -1,46 +1,30 @@
-// Builds the scorer's file from one or more pilot run logs, for when a case was aborted and rerun on its own.
+// Builds the scorer's file from one or more measured run logs, for when a case was aborted and rerun on its own.
 //
-//   node experiments/handoff-pilot/mask-answers.mjs --out <dir> <runs.jsonl> [<runs.jsonl> ...]
+//   node experiments/handoff-pilot/mask-answers.mjs --out <dir> [--accept <maskedId,...>] <runs.jsonl> [...]
 //
-// For each case, the latest log holding all three of its receiver runs is used. The scorer's file has masked answers
-// in a random order and nothing else; which log and condition each came from stays in the coordinator's file.
-import { randomInt } from "node:crypto";
+// The export passes the same gates as the runner's: exactly one valid measured attempt per frozen case, or nothing
+// is written. An answer that still holds a possible condition term is listed for the coordinator's review; pass its
+// masked ID to --accept only after reading it. The scorer's file has masked answers in a random order and nothing else.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CASES, maskAnswer } from "./run-pilot.mjs";
+import { outsideCheckout, scorerExport } from "./pilot-validate.mjs";
 
 const args = process.argv.slice(2);
-const out = args[args.indexOf("--out") + 1];
-const logs = args.filter((a, i) => a !== "--out" && args[i - 1] !== "--out");
-if (!args.includes("--out") || !logs.length) throw Error("Usage: see the header of mask-answers.mjs.");
+const value = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const logs = args.filter((a, i) => !a.startsWith("--") && !["--out", "--accept"].includes(args[i - 1]));
+if (!value("--out") || !logs.length) throw Error("Usage: see the header of mask-answers.mjs.");
+const out = outsideCheckout(value("--out"));
+const accepted = value("--accept")?.split(",").filter(Boolean) ?? [];
 
-const chosen = new Map();
-for (const log of logs) {
-  const runs = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  for (const n of Object.keys(CASES).map(Number)) {
-    const receives = runs.filter((r) => r.case === n && r.role === "receive");
-    if (receives.length === 3 && new Set(receives.map((r) => r.condition)).size === 3) chosen.set(n, { log, receives });
-  }
-}
-const missing = Object.keys(CASES).filter((n) => !chosen.has(Number(n)));
-if (missing.length) console.error(`No complete receiver runs for case ${missing.join(", ")}.`);
-
-const masked = [...chosen.values()].flatMap(({ receives }) => receives.map((r) => ({ maskedId: r.maskedId, case: r.case, ...maskAnswer(r.answer) })));
-for (let i = masked.length - 1; i > 0; i--) {
-  const j = randomInt(i + 1);
-  [masked[i], masked[j]] = [masked[j], masked[i]];
-}
-writeFileSync(join(out, "masked-answers.json"), JSON.stringify(masked.map(({ maskedId, case: c, masked: answer }) => ({ maskedId, case: c, answer })), null, 2));
-writeFileSync(
-  join(out, "coordinator-mapping.json"),
-  JSON.stringify(
-    [...chosen].map(([n, { log, receives }]) => ({
-      case: n,
-      log,
-      runs: receives.map((r) => ({ maskedId: r.maskedId, condition: r.condition, outcome: r.outcome, replaced: masked.find((m) => m.maskedId === r.maskedId).replaced })),
-    })),
-    null,
-    2,
-  ),
+const result = scorerExport(
+  logs.map((log) => ({ log, runs: readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) })),
+  { mode: "execute", accepted },
 );
-console.log(JSON.stringify({ cases: [...chosen.keys()], answers: masked.length, missing }, null, 2));
+if (!result.ok) {
+  console.error("No scorer's file:", JSON.stringify(result.errors.length ? result.errors : { review: result.review }, null, 2));
+  process.exitCode = 1;
+} else {
+  writeFileSync(join(out, "masked-answers.json"), JSON.stringify(result.scorer, null, 2));
+  writeFileSync(join(out, "coordinator-mapping.json"), JSON.stringify(result.mapping, null, 2));
+  console.log(JSON.stringify({ answers: result.scorer.length, accepted }, null, 2));
+}

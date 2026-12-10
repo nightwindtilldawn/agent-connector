@@ -48,6 +48,7 @@ export class ClaudeReadPilot {
   private readonly observations: boolean;
   private closing = false;
   private finished?: Promise<void>;
+  private readonly operations?: readonly ("search" | "read" | "propose")[];
   private teardownFailure?: ClaudeTaskTeardownError;
 
   constructor(
@@ -58,6 +59,8 @@ export class ClaudeReadPilot {
     taskMs = PILOT_TASK_MS,
     deploymentCurrent = () => true,
     observations = false,
+    /** Pilot runner only: this role's exact memory operations, possibly none. Otherwise set by `observe` per task. */
+    operations?: readonly ("search" | "read" | "propose")[],
   ) {
     this.enrollment = new KnowledgeEnrollment(db);
     this.store = store;
@@ -66,6 +69,7 @@ export class ClaudeReadPilot {
     this.taskMs = taskMs;
     this.deploymentCurrent = deploymentCurrent;
     this.observations = observations;
+    this.operations = operations;
   }
 
   view(enrollment: string | null, items: readonly string[] = []) {
@@ -204,7 +208,7 @@ export class ClaudeReadPilot {
             collection,
             audience: PILOT_AUDIENCE,
             // The owner chooses once per task whether this unit may file unverified observations.
-            operations: observe ? ["search", "read", "propose"] : ["search", "read"],
+            operations: this.operations ?? (observe ? ["search", "read", "propose"] : ["search", "read"]),
             launchedAt,
             expiresAt,
           });

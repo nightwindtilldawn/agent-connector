@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence } from "../experiments/handoff-pilot/pilot-tasks.mjs";
+import { attemptErrors, CASES, maskAnswer, NO_ANSWER, scorerExport } from "../experiments/handoff-pilot/pilot-validate.mjs";
+import { CasePacket } from "../src/knowledge/case-packet.ts";
+import { ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
+
+const windows = { skip: process.platform !== "win32" };
+type Entry = Record<string, unknown>;
+const FROZEN: Record<number, { sha256: string; receiver: string; order: readonly string[] }> = CASES;
+const runSequence = runCaseSequence as unknown as (options: Record<string, unknown>) => Promise<void>;
+
+/** A valid measured attempt for case `n`, in the frozen order. */
+function attempt(n: number, change: (runs: Entry[]) => void = () => {}) {
+  const frozen = FROZEN[n];
+  const preparer = frozen.receiver === "codex" ? "claude" : "codex";
+  const base = { mode: "execute", case: n, sourceZipSha256: frozen.sha256, toolCalls: { case_read: 2 } };
+  const runs: Entry[] = [
+    { ...base, maskedId: randomUUID(), role: "prepare-B", harness: preparer, outcome: "answer", withinLimit: true, handoffBytes: 900 },
+    { ...base, maskedId: randomUUID(), role: "prepare-C", harness: preparer, outcome: "answer", derivedContextBytes: 600, toolCalls: { memory_propose: 2 } },
+    ...frozen.order.map((condition: string) => ({
+      ...base,
+      maskedId: randomUUID(),
+      role: "receive",
+      condition,
+      harness: frozen.receiver,
+      sender: preparer,
+      outcome: "answer",
+      answer: `Answer for case ${n}, citing source-01.txt.`,
+      toolCalls: condition === "C" ? { case_read: 1, memory_search: 1 } : { case_read: 2 },
+    })),
+  ];
+  change(runs);
+  return runs;
+}
+const receive = (runs: Entry[], condition: string) => runs.find((r) => r.role === "receive" && r.condition === condition) as Entry;
+
+test("a complete measured attempt in the frozen order passes every gate; a timeout stays scoreable", () => {
+  for (const n of [1, 2, 3, 4]) assert.deepEqual(attemptErrors(attempt(n), n), []);
+  const timedOut = attempt(1, (runs) => Object.assign(receive(runs, "B"), { outcome: "timeout", answer: null }));
+  assert.deepEqual(attemptErrors(timedOut, 1), []);
+});
+
+test("refusals, teardown, credit stops, rehearsals, other digests, order, harness and limits fail the attempt", () => {
+  const failing: Array<[string, (runs: Entry[]) => void]> = [
+    ["refused receiver", (r) => Object.assign(receive(r, "C"), { outcome: "refused", answer: null })],
+    ["blank answer", (r) => Object.assign(receive(r, "A"), { answer: "  " })],
+    ["teardown", (r) => Object.assign(receive(r, "A"), { outcome: "teardown-failure" })],
+    ["credits", (r) => Object.assign(r[0], { creditsStop: true })],
+    ["rehearsal", (r) => Object.assign(r[2], { mode: "rehearse" })],
+    ["digest", (r) => Object.assign(r[1], { sourceZipSha256: "0".repeat(64) })],
+    ["order", (r) => r.push(r.splice(2, 1)[0])],
+    ["missing receiver", (r) => r.pop()],
+    ["extra preparation", (r) => r.push({ ...r[0], maskedId: randomUUID() })],
+    ["receiver harness", (r) => Object.assign(receive(r, "B"), { harness: "claude" })],
+    ["handoff over limit", (r) => Object.assign(r[0], { withinLimit: false, handoffBytes: 5000 })],
+    ["C spans over limit", (r) => Object.assign(r[1], { derivedContextBytes: 4097 })],
+    ["memory in A", (r) => Object.assign(receive(r, "A"), { toolCalls: { memory_read: 1 } })],
+    ["memory in B's preparation", (r) => Object.assign(r[0], { toolCalls: { memory_search: 1 } })],
+  ];
+  for (const [label, change] of failing) assert.notDeepEqual(attemptErrors(attempt(1, change), 1), [], label);
+});
+
+test("the scorer's file needs exactly one valid attempt for every case and holds masked answers only", () => {
+  const logs = [1, 2, 3, 4].map((n) => ({ log: `log-${n}`, runs: attempt(n) }));
+  const ok = scorerExport(logs);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.scorer?.length, 12);
+  for (const entry of ok.scorer ?? []) assert.deepEqual(Object.keys(entry).sort(), ["answer", "case", "maskedId"]);
+  assert.equal(new Set(ok.mapping?.map((m: Entry) => m.condition)).size, 3);
+  // Missing coverage, an invalid attempt alone, or two valid attempts for one case write nothing.
+  assert.equal(scorerExport(logs.slice(0, 3)).ok, false);
+  const refused = attempt(4, (r) => Object.assign(receive(r, "B"), { outcome: "refused", answer: null }));
+  assert.equal(scorerExport([...logs.slice(0, 3), { log: "rerun", runs: refused }]).ok, false);
+  assert.equal(scorerExport([...logs, { log: "again", runs: attempt(4) }]).ok, false);
+  // An aborted attempt beside one valid rerun is fine: the valid one is used.
+  const merged = scorerExport([...logs, { log: "aborted", runs: refused }]);
+  assert.equal(merged.ok, true);
+  assert.ok(merged.mapping?.every((m: Entry) => m.log !== "aborted"));
+  // A timeout is presented with a neutral statement, never a blank.
+  const timedOut = [...logs.slice(1), { log: "t", runs: attempt(1, (r) => Object.assign(receive(r, "A"), { outcome: "timeout", answer: null })) }];
+  assert.ok(scorerExport(timedOut).scorer?.some((e: Entry) => e.answer === NO_ANSWER));
+  // Rehearsal logs never make a measured scorer's file.
+  assert.equal(scorerExport(logs.map((l) => ({ ...l, runs: l.runs.map((r) => ({ ...r, mode: "rehearse" })) }))).ok, false);
+});
+
+test("masking replaces explicit condition references only, and anything that may still reveal one needs review", () => {
+  assert.deepEqual(maskAnswer("Per handoff.md and the prepared handoff note, memory_search found it in shared memory."), {
+    masked: "Per [packet file] and the prepared [context], [tool] found it in [context].",
+    replaced: 4,
+    residual: ["prepared"],
+  });
+  assert.equal(maskAnswer("Two unverified observations agree.").masked, "Two [context] agree.");
+  // Ordinary words stay as written, so a substantive answer is not altered; they are listed for the coordinator.
+  const memory = maskAnswer("The feature stores agent memory per project.");
+  assert.equal(memory.masked, "The feature stores agent memory per project.");
+  assert.deepEqual(memory.residual, ["memory"]);
+  const logs = [1, 2, 3, 4].map((n) => ({ log: `log-${n}`, runs: attempt(n) }));
+  Object.assign(receive(logs[0].runs, "C"), { answer: "The memory feature was approved." });
+  const flagged = scorerExport(logs);
+  assert.equal(flagged.ok, false);
+  const id = String(receive(logs[0].runs, "C").maskedId);
+  assert.deepEqual(flagged.review, [{ maskedId: id, residual: ["memory"] }]);
+  assert.equal(scorerExport(logs, { accepted: [id] as never[] }).ok, true);
+});
+
+/** A case sequence with scripted outcomes for each task, recording which tasks started. */
+async function sequence(outcomes: Record<string, Entry>, spans = "plain") {
+  const started: string[] = [];
+  const logged: Entry[] = [];
+  const body = spans === "plain" ? "x".repeat(200) : "€".repeat(1400);
+  const engine = { db: { prepare: () => ({ all: () => [{ start: 0, end: 1400, body }] }) } };
+  const runTask = async (_e: unknown, _h: string, role: string) => {
+    started.push(role);
+    return { outcome: "answer", answer: "ok", toolCalls: {}, ...outcomes[role] };
+  };
+  const packet = { withHandoff: () => packet };
+  const error = await runSequence({
+    engine,
+    packet,
+    frozen: FROZEN[1],
+    setup: { enrollment: randomUUID() },
+    runTask,
+    log: (e: Entry) => logged.push(e),
+    prompts: {},
+    limits: { prepare: 1, receive: 1 },
+    n: 1,
+  }).then(
+    () => null,
+    (e: Error) => e,
+  );
+  return { started, logged, error };
+}
+
+test("a teardown failure or unverified credits stop the run after logging; nothing else starts", async () => {
+  const teardown = await sequence({ "prepare-C": { outcome: "teardown-failure" } });
+  assert.ok(teardown.error instanceof PilotStopped);
+  assert.deepEqual(teardown.started, ["prepare-B", "prepare-C"]);
+  assert.equal(teardown.logged.at(-1)?.outcome, "teardown-failure");
+  const credits = await sequence({ A: { creditsStop: true } });
+  assert.ok(credits.error instanceof PilotStopped);
+  assert.deepEqual(credits.started, ["prepare-B", "prepare-C", "A"]);
+  const refused = await sequence({ B: { outcome: "refused", refusal: "unavailable" } });
+  assert.ok(refused.error && !(refused.error instanceof PilotStopped));
+  assert.deepEqual(refused.started, ["prepare-B", "prepare-C", "A", "B"]);
+  assert.equal((await sequence({})).error, null);
+});
+
+test("condition C never runs on marked spans over 4 KiB in UTF-8, even within the character count", async () => {
+  // 1,400 three-byte characters: under 4,096 characters, over 4,096 bytes.
+  const over = await sequence({}, "multibyte");
+  assert.match(String(over.error?.message), /over 4096 bytes/);
+  assert.deepEqual(over.started, ["prepare-B", "prepare-C"]);
+  assert.equal(over.logged.at(-1)?.derivedContextBytes, 4200);
+});
+
+test("pilot engine: a case-only unit is refused memory, and teardown failure at the deadline is fatal", windows, async () => {
+  const { startPilotEngine } = await import("../experiments/handoff-pilot/pilot-engine.mjs" as string);
+  const engine = await startPilotEngine();
+  try {
+    const packet = new CasePacket("generated", new Map([["source-01.txt", "Isolation probe record."]]));
+    const setup = await enrollSources(engine, packet);
+    const reached: Record<string, unknown> = {};
+    const probe = () => async (task: { unit: string; audience: string; profile: string; ready: (s: string, a: () => boolean) => void }) => {
+      task.ready(randomUUID(), () => true);
+      const caller = { unit: task.unit, audience: task.audience, profile: task.profile };
+      reached[task.unit] = engine.store.search(caller, "Isolation", randomUUID(), () => true);
+      return "done";
+    };
+    const { runTask } = pilotTasks({ genuine: false, models: { claude: { url: "", token: "" } }, launchers: { claude: probe } });
+    const a = await runTask(engine, "claude", "A", packet, "prompt", 60_000, setup);
+    const c = await runTask(engine, "claude", "C", packet, "prompt", 60_000, setup);
+    assert.equal(a.outcome, "answer");
+    assert.equal(reached[String(a.unit)], null, "A case-only unit, correctly authenticated, retrieves no memory.");
+    assert.equal((reached[String(c.unit)] as { matches: unknown[] } | null)?.matches.length, 1);
+    // A teardown failure reported at the deadline is a teardown failure, never a timeout.
+    const late = () => async () => {
+      await new Promise((r) => setTimeout(r, 2600));
+      throw new ClaudeTaskTeardownError();
+    };
+    const { runTask: failing } = pilotTasks({ genuine: false, models: { claude: { url: "", token: "" } }, launchers: { claude: late } });
+    assert.equal((await failing(engine, "claude", "A", packet, "prompt", 3000, setup)).outcome, "teardown-failure");
+  } finally {
+    await removeEngine(engine);
+  }
+});

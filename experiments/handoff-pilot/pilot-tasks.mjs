@@ -3,8 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname } from "node:path";
+import { DERIVED_LIMIT } from "./pilot-validate.mjs";
 
-const { ClaudeReadPilot, PILOT_AUDIENCE } = await import("../../src/knowledge/claude-read-pilot.ts");
+const { ClaudeReadPilot, ClaudeTaskTeardownError, PILOT_AUDIENCE } = await import("../../src/knowledge/claude-read-pilot.ts");
 const { nativePilotTools } = await import("../../src/knowledge/claude-read-launch.ts");
 const { claudePilotProfile, createPilotClaudeTaskLauncher } = await import("../../src/knowledge/claude-task-launcher.ts");
 const { codexPilotProfile, createCodexTaskLauncher } = await import("../../src/knowledge/codex-task-launcher.ts");
@@ -16,11 +17,15 @@ export const CHUNK = 3500;
 /** Which memory tools each role gets. Every role also has the case-file tools. */
 export const ROLE_MEMORY = Object.freeze({ A: "none", B: "none", C: "read", "prepare-B": "none", "prepare-C": "observe" });
 
+/** Each role's exact memory operations, granted by the engine and checked on every call. */
+export const ROLE_OPERATIONS = Object.freeze({ none: [], read: ["search", "read"], observe: ["search", "read", "propose"] });
+
 /**
  * `genuine` uses the owner's dedicated subscriptions; otherwise `models` holds the scripted loopback endpoints and the
- * role is appended to the prompt for the script. Records are content-free apart from the returned answer.
+ * role is appended to the prompt for the script. `credits` is the owner's explicit approval of purchased Codex credits.
+ * `launchers` replaces the launchers in tests. Records are content-free apart from the returned answer.
  */
-export function pilotTasks({ genuine, models, credits: codexCredits = false }) {
+export function pilotTasks({ genuine, models, credits: codexCredits = false, launchers = {} }) {
   /** One isolated task on one harness, through ClaudeReadPilot so the unit, grant, trust and audit are the engine's own. */
   async function runTask(engine, harness, role, packet, prompt, limitMs, setup) {
     const memory = ROLE_MEMORY[role];
@@ -29,21 +34,29 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false }) {
     let profile;
     let launch;
     const credits = {};
+    const billed = genuine && harness === "codex";
     if (harness === "codex") {
       profile = codexPilotProfile(memory, genuine);
-      launch = createCodexTaskLauncher({
+      launch = (launchers.codex ?? createCodexTaskLauncher)({
         store: engine.store,
         profile,
         ...(genuine ? { subscription: true, ...(codexCredits && { credits: true }) } : { modelUrl: models.codex.url }),
         pilot: { packet, memory },
         // Memory calls are counted from the audit below, for both harnesses alike.
-        checkpoint: (stage) => stage.startsWith("call:case_") && count(stage.slice(5)),
-        credit: (when, balance) => (credits[when] = balance),
+        checkpoint: (stage) => {
+          if (stage === "bound") credits.started = true;
+          if (stage.startsWith("call:case_")) count(stage.slice(5));
+        },
+        credit: (when, balance) => {
+          credits[when] = balance;
+          // Included usage only: a task starts only from a readable balance no lower than the first one seen.
+          return when === "after" || codexCredits || (numeric(balance) && (baseline === undefined || Number(balance) >= baseline));
+        },
       });
     } else {
       const tools = nativePilotTools[memory];
       profile = claudePilotProfile(tools, genuine ? "subscription" : "loopback");
-      launch = createPilotClaudeTaskLauncher({
+      launch = (launchers.claude ?? createPilotClaudeTaskLauncher)({
         root: engine.root,
         dataDir: engine.dataDir,
         profile,
@@ -70,6 +83,7 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false }) {
       limitMs,
       () => true,
       memory === "observe",
+      ROLE_OPERATIONS[memory],
     );
     pilot.change({ action: "trust", launchProfile: profile, epoch: pilot.view(setup.enrollment).epoch });
     const view = pilot.view(setup.enrollment);
@@ -85,7 +99,9 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false }) {
         () => {},
       ));
     } catch (error) {
-      outcome = Date.now() - started >= limitMs - 2000 ? "timeout" : "refused";
+      // An unconfirmed process stop is fatal at any time; launchers report it ahead of every other failure. Only
+      // after a confirmed teardown can the deadline make a failed task a timeout.
+      outcome = error instanceof ClaudeTaskTeardownError ? "teardown-failure" : Date.now() - started >= limitMs - 2000 ? "timeout" : "refused";
       // The refusal messages are fixed, content-free strings.
       refusal = String(error?.message ?? "").slice(0, 120);
     } finally {
@@ -98,6 +114,7 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false }) {
         .all(unit))
         counts[`memory_${action}`] = Number(n);
     if (harness === "claude") for (const [name, n] of Object.entries(engine.caseCalls.get(unit) ?? {})) counts[name] = n;
+    const billing = billed ? creditFacts(credits) : undefined;
     return {
       unit,
       answer,
@@ -109,30 +126,62 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false }) {
       toolCalls: counts,
       profile,
       promptSha256: sha(prompt),
-      ...(genuine && harness === "codex" && { creditBalance: credits, creditsChanged: creditsChanged(credits) }),
+      ...(billing && { credits: billing, creditsStop: !codexCredits && billing.used !== "no" }),
     };
   }
-  /**
-   * The owner approved included usage only. The first balance read is the baseline. A task that lowers it, or leaves
-   * no readable balance once it ran on the plan, is flagged; the runner logs it and stops before another task starts.
-   */
+  /** The first readable balance; included-only tasks never start below it. */
   let baseline;
-  function creditsChanged({ before, after }) {
-    // With the owner's credits approval, the balance is recorded, and the launcher refuses once credits run out.
-    if (codexCredits || before === undefined) return false; // Refused before the account was read: nothing ran on the plan.
-    baseline ??= before;
-    const lower = (v) => v == null || baseline == null || !(Number(v) >= Number(baseline));
-    return lower(before) || (after !== undefined && lower(after));
+  /** Facts only: whether this task's turn drew on credits, as far as the balances show. Approval is recorded apart. */
+  function creditFacts({ before, after, started }) {
+    if (numeric(before)) baseline ??= Number(before);
+    // Refused before the account was read, or before any turn: nothing ran.
+    const used =
+      before === undefined || !started
+        ? "no"
+        : !numeric(before) || !numeric(after)
+          ? "unverified"
+          : Number(after) < Number(before) || Number(before) < baseline
+            ? "yes"
+            : "no";
+    return { approved: codexCredits, used, before: before ?? null, after: after ?? null };
   }
   return { runTask };
 }
+const numeric = (v) => typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v));
 
-/** Raised after logging a flagged task. The coordinator reports it to the owner. */
-export class CreditsChanged extends Error {
-  constructor(balance) {
-    super(`Codex purchased-credit balance unverified or lower (${JSON.stringify(balance)}). The pilot stopped.`);
+/** Raised after logging a task that must stop the whole run. The coordinator reports it to the owner. */
+export class PilotStopped extends Error {}
+
+/**
+ * One case in the frozen order: the other harness prepares B's handoff and C's marked spans, then the receiver runs
+ * each condition. `log` records each task before the next starts. A refused task aborts the case; a teardown failure
+ * or unverified credits stop the run. C never runs on marked spans over the byte limit.
+ */
+export async function runCaseSequence({ engine, packet, frozen, setup, runTask, log, prompts, limits, n }) {
+  const receiver = frozen.receiver;
+  const preparer = receiver === "codex" ? "claude" : "codex";
+  const check = (entry) => {
+    log(entry);
+    if (entry.outcome === "teardown-failure") throw new PilotStopped(`The ${entry.role} task's process could not be confirmed stopped. The run stopped.`);
+    if (entry.creditsStop) throw new PilotStopped(`Codex credit balance unverified or lower after the ${entry.role} task. The run stopped.`);
+    if (entry.outcome === "refused") throw Error(`Case ${n} aborted: the ${entry.role} task was refused (${entry.refusal}).`);
+  };
+  const prepB = await runTask(engine, preparer, "prepare-B", packet, prompts.prepareB, limits.prepare, setup);
+  const { handoff, withinLimit } = boundedHandoff(prepB.outcome === "answer" ? prepB.answer : "");
+  check({ role: "prepare-B", harness: preparer, ...prepB, handoff, handoffSha256: sha(handoff), handoffBytes: Buffer.byteLength(handoff), withinLimit });
+  if (!withinLimit || prepB.outcome !== "answer") throw Error(`Case ${n} aborted: the handoff is missing or over ${DERIVED_LIMIT} bytes.`);
+  const prepC = await runTask(engine, preparer, "prepare-C", packet, prompts.prepareC, limits.prepare, setup);
+  const spans = markedSpans(engine, setup.enrollment);
+  check({ role: "prepare-C", harness: preparer, ...prepC, ...spans });
+  if (prepC.outcome !== "answer" || spans.derivedContextBytes > DERIVED_LIMIT)
+    throw Error(`Case ${n} aborted: condition C's marked spans are missing or over ${DERIVED_LIMIT} bytes.`);
+  for (const condition of frozen.order) {
+    const p = condition === "B" ? packet.withHandoff(handoff) : packet;
+    const result = await runTask(engine, receiver, condition, p, prompts[`receive${condition}`], limits.receive, setup);
+    check({ role: "receive", condition, harness: receiver, sender: preparer, ...result });
   }
 }
+
 /** Enrolls every packet file as owner records of at most CHUNK characters, each labelled with its file and position. */
 export async function enrollSources(engine, packet) {
   const ok = async (path, body) => {
@@ -184,7 +233,7 @@ export function boundedHandoff(answer) {
   const text = answer ?? "";
   let out = "";
   for (const ch of text) {
-    if (Buffer.byteLength(out + ch, "utf8") > 4096) break;
+    if (Buffer.byteLength(out + ch, "utf8") > DERIVED_LIMIT) break;
     out += ch;
   }
   return { handoff: out, withinLimit: out === text };

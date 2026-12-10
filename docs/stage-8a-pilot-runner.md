@@ -65,10 +65,22 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
 - **Execution.** `node experiments/handoff-pilot/run-pilot.mjs --execute --cases <dir> --out <dir>` is the measured pilot. It checks both registries first and never opts into paid credits.
 - **Codex usage guards.** Purchased credits remain on the ChatGPT account, so a genuine Codex pilot task checks two things:
   - **Headroom.** A task starts only if every reported included-usage window is below 90%.
-  - **Credit balance.** The balance is read before and after each task. If it is lower than the first reading, or unreadable once a task ran, the runner logs that task and stops.
-  - The committed smoke evidence records only whether the balance changed, never the balance.
+  - **Credit balance.** The balance is read before each task, and after it for any task whose turn started. On included usage only, a task starts only from a readable balance no lower than the first one. A task that lowers it, or ran a turn without a readable balance afterwards, stops the run.
+  - **Billing evidence.** Each task records whether its turn drew on credits: no, yes or unverified. That fact is kept separate from the owner's approval. Committed smoke evidence never holds the balance itself.
   - **Owner-approved credits.** `--codex-credits` lets pilot Codex tasks draw on purchased credits. The owner approved it on 10 December for the Codex smoke, the measured pilot and the review, instead of waiting for the included-usage reset. Balances are then recorded rather than enforced, and the preflight still refuses once credits run out or spend control is reached.
-- **Refusals.** A refused task never ran its condition, so the runner logs it and aborts that case. An aborted case is reported and rerun whole with fresh tasks. A timeout is a result, not a refusal.
+- **Stops.** Every task is logged before the next one starts.
+  - **Teardown failure.** A task whose process can't be confirmed stopped stops the whole run, even at the deadline. Its scratch is kept. Only a confirmed teardown lets a deadline count as a timeout.
+  - **Refusal.** A refused task never ran its condition, so its case is aborted and later cases continue. An aborted case is reported and rerun whole with fresh tasks, only under the owner's direction. A timeout is a result, not a refusal.
+  - **Over-limit preparation.** A handoff over 4 KiB, or condition C's marked spans over 4 KiB, measured in UTF-8 bytes, aborts the case before any receiver runs.
+- **Isolation.** Each role's grant names its exact memory operations, and the engine checks them on every call. Roles A, B and prepare-B hold a task grant with none, so a correctly authenticated case-only unit still retrieves no memory. The native allowlist is a second layer.
+- **Preflight.** Before any measured task, both installed executables must match registry entries that list `pilot` and `observe`.
+- **Scorer's file.** The runner and `mask-answers.mjs` export through one gate. It requires exactly one valid measured attempt per frozen case:
+  - the frozen digest, harnesses and condition order;
+  - complete in-limit preparations;
+  - no memory use in a case-only role;
+  - no teardown failure, refusal or credit stop.
+  A timeout is presented as a neutral statement. Masking replaces only explicit references to the handoff, the memory tools and marked observations. Any answer that still holds a term that could reveal its condition is listed for the coordinator to read before it can be exported.
+- **Paths.** Outputs and fixtures must resolve, junctions included, outside the checkout.
 - **Output.** `--out` must be outside the checkout. It receives:
   - the prompts and their digests;
   - the run log, with answers and conditions, for the coordinator only;

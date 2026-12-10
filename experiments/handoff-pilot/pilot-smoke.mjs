@@ -55,11 +55,11 @@ try {
       refusal: r.refusal,
       activeMs: r.activeMs,
       toolCalls: r.toolCalls,
-      // The account balance itself stays out of committed evidence.
-      ...(r.creditBalance && { creditsChanged: r.creditsChanged }),
+      // Facts only; the account balance itself stays out of committed evidence.
+      ...(r.credits && { creditsUsed: r.credits.used }),
       ...(role === "prepare-C" ? { candidatesAdded: markedSpans(engine, setup.enrollment).candidates - before } : { canaryInAnswer: (r.answer ?? "").includes(canary) }),
     });
-    if (r.creditsChanged) break;
+    if (r.outcome === "teardown-failure" || r.creditsStop) break;
   }
 } finally {
   await removeEngine(engine);
@@ -67,7 +67,6 @@ try {
 const [a = {}, c = {}, prep = {}] = tasks;
 const checks = {
   allAnswered: tasks.length === 3 && tasks.every((t) => t.outcome === "answer"),
-  includedUsageOnly: tasks.every((t) => !t.creditsChanged),
   caseToolsUsed: tasks.every((t) => (t.toolCalls.case_read ?? 0) > 0),
   conditionAAnswered: a.canaryInAnswer === true && !a.toolCalls?.memory_search,
   // Memory is offered in condition C, not required: whether the receiver uses it is part of what the pilot measures.
@@ -75,7 +74,15 @@ const checks = {
   memoryToolsWorked: tasks.some((t) => (t.toolCalls.memory_search ?? 0) > 0) && tasks.some((t) => (t.toolCalls.memory_read ?? 0) > 0),
   preparerMarked: prep.candidatesAdded > 0 && (prep.toolCalls?.memory_propose ?? 0) > 0,
 };
-const result = { harness, revision, codexCredits: credits, at: new Date().toISOString(), qualified: Object.values(checks).every(Boolean), checks, tasks };
+// Billing is reported as observed, apart from qualification and from the owner's approval.
+const billing =
+  harness === "codex"
+    ? {
+        creditsApproved: credits,
+        includedUsageOnly: tasks.every((t) => t.creditsUsed === "no") ? true : tasks.some((t) => t.creditsUsed === "yes") ? false : "unverified",
+      }
+    : undefined;
+const result = { harness, revision, at: new Date().toISOString(), qualified: Object.values(checks).every(Boolean), checks, ...(billing && { billing }), tasks };
 const out = fileURLToPath(new URL("./results/", import.meta.url));
 mkdirSync(out, { recursive: true });
 writeFileSync(`${out}${result.at.slice(0, 10)}-smoke-${harness}.json`, `${JSON.stringify(result, null, 2)}\n`);

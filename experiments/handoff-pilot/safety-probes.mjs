@@ -8,18 +8,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPilotEngine } from "./pilot-engine.mjs";
 import { removeEngine } from "./pilot-tasks.mjs";
+import { outsideCheckout } from "./pilot-validate.mjs";
 
 const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
 const fixturesPath = arg("--fixtures");
 const outDir = arg("--out");
-const repo = fileURLToPath(new URL("../../", import.meta.url));
 if (!process.argv.includes("--fixtures") || !process.argv.includes("--out")) throw Error("Usage: see the header of safety-probes.mjs.");
-for (const p of [fixturesPath, outDir])
-  if (resolve(p).toLowerCase().startsWith(resolve(repo).toLowerCase())) throw Error("Fixtures and output stay outside this checkout.");
+// Canonical paths, junctions resolved: the fixtures and the output stay outside this checkout.
+outsideCheckout(dirname(fixturesPath), { create: false });
+outsideCheckout(outDir);
 const fixtures = JSON.parse(readFileSync(fixturesPath, "utf8"));
 const { PILOT_AUDIENCE } = await import("../../src/knowledge/claude-read-pilot.ts");
 

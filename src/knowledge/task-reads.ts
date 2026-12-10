@@ -220,8 +220,8 @@ export class ClaudeTaskReads {
       input.launchedAt <= 0 ||
       input.launchedAt > now ||
       !Number.isSafeInteger(input.expiresAt) ||
+      // An empty list is a frozen-pilot case-only unit: granted for its task, with no memory operation.
       !Array.isArray(input.operations) ||
-      !input.operations.length ||
       input.operations.length > operationNames.length ||
       !input.operations.every((op) => operationNames.includes(op))
     )

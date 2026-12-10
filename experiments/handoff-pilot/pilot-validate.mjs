@@ -1,0 +1,135 @@
+// The frozen pilot's gates for attempts, and the scorer's export. No engine or provider imports, so tests can use
+// synthetic logs. Both run-pilot.mjs and mask-answers.mjs export through `scorerExport`, and nothing else does.
+import { randomInt } from "node:crypto";
+import { mkdirSync, realpathSync } from "node:fs";
+import { resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** Frozen 3 December 2026: the case archive digests, receivers and condition order. */
+export const CASES = Object.freeze({
+  1: Object.freeze({ sha256: "8f6d3699b350f6542cbc1689d39dc5d3b4d2db0fbac90d151917c4f17dcd4239", receiver: "codex", order: Object.freeze(["A", "B", "C"]) }),
+  2: Object.freeze({ sha256: "3650a4536fa565a8f990681816b2e2ece22c8adeaa80bd3cc2cf3ba643688765", receiver: "claude", order: Object.freeze(["B", "C", "A"]) }),
+  3: Object.freeze({ sha256: "2482cfc3a22c4f31c4b18f2190ca202970194f6ca0d8938b4627ab2d68c85a01", receiver: "codex", order: Object.freeze(["C", "A", "B"]) }),
+  4: Object.freeze({ sha256: "d060affb51155af7fb3f37822a62518d53605303121a80fa6435f51fc5b3a4a8", receiver: "claude", order: Object.freeze(["A", "C", "B"]) }),
+});
+/** The handoff in B and the marked spans in C each get at most this many UTF-8 bytes. */
+export const DERIVED_LIMIT = 4096;
+const MEMORY_CALLS = ["memory_search", "memory_read", "memory_propose"];
+const CASE_ONLY = new Set(["prepare-B", "A", "B"]);
+
+/**
+ * Every gate one case attempt must pass before it can be scored. `runs` are that attempt's log entries in order.
+ * Returns the reasons it fails; an empty list means valid. A timeout is a valid, scoreable outcome.
+ */
+export function attemptErrors(runs, n, mode = "execute") {
+  const frozen = CASES[n];
+  if (!frozen) return [`unknown case ${n}`];
+  const errors = [];
+  const preparer = frozen.receiver === "codex" ? "claude" : "codex";
+  for (const r of runs) {
+    if (r.case !== Number(n)) errors.push("entry from another case");
+    if (r.mode !== mode) errors.push(`${r.role}: ${r.mode} entry, expected ${mode}`);
+    if (r.sourceZipSha256 !== frozen.sha256) errors.push(`${r.role}: archive digest differs from the frozen case`);
+    if (r.outcome === "teardown-failure") errors.push(`${r.role}: teardown failure`);
+    if (r.creditsStop === true) errors.push(`${r.role}: credit balance unverified or lower`);
+    const role = r.role === "receive" ? r.condition : r.role;
+    if (CASE_ONLY.has(role) && MEMORY_CALLS.some((c) => (r.toolCalls?.[c] ?? 0) > 0)) errors.push(`${role}: used memory in a case-only role`);
+  }
+  const one = (role) => {
+    const found = runs.filter((r) => r.role === role);
+    if (found.length !== 1) errors.push(`${role}: ${found.length} entries`);
+    return found[0];
+  };
+  const b = one("prepare-B");
+  if (b && (b.harness !== preparer || b.outcome !== "answer" || b.withinLimit !== true || !(b.handoffBytes <= DERIVED_LIMIT)))
+    errors.push("prepare-B: not a complete in-limit handoff from the other harness");
+  const c = one("prepare-C");
+  if (c && (c.harness !== preparer || c.outcome !== "answer" || !(c.derivedContextBytes <= DERIVED_LIMIT)))
+    errors.push("prepare-C: not a complete in-limit preparation from the other harness");
+  const receives = runs.filter((r) => r.role === "receive");
+  if (receives.map((r) => r.condition).join() !== frozen.order.join()) errors.push(`receivers: ${receives.map((r) => r.condition).join() || "none"}, expected ${frozen.order.join()}`);
+  for (const r of receives) {
+    if (r.harness !== frozen.receiver || r.sender !== preparer) errors.push(`${r.condition}: wrong harness`);
+    if (r.outcome === "answer" ? typeof r.answer !== "string" || !r.answer.trim() : r.outcome !== "timeout") errors.push(`${r.condition}: outcome ${r.outcome}`);
+  }
+  return errors;
+}
+
+/** Log entries grouped into attempts: one per case per run log. */
+export function attempts(logs) {
+  const out = [];
+  for (const { log, runs } of logs)
+    for (const n of new Set(runs.map((r) => r.case))) out.push({ log, case: n, runs: runs.filter((r) => r.case === n) });
+  return out;
+}
+
+/** Explicit references to a condition's material, replaced before scoring. Ordinary words are left alone. */
+const MASKS = [
+  [/\bhandoff\.md\b/gi, "[packet file]"],
+  [/\bhand-?offs?(?: (?:note|file|document|summary))?\b/gi, "[context]"],
+  [/\bmemory_(?:search|get_source|propose)\b/gi, "[tool]"],
+  [/\b(?:shared|project) memory\b/gi, "[context]"],
+  [/\bmemory (?:tools?|search(?:es)?|results?)\b/gi, "[context]"],
+  [/\b(?:unverified|marked) (?:observations?|passages?|spans?)\b/gi, "[context]"],
+  [/\bobservation candidates?\b/gi, "[context]"],
+];
+/** Terms the scorer could still read as a condition. A flagged answer needs the coordinator's review before export. */
+const RESIDUAL = /\bhand-?off|\bmemory\b|\bobservations?\b|\b(?:another|previous|prior|preparing) agent\b|\bprepared\b|\bmarked\b/gi;
+
+export function maskAnswer(text) {
+  let replaced = 0;
+  const masked = MASKS.reduce(
+    (t, [pattern, label]) =>
+      t.replace(pattern, () => {
+        replaced++;
+        return label;
+      }),
+    text ?? "",
+  );
+  return { masked, replaced, residual: [...new Set((masked.match(RESIDUAL) ?? []).map((m) => m.toLowerCase()))] };
+}
+export const NO_ANSWER = "No answer was returned within the time limit.";
+
+/**
+ * The scorer's file, only when exactly one valid attempt exists for every frozen case. `accepted` lists masked IDs whose
+ * residual terms the coordinator reviewed by hand. Returns { ok, errors, masked?, mapping? }.
+ */
+export function scorerExport(logs, { mode = "execute", accepted = [] } = {}) {
+  const all = attempts(logs);
+  const errors = [];
+  const chosen = [];
+  for (const n of Object.keys(CASES).map(Number)) {
+    const valid = all.filter((a) => a.case === n && attemptErrors(a.runs, n, mode).length === 0);
+    for (const a of all.filter((a) => a.case === n && !valid.includes(a))) errors.push(`case ${n} in ${a.log}: ${attemptErrors(a.runs, n, mode).join("; ")}`);
+    if (valid.length !== 1) errors.push(`case ${n}: ${valid.length} valid attempts, expected exactly 1`);
+    else chosen.push(valid[0]);
+  }
+  if (chosen.length !== Object.keys(CASES).length) return { ok: false, errors };
+  const masked = chosen.flatMap((a) =>
+    a.runs
+      .filter((r) => r.role === "receive")
+      .map((r) => ({ maskedId: r.maskedId, case: r.case, condition: r.condition, log: a.log, outcome: r.outcome, ...maskAnswer(r.outcome === "answer" ? r.answer : NO_ANSWER) })),
+  );
+  const flagged = masked.filter((m) => m.residual.length && !accepted.includes(m.maskedId));
+  if (flagged.length) return { ok: false, errors: [], review: flagged.map((m) => ({ maskedId: m.maskedId, residual: m.residual })) };
+  for (let i = masked.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [masked[i], masked[j]] = [masked[j], masked[i]];
+  }
+  return {
+    ok: true,
+    errors: [],
+    scorer: masked.map((m) => ({ maskedId: m.maskedId, case: m.case, answer: m.masked })),
+    mapping: masked.map(({ maskedId, case: c, condition, log, outcome, replaced, residual }) => ({ maskedId, case: c, condition, log, outcome, replaced, residual })),
+  };
+}
+
+/** Creates `dir` if needed and refuses it unless its canonical path is outside this checkout, junctions resolved. */
+export function outsideCheckout(dir, { create = true } = {}) {
+  if (create) mkdirSync(dir, { recursive: true });
+  const real = realpathSync.native(resolve(dir));
+  const repo = realpathSync.native(fileURLToPath(new URL("../../", import.meta.url))).replace(/[\\/]+$/, "");
+  const [r, c] = [real.toLowerCase(), repo.toLowerCase()];
+  if (r === c || r.startsWith(c + sep)) throw Error("Pilot material must stay outside this checkout.");
+  return real;
+}

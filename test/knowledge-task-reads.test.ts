@@ -68,7 +68,7 @@ function setup(t: TestContext, limits = DEFAULT_READ_LIMITS) {
     curation.change({ action: "submit", enrollment, id, item: id, predecessor: null, body, intakeCollection });
     return id;
   }
-  function authorize(s = store) {
+  function authorize(s = store, operations: ReadUnitGrant["operations"] = ["search", "read"]) {
     const view = s.view(enrollment);
     assert.ok(view.collection && view.epoch);
     const g: ReadUnitGrant = {
@@ -80,7 +80,7 @@ function setup(t: TestContext, limits = DEFAULT_READ_LIMITS) {
       collection: view.collection.id,
       launchedAt: now,
       expiresAt: now + 2 * TASK_LIFETIME_MS,
-      operations: ["search", "read"],
+      operations,
     };
     assert.equal(s.grant(g).expiresAt, now + TASK_LIFETIME_MS);
     return g;
@@ -264,4 +264,25 @@ test("effect-time and budget decisions are atomic, content-free and shared acros
   } finally {
     reopened.close();
   }
+});
+
+test("a case-only unit is granted for its task but can use no memory operation", windows, (t) => {
+  const f = setup(t);
+  const { store, enrollment, profile, audience } = f;
+  store.configure(enrollment, { name: "Evidence", audience, includeNew: true }, null);
+  store.setTrust(profile, null);
+  const text = "Case-only isolation record.";
+  const revision = f.submit(text, store.view(enrollment).collection!.id);
+  const reader = f.authorize();
+  assert.equal(store.search(reader, "isolation", randomUUID(), live)?.matches.length, 1);
+  const caseOnly = f.authorize(store, []);
+  assert.ok(
+    store.view(enrollment).units.some((u) => u.unit === caseOnly.unit),
+    "The unit holds a valid task grant.",
+  );
+  assert.equal(store.search(caseOnly, "isolation", randomUUID(), live), null);
+  assert.equal(store.read(caseOnly, revision, sha(text), randomUUID(), live), null);
+  assert.equal(store.propose(caseOnly, { revision, digest: sha(text), start: 0, end: 4 }, randomUUID(), live), null);
+  // A read-only unit still cannot propose.
+  assert.equal(store.propose(reader, { revision, digest: sha(text), start: 0, end: 4 }, randomUUID(), live), null);
 });
