@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname } from "node:path";
 import { DERIVED_LIMIT } from "./pilot-validate.mjs";
 
-const { ClaudeReadPilot, ClaudeTaskTeardownError, PILOT_AUDIENCE } = await import("../../src/knowledge/claude-read-pilot.ts");
+const { ClaudeReadPilot, ClaudeTaskDeadline, ClaudeTaskTeardownError, PILOT_AUDIENCE } = await import("../../src/knowledge/claude-read-pilot.ts");
 const { nativePilotTools } = await import("../../src/knowledge/claude-read-launch.ts");
 const { claudePilotProfile, createPilotClaudeTaskLauncher } = await import("../../src/knowledge/claude-task-launcher.ts");
 const { codexPilotProfile, createCodexTaskLauncher } = await import("../../src/knowledge/codex-task-launcher.ts");
@@ -99,9 +99,9 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false, lau
         () => {},
       ));
     } catch (error) {
-      // An unconfirmed process stop is fatal at any time; launchers report it ahead of every other failure. Only
-      // after a confirmed teardown can the deadline make a failed task a timeout.
-      outcome = error instanceof ClaudeTaskTeardownError ? "teardown-failure" : Date.now() - started >= limitMs - 2000 ? "timeout" : "refused";
+      // An unconfirmed process stop is fatal at any time; launchers report it ahead of every other failure. A timeout
+      // is only the engine's own deadline after a confirmed teardown; a refusal near the deadline stays a refusal.
+      outcome = error instanceof ClaudeTaskTeardownError ? "teardown-failure" : error instanceof ClaudeTaskDeadline ? "timeout" : "refused";
       // The refusal messages are fixed, content-free strings.
       refusal = String(error?.message ?? "").slice(0, 120);
     } finally {
@@ -169,12 +169,13 @@ export async function runCaseSequence({ engine, packet, frozen, setup, runTask, 
     log(entry);
     if (entry.outcome === "teardown-failure") throw new PilotStopped(`The ${entry.role} task's process could not be confirmed stopped. The run stopped.`);
     if (entry.creditsStop) throw new PilotStopped(`Codex credit balance unverified or lower after the ${entry.role} task. The run stopped.`);
+    if (entry.buildChanged) throw new PilotStopped(`A harness build changed during the ${entry.role} task. The run stopped.`);
     if (entry.outcome === "refused") throw Error(`Case ${n} aborted: the ${entry.role} task was refused (${entry.refusal}).`);
   };
   const prepB = await runTask(engine, preparer, "prepare-B", packet, prompts.prepareB, limits.prepare, setup);
   const { handoff, withinLimit } = boundedHandoff(prepB.outcome === "answer" ? prepB.answer : "");
   check({ role: "prepare-B", harness: preparer, ...prepB, handoff, handoffSha256: sha(handoff), handoffBytes: Buffer.byteLength(handoff), withinLimit });
-  if (!withinLimit || prepB.outcome !== "answer") throw Error(`Case ${n} aborted: the handoff is missing or over ${DERIVED_LIMIT} bytes.`);
+  if (!withinLimit || prepB.outcome !== "answer" || !handoff.trim()) throw Error(`Case ${n} aborted: the handoff is blank, missing or over ${DERIVED_LIMIT} bytes.`);
   const prepC = await runTask(engine, preparer, "prepare-C", packet, prompts.prepareC, limits.prepare, setup);
   const spans = markedSpans(engine, setup.enrollment);
   check({ role: "prepare-C", harness: preparer, ...prepC, ...spans });

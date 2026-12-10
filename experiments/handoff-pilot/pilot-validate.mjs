@@ -1,6 +1,6 @@
 // The frozen pilot's gates for attempts, and the scorer's export. No engine or provider imports, so tests can use
 // synthetic logs. Both run-pilot.mjs and mask-answers.mjs export through `scorerExport`, and nothing else does.
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,48 +18,66 @@ const MEMORY_CALLS = ["memory_search", "memory_read", "memory_propose"];
 const CASE_ONLY = new Set(["prepare-B", "A", "B"]);
 
 /**
- * Every gate one case attempt must pass before it can be scored. `runs` are that attempt's log entries in order.
- * Returns the reasons it fails; an empty list means valid. A timeout is a valid, scoreable outcome.
+ * Every gate one case attempt must pass before it can be scored. `runs` are that attempt's log entries in order:
+ * exactly prepare-B, prepare-C, then the receivers in the frozen order. Every entry names the same revision and the
+ * same harness builds. Returns the reasons it fails; an empty list means valid. A timeout is a valid outcome.
  */
 export function attemptErrors(runs, n, mode = "execute") {
   const frozen = CASES[n];
   if (!frozen) return [`unknown case ${n}`];
   const errors = [];
   const preparer = frozen.receiver === "codex" ? "claude" : "codex";
+  const expected = ["prepare-B", "prepare-C", ...frozen.order];
+  const sequence = runs.map((r) => (r.role === "receive" ? r.condition : r.role));
+  if (sequence.join() !== expected.join()) errors.push(`sequence ${sequence.join() || "empty"}, expected ${expected.join()}`);
+  const identity = (r) => JSON.stringify([r.revision ?? null, r.builds ?? null]);
+  if (runs.some((r) => !r.revision || !r.builds?.claude?.sha256 || !r.builds?.codex?.sha256)) errors.push("an entry lacks its revision or harness builds");
+  else if (new Set(runs.map(identity)).size !== 1) errors.push("the revision or a harness build changed within the attempt");
   for (const r of runs) {
     if (r.case !== Number(n)) errors.push("entry from another case");
     if (r.mode !== mode) errors.push(`${r.role}: ${r.mode} entry, expected ${mode}`);
     if (r.sourceZipSha256 !== frozen.sha256) errors.push(`${r.role}: archive digest differs from the frozen case`);
     if (r.outcome === "teardown-failure") errors.push(`${r.role}: teardown failure`);
     if (r.creditsStop === true) errors.push(`${r.role}: credit balance unverified or lower`);
+    if (r.buildChanged === true) errors.push(`${r.role}: a harness build changed during the task`);
     const role = r.role === "receive" ? r.condition : r.role;
     if (CASE_ONLY.has(role) && MEMORY_CALLS.some((c) => (r.toolCalls?.[c] ?? 0) > 0)) errors.push(`${role}: used memory in a case-only role`);
   }
-  const one = (role) => {
-    const found = runs.filter((r) => r.role === role);
-    if (found.length !== 1) errors.push(`${role}: ${found.length} entries`);
-    return found[0];
-  };
-  const b = one("prepare-B");
-  if (b && (b.harness !== preparer || b.outcome !== "answer" || b.withinLimit !== true || !(b.handoffBytes <= DERIVED_LIMIT)))
-    errors.push("prepare-B: not a complete in-limit handoff from the other harness");
-  const c = one("prepare-C");
+  const b = runs.find((r) => r.role === "prepare-B");
+  // Older logs carry the handoff only as the preparer's answer, which within the limit is the same text.
+  const handoff = b ? (b.handoff ?? (b.withinLimit === true ? b.answer : undefined)) : undefined;
+  if (
+    b &&
+    (b.harness !== preparer ||
+      b.outcome !== "answer" ||
+      b.withinLimit !== true ||
+      typeof handoff !== "string" ||
+      !handoff.trim() ||
+      Buffer.byteLength(handoff, "utf8") !== b.handoffBytes ||
+      createHash("sha256").update(handoff).digest("hex") !== b.handoffSha256 ||
+      !(b.handoffBytes <= DERIVED_LIMIT))
+  )
+    errors.push("prepare-B: not a complete, nonblank, in-limit handoff from the other harness matching its recorded size and digest");
+  const c = runs.find((r) => r.role === "prepare-C");
   if (c && (c.harness !== preparer || c.outcome !== "answer" || !(c.derivedContextBytes <= DERIVED_LIMIT)))
     errors.push("prepare-C: not a complete in-limit preparation from the other harness");
-  const receives = runs.filter((r) => r.role === "receive");
-  if (receives.map((r) => r.condition).join() !== frozen.order.join()) errors.push(`receivers: ${receives.map((r) => r.condition).join() || "none"}, expected ${frozen.order.join()}`);
-  for (const r of receives) {
+  for (const r of runs.filter((r) => r.role === "receive")) {
     if (r.harness !== frozen.receiver || r.sender !== preparer) errors.push(`${r.condition}: wrong harness`);
     if (r.outcome === "answer" ? typeof r.answer !== "string" || !r.answer.trim() : r.outcome !== "timeout") errors.push(`${r.condition}: outcome ${r.outcome}`);
   }
   return errors;
 }
 
-/** Log entries grouped into attempts: one per case per run log. */
+/**
+ * Log entries grouped into attempts: one per case per run log. A log written before entries named their revision and
+ * builds can carry the coordinator's explicit `label` ({ revision, builds }); it fills only what an entry lacks.
+ */
 export function attempts(logs) {
   const out = [];
-  for (const { log, runs } of logs)
-    for (const n of new Set(runs.map((r) => r.case))) out.push({ log, case: n, runs: runs.filter((r) => r.case === n) });
+  for (const { log, runs, label } of logs) {
+    const labelled = label ? runs.map((r) => ({ ...r, revision: r.revision ?? label.revision, builds: r.builds ?? label.builds })) : runs;
+    for (const n of new Set(labelled.map((r) => r.case))) out.push({ log, labelled: !!label, case: n, runs: labelled.filter((r) => r.case === n) });
+  }
   return out;
 }
 
@@ -108,7 +126,17 @@ export function scorerExport(logs, { mode = "execute", accepted = [] } = {}) {
   const masked = chosen.flatMap((a) =>
     a.runs
       .filter((r) => r.role === "receive")
-      .map((r) => ({ maskedId: r.maskedId, case: r.case, condition: r.condition, log: a.log, outcome: r.outcome, ...maskAnswer(r.outcome === "answer" ? r.answer : NO_ANSWER) })),
+      .map((r) => ({
+        maskedId: r.maskedId,
+        case: r.case,
+        condition: r.condition,
+        log: a.log,
+        labelled: a.labelled,
+        revision: r.revision,
+        builds: r.builds,
+        outcome: r.outcome,
+        ...maskAnswer(r.outcome === "answer" ? r.answer : NO_ANSWER),
+      })),
   );
   const flagged = masked.filter((m) => m.residual.length && !accepted.includes(m.maskedId));
   if (flagged.length) return { ok: false, errors: [], review: flagged.map((m) => ({ maskedId: m.maskedId, residual: m.residual })) };
@@ -120,7 +148,8 @@ export function scorerExport(logs, { mode = "execute", accepted = [] } = {}) {
     ok: true,
     errors: [],
     scorer: masked.map((m) => ({ maskedId: m.maskedId, case: m.case, answer: m.masked })),
-    mapping: masked.map(({ maskedId, case: c, condition, log, outcome, replaced, residual }) => ({ maskedId, case: c, condition, log, outcome, replaced, residual })),
+    // The coordinator's mapping names where each answer came from: log, revision, builds and any label.
+    mapping: masked.map(({ masked: _text, ...rest }) => rest),
   };
 }
 

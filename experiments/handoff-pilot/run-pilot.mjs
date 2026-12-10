@@ -8,6 +8,7 @@
 // ChatGPT sign-in on included usage; `--codex-credits` lets Codex draw on purchased credits and needs the owner's
 // explicit approval. Raw answers, the condition mapping and timings go to `--out`, which must be outside this
 // checkout. The scorer's file is written only when every case has exactly one valid attempt. The key is never read.
+import { execFileSync } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +38,10 @@ async function run() {
   // Purchased Codex credits only with the owner's explicit approval, named on the command line.
   const credits = genuine && args.includes("--codex-credits");
   const { loadCasePacket } = await import("../../src/knowledge/case-packet.ts");
-  if (genuine) await preflight();
+  // Every entry names the revision it ran from, so a measured run needs tracked files to match it.
+  const git = (...a) => execFileSync("git", a, { cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8" }).trim();
+  if (genuine && git("status", "--porcelain", "--untracked-files=no")) throw Error("Commit tracked changes before a measured run.");
+  const revision = git("rev-parse", "HEAD");
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const runLog = join(outDir, `${mode}-${stamp}-runs.jsonl`);
@@ -47,13 +51,21 @@ async function run() {
     JSON.stringify(Object.fromEntries(Object.entries(PILOT_PROMPTS).map(([k, v]) => [k, { sha256: sha(v), text: v }])), null, 2),
   );
   const models = genuine ? {} : { claude: await startClaudeScripted(), codex: await startCodexScripted() };
-  const { runTask } = pilotTasks({ genuine, models, credits });
+  const { runTask: unpinned } = pilotTasks({ genuine, models, credits });
   const runs = [];
   const summary = [];
   try {
     for (const n of only ? [only] : Object.keys(CASES)) {
       const frozen = CASES[n];
       const packet = loadCasePacket(join(casesDir, `case-${n}.zip`), frozen.sha256);
+      // The builds are pinned per case: each task checks them before it starts and after it ends.
+      const builds = await harnessBuilds(genuine);
+      const runTask = async (...task) => {
+        if (JSON.stringify(await harnessBuilds(genuine)) !== JSON.stringify(builds)) throw new PilotStopped("A harness build changed before a task. The run stopped.");
+        const result = await unpinned(...task);
+        const changed = JSON.stringify(await harnessBuilds(genuine).catch(() => null)) !== JSON.stringify(builds);
+        return { ...result, revision, builds, ...(changed && { buildChanged: true }) };
+      };
       const engine = await startPilotEngine();
       const log = (entry) => {
         const full = { mode, case: Number(n), maskedId: crypto.randomUUID(), sourceZipSha256: frozen.sha256, ...entry };
@@ -90,13 +102,18 @@ async function run() {
   writeFileSync(join(outDir, `${mode}-${stamp}-coordinator-mapping.json`), JSON.stringify(result.mapping, null, 2));
 }
 
-/** Both installed executables must match pilot-qualified registry entries before any measured task starts. */
-async function preflight() {
+/**
+ * The installed Claude and Codex builds, by version and digest. Each must be registered; a measured run also needs
+ * both to list the pilot capability and observations.
+ */
+async function harnessBuilds(genuine) {
   const { QUALIFIED_CLAUDE_BUILDS, installedClaudeExecutable } = await import("../../src/knowledge/claude-read-launch.ts");
-  const { QUALIFIED_CODEX_SUBSCRIPTION_BUILDS, qualifiedCodexExecutable } = await import("../../src/knowledge/codex-task-launcher.ts");
+  const { QUALIFIED_CODEX_BUILDS, QUALIFIED_CODEX_SUBSCRIPTION_BUILDS, qualifiedCodexExecutable } = await import("../../src/knowledge/codex-task-launcher.ts");
   const { sha256 } = await installedClaudeExecutable();
   const claude = QUALIFIED_CLAUDE_BUILDS.find((b) => b.sha256 === sha256);
-  if (!claude?.profiles.includes("pilot") || !claude.profiles.includes("observe")) throw Error("The installed Claude build is not qualified for the pilot.");
-  const { build: codex } = await qualifiedCodexExecutable(QUALIFIED_CODEX_SUBSCRIPTION_BUILDS);
-  if (!codex.profiles.includes("pilot") || !codex.profiles.includes("observe")) throw Error("The installed Codex build is not qualified for the pilot.");
+  const { build: codex } = await qualifiedCodexExecutable(genuine ? QUALIFIED_CODEX_SUBSCRIPTION_BUILDS : QUALIFIED_CODEX_BUILDS);
+  if (!claude) throw new PilotStopped("The installed Claude build is not registered.");
+  if (genuine && ![claude, codex].every((b) => b.profiles.includes("pilot") && b.profiles.includes("observe")))
+    throw new PilotStopped("An installed build is not qualified for the pilot.");
+  return { claude: { version: claude.version, sha256: claude.sha256 }, codex: { version: codex.version, sha256: codex.sha256 } };
 }

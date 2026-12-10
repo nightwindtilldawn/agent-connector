@@ -1,23 +1,33 @@
 // Builds the scorer's file from one or more measured run logs, for when a case was aborted and rerun on its own.
 //
-//   node experiments/handoff-pilot/mask-answers.mjs --out <dir> [--accept <maskedId,...>] <runs.jsonl> [...]
+//   node experiments/handoff-pilot/mask-answers.mjs --out <dir> [--accept <maskedId,...>] [--label <log>=<label.json>] <runs.jsonl> [...]
 //
 // The export passes the same gates as the runner's: exactly one valid measured attempt per frozen case, or nothing
 // is written. An answer that still holds a possible condition term is listed for the coordinator's review; pass its
-// masked ID to --accept only after reading it. The scorer's file has masked answers in a random order and nothing else.
+// masked ID to --accept only after reading it. A log written before entries named their revision and builds needs the
+// coordinator's explicit --label: a JSON file { "revision": ..., "builds": { "claude": {...}, "codex": {...} } }.
+// The scorer's file has masked answers in a random order and nothing else.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { outsideCheckout, scorerExport } from "./pilot-validate.mjs";
 
 const args = process.argv.slice(2);
 const value = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
-const logs = args.filter((a, i) => !a.startsWith("--") && !["--out", "--accept"].includes(args[i - 1]));
+const logs = args.filter((a, i) => !a.startsWith("--") && !["--out", "--accept", "--label"].includes(args[i - 1]));
+const labels = new Map(
+  args
+    .filter((_, i) => args[i - 1] === "--label")
+    .map((l) => {
+      const at = l.lastIndexOf("=");
+      return [l.slice(0, at), JSON.parse(readFileSync(l.slice(at + 1), "utf8"))];
+    }),
+);
 if (!value("--out") || !logs.length) throw Error("Usage: see the header of mask-answers.mjs.");
 const out = outsideCheckout(value("--out"));
 const accepted = value("--accept")?.split(",").filter(Boolean) ?? [];
 
 const result = scorerExport(
-  logs.map((log) => ({ log, runs: readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) })),
+  logs.map((log) => ({ log, label: labels.get(log), runs: readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) })),
   { mode: "execute", accepted },
 );
 if (!result.ok) {

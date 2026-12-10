@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence } from "../experiments/handoff-pilot/pilot-tasks.mjs";
 import { attemptErrors, CASES, maskAnswer, NO_ANSWER, scorerExport } from "../experiments/handoff-pilot/pilot-validate.mjs";
@@ -15,9 +15,20 @@ const runSequence = runCaseSequence as unknown as (options: Record<string, unkno
 function attempt(n: number, change: (runs: Entry[]) => void = () => {}) {
   const frozen = FROZEN[n];
   const preparer = frozen.receiver === "codex" ? "claude" : "codex";
-  const base = { mode: "execute", case: n, sourceZipSha256: frozen.sha256, toolCalls: { case_read: 2 } };
+  const base = { mode: "execute", case: n, sourceZipSha256: frozen.sha256, toolCalls: { case_read: 2 }, revision: "r1", builds: BUILDS };
+  const handoff = `# Handoff\n\nQuestion: case ${n}.`;
   const runs: Entry[] = [
-    { ...base, maskedId: randomUUID(), role: "prepare-B", harness: preparer, outcome: "answer", withinLimit: true, handoffBytes: 900 },
+    {
+      ...base,
+      maskedId: randomUUID(),
+      role: "prepare-B",
+      harness: preparer,
+      outcome: "answer",
+      withinLimit: true,
+      handoff,
+      handoffBytes: Buffer.byteLength(handoff),
+      handoffSha256: createHash("sha256").update(handoff).digest("hex"),
+    },
     { ...base, maskedId: randomUUID(), role: "prepare-C", harness: preparer, outcome: "answer", derivedContextBytes: 600, toolCalls: { memory_propose: 2 } },
     ...frozen.order.map((condition: string) => ({
       ...base,
@@ -34,6 +45,7 @@ function attempt(n: number, change: (runs: Entry[]) => void = () => {}) {
   change(runs);
   return runs;
 }
+const BUILDS = { claude: { version: "2.1.341", sha256: "a".repeat(64) }, codex: { version: "0.174.0-alpha.17", sha256: "b".repeat(64) } };
 const receive = (runs: Entry[], condition: string) => runs.find((r) => r.role === "receive" && r.condition === condition) as Entry;
 
 test("a complete measured attempt in the frozen order passes every gate; a timeout stays scoreable", () => {
@@ -56,6 +68,20 @@ test("refusals, teardown, credit stops, rehearsals, other digests, order, harnes
     ["receiver harness", (r) => Object.assign(receive(r, "B"), { harness: "claude" })],
     ["handoff over limit", (r) => Object.assign(r[0], { withinLimit: false, handoffBytes: 5000 })],
     ["C spans over limit", (r) => Object.assign(r[1], { derivedContextBytes: 4097 })],
+    ["blank handoff", (r) => Object.assign(r[0], { handoff: "", handoffBytes: 0, handoffSha256: createHash("sha256").update("").digest("hex") })],
+    ["handoff size differs", (r) => Object.assign(r[0], { handoffBytes: 1 })],
+    ["handoff digest differs", (r) => Object.assign(r[0], { handoffSha256: "0".repeat(64) })],
+    ["preparations after receivers", (r) => r.push(...r.splice(0, 2))],
+    ["unknown extra role", (r) => r.push({ ...r[2], role: "observer", maskedId: randomUUID() })],
+    ["build changed within the attempt", (r) => Object.assign(r[3], { builds: { ...BUILDS, claude: { version: "2.1.345", sha256: "c".repeat(64) } } })],
+    ["revision changed within the attempt", (r) => Object.assign(r[4], { revision: "r2" })],
+    ["build changed during a task", (r) => Object.assign(r[2], { buildChanged: true })],
+    [
+      "no recorded builds",
+      (r) => {
+        for (const e of r) delete e.builds;
+      },
+    ],
     ["memory in A", (r) => Object.assign(receive(r, "A"), { toolCalls: { memory_read: 1 } })],
     ["memory in B's preparation", (r) => Object.assign(r[0], { toolCalls: { memory_search: 1 } })],
   ];
@@ -81,6 +107,17 @@ test("the scorer's file needs exactly one valid attempt for every case and holds
   // A timeout is presented with a neutral statement, never a blank.
   const timedOut = [...logs.slice(1), { log: "t", runs: attempt(1, (r) => Object.assign(receive(r, "A"), { outcome: "timeout", answer: null })) }];
   assert.ok(scorerExport(timedOut).scorer?.some((e: Entry) => e.answer === NO_ANSWER));
+  // A log from before entries named their builds needs the coordinator's explicit label, which the mapping shows.
+  const unlabelled = attempt(4, (r) => {
+    for (const e of r) {
+      delete e.builds;
+      delete e.revision;
+    }
+  });
+  assert.equal(scorerExport([...logs.slice(0, 3), { log: "old", runs: unlabelled }]).ok, false);
+  const labelled = scorerExport([...logs.slice(0, 3), { log: "old", runs: unlabelled, label: { revision: "f520be7", builds: BUILDS } }]);
+  assert.equal(labelled.ok, true);
+  assert.ok(labelled.mapping?.some((m: Entry) => m.log === "old" && m.labelled === true && m.revision === "f520be7"));
   // Rehearsal logs never make a measured scorer's file.
   assert.equal(scorerExport(logs.map((l) => ({ ...l, runs: l.runs.map((r) => ({ ...r, mode: "rehearse" })) }))).ok, false);
 });
@@ -141,6 +178,12 @@ test("a teardown failure or unverified credits stop the run after logging; nothi
   const credits = await sequence({ A: { creditsStop: true } });
   assert.ok(credits.error instanceof PilotStopped);
   assert.deepEqual(credits.started, ["prepare-B", "prepare-C", "A"]);
+  const changed = await sequence({ C: { buildChanged: true } });
+  assert.ok(changed.error instanceof PilotStopped);
+  assert.deepEqual(changed.started, ["prepare-B", "prepare-C", "A", "B", "C"]);
+  const blank = await sequence({ "prepare-B": { answer: "   " } });
+  assert.match(String(blank.error?.message), /blank/);
+  assert.deepEqual(blank.started, ["prepare-B"]);
   const refused = await sequence({ B: { outcome: "refused", refusal: "unavailable" } });
   assert.ok(refused.error && !(refused.error instanceof PilotStopped));
   assert.deepEqual(refused.started, ["prepare-B", "prepare-C", "A", "B"]);
@@ -181,6 +224,19 @@ test("pilot engine: a case-only unit is refused memory, and teardown failure at 
     };
     const { runTask: failing } = pilotTasks({ genuine: false, models: { claude: { url: "", token: "" } }, launchers: { claude: late } });
     assert.equal((await failing(engine, "claude", "A", packet, "prompt", 3000, setup)).outcome, "teardown-failure");
+    // A refusal just before the deadline stays a refusal; only the engine's own deadline makes a timeout.
+    const refusing = () => async () => {
+      await new Promise((r) => setTimeout(r, 2600));
+      throw Error("Claude task protocol unavailable.");
+    };
+    const { runTask: refused } = pilotTasks({ genuine: false, models: { claude: { url: "", token: "" } }, launchers: { claude: refusing } });
+    assert.equal((await refused(engine, "claude", "A", packet, "prompt", 3000, setup)).outcome, "refused");
+    const waiting = () => async (task: { signal: AbortSignal }) => {
+      await new Promise((r) => task.signal.addEventListener("abort", r, { once: true }));
+      throw Error("Claude task launch unavailable.");
+    };
+    const { runTask: deadline } = pilotTasks({ genuine: false, models: { claude: { url: "", token: "" } }, launchers: { claude: waiting } });
+    assert.equal((await deadline(engine, "claude", "A", packet, "prompt", 1500, setup)).outcome, "timeout");
   } finally {
     await removeEngine(engine);
   }

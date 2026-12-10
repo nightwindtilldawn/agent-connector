@@ -32,6 +32,15 @@ export interface ClaudeReadTask {
 }
 
 const unavailable = () => new EnrollmentError("Claude memory is unavailable for this task. Refresh its settings.");
+/**
+ * The task ended because its own deadline passed, and its teardown was confirmed. It looks like any other refusal to
+ * the workbench; the frozen pilot runner uses it to tell a genuine time-limit outcome from a late refusal.
+ */
+export class ClaudeTaskDeadline extends EnrollmentError {
+  constructor() {
+    super("Claude memory is unavailable for this task. Refresh its settings.");
+  }
+}
 const id = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
 const nullableId = (v: unknown): v is string | null => v === null || id(v);
 
@@ -174,7 +183,11 @@ export class ClaudeReadPilot {
     const finished = Promise.withResolvers<void>();
     this.finished = finished.promise;
     const cancel = () => this.cancel(unit);
-    const timer = setTimeout(cancel, this.taskMs);
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      cancel();
+    }, this.taskMs);
     timer.unref();
     disconnected.addEventListener("abort", cancel, { once: true });
     let deliveryAllowed: (() => boolean) | undefined;
@@ -229,6 +242,8 @@ export class ClaudeReadPilot {
       return { answer };
     } catch (error) {
       if (error instanceof ClaudeTaskTeardownError) this.teardownFailure = error;
+      // Only the engine's own deadline, already passed when the task failed, makes a time-limit outcome.
+      else if (expired || Date.now() >= expiresAt) throw new ClaudeTaskDeadline();
       throw error;
     } finally {
       clearTimeout(timer);

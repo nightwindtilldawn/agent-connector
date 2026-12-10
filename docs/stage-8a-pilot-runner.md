@@ -69,13 +69,18 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
   - **Billing evidence.** Each task records whether its turn drew on credits: no, yes or unverified. That fact is kept separate from the owner's approval. Committed smoke evidence never holds the balance itself.
   - **Owner-approved credits.** `--codex-credits` lets pilot Codex tasks draw on purchased credits. The owner approved it on 10 December for the Codex smoke, the measured pilot and the review, instead of waiting for the included-usage reset. Balances are then recorded rather than enforced, and the preflight still refuses once credits run out or spend control is reached.
 - **Stops.** Every task is logged before the next one starts.
-  - **Teardown failure.** A task whose process can't be confirmed stopped stops the whole run, even at the deadline. Its scratch is kept. Only a confirmed teardown lets a deadline count as a timeout.
+  - **Teardown failure.** A task whose process can't be confirmed stopped stops the whole run, even at the deadline. Its scratch is kept.
+  - **Timeout.** Only the engine's own task deadline, after a confirmed teardown, is a timeout. A refusal just before the deadline stays a refusal.
+  - **Builds.** Each case pins the installed Claude and Codex builds and the revision. Every task checks them before it starts and after it ends, and its log entry names them. A change stops the run. A measured run needs a clean tree.
   - **Refusal.** A refused task never ran its condition, so its case is aborted and later cases continue. An aborted case is reported and rerun whole with fresh tasks, only under the owner's direction. A timeout is a result, not a refusal.
-  - **Over-limit preparation.** A handoff over 4 KiB, or condition C's marked spans over 4 KiB, measured in UTF-8 bytes, aborts the case before any receiver runs.
+  - **Over-limit preparation.** A blank handoff, a handoff over 4 KiB, or condition C's marked spans over 4 KiB, measured in UTF-8 bytes, aborts the case before any receiver runs.
 - **Isolation.** Each role's grant names its exact memory operations, and the engine checks them on every call. Roles A, B and prepare-B hold a task grant with none, so a correctly authenticated case-only unit still retrieves no memory. The native allowlist is a second layer.
 - **Preflight.** Before any measured task, both installed executables must match registry entries that list `pilot` and `observe`.
 - **Scorer's file.** The runner and `mask-answers.mjs` export through one gate. It requires exactly one valid measured attempt per frozen case:
-  - the frozen digest, harnesses and condition order;
+  - exactly prepare-B, prepare-C, then the receivers in the frozen order, and nothing else;
+  - one revision and one pair of builds throughout. A log from before entries named them needs the coordinator's explicit `--label`, which the mapping records;
+  - a nonblank handoff whose recorded size and digest match its text;
+  - the frozen digest and harnesses;
   - complete in-limit preparations;
   - no memory use in a case-only role;
   - no teardown failure, refusal or credit stop.
