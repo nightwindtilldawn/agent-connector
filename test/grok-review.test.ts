@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync } from "node:fs";
 import { ProcessEvidence } from "../src/live.ts";
 import { setupGrokTls } from "./grok-tls-fixture.ts";
 import { tmpdir } from "node:os";
@@ -201,6 +201,31 @@ test("one data folder installed into several Grok homes: each home's record and 
   process.chdir(homeB);
   assert.match(run("status", "home-a")!, /^not managed: /, "a copy elsewhere isn't A's installation");
   process.chdir(cwd);
+  // A home that is absent for now keeps its entry and the credential through a change elsewhere.
+  renameSync(homeA, homeA + "-away");
+  assert.match(run("remove", homeB)!, /still installed in .*home-a/);
+  renameSync(homeA + "-away", homeA);
+  assert.match(run("status", homeA)!, /rewrote/);
+  assert.ok(existsSync(keyFile));
+  // A record that is there but can't be read stops every change; status still reads a marked installation.
+  run("install", homeB);
+  const record = readFileSync(installationFile(dir), "utf8");
+  for (const broken of ["{", JSON.stringify({ schema: "grok-installation/1", installations: [{ config: 1 }] }), JSON.stringify({ schema: "other" })]) {
+    writeFileSync(installationFile(dir), broken);
+    const bConfig = readFileSync(join(homeB, "config.toml"), "utf8");
+    for (const action of ["remove", "install"]) assert.throws(() => run(action, homeB), /Can't read the Grok installation record .*Nothing was changed/);
+    assert.throws(() => run("status", homeA), /Can't read the Grok installation record/);
+    assert.equal(run("status", homeB), "installed; each session must bind");
+    assert.equal(readFileSync(installationFile(dir), "utf8"), broken);
+    assert.equal(readFileSync(join(homeB, "config.toml"), "utf8"), bConfig);
+    assert.ok(existsSync(keyFile));
+  }
+  writeFileSync(installationFile(dir), record);
+  // A home that is gone for good is removed by its path; A keeps the credential.
+  rmSync(homeB, { recursive: true, force: true });
+  assert.match(run("remove", homeB)!, /still installed in .*home-a/);
+  assert.ok(!readFileSync(installationFile(dir), "utf8").includes("home-b"));
+  assert.match(run("status", homeA)!, /rewrote/);
   // The last installation's removal discards the credential and the record.
   run("remove", homeA);
   assert.equal(run("status", homeA), "not installed");

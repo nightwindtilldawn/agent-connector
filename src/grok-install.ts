@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parse } from "smol-toml";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { canonicalPath } from "./messaging/projects.ts";
 import { config } from "./config.ts";
 import { readSecret, rotateSecret } from "./secret-file.ts";
@@ -75,25 +75,48 @@ export function withoutRewrittenEntry(text: string, parsed: Record<string, unkno
 /**
  * Which Grok config files this data folder installed into, and with which URL: written by install, an entry dropped
  * by remove. One data folder (one credential) can serve several Grok homes, so the record is a list, and the
- * credential is discarded only when the last installation is removed. Files are named by their canonical absolute
- * path (canonicalPath: on-disk case, links resolved), so another spelling of the same file matches and the same
- * relative spelling from two folders doesn't.
+ * credential is discarded only when the last installation is removed. An entry leaves only by removal against its
+ * own file: a home that is absent for now (a disconnected drive, a file being replaced) keeps its entry. Files are
+ * named by their canonical absolute path (canonicalPath: on-disk case, links resolved), so another spelling of the
+ * same file matches and the same relative spelling from two folders doesn't. A record that is there but can't be read
+ * stops every change, so ownership is never lost by misreading it.
  */
 export const installationFile = (dir: string) => join(dir, "grok-installation.json");
 export interface Installation {
   config: string;
   url: string;
 }
-/** The canonical identity of a config file; null when it doesn't exist. */
-const fileIdentity = (file: string) => canonicalPath(resolve(file));
-function readInstallations(dir: string): Installation[] {
-  try {
-    const v = JSON.parse(readFileSync(installationFile(dir), "utf8"));
-    if (v?.schema !== "grok-installation/1" || !Array.isArray(v.installations)) return [];
-    return v.installations.filter((i: Installation) => typeof i?.config === "string" && typeof i.url === "string");
-  } catch {
-    return [];
+/**
+ * The canonical identity of a config file. For a file (or folders) that doesn't exist now, its nearest existing
+ * folder's canonical path with the rest as written, so a home that's gone can still be removed by its path.
+ */
+export function fileIdentity(file: string): string {
+  let path = resolve(file);
+  const rest: string[] = [];
+  for (;;) {
+    const canonical = canonicalPath(path);
+    if (canonical) return rest.length ? join(canonical, ...rest.reverse()) : canonical;
+    const parent = dirname(path);
+    if (parent === path) return resolve(file);
+    rest.push(basename(path));
+    path = parent;
   }
+}
+/** The record: an empty list when there is none; `unreadable` when one is there but can't be read or understood. */
+function readInstallations(dir: string): { installations: Installation[] } | { unreadable: string } {
+  let text: string;
+  try {
+    text = readFileSync(installationFile(dir), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { installations: [] };
+    return { unreadable: (error as Error).message };
+  }
+  try {
+    const v = JSON.parse(text);
+    const valid = (i: unknown) => !!i && typeof (i as Installation).config === "string" && typeof (i as Installation).url === "string";
+    if (v?.schema === "grok-installation/1" && Array.isArray(v.installations) && v.installations.every(valid)) return { installations: v.installations };
+  } catch {}
+  return { unreadable: "it isn't a grok-installation/1 record" };
 }
 function writeInstallations(dir: string, installations: Installation[]) {
   const target = installationFile(dir);
@@ -147,9 +170,15 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
     // installation record names this file and that URL; then the file without it is the base. An entry of our shape
     // with no such record is someone else's to remove: it is reported, never adopted.
     const shapedUrl = pos < 0 ? rewrittenEntryUrl(parsed, key) : null;
-    // Installations whose config file is gone are forgotten; the others are kept whatever happens to this one.
+    // Other homes' installations are kept whatever happens to this one. Every change needs the record read; status
+    // needs it only to judge an unmarked entry.
     const here = fileIdentity(file);
-    const recorded = readInstallations(dir).filter((i) => existsSync(i.config));
+    const read = action !== "status" || shapedUrl !== null ? readInstallations(dir) : { installations: [] };
+    if ("unreadable" in read)
+      throw Error(
+        `Can't read the Grok installation record ${installationFile(dir)} (${read.unreadable}). Nothing was changed; repair or remove that file, then retry.`,
+      );
+    const recorded = read.installations;
     const elsewhere = recorded.filter((i) => i.config !== here);
     const owned = shapedUrl !== null && recorded.some((i) => i.config === here && i.url === shapedUrl);
     const unproven = shapedUrl !== null && !owned;
@@ -247,7 +276,6 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
     // What lets a later run recognize this entry if Grok rewrites the file without the markers.
     if (action === "install") {
       const identity = fileIdentity(file);
-      if (!identity) throw Error(`Installed, but ${file} can't be resolved to record the installation.`);
       writeInstallations(dir, [...elsewhere.filter((i) => i.config !== identity), { config: identity, url: `https://127.0.0.1:${port}/mcp/grok` }]);
     }
   } finally {
