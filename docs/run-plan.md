@@ -55,6 +55,8 @@ So the Agent Connector relay offers one tool every connected agent can call: Cla
   published after a run's end marker stay with that run. An agent whose harness has no run records here (Grok
   CLI) shows its published plans as the session's, with no claim about a current run.
 - **Visibility:** only the owner, in the Plan panel. No agent tool reads published plans.
+- **Approval:** on 10 December 2026 the owner approved storing published plans at `routing` trust and the
+  default server instructions that invite agents to publish (PR #103).
 - **Discovery:** Claude Code and Codex load MCP tools on demand and show only server instructions up front. An
   engine tool may now declare one sentence of `guidance`. `GET /api/v1/agent/tools` returns the guidance of the
   tools it lists as `instructions`. The relay reads them once at start, waiting at most 1.5 s per try, and passes
