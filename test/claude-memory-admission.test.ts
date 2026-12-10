@@ -285,3 +285,16 @@ test("the observation tool exists only when the engine enables it, and its denia
   );
   assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_candidates").get()?.n, 0);
 });
+
+test("only the pilot engine's admission lists the case tools", () => {
+  const access = { check: () => true, epoch: () => 0 } as never;
+  assert.deepEqual(new ClaudeMemoryAdmission(access).integration().tools, ["memory_search", "memory_get_source"]);
+  assert.deepEqual(new ClaudeMemoryAdmission(access, { proposals: true }).integration().tools, ["memory_search", "memory_get_source", "memory_propose"]);
+  assert.deepEqual(new ClaudeMemoryAdmission(access, { proposals: true, cases: true }).integration().tools, [
+    "case_list",
+    "case_read",
+    "memory_search",
+    "memory_get_source",
+    "memory_propose",
+  ]);
+});

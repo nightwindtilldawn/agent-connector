@@ -4,6 +4,7 @@ import type { AccessSubject } from "../messaging/access.ts";
 import type { AgentTools } from "../messaging/agent-tools.ts";
 import { CLAUDE_MEMORY, type ClaudeMemoryAdmission } from "./claude-admission.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
+import { CASE_OPERATIONS, type CasePacket } from "./case-packet.ts";
 import { MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS } from "./memory-operations.ts";
 import type { ClaudeTaskReads } from "./task-reads.ts";
 
@@ -256,6 +257,31 @@ export function registerClaudeMemoryReads(tools: AgentTools, admission: ClaudeMe
           (caller) => op.run(store, caller, call.args, call.idempotencyKey, caller.stillCurrent),
           () => store.deny(op.operation, null),
         );
+      },
+    });
+}
+
+/**
+ * Frozen acceptance pilot only: registers the case-file tools in the pilot runner's private engine. Each call is
+ * admitted like a memory call, then served from the calling unit's own packet. A unit without a packet gets nothing.
+ */
+export function registerCaseTools(
+  tools: AgentTools,
+  admission: ClaudeMemoryAdmission,
+  packetFor: (unit: string, profile: string, tool: string) => CasePacket | undefined,
+) {
+  for (const op of CASE_OPERATIONS)
+    tools.register({
+      name: op.name,
+      description: op.description,
+      requiredTrust: "corroborated",
+      inputSchema: op.inputSchema,
+      async run(call) {
+        if (call.integration !== CLAUDE_MEMORY || !op.accepts(call.args)) return null;
+        return admission.atEffect(call, (caller) => {
+          const packet = packetFor(caller.unit, caller.profile, op.name);
+          return packet ? op.run(packet, call.args) : null;
+        });
       },
     });
 }

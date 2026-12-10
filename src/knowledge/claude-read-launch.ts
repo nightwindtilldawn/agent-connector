@@ -23,6 +23,17 @@ export const readServer = "connector-memory";
 export const nativeReadTools = Object.freeze(["memory_search", "memory_get_source"].map((name) => `mcp__${readServer}__${name}`));
 /** Generated qualification only: the read tools plus unverified observations. */
 export const nativeObserveTools = Object.freeze([...nativeReadTools, `mcp__${readServer}__memory_propose`]);
+const nativeCaseTools = ["case_list", "case_read"].map((name) => `mcp__${readServer}__${name}`);
+/**
+ * Frozen acceptance pilot only, in the pilot runner's private engine: the case-file tools, alone or with the
+ * memory reads, or with the memory reads and observations.
+ */
+export const nativePilotTools = Object.freeze({
+  none: Object.freeze([...nativeCaseTools]),
+  read: Object.freeze([...nativeCaseTools, ...nativeReadTools]),
+  observe: Object.freeze([...nativeCaseTools, ...nativeObserveTools]),
+});
+export const isPilotTools = (tools: readonly string[]) => Object.values(nativePilotTools).includes(tools);
 
 /** The installed native client and its digest. Qualification uses this to identify a candidate build. */
 export async function installedClaudeExecutable(): Promise<{ exe: string; sha256: string }> {
@@ -51,7 +62,7 @@ export function restrictedReadSettings() {
 }
 
 export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?: string, tools: readonly string[] = nativeReadTools): string[] {
-  if (tools !== nativeReadTools && tools !== nativeObserveTools) throw Error("Unqualified memory tool set.");
+  if (tools !== nativeReadTools && tools !== nativeObserveTools && !isPilotTools(tools)) throw Error("Unqualified memory tool set.");
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(sessionId)) throw Error("Invalid launcher session ID.");
   return [
     ...(settingsFile ? ["--system-prompt-snapshot", "off", "--settings", settingsFile] : ["--bare"]),
@@ -71,6 +82,8 @@ export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?
     "ListMcpResourcesTool",
     "ReadMcpResourceTool",
     "ToolSearch",
+    // The pilot engine offers every pilot tool; a role disallows those it isn't given.
+    ...(isPilotTools(tools) ? nativePilotTools.observe.filter((t) => !tools.includes(t)) : []),
     "--permission-mode",
     "dontAsk",
     "--session-id",
@@ -78,9 +91,13 @@ export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?
     "--model",
     CLAUDE_READ_MODEL,
     "--system-prompt",
-    tools === nativeObserveTools
-      ? "Complete one task using the authorized project memory search, source and observation tools."
-      : "Complete one task using the authorized project memory search and source tools.",
+    isPilotTools(tools)
+      ? tools === nativePilotTools.none
+        ? "Complete one task using the case file tools."
+        : "Complete one task using the case file tools and the authorized project memory tools."
+      : tools === nativeObserveTools
+        ? "Complete one task using the authorized project memory search, source and observation tools."
+        : "Complete one task using the authorized project memory search and source tools.",
     "--max-turns",
     "6",
     "--input-format",

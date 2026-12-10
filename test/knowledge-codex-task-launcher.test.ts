@@ -13,6 +13,7 @@ import {
   CodexTaskProtocolRefusal,
   CodexTaskThread,
   codexCallKey,
+  codexPilotProfile,
   codexSubscriptionRefusal,
   createCodexTaskLauncher,
   QUALIFIED_CODEX_BUILDS,
@@ -285,4 +286,25 @@ test("the subscription preflight requires a ChatGPT sign-in and ordinary include
   assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(true, { credits: null }), true), "limit-ordinary-usage");
   const { rateLimitReachedType: _, ...unreported } = snapshot;
   assert.equal(codexSubscriptionRefusal(chatgpt, { ...ok, rateLimitsByLimitId: { codex: unreported } }), "limit-reached");
+});
+
+test("pilot profiles name the case and memory tools and the recipient; pilot mode refuses the other recipient options", async () => {
+  const { CasePacket } = await import("../src/knowledge/case-packet.ts");
+  const packet = new CasePacket("0".repeat(64), new Map([["task.txt", "Question?"]]));
+  const store = {} as ClaudeTaskReads;
+  const modelUrl = "http://127.0.0.1:4555/v1";
+  const memories = ["none", "read", "observe"] as const;
+  const profiles = memories.flatMap((m) => [codexPilotProfile(m, false), codexPilotProfile(m, true)]);
+  assert.equal(new Set([...profiles, CODEX_LOOPBACK_READ_PROFILE, CODEX_LOOPBACK_OBSERVE_PROFILE, CODEX_SUBSCRIPTION_READ_PROFILE]).size, 9);
+  for (const memory of memories) {
+    const pilot = { packet, memory };
+    assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, false), modelUrl, pilot }), "function");
+    assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), subscription: true, pilot }), "function");
+    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), modelUrl, pilot }), /unavailable/);
+    assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl, pilot }), /unavailable/);
+    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, false), modelUrl, pilot, observations: false }), /unavailable/);
+    // Pilot tasks never draw on paid credits.
+    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile(memory, true), subscription: true, pilot, credits: true }), /unavailable/);
+  }
+  assert.notEqual(codexPilotProfile("none", false), codexPilotProfile("read", false));
 });

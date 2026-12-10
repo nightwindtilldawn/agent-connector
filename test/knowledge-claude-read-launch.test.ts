@@ -7,6 +7,7 @@ import {
   isolatedClaudeEnvironment,
   matchesClaudeReadInit,
   nativeObserveTools,
+  nativePilotTools,
   nativeReadTools,
   observeClaudeReadProfile,
   parseQualifiedBuilds,
@@ -172,4 +173,26 @@ test("only the two qualified memory tool sets reach the native argv; observation
   assert.throws(() => claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, [...nativeObserveTools]));
   assert.throws(() => claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, [...nativeReadTools, "Bash"]));
   assert.equal(new Set([LOOPBACK_WORKBENCH_OBSERVE_PROFILE, LOOPBACK_WORKBENCH_READ_PROFILE, WORKBENCH_CLAUDE_READ_PROFILE]).size, 3);
+});
+
+test("pilot roles get the case tools, their memory tools, and every other offered pilot tool disallowed", () => {
+  const between = (args: string[], from: string, to: string) => args.slice(args.indexOf(from) + 1, args.indexOf(to));
+  const caseTools = [`mcp__${readServer}__case_list`, `mcp__${readServer}__case_read`];
+  for (const [memory, extra] of [
+    ["none", []],
+    ["read", [...nativeReadTools]],
+    ["observe", [...nativeObserveTools]],
+  ] as const) {
+    const tools = nativePilotTools[memory];
+    const args = claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, tools);
+    assert.deepEqual(between(args, "--allowedTools", "--disallowedTools"), [...caseTools, ...extra]);
+    const disallowed = between(args, "--disallowedTools", "--permission-mode");
+    assert.deepEqual(
+      disallowed.filter((t) => t.startsWith("mcp__")),
+      nativePilotTools.observe.filter((t) => !tools.includes(t)),
+    );
+    assert.match(args[args.indexOf("--system-prompt") + 1], memory === "none" ? /case file tools\.$/ : /memory tools\.$/);
+  }
+  // Only the frozen lists qualify: an equal copy is still refused.
+  assert.throws(() => claudeReadArgs(randomUUID(), "fixture-mcp.json", undefined, [...nativePilotTools.read]));
 });

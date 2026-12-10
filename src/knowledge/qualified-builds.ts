@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 
 /** What a build was qualified for. Observe implies read. */
-export type QualifiedProfile = "read" | "observe";
+/** `pilot` admits the frozen acceptance pilot's case-file tools, in the pilot runner's private engine only. */
+export type QualifiedProfile = "read" | "observe" | "pilot";
 
 /** A native client build that passed its harness's compatibility qualification, identified by digest. */
 export interface QualifiedBuild {
@@ -14,7 +15,7 @@ export interface QualifiedBuild {
 }
 
 const validProfiles = (p: unknown): p is QualifiedProfile[] =>
-  Array.isArray(p) && p.length > 0 && p.includes("read") && new Set(p).size === p.length && p.every((x) => x === "read" || x === "observe");
+  Array.isArray(p) && p.length > 0 && p.includes("read") && new Set(p).size === p.length && p.every((x) => x === "read" || x === "observe" || x === "pilot");
 
 /** A malformed registry admits no build. */
 export function parseQualifiedBuilds(raw: unknown, version = /^\d+\.\d+\.\d+$/): readonly QualifiedBuild[] {

@@ -15,6 +15,7 @@ import { createInterface } from "node:readline";
 import { codexExecutable } from "../agents/codex-hook-review.ts";
 import { canonicalPath } from "../messaging/projects.ts";
 import { type ClaudeReadTask, ClaudeTaskTeardownError } from "./claude-read-pilot.ts";
+import { CASE_OPERATIONS, type CaseOperation, type CasePacket, pilotQualifying } from "./case-packet.ts";
 import { MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS, type MemoryOperation } from "./memory-operations.ts";
 import { stopTree } from "./process-tree.ts";
 import { fileSha256, loadQualifiedBuilds, type QualifiedBuild } from "./qualified-builds.ts";
@@ -110,6 +111,20 @@ export const codexSubscriptionProfile = (observations: boolean) =>
       .join(",")}/chatgpt-subscription`,
   );
 export const CODEX_SUBSCRIPTION_READ_PROFILE = codexSubscriptionProfile(false);
+
+/** Which memory tools a frozen-pilot role adds to the case-file tools. */
+export type PilotMemory = "none" | "read" | "observe";
+const pilotMemory = (memory: PilotMemory) => (memory === "none" ? [] : operations(memory === "observe"));
+/** Frozen acceptance pilot profiles, in the pilot runner's private engine only. They name the recipient and every tool. */
+export const codexPilotProfile = (memory: PilotMemory, subscription: boolean) =>
+  sha(
+    `agent-connector/codex-pilot/v1/${CODEX_SURFACE}/${subscription ? CODEX_SUBSCRIPTION_MODEL : CODEX_LOOPBACK_MODEL}/${[
+      ...CASE_OPERATIONS,
+      ...pilotMemory(memory),
+    ]
+      .map((o) => o.name)
+      .join(",")}/${subscription ? "chatgpt-subscription" : "generated-loopback"}`,
+  );
 
 /**
  * The subscription preflight, before any thread exists: a ChatGPT sign-in, and ordinary included usage allowed.
@@ -289,29 +304,40 @@ export interface CodexTaskHost {
   /** Owner-approved only: the subscription task may draw on purchased credits when included usage is exhausted. */
   credits?: boolean;
   observations?: boolean;
+  /** Pilot runner only: this task's frozen case packet, and the memory tools its role adds. */
+  pilot?: { packet: CasePacket; memory: PilotMemory };
   checkpoint?(stage: string): void;
 }
 
 /** Launches one Codex task per pilot run. Refused unless the host names the profile of its recipient. */
 export function createCodexTaskLauncher(host: CodexTaskHost) {
-  const observe = host.observations === true;
-  const ops = operations(observe);
+  const pilot = host.pilot;
+  const observe = pilot ? pilot.memory === "observe" : host.observations === true;
+  const ops: readonly MemoryOperation[] = pilot ? pilotMemory(pilot.memory) : operations(observe);
+  const caseOps: readonly CaseOperation[] = pilot ? CASE_OPERATIONS : [];
   const subscription = host.subscription === true;
   if (subscription === (host.modelUrl !== undefined) || (host.credits === true && !subscription)) throw refused();
-  // Genuine evidence so far covers subscription reads only.
-  if (subscription && observe) throw refused();
-  if (host.profile !== (subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe))) throw refused();
+  if (pilot && (host.observations !== undefined || host.credits === true)) throw refused();
+  // Outside the pilot, genuine evidence covers subscription reads only. Pilot capabilities come from the registry.
+  if (!pilot && subscription && observe) throw refused();
+  const expected = pilot ? codexPilotProfile(pilot.memory, subscription) : subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe);
+  if (host.profile !== expected) throw refused();
   const model = subscription ? CODEX_SUBSCRIPTION_MODEL : CODEX_LOOPBACK_MODEL;
   const recipient = subscription
     ? [`model="${CODEX_SUBSCRIPTION_MODEL}"`, 'model_reasoning_effort="low"', 'forced_login_method="chatgpt"', 'cli_auth_credentials_store="file"']
     : loopbackConfig(host.modelUrl as string);
   const config = [...recipient, ...CODEX_DISABLED_BUILTINS];
   const byName = new Map<string, MemoryOperation>(ops.map((o) => [o.name, o]));
+  const caseByName = new Map<string, CaseOperation>(caseOps.map((o) => [o.name, o]));
+  const declared = [...caseOps, ...ops];
 
   return async (task: ClaudeReadTask): Promise<string> => {
     if (task.profile !== host.profile || task.signal.aborted || Date.now() >= task.expiresAt || typeof task.prompt !== "string") throw refused();
     const { exe, build } = await qualifiedCodexExecutable(subscription ? QUALIFIED_CODEX_SUBSCRIPTION_BUILDS : QUALIFIED_CODEX_BUILDS);
-    if (!build.profiles.includes(observe ? "observe" : "read")) throw refused();
+    // The genuine pilot smoke qualifies the pilot capabilities, including subscription observations, for this build.
+    const qualifying = pilot && subscription && pilotQualifying();
+    if (!qualifying && (!build.profiles.includes(observe ? "observe" : "read") || (pilot && subscription && !build.profiles.includes("pilot"))))
+      throw refused();
     const root = await realpath(tmpdir());
     const prefix = "ac-codex-task-";
     const dir = await mkdtemp(join(root, prefix));
@@ -335,7 +361,7 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       version: build.version,
       model,
       provider: subscription ? SUBSCRIPTION_PROVIDER : LOOPBACK_PROVIDER,
-      tools: ops.map((o) => o.name),
+      tools: declared.map((o) => o.name),
     });
     const system = process.env.SystemRoot ?? "C:\\Windows";
     const child = spawn(exe, ["app-server", ...config.flatMap((c) => ["-c", c])], {
@@ -396,14 +422,22 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
         write({ id, error: { code: -32602, message: "Unavailable." } });
         return fail(error as Error);
       }
-      const op = byName.get(name) as MemoryOperation;
       const p = params as { arguments: Record<string, unknown>; callId: string };
       const current = () => bound && live();
-      host.checkpoint?.(`call:${op.operation}`);
-      const result =
-        current() && op.accepts(p.arguments)
-          ? op.run(host.store, caller, p.arguments, codexCallKey(binding, thread.turnId as string, p.callId), current)
-          : host.store.deny(op.operation, caller);
+      const caseOp = caseByName.get(name);
+      let result: unknown;
+      if (caseOp && pilot) {
+        // Case files are read-only and belong to this task alone; they need only a live binding.
+        host.checkpoint?.(`call:${caseOp.name}`);
+        result = current() && caseOp.accepts(p.arguments) ? caseOp.run(pilot.packet, p.arguments) : null;
+      } else {
+        const op = byName.get(name) as MemoryOperation;
+        host.checkpoint?.(`call:${op.operation}`);
+        result =
+          current() && op.accepts(p.arguments)
+            ? op.run(host.store, caller, p.arguments, codexCallKey(binding, thread.turnId as string, p.callId), current)
+            : host.store.deny(op.operation, caller);
+      }
       write({
         id,
         result: {
@@ -460,7 +494,7 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
           approvalPolicy: "never",
           environments: [],
           model,
-          dynamicTools: ops.map((o) => ({ name: o.name, description: o.description, inputSchema: o.inputSchema })),
+          dynamicTools: declared.map((o) => ({ name: o.name, description: o.description, inputSchema: o.inputSchema })),
         }),
       );
       bound = true;

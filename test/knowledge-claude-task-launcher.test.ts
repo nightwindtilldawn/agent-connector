@@ -2,10 +2,24 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { CLAUDE_READ_MODEL, nativeObserveTools, nativeReadTools, QUALIFIED_CLAUDE_BUILDS, readServer } from "../src/knowledge/claude-read-launch.ts";
+import {
+  CLAUDE_READ_MODEL,
+  nativeObserveTools,
+  nativePilotTools,
+  nativeReadTools,
+  QUALIFIED_CLAUDE_BUILDS,
+  readServer,
+} from "../src/knowledge/claude-read-launch.ts";
 
 const CLAUDE_READ_BUILD = QUALIFIED_CLAUDE_BUILDS.at(-1)!.version;
-import { buildQualifiedFor, ClaudeTaskProtocolRefusal, ClaudeTaskTurns, protocolRefusalLine } from "../src/knowledge/claude-task-launcher.ts";
+import {
+  buildQualifiedFor,
+  ClaudeTaskProtocolRefusal,
+  ClaudeTaskTurns,
+  claudePilotProfile,
+  createPilotClaudeTaskLauncher,
+  protocolRefusalLine,
+} from "../src/knowledge/claude-task-launcher.ts";
 import { classifyQualificationFailure } from "../src/knowledge/qualified-builds.ts";
 import { canonicalPath } from "../src/messaging/projects.ts";
 
@@ -299,4 +313,28 @@ test("observation tools need a build qualified for the observe profile; 2.1.337 
   assert.equal(buildQualifiedFor(older, nativeObserveTools), false);
   assert.equal(buildQualifiedFor(current, nativeObserveTools), true);
   assert.equal(buildQualifiedFor({ profiles: [] }, nativeReadTools), false);
+});
+
+test("case-file tools need the pilot capability on a genuine recipient; a generated rehearsal needs only the memory profile", () => {
+  const current = QUALIFIED_CLAUDE_BUILDS.at(-1)!;
+  for (const tools of Object.values(nativePilotTools)) {
+    assert.equal(buildQualifiedFor({ profiles: ["read", "observe"] }, tools), false);
+    assert.equal(buildQualifiedFor({ profiles: ["read", "observe", "pilot"] }, tools), true);
+    assert.equal(buildQualifiedFor({ profiles: ["read", "observe"] }, tools, false), true);
+  }
+  assert.equal(buildQualifiedFor({ profiles: ["read", "pilot"] }, nativePilotTools.observe), false);
+  assert.equal(buildQualifiedFor(current, nativeReadTools), true);
+});
+
+test("pilot profiles name every tool and the recipient, and the pilot launcher refuses anything outside its scope", () => {
+  const profiles = Object.values(nativePilotTools).flatMap((t) => [claudePilotProfile(t, "subscription"), claudePilotProfile(t, "loopback")]);
+  assert.equal(new Set(profiles).size, 6);
+  const host = { root: tmpdir(), dataDir: tmpdir(), profile: profiles[0], admission: {} as never, deadlineMs: 60_000 };
+  const loopback = { modelUrl: "http://127.0.0.1:4555", modelToken: "t".repeat(32) };
+  assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: [...nativePilotTools.none], loopback }), /unavailable/);
+  assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: nativeReadTools, loopback }), /unavailable/);
+  for (const deadlineMs of [999, 20 * 60 * 1000 + 1, 1.5, Number.NaN])
+    assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: nativePilotTools.none, deadlineMs, loopback }), /unavailable/);
+  // A genuine pilot launch is only for the pilot scripts, never this test runner.
+  assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: nativePilotTools.none }), /unavailable/);
 });
