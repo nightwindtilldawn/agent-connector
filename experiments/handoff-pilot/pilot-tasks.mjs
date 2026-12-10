@@ -108,11 +108,15 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false, lau
       pilot.change({ action: "withdraw-trust", launchProfile: profile, epoch: pilot.view(setup.enrollment).epoch });
     }
     const ended = Date.now();
+    // Content-free: memory calls by name, and by audited outcome, so a refused mark can be diagnosed afterwards.
+    const memoryOutcomes = {};
     if (unit)
-      for (const { action, n } of engine.db
-        .prepare("SELECT action, COUNT(*) AS n FROM audit_log WHERE subject=? AND action IN ('search','read','propose') GROUP BY action")
-        .all(unit))
-        counts[`memory_${action}`] = Number(n);
+      for (const { action, outcome: result, n } of engine.db
+        .prepare("SELECT action, outcome, COUNT(*) AS n FROM audit_log WHERE subject=? AND action IN ('search','read','propose') GROUP BY action, outcome")
+        .all(unit)) {
+        counts[`memory_${action}`] = (counts[`memory_${action}`] ?? 0) + Number(n);
+        memoryOutcomes[`${action}:${result}`] = Number(n);
+      }
     if (harness === "claude") for (const [name, n] of Object.entries(engine.caseCalls.get(unit) ?? {})) counts[name] = n;
     const billing = billed ? creditFacts(credits) : undefined;
     return {
@@ -124,6 +128,7 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false, lau
       ended,
       activeMs: ended - started,
       toolCalls: counts,
+      memoryOutcomes,
       profile,
       promptSha256: sha(prompt),
       ...(billing && { credits: billing, creditsStop: !codexCredits && billing.used !== "no" }),
