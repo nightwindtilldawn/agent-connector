@@ -88,5 +88,5 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
 - **Steps 1 and 2: done.** All four cases rehearse end to end with scripted models, 20 tasks in both directions. The safety probes pass, 11 of 11.
 - **Step 3: in progress.**
   - Claude 2.1.341 passed its genuine smoke and lists `pilot`.
-  - The Codex smoke waits for the included ChatGPT usage to reset, because the owner's approval excludes paid usage.
-  - Review comes next.
+  - Codex 0.174.0-alpha.17 passed its genuine smoke on owner-approved credits. Its subscription entry lists `observe` and `pilot`; outside the pilot, the launcher still refuses subscription observations.
+  - Review runs alongside the measured pilot, at the owner's direction.

@@ -231,10 +231,11 @@ test("profiles pin the Codex surface and tools, and the launcher accepts only it
 test("the subscription recipient has its own profile and needs exactly one recipient", () => {
   const store = {} as ClaudeTaskReads;
   assert.notEqual(CODEX_SUBSCRIPTION_READ_PROFILE, CODEX_LOOPBACK_READ_PROFILE);
-  // The subscription registry is separate and lists only what genuine evidence exercised: reads.
+  // The subscription registry is separate and lists only what genuine evidence exercised: reads, and the pilot's
+  // observations. Outside the pilot, subscription observations stay refused below.
   assert.deepEqual(
     QUALIFIED_CODEX_SUBSCRIPTION_BUILDS.map((b) => [b.version, b.profiles]),
-    [[version, ["read"]]],
+    [[version, ["read", "observe", "pilot"]]],
   );
   assert.throws(() => createCodexTaskLauncher({ store, profile: codexSubscriptionProfile(true), subscription: true, observations: true }), /unavailable/);
   assert.equal(typeof createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE, subscription: true }), "function");
