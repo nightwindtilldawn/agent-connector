@@ -110,17 +110,17 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 - **Codex.** Option 1: a Connector-launched app-server adapter. It reuses the existing memory, authorization, accounting and audit, and keeps the core provider-independent. Its generated qualification passed. [Codex app-server adapter](stage-8a-codex-app-server.md)
 - **Next.** The D4 two-harness handoff, then the frozen acceptance pilot.
 
-**Resume here (10 December).**
+**D4 handoff, 10 December.** PR #104 delivers the Connector-launched Codex adapter and the D4 handoff.
+- A genuine Claude task filed an unverified observation on generated records.
+- A genuine Codex task on the owner's ChatGPT plan then retrieved it with its source and repeated its id.
+- The withheld record was not disclosed, and both units were revoked. [Result](../experiments/d4-handoff/results/2026-12-10-genuine.json)
+- The owner approved purchased Codex credits for that run, because included usage was exhausted.
+- Real-data Codex access remains unapproved.
 
-- **Done.** PR #102 is merged (Claude 2.1.341, build registry, observe profile). The deployment marker now names the observe profile. The owner restarts the app and trusts it.
-- **Open: the Codex PR** (`claude/codex-adapter`). It holds the app-server adapter, shared memory operations, observations returned with source reads, the D4 rehearsal and the ChatGPT subscription recipient.
-  1. Regenerate the Codex evidence from a clean commit with `compat-qualify.mjs --codex --recheck --record`. Rerun the generated D4 check.
-  2. Once the owner has signed in to the dedicated Codex home once, run `experiments/d4-handoff/handoff-check.mjs --claude-subscription --codex-subscription`. The home is `%LOCALAPPDATA%\AgentConnectorQualification\CodexSubscription`.
-  3. Record the genuine D4 result, then request one Codex review.
-- **Then the frozen acceptance pilot.**
-  - The case archives are in the owner's untracked `reports/8A-review-2026-12-03/cases`; their digests match.
-  - The protocol is on the unmerged branch `codex/expansion-docs`.
-  - It needs isolated receivers, independent preparers and an independent scorer. Bring the owner a practical plan before running it.
+**Next: the frozen acceptance pilot.**
+- The case archives are in the owner's untracked `reports/8A-review-2026-12-03/cases`; their digests match.
+- The protocol is on the unmerged branch `codex/expansion-docs`.
+- It needs isolated receivers, independent preparers and an independent scorer. Bring the owner a practical plan before running it.
 
 ## Stage 9: AI Coop
 

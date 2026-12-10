@@ -1,0 +1,35 @@
+{
+  "checked": "2026-12-10",
+  "revision": "09f2b598a52aafcac04e8d2e7d0f74b1a762e81f",
+  "dirty": false,
+  "command": "handoff-check.mjs --claude-subscription --codex-subscription --codex-credits",
+  "claudeBuild": "2.1.341",
+  "codexBuild": "0.174.0-alpha.17",
+  "codexModel": "gpt-6.2-sol",
+  "ownerApproval": "Codex purchased credits approved by the owner for this run, 10 December 2026",
+  "generatedOnly": true,
+  "proposer": {
+    "harness": "claude",
+    "provider": "first-party personal subscription",
+    "debits": 2,
+    "audit": [
+      "search:admitted",
+      "read:admitted",
+      "propose:candidate"
+    ]
+  },
+  "receiver": {
+    "harness": "codex",
+    "provider": "ChatGPT subscription (dedicated sign-in, credits allowed)",
+    "debits": 2,
+    "audit": [
+      "search:admitted",
+      "read:admitted"
+    ],
+    "observationReceived": {
+      "delivery": "candidate id repeated by the model"
+    }
+  },
+  "withheldRecordDisclosed": false,
+  "unitsRevoked": 2
+}
