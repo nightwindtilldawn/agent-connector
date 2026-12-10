@@ -187,7 +187,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
   return {
     id: "codex",
     name: "Codex",
-    tools: ["whoami", "list_sessions", "send_message", "get_replies"],
+    tools: ["whoami", "list_sessions", "send_message", "get_replies", "publish_plan"],
     identity: codexIdentity(db, deps),
     sessions: codexSessions(db, deps),
     delivery: codexDelivery(db, deps),

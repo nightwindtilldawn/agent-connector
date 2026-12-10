@@ -24,6 +24,11 @@ export interface AgentTool {
   description: string;
   /** JSON Schema for the arguments. */
   inputSchema: Record<string, unknown>;
+  /**
+   * One sentence on when to use the tool, for the relay's MCP server instructions. Clients load tools on demand
+   * and show only these instructions up front, so a tool agents should reach for unprompted needs one.
+   */
+  guidance?: string;
   /** The least trust a caller needs (§7.1). */
   requiredTrust: TrustLevel;
   run(call: ToolCall): Promise<unknown>;
@@ -44,6 +49,15 @@ export class AgentTools {
 
   list(): Array<Pick<AgentTool, "name" | "description" | "inputSchema">> {
     return [...this.byName.values()].map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+  }
+
+  /** The guidance of the named tools, as one text, or undefined when none has any. */
+  instructions(names: string[]): string | undefined {
+    const text = names
+      .map((name) => this.byName.get(name)?.guidance)
+      .filter(Boolean)
+      .join(" ");
+    return text || undefined;
   }
 }
 
