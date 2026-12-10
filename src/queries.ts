@@ -1,6 +1,7 @@
 // What the workbench asks of the ledger.
 import { readText } from "./files.ts";
-import type { RunPlan } from "./run-plan.ts";
+import { PlanReader, type PlanAdapter, type PlanView } from "./run-plan.ts";
+import { planReports } from "./plan-reports.ts";
 import { openIn } from "./open-app.ts";
 import type { Integrations } from "./messaging/integration.ts";
 import type { Db } from "./db.ts";
@@ -135,7 +136,12 @@ export function conversation(db: Db, engine: Engine, key: string, limit = 300): 
   return conversationView(db, engine, key, limit, false)?.items ?? null;
 }
 
-/** Read the native records once for the transcript and its optional session/run projection. */
+const NO_PLAN: PlanView = { plan: null, previous: null, run: null };
+
+/**
+ * Read the native records once for the transcript and its optional session/run projection. `supported`: the
+ * agent's own planning records are read, or the session has published a plan through Agent Connector.
+ */
 export function conversationView(
   db: Db,
   engine: Engine,
@@ -143,24 +149,28 @@ export function conversationView(
   limit: number,
   withPlan: boolean,
   source?: string | null,
-): { items: ConversationItem[]; plan: RunPlan | null; supported: boolean } | null {
+): ({ items: ConversationItem[]; supported: boolean } & PlanView) | null {
   if (key.startsWith("antigravity:") || key.startsWith("grok-bot:")) {
     const items = key.startsWith("antigravity:")
       ? antigravityConversation(key.slice("antigravity:".length), limit)
       : grokBotConversation(key.slice("grok-bot:".length))?.slice(-limit);
-    return items ? { items, plan: null, supported: false } : null;
+    return items ? { items, ...NO_PLAN, supported: false } : null;
   }
   const row = db.prepare("SELECT agent, file FROM sessions WHERE key = ?").get(key) as any;
   if (!row?.file) return null;
   const agent = engine.agent(row.agent);
-  if (!agent?.items) return { items: [], plan: null, supported: false };
-  const reader = withPlan ? agent.planReader?.(key.slice(row.agent.length + 1)) : undefined;
+  if (!agent?.items) return { items: [], ...NO_PLAN, supported: false };
+  const native = withPlan ? agent.planReader?.(key.slice(row.agent.length + 1)) : undefined;
+  const published = withPlan ? planReports(db, key) : [];
+  // Without native planning records, published plans still have a reader: they belong to the session.
+  const reader: PlanAdapter | undefined = native ?? (published.length ? { plan: new PlanReader(), read() {} } : undefined);
+  reader?.plan.publish(published);
   let text: string;
   try {
     text = readText(row.file).toString("utf8");
   } catch (error) {
     if (withPlan) throw error;
-    return { items: [], plan: null, supported: !!reader };
+    return { items: [], ...NO_PLAN, supported: !!reader };
   }
   const items: ConversationItem[] = [];
   let offset = 0;
@@ -180,8 +190,7 @@ export function conversationView(
   const anchor = source ? joined.findIndex((item) => item.id === source) : -1;
   const start = Math.max(0, anchor - 20);
   const window = source ? joined.slice(start, start + Math.min(300, limit)) : joined.slice(-limit);
-  const plan = reader?.plan.run;
-  return { items: window, plan: plan?.revisions.length ? plan : null, supported: !!reader };
+  return { items: window, ...(reader?.plan.view() ?? NO_PLAN), supported: !!reader };
 }
 
 /**

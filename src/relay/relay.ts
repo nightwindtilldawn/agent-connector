@@ -52,6 +52,11 @@ const MAX_GRANTS = MAX_PRESENTED_GRANTS;
 /** The longest a bind waits out "too many bindings" before reporting it (Retry-After, with jitter). */
 const BIND_WAIT_MS = 10_000;
 
+/** How long the relay waits at start for the engine's instructions (twice, with the retry). */
+const STARTUP_READ_MS = 1500;
+/** The longest instructions the relay passes on. */
+const MAX_INSTRUCTIONS = 1000;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Talks to the engine for one relay. Exported for tests (an engine on any address, any environment). */
@@ -89,7 +94,11 @@ export class RelayClient {
     return { integration: this.options.client, relayId: this.relayId, envSessionId, meta };
   }
 
-  private async request(path: string, init: { method: string; body?: unknown; grants?: boolean }, retried = false): Promise<{ status: number; body: any }> {
+  private async request(
+    path: string,
+    init: { method: string; body?: unknown; grants?: boolean; timeoutMs?: number },
+    retried = false,
+  ): Promise<{ status: number; body: any }> {
     let engine: Engine;
     try {
       engine = this.locate(retried);
@@ -106,7 +115,7 @@ export class RelayClient {
           ...(init.grants ? { "x-agent-grants": [...this.grants.values()].reverse().join(",") } : {}),
         },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(init.timeoutMs ?? 60_000),
       });
       const body = await res.json().catch(() => ({}));
       // A restarted engine has a new key or address: look again once.
@@ -121,6 +130,16 @@ export class RelayClient {
   async listTools(): Promise<Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>> {
     const r = await this.request("/api/v1/agent/tools", { method: "GET" });
     return r.status === 200 && Array.isArray(r.body?.tools) ? r.body.tools : [];
+  }
+
+  /**
+   * The engine's MCP server instructions for this client's tools. Read once, before the client connects (MCP sends
+   * them only at initialization), and briefly: without an engine the relay starts without them.
+   */
+  async instructions(): Promise<string | undefined> {
+    const r = await this.request("/api/v1/agent/tools", { method: "GET", timeoutMs: STARTUP_READ_MS });
+    const text = r.status === 200 ? r.body?.instructions : undefined;
+    return typeof text === "string" && text.length <= MAX_INSTRUCTIONS ? text : undefined;
   }
 
   /**
@@ -170,8 +189,12 @@ export class RelayClient {
   }
 }
 
-export function relayServer(client: RelayClient, context: (meta: Record<string, unknown> | undefined) => Record<string, unknown> | undefined = (meta) => meta) {
-  const server = new Server({ name: "agent-connector", version: "0.1.0" }, { capabilities: { tools: {} } });
+export function relayServer(
+  client: RelayClient,
+  context: (meta: Record<string, unknown> | undefined) => Record<string, unknown> | undefined = (meta) => meta,
+  instructions?: string,
+) {
+  const server = new Server({ name: "agent-connector", version: "0.1.0" }, { capabilities: { tools: {} }, ...(instructions && { instructions }) });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: (await client.listTools()) as any,
   }));
@@ -188,7 +211,8 @@ export async function runRelay(options: RelayOptions) {
   if (options.client === "claude-memory" && ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some((key) => !!process.env[key])) {
     throw Error("The private memory relay cannot start with provider credentials.");
   }
-  await relayServer(new RelayClient(options)).connect(new StdioServerTransport());
+  const client = new RelayClient(options);
+  await relayServer(client, undefined, await client.instructions()).connect(new StdioServerTransport());
 }
 
 if (import.meta.main) {

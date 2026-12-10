@@ -15,7 +15,7 @@ import {
 } from "./api.ts";
 import { LimitsPanel } from "./Limits.tsx";
 import { RunInspector } from "./RunPlan.tsx";
-import type { RunPlan } from "../../src/run-plan.ts";
+import type { PlanView } from "../../src/run-plan.ts";
 import { ConversationPane } from "./ConversationPane.tsx";
 import { RequestCard } from "./RequestCard.tsx";
 import { HeldMessageCard } from "./HeldMessageCard.tsx";
@@ -113,10 +113,12 @@ export function App() {
     };
   }, [selected, unseen]);
   /** The loaded conversation, with the session it belongs to (never shown for another). */
-  const [conv, setConv] = useState<{ key: string | null; items: ConversationItem[]; plan: RunPlan | null; supported: boolean }>({
+  const [conv, setConv] = useState<{ key: string | null; items: ConversationItem[]; supported: boolean } & PlanView>({
     key: null,
     items: [],
     plan: null,
+    previous: null,
+    run: null,
     supported: false,
   });
   const [sourceJump, setSourceJump] = useState<{ key: string; run: string; id: string } | null>(null);
@@ -217,7 +219,9 @@ export function App() {
   const linked = lookup?.key === selected ? lookup : null;
   const current = listed ?? linked?.session;
   const currentKey = current?.key;
-  const jump = sourceJump && sourceJump.key === currentKey && sourceJump.run === conv.plan?.id ? sourceJump : null;
+  // The plan on show: the latest run's, or an earlier run's when the latest reported none.
+  const shownPlan = conv.plan ?? conv.previous;
+  const jump = sourceJump && sourceJump.key === currentKey && sourceJump.run === shownPlan?.id ? sourceJump : null;
   useEffect(() => {
     if (!currentKey) return;
     return watchQuery(
@@ -379,11 +383,11 @@ export function App() {
               tab={inspectorTab}
               setTab={setInspectorTab}
               supported={conv.supported}
-              plan={conv.key === current.key ? conv.plan : null}
+              view={conv.key === current.key ? conv : null}
               loading={conv.key !== current.key}
               failed={planError === current.key}
               onSource={(id) => {
-                if (conv.plan) setSourceJump({ key: current.key, run: conv.plan.id, id });
+                if (shownPlan) setSourceJump({ key: current.key, run: shownPlan.id, id });
               }}
             >
               <LimitsPanel quotas={quotas} onChange={setQuotas} />

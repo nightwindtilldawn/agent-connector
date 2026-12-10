@@ -59,21 +59,31 @@ function stringify(value: unknown): string {
   return value == null ? "" : JSON.stringify(value, null, 1);
 }
 
+/** TaskCreate's own acknowledgement, the only record of the new task's id when results arrive batched. */
+const TASK_CREATED = /^Task #([\w-]{1,40}) created successfully/;
+
 /** Task tools can target a shared list. Only apply updates to tasks observed in this run. */
 function claudePlans(sessionId: string): PlanAdapter {
   const plan = new PlanReader();
-  const calls = new Map<string, { name: string; input: any; source: string }>();
+  const calls = new Map<string, { name: string; input: any; source: string; at?: number }>();
   return {
     plan,
     read(v, offset) {
-      if (v.sessionId !== sessionId || v.isSidechain || requestCopy(v) || v.isCompactSummary || (v.isMeta && v.origin?.kind !== "peer")) return;
+      const at = toMs(v.timestamp);
+      plan.advance(at);
+      if (v.sessionId !== sessionId || v.isSidechain || requestCopy(v) || v.isCompactSummary) return;
       const id = v.uuid ?? "o" + offset;
-      if (v.type === "user" && claudePrompt(v) && !interrupted(v)) {
-        plan.start(id, promptWords(v));
+      // A background task's result is a turn Claude Code starts itself to continue the same work, whether or not
+      // the record is marked as metadata.
+      if (v.type === "user" && v.origin?.kind === "task-notification" && plan.run && !interrupted(v)) plan.resume();
+      else if (v.isMeta && v.origin?.kind !== "peer") return;
+      else if (v.type === "user" && claudePrompt(v) && !interrupted(v)) {
+        plan.start(id, promptWords(v), at);
         if (plan.run) plan.run.peerObjective = v.origin?.kind === "peer";
         calls.clear();
       }
-      if ((v.type === "system" && v.subtype === "turn_duration") || (v.type === "user" && interrupted(v))) plan.active = false;
+      if (v.type === "system" && v.subtype === "turn_duration") plan.end("ended");
+      if (v.type === "user" && interrupted(v)) plan.end("interrupted");
       const content = v.message?.content;
       if (!plan.active || !Array.isArray(content)) return;
       for (const [index, part] of content.entries()) {
@@ -83,25 +93,31 @@ function claudePlans(sessionId: string): PlanAdapter {
           typeof part.id === "string" &&
           ["TaskCreate", "TaskUpdate", "TodoWrite"].includes(part.name)
         ) {
-          calls.set(part.id, { name: part.name, input: part.input, source: id + ":" + index });
+          calls.set(part.id, { name: part.name, input: part.input, source: id + ":" + index, at });
         }
         if (v.type !== "user" || part?.type !== "tool_result") continue;
         const call = calls.get(part.tool_use_id);
         calls.delete(part.tool_use_id);
         if (!call || part.is_error || !call.input) continue;
         const { name, input, source } = call;
+        const report = { via: name, at: at ?? call.at };
         // The envelope's structured result belongs to a single tool result.
         const result = content.filter((p: any) => p?.type === "tool_result").length === 1 ? v.toolUseResult : undefined;
         if (name === "TodoWrite") {
           const rows = planInputs(result?.newTodos ?? input.todos, "content");
-          if (rows) plan.snapshot(source, rows);
+          if (rows) plan.snapshot(source, rows, report);
         } else if (name === "TaskCreate") {
-          const task = result?.task;
+          const created = result ? undefined : TASK_CREATED.exec(firstText(part.content) ?? "");
+          const task = result?.task ?? (created && { id: created[1], subject: input.subject, description: input.description });
           if (typeof task?.id !== "string" || typeof task.subject !== "string" || !task.subject.trim() || plan.steps.some((s) => s.id === task.id)) continue;
-          plan.revise(source, [
-            ...plan.steps,
-            { id: task.id, text: task.subject, description: typeof task.description === "string" ? task.description : undefined, status: "pending", source },
-          ]);
+          plan.revise(
+            source,
+            [
+              ...plan.steps,
+              { id: task.id, text: task.subject, description: typeof task.description === "string" ? task.description : undefined, status: "pending", source },
+            ],
+            report,
+          );
         } else if (result?.success === true && result.taskId === input.taskId) {
           const old = plan.steps.find((s) => s.id === result.taskId);
           if (!old || !Array.isArray(result.updatedFields)) continue;
@@ -111,6 +127,7 @@ function claudePlans(sessionId: string): PlanAdapter {
             plan.revise(
               source,
               plan.steps.filter((s) => s !== old),
+              report,
             );
             continue;
           }
@@ -121,6 +138,7 @@ function claudePlans(sessionId: string): PlanAdapter {
             plan.revise(
               source,
               plan.steps.map((s) => (s === old ? { ...s, text, description, status, source } : s)),
+              report,
             );
         }
       }
