@@ -2,7 +2,7 @@
   "version": "2.1.341",
   "sha256": "80d2f1b12bd1934b9f288bed736e910388289075671e373a6dbfd6ae5aa1c806",
   "checked": "2026-12-10",
-  "revision": "e954556561a3ae41ed63db2c818cdb564d9cedd5",
+  "revision": "4a22ce3a9351785d04f5200a0b75583971a242a9",
   "dirty": false,
   "genuine": true,
   "verdict": "compatible",
@@ -11,7 +11,7 @@
       "name": "workbench read",
       "command": "workbench-read-check.mjs",
       "ok": true,
-      "ms": 6963,
+      "ms": 5801,
       "summary": {
         "defaultAvailable": false,
         "flaggedAvailable": true,
@@ -35,7 +35,7 @@
       "name": "workbench observation",
       "command": "workbench-read-check.mjs observe",
       "ok": true,
-      "ms": 8171,
+      "ms": 7091,
       "summary": {
         "defaultAvailable": false,
         "flaggedAvailable": true,
@@ -55,6 +55,7 @@
         "provider": "generated loopback",
         "observation": {
           "receipt": "candidate",
+          "receiptDelivery": "tool result recorded by the scripted model",
           "ownerVisible": true,
           "contentFreeAudit": true
         }
@@ -64,10 +65,10 @@
       "name": "workbench shutdown",
       "command": "workbench-shutdown-check.mjs",
       "ok": true,
-      "ms": 19702,
+      "ms": 15975,
       "summary": {
         "method": "sigterm-callback",
-        "shutdownMs": 32,
+        "shutdownMs": 27,
         "previousDebits": 1,
         "previousRevoked": true,
         "restartDebits": 2,
@@ -80,7 +81,7 @@
       "name": "owner task",
       "command": "native-owner-task-check.mjs",
       "ok": true,
-      "ms": 12276,
+      "ms": 10703,
       "summary": {
         "generatedOnly": true,
         "provider": "scripted loopback",
@@ -129,7 +130,7 @@
       "name": "owner stop",
       "command": "native-owner-task-check.mjs --loopback-owner-stop",
       "ok": true,
-      "ms": 6224,
+      "ms": 5238,
       "summary": {
         "generatedOnly": true,
         "provider": "scripted loopback",
@@ -162,7 +163,7 @@
       "name": "owner expiry",
       "command": "native-owner-task-check.mjs --loopback-owner-expiry",
       "ok": true,
-      "ms": 128878,
+      "ms": 128864,
       "summary": {
         "generatedOnly": true,
         "provider": "scripted loopback",
@@ -175,7 +176,7 @@
             "boundary": "expiry",
             "nullSourceResult": true,
             "nativeDeadlineMs": 120000,
-            "observedAgeMs": 120018,
+            "observedAgeMs": 120006,
             "forcedDrain": true,
             "ownerStatus": 409,
             "modelRequests": 4,
@@ -198,7 +199,7 @@
       "name": "admission and negative controls",
       "command": "rollout-admission-check.mjs --subscription-profile",
       "ok": true,
-      "ms": 13817,
+      "ms": 13118,
       "summary": {
         "subscriptionFlags": true,
         "modelInputBytes": 10238,
@@ -240,14 +241,14 @@
       "name": "subscription preflight",
       "command": "subscription-smoke.mjs --preflight",
       "ok": true,
-      "ms": 1137,
+      "ms": 1510,
       "summary": "Subscription, policy and enabled builtin preflight passed. No model prompt was submitted."
     },
     {
       "name": "subscription smoke",
       "command": "subscription-smoke.mjs --run-subscription-smoke",
       "ok": true,
-      "ms": 13120,
+      "ms": 13152,
       "summary": {
         "provider": "first-party personal subscription",
         "nativeInitMatched": true,
@@ -260,7 +261,7 @@
       "name": "subscription owner task",
       "command": "native-owner-task-check.mjs --run-subscription-owner-task",
       "ok": true,
-      "ms": 11850,
+      "ms": 11344,
       "summary": {
         "generatedOnly": true,
         "provider": "dedicated personal subscription",
@@ -289,7 +290,7 @@
       "name": "subscription owner stop",
       "command": "native-owner-task-check.mjs --run-subscription-owner-stop",
       "ok": true,
-      "ms": 12220,
+      "ms": 12692,
       "summary": {
         "generatedOnly": true,
         "provider": "dedicated personal subscription",
@@ -320,7 +321,7 @@
       "name": "subscription owner expiry",
       "command": "native-owner-task-check.mjs --run-subscription-owner-expiry",
       "ok": true,
-      "ms": 95002,
+      "ms": 92611,
       "summary": {
         "generatedOnly": true,
         "provider": "dedicated personal subscription",
@@ -332,7 +333,7 @@
             "boundary": "expiry",
             "nullSourceResult": true,
             "nativeDeadlineMs": 90000,
-            "observedAgeMs": 90019,
+            "observedAgeMs": 90009,
             "forcedDrain": false,
             "ownerStatus": 409,
             "effectChecks": [
@@ -354,7 +355,7 @@
       "name": "subscription observation",
       "command": "workbench-read-check.mjs --run-subscription-observe",
       "ok": true,
-      "ms": 14297,
+      "ms": 15317,
       "summary": {
         "defaultAvailable": false,
         "flaggedAvailable": true,
@@ -374,6 +375,7 @@
         "provider": "first-party personal subscription",
         "observation": {
           "receipt": "candidate",
+          "receiptDelivery": "candidate id repeated by the model",
           "ownerVisible": true,
           "contentFreeAudit": true
         }
