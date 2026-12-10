@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,13 +9,17 @@ import {
   CODEX_LOOPBACK_OBSERVE_PROFILE,
   CODEX_LOOPBACK_READ_PROFILE,
   CODEX_SUBSCRIPTION_READ_PROFILE,
+  codexSubscriptionProfile,
   CodexTaskProtocolRefusal,
   CodexTaskThread,
   codexCallKey,
   codexSubscriptionRefusal,
   createCodexTaskLauncher,
   QUALIFIED_CODEX_BUILDS,
+  QUALIFIED_CODEX_SUBSCRIPTION_BUILDS,
+  releaseCodexTask,
 } from "../src/knowledge/codex-task-launcher.ts";
+import { ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
 import type { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
 
 const windows = { skip: process.platform !== "win32" };
@@ -141,6 +145,45 @@ test("any other item type, a foreign turn, an error or a failed turn ends the ta
   assert.throws(() => running().notification("turn/completed", { threadId, turn: { id: turnId, status: "completed", items: [] } }), refusal("no-answer"));
 });
 
+test("effect-bearing notifications must name the bound thread, and the final item list is checked too", windows, () => {
+  const answer = { type: "agentMessage", text: "final" };
+  const completed = (items: unknown[], extra: Record<string, unknown> = { threadId }) => ({ ...extra, turn: { id: turnId, status: "completed", items } });
+  assert.throws(() => running().notification("turn/completed", completed([answer], {})), refusal("foreign-thread"));
+  assert.throws(() => running().notification("item/started", { turnId, item: answer }), refusal("foreign-thread"));
+  assert.throws(() => running().notification("turn/started", { turn: { id: turnId } }), refusal("foreign-thread"));
+  assert.throws(() => running().notification("item/completed", undefined), refusal("foreign-thread"));
+  // An item never announced in a notification still ends the task when it appears in the final list.
+  assert.throws(() => running().notification("turn/completed", completed([{ type: "commandExecution" }, answer])), refusal("item-type"));
+  assert.throws(() => running().notification("turn/completed", completed([{ type: "somethingNew" }, answer])), refusal("item-type"));
+  assert.throws(
+    () => running().notification("turn/completed", completed([{ type: "dynamicToolCall", namespace: null, tool: "memory_propose" }, answer])),
+    refusal("item-tool"),
+  );
+  assert.throws(() => running().notification("turn/completed", completed([null, answer])), refusal("item-type"));
+});
+
+test("teardown removes the scratch only once the whole tree is confirmed stopped", windows, async () => {
+  const root = scratch;
+  const prefix = "ac-codex-task-";
+  const made = () => mkdtempSync(join(root, prefix));
+  const exited = Promise.resolve();
+  const ok = made();
+  await releaseCodexTask({ pid: 1, closed: exited, dir: ok, root, prefix, stop: async () => true });
+  assert.equal(existsSync(ok), false);
+  // A failed or unconfirmed stop keeps the scratch and fails teardown, so no answer is released.
+  for (const stop of [async () => false]) {
+    const kept = made();
+    await assert.rejects(releaseCodexTask({ pid: 1, closed: exited, dir: kept, root, prefix, stop }), ClaudeTaskTeardownError);
+    assert.equal(existsSync(kept), true);
+  }
+  const noPid = made();
+  await assert.rejects(releaseCodexTask({ pid: undefined, closed: exited, dir: noPid, root, prefix, stop: async () => true }), ClaudeTaskTeardownError);
+  assert.equal(existsSync(noPid), true);
+  const foreign = mkdtempSync(join(root, "other-"));
+  await assert.rejects(releaseCodexTask({ pid: 1, closed: exited, dir: foreign, root, prefix, stop: async () => true }), ClaudeTaskTeardownError);
+  assert.equal(existsSync(foreign), true);
+});
+
 test("call keys are stable per binding, turn and call, in the store's UUID form", () => {
   const binding = randomUUID();
   const key = codexCallKey(binding, turnId, "call_1");
@@ -169,6 +212,12 @@ test("profiles pin the Codex surface and tools, and the launcher accepts only it
 test("the subscription recipient has its own profile and needs exactly one recipient", () => {
   const store = {} as ClaudeTaskReads;
   assert.notEqual(CODEX_SUBSCRIPTION_READ_PROFILE, CODEX_LOOPBACK_READ_PROFILE);
+  // The subscription registry is separate and lists only what genuine evidence exercised: reads.
+  assert.deepEqual(
+    QUALIFIED_CODEX_SUBSCRIPTION_BUILDS.map((b) => [b.version, b.profiles]),
+    [[version, ["read"]]],
+  );
+  assert.throws(() => createCodexTaskLauncher({ store, profile: codexSubscriptionProfile(true), subscription: true, observations: true }), /unavailable/);
   assert.equal(typeof createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE, subscription: true }), "function");
   assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, subscription: true }), /unavailable/);
   assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE }), /unavailable/);
@@ -212,4 +261,12 @@ test("the subscription preflight requires a ChatGPT sign-in and ordinary include
   assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(false), true), "limit-ordinary-usage");
   assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(true, { spendControlReached: true }), true), "limit-reached");
   assert.equal(codexSubscriptionRefusal({ account: { type: "apiKey" } }, withCredits(true), true), "account-chatgpt");
+  // Missing or malformed fields refuse rather than count as unrestricted.
+  const unknownSpend = withCredits(true);
+  delete (unknownSpend.rateLimitsByLimitId.codex as Record<string, unknown>).spendControlReached;
+  assert.equal(codexSubscriptionRefusal(chatgpt, unknownSpend, true), "limit-ordinary-usage");
+  assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(true, { spendControlReached: null }), true), "limit-ordinary-usage");
+  assert.equal(codexSubscriptionRefusal(chatgpt, withCredits(true, { credits: null }), true), "limit-ordinary-usage");
+  const { rateLimitReachedType: _, ...unreported } = snapshot;
+  assert.equal(codexSubscriptionRefusal(chatgpt, { ...ok, rateLimitsByLimitId: { codex: unreported } }), "limit-reached");
 });

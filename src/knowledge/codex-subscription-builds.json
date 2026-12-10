@@ -1,0 +1,9 @@
+[
+  {
+    "version": "0.174.0-alpha.17",
+    "sha256": "c1ef067ded4f73a84d01bef762949b2003e0d69a12d08397b362b343c199d20a",
+    "qualified": "2026-12-10",
+    "evidence": "experiments/d4-handoff/results/2026-12-10-genuine.json",
+    "profiles": ["read"]
+  }
+]

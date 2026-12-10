@@ -1,6 +1,6 @@
 # Stage 8A · Codex app-server adapter
 
-On 10 December the owner chose option 1 from the [Codex thread binding](stage-8a-codex-thread-binding.md#installed-interface-and-next-candidate) evaluation: a Connector-launched app-server adapter. It reuses the existing memory, authorization, accounting and audit, and the core memory system stays provider-independent. This step qualifies the adapter with generated data and a scripted model. A genuine Codex recipient, harness choice in the workbench and the D4 handoff come next.
+On 10 December the owner chose option 1 from the [Codex thread binding](stage-8a-codex-thread-binding.md#installed-interface-and-next-candidate) evaluation: a Connector-launched app-server adapter. It reuses the existing memory, authorization, accounting and audit, and the core memory system stays provider-independent. This step qualifies the adapter with generated data and a scripted model, adds a genuine recipient on the owner's ChatGPT plan, and completes the D4 handoff on generated records. Harness choice in the workbench and any deployment are separate steps.
 
 ## Shared memory operations
 
@@ -66,6 +66,11 @@ Codex updates follow the same [compatibility qualification](claude-compatibility
 
 `createCodexTaskLauncher({ subscription: true })` runs the task on the owner's ChatGPT plan. It has its own profile, `CODEX_SUBSCRIPTION_READ_PROFILE`, which pins model `gpt-6.2-sol`.
 
+- **Builds.** The subscription recipient has its own registry, `codex-subscription-builds.json`.
+  - A build enters it only with genuine evidence, and only for the capabilities that evidence exercised. Today that is reads only, from the genuine D4.
+  - A build that passed only the generated qualification can't run the subscription recipient.
+  - A subscription observe launcher is refused.
+
 - **Home.** The dedicated home is `%LOCALAPPDATA%\AgentConnectorQualification\CodexSubscription`. The owner signs in to it once with `codex login` and file credentials. The engine never reads or copies the login files.
   - A `config.toml` or `AGENTS.md` there refuses the task, because the surface comes only from the launcher's overrides.
   - Workspace, temp and profile folders stay disposable.
@@ -73,11 +78,19 @@ Codex updates follow the same [compatibility qualification](claude-compatibility
   - `account/read` to report a ChatGPT account;
   - `account/rateLimits/read` to report ordinary included usage as allowed, with no reached limit or spend control.
   - Anything else refuses the task, so by default it never draws on credits beyond the plan. A `limit-…` refusal reflects the plan, not the build.
-  - With `credits: true`, which needs the owner's approval for the run, a task may instead draw on the plan's purchased credits once included usage is exhausted. It still requires credits to remain, and it stops at the plan's spend control.
+  - With `credits: true`, which needs the owner's approval for the run, a task may instead draw on the plan's purchased credits once included usage is exhausted. Credits must remain, and spend control must be reported explicitly as not reached. Missing or malformed fields refuse.
+  - The preflight is a snapshot before the turn, not a cap inside it. A short task that starts within included usage could cross into credits if the plan runs out mid-turn. The app-server offers no option that forbids that.
 - **Turn.** The thread uses the same disabled builtins, read-only sandbox, `never` approvals and checks as the generated profile, with provider `openai` and low reasoning effort.
+- **Teardown.** The task's process tree must be confirmed stopped before its scratch folder is removed. The kill and the exit confirmation share one deadline. Otherwise the scratch is kept, teardown fails, the answer isn't released and the pilot refuses further tasks.
+
+## D4 handoff
+
+`experiments/d4-handoff/handoff-check.mjs` hands an observation from a Claude task to a Codex task on one ledger, with generated records only.
+- In the genuine run, Claude 2.1.341 on the dedicated subscription filed an unverified observation.
+- Codex `gpt-6.2-sol` on the owner's ChatGPT plan then retrieved it with its source and repeated its id. The owner approved purchased credits for that run.
+- The withheld record was not disclosed, and both units were revoked. [Result](../experiments/d4-handoff/results/2026-12-10-genuine.json)
 
 ## Next
 
-- **Genuine D4.** Run `experiments/d4-handoff/handoff-check.mjs --claude-subscription --codex-subscription` on generated records once the owner has signed in.
 - **Workbench.** Let the owner choose the harness for a task, with trust per harness profile.
-- Real-data Codex access is not approved. It needs separate owner approval.
+- **Deployment.** Real-data Codex access is not approved. It needs separate owner approval and its own qualification.

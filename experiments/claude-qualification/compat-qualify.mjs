@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { codexExecutable } from "../../src/agents/codex-hook-review.ts";
 import { installedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
 import { classifyQualificationFailure, fileSha256, parseQualifiedBuilds } from "../../src/knowledge/qualified-builds.ts";
-import { stopTree } from "./stop-tree.mjs";
+import { stopTree } from "../../src/knowledge/process-tree.ts";
 
 const flags = new Set(process.argv.slice(2));
 const known = ["--genuine", "--recheck", "--record", "--codex"];

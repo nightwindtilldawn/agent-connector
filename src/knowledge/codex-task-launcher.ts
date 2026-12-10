@@ -6,17 +6,17 @@
 // declared as dynamic tools. Codex delivers each call to the engine as an `item/tool/call` request on those pipes.
 // The task's unit is bound to this process, this thread and the current turn. A call naming anything else ends
 // the task. The shared store applies grants, accounting, limits and audit exactly as it does for Claude.
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { setTimeout as delay } from "node:timers/promises";
 import { codexExecutable } from "../agents/codex-hook-review.ts";
 import { canonicalPath } from "../messaging/projects.ts";
 import { type ClaudeReadTask, ClaudeTaskTeardownError } from "./claude-read-pilot.ts";
 import { MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS, type MemoryOperation } from "./memory-operations.ts";
+import { stopTree } from "./process-tree.ts";
 import { fileSha256, loadQualifiedBuilds, type QualifiedBuild } from "./qualified-builds.ts";
 import type { ClaudeTaskReads } from "./task-reads.ts";
 
@@ -36,16 +36,23 @@ export function codexSubscriptionHome() {
   return join(local, "AgentConnectorQualification", "CodexSubscription");
 }
 
-/** Windows builds of the Codex CLI that passed the app-server qualification. */
-export const QUALIFIED_CODEX_BUILDS = loadQualifiedBuilds(new URL("./codex-builds.json", import.meta.url), /^\d+\.\d+\.\d+(?:-[0-9a-z.]+)?$/);
+const BUILD_VERSION = /^\d+\.\d+\.\d+(?:-[0-9a-z.]+)?$/;
+/** Windows builds of the Codex CLI that passed the generated app-server qualification, for the loopback recipient. */
+export const QUALIFIED_CODEX_BUILDS = loadQualifiedBuilds(new URL("./codex-builds.json", import.meta.url), BUILD_VERSION);
+/**
+ * Builds qualified with a genuine task on the owner's ChatGPT plan, for the subscription recipient. Each is added
+ * only with genuine evidence, separately from the generated registry, and lists only the capabilities that
+ * evidence exercised.
+ */
+export const QUALIFIED_CODEX_SUBSCRIPTION_BUILDS = loadQualifiedBuilds(new URL("./codex-subscription-builds.json", import.meta.url), BUILD_VERSION);
 
-export async function qualifiedCodexExecutable(): Promise<{ exe: string; build: QualifiedBuild }> {
+export async function qualifiedCodexExecutable(registry: readonly QualifiedBuild[] = QUALIFIED_CODEX_BUILDS): Promise<{ exe: string; build: QualifiedBuild }> {
   if (process.platform !== "win32") throw Error("The Codex memory adapter requires Windows qualification.");
   const found = codexExecutable();
   if (!found) throw Error("Codex is not installed.");
   const exe = await realpath(found);
   const sha256 = await fileSha256(exe);
-  const build = QUALIFIED_CODEX_BUILDS.find((b) => b.sha256 === sha256);
+  const build = registry.find((b) => b.sha256 === sha256);
   if (!build) throw Error("Codex executable differs from every qualified build.");
   return { exe, build };
 }
@@ -106,16 +113,20 @@ export const CODEX_SUBSCRIPTION_READ_PROFILE = codexSubscriptionProfile(false);
 
 /**
  * The subscription preflight, before any thread exists: a ChatGPT sign-in, and ordinary included usage allowed.
- * With `credits`, an owner-approved run may instead draw on the plan's purchased credits, never beyond them.
+ * With `credits`, an owner-approved run may instead draw on the plan's purchased credits: only while credits
+ * remain and spend control is explicitly not reached. Missing or malformed fields refuse.
  * Returns the refusal reason, or undefined. `limit-` reasons describe the plan, not the build.
+ *
+ * This is a snapshot taken before the turn, not a cap inside it. A short task that starts within included usage
+ * could cross into credits if the plan runs out mid-turn; the app-server offers no option that forbids that.
  */
 export function codexSubscriptionRefusal(account: unknown, limits: unknown, credits = false) {
   if (!isObject(account) || !isObject(account.account) || account.account.type !== "chatgpt") return "account-chatgpt";
   if (!isObject(limits)) return "limit-unknown";
   const codex = isObject(limits.rateLimitsByLimitId) && isObject(limits.rateLimitsByLimitId.codex) ? limits.rateLimitsByLimitId.codex : limits.rateLimits;
   if (!isObject(codex) || codex.spendControlReached === true) return "limit-reached";
-  if (limits.ordinaryUsageAllowed === true && codex.rateLimitReachedType == null) return;
-  if (credits && isObject(codex.credits) && codex.credits.hasCredits === true) return;
+  if (limits.ordinaryUsageAllowed === true && codex.rateLimitReachedType === null) return;
+  if (credits && codex.spendControlReached === false && isObject(codex.credits) && codex.credits.hasCredits === true) return;
   return limits.ordinaryUsageAllowed !== true ? "limit-ordinary-usage" : "limit-reached";
 }
 
@@ -212,14 +223,17 @@ export class CodexTaskThread {
     if (this.phase === "refused") this.refuse("after-end");
     if (typeof method !== "string") this.refuse("notification");
     if (method === "error") this.refuse("error");
-    if (!isObject(params)) return false;
-    if (typeof params.threadId === "string" && params.threadId !== this.threadId) this.refuse("foreign-thread");
+    const effect = method === "item/started" || method === "item/completed" || method === "turn/started" || method === "turn/completed";
+    if (!isObject(params)) {
+      if (effect) this.refuse("foreign-thread");
+      return false;
+    }
+    // Effect-bearing notifications must name the bound thread; others may only name it.
+    if (effect ? params.threadId !== this.threadId || this.threadId === undefined : typeof params.threadId === "string" && params.threadId !== this.threadId)
+      this.refuse("foreign-thread");
     if (method === "item/started" || method === "item/completed") {
       if (this.phase !== "running" || params.turnId !== this.turnId) this.refuse("item-turn");
-      const item = params.item;
-      if (!isObject(item) || typeof item.type !== "string" || !ALLOWED_ITEMS.has(item.type)) this.refuse("item-type");
-      if (item.type === "dynamicToolCall" && (item.namespace !== null || typeof item.tool !== "string" || !this.expect.tools.includes(item.tool)))
-        this.refuse("item-tool");
+      this.checkItem(params.item);
       return false;
     }
     if (method === "turn/started" || method === "turn/completed") {
@@ -228,6 +242,8 @@ export class CodexTaskThread {
       if (method === "turn/started") return false;
       if (this.phase !== "running") this.refuse("order");
       if (turn.status !== "completed" || !Array.isArray(turn.items)) this.refuse("turn-status");
+      // The final item list is checked like the notifications, even for items that were never announced.
+      for (const item of turn.items) this.checkItem(item);
       const messages = turn.items.filter((i) => isObject(i) && i.type === "agentMessage" && typeof i.text === "string");
       const last = messages.at(-1) as { text: string } | undefined;
       if (!last) this.refuse("no-answer");
@@ -236,6 +252,12 @@ export class CodexTaskThread {
       return true;
     }
     return false;
+  }
+
+  private checkItem(item: unknown) {
+    if (!isObject(item) || typeof item.type !== "string" || !ALLOWED_ITEMS.has(item.type)) this.refuse("item-type");
+    if (item.type === "dynamicToolCall" && (item.namespace !== null || typeof item.tool !== "string" || !this.expect.tools.includes(item.tool)))
+      this.refuse("item-tool");
   }
 
   /** The declared operation this call names. Anything else ends the task. */
@@ -276,6 +298,8 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
   const ops = operations(observe);
   const subscription = host.subscription === true;
   if (subscription === (host.modelUrl !== undefined) || (host.credits === true && !subscription)) throw refused();
+  // Genuine evidence so far covers subscription reads only.
+  if (subscription && observe) throw refused();
   if (host.profile !== (subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe))) throw refused();
   const model = subscription ? CODEX_SUBSCRIPTION_MODEL : CODEX_LOOPBACK_MODEL;
   const recipient = subscription
@@ -286,8 +310,8 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
 
   return async (task: ClaudeReadTask): Promise<string> => {
     if (task.profile !== host.profile || task.signal.aborted || Date.now() >= task.expiresAt || typeof task.prompt !== "string") throw refused();
-    const { exe, build } = await qualifiedCodexExecutable();
-    if (!build.profiles.includes(host.observations === true ? "observe" : "read")) throw refused();
+    const { exe, build } = await qualifiedCodexExecutable(subscription ? QUALIFIED_CODEX_SUBSCRIPTION_BUILDS : QUALIFIED_CODEX_BUILDS);
+    if (!build.profiles.includes(observe ? "observe" : "read")) throw refused();
     const root = await realpath(tmpdir());
     const prefix = "ac-codex-task-";
     const dir = await mkdtemp(join(root, prefix));
@@ -464,16 +488,30 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       clearTimeout(deadline);
       task.signal.removeEventListener("abort", stop);
       lines.close();
-      if (child.exitCode === null && child.pid)
-        spawnSync(join(system, "System32", "taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-      const exited = await Promise.race([closed.then(() => true), delay(5000, false, { ref: false })]);
-      const target = await realpath(dir).catch(() => undefined);
-      if (!exited || target !== dir || dirname(dir) !== root || !basename(dir).startsWith(prefix)) throw new ClaudeTaskTeardownError();
-      try {
-        await rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
-      } catch {
-        throw new ClaudeTaskTeardownError();
-      }
+      await releaseCodexTask({ pid: child.pid, closed, dir, root, prefix });
     }
   };
+}
+
+/**
+ * Stops the server's process tree and only then removes the task's scratch folder. If the tree can't be confirmed
+ * stopped, or the folder isn't the one this task created, the scratch is kept and teardown fails: the pilot then
+ * refuses further tasks, and no answer is released.
+ */
+export async function releaseCodexTask(task: {
+  pid: number | undefined;
+  closed: Promise<unknown>;
+  dir: string;
+  root: string;
+  prefix: string;
+  stop?: typeof stopTree;
+}) {
+  const stopped = task.pid !== undefined && (await (task.stop ?? stopTree)(task.pid, task.closed));
+  const target = await realpath(task.dir).catch(() => undefined);
+  if (!stopped || target !== task.dir || dirname(task.dir) !== task.root || !basename(task.dir).startsWith(task.prefix)) throw new ClaudeTaskTeardownError();
+  try {
+    await rm(task.dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+  } catch {
+    throw new ClaudeTaskTeardownError();
+  }
 }

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { stopTree } from "../experiments/claude-qualification/stop-tree.mjs";
+import { stopTree } from "../src/knowledge/process-tree.ts";
 
-const never = new Promise<void>(() => {});
+const never = new Promise<never>(() => {});
 const exited = Promise.resolve();
 const kill = (status: number) => async () => status;
 
