@@ -8,7 +8,7 @@
 // the task. The shared store applies grants, accounting, limits and audit exactly as it does for Claude.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -25,6 +25,16 @@ export const CODEX_SURFACE = "0.174.0-alpha.17";
 export const CODEX_LOOPBACK_MODEL = "ac-generated-loopback";
 const LOOPBACK_PROVIDER = "ac-generated";
 const LOOPBACK_KEY = "AC_GENERATED_MODEL_KEY";
+/** The genuine recipient: the owner's ChatGPT sign-in in a dedicated home, and one pinned model. */
+export const CODEX_SUBSCRIPTION_MODEL = "gpt-6.2-sol";
+const SUBSCRIPTION_PROVIDER = "openai";
+
+/** The dedicated home the owner signs in to once. Login files are never copied or read by the engine. */
+export function codexSubscriptionHome() {
+  const local = process.env.LOCALAPPDATA;
+  if (!local) throw refused();
+  return join(local, "AgentConnectorQualification", "CodexSubscription");
+}
 
 /** Windows builds of the Codex CLI that passed the app-server qualification. */
 export const QUALIFIED_CODEX_BUILDS = loadQualifiedBuilds(new URL("./codex-builds.json", import.meta.url), /^\d+\.\d+\.\d+(?:-[0-9a-z.]+)?$/);
@@ -86,6 +96,25 @@ export const codexLoopbackProfile = (observations: boolean) =>
   );
 export const CODEX_LOOPBACK_READ_PROFILE = codexLoopbackProfile(false);
 export const CODEX_LOOPBACK_OBSERVE_PROFILE = codexLoopbackProfile(true);
+export const codexSubscriptionProfile = (observations: boolean) =>
+  sha(
+    `agent-connector/codex-memory/v1/${CODEX_SURFACE}/${CODEX_SUBSCRIPTION_MODEL}/${operations(observations)
+      .map((o) => o.name)
+      .join(",")}/chatgpt-subscription`,
+  );
+export const CODEX_SUBSCRIPTION_READ_PROFILE = codexSubscriptionProfile(false);
+
+/**
+ * The subscription preflight, before any thread exists: a ChatGPT sign-in, and ordinary included usage allowed.
+ * Returns the refusal reason, or undefined. `limit-` reasons describe the plan, not the build.
+ */
+export function codexSubscriptionRefusal(account: unknown, limits: unknown) {
+  if (!isObject(account) || !isObject(account.account) || account.account.type !== "chatgpt") return "account-chatgpt";
+  if (!isObject(limits)) return "limit-unknown";
+  if (limits.ordinaryUsageAllowed !== true) return "limit-ordinary-usage";
+  const codex = isObject(limits.rateLimitsByLimitId) && isObject(limits.rateLimitsByLimitId.codex) ? limits.rateLimitsByLimitId.codex : limits.rateLimits;
+  if (!isObject(codex) || codex.rateLimitReachedType != null || codex.spendControlReached === true) return "limit-reached";
+}
 
 const refused = () => Error("Codex task launch unavailable.");
 const ALLOWED_ITEMS = new Set(["userMessage", "agentMessage", "reasoning", "dynamicToolCall"]);
@@ -228,17 +257,26 @@ export function codexCallKey(binding: string, turn: string, call: string) {
 export interface CodexTaskHost {
   store: ClaudeTaskReads;
   profile: string;
-  /** Generated-data harness only: the loopback Responses endpoint, `http://127.0.0.1:<port>/v1`. */
-  modelUrl: string;
+  /** Generated-data harness: the loopback Responses endpoint, `http://127.0.0.1:<port>/v1`. */
+  modelUrl?: string;
+  /** The genuine recipient: the owner's ChatGPT sign-in in the dedicated home. Exclusive with modelUrl. */
+  subscription?: boolean;
   observations?: boolean;
   checkpoint?(stage: string): void;
 }
 
-/** Launches one Codex task per pilot run. Refused unless the host names the matching generated loopback profile. */
+/** Launches one Codex task per pilot run. Refused unless the host names the profile of its recipient. */
 export function createCodexTaskLauncher(host: CodexTaskHost) {
-  const ops = operations(host.observations === true);
-  if (host.profile !== codexLoopbackProfile(host.observations === true)) throw refused();
-  const config = [...loopbackConfig(host.modelUrl), ...CODEX_DISABLED_BUILTINS];
+  const observe = host.observations === true;
+  const ops = operations(observe);
+  const subscription = host.subscription === true;
+  if (subscription === (host.modelUrl !== undefined)) throw refused();
+  if (host.profile !== (subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe))) throw refused();
+  const model = subscription ? CODEX_SUBSCRIPTION_MODEL : CODEX_LOOPBACK_MODEL;
+  const recipient = subscription
+    ? [`model="${CODEX_SUBSCRIPTION_MODEL}"`, 'model_reasoning_effort="low"', 'forced_login_method="chatgpt"', 'cli_auth_credentials_store="file"']
+    : loopbackConfig(host.modelUrl as string);
+  const config = [...recipient, ...CODEX_DISABLED_BUILTINS];
   const byName = new Map<string, MemoryOperation>(ops.map((o) => [o.name, o]));
 
   return async (task: ClaudeReadTask): Promise<string> => {
@@ -248,16 +286,26 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
     const root = await realpath(tmpdir());
     const prefix = "ac-codex-task-";
     const dir = await mkdtemp(join(root, prefix));
-    const home = join(dir, "home");
     const workspace = join(dir, "workspace");
     const temp = join(dir, "temp");
-    for (const d of [home, workspace, temp, join(dir, "local"), join(dir, "roaming")]) await mkdir(d);
+    for (const d of [workspace, temp, join(dir, "local"), join(dir, "roaming")]) await mkdir(d);
+    let home = join(dir, "home");
+    if (subscription) {
+      // The dedicated home holds only the owner's sign-in and Codex's own state. A config file or instructions
+      // there would change the surface, so either refuses the task.
+      home = await realpath(codexSubscriptionHome()).catch(() => "");
+      const present = home ? await readdir(home).catch(() => null) : null;
+      if (!present || present.some((n) => /^(config\.toml|agents(\.override)?\.md)$/i.test(n))) {
+        await rm(dir, { recursive: true, force: true });
+        throw refused();
+      }
+    } else await mkdir(home);
     const thread = new CodexTaskThread({
       home,
       workspace,
       version: build.version,
-      model: CODEX_LOOPBACK_MODEL,
-      provider: LOOPBACK_PROVIDER,
+      model,
+      provider: subscription ? SUBSCRIPTION_PROVIDER : LOOPBACK_PROVIDER,
       tools: ops.map((o) => o.name),
     });
     const system = process.env.SystemRoot ?? "C:\\Windows";
@@ -275,7 +323,7 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
         TMP: temp,
         LOCALAPPDATA: join(dir, "local"),
         APPDATA: join(dir, "roaming"),
-        [LOOPBACK_KEY]: "generated",
+        ...(!subscription && { [LOOPBACK_KEY]: "generated" }),
       },
     });
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
@@ -367,6 +415,10 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       host.checkpoint?.("spawned");
       thread.initialized(await request("initialize", { clientInfo: { name: "agent-connector", version: "0.1.0" }, capabilities: { experimentalApi: true } }));
       write({ method: "initialized" });
+      if (subscription) {
+        const reason = codexSubscriptionRefusal(await request("account/read", { refreshToken: false }), await request("account/rateLimits/read", undefined));
+        if (reason) throw new CodexTaskProtocolRefusal("preflight", reason);
+      }
       const threadId = thread.threadStarted(
         await request("thread/start", {
           cwd: workspace,
@@ -374,7 +426,7 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
           sandbox: "read-only",
           approvalPolicy: "never",
           environments: [],
-          model: CODEX_LOOPBACK_MODEL,
+          model,
           dynamicTools: ops.map((o) => ({ name: o.name, description: o.description, inputSchema: o.inputSchema })),
         }),
       );

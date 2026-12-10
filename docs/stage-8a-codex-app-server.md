@@ -62,8 +62,21 @@ Every model request offered exactly the memory tools and `request_user_input`.
 
 Codex updates follow the same [compatibility qualification](claude-compatibility.md) as Claude: `node experiments/claude-qualification/compat-qualify.mjs --codex --record`.
 
+## Genuine recipient
+
+`createCodexTaskLauncher({ subscription: true })` runs the task on the owner's ChatGPT plan. It has its own profile, `CODEX_SUBSCRIPTION_READ_PROFILE`, which pins model `gpt-6.2-sol`.
+
+- **Home.** The dedicated home is `%LOCALAPPDATA%\AgentConnectorQualification\CodexSubscription`. The owner signs in to it once with `codex login` and file credentials. The engine never reads or copies the login files.
+  - A `config.toml` or `AGENTS.md` there refuses the task, because the surface comes only from the launcher's overrides.
+  - Workspace, temp and profile folders stay disposable.
+- **Preflight.** Before any thread exists, the task requires:
+  - `account/read` to report a ChatGPT account;
+  - `account/rateLimits/read` to report ordinary included usage as allowed, with no reached limit or spend control.
+  - Anything else refuses the task, so it never draws on credits beyond the plan. A `limit-…` refusal reflects the plan, not the build.
+- **Turn.** The thread uses the same disabled builtins, read-only sandbox, `never` approvals and checks as the generated profile, with provider `openai` and low reasoning effort.
+
 ## Next
 
-- **Genuine recipient.** Run tasks on a dedicated Codex profile signed in to the owner's ChatGPT plan, then qualify the genuine arms. The sign-in is a one-time owner step; login files are never copied.
+- **Genuine D4.** Run `experiments/d4-handoff/handoff-check.mjs --claude-subscription --codex-subscription` on generated records once the owner has signed in.
 - **Workbench.** Let the owner choose the harness for a task, with trust per harness profile.
-- **D4 handoff.** One harness files an observation, and the other searches and reads the same evidence.
+- Real-data Codex access is not approved. It needs separate owner approval.

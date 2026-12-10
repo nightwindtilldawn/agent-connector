@@ -8,9 +8,11 @@ import {
   CODEX_LOOPBACK_MODEL,
   CODEX_LOOPBACK_OBSERVE_PROFILE,
   CODEX_LOOPBACK_READ_PROFILE,
+  CODEX_SUBSCRIPTION_READ_PROFILE,
   CodexTaskProtocolRefusal,
   CodexTaskThread,
   codexCallKey,
+  codexSubscriptionRefusal,
   createCodexTaskLauncher,
   QUALIFIED_CODEX_BUILDS,
 } from "../src/knowledge/codex-task-launcher.ts";
@@ -162,4 +164,36 @@ test("profiles pin the Codex surface and tools, and the launcher accepts only it
   assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl, observations: true }), /unavailable/);
   for (const url of ["https://127.0.0.1:4555/v1", "http://localhost:4555/v1", "http://127.0.0.1:4555/v2", "http://10.0.0.1:4555/v1"])
     assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl: url }), /unavailable/, url);
+});
+
+test("the subscription recipient has its own profile and needs exactly one recipient", () => {
+  const store = {} as ClaudeTaskReads;
+  assert.notEqual(CODEX_SUBSCRIPTION_READ_PROFILE, CODEX_LOOPBACK_READ_PROFILE);
+  assert.equal(typeof createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE, subscription: true }), "function");
+  assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, subscription: true }), /unavailable/);
+  assert.throws(() => createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE }), /unavailable/);
+  assert.throws(
+    () => createCodexTaskLauncher({ store, profile: CODEX_SUBSCRIPTION_READ_PROFILE, subscription: true, modelUrl: "http://127.0.0.1:4555/v1" }),
+    /unavailable/,
+  );
+});
+
+test("the subscription preflight requires a ChatGPT sign-in and ordinary included usage", () => {
+  const chatgpt = { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null } };
+  const window = { usedPercent: 10, windowDurationMins: 300, resetsAt: 1 };
+  const snapshot = { limitId: "codex", primary: window, secondary: null, credits: null, spendControlReached: false, rateLimitReachedType: null };
+  const ok = { ordinaryUsageAllowed: true, rateLimits: snapshot, rateLimitsByLimitId: { codex: snapshot } };
+  assert.equal(codexSubscriptionRefusal(chatgpt, ok), undefined);
+  assert.equal(codexSubscriptionRefusal({ account: { type: "apiKey" } }, ok), "account-chatgpt");
+  assert.equal(codexSubscriptionRefusal({ account: null, requiresOpenaiAuth: true }, ok), "account-chatgpt");
+  assert.equal(codexSubscriptionRefusal(chatgpt, null), "limit-unknown");
+  // Credits beyond the plan are never drawn: anything but explicit ordinary usage refuses.
+  assert.equal(codexSubscriptionRefusal(chatgpt, { ...ok, ordinaryUsageAllowed: null }), "limit-ordinary-usage");
+  assert.equal(codexSubscriptionRefusal(chatgpt, { ...ok, ordinaryUsageAllowed: false }), "limit-ordinary-usage");
+  const reached = { ...snapshot, rateLimitReachedType: "primary" };
+  assert.equal(codexSubscriptionRefusal(chatgpt, { ...ok, rateLimitsByLimitId: { codex: reached } }), "limit-reached");
+  assert.equal(
+    codexSubscriptionRefusal(chatgpt, { ...ok, rateLimitsByLimitId: null, rateLimits: { ...snapshot, spendControlReached: true } }),
+    "limit-reached",
+  );
 });

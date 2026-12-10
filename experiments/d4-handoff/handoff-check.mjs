@@ -1,12 +1,13 @@
 // Windows-only D4 handoff on generated records: one harness files an unverified observation and another retrieves it
 // with its source. See docs/stage-8a-d4-handoff.md.
 //
-//   node experiments/d4-handoff/handoff-check.mjs [--claude-subscription]
+//   node experiments/d4-handoff/handoff-check.mjs [--claude-subscription] [--codex-subscription]
 //
 // Claude proposes through the engine workbench, with the production observe launcher. By default it uses a scripted
 // loopback model; `--claude-subscription` sends one generated task to the owner's dedicated Claude subscription.
-// Codex then receives through the Connector-launched app-server adapter on the same ledger, with a scripted
-// Responses endpoint on 127.0.0.1. Trust moves from the Claude profile to the Codex profile in between.
+// Codex then receives through the Connector-launched app-server adapter on the same ledger. By default it uses a
+// scripted Responses endpoint on 127.0.0.1; `--codex-subscription` sends one generated task through the owner's
+// dedicated ChatGPT sign-in. Trust moves from the Claude profile to the Codex profile in between.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
@@ -18,8 +19,10 @@ import { startScriptedModel } from "../claude-qualification/scripted-model.mjs";
 import { fixtureHomes, startFixtureWorkbench } from "../claude-qualification/workbench-read-fixture.mjs";
 
 const args = process.argv.slice(2);
-const claudeGenuine = args[0] === "--claude-subscription";
-if (process.platform !== "win32" || args.length > 1 || (args.length && !claudeGenuine)) throw Error("Run on Windows with no argument or --claude-subscription.");
+const claudeGenuine = args.includes("--claude-subscription");
+const codexGenuine = args.includes("--codex-subscription");
+if (process.platform !== "win32" || args.length !== Number(claudeGenuine) + Number(codexGenuine))
+  throw Error("Run on Windows with no argument, --claude-subscription and/or --codex-subscription.");
 const control = "/api/v1/knowledge/claude-task";
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const points = (text) => Array.from(text);
@@ -73,7 +76,7 @@ async function handoff(root) {
   const { openDb } = await import("../../src/db.ts");
   const { nativeObserveTools, nativeReadTools } = await import("../../src/knowledge/claude-read-launch.ts");
   const { ClaudeReadPilot } = await import("../../src/knowledge/claude-read-pilot.ts");
-  const { CODEX_LOOPBACK_READ_PROFILE, createCodexTaskLauncher } = await import("../../src/knowledge/codex-task-launcher.ts");
+  const { CODEX_LOOPBACK_READ_PROFILE, CODEX_SUBSCRIPTION_READ_PROFILE, createCodexTaskLauncher } = await import("../../src/knowledge/codex-task-launcher.ts");
   const { OwnerCuration } = await import("../../src/knowledge/curation.ts");
   const { KnowledgeEnrollment } = await import("../../src/knowledge/enrollment.ts");
   const { ClaudeTaskReads } = await import("../../src/knowledge/task-reads.ts");
@@ -81,7 +84,7 @@ async function handoff(root) {
   const enrollment = randomUUID();
   const revision = randomUUID();
   const withheld = randomUUID();
-  const query = claudeGenuine ? "generated handoff sample" : `Generated handoff ${randomUUID()}`;
+  const query = claudeGenuine || codexGenuine ? "generated handoff sample" : `Generated handoff ${randomUUID()}`;
   const visible = `${query} records a ninety second limit for synthetic tasks.`;
   const hidden = `${query} is an owner only note about a private schedule.`;
   const cited = { start: 0, end: points(query).length };
@@ -150,24 +153,40 @@ async function handoff(root) {
 
     // 2. Codex retrieves the observation with its source, on the same ledger, under its own trusted profile.
     const store = new ClaudeTaskReads(db);
-    const launcher = createCodexTaskLauncher({ store, profile: CODEX_LOOPBACK_READ_PROFILE, modelUrl: codexModel.url });
-    const pilot = new ClaudeReadPilot(db, store, CODEX_LOOPBACK_READ_PROFILE, launcher, 60000);
-    pilot.change({ action: "trust", launchProfile: CODEX_LOOPBACK_READ_PROFILE, epoch: pilot.view(enrollment).epoch });
+    const codexProfile = codexGenuine ? CODEX_SUBSCRIPTION_READ_PROFILE : CODEX_LOOPBACK_READ_PROFILE;
+    const launcher = createCodexTaskLauncher(
+      codexGenuine ? { store, profile: codexProfile, subscription: true } : { store, profile: codexProfile, modelUrl: codexModel.url },
+    );
+    const pilot = new ClaudeReadPilot(db, store, codexProfile, launcher, 120000);
+    pilot.change({ action: "trust", launchProfile: codexProfile, epoch: pilot.view(enrollment).epoch });
     const codexView = pilot.view(enrollment);
     assert.equal(codexView.collection.id, selected.collection.id);
     const received = await pilot.run(
-      { enrollment, collection: codexView.collection.id, epoch: codexView.epoch, prompt: "Find what an earlier task flagged in the generated fixture." },
+      {
+        enrollment,
+        collection: codexView.collection.id,
+        epoch: codexView.epoch,
+        // The candidate id is only in the memory_get_source result, so repeating it proves the observation arrived.
+        prompt: codexGenuine
+          ? `Use memory_search once for '${query}', then memory_get_source once with the returned revision and digest. Reply with only the id of the first observation in that result.`
+          : "Find what an earlier task flagged in the generated fixture.",
+      },
       new AbortController().signal,
       () => {},
     );
-    pilot.change({ action: "withdraw-trust", launchProfile: CODEX_LOOPBACK_READ_PROFILE, epoch: pilot.view(enrollment).epoch });
-    assert.equal(codexModel.state.failure, undefined, codexModel.state.failure);
-    assert.equal(received.answer, `${candidate.id} ${query}`);
-    assert.equal(codexModel.state.quote, visible);
-    assert.deepEqual(codexModel.state.observations, [
-      { id: candidate.id, kind: "observation", status: "candidate", verification: "unverified", start: cited.start, end: cited.end },
-    ]);
-    for (const tools of codexModel.state.toolSets) assert.deepEqual(tools, ["memory_get_source", "memory_search", "request_user_input"]);
+    pilot.change({ action: "withdraw-trust", launchProfile: codexProfile, epoch: pilot.view(enrollment).epoch });
+    if (codexGenuine) {
+      assert.equal(codexModel.state.requests, 0);
+      assert.ok(received.answer.includes(candidate.id), "Codex repeated the observation's id");
+    } else {
+      assert.equal(codexModel.state.failure, undefined, codexModel.state.failure);
+      assert.equal(received.answer, `${candidate.id} ${query}`);
+      assert.equal(codexModel.state.quote, visible);
+      assert.deepEqual(codexModel.state.observations, [
+        { id: candidate.id, kind: "observation", status: "candidate", verification: "unverified", start: cited.start, end: cited.end },
+      ]);
+      for (const tools of codexModel.state.toolSets) assert.deepEqual(tools, ["memory_get_source", "memory_search", "request_user_input"]);
+    }
     const units = db.prepare("SELECT unit, revoked FROM knowledge_read_units").all();
     const codexUnit = units.find((u) => u.unit !== claudeUnit)?.unit;
     assert.ok(codexUnit && units.every((u) => u.revoked === 1));
@@ -175,16 +194,20 @@ async function handoff(root) {
     const audit = new AuditLog(db).recent().reverse();
     const actions = (unit) => audit.filter((r) => r.subject === unit && ["search", "read", "propose"].includes(r.action)).map((r) => `${r.action}:${r.outcome}`);
     assert.deepEqual(actions(claudeUnit), ["search:admitted", "read:admitted", "propose:candidate"]);
-    assert.deepEqual(actions(codexUnit), ["search:admitted", "read:admitted"]);
+    // A genuine model may search more than once; it must still have searched and then read.
+    if (codexGenuine) assert.ok(actions(codexUnit).includes("search:admitted") && actions(codexUnit).at(-1) === "read:admitted", actions(codexUnit).join());
+    else assert.deepEqual(actions(codexUnit), ["search:admitted", "read:admitted"]);
     assert.ok(!JSON.stringify(audit).includes(query), "content-free audit");
     return {
       proposer: { harness: "claude", provider: claudeGenuine ? "first-party personal subscription" : "generated loopback", debits: debits(claudeUnit), audit: actions(claudeUnit) },
       receiver: {
         harness: "codex",
-        provider: "generated loopback",
+        provider: codexGenuine ? "ChatGPT subscription (dedicated sign-in)" : "generated loopback",
         debits: debits(codexUnit),
         audit: actions(codexUnit),
-        observationReceived: { kind: "observation", status: "candidate", verification: "unverified", sameCandidate: true, excerptMatchesSpan: true },
+        observationReceived: codexGenuine
+          ? { delivery: "candidate id repeated by the model" }
+          : { kind: "observation", status: "candidate", verification: "unverified", sameCandidate: true, excerptMatchesSpan: true },
       },
       withheldRecordDisclosed: false,
       unitsRevoked: units.length,
@@ -209,7 +232,8 @@ try {
   const root = await mkdtemp(join(isolated, "ac-workbench-test-"));
   Object.assign(process.env, fixtureHomes(root));
   // The dedicated Claude sign-in lives under the real local app data. The engine's own data stays in the fixture.
-  if (claudeGenuine) process.env.LOCALAPPDATA = localAppData;
+  // The same holds for the dedicated Codex sign-in.
+  if (claudeGenuine || codexGenuine) process.env.LOCALAPPDATA = localAppData;
   result = await handoff(root);
   safe = true;
 } finally {
