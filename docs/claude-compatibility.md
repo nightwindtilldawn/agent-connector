@@ -39,7 +39,7 @@ When Claude Code updates itself:
    Do not register the build. If the difference changes capabilities, permissions or recipients, escalate to the owner: accepting it requires a new surface label, so every profile changes and the owner must trust again.
 
    A content-free event that changes none of these is a compatibility tolerance. Handle it in the launcher with an exact shape check and a regression test, and submit it for independent review.
-4. **Failed.** Any other failure needs investigation before the build can be registered.
+4. **Failed.** Any other failure needs investigation before the build can be registered. A subscription limit refusal (`limit-…`) reflects the plan, not the build: for example, the guard refuses a task once the plan draws on extra usage. Rerun when the plan allows it. Nothing is recorded meanwhile.
 
 Until a build is registered, the launcher refuses it and native tasks are unavailable. Nothing falls back to an unqualified build. Builds that weren't qualified stay unregistered even after a later build passes. The one-shot approved project read (`operators/claude-project-read.mjs`) was approved for 2.1.337 alone and stays bound to that build.
 

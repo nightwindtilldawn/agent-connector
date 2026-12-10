@@ -65,11 +65,13 @@ export async function fileSha256(path: string) {
 }
 
 /**
- * Classifies a failed qualification arm from its output. Any native protocol refusal means the client behaved
- * differently from the qualified surface: a material change, reported by its predicate. Anything else is a failure
- * that needs investigation.
+ * Classifies a failed qualification arm from its output. A native protocol refusal means the client behaved
+ * differently from the qualified surface: a material change, reported by its predicate. Subscription limit refusals
+ * and anything else are failures that need investigation or a later rerun.
  */
 export function classifyQualificationFailure(output: string): { material: boolean; reason: string } {
   const refusal = /\[(?:claude|codex)-task\] protocol refusal: (\S+) (\S+)/.exec(output);
-  return refusal ? { material: true, reason: `${refusal[1]} ${refusal[2]}` } : { material: false, reason: "failed" };
+  if (!refusal) return { material: false, reason: "failed" };
+  // A subscription limit refusal reports the account's state, not the build: rerun once the plan allows it.
+  return { material: !refusal[2].startsWith("limit-"), reason: `${refusal[1]} ${refusal[2]}` };
 }
