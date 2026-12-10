@@ -79,7 +79,8 @@ export function withoutRewrittenEntry(text: string, parsed: Record<string, unkno
  * own file: a home that is absent for now (a disconnected drive, a file being replaced) keeps its entry. Files are
  * named by their canonical absolute path (canonicalPath: on-disk case, links resolved), so another spelling of the
  * same file matches and the same relative spelling from two folders doesn't. A record that is there but can't be read
- * stops every change, so ownership is never lost by misreading it.
+ * stops install, remove and rotate before they change anything, so ownership is never lost by misreading it.
+ * revoke-credential still discards the credential: that is an explicit request.
  */
 export const installationFile = (dir: string) => join(dir, "grok-installation.json");
 export interface Installation {
