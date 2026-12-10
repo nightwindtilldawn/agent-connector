@@ -38,7 +38,8 @@ const pilot = pilotPreview ? new ClaudeReadPilot(db, reads, "a".repeat(64), asyn
     // Stands in for the model: cite the first word of the first shared match. Only a task the owner opted in can propose.
     const caller = { unit: task.unit, audience: task.audience, profile: task.profile };
     const hit = reads.search(caller, "synthetic", randomUUID(), () => true)?.matches[0];
-    if (hit) reads.propose(caller, { revision: hit.revision, digest: hit.digest, start: 0, end: 7 }, randomUUID(), () => true);
+    const filed = hit && reads.propose(caller, { revision: hit.revision, digest: hit.digest, start: 0, end: 7 }, randomUUID(), () => true);
+    return filed ? "Synthetic observation filed." : "Synthetic task had no observation authority.";
   }
   return "Synthetic workbench task finished.";
 }, undefined, undefined, observationsPreview) : undefined;

@@ -290,7 +290,7 @@ export const MIGRATIONS: Migration[] = [
           span_start INTEGER NOT NULL, span_end INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind='observation'),
           author_unit TEXT NOT NULL, proposed_at INTEGER NOT NULL,
           status TEXT NOT NULL DEFAULT 'candidate' CHECK(status IN ('candidate','dismissed')),
-          UNIQUE(enrollment, revision, span_start, span_end)
+          UNIQUE(enrollment, audience, revision, span_start, span_end)
         );
         CREATE INDEX knowledge_candidate_order ON knowledge_candidates(enrollment, proposed_at);
         CREATE TABLE knowledge_candidate_requests (

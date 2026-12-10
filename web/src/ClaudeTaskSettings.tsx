@@ -84,12 +84,15 @@ export function ClaudeTaskSettings({
     if (!enrollment || !collection || !epoch || task.current) return;
     const controller = new AbortController();
     task.current = controller;
+    // The opt-in covers this request only. The next task starts read-only.
+    const allowObservations = observations && observe;
+    setObserve(false);
     setAnswer("");
     setError("");
     setPending(true);
     try {
       const res = await api.runClaudeTask(
-        { enrollment, collection: collection.id, epoch, prompt, ...(observations && observe && { observe: true }) },
+        { enrollment, collection: collection.id, epoch, prompt, ...(allowObservations && { observe: true }) },
         controller.signal,
       );
       if (!controller.signal.aborted) setAnswer(res.answer);

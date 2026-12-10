@@ -112,13 +112,20 @@ app
         await wait(allow + ".checked");
       } else if (await run("!!(" + allow + ")")) throw Error("A read-only engine offered observations.");
       await click(button("Authorize and run this task"));
-      await wait("document.querySelector('[aria-label=\"Claude task result\"]')?.textContent==='Synthetic workbench task finished.'");
+      const answer = "document.querySelector('[aria-label=\"Claude task result\"]')?.textContent";
+      await wait(answer + "===" + JSON.stringify(observations ? "Synthetic observation filed." : "Synthetic workbench task finished."));
       if (observations) {
+        // The opt-in covered that task only.
+        await wait("!(" + allow + ").checked");
         const summary = "document.querySelector('.agent-observations summary')?.textContent";
         await wait(summary + "?.includes('“Revised”') && " + summary + ".includes('Unverified')");
         await click("document.querySelector('.agent-observations summary')");
         await click(button("Dismiss"));
         await wait(summary + "?.includes('Dismissed')");
+        // A second task without a new opt-in gets no proposal authority and files nothing.
+        await click(button("Authorize and run this task"));
+        await wait(answer + "==='Synthetic task had no observation authority.'");
+        await wait("document.querySelectorAll('.agent-observations details').length===1 && " + summary + ".includes('Dismissed')");
       } else if (await run("!!document.querySelector('.agent-observations')")) throw Error("Observations appeared without an opted-in task.");
       await click(button("Withdraw Claude trust"));
       await wait(button("Trust this Claude configuration"));

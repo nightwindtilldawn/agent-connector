@@ -370,7 +370,7 @@ export class ClaudeTaskReads {
    * File one unverified observation on an exact span of a current revision the unit may read.
    * The engine derives the project, collection, audience and author from the live grant. A retry
    * with the same request key returns the original candidate only while the caller remains
-   * authorized. The same span proposed by another unit resolves to the existing candidate.
+   * authorized. The same span proposed by another unit for the same receiving audience resolves to the existing candidate.
    * Nothing here changes a revision, a verification facet or any governance state.
    */
   propose(caller: ReadObservation | null, input: unknown, requestId: string, current = () => false): CandidateReceipt | null {
@@ -420,8 +420,8 @@ export class ClaudeTaskReads {
           if (same) [id, status] = [String(prior.id), prior.status === "dismissed" ? "dismissed" : "candidate"];
         } else {
           const existing = this.db
-            .prepare("SELECT id,status FROM knowledge_candidates WHERE enrollment=? AND revision=? AND span_start=? AND span_end=?")
-            .get(g.enrollment, finding.revision, finding.start, finding.end);
+            .prepare("SELECT id,status FROM knowledge_candidates WHERE enrollment=? AND audience=? AND revision=? AND span_start=? AND span_end=?")
+            .get(g.enrollment, g.audience, finding.revision, finding.start, finding.end);
           const unitUsed = Number(this.db.prepare("SELECT count(*) AS n FROM knowledge_candidate_requests WHERE unit=?").get(g.unit)?.n);
           const projectUsed = Number(
             this.db

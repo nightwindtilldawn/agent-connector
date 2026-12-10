@@ -85,9 +85,11 @@ export class OwnerCuration {
 
   /** Agent observations for the enrolled project, newest first. Excerpts are resolved from the cited revision at read time. */
   candidates(enrollment: string, before?: string | null): CandidatePage {
-    if (!uuid(enrollment) || (before != null && !uuid(before)) || !this.enrollment.permits(enrollment)) throw unavailable();
+    if (!uuid(enrollment) || (before != null && !uuid(before))) throw unavailable();
     this.db.exec("BEGIN");
     try {
+      // Eligibility is read in the same snapshot as the rows, so a withdrawal committed elsewhere cannot slip between them.
+      if (!this.enrollment.permits(enrollment)) throw unavailable();
       let position: number | null = null;
       if (before) {
         const anchor = this.db.prepare("SELECT rowid AS position FROM knowledge_candidates WHERE enrollment=? AND id=?").get(enrollment, before);

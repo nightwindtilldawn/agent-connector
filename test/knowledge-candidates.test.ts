@@ -55,12 +55,12 @@ function setup(t: TestContext, proposalLimits?: ProposalLimits) {
     });
     return id;
   }
-  function authorize(operations: ReadUnitGrant["operations"] = ["search", "read", "propose"]) {
+  function authorize(operations: ReadUnitGrant["operations"] = ["search", "read", "propose"], receiving = audience) {
     const view = store.view(enrollment);
     const g: ReadUnitGrant = {
       unit: randomUUID(),
       enrollment,
-      audience,
+      audience: receiving,
       profile,
       epoch: view.epoch!,
       collection: view.collection!.id,
@@ -282,6 +282,47 @@ test("withdrawal of trust, enrollment or the grant and expiry stop proposals; ow
   assert.throws(() => f.curation.candidates(f.enrollment));
   assert.throws(() => f.curation.dismissCandidate({ enrollment: f.enrollment, id: kept.candidate.id }));
   assert.equal(f.count("knowledge_candidates"), 1);
+});
+
+test("deduplication is scoped to the receiving audience", windows, (t) => {
+  const f = setup(t);
+  const item = f.submit(BODY);
+  const span = { revision: item, digest: sha(BODY), start: 0, end: 9 };
+  const first = f.store.propose(f.authorize(), span, randomUUID(), live)!;
+  const same = f.store.propose(f.authorize(), span, randomUUID(), live)!;
+  assert.equal(same.candidate.id, first.candidate.id);
+  f.curation.dismissCandidate({ enrollment: f.enrollment, id: first.candidate.id });
+  // The owner moves the collection to another audience and shares the same revision again.
+  const other = randomUUID();
+  const moved = f.store.configure(f.enrollment, { name: "Task evidence", audience: other, includeNew: true }, f.store.view(f.enrollment).collection!.id);
+  f.store.classify(f.enrollment, moved.collection!.id, [item], true);
+  const fresh = f.store.propose(f.authorize(undefined, other), span, randomUUID(), live)!;
+  assert.notEqual(fresh.candidate.id, first.candidate.id);
+  assert.equal(fresh.candidate.status, "candidate");
+  assert.equal(f.store.propose(f.authorize(undefined, other), span, randomUUID(), live)!.candidate.id, fresh.candidate.id);
+  assert.deepEqual(
+    f.db
+      .prepare("SELECT audience,status FROM knowledge_candidates ORDER BY rowid")
+      .all()
+      .map((r) => [r.audience, r.status]),
+    [
+      [f.audience, "dismissed"],
+      [other, "candidate"],
+    ],
+  );
+});
+
+test("the owner page checks enrollment in the same read snapshot as its rows", windows, (t) => {
+  const f = setup(t);
+  f.store.propose(f.authorize(), { revision: f.submit(BODY), digest: sha(BODY), start: 0, end: 9 }, randomUUID(), live);
+  const permits = f.owner.permits.bind(f.owner);
+  const seen: boolean[] = [];
+  f.owner.permits = (id: string) => {
+    seen.push(f.db.isTransaction);
+    return permits(id);
+  };
+  assert.equal(f.curation.candidates(f.enrollment).rows.length, 1);
+  assert.deepEqual(seen, [true]);
 });
 
 test("a change between selection and commit rolls back the candidate", windows, (t) => {
