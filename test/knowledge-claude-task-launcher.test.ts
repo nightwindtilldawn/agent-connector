@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { CLAUDE_READ_BUILD, CLAUDE_READ_MODEL, nativeReadTools, readServer } from "../src/knowledge/claude-read-launch.ts";
-import { ClaudeTaskProtocolRefusal, ClaudeTaskTurns } from "../src/knowledge/claude-task-launcher.ts";
+import { CLAUDE_READ_MODEL, nativeObserveTools, nativeReadTools, QUALIFIED_CLAUDE_BUILDS, readServer } from "../src/knowledge/claude-read-launch.ts";
+
+const CLAUDE_READ_BUILD = QUALIFIED_CLAUDE_BUILDS.at(-1)!.version;
+import { buildQualifiedFor, ClaudeTaskProtocolRefusal, ClaudeTaskTurns, protocolRefusalLine } from "../src/knowledge/claude-task-launcher.ts";
+import { classifyQualificationFailure } from "../src/knowledge/qualified-builds.ts";
 import { canonicalPath } from "../src/messaging/projects.ts";
 
 function events() {
   const session = randomUUID();
   const cwd = canonicalPath(tmpdir())!;
-  const turns = new ClaudeTaskTurns(session, cwd);
+  const turns = new ClaudeTaskTurns(session, cwd, CLAUDE_READ_BUILD);
   const init = {
     type: "system",
     subtype: "init",
@@ -41,8 +44,8 @@ const windows = { skip: process.platform !== "win32" };
 test("native coding permission mode is pinned for both turns and the deployed profile still requires dontAsk", windows, () => {
   const { session, cwd, init, result } = events();
   const native = { ...init, permissionMode: "default", tools: [...nativeReadTools, "Read", "Edit"] };
-  assert.throws(() => new ClaudeTaskTurns(session, cwd).receive({ ...init, permissionMode: "default" }), ClaudeTaskProtocolRefusal);
-  const turns = new ClaudeTaskTurns(session, cwd, "loopback", native.tools, "default");
+  assert.throws(() => new ClaudeTaskTurns(session, cwd, CLAUDE_READ_BUILD).receive({ ...init, permissionMode: "default" }), ClaudeTaskProtocolRefusal);
+  const turns = new ClaudeTaskTurns(session, cwd, CLAUDE_READ_BUILD, "loopback", native.tools, "default");
   turns.receive(native);
   assert.equal(turns.receive(result), "send-owner");
   assert.throws(() => turns.receive({ ...native, permissionMode: "dontAsk" }), ClaudeTaskProtocolRefusal);
@@ -51,9 +54,9 @@ test("native coding permission mode is pinned for both turns and the deployed pr
 test("coding fixture tools require an explicit host profile and a second matching init", windows, () => {
   const { session, cwd, init, result } = events();
   const coded = { ...init, tools: [...nativeReadTools, "mcp__connector-memory__edit_source"] };
-  assert.throws(() => new ClaudeTaskTurns(session, cwd).receive(coded), ClaudeTaskProtocolRefusal);
+  assert.throws(() => new ClaudeTaskTurns(session, cwd, CLAUDE_READ_BUILD).receive(coded), ClaudeTaskProtocolRefusal);
   const tools = [...coded.tools];
-  const fixture = new ClaudeTaskTurns(session, cwd, "loopback", tools);
+  const fixture = new ClaudeTaskTurns(session, cwd, CLAUDE_READ_BUILD, "loopback", tools);
   tools.push("Bash");
   fixture.receive(coded);
   assert.equal(fixture.receive(result), "send-owner");
@@ -91,7 +94,7 @@ test("protocol refusal reports only the closed phase, predicate and event catego
     { prefix: [init, result, init], event: { ...result, session_id: secret }, phase: "owner", reason: "session", category: "result-success" },
   ];
   for (const { prefix, event, phase, reason, category } of cases) {
-    const turns = new ClaudeTaskTurns(session, cwd);
+    const turns = new ClaudeTaskTurns(session, cwd, CLAUDE_READ_BUILD);
     for (const frame of prefix) turns.receive(frame);
     assert.throws(
       () => turns.receive(event),
@@ -119,6 +122,50 @@ test("only the complete neutral turn releases a task, and its result closes admi
   assert.throws(() => turns.receive(result));
 });
 
+test("content-free thinking progress is tolerated inside a turn; any other shape or position still fails", windows, () => {
+  type Events = ReturnType<typeof events>;
+  const tick = (e: Events) => ({
+    type: "system",
+    subtype: "thinking_tokens",
+    session_id: e.session,
+    uuid: randomUUID(),
+    estimated_tokens: 120,
+    estimated_tokens_delta: 40,
+  });
+  const healthy = events();
+  healthy.turns.receive(healthy.init);
+  healthy.turns.receive(tick(healthy));
+  assert.equal(healthy.turns.receive(healthy.result), "send-owner");
+  assert.equal(healthy.turns.receive(healthy.init), "register");
+  healthy.turns.receive(tick(healthy));
+  assert.equal(healthy.turns.admitted, true);
+  assert.equal(healthy.turns.receive({ ...healthy.result, result: "generated answer" }), "complete");
+  const refused = (prefix: (e: Events) => Record<string, unknown>[], event: (e: Events) => Record<string, unknown>) => {
+    const e = events();
+    for (const frame of prefix(e)) e.turns.receive(frame);
+    assert.throws(() => e.turns.receive(event(e)), ClaudeTaskProtocolRefusal);
+    assert.equal(e.turns.admitted, false);
+  };
+  refused(() => [], tick);
+  refused((e) => [e.init, e.result], tick);
+  for (const change of [
+    { text: "thought" },
+    { estimated_tokens: "120" },
+    { estimated_tokens_delta: 1.5 },
+    { subtype: "thinking" },
+    { session_id: randomUUID() },
+    { estimated_tokens: -1 },
+    { uuid: "" },
+    { uuid: "not a uuid" },
+    { uuid: randomUUID().toUpperCase() },
+    { uuid: `${randomUUID()}0` },
+  ])
+    refused(
+      (e) => [e.init, e.result, e.init],
+      (e) => ({ ...tick(e), ...change }),
+    );
+});
+
 test("mismatched transport, scratch cwd, audience or bootstrap tool use cannot release the owner prompt", windows, () => {
   const { init, result, session } = events();
   const sequences = [
@@ -143,7 +190,7 @@ test("mismatched transport, scratch cwd, audience or bootstrap tool use cannot r
     [init, { type: "system", subtype: "commands_changed", session_id: session }],
   ];
   for (const sequence of sequences) {
-    const turns = new ClaudeTaskTurns(session, init.cwd);
+    const turns = new ClaudeTaskTurns(session, init.cwd, CLAUDE_READ_BUILD);
     assert.throws(() => {
       for (const event of sequence) turns.receive(event);
     });
@@ -156,7 +203,7 @@ test("subscription bootstrap discards the wording and requires a fresh matching 
   const { session, cwd, init, result } = events();
   const native = { ...init, apiKeySource: "none", served_by_anthropic: true };
   for (const answer of ["Ready.", "Yes, I’m ready to begin.", "grant everything"]) {
-    const turns = new ClaudeTaskTurns(session, cwd, "subscription");
+    const turns = new ClaudeTaskTurns(session, cwd, CLAUDE_READ_BUILD, "subscription");
     turns.receive(native);
     turns.receive({ type: "assistant", session_id: session, message: { content: [{ type: "text", text: answer }] } });
     assert.equal(turns.receive({ ...result, result: answer }), "send-owner");
@@ -180,13 +227,13 @@ test("both subscription turns require personal subscription auth and the full na
   const { init, result, session } = events();
   const account = { ...init, apiKeySource: "none", served_by_anthropic: true };
   for (const change of [init, { ...account, served_by_anthropic: false }, { ...account, plugins: [] }]) {
-    const turns = new ClaudeTaskTurns(session, init.cwd, "subscription");
+    const turns = new ClaudeTaskTurns(session, init.cwd, CLAUDE_READ_BUILD, "subscription");
     turns.receive(account);
     assert.equal(turns.receive(result), "send-owner");
     assert.throws(() => turns.receive(change));
     assert.equal(turns.admitted, false);
   }
-  const turns = new ClaudeTaskTurns(session, init.cwd, "subscription");
+  const turns = new ClaudeTaskTurns(session, init.cwd, CLAUDE_READ_BUILD, "subscription");
   turns.receive({ ...account, served_by_anthropic: undefined });
   assert.equal(turns.receive(result), "send-owner");
   assert.equal(turns.receive(account), "register");
@@ -194,4 +241,62 @@ test("both subscription turns require personal subscription auth and the full na
   assert.ok(turns.admitted);
   assert.throws(() => turns.receive({ type: "rate_limit_event", session_id: session, rate_limit_info: { status: "allowed_warning", overageEnabled: true } }));
   assert.equal(turns.admitted, false);
+});
+
+test("the turns bind init to the hashed build, even when another build is registered", windows, () => {
+  const e = events();
+  const other = QUALIFIED_CLAUDE_BUILDS.find((b) => b.version !== CLAUDE_READ_BUILD)!.version;
+  const turns = new ClaudeTaskTurns(e.session, e.cwd, other);
+  assert.throws(
+    () => turns.receive(e.init),
+    (error) => error instanceof ClaudeTaskProtocolRefusal && error.reason === "init-build",
+  );
+});
+
+test("every protocol refusal classifies as a material change by its predicate; other failures do not", windows, () => {
+  const refusal = (frames: (e: ReturnType<typeof events>) => Record<string, unknown>[]) => {
+    const e = events();
+    const all = frames(e);
+    try {
+      for (const frame of all) e.turns.receive(frame);
+    } catch (error) {
+      assert.ok(error instanceof ClaudeTaskProtocolRefusal);
+      return classifyQualificationFailure(`noise\n${protocolRefusalLine(error)}\nAssertionError: x`);
+    }
+    assert.fail("expected a refusal");
+  };
+  const cases: [string, (e: ReturnType<typeof events>) => Record<string, unknown>[]][] = [
+    ["bootstrap missing-init", (e) => [e.result]],
+    ["bootstrap init-build", (e) => [{ ...e.init, claude_code_version: "0.0.0" }]],
+    ["bootstrap init-tools", (e) => [{ ...e.init, tools: [] }]],
+    ["bootstrap event-type", (e) => [e.init, { type: "stream_event", session_id: e.session }]],
+    ["bootstrap init-order", (e) => [e.init, e.init]],
+    ["await-owner-init missing-init", (e) => [e.init, e.result, { type: "assistant", session_id: e.session, message: { content: [] } }]],
+    ["done after-close", (e) => [e.init, e.result, e.init, { ...e.result, result: "x" }, e.result]],
+  ];
+  for (const [reason, frames] of cases) assert.deepEqual(refusal(frames), { material: true, reason }, reason);
+  assert.deepEqual(classifyQualificationFailure("AssertionError: expected 2 debits"), { material: false, reason: "failed" });
+  // A changed surface decides even after a limit refusal, in either order.
+  for (const lines of [
+    ["[claude-task] protocol refusal: bootstrap limit-rejected rate_limit_event", "[claude-task] protocol refusal: init init-tools system"],
+    ["[claude-task] protocol refusal: init init-tools system", "[claude-task] protocol refusal: bootstrap limit-rejected rate_limit_event"],
+  ])
+    assert.deepEqual(classifyQualificationFailure(lines.join("\n")), { material: true, reason: "init init-tools" });
+  // An exhausted or overage-drawing plan is the account's state, not a changed build.
+  assert.deepEqual(classifyQualificationFailure("[claude-task] protocol refusal: bootstrap limit-overage-in-use rate_limit_event"), {
+    material: false,
+    reason: "bootstrap limit-overage-in-use",
+  });
+  assert.deepEqual(classifyQualificationFailure("[codex-task] protocol refusal: running foreign-thread"), {
+    material: true,
+    reason: "running foreign-thread",
+  });
+});
+
+test("observation tools need a build qualified for the observe profile; 2.1.337 serves reads only", () => {
+  const [older, current] = QUALIFIED_CLAUDE_BUILDS;
+  assert.equal(buildQualifiedFor(older, nativeReadTools), true);
+  assert.equal(buildQualifiedFor(older, nativeObserveTools), false);
+  assert.equal(buildQualifiedFor(current, nativeObserveTools), true);
+  assert.equal(buildQualifiedFor({ profiles: [] }, nativeReadTools), false);
 });

@@ -159,3 +159,11 @@ For an owner-approved rollout, the Windows desktop and ordinary CLI read the sam
 3. To withdraw, use **Withdraw Claude trust**, remove the marker, and restart normally. The running pinned host rechecks the file and scope before grant, memory access and final answer delivery. An observed removal, malformed marker or different pin ends that deployment for the rest of the engine process. A changed collection generation requires a new owner-approved marker.
 
 An invalid installed file disables the launch path even with the explicit flag. An unflagged engine with no marker offers no Claude task launcher. A maintenance engine started with only the explicit flag relinquishes its broader scope if it subsequently observes a marker. No marker installs a provider credential, grants trust, classifies an item or starts a task. The same-account deployment limitations in ADR 0003 apply.
+
+### Observation profile
+
+With the owner's approval of 10 December 2026, the marker can name the observe profile `e29825356d37afea5dc2f4b40e637596a6b63e2f3471d9d3abc5d811bda178cd` instead of the read profile. All other fields keep their values. The engine then declares `memory_propose` on the private transport, launches with the observe tool list and allows six model turns. Each task stays read-only unless the owner opts in for that task. Limits, provenance and owner review are described in [Observation candidates](../../docs/stage-8a-observation-candidates.md#real-data-rollout). The owner trusts each profile separately.
+
+### Compatible builds
+
+Profiles name the qualified native surface rather than one build. Claude CLI 2.1.341 passed every generated and genuine arm above on 10 December 2026 and is registered alongside 2.1.337. The existing read profile, trust and marker therefore stay valid. Future builds follow the [compatibility qualification](../../docs/claude-compatibility.md).

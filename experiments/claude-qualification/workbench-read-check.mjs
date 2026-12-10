@@ -49,20 +49,24 @@ async function checkStartup(root, enabled) {
 }
 
 // With `observe`, the engine enables unverified observations and the owner opts this task in. Claude then files
-// one observation through the relay on a span of the revision it read.
-async function checkTask(root, localTemp, observe) {
+// one observation through the relay on a span of the revision it read. `genuine` replaces the scripted model with the
+// dedicated first-party subscription through the deployment's own observe-profile launcher, on generated records.
+async function checkTask(root, localTemp, observe, genuine) {
   const { openDb } = await import("../../src/db.ts");
   const { nativeObserveTools, nativeReadTools } = await import("../../src/knowledge/claude-read-launch.ts");
   const { AuditLog } = await import("../../src/messaging/audit.ts");
   const enrollment = randomUUID(), revision = randomUUID(), withheld = randomUUID();
-  const query = "Generated fixture " + randomUUID(), visible = query + " shared " + randomUUID(), hidden = query + " owner-only " + randomUUID();
+  // A genuine model repeats plain sentences reliably; random identifiers are for the scripted arms.
+  const query = genuine ? "generated observation sample" : "Generated fixture " + randomUUID();
+  const visible = query + (genuine ? " records a ninety second limit for synthetic tasks." : " shared " + randomUUID());
+  const hidden = query + (genuine ? " is an owner only note about a private schedule." : " owner-only " + randomUUID());
   const viewPath = control + "?enrollment=" + enrollment + "&item=" + revision + "&item=" + withheld;
   const workspace = join(root, "project"), dataDir = join(root, "engine");
   await mkdir(workspace); await mkdir(dataDir);
   let phase = 0, unit, server, owner, receipt;
   const cited = { start: 0, end: Array.from(query).length };
   const db = openDb(join(dataDir, "ledger.db"));
-  const model = await startScriptedModel(false, false, undefined, undefined, async req => {
+  const model = genuine ? null : await startScriptedModel(false, false, undefined, undefined, async req => {
     const stage = phase++, history = JSON.stringify(req.messages);
     const text = value => [{ type: "text", text: value }];
     const tool = (id, name, input) => [{ type: "tool_use", id, name, input }];
@@ -97,8 +101,10 @@ async function checkTask(root, localTemp, observe) {
     return text(visible);
   });
   try {
-    ({ server, owner } = await startFixtureWorkbench({ root, db, port: await freePort(), offline: { modelUrl: model.url, modelToken: model.token, observations: observe } }));
-    const ok = async (path, body) => { const reply = await owner(path, body); assert.equal(reply.status, 200); return reply.body; };
+    const recipient = genuine ? { deployment: { observations: true, current: () => true } }
+      : { offline: { modelUrl: model.url, modelToken: model.token, observations: observe } };
+    ({ server, owner } = await startFixtureWorkbench({ root, db, port: await freePort(), ...recipient }));
+    const ok = async (path, body) => { const reply = await owner(path, body); assert.equal(reply.status, 200, reply.body?.error); return reply.body; };
     const project = await ok("/api/v1/messaging/projects", { action: "register", path: workspace });
     await ok("/api/v1/knowledge/enrollment", { action: "enroll", id: enrollment, root: project.root });
     for (const [id, body] of [[revision, visible], [withheld, hidden]]) {
@@ -115,9 +121,16 @@ async function checkTask(root, localTemp, observe) {
     await ok(control, { action: "classify", enrollment, collection: before.collection.id, items: [revision], share: true });
     const selected = await ok(viewPath);
     assert.deepEqual(selected.collection.classified, [revision]); assert.equal(selected.collection.includeNew, false);
+    const prompt = genuine
+      ? `Search once for '${query}', read the returned revision once, then call memory_propose once with that revision and digest, start ${cited.start} and end ${cited.end}. Finally reply with only the candidate id from the memory_propose result.`
+      : "Find the generated fixture and return its complete quote.";
     const result = await ok(control, { action: "run", enrollment, collection: selected.collection.id, epoch: selected.epoch,
-      prompt: "Find the generated fixture and return its complete quote.", ...(observe && { observe: true }) });
-    assert.equal(result.answer, visible); assert.equal(phase, observe ? 5 : 4); assert.equal(model.failure(), undefined);
+      prompt, ...(observe && { observe: true }) });
+    // Debits, audit and the owner page establish the read and the observation. The genuine model's answer must
+    // repeat the candidate id from the receipt it was given, which shows the receipt reached it.
+    if (!genuine) assert.equal(result.answer, visible);
+    if (genuine) unit = db.prepare("SELECT unit FROM knowledge_read_units").all().map(r => r.unit).find(Boolean);
+    else { assert.equal(phase, observe ? 5 : 4); assert.equal(model.failure(), undefined); }
     const after = await ok(viewPath);
     assert.deepEqual(after.units, []); assert.equal(after.active, null);
     assert.equal(db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(unit).revoked, 1);
@@ -126,8 +139,13 @@ async function checkTask(root, localTemp, observe) {
     assert.deepEqual(audit.map(r => [r.action, r.subject]), [["search", unit], ["read", unit]]);
     if (observe) {
       // The tool result is the engine receipt. The owner sees the same candidate with its excerpt read from the revision.
-      assert.deepEqual(receipt, { authorizedEnrollment: enrollment, candidate: { id: receipt.candidate.id, kind: "observation", status: "candidate", verification: "unverified" } });
       const page = await ok("/api/v1/knowledge/candidates?enrollment=" + enrollment);
+      if (genuine) {
+        assert.equal(receipt, undefined);
+        assert.ok(page.rows[0]?.id && result.answer.includes(page.rows[0].id), "the model repeated the receipt's candidate id");
+        receipt = { authorizedEnrollment: enrollment, candidate: { id: page.rows[0].id, kind: "observation", status: "candidate", verification: "unverified" } };
+      }
+      assert.deepEqual(receipt, { authorizedEnrollment: enrollment, candidate: { id: receipt.candidate.id, kind: "observation", status: "candidate", verification: "unverified" } });
       assert.deepEqual(page.rows.map(r => [r.id, r.author, r.revision, r.start, r.end, r.excerpt, r.status, r.current]),
         [[receipt.candidate.id, unit, revision, cited.start, cited.end, query, "candidate", true]]);
       assert.equal(page.next, null);
@@ -140,12 +158,18 @@ async function checkTask(root, localTemp, observe) {
     assert.equal((await ok(viewPath)).profile, null);
   } finally {
     if (server?.listening) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
-    await model.close(); db.close();
+    await model?.close(); db.close();
   }
 }
 
-const observe = process.argv[2] === "observe";
-if (process.platform !== "win32" || process.argv.length !== (observe ? 3 : 2)) throw Error("Run this offline fixture on Windows, optionally with `observe`.");
+// No argument or `observe` use a scripted loopback model. `--run-subscription-observe` sends one generated task to the
+// owner's dedicated first-party subscription and must be requested explicitly.
+const mode = process.argv[2];
+const genuine = mode === "--run-subscription-observe";
+const observe = genuine || mode === "observe";
+if (process.platform !== "win32" || process.argv.length > 3 || (mode !== undefined && !observe))
+  throw Error("Run this fixture on Windows with no argument, `observe` or `--run-subscription-observe`.");
+const localAppData = process.env.LOCALAPPDATA;
 const temp = await realpath(tmpdir()), isolated = await mkdtemp(join(temp, "ac-workbench-offline-"));
 let safeToRemove = true;
 try {
@@ -153,10 +177,12 @@ try {
   process.env.TMP = isolated;
   const root = await mkdtemp(join(await realpath(tmpdir()), "ac-workbench-test-"));
   Object.assign(process.env, fixtureHomes(root));
+  // The dedicated subscription sign-in lives under the real local app data. The engine's own data stays in the fixture.
+  if (genuine) process.env.LOCALAPPDATA = localAppData;
   await checkStartup(join(root, "default"), false);
   await checkStartup(join(root, "enabled"), true);
   safeToRemove = false;
-  await checkTask(root, isolated, observe);
+  await checkTask(root, isolated, observe, genuine);
   safeToRemove = true;
 } finally {
   // A failed assertion after the launcher confirmed teardown can release the fixture.
@@ -167,6 +193,8 @@ try {
   } else console.error("Retained generated fixture directory under TEMP:", basename(isolated));
 }
 console.log(JSON.stringify({ defaultAvailable: false, flaggedAvailable: true, unauthenticatedStatus: 401,
-  generatedRecords: 2, sharedSearchMatches: 1, exactSharedQuote: true, admittedOperations: ["search", "read"],
+  generatedRecords: 2, sharedSearchMatches: 1, exactSharedQuote: !genuine, admittedOperations: ["search", "read"],
   debits: 2, activeUnitsAfterReturn: 0, grantRevoked: true, trustWithdrawn: true, scratchRemoved: true,
-  ...(observe && { observation: { receipt: "candidate", ownerVisible: true, contentFreeAudit: true } }) }));
+  provider: genuine ? "first-party personal subscription" : "generated loopback",
+  ...(observe && { observation: { receipt: "candidate", receiptDelivery: genuine ? "candidate id repeated by the model" : "tool result recorded by the scripted model",
+    ownerVisible: true, contentFreeAudit: true } }) }));

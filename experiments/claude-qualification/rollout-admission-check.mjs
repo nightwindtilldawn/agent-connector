@@ -9,7 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { openDb } from "../../src/db.ts";
 import { ClaudeMemoryAdmission } from "../../src/knowledge/claude-admission.ts";
 import { observePeer, samePeerLifetime } from "../../src/knowledge/claude-peer.ts";
-import { nativeReadTools, observeClaudeReadProfile } from "../../src/knowledge/claude-read-launch.ts";
+import { nativeReadTools, observeClaudeReadProfile, qualifiedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
 import { registerClaudeMemoryReads } from "../../src/knowledge/claude-read-pilot.ts";
 import { OwnerCuration } from "../../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../../src/knowledge/enrollment.ts";
@@ -160,7 +160,7 @@ async function trial(authorizeFixture, omitVerbs = false, genuine = false) {
     const unusedState = ["knowledge_enrollments", "knowledge_revisions", "knowledge_read_units", "knowledge_read_debits", "audit_log"]
       .map(table => [table, count(table)]);
     const sessionId = randomUUID();
-    const profile = observeClaudeReadProfile(sessionId);
+    const profile = observeClaudeReadProfile(sessionId, (await qualifiedClaudeExecutable()).build.version);
     const launchedAt = Date.now(), expiresAt = launchedAt + (genuine ? 120_000 : 60_000);
     function registerFixture() {
       const live = () => bound.live() && profile.matches();
