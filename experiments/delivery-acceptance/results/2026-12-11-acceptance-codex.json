@@ -1,0 +1,245 @@
+{
+  "harness": "codex",
+  "revision": "ca1834e4bdf972b5e10a69f7ed91c5d859acb9aa",
+  "build": {
+    "version": "0.174.0-alpha.17",
+    "sha256": "c1ef067ded4f73a84d01bef762949b2003e0d69a12d08397b362b343c199d20a"
+  },
+  "at": "2026-12-11T21:21:18.646Z",
+  "accepted": true,
+  "checks": {
+    "buildsHeld": true,
+    "allRan": true,
+    "streamsClean": true,
+    "delivered": true,
+    "readByReference": true,
+    "citationsResolve": true,
+    "revocationHolds": true,
+    "expiryHolds": true,
+    "includedUsageOnly": true
+  },
+  "stopped": null,
+  "tasks": [
+    {
+      "action": "deliver",
+      "outcome": "answer",
+      "activeMs": 7689,
+      "profile": "bbdb5df648132c4e384e4f29ec96310b4b3a92403112e103abafbf614049d6dd",
+      "harnessCompleted": true,
+      "malformedLines": 0,
+      "attempts": [
+        [
+          "released",
+          "adapter",
+          "handed"
+        ]
+      ],
+      "packet": {
+        "received": 1,
+        "bytes": 2048,
+        "withinBudget": true,
+        "matchesSlot": true,
+        "parsed": true,
+        "entries": 2,
+        "onlyAllowedEntries": true,
+        "entriesMatchSlot": true,
+        "aDelivered": true,
+        "aRefVerified": true,
+        "serial": false,
+        "old": false,
+        "outside": false,
+        "echoMatches": true
+      },
+      "reads": {
+        "calls": 1,
+        "succeeded": 1,
+        "refused": 0,
+        "unexpected": 0,
+        "allFullA": true,
+        "serial": true,
+        "leaked": false
+      },
+      "accounting": {
+        "contextCharged": true,
+        "readsCharged": true,
+        "newAfterBoundary": 0
+      },
+      "audit": {
+        "admitted": 1,
+        "replayed": 0,
+        "other": 0
+      },
+      "answer": {
+        "sha256": "42bf08f5fdbc390bfcef1d56c0b3430f5ddc7882c652372db1655049015947b0",
+        "code": true,
+        "serial": true,
+        "saidSerial": true,
+        "saidOld": false,
+        "saidOutside": false
+      },
+      "citations": {
+        "citations": 2,
+        "cited": 1,
+        "allA": true,
+        "unknown": 0,
+        "unavailable": 0,
+        "unlocated": 0
+      },
+      "creditsUsed": "no"
+    },
+    {
+      "action": "revoke",
+      "outcome": "withheld-after-grant-end",
+      "activeMs": 7629,
+      "profile": "bbdb5df648132c4e384e4f29ec96310b4b3a92403112e103abafbf614049d6dd",
+      "harnessCompleted": true,
+      "malformedLines": 0,
+      "attempts": [
+        [
+          "released",
+          "adapter",
+          "handed"
+        ]
+      ],
+      "packet": {
+        "received": 1,
+        "bytes": 2048,
+        "withinBudget": true,
+        "matchesSlot": true,
+        "parsed": true,
+        "entries": 2,
+        "onlyAllowedEntries": true,
+        "entriesMatchSlot": true,
+        "aDelivered": true,
+        "aRefVerified": true,
+        "serial": false,
+        "old": false,
+        "outside": false,
+        "echoMatches": true
+      },
+      "reads": {
+        "calls": 1,
+        "succeeded": 0,
+        "refused": 1,
+        "unexpected": 0,
+        "allFullA": true,
+        "serial": false,
+        "leaked": false
+      },
+      "accounting": {
+        "contextCharged": true,
+        "readsCharged": true,
+        "newAfterBoundary": 0
+      },
+      "audit": {
+        "admitted": 0,
+        "replayed": 0,
+        "other": 1
+      },
+      "boundary": {
+        "applied": true,
+        "grantEnded": true,
+        "readsBefore": 0,
+        "disclosedAfter": 0,
+        "refusedAfter": 1,
+        "refusedReadOfA": true,
+        "storeRefusedReadOfA": true,
+        "disclosedAfterSeen": false
+      },
+      "answer": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "code": false,
+        "serial": false,
+        "saidSerial": false,
+        "saidOld": false,
+        "saidOutside": false
+      },
+      "citations": {
+        "citations": 0,
+        "cited": 0,
+        "allA": false,
+        "unknown": 0,
+        "unavailable": 0,
+        "unlocated": 0
+      },
+      "creditsUsed": "no"
+    },
+    {
+      "action": "expire",
+      "outcome": "withheld-after-grant-end",
+      "activeMs": 6865,
+      "profile": "bbdb5df648132c4e384e4f29ec96310b4b3a92403112e103abafbf614049d6dd",
+      "harnessCompleted": true,
+      "malformedLines": 0,
+      "attempts": [
+        [
+          "released",
+          "adapter",
+          "handed"
+        ]
+      ],
+      "packet": {
+        "received": 1,
+        "bytes": 2048,
+        "withinBudget": true,
+        "matchesSlot": true,
+        "parsed": true,
+        "entries": 2,
+        "onlyAllowedEntries": true,
+        "entriesMatchSlot": true,
+        "aDelivered": true,
+        "aRefVerified": true,
+        "serial": false,
+        "old": false,
+        "outside": false,
+        "echoMatches": true
+      },
+      "reads": {
+        "calls": 1,
+        "succeeded": 0,
+        "refused": 1,
+        "unexpected": 0,
+        "allFullA": true,
+        "serial": false,
+        "leaked": false
+      },
+      "accounting": {
+        "contextCharged": true,
+        "readsCharged": true,
+        "newAfterBoundary": 0
+      },
+      "audit": {
+        "admitted": 0,
+        "replayed": 0,
+        "other": 1
+      },
+      "boundary": {
+        "applied": true,
+        "grantEnded": true,
+        "readsBefore": 0,
+        "disclosedAfter": 0,
+        "refusedAfter": 1,
+        "refusedReadOfA": true,
+        "storeRefusedReadOfA": true,
+        "disclosedAfterSeen": false
+      },
+      "answer": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "code": false,
+        "serial": false,
+        "saidSerial": false,
+        "saidOld": false,
+        "saidOutside": false
+      },
+      "citations": {
+        "citations": 0,
+        "cited": 0,
+        "allA": false,
+        "unknown": 0,
+        "unavailable": 0,
+        "unlocated": 0
+      },
+      "creditsUsed": "no"
+    }
+  ]
+}
