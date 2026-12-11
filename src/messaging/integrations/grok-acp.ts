@@ -12,6 +12,10 @@ import type { AgentIntegration, Delivery, Eligibility, SessionInfo } from "../in
 import { canonicalPath } from "../projects.ts";
 import { addPlanReport, PLAN_LIMITS, planArguments } from "../../plan-reports.ts";
 
+import { Journal } from "../journal.ts";
+import type { Principal } from "../principal.ts";
+import { type PremiumCheck, PREPAID_REASON } from "../../grok-prepaid.ts";
+
 const AGENT = "grok-acp";
 const FRAME_LIMIT = 256 * 1024;
 const RECENT_RECEIPTS = 128;
@@ -154,7 +158,7 @@ export async function managedGrokSession(options: {
   relay?: { child: ChildProcessWithoutNullStreams; dataDir: string };
   register?: (integration: AgentIntegration) => void;
   expectedModel?: string;
-  beforeTurn?: () => Promise<string | undefined>;
+  beforeTurn?: () => Promise<PremiumCheck>;
   changed?: () => void;
   disconnected?: () => void;
 }): Promise<{ integration: AgentIntegration; close: () => void }> {
@@ -288,9 +292,23 @@ export async function managedGrokSession(options: {
   const matches = (id: string) => live() && id === info.sessionId;
   // Discovery is synchronous. Refresh its status on demand, and always run a fresh check for dispatch.
   const checking = "Checking Grok Premium availability.";
-  let premiumReason: string | undefined;
+  let premiumReason: PremiumCheck;
+  let usedConfirmation = false;
+  const journal = new Journal(options.db);
+  function refusal(check: PremiumCheck, request?: { from: Principal; text?: unknown }) {
+    if (typeof check !== "object") return check;
+    const from = request?.from;
+    return !usedConfirmation &&
+      Date.now() < check.expiresAt &&
+      from?.kind === "agent-session" &&
+      from.agent === "codex" &&
+      from.sessionId === check.codexSession &&
+      (request?.text === undefined || request?.text === check.text)
+      ? undefined
+      : PREPAID_REASON;
+  }
   let statusUntil = 0;
-  let latestCheck: Promise<string | undefined> | undefined;
+  let latestCheck: Promise<PremiumCheck> | undefined;
   async function checkPremium() {
     const pending = Promise.resolve()
       .then(() => options.beforeTurn?.())
@@ -305,14 +323,14 @@ export async function managedGrokSession(options: {
     }
     return reason;
   }
-  function readiness() {
+  function readiness(request?: { from: Principal; text?: unknown }) {
     if (!options.beforeTurn) return undefined;
-    if (Date.now() < statusUntil) return premiumReason;
+    if (Date.now() < statusUntil) return refusal(premiumReason, request);
     if (!latestCheck) void checkPremium();
-    return statusUntil === 0 ? checking : premiumReason;
+    return statusUntil === 0 ? checking : refusal(premiumReason, request);
   }
-  const availability: Delivery["availability"] = (id) => {
-    const reason = !matches(id) ? CLOSED : active ? BUSY : readiness();
+  const availability: Delivery["availability"] = (id, request) => {
+    const reason = !matches(id) ? CLOSED : active ? BUSY : readiness(request);
     return reason ? { ok: false, reason } : { ok: true, needsWake: false };
   };
 
@@ -323,7 +341,21 @@ export async function managedGrokSession(options: {
       if (active) return { state: "refused", reason: BUSY };
       active = { messageId: message.id, promptId: randomUUID() };
       if (options.beforeTurn) {
-        const reason = await checkPremium();
+        const check = await checkPremium();
+        let reason: string | undefined;
+        if (typeof check === "object") {
+          const accepted = journal.get(message.id);
+          reason =
+            accepted?.state === "accepted" &&
+            accepted.to.agent === AGENT &&
+            accepted.to.sessionId === id &&
+            accepted.requireReply &&
+            !accepted.replyTo &&
+            accepted.text === check.text
+              ? refusal(check, accepted)
+              : PREPAID_REASON;
+          if (!reason && live()) usedConfirmation = true;
+        } else reason = check;
         if (reason || !live()) {
           active = undefined;
           options.changed?.();

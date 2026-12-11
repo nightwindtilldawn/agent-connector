@@ -8,6 +8,7 @@ import type { Requests } from "./requests.ts";
 import type { Integrations } from "./messaging/integration.ts";
 import { managedGrokSession } from "./messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
+import { claimPrepaidConfirmation, PREPAID_REASON, type PremiumCheck } from "./grok-prepaid.ts";
 import { stopTree } from "./knowledge/process-tree.ts";
 
 export const GROK_BUILD = {
@@ -39,8 +40,7 @@ export function premiumOnlyRefusal(raw: unknown): string | undefined {
   )
     return "The Grok CLI could not confirm an available Premium weekly allowance.";
   const extra = usage.payAsYouGo;
-  if (!extra || !(extra.mode === "disabled" || extra.mode === "off" || (extra.mode === "capped" && extra.limitCents === 0)))
-    return "Grok Build has not confirmed that additional spending is disabled. This session uses Premium included usage only.";
+  if (!extra || !(extra.mode === "disabled" || extra.mode === "off" || (extra.mode === "capped" && extra.limitCents === 0))) return PREPAID_REASON;
 }
 
 export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams, closed: Promise<void>) {
@@ -61,7 +61,7 @@ export function startManagedGrok(options: {
   changed: () => void;
 }) {
   const shutdown = new AbortController();
-  let usageCheck: (() => Promise<string | undefined>) | undefined;
+  let usageCheck: (() => Promise<PremiumCheck>) | undefined;
   let closing = false,
     child: ChildProcessWithoutNullStreams | undefined,
     closed: Promise<void> | undefined,
@@ -111,6 +111,7 @@ export function startManagedGrok(options: {
       TMP: temp,
     };
     const socket = join(temp, "leader.sock");
+    const confirmation = await claimPrepaidConfirmation(options.dataDir, process.env.AGENT_CONNECTOR_GROK_SUPERVISED === "1");
     const beforeTurn = async () => {
       if ((await fileSha256(exe)) !== GROK_BUILD.sha256) return "The Grok executable changed since this managed session started.";
       shutdown.signal.throwIfAborted();
@@ -122,7 +123,17 @@ export function startManagedGrok(options: {
         timeout: 10000,
         maxBuffer: 65536,
       });
-      return premiumOnlyRefusal(JSON.parse(u.stdout));
+      const reading = JSON.parse(u.stdout);
+      const reason = premiumOnlyRefusal(reading);
+      if (
+        reason === PREPAID_REASON &&
+        confirmation &&
+        Date.now() < confirmation.expiresAt &&
+        reading.payAsYouGo?.mode === "unlimited" &&
+        reading.payAsYouGo.usedCents === 0
+      )
+        return confirmation;
+      return reason;
     };
     usageCheck = beforeTurn;
     child = spawn(
@@ -169,5 +180,12 @@ export function startManagedGrok(options: {
     await stop();
     throw error;
   });
-  return { ready, stop, checkPremium: async () => (!closing && usageCheck ? usageCheck() : "The managed Grok session is offline.") };
+  return {
+    ready,
+    stop,
+    checkPremium: async () => {
+      const check = !closing && usageCheck ? await usageCheck() : "The managed Grok session is offline.";
+      return typeof check === "object" ? PREPAID_REASON : check;
+    },
+  };
 }
