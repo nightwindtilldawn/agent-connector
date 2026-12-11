@@ -398,16 +398,11 @@ export class ClaudeTaskReads {
     context?: { position: number | null; initiator: "agent" | "adapter"; refused: (grantLive: boolean) => void },
   ): T | null {
     const g = caller && this.units.get(caller.unit);
+    // The binding is checked first, then the grant is sampled: a refusal records the grant's state at the decision.
+    const bound =
+      !!g && caller.profile === g.profile && caller.audience === g.audience && g.operations.includes(operation) && uuid(request) && current() === true;
     const live = !!g && this.valid(g);
-    if (
-      !g ||
-      caller.profile !== g.profile ||
-      caller.audience !== g.audience ||
-      !g.operations.includes(operation) ||
-      !uuid(request) ||
-      current() !== true ||
-      !live
-    ) {
+    if (!bound || !live) {
       this.deny(operation, caller);
       context?.refused(live);
       return null;

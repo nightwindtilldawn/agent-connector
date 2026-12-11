@@ -43,7 +43,7 @@ function setup(t: TestContext, limits?: ReadLimits) {
   const owner = new KnowledgeEnrollment(db);
   owner.change({ action: "enroll", id: enrollment, root: p.root });
   const curation = new OwnerCuration(db, owner);
-  const now = Date.now();
+  let now = Date.now();
   const store = new ClaudeTaskReads(db, limits, () => now);
   store.configure(enrollment, { name: "Generated evidence", audience, includeNew: false }, null);
   store.setTrust(profile, null);
@@ -85,7 +85,10 @@ function setup(t: TestContext, limits?: ReadLimits) {
     return packet;
   };
   const debits = (unit: string) => (db.prepare("SELECT count(*) AS n FROM knowledge_read_debits WHERE unit=?").get(unit) as { n: number }).n;
-  return { db, store, submit, remove, authorize, deliver, debits };
+  const tick = (at: number) => {
+    now = at;
+  };
+  return { db, store, submit, remove, authorize, deliver, debits, tick };
 }
 
 test("a unit id encodes losslessly into 26 base-32 characters, and references number the packet's entries from one", () => {
@@ -352,4 +355,46 @@ test("the reference surface's integration declares only its own tools, and its p
   const description = MEMORY_DELIVER_REFERENCE_OPERATIONS.find((o) => o.name === "memory_context")?.description ?? "";
   assert.match(description, /memory_read_reference/);
   assert.doesNotMatch(description, /memory_get_source/);
+});
+
+test("a refusal before the meter samples the grant after the binding check", (t) => {
+  const f = setup(t);
+  f.submit("Generated rollout checklist.");
+  const g = f.authorize();
+  // The grant expires while the binding is being checked.
+  const expiring = () => {
+    f.tick(g.expiresAt);
+    return true;
+  };
+  assert.equal(f.store.context(g, randomUUID(), expiring), null);
+  assert.deepEqual(
+    f.store.contextRecords(g.unit).attempts.map((a) => [a.outcome, a.grantLive]),
+    [["refused", false]],
+  );
+});
+
+test("a release that fails its final recheck keeps only its refusal, committed with its audit entry", (t) => {
+  const f = setup(t);
+  f.submit("Generated rollout checklist.");
+  // Current at the start, no longer current at the in-transaction recheck; the grant itself stays live.
+  const once = () => {
+    let calls = 0;
+    return () => ++calls === 1;
+  };
+  const g = f.authorize();
+  assert.equal(f.store.context(g, randomUUID(), once()), null);
+  const records = f.store.contextRecords(g.unit);
+  assert.equal(records.slot, undefined);
+  assert.equal(f.debits(g.unit), 0);
+  assert.deepEqual(
+    records.attempts.map((a) => [a.outcome, a.grantLive]),
+    [["refused", true]],
+  );
+  // If the refusal can't be written, its audit entry isn't either.
+  const other = f.authorize();
+  f.db.exec("CREATE TRIGGER fail_refusal BEFORE INSERT ON knowledge_context_attempts WHEN NEW.outcome='refused' BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  const unavailable = () => new AuditLog(f.db).recent(500).filter((r) => r.subject === other.unit && r.outcome === "unavailable").length;
+  assert.throws(() => f.store.context(other, randomUUID(), once()), /injected/);
+  assert.equal(unavailable(), 0);
+  assert.equal(f.store.contextRecords(other.unit).slot, undefined);
 });
