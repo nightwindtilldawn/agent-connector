@@ -42,6 +42,10 @@ export async function startPilotEngine() {
   const packets = new Map();
   // Content-free: how many case calls each unit made, by tool.
   const caseCalls = new Map();
+  // Content-free diagnostics for each proposal: argument shape only. They read nothing from the store, and a failure
+  // in them never changes the proposal's result.
+  const proposals = new Map();
+  recordProposals(store, proposals);
   registerClaudeMemoryReads(tools, admission, store, { proposals: true });
   registerCaseTools(tools, admission, (unit, _profile, tool) => {
     const packet = packets.get(unit);
@@ -88,10 +92,44 @@ export async function startPilotEngine() {
     admission,
     packets,
     caseCalls,
+    proposals,
     owner,
     async close() {
       if (server.listening) await new Promise((resolve) => (server.close(resolve), server.closeAllConnections()));
       db.close();
     },
+  };
+}
+
+/** Wraps the store's propose with best-effort diagnostics that never change its result. */
+export function recordProposals(store, proposals) {
+  const propose = store.propose.bind(store);
+  store.propose = (caller, input, requestId, current) => {
+    const result = propose(caller, input, requestId, current);
+    try {
+      if (caller?.unit) proposals.set(caller.unit, [...(proposals.get(caller.unit) ?? []), proposalShape(input, result)]);
+    } catch {}
+    return result;
+  };
+}
+
+const PROPOSAL_KEYS = ["revision", "digest", "start", "end"];
+
+/**
+ * Booleans, types and a span bucket only: never the cited text, the revision or digest, any other key name, or
+ * anything read from the store.
+ */
+export function proposalShape(input, result) {
+  const f = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const integer = (v) => (Number.isInteger(v) ? "integer" : typeof v);
+  const span = Number.isInteger(f.start) && Number.isInteger(f.end) ? f.end - f.start : null;
+  return {
+    accepted: !!result,
+    present: Object.fromEntries(PROPOSAL_KEYS.map((k) => [k, Object.hasOwn(f, k)])),
+    otherKeys: Object.keys(f).filter((k) => !PROPOSAL_KEYS.includes(k)).length,
+    revisionString: typeof f.revision === "string",
+    digestHex64: typeof f.digest === "string" && /^[0-9a-f]{64}$/.test(f.digest),
+    types: { start: integer(f.start), end: integer(f.end) },
+    span: span === null ? "none" : span <= 0 ? "empty" : span <= 256 ? "1-256" : "over-256",
   };
 }

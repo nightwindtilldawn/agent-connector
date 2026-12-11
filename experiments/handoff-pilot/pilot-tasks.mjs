@@ -129,6 +129,7 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false, lau
       activeMs: ended - started,
       toolCalls: counts,
       memoryOutcomes,
+      ...(engine.proposals?.has(unit) && { proposals: engine.proposals.get(unit) }),
       profile,
       promptSha256: sha(prompt),
       ...(billing && { credits: billing, creditsStop: !codexCredits && billing.used !== "no" }),
@@ -252,4 +253,20 @@ export async function removeEngine(engine) {
   if (dirname(engine.root) !== temp || !basename(engine.root).startsWith("ac-pilot-run-")) return;
   if ((await readdir(engine.root)).some((f) => f.startsWith("task-"))) console.error("Retained pilot engine folder under TEMP:", basename(engine.root));
   else await rm(engine.root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+}
+
+/**
+ * The installed Claude and Codex builds, by version and digest. Each must be registered; a measured run also needs
+ * both to list observations and, unless it is the pilot smoke qualifying a build, the pilot capability.
+ */
+export async function harnessBuilds(genuine, { requirePilot = genuine } = {}) {
+  const { QUALIFIED_CLAUDE_BUILDS, installedClaudeExecutable } = await import("../../src/knowledge/claude-read-launch.ts");
+  const { QUALIFIED_CODEX_BUILDS, QUALIFIED_CODEX_SUBSCRIPTION_BUILDS, qualifiedCodexExecutable } = await import("../../src/knowledge/codex-task-launcher.ts");
+  const { sha256 } = await installedClaudeExecutable();
+  const claude = QUALIFIED_CLAUDE_BUILDS.find((b) => b.sha256 === sha256);
+  const { build: codex } = await qualifiedCodexExecutable(genuine ? QUALIFIED_CODEX_SUBSCRIPTION_BUILDS : QUALIFIED_CODEX_BUILDS);
+  if (!claude) throw new PilotStopped("The installed Claude build is not registered.");
+  if (genuine && ![claude, codex].every((b) => b.profiles.includes("observe") && (!requirePilot || b.profiles.includes("pilot"))))
+    throw new PilotStopped("An installed build is not qualified for the pilot.");
+  return { claude: { version: claude.version, sha256: claude.sha256 }, codex: { version: codex.version, sha256: codex.sha256 } };
 }

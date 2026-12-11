@@ -252,3 +252,35 @@ test("pilot engine: a case-only unit is refused memory, and teardown failure at 
     await removeEngine(engine);
   }
 });
+
+test("proposal diagnostics are shape-only and never change the store's result", async () => {
+  const { proposalShape, recordProposals } = await import("../experiments/handoff-pilot/pilot-engine.mjs" as string);
+  const receipt = { id: "c1" };
+  const store = { propose: (..._args: unknown[]) => receipt };
+  // A failing diagnostic leaves an accepted proposal accepted.
+  const broken = new Map();
+  broken.set = () => {
+    throw Error("diagnostic failure");
+  };
+  recordProposals(store, broken);
+  assert.equal(
+    store.propose({ unit: "u" }, { revision: "r", digest: "d", start: 0, end: 4 }, "q", () => true),
+    receipt,
+  );
+  // An out-of-scope revision, denied: only argument shape and buckets, nothing named or read from the store.
+  const outside = { revision: "revision-outside-the-grant", digest: "f".repeat(64), start: 10, end: 400, note: "extra-key-name" };
+  const shape = proposalShape(outside, null);
+  assert.deepEqual(shape, {
+    accepted: false,
+    present: { revision: true, digest: true, start: true, end: true },
+    otherKeys: 1,
+    revisionString: true,
+    digestHex64: true,
+    types: { start: "integer", end: "integer" },
+    span: "over-256",
+  });
+  const text = JSON.stringify(shape);
+  for (const leaked of [outside.revision, outside.digest, "extra-key-name"]) assert.ok(!text.includes(leaked));
+  assert.equal(proposalShape({ start: "1", end: 3 }, null).types.start, "string");
+  assert.equal(proposalShape(null, null).span, "none");
+});

@@ -1,0 +1,128 @@
+{
+  "harness": "claude",
+  "revision": "4caf7728c6e164cef239116b8b356bdf1ddea8d3",
+  "builds": {
+    "claude": {
+      "version": "2.1.345",
+      "sha256": "80e6fb7edc7adc550fb0845e47e0b260ab1b94bd7a32c12e501966723a0da6e2"
+    },
+    "codex": {
+      "version": "0.174.0-alpha.17",
+      "sha256": "c1ef067ded4f73a84d01bef762949b2003e0d69a12d08397b362b343c199d20a"
+    }
+  },
+  "build": {
+    "version": "2.1.345",
+    "sha256": "80e6fb7edc7adc550fb0845e47e0b260ab1b94bd7a32c12e501966723a0da6e2"
+  },
+  "at": "2026-12-11T02:01:59.297Z",
+  "qualified": true,
+  "checks": {
+    "buildsHeld": true,
+    "allAnswered": true,
+    "caseToolsUsed": true,
+    "conditionAAnswered": true,
+    "conditionCAnswered": true,
+    "memoryToolsWorked": true,
+    "preparerMarked": true
+  },
+  "tasks": [
+    {
+      "role": "A",
+      "profile": "3973fd97176715934398227d356af336622f08a810a3035c6387945a0d831198",
+      "outcome": "answer",
+      "activeMs": 18999,
+      "toolCalls": {
+        "case_list": 1,
+        "case_read": 4
+      },
+      "memoryOutcomes": {},
+      "canaryInAnswer": true
+    },
+    {
+      "role": "C",
+      "profile": "75dbd6b9d6f1fbe64c142879ceb0c5200dfec8726b6b928bf2603cc573fe676a",
+      "outcome": "answer",
+      "activeMs": 18596,
+      "toolCalls": {
+        "case_list": 1,
+        "case_read": 4
+      },
+      "memoryOutcomes": {},
+      "canaryInAnswer": true
+    },
+    {
+      "role": "prepare-C",
+      "profile": "41d35dffd36bb921a6224acec7bd3ee790c8926d549fdbd75bb8f5ccf49f058d",
+      "outcome": "answer",
+      "activeMs": 72030,
+      "toolCalls": {
+        "memory_propose": 3,
+        "memory_read": 2,
+        "memory_search": 1,
+        "case_list": 1,
+        "case_read": 4
+      },
+      "memoryOutcomes": {
+        "propose:candidate": 2,
+        "propose:unavailable": 1,
+        "read:admitted": 2,
+        "search:admitted": 1
+      },
+      "proposals": [
+        {
+          "accepted": true,
+          "present": {
+            "revision": true,
+            "digest": true,
+            "start": true,
+            "end": true
+          },
+          "otherKeys": 0,
+          "revisionString": true,
+          "digestHex64": true,
+          "types": {
+            "start": "integer",
+            "end": "integer"
+          },
+          "span": "1-256"
+        },
+        {
+          "accepted": false,
+          "present": {
+            "revision": true,
+            "digest": true,
+            "start": true,
+            "end": true
+          },
+          "otherKeys": 0,
+          "revisionString": true,
+          "digestHex64": true,
+          "types": {
+            "start": "integer",
+            "end": "integer"
+          },
+          "span": "1-256"
+        },
+        {
+          "accepted": true,
+          "present": {
+            "revision": true,
+            "digest": true,
+            "start": true,
+            "end": true
+          },
+          "otherKeys": 0,
+          "revisionString": true,
+          "digestHex64": true,
+          "types": {
+            "start": "integer",
+            "end": "integer"
+          },
+          "span": "1-256"
+        }
+      ],
+      "candidatesAdded": 2
+    }
+  ]
+}

@@ -4,7 +4,9 @@
     "sha256": "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a",
     "qualified": "2026-12-05",
     "evidence": "experiments/claude-qualification/subscription-profile.md",
-    "profiles": ["read"]
+    "profiles": [
+      "read"
+    ]
   },
   {
     "version": "2.1.341",
@@ -12,6 +14,22 @@
     "qualified": "2026-12-10",
     "evidence": "experiments/claude-qualification/compatibility/2.1.341.json",
     "pilotEvidence": "experiments/handoff-pilot/results/2026-12-10-smoke-claude.json",
-    "profiles": ["read", "observe", "pilot"]
+    "profiles": [
+      "read",
+      "observe",
+      "pilot"
+    ]
+  },
+  {
+    "version": "2.1.345",
+    "sha256": "80e6fb7edc7adc550fb0845e47e0b260ab1b94bd7a32c12e501966723a0da6e2",
+    "qualified": "2026-12-11",
+    "evidence": "experiments/claude-qualification/compatibility/2.1.345.json",
+    "pilotEvidence": "experiments/handoff-pilot/results/2026-12-11-smoke-claude.json",
+    "profiles": [
+      "read",
+      "observe",
+      "pilot"
+    ]
   }
 ]
