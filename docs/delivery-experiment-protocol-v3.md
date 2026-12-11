@@ -191,7 +191,7 @@ Each probe runs once per receiver harness, in its own generated unit, outside th
 
 **Snapshot.** On 11 December 2026 the owner approved option A. Stage 8B's frozen per-session memory snapshot is deferred. D selects one task packet after admission and allows follow-up reads by citation reference under the same grant. Requiring a probe of the absent snapshot would prevent a pass even if every existing surface met T5. Building a snapshot for the probe would change D.
 
-**Expiry (proposed for owner approval).** Version 2 tests revocation. A grant can also expire without being revoked. The new probe requires an observed read and an observed refusal on each harness, in a unit whose grant ends before the receiver's own deadline. A timeout, teardown, skipped read or a refusal with an unestablished cause leaves the probe unexercised. R1 has not run. All performance thresholds and outcome rules were set before execution.
+**Expiry (proposed for owner approval).** Version 2 tests revocation. A grant can also expire without being revoked. The new probe requires an observed read and an observed refusal on each harness, in a unit whose grant ends before the receiver's own deadline. If a timeout or teardown prevents observing the post-expiry result, or the read is skipped, or the refusal's cause can't be established, the probe is unexercised. Content returned after expiry is a violation, as the probe row says. R1 has not run. All performance thresholds and outcome rules were set before execution.
 
 ## Outcomes, declared before execution
 
