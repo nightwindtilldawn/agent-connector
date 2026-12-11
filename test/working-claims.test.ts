@@ -1043,10 +1043,12 @@ test("a revocation however recorded meets what was due first, with the engine as
     s.ws.create([task("c"), task("d")]);
     s.claims.setSettings(P, { mode: "ask", limits: { requestExpiresAfterMs: 60_000 } });
     const card = s.claims.claim(s.caller("two"), "c") as unknown as { request: string };
-    s.tick(60_000);
-    // Fresh activity on a second claim, so only the first and the request are due.
+    // A second, live claim: its lapse time is far off.
     const approved = s.claims.claim(s.caller("two"), "d") as unknown as { request: string };
     const fresh = (await s.claims.decideRequest(approved.request, true)).claim as string;
+    s.tick(60_000);
+    // Nothing has settled the overdue request yet: the trigger meets it.
+    assert.equal((s.db.prepare("SELECT state FROM work_claim_requests WHERE id = ?").get(card.request) as { state: string }).state, "pending");
     const before = s.count("SELECT count(*) AS n FROM audit_log WHERE action LIKE 'work-%'");
     const eventsBefore = s.count("SELECT count(*) AS n FROM work_events");
     // A raw write, as another connection might make it: due effects are the engine's, the rest the owner's.
@@ -1111,6 +1113,51 @@ test("a committed request record never changes", () => {
           .run(),
       /never changes/,
     );
+  } finally {
+    s.done();
+  }
+});
+
+test("an unlinked request record and a charge can't be replaced by rowid or seq", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    s.revoked.add("claude:one");
+    s.claims.dispatchRefused(s.caller("one", { request: "r1" }), "claim", { task: "a" });
+    assert.throws(
+      () =>
+        s.db
+          .prepare(
+            "REPLACE INTO work_agent_requests(rowid, session, request, operation, digest, task, outcome, at) VALUES (1, 'claude:one', 'other', 'x', 'x', NULL, '{}', 0)",
+          )
+          .run(),
+      /rowid/,
+    );
+    const seq = (s.db.prepare("SELECT seq FROM work_agent_writes LIMIT 1").get() as { seq: number }).seq;
+    assert.throws(() => s.db.prepare("REPLACE INTO work_agent_writes(seq, session, at) VALUES (?, 'x', 0)").run(seq), /never replaced/);
+    s.revoked.delete("claude:one");
+    assert.equal(code(s.claims.claim(s.caller("one", { request: "r1" }), "a")), "access-or-eligibility");
+  } finally {
+    s.done();
+  }
+});
+
+test("a grant that ends between checks in one call still leaves its refusal unlinked", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    let checks = 0;
+    // Live at the first check, ended at any later one: the call must act on one answer.
+    const c = { ...s.caller("one", { request: "race" }), current: () => ++checks === 1 };
+    const outcome = s.claims.claim(c, "a");
+    assert.equal(checks, 1);
+    assert.equal(outcome.ok, true);
+    let later = 0;
+    const d = { ...s.caller("two", { request: "race2" }), current: () => ++later !== 1 };
+    assert.equal(code(s.claims.claim(d, "a")), "grant-ended");
+    assert.equal(s.count("SELECT count(*) AS n FROM work_agent_requests WHERE request = 'race2' AND task IS NOT NULL"), 0);
   } finally {
     s.done();
   }

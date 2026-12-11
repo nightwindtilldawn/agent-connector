@@ -752,11 +752,13 @@ export class WorkClaims {
     return this.tx(() => {
       this.settleDue(at);
       const project = this.deps.projectOf(caller.principal.workspace);
-      // A call is linked to the task it concerned only when its grant and access hold now: otherwise its records
-      // couldn't tell a hidden task from an unknown one.
-      const linkable = (!caller.current || caller.current()) && this.deps.access.check(caller.principal, caller.integration).ok;
+      // The grant is checked once, and that one answer decides both linkage and refusal. A call is linked to the task
+      // it concerned only when its grant and access hold now: otherwise its records couldn't tell a hidden task from
+      // an unknown one.
+      const grantLive = !caller.current || caller.current();
+      const linkable = grantLive && this.deps.access.check(caller.principal, caller.integration).ok;
       const call = this.callRecord(caller, operation, args, linkable ? project : null, at);
-      if (caller.current && !caller.current()) return call.refuse(new ClaimError("grant-ended", "This call's grant ended. Bind again and retry."));
+      if (!grantLive) return call.refuse(new ClaimError("grant-ended", "This call's grant ended. Bind again and retry."));
       this.settleCallerTrust(caller, at);
       if (call.prior && call.prior.digest === call.digest) {
         const allowed = this.deps.access.check(caller.principal, caller.integration);

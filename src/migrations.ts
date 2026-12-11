@@ -494,8 +494,10 @@ export const MIGRATIONS: Migration[] = [
           session TEXT NOT NULL, request TEXT NOT NULL, operation TEXT NOT NULL, digest TEXT NOT NULL,
           task TEXT, outcome TEXT NOT NULL, at INTEGER NOT NULL,
           PRIMARY KEY (session, request)
-        );
-        CREATE TABLE work_agent_writes (session TEXT NOT NULL, at INTEGER NOT NULL);
+        ) WITHOUT ROWID; -- no rowid, so no replacing write can delete a record by rowid
+        CREATE TABLE work_agent_writes (seq INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE TRIGGER work_agent_writes_new BEFORE INSERT ON work_agent_writes WHEN NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM work_agent_writes WHERE seq = NEW.seq)
+          BEGIN SELECT RAISE(ABORT, 'A charge is never replaced.'); END;
         CREATE INDEX work_agent_writes_session ON work_agent_writes(session, at);
         CREATE TABLE work_events (
           seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
