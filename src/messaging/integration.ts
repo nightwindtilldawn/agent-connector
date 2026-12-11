@@ -98,6 +98,8 @@ export interface Delivery {
   maxChars?: number;
   /** Whether the session can take a message now, and whether that would need waking it. */
   availability(sessionId: string): { ok: true; needsWake: boolean } | { ok: false; reason: string };
+  /** True when an active session can take a direct reply through the journal after this turn. */
+  deferReply?(sessionId: string): boolean;
   /** Hands over one message under its journal id. The engine never retries it on its own. */
   dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false }): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
@@ -193,6 +195,11 @@ export class Integrations {
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
     this.byId.set(integration.id, integration);
     return this;
+  }
+
+  /** Rolls back this exact registration when a managed launch fails during its handshake. */
+  unregister(integration: AgentIntegration) {
+    if (this.byId.get(integration.id) === integration) this.byId.delete(integration.id);
   }
 
   /** Whether this registry checks session owners: the engine refuses to start messaging without it (src/main.ts). */

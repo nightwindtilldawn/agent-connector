@@ -132,6 +132,61 @@ test("managed ACP uses Messenger first-contact, owner hierarchy and delivery rec
   assert.equal(f.integration.delivery!.availability(to.sessionId).ok, true);
 });
 
+for (const mode of ["native", "pull", "revoked"] as const) {
+  test("Grok initiates a reply-required exchange from an active Workbench turn: " + mode, async (t) => {
+    const f = await setup(t);
+    const workspace = f.session.workspace!;
+    const grok = { ...f.session, kind: "agent-session" as const, trust: "corroborated" as const, evidence: [] };
+    const peer = { ...grok, agent: "peer", sessionId: "peer" };
+    const registry = new Integrations().register({ ...f.integration, tools: ["send_message", "get_replies"] }).register({
+      id: peer.agent,
+      tools: ["send_message"],
+      sessions: { eligibility: () => ({ ok: true, session: peer }) },
+      delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "observed" },
+    });
+    const projects = new Projects(f.db);
+    assert.ok(projects.register(workspace).ok);
+    let enabled = true;
+    const messenger = new Messenger(f.db, registry, { projects, access: new AgentAccess(f.db), policy: () => ({ ...DEFAULT_POLICY, enabled }) });
+    const ownerTurn = await f.integration.replies!.send(grok.sessionId, "Ask the peer.");
+    assert.ok("id" in ownerTurn);
+    const ask = await messenger.send({
+      from: grok,
+      to: peer,
+      presenter: grok.agent + ":" + grok.sessionId,
+      idempotencyKey: "ask",
+      text: "Request",
+      requireReply: true,
+      replyDelivery: mode === "pull" ? "pull" : undefined,
+    });
+    assert.equal(ask.state, "held", ask.reason);
+    assert.equal((await messenger.approve(ask.id!)).state, "queued");
+    const send = (id: string, replyTo?: string) => messenger.send({ from: peer, to: grok, presenter: "peer:peer", idempotencyKey: id, text: id, replyTo });
+    assert.equal((await send("unrelated")).state, "denied");
+    const answer = await send("correlated answer", ask.id!);
+    assert.equal(answer.state, "retrievable", answer.reason);
+    assert.equal((await send("correlated answer", ask.id!)).id, answer.id);
+    await messenger.followPulls();
+    assert.equal(f.prompts.length, 1);
+    const pulled = await messenger.getReplies({ caller: grok, messageId: ask.id });
+    if (mode === "pull") assert.match(pulled.replies[0]?.text ?? "", /correlated answer/);
+    else assert.equal(pulled.replies[0]?.text, undefined);
+    if (mode === "revoked") enabled = false;
+    f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
+    await setImmediate();
+    await messenger.followPulls();
+    await messenger.followPulls();
+    assert.equal(f.prompts.length, mode === "native" ? 2 : 1);
+    if (mode === "native") {
+      assert.match(f.prompts[1].params.prompt[0].text, /correlated answer/);
+      f.send({ id: f.prompts[1].id, result: { stopReason: "end_turn" } });
+      await setImmediate();
+      messenger.follow();
+    }
+    assert.equal(messenger.journal.get(answer.id!)?.state, mode === "native" ? "observed" : mode === "pull" ? "retrieved" : "denied");
+  });
+}
+
 test("managed ACP scopes plans to its turn and declines native host permissions", async (t) => {
   const f = await setup(t);
   const delivery = f.integration.delivery!;

@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { Db } from "./db.ts";
 import type { Requests } from "./requests.ts";
-import type { Integrations } from "./messaging/integration.ts";
+import type { AgentIntegration, Integrations } from "./messaging/integration.ts";
 import { managedGrokSession } from "./messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import { stopTree } from "./knowledge/process-tree.ts";
@@ -40,7 +40,7 @@ export function premiumOnlyRefusal(raw: unknown): string | undefined {
     return "The Grok CLI could not confirm an available Premium weekly allowance.";
   const extra = usage.payAsYouGo;
   if (!extra || !(extra.mode === "disabled" || extra.mode === "off" || (extra.mode === "capped" && extra.limitCents === 0)))
-    return "Grok Build has not confirmed that additional spending is disabled. This session uses Premium included usage only.";
+    return "Grok Build has not confirmed that additional spending is disabled. Disable additional usage or set its cap to zero on the dedicated Premium account.";
 }
 
 export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams, closed: Promise<void>) {
@@ -61,6 +61,7 @@ export function startManagedGrok(options: {
   changed: () => void;
 }) {
   const shutdown = new AbortController();
+  let registered: AgentIntegration | undefined;
   let usageCheck: (() => Promise<string | undefined>) | undefined;
   let closing = false,
     child: ChildProcessWithoutNullStreams | undefined,
@@ -83,12 +84,14 @@ export function startManagedGrok(options: {
   async function start() {
     if (process.platform !== "win32" || !isAbsolute(options.workspace) || !isAbsolute(options.executable))
       throw new Error("Managed Grok needs absolute Windows workspace and executable paths.");
-    const workspace = await realpath(options.workspace),
-      exe = await realpath(options.executable);
+    const workspace = await realpath(options.workspace);
+    const exe = await realpath(options.executable).catch(() => {
+      throw new Error(`Install the qualified Grok Build ${GROK_BUILD.version} executable at ${options.executable}.`);
+    });
     if (!(await stat(workspace)).isDirectory() || (await fileSha256(exe)) !== GROK_BUILD.sha256)
       throw new Error("The workspace or pinned Grok Build executable is unavailable.");
     const home = join(process.env.LOCALAPPDATA!, "AgentConnector", "GrokQualification");
-    if (!(await stat(join(home, ".grok"))).isDirectory()) throw new Error("The dedicated Grok profile is unavailable.");
+    if (!(await stat(join(home, ".grok")).catch(() => undefined))?.isDirectory()) throw new Error("The dedicated Grok profile is unavailable.");
     if (closing) return;
     const temp = await mkdtemp(join(await realpath(tmpdir()), "ac-grok-"));
     if (closing) {
@@ -155,7 +158,10 @@ export function startManagedGrok(options: {
       db: options.db,
       requests: options.requests,
       relay: { child, dataDir: options.dataDir },
-      register: (i) => options.integrations.register(i),
+      register: (integration) => {
+        options.integrations.register(integration);
+        registered = integration;
+      },
       expectedModel: GROK_BUILD.model,
       beforeTurn,
       changed: options.changed,
@@ -167,6 +173,7 @@ export function startManagedGrok(options: {
   }
   const ready = start().catch(async (error) => {
     await stop();
+    if (registered) options.integrations.unregister(registered);
     throw error;
   });
   return { ready, stop, checkPremium: async () => (!closing && usageCheck ? usageCheck() : "The managed Grok session is offline.") };

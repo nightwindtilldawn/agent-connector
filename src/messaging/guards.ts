@@ -129,7 +129,7 @@ export const recipientAvailable: Guard = {
   check(f) {
     if (!f.delivery) return deny(`${f.to.agent} sessions can't receive messages.`);
     const available = f.delivery.availability(f.to.sessionId);
-    if (!available.ok) return deny(available.reason);
+    if (!available.ok) return f.replyTo && f.delivery.deferReply?.(f.to.sessionId) ? allow : deny(available.reason);
     if (available.needsWake) return deny("The session isn't open, and agent messages don't wake sessions.");
     return allow;
   },
@@ -214,7 +214,7 @@ export const returnChannel: Guard = {
     const why = "A reply was requested, but it couldn't be delivered back";
     if (!f.senderDelivery) return deny(`${why}: ${f.from.agent} sessions can't receive messages.`);
     const back = f.senderDelivery.availability(f.from.sessionId);
-    if (!back.ok || back.needsWake) return deny(`${why}: the sending session can't receive messages now.`);
+    if (back.ok ? back.needsWake : !f.senderDelivery.deferReply?.(f.from.sessionId)) return deny(`${why}: the sending session can't receive messages now.`);
     const from = deps.projects.place(f.from.workspace)?.project ?? null;
     const to = deps.projects.place(eligibleSession(f.recipient)?.workspace)?.project ?? null;
     if (!deps.projects.repliesReach(to, from)) return deny(`${why}: replies between these projects aren't allowed.`);
