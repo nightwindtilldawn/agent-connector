@@ -147,7 +147,21 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     messenger: new Messenger(db, integrations, { projects: new Projects(db), access: new AgentAccess(db) }),
     agentKey: () => agentKey,
   };
-  const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: join(root, "web"), dataDir, port, integrations, messaging });
+  const launches: { workspace: string; skipWalletCheck: boolean }[] = [];
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests: new Requests(),
+    webDir: join(root, "web"),
+    dataDir,
+    port,
+    integrations,
+    messaging,
+    openGrok: async (workspace, skipWalletCheck) => {
+      launches.push({ workspace, skipWalletCheck });
+      return "grok-acp:fixture";
+    },
+  });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   const origin = { origin: base };
@@ -262,6 +276,19 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
         401,
       );
     }
+    const grokLaunch = "/api/v1/workbench/grok-session";
+    const workspace = "C:/fixture";
+    const launch = (headers: Record<string, string>, body: object) => raw(port, "POST", grokLaunch, headers, JSON.stringify(body));
+    assert.equal((await launch({ "x-agent-key": agentKey, ...origin }, { workspace, skipWalletCheck: true })).status, 401);
+    assert.equal((await launch(key, { workspace, skipWalletCheck: "true" })).status, 400);
+    assert.deepEqual(launches, []);
+    assert.equal((await launch(key, { workspace })).status, 200);
+    assert.equal((await launch(key, { workspace, skipWalletCheck: true })).status, 200);
+    assert.deepEqual(launches, [
+      { workspace, skipWalletCheck: false },
+      { workspace, skipWalletCheck: true },
+    ]);
+
     // The other way: the agent API takes no workbench credential, and the hook route only the hook key.
     assert.equal((await raw(port, "POST", "/api/v1/agent/bind", key)).status, 403);
     assert.equal((await raw(port, "POST", "/api/hook/claude/permission", key)).status, 403);

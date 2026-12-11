@@ -17,8 +17,7 @@ export const GROK_BUILD = {
 };
 const run = promisify(execFile);
 
-/** A weekly meter is a snapshot. Only a provider-side block on additional usage can bound an unattended turn. */
-export function premiumOnlyRefusal(raw: unknown, wallet: GrokWalletReading): string | undefined {
+function weeklyAllowanceRefusal(raw: unknown): string | undefined {
   const usage = raw as {
     status?: unknown;
     plan?: unknown;
@@ -37,6 +36,9 @@ export function premiumOnlyRefusal(raw: unknown, wallet: GrokWalletReading): str
     usage.usedPercent >= 100
   )
     return "The Grok CLI could not confirm an available Premium weekly allowance.";
+}
+
+function walletRefusal(wallet: GrokWalletReading): string | undefined {
   const billing = wallet.billing as { config?: { isUnifiedBillingUser?: unknown; prepaidBalance?: { val?: unknown } } } | null;
   const topUp = wallet.topUp as { rule?: { enabled?: unknown } } | null;
   const config = billing?.config;
@@ -46,6 +48,13 @@ export function premiumOnlyRefusal(raw: unknown, wallet: GrokWalletReading): str
   if (config?.isUnifiedBillingUser !== true || typeof enabled !== "boolean" || balance == null)
     return "Grok could not verify unified prepaid billing, auto top-up off and a $0 prepaid balance on this session.";
   if (balance !== 0 && balance !== "0") return "Grok did not confirm a $0 prepaid credit balance.";
+}
+
+/** Always check the weekly meter. Only the owner-selected session can omit the separate wallet reads. */
+export async function premiumTurnRefusal(raw: unknown, readWallet: () => Promise<GrokWalletReading>, skipWalletCheck = false): Promise<string | undefined> {
+  const reason = weeklyAllowanceRefusal(raw);
+  if (reason || skipWalletCheck) return reason;
+  return walletRefusal(await readWallet());
 }
 
 export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams, closed: Promise<void>) {
@@ -59,6 +68,7 @@ export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams
 export function startManagedGrok(options: {
   workspace: string;
   executable: string;
+  skipWalletCheck?: boolean;
   dataDir: string;
   requests: Requests;
   db: Db;
@@ -129,7 +139,7 @@ export function startManagedGrok(options: {
         timeout: 10000,
         maxBuffer: 65536,
       });
-      return premiumOnlyRefusal(JSON.parse(u.stdout), await readWallet());
+      return premiumTurnRefusal(JSON.parse(u.stdout), readWallet, options.skipWalletCheck === true);
     };
     child = spawn(
       exe,

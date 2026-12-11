@@ -10,7 +10,7 @@ import { Requests } from "../src/requests.ts";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { drainEngineTasks } from "../src/engine-shutdown.ts";
-import { premiumOnlyRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
+import { premiumTurnRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations, toolAllowed } from "../src/messaging/integration.ts";
@@ -316,20 +316,50 @@ const weekly = { status: "ok", plan: "Premium", period: "weekly", partialFailure
 const prepaid = { config: { isUnifiedBillingUser: true, prepaidBalance: { val: "0" } } };
 const off = { rule: { enabled: false } };
 
-test("included-only turns require positive evidence for all three conditions", () => {
+test("included-only turns require positive evidence for all three conditions", async () => {
+  const premiumOnlyRefusal = (raw: unknown, wallet: { billing: unknown; topUp: unknown }) => premiumTurnRefusal(raw, async () => wallet);
   const wallet = { billing: prepaid, topUp: off };
-  assert.equal(premiumOnlyRefusal(weekly, wallet), undefined);
+  assert.equal(await premiumOnlyRefusal(weekly, wallet), undefined);
   for (const delta of [{ plan: "Free" }, { period: "daily" }, { partialFailure: "unknown" }, { usedPercent: 100 }, { usedPercent: NaN }])
-    assert.ok(premiumOnlyRefusal({ ...weekly, ...delta }, wallet));
+    assert.ok(await premiumOnlyRefusal({ ...weekly, ...delta }, wallet));
   for (const topUp of [undefined, {}, { rule: null }, { rule: {} }, { rule: { enabled: true } }, { rule: { enabled: "false" } }])
-    assert.ok(premiumOnlyRefusal(weekly, { ...wallet, topUp }));
+    assert.ok(await premiumOnlyRefusal(weekly, { ...wallet, topUp }));
   for (const val of [0, "0"])
-    assert.equal(premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, prepaidBalance: { val } } } }), undefined);
+    assert.equal(await premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, prepaidBalance: { val } } } }), undefined);
   for (const val of [undefined, null, 1, -1, "0.00", false])
-    assert.ok(premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, prepaidBalance: { val } } } }));
-  assert.ok(premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, isUnifiedBillingUser: false } } }));
+    assert.ok(await premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, prepaidBalance: { val } } } }));
+  assert.ok(await premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, isUnifiedBillingUser: false } } }));
   for (const payAsYouGo of [{ mode: "disabled" }, { mode: "capped", limitCents: 0 }])
-    assert.ok(premiumOnlyRefusal({ ...weekly, payAsYouGo }, { billing: undefined, topUp: undefined }));
+    assert.ok(await premiumOnlyRefusal({ ...weekly, payAsYouGo }, { billing: undefined, topUp: undefined }));
+});
+
+test("an opted-in session checks the weekly allowance on every turn and skips wallet requests", async (t) => {
+  let reading = weekly;
+  let checks = 0;
+  let walletReads = 0;
+  const f = await setup(
+    t,
+    undefined,
+    (read) => {
+      checks++;
+      return premiumTurnRefusal(reading, read, true);
+    },
+    () => {
+      walletReads++;
+      return undefined;
+    },
+  );
+  const submit = () => f.integration.replies!.send(f.session.sessionId, "review the generated example");
+  for (let i = 0; i < 2; i++) {
+    assert.ok("id" in (await submit()));
+    f.send({ id: f.prompts[i].id, result: { stopReason: "end_turn" } });
+    await setImmediate();
+  }
+  reading = { ...weekly, usedPercent: 100 };
+  assert.deepEqual(await submit(), { error: "The Grok CLI could not confirm an available Premium weekly allowance." });
+  assert.equal(checks, 4);
+  assert.equal(walletReads, 0);
+  assert.equal(f.prompts.length, 2);
 });
 
 test("wallet requests use the managed session and repeat before each prompt", async (t) => {
@@ -338,7 +368,7 @@ test("wallet requests use the managed session and repeat before each prompt", as
   const f = await setup(
     t,
     undefined,
-    async (read) => premiumOnlyRefusal(weekly, await read()),
+    (read) => premiumTurnRefusal(weekly, read),
     (method) => {
       reads.push(method);
       return method === "_x.ai/billing" ? prepaid : rule;

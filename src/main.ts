@@ -143,16 +143,28 @@ const quotas = new Quotas(
 const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
 const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
 let managedGrok: ReturnType<typeof startManagedGrok> | undefined;
-let managedWorkspace: string | undefined;
-async function openGrok(folder: string) {
+let managedWorkspace: { folder: string; skipWalletCheck: boolean } | undefined;
+async function openGrok(folder: string, skipWalletCheck = false) {
   const workspace = canonicalPath(folder);
   if (!workspace) throw new Error("Choose an existing workspace by its full path.");
-  if (managedGrok && workspace !== managedWorkspace) throw new Error("A Grok Build session already owns another workspace. Restart the engine to change it.");
+  if (managedGrok && workspace !== managedWorkspace?.folder)
+    throw new Error("A Grok Build session already owns another workspace. Restart the engine to change it.");
+  if (managedGrok && skipWalletCheck !== managedWorkspace?.skipWalletCheck)
+    throw new Error("A Grok Build session is already open. Restart the engine to change its wallet check.");
   if (!managedGrok) {
-    managedWorkspace = workspace;
+    managedWorkspace = { folder: workspace, skipWalletCheck };
     const executable =
       process.env.AGENT_CONNECTOR_GROK_ACP_EXE ?? join(process.env.LOCALAPPDATA!, "AgentConnector", "GrokQualification", "bin", GROK_BUILD.version, "grok.exe");
-    managedGrok = startManagedGrok({ workspace, executable, dataDir: config.dataDir, db, integrations, requests, changed: () => engine.emit("change") });
+    managedGrok = startManagedGrok({
+      workspace,
+      executable,
+      skipWalletCheck,
+      dataDir: config.dataDir,
+      db,
+      integrations,
+      requests,
+      changed: () => engine.emit("change"),
+    });
   }
   const host = managedGrok;
   try {

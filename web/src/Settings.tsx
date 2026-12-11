@@ -877,6 +877,7 @@ function Agents({ hooks, setHooks, onOpenSession }: { hooks: Hooks | null; setHo
 
 function GrokBuildCard({ onOpenSession }: { onOpenSession: (key: string) => void }) {
   const [workspace, setWorkspace] = useState("");
+  const [skipWalletCheck, setSkipWalletCheck] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const mounted = useRef(false);
@@ -900,7 +901,7 @@ function GrokBuildCard({ onOpenSession }: { onOpenSession: (key: string) => void
           setBusy(true);
           setError("");
           try {
-            const { key } = await api.openGrok(workspace.trim());
+            const { key } = await api.openGrok(workspace.trim(), skipWalletCheck);
             if (mounted.current) onOpenSession(key);
           } catch (e) {
             setError((e as Error).message);
@@ -912,6 +913,13 @@ function GrokBuildCard({ onOpenSession }: { onOpenSession: (key: string) => void
         <label>
           Workspace folder <input value={workspace} onChange={(event) => setWorkspace(event.target.value)} disabled={busy} />
         </label>
+        <label>
+          <input type="checkbox" checked={skipWalletCheck} onChange={(event) => setSkipWalletCheck(event.target.checked)} disabled={busy} />
+          Skip wallet verification for this session
+        </label>
+        {skipWalletCheck && (
+          <p className="set-help">Workbench checks your weekly allowance before each turn. Keep Auto Top-up off in Grok to avoid automatic charges.</p>
+        )}
         <button type="submit" className="set-button" disabled={busy || !workspace.trim()}>
           {busy ? "Opening…" : "Open Grok Build"}
         </button>
