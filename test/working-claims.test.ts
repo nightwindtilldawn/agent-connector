@@ -1136,6 +1136,10 @@ test("an unlinked request record and a charge can't be replaced by rowid or seq"
     );
     const seq = (s.db.prepare("SELECT seq FROM work_agent_writes LIMIT 1").get() as { seq: number }).seq;
     assert.throws(() => s.db.prepare("REPLACE INTO work_agent_writes(seq, session, at) VALUES (?, 'x', 0)").run(seq), /never replaced/);
+    s.claims.dispatchRefused(s.caller("one", { request: "r2" }), "claim", { task: "a" });
+    assert.throws(() => s.db.prepare("UPDATE OR REPLACE work_agent_writes SET seq = ? WHERE seq <> ?").run(seq, seq), /never replaced/);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_agent_writes"), 2);
+    assert.throws(() => s.db.prepare("UPDATE work_agent_writes SET at = 0").run(), /never replaced/);
     s.revoked.delete("claude:one");
     assert.equal(code(s.claims.claim(s.caller("one", { request: "r1" }), "a")), "access-or-eligibility");
   } finally {

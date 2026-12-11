@@ -498,6 +498,8 @@ export const MIGRATIONS: Migration[] = [
         CREATE TABLE work_agent_writes (seq INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL);
         CREATE TRIGGER work_agent_writes_new BEFORE INSERT ON work_agent_writes WHEN NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM work_agent_writes WHERE seq = NEW.seq)
           BEGIN SELECT RAISE(ABORT, 'A charge is never replaced.'); END;
+        CREATE TRIGGER work_agent_writes_fixed BEFORE UPDATE ON work_agent_writes
+          BEGIN SELECT RAISE(ABORT, 'A charge is never replaced.'); END;
         CREATE INDEX work_agent_writes_session ON work_agent_writes(session, at);
         CREATE TABLE work_events (
           seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
