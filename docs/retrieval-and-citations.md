@@ -1,6 +1,6 @@
 # Retrieval, citation references and Codex delivery: implementation design
 
-**Status: agreed with Codex on 11 December 2026, at the design level. Not implemented, no code review, no runtime acceptance.** This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
+**Status: agreed with Codex on 11 December 2026 (3f4b613), at the design level. Not implemented, no code review, no runtime acceptance.** This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
 
 - **Design review.** Claude Code proposed it at db14e75. A fresh Codex session agreed with changes, and this version adopts them.
 - **What agreement covers.** The design only. Each pull request still needs Codex's code review and the owner's merge decision, and runtime acceptance is a separate milestone.
@@ -50,16 +50,16 @@ Fixed before any selector is chosen, because references, statuses and the frame 
 
 - **A new operation on the deliver profiles only.** It takes `{ ref }`, with its schema pinned and enforced in the store as well as the adapter. The read and observe profiles, and their pinned tool lists, don't change.
 - **Through the metered disclosure path.** Inside the existing `disclose` and meter transaction:
-  - the tag must be the caller's;
+  - the encoded unit id must be the caller's;
   - the caller's slot must have released a packet whose receipt is **handed**, holding that position;
   - the live binding and grant must hold;
   - the entry's revision and digest must still be visible, now.
 
-  A pending or unknown receipt, another unit's tag, an unknown position, or a deleted or withdrawn source gives no content. Same-key replay returns identical bytes with one debit. No body is copied into the slot, the audit or the logs.
+  A pending or unknown receipt, a reference naming another unit, an unknown position, or a deleted or withdrawn source gives no content. Same-key replay returns identical bytes with one debit. No body is copied into the slot, the audit or the logs.
 
 ### The citation check
 
-- **In the answer.** An answer cites `[ctx-<tag>.<n>]`, or `[ctx-<tag>.<n> "exact quote"]`.
+- **In the answer.** An answer cites `[ctx-<unit>.<n>]`, or `[ctx-<unit>.<n> "exact quote"]`.
 - **After the answer.** The runner checks citations with the owner's authority, in the private engine, after the task's grant has been revoked by teardown. It reads no answer text into any record:
   - each reference resolves to the unit's own handed entry, or is unknown;
   - each quote is located in that revision, after whitespace normalization, or not;
