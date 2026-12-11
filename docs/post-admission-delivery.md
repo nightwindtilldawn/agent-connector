@@ -42,7 +42,7 @@ Release goes through the existing `disclose` path, never around it.
   - **A different key after admission,** or a changed packet or scope, gets no content.
   - **A failed authorization** commits neither the slot nor the debit.
   - **An empty packet** that was delivered successfully counts as the unit's one packet. It is recorded as empty, which is distinct from denied.
-  - **Transport retries.** The relay's retry of one MCP call keeps its request id, so a lost response can be retried under that key.
+  - **Transport retries.** The relay keeps a call's request id only for its own bind-then-retry (`RelayClient.call`). It doesn't retry a lost response, and a new call from the model gets a new id. So if a response is lost after the slot commits, the model's retry is refused: that unit gets no packet, and the transport stage is recorded as unknown. A same-key replay is still handled correctly in the store, for any future transport that preserves the id.
 - **Limits.** Every returned entry counts against the item limit. The complete serialized UTF-8 packet, metadata and escaping included, counts against the byte limit.
   - Qualification default: 2,048 bytes.
   - In the experiment, the handoff and the packet together stay within 4 KiB.
@@ -62,7 +62,7 @@ Content-free records are kept separately, at each stage:
 
 - No delivery before registration.
 - Concurrent calls under distinct keys: exactly one is admitted.
-- A lost response, then a same-key retry after withdrawal: no content.
+- A lost response, then a same-key retry after withdrawal: no content. A retry under a new key: refused, with the transport stage unknown.
 - A ranking change between assembly and release: refused and rolled back.
 - Revocation, project change, and deletion of a selected revision, each injected between selection and release.
 - The budget is never exceeded.
