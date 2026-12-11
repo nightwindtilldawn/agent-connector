@@ -173,6 +173,19 @@ test("a row of an unknown schema is left out, never guessed at", () => {
       ["a"],
     );
     assert.throws(() => ws.create([task("future")]), /already exists/);
+    // Each revision keeps its own schema: a later revision in an unknown schema is skipped, the older task/1 one read.
+    ws.update(task("a", { status: "in_progress" }), 1, 2000);
+    db.prepare("UPDATE work_tasks SET schema = 'task/2', body = '{\"steps\":3}', revision = 3 WHERE id = 'a'").run();
+    db.prepare("INSERT INTO work_task_history(task, revision, at, schema, body) VALUES ('a', 3, 3000, 'task/2', '{\"steps\":3}')").run();
+    assert.equal(ws.task("a"), null);
+    assert.deepEqual(
+      ws.history("a").map((h) => [h.revision, h.status]),
+      [
+        [2, "in_progress"],
+        [1, "open"],
+      ],
+    );
+    assert.deepEqual(ws.history("future"), []);
   } finally {
     done();
   }

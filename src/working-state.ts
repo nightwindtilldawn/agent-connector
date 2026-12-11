@@ -151,17 +151,20 @@ export class WorkingState {
     return row ? fromRow(row) : null;
   }
 
-  /** A task's earlier revisions, newest first, as they were written. */
+  /** A task's revisions, newest first, as they were written. A revision of an unknown schema is left out, never guessed at. */
   history(id: string): Array<{ revision: number; at: number; status: TaskStatus; body: Omit<TaskInput, "id"> }> {
-    const rows = this.db.prepare("SELECT revision, at, body FROM work_task_history WHERE task = ? ORDER BY revision DESC").all(id) as Array<{
+    const rows = this.db.prepare("SELECT revision, at, schema, body FROM work_task_history WHERE task = ? ORDER BY revision DESC").all(id) as Array<{
       revision: number;
       at: number;
+      schema: string;
       body: string;
     }>;
-    return rows.map((r) => {
-      const body = JSON.parse(r.body) as Omit<TaskInput, "id">;
-      return { revision: r.revision, at: r.at, status: body.status, body };
-    });
+    return rows
+      .filter((r) => r.schema === TASK_SCHEMA)
+      .map((r) => {
+        const body = JSON.parse(r.body) as Omit<TaskInput, "id">;
+        return { revision: r.revision, at: r.at, status: body.status, body };
+      });
   }
 
   /** Adds new tasks, all or none. Dependencies may name tasks in the same call or already stored. */
@@ -247,7 +250,9 @@ export class WorkingState {
   }
 
   private keepHistory(input: TaskInput, revision: number, at: number) {
-    this.db.prepare("INSERT INTO work_task_history(task, revision, at, body) VALUES (?, ?, ?, ?)").run(input.id, revision, at, bodyOf(input));
+    this.db
+      .prepare("INSERT INTO work_task_history(task, revision, at, schema, body) VALUES (?, ?, ?, ?, ?)")
+      .run(input.id, revision, at, TASK_SCHEMA, bodyOf(input));
   }
 
   private write<T>(fn: () => T): T {

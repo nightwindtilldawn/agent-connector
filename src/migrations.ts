@@ -320,14 +320,15 @@ export const MIGRATIONS: Migration[] = [
     version: 15,
     description: "Shared Working State task records and their revisions (src/working-state.ts)",
     up(db) {
-      // `body` follows `schema`; every revision is kept in work_task_history as written.
+      // `body` follows `schema`, in both tables: every revision keeps the schema it was written in.
       db.exec(`
         CREATE TABLE work_tasks (
           id TEXT PRIMARY KEY, schema TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL,
           created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
         );
         CREATE TABLE work_task_history (
-          task TEXT NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(task, revision)
+          task TEXT NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, schema TEXT NOT NULL, body TEXT NOT NULL,
+          PRIMARY KEY(task, revision)
         );
       `);
     },
