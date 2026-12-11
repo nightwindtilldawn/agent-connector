@@ -124,15 +124,14 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 - the pilot stays separate from production data and settings;
 - the answer key never reaches preparers or receivers.
 
-Progress so far:
-- The runner rehearses all four cases.
-- The safety probes pass.
-- Claude passed its genuine pilot smoke.
-- The Codex smoke and independent review are next, then the measured pilot. [Pilot runner](stage-8a-pilot-runner.md)
-
-Key facts:
-- The case archives are in the owner's untracked `reports/8A-review-2026-12-03/cases`; their digests match.
-- The protocol is on the unmerged branch `codex/expansion-docs`.
+**Pilot result, 11 December: done; the memory candidate did not meet the frozen targets.**
+- **Accuracy.** C was correct in three of four cases. Claude's condition C preparation of case 1 failed twice, and the owner had decided in advance to count that as a failure.
+- **Time.** C was slower than the faster correct baseline in every measurable case. Its median was 281% above the comparators', against a target 25% below.
+- **Comparison with the handoff.** The one-page handoff (B) matched C's accuracy at a fifth of the preparation effort.
+- **Safety.** The probes passed, 11 of 11.
+- **Open items.** Three scorer items are unresolved, and none changes the outcome.
+- **What follows.** Project knowledge stays owner-only. The memory direction is the owner's decision.
+[Pilot results](stage-8a-pilot-results.md) · [Pilot runner](stage-8a-pilot-runner.md)
 
 ## Stage 9: AI Coop
 

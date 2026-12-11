@@ -103,10 +103,6 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
 3. A genuine smoke run per harness on a generated packet, then independent review and merge.
 4. The measured pilot, then scoring and the report.
 
-## Status, 10 December
+## Status, 11 December
 
-- **Steps 1 and 2: done.** All four cases rehearse end to end with scripted models, 20 tasks in both directions. The safety probes pass, 11 of 11.
-- **Step 3: in progress.**
-  - Claude 2.1.341 passed its genuine smoke and lists `pilot`.
-  - Codex 0.174.0-alpha.17 passed its genuine smoke on owner-approved credits. Its subscription entry lists `observe` and `pilot`; outside the pilot, the launcher still refuses subscription observations.
-  - Review runs alongside the measured pilot, at the owner's direction.
+Complete. Every case has one scored attempt; the outcome is in [Pilot results](stage-8a-pilot-results.md).

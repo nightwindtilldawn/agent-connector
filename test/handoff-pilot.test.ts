@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { diagnosePrepare, endsRun, enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence } from "../experiments/handoff-pilot/pilot-tasks.mjs";
 import { attemptErrors, CASES, maskAnswer, NO_ANSWER, scorerExport } from "../experiments/handoff-pilot/pilot-validate.mjs";
 import { CasePacket } from "../src/knowledge/case-packet.ts";
@@ -459,7 +460,7 @@ test("mask-answers refuses a pair option without its value", async () => {
     );
     return file;
   });
-  const script = new URL("../experiments/handoff-pilot/mask-answers.mjs", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+  const script = fileURLToPath(new URL("../experiments/handoff-pilot/mask-answers.mjs", import.meta.url));
   const run = (...extra: string[]) => execFileSync(process.execPath, [script, "--out", join(dir, "out"), ...logs, ...extra], { stdio: "pipe" });
   for (const extra of [
     ["--failed-preparation"],
