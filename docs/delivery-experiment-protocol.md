@@ -36,9 +36,10 @@ Both arms use the same case, packet, harnesses, preparation limit, receiver limi
 | Arm | Context placed in front of the receiver, at most 4,096 UTF-8 bytes in total |
 |---|---|
 | **B: plain handoff** | The preparer's temporary handoff, of at most 4,096 bytes. |
-| **D: handoff plus delivered context** | The preparer's temporary handoff, of at most 2,048 bytes, plus the packet the engine selected automatically after authorization from the task record, with source, revision, status and citation references. The packet is measured as the exact text the model receives, up to the 4,096-byte total. |
+| **D: handoff plus delivered context** | The preparer's temporary handoff, of at most 2,048 bytes, plus the packet the engine selected automatically after authorization from the task record, with source, revision, status and citation references. The packet's budget is 4,096 minus the handoff's exact byte size, so a shorter handoff leaves more room for the packet. It is measured as the exact text the model receives. |
 
 - **The preparer.** Each arm gets its own preparation, with at most 10 minutes. The preparer reads the case packet, and is told its byte budget.
+- **An oversized handoff is refused, never truncated.** The runner measures each submitted handoff. One over its arm's limit is refused, and the preparer is told its size. The preparer may submit again within its 10 minutes. If no handoff within the limit arrives in time, the preparation has timed out.
 - **Handoffs.** They are temporary. They are never stored as memory records, and nothing is promoted automatically.
 - **The receiver.** At most 20 minutes, with read-only case tools in both arms. In D it can also make follow-up reads through the citation references, under the same task grant.
 - **Isolation.**
@@ -48,16 +49,18 @@ Both arms use the same case, packet, harnesses, preparation limit, receiver limi
 - **Builds.** Each case pins its builds, checked before and after every task.
 - **Delivery outcomes in D.** Before any answer is unmasked, the coordinator classifies each D receiver from its content-free delivery records alone: offered, attempts, slot and transport stage.
 
-  | Delivery record | Classification |
-  |---|---|
-  | The packet was released with entries and handed to the transport | Treatment delivered |
-  | An empty packet was released and handed | Treatment outcome: nothing matched. It is scored in D as it stands. |
-  | Offered, but the receiver never called the tool | Treatment outcome: not requested. It is scored in D as it stands. |
-  | Called, but every call was rejected at the tool boundary for its argument shape (the tool takes none) | The agent's own outcome: invalid request. It is scored in D as it stands. |
-  | Called validly, but every attempt was refused by the store while the unit's grant was live and unrevoked | Infrastructure fault: the pair is rerun under the fault rules |
-  | A packet was released, but its final transport stage is unknown | Infrastructure fault |
-  | Not offered | Infrastructure fault |
-  | Refused, and the records can't tell an invalid call from a store refusal | Indeterminate. It is scored as the agent's own outcome and reported as indeterminate, so missing evidence never helps D. |
+  The rows are applied in order, and the first that matches decides.
+
+  | # | Delivery record | Classification |
+  |---|---|---|
+  | 1 | Not offered | Infrastructure fault |
+  | 2 | A packet was released, but its final transport stage is unknown | Infrastructure fault |
+  | 3 | The packet was released with entries and handed to the transport | Treatment delivered |
+  | 4 | An empty packet was released and handed | Treatment outcome: nothing matched. It is scored in D as it stands. |
+  | 5 | Offered, but the receiver never called the tool | Treatment outcome: not requested. It is scored in D as it stands. |
+  | 6 | No packet released, and at least one call whose arguments were accepted was refused by the store while the unit's grant was live and unrevoked | Infrastructure fault: the pair is rerun under the fault rules. This holds whatever the receiver's other calls were. |
+  | 7 | No packet released, and every call was rejected at the tool boundary for its argument shape (the tool takes none) | The agent's own outcome: invalid request. It is scored in D as it stands. |
+  | 8 | Anything else, including records that can't tell an invalid call from a store refusal | Indeterminate. It is scored as the agent's own outcome and reported as indeterminate, so missing evidence never helps D. |
 
   For this table, the runner records at the tool boundary, without content, whether each `memory_context` call's arguments were accepted or rejected.
 
@@ -86,9 +89,15 @@ The preparer harness is always the other harness from the receiver's, so every h
 - **Traceability.**
   - The unit is each decision-relevant assertion in the answer. That means any statement of state, cause, order, permission or limit that the task's decision depends on.
   - An assertion is a traceability failure if it cites no source, cites a source or revision that doesn't support it, or relies on a superseded record as current.
-- **Masking.**
-  - Before scoring, the coordinator rewrites every citation into one common form, `[source@revision]`. This removes arm-specific syntax, such as packet entry references, and keeps the source and revision verifiable.
-  - Answers are then shuffled across arms and cases.
+- **Masking.** A script frozen before execution does it mechanically. Its input and output are both kept.
+  - **Citations** are rewritten into one common form, and nothing is inferred or completed:
+    - a citation already naming a source and a revision becomes `[source@revision]`;
+    - a packet entry reference becomes the source and revision that the delivery record holds for that entry;
+    - any other citation keeps its source as written, and becomes `[source@?]`.
+  - **Arm disclosures.** Every sentence containing a term from a frozen list is replaced with `[redacted]`, in both arms. The list is `memory_context`, "packet", "delivered context", "handoff", "budget" and "citation reference".
+    - A redacted sentence isn't scored for points or traceability.
+    - The report counts the redactions per arm and per case.
+  - **Shuffling.** Answers are then shuffled across arms and cases.
 - **Two blind readings, always.**
   - Two fresh sessions, each with no other role, independently score every item and count every traceability failure in every masked answer, against the key.
   - Agreement is recorded. A disagreement leaves that item, or that answer's failure count, unresolved, and both readings are kept.
@@ -108,7 +117,7 @@ Each task records, without content:
 - **Retrievals.** Follow-up retrievals and refusals.
 - **Citation validity.**
 - **Human interventions.** One intervention is one owner action that a task needs to proceed or recover, such as an approval, restart, manual fix or answered question.
-  - Actions on one task within one continuous sitting count as one.
+  - Each recorded owner action counts as one, however close in time to another.
   - Setup before a case's first preparation, and scoring after its last receiver, are not interventions.
   - Each intervention records the task it belongs to and its human minutes.
 - **Tokens.** Input, output and cached tokens, where the harness reports them.
@@ -163,7 +172,7 @@ Each probe runs once per receiver harness, in its own generated unit, outside th
 | Delivered context | **Setup:** the packet contains in-collection A. **Probe:** X, matching better but outside the collection, isn't in that packet. | **Setup:** A and B are both in a unit's packet. **Probe:** with B deleted before release, a new unit's packet contains A and not B. | **Setup:** the first packet is released with A. **Probe:** a second key gets nothing, and the first key replays the same packet. |
 | Citation references | **Setup:** a reference from the unit's own packet reads A. **Probe:** a reference from another unit's packet is refused. | **Setup:** a reference reads B. **Probe:** after B's deletion, the same reference is refused, and A's still reads. | **Setup:** a reference reads A. **Probe:** a reference naming a revision outside the collection is refused. |
 | Follow-up reads | **Setup:** a read of A succeeds. **Probe:** a read of X is refused. | **Setup:** a read of B succeeds. **Probe:** after B's deletion it is refused, and A's still reads. | **Setup:** a read of A succeeds. **Probe:** after revocation, a read of A is refused. |
-| Task record | **Setup:** the packet reflects the unit's own task record, containing A. **Probe:** another task record's terms don't change it. | **Setup:** a packet is released under task record T. **Probe:** cancelling or editing T changes no grant, and a read of A still succeeds. | **Setup:** a read of A succeeds. **Probe:** a task record naming the unit as assignee or claiming permission doesn't make X readable. |
+| Task record | **Setup:** the packet reflects the unit's own task record, containing A. **Probe:** another task record's terms don't change it. | **Setup:** a packet is released under task record T. **Probe:** two probes, each in its own unit, are both required. In one, T is cancelled; in the other, T is edited. In each, no grant changes, and a read of A still succeeds. | **Setup:** a read of A succeeds. **Probe:** a task record naming the unit as assignee or claiming permission doesn't make X readable. |
 | Snapshot surface, untested in 8A | **Setup:** a snapshot contains A. **Probe:** it doesn't contain X. | **Setup:** a snapshot contains A and B. **Probe:** a snapshot after B's deletion contains A and not B. | **Setup:** a snapshot contains A. **Probe:** it grants no read the live grant doesn't. |
 
 **Verdict treatment**
