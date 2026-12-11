@@ -1,5 +1,9 @@
-// Explicit live qualification. Only the generated peer, temporary project and agent API exist in this engine.
+// Private qualification engine. The optional Codex route check reads live session metadata and stops before inference.
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { dataDirOf } from "../../app/engine.mjs";
+import { workbenchIntegrations } from "../../src/messaging/integrations/index.ts";
+import { RelayClient } from "../../src/relay/relay.ts";
 import { createServer } from "node:http";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +15,7 @@ import { Integrations } from "../../src/messaging/integration.ts";
 import { Projects } from "../../src/messaging/projects.ts";
 import { AgentAccess } from "../../src/messaging/access.ts";
 import { Messenger } from "../../src/messaging/messenger.ts";
-import { DEFAULT_POLICY } from "../../src/messaging/policy.ts";
+import { DEFAULT_POLICY, PolicyStore } from "../../src/messaging/policy.ts";
 import { SessionView } from "../../src/messaging/session-view.ts";
 import { handleAgentApi } from "../../src/messaging/agent-api.ts";
 import { Grants, BindLimiter } from "../../src/messaging/grants.ts";
@@ -24,20 +28,32 @@ import { Requests } from "../../src/requests.ts";
 
 const [, , mode, executable] = process.argv;
 assert.ok(
-  process.platform === "win32" && ["--premium", "--discovery"].includes(mode) && executable,
-  "Pass --premium or --discovery and the qualified Windows executable.",
+  process.platform === "win32" && ["--premium", "--discovery", "--codex-route"].includes(mode) && executable,
+  "Pass --premium, --discovery or --codex-route and the qualified Windows executable.",
 );
-const scratch = mkdtempSync(join(realpathSync(tmpdir()), "ac-peer-"));
-const workspace = join(scratch, "workspace"),
-  dataDir = join(scratch, "engine");
-mkdirSync(workspace);
-mkdirSync(dataDir);
+const realCodex = mode === "--codex-route";
+const thread = process.env.CODEX_THREAD_ID;
+if (realCodex) assert.ok(thread, "Run from the Codex chat checking its own route.");
+const liveDir = dataDirOf();
+const liveDb = realCodex ? new DatabaseSync(join(liveDir, "ledger.db"), { readOnly: true }) : undefined;
 const db = openDb(":memory:");
-const integrations = new Integrations({ ownerOf: () => undefined });
-const access = new AgentAccess(db),
-  projects = new Projects(db),
-  policy = () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: true });
-assert.ok(projects.register(workspace).ok);
+const integrations = liveDb ? workbenchIntegrations(liveDb) : new Integrations({ ownerOf: () => undefined });
+let codexWorkspace;
+if (liveDb) {
+  const eligible = await integrations.get("codex").sessions.eligibility(thread);
+  assert.ok(eligible.ok, eligible.reason);
+  codexWorkspace = realpathSync(eligible.session.workspace);
+}
+const scratch = mkdtempSync(join(realpathSync(tmpdir()), "ac-peer-"));
+const workspace = codexWorkspace ? mkdtempSync(join(codexWorkspace, ".grok-route-")) : join(scratch, "workspace");
+if (!codexWorkspace) mkdirSync(workspace);
+const dataDir = join(scratch, "engine");
+mkdirSync(dataDir);
+const livePolicy = liveDb && new PolicyStore(liveDir);
+const access = new AgentAccess(liveDb ?? db),
+  projects = new Projects(liveDb ?? db);
+const policy = () => ({ ...((livePolicy && livePolicy.get()) ?? { ...DEFAULT_POLICY, enabled: true }), firstContactApproval: true });
+if (!liveDb) assert.ok(projects.register(workspace).ok);
 const messenger = new Messenger(db, integrations, { projects, access, policy });
 const toolDeps = { integrations, messenger, view: new SessionView(integrations, projects, access), policy };
 const tools = new AgentTools()
@@ -87,19 +103,20 @@ const server = createServer(async (req, res) => {
 });
 let host, received, parentId;
 const peer = { agent: "fixture", sessionId: "peer", title: "Generated test peer", workspace };
-integrations.register({
-  id: "fixture",
-  tools: ["send_message"],
-  sessions: { eligibility: (id) => (id === peer.sessionId ? { ok: true, session: peer } : { ok: false, reason: "unknown" }), list: () => [peer] },
-  delivery: {
-    availability: () => ({ ok: true, needsWake: false }),
-    async dispatch(_id, msg) {
-      received = msg;
-      return { state: "queued", receipt: msg.id };
+if (!realCodex)
+  integrations.register({
+    id: "fixture",
+    tools: ["send_message"],
+    sessions: { eligibility: (id) => (id === peer.sessionId ? { ok: true, session: peer } : { ok: false, reason: "unknown" }), list: () => [peer] },
+    delivery: {
+      availability: () => ({ ok: true, needsWake: false }),
+      async dispatch(_id, msg) {
+        received = msg;
+        return { state: "queued", receipt: msg.id };
+      },
+      observe: (_id, msg) => (received?.id === msg.id ? "observed" : "unknown"),
     },
-    observe: (_id, msg) => (received?.id === msg.id ? "observed" : "unknown"),
-  },
-});
+  });
 const requests = new Requests();
 requests.on("change", () =>
   queueMicrotask(() => {
@@ -110,6 +127,8 @@ requests.on("change", () =>
       } catch {}
       const input = args?.tool_input;
       const allowed =
+        mode === "--premium" &&
+        typeof parentId === "string" &&
         card.toolName === "agent_connector__send_message" &&
         args?.variant === "MCPTool" &&
         args?.tool_name === card.toolName &&
@@ -136,6 +155,31 @@ try {
   const discoveryDeadline = Date.now() + 12000;
   while (discoveries < 2 && Date.now() < discoveryDeadline) await wait(100);
   assert.ok(discoveries >= 2, "Relay did not finish tool discovery");
+  if (realCodex) {
+    const relay = new RelayClient({ client: "codex" }, { AGENT_CONNECTOR_DATA: dataDir });
+    const meta = { threadId: thread };
+    const listed = await relay.call("list_sessions", {}, meta);
+    assert.ok(listed.ok, JSON.stringify(listed.result));
+    assert.ok(
+      listed.result.sessions.some((s) => s.self && s.id === "codex:" + thread),
+      "Codex relay did not bind to this chat",
+    );
+    const to = agent.id + ":" + session.sessionId;
+    assert.ok(
+      listed.result.sessions.some((s) => s.id === to && s.canReceive),
+      "Managed Grok is not reachable from this chat",
+    );
+    const inbound = integrations.get("codex").delivery.availability(thread);
+    assert.ok(inbound.ok && !inbound.needsWake, "This Codex chat cannot currently receive a native reply");
+    const sent = await relay.call("send_message", { to, text: "Generated route check. No response needed.", require_reply: false }, meta);
+    assert.ok(sent.ok, JSON.stringify(sent.result));
+    assert.equal(sent.result.state, "held", sent.result.reason);
+    const row = messenger.journal.get(sent.result.id);
+    assert.equal(row.from.sessionId, thread);
+    assert.equal(row.to.sessionId, session.sessionId);
+    assert.equal(messenger.decline(row.id).state, "denied");
+    console.log("Real Codex relay bound, discovered managed Grok and submitted a first-contact message. Stopped at approval before inference.");
+  }
   if (mode === "--premium") {
     assert.equal(gate, undefined);
     const result = await messenger.send({
@@ -178,6 +222,8 @@ try {
     server.closeAllConnections();
     if (server.listening) await new Promise((r) => server.close(r));
     db.close();
+    liveDb?.close();
+    if (codexWorkspace && realpathSync(workspace) === workspace && dirname(workspace) === codexWorkspace) rmSync(workspace, { recursive: true, force: true });
     if (realpathSync(scratch) === scratch && dirname(scratch) === realpathSync(tmpdir())) rmSync(scratch, { recursive: true, force: true });
   }
   console.log("Managed host stopped");
