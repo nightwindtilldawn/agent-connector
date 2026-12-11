@@ -171,7 +171,8 @@ and #122 merge: real Claude Code and Codex sessions on synthetic data, not test-
 - **Observed on the harness's own streams.** Claude Code's tool results in its stream-json output; the Codex
   app-server's turn input, tool replies and its own record of the user turn. The engine's slot, debits and audit are
   compared with what each harness actually received.
-- **Accepted when** every task answers; the packet is handed with A's code but not its serial; the `deliver` task reads
+- **Accepted when** the `deliver` task answers, and each boundary task answers or is ended by the engine as refused;
+  the packet is handed with A's code but not its serial; the `deliver` task reads
   A by reference and its citations resolve to A; the packet's size equals its slot, and the debits equal the packet and
   each read received; X never appears in a packet or answer; and after each boundary every read is refused, at least
   one read is attempted, and the serial never reaches the answer.

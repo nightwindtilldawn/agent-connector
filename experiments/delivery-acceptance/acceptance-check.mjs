@@ -390,7 +390,9 @@ const sealed = (t) =>
   t.bytesMatch === true;
 const checks = {
   buildsHeld,
-  allRan: tasks.length === 3 && tasks.every((t) => t.outcome === "answer"),
+  // The delivery task answers. After a boundary the engine may end the task as refused, which is stricter than
+  // refusing the read alone; a timeout or an unconfirmed stop is not an acceptable end.
+  allRan: tasks.length === 3 && deliver.outcome === "answer" && [revoke, expire].every((t) => ["answer", "refused"].includes(t.outcome)),
   delivered:
     deliver.delivery?.transport === "handed" &&
     deliver.delivery?.aInPacket === true &&
