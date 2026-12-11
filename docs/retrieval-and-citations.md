@@ -5,9 +5,9 @@
 | Part | Implementation | Independent review | Runtime acceptance |
 |---|---|---|---|
 | Citation references, the released mapping, reads by reference, attempt facts, citation check, the Claude reference profile ([#120](https://github.com/nightwindtilldawn/agent-connector/pull/120)) | Built, with tests | Codex approved 7e73d02 | None |
-| Codex push ([#121](https://github.com/nightwindtilldawn/agent-connector/pull/121)) | Built, with tests and a generated app-server arm | Pending | None; the generated loopback arm passed on the pinned Codex build |
-| Selector registry, `fts5-bm25-v1` and the selection run | Built on `claude/context-selectors`, with tests; development run done | Pending | — |
-| Selector choice on the held-out set | Fixture written by an independent Codex session and pinned; the run waits for the selector build's review | — | — |
+| Codex push ([#121](https://github.com/nightwindtilldawn/agent-connector/pull/121)) | Built, with tests and generated app-server arms | Codex approved b3b83da | None; the generated loopback arms passed on the pinned Codex build |
+| Selector registry, `fts5-bm25-v1` and the selection run ([#122](https://github.com/nightwindtilldawn/agent-connector/pull/122)) | Built, with tests | Codex approved 3d721e6 | — |
+| Selector choice on the held-out set | Run once, on 3d721e6: **`fts5-bm25-v1` chosen** | The run's build is the approved one | — |
 | R1 runner and measurement | Not started | — | — |
  This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
 
@@ -132,6 +132,7 @@ Today's selection, unchanged: the newest 2,000 visible revisions, distinct-term 
 - **Pinned before the held-out run:** the fixture's digest, both selectors' versions, the final packet format and both harnesses' renderers, the budgets (2,048 and 4,096 bytes), the aggregation and the tie rule.
 - **The decision rule:** each query, budget and receiver harness weighted equally, because Codex's frame takes packet bytes and can change which entries fit; `fts5-bm25-v1` is chosen only on a strictly higher mean recall of eligible sources, with every scope check passing. A tie keeps the baseline.
 - **Once.** The held-out run happens once, through the final packer, and both results are recorded before any R1 packet is built. This picks a build; it doesn't change R1's protocol.
+- **The result, 11 December 2026.** The held-out run ran once, on the approved commit 3d721e6. Over 18 queries × 2 budgets × 2 harnesses, mean recall of eligible items was 0.442 for `substring-v1` (382/864) and 0.675 for `fts5-bm25-v1` (583/864). There were no scope violations, so `fts5-bm25-v1` is R1's selector. By cell, `fts5-bm25-v1` scored 0.588 at 2,048 bytes for Claude and 0.546 for Codex, and 0.782 at 4,096 for both. The claim and the full result (SHA-256 `6611cb26…475d`) are beside the fixture, outside the repository. This picks a build; it doesn't change R1's protocol.
 - **Invariants tested, not scored:** a superseded predecessor never appears (the visible set excludes it); a still-visible wrong lead is in the corpus, to test ranking.
 
 ### The selection run
