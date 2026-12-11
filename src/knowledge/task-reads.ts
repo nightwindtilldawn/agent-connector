@@ -711,10 +711,10 @@ export class ClaudeTaskReads {
     }
     const prefix = [0];
     for (const p of points) prefix.push(prefix.at(-1)! + jsonBytes(p));
-    // Nor if even the cheapest minimum-length window doesn't fit with the first offsets: one linear pass decides.
-    let cheapest = Number.POSITIVE_INFINITY;
-    for (let start = 0; start + shortest <= n; start++) cheapest = Math.min(cheapest, prefix[start + shortest] - prefix[start]);
-    if (base(0, shortest) + cheapest > budget) {
+    // Nor if no minimum-length window fits, each priced with its own offsets: one linear pass decides.
+    let any = false;
+    for (let start = 0; start + shortest <= n && !any; start++) any = fits(start, start + shortest);
+    if (!any) {
       restore();
       return false;
     }

@@ -342,3 +342,15 @@ test("the selection run stores only the pinned screened record past the intake s
   const queries = [{ id: "q1", task: { objective: "Replace the selector.", acceptance: ["In one rename."] }, eligible: ["ops/path"] }];
   assert.throws(() => evaluate(records, queries), /sensitive values/);
 });
+
+test("the selection run ranks by the fixture's own observation times, not the loading clock", async () => {
+  const { evaluate } = await import("../experiments/retrieval-selection/select.ts");
+  // Identical bodies tie on bm25; the first inserted is the later observation, so it must lead.
+  const records = [
+    { id: "r1", item: "ops/later", predecessor: null, observedAt: 5_000, shared: true, body: "The dispatch reserve is kept." },
+    { id: "r2", item: "ops/earlier", predecessor: null, observedAt: 2_000, shared: true, body: "The dispatch reserve is kept." },
+  ];
+  const queries = [{ id: "q1", task: { objective: "Keep the dispatch reserve.", acceptance: ["It is kept."] }, eligible: ["ops/later"] }];
+  const result = evaluate(records, queries);
+  for (const row of result.rows.filter((r) => r.selector === "fts5-bm25-v1")) assert.equal(row.items[0], "ops/later");
+});

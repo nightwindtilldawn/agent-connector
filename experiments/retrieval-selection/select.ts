@@ -1,7 +1,7 @@
 // R1's selector choice (docs/retrieval-and-citations.md §5, "Choosing R1's selector"). Generated data only.
 //
 //   node experiments/retrieval-selection/select.ts dev <result.json>
-//   node experiments/retrieval-selection/select.ts holdout --approved <full commit id>
+//   node experiments/retrieval-selection/select.ts holdout --verdict <the reviewer's verdict file>
 //
 // Both selectors run through the final packer, for each query, at both budgets, through both harnesses' renderers:
 // Claude's tool result, and Codex's pushed frame. Each query × budget × harness counts once. The candidate wins only on
@@ -10,9 +10,9 @@
 // claiming the fixture's single run record, which stays even if the run fails.
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openDb } from "../../src/db.ts";
 import { contextSelectorIds } from "../../src/knowledge/context-selectors.ts";
@@ -125,6 +125,9 @@ export function evaluate(records: CorpusRecord[], queries: Query[]) {
           screened.push(r.id);
         }
       }
+      // Each revision keeps the fixture's own observation time, never the loading clock: ties in ranking depend on it.
+      const observe = db.prepare("UPDATE knowledge_revisions SET observed_at=? WHERE id=? AND enrollment=?");
+      for (const r of records) observe.run(r.observedAt, revisionOf.get(r.id)!, enrollment);
       const sharedItems = [...new Set(records.filter((r) => r.shared).map((r) => uuidOf(`item:${r.item}`)))];
       // In the owner's selection-sized batches.
       for (let i = 0; i < sharedItems.length; i += 20) store.classify(enrollment, collection(), sharedItems.slice(i, i + 20), true);
@@ -233,26 +236,43 @@ function main() {
   const provenance: Record<string, unknown> = { corpusSha256: PINS.corpusSha256, pins: PINS };
   let queries: Query[];
   let out: string;
+  // Paths compared as the filesystem resolves them: on Windows, case doesn't distinguish them.
+  const canonical = (path: string) => {
+    const real = realpathSync.native(existsSync(path) ? path : dirname(path));
+    const full = existsSync(path) ? real : join(real, basename(path));
+    return process.platform === "win32" ? full.toLowerCase() : full;
+  };
+  const fixture = canonical(FIXTURE);
   if (mode === "dev" && rest.length === 1) {
     // Development inputs only: Claude's own queries, never the held-out set.
     queries = (JSON.parse(readFileSync(join(here, "dev-queries.json"), "utf8")) as { queries: Query[] }).queries;
     out = resolve(rest[0]);
-    if (out.startsWith(FIXTURE)) throw new Error("development results stay outside the fixture");
-  } else if (mode === "holdout" && rest.length === 2 && rest[0] === "--approved" && /^[0-9a-f]{40}$/.test(rest[1])) {
-    // Everything that could disqualify the run is checked before the held-out set is opened.
-    const approved = rest[1];
-    if (git("rev-parse", "HEAD") !== approved) throw new Error("the held-out run uses the reviewed commit only");
+    const target = canonical(out);
+    if (target === fixture || target.startsWith(fixture + sep)) throw new Error("development results stay outside the fixture");
+  } else if (mode === "holdout" && rest.length === 2 && rest[0] === "--verdict") {
+    // Everything that could disqualify the run is checked before the held-out set is opened. The commit is the one the
+    // independent reviewer's verdict approves, read from the verdict itself and kept with the claim.
+    const verdictBytes = readFileSync(rest[1]);
+    const line = verdictBytes.toString("utf8").replace(/\0/g, "").trimStart().split(/\r?\n/, 1)[0].trim();
+    const approved = /^APPROVE ([0-9a-f]{40})$/.exec(line)?.[1];
+    if (!approved) throw new Error('the verdict must begin "APPROVE <full commit id>"');
+    if (canonical(resolve(rest[1])).startsWith(canonical(root) + sep)) throw new Error("the verdict comes from outside the checkout");
+    if (git("rev-parse", "HEAD") !== approved) throw new Error("the held-out run uses the approved commit only");
     if (git("status", "--porcelain", "--untracked-files=all")) throw new Error("the held-out run needs a clean tree");
+    out = join(FIXTURE, PINS.result);
+    if (existsSync(out)) throw new Error("the held-out result already exists");
     // The single run record, claimed atomically: a second attempt, from any checkout, finds it and stops. It stays if the
     // run fails, as the record that the set was opened.
-    writeFileSync(join(FIXTURE, PINS.claim), json({ approved, claimedAt: new Date().toISOString() }), { flag: "wx" });
+    writeFileSync(join(FIXTURE, PINS.claim), json({ approved, verdict: line, verdictSha256: sha256(verdictBytes), claimedAt: new Date().toISOString() }), {
+      flag: "wx",
+    });
     const bytes = readFileSync(join(FIXTURE, PINS.holdout));
     if (sha256(bytes) !== PINS.holdoutSha256) throw new Error("held-out digest mismatch");
     queries = (JSON.parse(bytes.toString("utf8")) as { queries: Query[] }).queries;
     provenance.commit = approved;
+    provenance.verdict = line;
     provenance.holdoutSha256 = PINS.holdoutSha256;
-    out = join(FIXTURE, PINS.result);
-  } else throw new Error("usage: select.ts dev <result.json> | holdout --approved <full commit id>");
+  } else throw new Error("usage: select.ts dev <result.json> | holdout --verdict <the reviewer's verdict file>");
   const result = evaluate(records, queries);
   writeFileSync(out, json({ mode, ...provenance, ranAt: new Date().toISOString(), ...result }), { flag: "wx" });
   console.log(json({ mode, screened: result.screened, chosen: result.chosen, summary: result.summary }));
