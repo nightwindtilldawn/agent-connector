@@ -48,6 +48,15 @@ export class ClaudeTaskDeadline extends EnrollmentError {
     super("Claude memory is unavailable for this task. Refresh its settings.");
   }
 }
+/**
+ * The harness finished, but the unit's grant had ended (revoked or expired) by then, so its answer is withheld. It
+ * looks like any other refusal to the workbench; the delivery acceptance check uses it to tell this from other failures.
+ */
+export class ClaudeTaskGrantEnded extends EnrollmentError {
+  constructor() {
+    super("Claude memory is unavailable for this task. Refresh its settings.");
+  }
+}
 const id = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
 const nullableId = (v: unknown): v is string | null => v === null || id(v);
 
@@ -266,10 +275,10 @@ export class ClaudeReadPilot {
         !deliveryAllowed?.() ||
         !this.deploymentCurrent() ||
         abort.signal.aborted ||
-        Date.now() >= expiresAt ||
-        !this.store.view(enrollment).units.some((u) => u.unit === unit)
+        Date.now() >= expiresAt
       )
         throw unavailable();
+      if (!this.store.view(enrollment).units.some((u) => u.unit === unit)) throw new ClaudeTaskGrantEnded();
       return { answer };
     } catch (error) {
       if (error instanceof ClaudeTaskTeardownError) this.teardownFailure = error;

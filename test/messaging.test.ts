@@ -472,7 +472,7 @@ test("temporarily unavailable: 503 with Retry-After, the grant kept, no rebindin
 });
 
 test("Claude Code: a session whose process couldn't be checked now is unavailable, at bind, per call and for eligibility, never refused", async () => {
-  const running = new Map([["s-live", { pid: 9136, sessionId: "s-live", status: "idle" as const, cwd: "C:\proj" }]]);
+  const running = new Map([["s-live", { pid: 9136, sessionId: "s-live", status: "idle" as const, cwd: "C:proj" }]]);
   const unchecked = new Map([["s-live", { pid: 9136, reason: "the lookup timed out", retryAfterMs: 2000 }]]);
   let view = { live: running, unavailable: new Map() as typeof unchecked };
   const source = () => view;

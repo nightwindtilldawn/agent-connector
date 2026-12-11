@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { openDb } from "../src/db.ts";
 import { codexPilotProfile, createCodexTaskLauncher } from "../src/knowledge/codex-task-launcher.ts";
 import { OwnerCuration } from "../src/knowledge/curation.ts";
@@ -137,6 +138,27 @@ test("the Codex reference role has its own profile, and only the generated loopb
   assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile("reference", false), modelUrl, pilot }), "function");
   assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile("reference", true), subscription: true, pilot }), /unavailable/);
   assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile("read", false), modelUrl, pilot }), /unavailable/);
+  // The genuine acceptance runner, and only it, pushes to the subscription recipient; it runs no other pilot role there.
+  const argv = process.argv[1];
+  process.argv[1] = fileURLToPath(new URL("../experiments/delivery-acceptance/acceptance-check.mjs", import.meta.url));
+  try {
+    assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile("reference", true), subscription: true, pilot }), "function");
+    // Never with purchased credits.
+    assert.throws(
+      () => createCodexTaskLauncher({ store, profile: codexPilotProfile("reference", true), subscription: true, credits: true, pilot }),
+      /unavailable/,
+    );
+    const read = { packet: pilot.packet, memory: "read" as const };
+    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile("read", true), subscription: true, pilot: read }), /unavailable/);
+  } finally {
+    process.argv[1] = argv;
+  }
+  process.argv[1] = fileURLToPath(new URL("../experiments/handoff-pilot/run-pilot.mjs", import.meta.url));
+  try {
+    assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile("reference", true), subscription: true, pilot }), /unavailable/);
+  } finally {
+    process.argv[1] = argv;
+  }
 });
 
 test("a grant's budget must hold the empty packet as its delivery sends it", (t) => {

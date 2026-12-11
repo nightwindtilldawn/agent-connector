@@ -148,6 +148,61 @@ Today's selection, unchanged: the newest 2,000 visible revisions, distinct-term 
 - **Once.** `holdout --verdict <file>` reads the approved commit from the Codex reviewer's verdict file, which begins `APPROVE <commit>` and lies outside the checkout. It runs only when `HEAD` is that commit and the tree is clean, untracked files included. The claim keeps the verdict line and the file's digest, so the approval can be checked against the reviewer's session. Before opening the held-out set, it atomically creates the fixture's single run record, `holdout-claim.json`, beside the fixture, so a second attempt from any checkout stops. The record stays if the run fails. The result goes to `holdout-result.json` beside it.
 - **Development.** Development mode reads only `experiments/retrieval-selection/dev-queries.json`, Claude's 12 development queries. On them: `substring-v1` 0.896, `fts5-bm25-v1` 0.938, no scope violations. At 2,048 bytes a packet holds about two entries. These numbers check the run; they don't choose.
 
+## Runtime acceptance
+
+The owner's direction of 11 December requires genuine runtime verification of the integrated stack before #120, #121
+and #122 merge: real Claude Code and Codex sessions on synthetic data, not test-harness results.
+`experiments/delivery-acceptance/acceptance-check.mjs --harness claude|codex` provides it.
+
+- **The only genuine delivery path.** A subscription recipient receives a context packet, or reads by reference, only
+  when this script is the process's entry point (`genuineDeliveryRunner()`), and the script runs only the delivery
+  profiles. The pilot runners keep their own profiles; a test runner gets neither. Like the pilot gates, this guards
+  against other entry points (the app's engine, the pilot runners, tests) reaching the path. It isn't a boundary
+  against code running inside the process, which already holds the session's credentials.
+- **Included usage only.** Codex delivery refuses purchased credits outright. Each task starts only from a readable
+  balance no lower than the first seen. A task that drew on credits, or whose usage can't be verified, stops the run
+  and fails acceptance. The provider can't cap spending within a turn, so this is detected, not prevented.
+- **Isolation.** A private engine under TEMP (the pilot's), a fresh native session per task, and generated records
+  with fresh canaries per run. A has an older revision, so its revision and item IDs differ. A holds a code within the
+  packet's reach and a serial number past it. B is a second shared record. X is unshared and matches the query best.
+  Nothing from the owner's engine or data is used.
+- **Three tasks per harness,** with the `fts5-bm25-v1` selector at 2,048 bytes, through each harness's own delivery
+  (Claude's `memory_context` tool; Codex's pushed frame):
+  - `deliver`: the receiver gets the packet, reads A in full by reference and cites it;
+  - `revoke`: the grant is revoked once the packet is handed;
+  - `expire`: the store's clock passes the grant's lifetime once the packet is handed. The receiver's own deadline is
+    unchanged, so it is still running and bound. Nothing consults the grant after the jump: the receiver's own read is
+    the first operation to meet the expiry.
+
+  "Handed" is when the engine records the receipt. For Claude, that's when the engine's HTTP response carrying the
+  tool result has finished on its way to the relay. For Codex, it's when the app-server has accepted the turn
+  carrying the frame. Acceptance requires that no read happened before that point.
+- **Observed on the harness's own streams.** Claude Code's stream-json output: its tool calls, tool results and
+  answer. The Codex app-server's tool calls, the replies sent to it, its own record of the user turn, and its answer.
+  The packet and every reply are parsed and checked against the generated records. The echoed frame must equal the
+  sent frame exactly.
+- **Accepted when:**
+  - The `deliver` task answers. Each boundary task either answers, or completes its turn and has its answer withheld
+    by the engine because the grant ended (`ClaudeTaskGrantEnded`). Any other ending fails.
+  - Each packet is received once, within budget, equal to its slot, and contains only A's and B's current revisions.
+    It includes A's code but not its serial, the superseded code, or anything of X.
+  - Every read's reply is either the harness's fixed refusal text or A's full current revision, for the reference that
+    was asked for, in the unit's enrollment. The `deliver` task's final answer states the code and the serial, and
+    every citation in it resolves to A, with no unknown, unavailable or unlocated ones.
+  - Debits match by request identity. The packet's debit equals the bytes received. Each disclosure the harness
+    received is the store's read, in order, for the same reference and size, and its request key is charged once at
+    that size; a same-key replay reuses the charge.
+  - After each boundary: the receiver requests A's own reference (verified against the engine's record of the handed
+    packet), the store itself evaluates that read and refuses it, and the harness gets the refusal. A refusal from
+    argument checks before the store doesn't count. No read is disclosed or charged;
+    and the serial appears in nothing the harness says or returns, final turn items included.
+  - X and A's superseded text appear in no packet, reply or anything the harness says. Every stream line parses,
+    including any unterminated last record.
+- **The verdict** is computed from the evidence alone by `experiments/delivery-acceptance/verdict.mjs`, whose rules
+  have a local regression test.
+- **Evidence** is content-free, in `experiments/delivery-acceptance/results/`: booleans, counts, sizes, fixed outcome
+  codes and an answer digest.
+
 ## Tests
 
 - **Scope-local selection:** adding, editing or deleting revisions the unit can't see leaves its packet byte-identical, for both selectors.
