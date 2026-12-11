@@ -7,8 +7,8 @@ import { projectEvidence } from "./pinned-source.ts";
 import { createReadMeter, DEFAULT_READ_LIMITS, type ReadLimits, TASK_LIFETIME_MS } from "./read-budget.ts";
 import { toolResultText } from "../tool-text.ts";
 
-type Operation = "search" | "read" | "propose" | "context";
-const operationNames: readonly Operation[] = ["search", "read", "propose", "context"];
+type Operation = "search" | "read" | "propose" | "context" | "reference";
+const operationNames: readonly Operation[] = ["search", "read", "propose", "context", "reference"];
 export interface ReadObservation {
   unit: string;
   audience: string;
@@ -30,16 +30,76 @@ export interface ReadUnitGrant extends ReadObservation {
   context?: { query: string; budget: number };
 }
 
-/** One entry of a context packet: the exact handles `memory_get_source` accepts, and the quote cut to fit. */
+/**
+ * One entry of a context packet: its citation reference, the exact handles `memory_get_source` accepts, and the quote
+ * cut to fit. `status` states only what the engine substantiates: a visible revision has no successor.
+ */
 export interface ContextEntry {
+  ref: string;
   source: string;
   revision: string;
   digest: string;
   observedAt: number;
+  status: "current";
   provenance: "owner-submission";
   quote: string;
   truncated: boolean;
+  /** When cut: the quote's code-point offsets in the revision (end exclusive). */
+  start?: number;
+  end?: number;
 }
+/** The content-free identity of a released entry, committed with the packet's slot. */
+export interface ReleasedEntry {
+  ref: string;
+  source: string;
+  revision: string;
+  digest: string;
+}
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
+/** A unit id, losslessly, as 26 lower-case base-32 characters: unique across every engine, unlike a short tag. */
+export function encodeUnit(unit: string): string {
+  const bytes = Buffer.from(unit.replaceAll("-", ""), "hex");
+  let bits = 0,
+    value = 0,
+    out = "";
+  for (const b of bytes) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  return out + BASE32[(value << (5 - bits)) & 31];
+}
+function decodeUnit(encoded: string): string | null {
+  if (!/^[a-z2-7]{26}$/.test(encoded)) return null;
+  let bits = 0,
+    value = 0;
+  const bytes: number[] = [];
+  for (const c of encoded) {
+    value = ((value << 5) | BASE32.indexOf(c)) & 0xffff;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  const hex = Buffer.from(bytes.slice(0, 16)).toString("hex");
+  const unit = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  // Only the canonical encoding round-trips, so one unit has exactly one spelling.
+  return uuid(unit) && encodeUnit(unit) === encoded ? unit : null;
+}
+/** `ctx-<unit>.<n>`: the n-th entry (one-based) of that unit's packet. */
+export const contextRef = (unit: string, position: number) => `ctx-${encodeUnit(unit)}.${position}`;
+const REF_PATTERN = /^ctx-([a-z2-7]{26})\.([1-9][0-9]?)$/;
+function parseRef(ref: unknown): { unit: string; position: number } | null {
+  const m = typeof ref === "string" ? REF_PATTERN.exec(ref) : null;
+  const unit = m && decodeUnit(m[1]);
+  return m && unit ? { unit, position: Number(m[2]) } : null;
+}
+/** A citation in an answer: `[ctx-<unit>.<n>]`, optionally with an exact quote. */
+const CITATION = /\[(ctx-[a-z2-7]{26}\.[1-9][0-9]?)(?:\s+"([^"\]]*)")?\]/g;
 export const CONTEXT_LIMITS = Object.freeze({ query: 2000, minBudget: 256, maxBudget: 4096, entries: 10, terms: 20, scan: 2000, minQuote: 80 });
 const STOP_WORDS = new Set(
   "the and for are but not you all any can had her was one our out has his how its may new now see two who did get him let say she too use with that this from they will what when your have been into than then them were which their there these those about after before should could would".split(
@@ -260,6 +320,8 @@ export class ClaudeTaskReads {
       input.operations.length > operationNames.length ||
       !input.operations.every((op) => operationNames.includes(op)) ||
       input.operations.includes("context") !== (input.context !== undefined) ||
+      // Reads by reference follow the unit's own packet, so they exist only with one.
+      (input.operations.includes("reference") && !input.operations.includes("context")) ||
       (input.context !== undefined &&
         (typeof input.context.query !== "string" ||
           !input.context.query.trim() ||
@@ -323,12 +385,13 @@ export class ClaudeTaskReads {
 
   private disclose<T extends object | null>(
     caller: ReadObservation | null,
-    operation: "search" | "read" | "context",
+    operation: "search" | "read" | "context" | "reference",
     request: string,
     args: string[],
     select: (g: ReadUnitGrant) => T,
     current: () => boolean,
     position: number | null = null,
+    initiator: "agent" | "adapter" = "agent",
   ): T | null {
     const g = caller && this.units.get(caller.unit);
     if (
@@ -357,6 +420,7 @@ export class ClaudeTaskReads {
       result,
       () => current() === true && isDeepStrictEqual(result, select(g)) && this.valid(g),
       position,
+      initiator,
     );
     return permitted ? result : null;
   }
@@ -403,31 +467,52 @@ export class ClaudeTaskReads {
    * is recomputed and must be identical, or nothing is released or debited. The meter's slot admits one packet per
    * unit: the same request may replay it, and any other request is refused.
    */
-  context(caller: ReadObservation | null, requestId: string, current = () => false) {
+  context(caller: ReadObservation | null, requestId: string, current = () => false, initiator: "agent" | "adapter" = "agent") {
     const g = caller && this.units.get(caller.unit);
     const position = Number.isSafeInteger(caller?.position) && caller!.position! >= 0 ? caller!.position! : null;
     const result = g?.context
-      ? this.disclose(caller, "context", requestId, [g.context.query, String(g.context.budget)], (grant) => this.selectContext(grant), current, position)
+      ? this.disclose(
+          caller,
+          "context",
+          requestId,
+          [g.context.query, String(g.context.budget)],
+          (grant) => this.selectContext(grant),
+          current,
+          position,
+          initiator,
+        )
       : (this.deny("context", caller), null);
     // Every attempt is kept, so a refusal followed by a release (or the reverse) under one key reads as it happened.
     // A release was recorded with its slot and debit, in the meter's transaction.
-    if (result === null) this.contextAttemptRecord(caller, requestId, position, "refused");
+    if (result === null) this.contextAttemptRecord(caller, requestId, position, "refused", initiator);
     return result;
   }
 
   /** A context call the tool boundary rejected for its arguments (the tool takes none): counted, never released. */
   contextRejected(caller: ReadObservation | null, requestId: string) {
     const position = Number.isSafeInteger(caller?.position) && caller!.position! >= 0 ? caller!.position! : null;
-    this.contextAttemptRecord(caller, requestId, position, "rejected-arguments");
+    this.contextAttemptRecord(caller, requestId, position, "rejected-arguments", "agent");
     this.deny("context", caller);
   }
 
-  private contextAttemptRecord(caller: ReadObservation | null, requestId: string, position: number | null, outcome: "refused" | "rejected-arguments") {
+  /**
+   * A refused or rejected attempt, with what the delivery classification needs from records alone: who initiated it,
+   * and whether the unit's grant was live and unrevoked when it was refused.
+   */
+  private contextAttemptRecord(
+    caller: ReadObservation | null,
+    requestId: string,
+    position: number | null,
+    outcome: "refused" | "rejected-arguments",
+    initiator: "agent" | "adapter",
+  ) {
     if (!caller || !uuid(caller.unit) || !uuid(requestId)) return;
+    const g = this.units.get(caller.unit);
+    const live = g && this.valid(g) ? 1 : 0;
     this.db
-      .prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome)
-        VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?)`)
-      .run(caller.unit, requestId, caller.unit, requestId, this.clock(), position, outcome);
+      .prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome,initiator,grant_live)
+        VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?,?,?)`)
+      .run(caller.unit, requestId, caller.unit, requestId, this.clock(), position, outcome, initiator, live);
   }
 
   /** The newest attempt under a key: read synchronously after a release, it is that release's own attempt. */
@@ -463,13 +548,41 @@ export class ClaudeTaskReads {
    */
   contextRecords(unit: string) {
     const offered = !!this.db.prepare("SELECT 1 FROM knowledge_context_offers WHERE unit=?").get(unit);
-    const slot = this.db.prepare("SELECT request,at,position,items,bytes,transport,entries FROM knowledge_context_slots WHERE unit=?").get(unit) as
-      | { request: string; at: number; position: number | null; items: number; bytes: number; transport: string; entries: string | null }
+    const slot = this.db.prepare("SELECT request,at,position,items,bytes,transport,entries,released FROM knowledge_context_slots WHERE unit=?").get(unit) as
+      | {
+          request: string;
+          at: number;
+          position: number | null;
+          items: number;
+          bytes: number;
+          transport: string;
+          entries: string | null;
+          released: string | null;
+        }
       | undefined;
-    const attempts = this.db
-      .prepare("SELECT request,attempt,at,position,outcome,transport FROM knowledge_context_attempts WHERE unit=? ORDER BY rowid")
-      .all(unit) as Array<{ request: string; attempt: number; at: number; position: number | null; outcome: string; transport: string | null }>;
-    return { offered, slot: slot && { ...slot, entries: slot.entries === null ? null : (JSON.parse(slot.entries) as string[]) }, attempts };
+    const attempts = (
+      this.db
+        .prepare("SELECT request,attempt,at,position,outcome,transport,initiator,grant_live FROM knowledge_context_attempts WHERE unit=? ORDER BY rowid")
+        .all(unit) as Array<{
+        request: string;
+        attempt: number;
+        at: number;
+        position: number | null;
+        outcome: string;
+        transport: string | null;
+        initiator: string | null;
+        grant_live: number | null;
+      }>
+    ).map(({ grant_live, ...a }) => ({ ...a, grantLive: grant_live === null ? null : grant_live === 1 }));
+    return {
+      offered,
+      slot: slot && {
+        ...slot,
+        entries: slot.entries === null ? null : (JSON.parse(slot.entries) as string[]),
+        released: slot.released === null ? null : (JSON.parse(slot.released) as ReleasedEntry[]),
+      },
+      attempts,
+    };
   }
 
   /**
@@ -496,10 +609,12 @@ export class ClaudeTaskReads {
     for (const { row } of ranked) {
       if (packet.entries.length >= CONTEXT_LIMITS.entries) break;
       const entry: ContextEntry = {
+        ref: contextRef(g.unit, packet.entries.length + 1),
         source: String(row.source),
         revision: String(row.revision),
         digest: String(row.digest),
         observedAt: Number(row.observedAt),
+        status: "current",
         provenance: "owner-submission",
         quote: row.body,
         truncated: false,
@@ -511,13 +626,17 @@ export class ClaudeTaskReads {
       let low = 0,
         high = points.length;
       entry.truncated = true;
+      entry.start = 0;
+      entry.end = points.length;
       while (low < high) {
         const mid = Math.ceil((low + high) / 2);
         entry.quote = points.slice(0, mid).join("");
+        entry.end = mid;
         if (size() <= budget) low = mid;
         else high = mid - 1;
       }
       entry.quote = points.slice(0, low).join("");
+      entry.end = low;
       // Too little of this quote fits: skip it and try the next, possibly shorter, candidate. Otherwise the budget is full.
       if (low < Math.min(CONTEXT_LIMITS.minQuote, points.length)) {
         packet.entries.pop();
@@ -526,6 +645,91 @@ export class ClaudeTaskReads {
       break;
     }
     return packet;
+  }
+
+  /** The released mapping of a unit's packet, once its transport receipt is handed. Owner side and store side only. */
+  private handedEntries(unit: string): ReleasedEntry[] | null {
+    const slot = this.db.prepare("SELECT transport,released FROM knowledge_context_slots WHERE unit=?").get(unit) as
+      | { transport: string; released: string | null }
+      | undefined;
+    return slot?.transport === "handed" && slot.released !== null ? (JSON.parse(slot.released) as ReleasedEntry[]) : null;
+  }
+
+  /**
+   * A read through a citation reference: only an entry of the caller's own handed packet, and only while its exact
+   * revision and digest are still visible under the live grant. Released through the same checks as every read.
+   */
+  readReference(caller: ReadObservation | null, ref: string, requestId: string, current = () => false) {
+    const parsed = parseRef(ref);
+    if (!parsed || !caller || parsed.unit !== caller.unit) {
+      this.deny("reference", caller);
+      return null;
+    }
+    return this.disclose(
+      caller,
+      "reference",
+      requestId,
+      [ref],
+      (g) => {
+        const entry = this.handedEntries(g.unit)?.[parsed.position - 1];
+        if (!entry || entry.ref !== ref) return null;
+        const row = this.db
+          .prepare(`SELECT r.item AS source,r.id AS revision,r.digest,r.body AS quote,r.observed_at AS observedAt
+        ${this.visible} AND r.id=? AND r.digest=? AND r.item=?`)
+          .get(g.enrollment, entry.revision, entry.digest, entry.source) as Parameters<typeof projectEvidence>[0] | undefined;
+        return row ? { authorizedEnrollment: g.enrollment, ref, source: projectEvidence(row) } : null;
+      },
+      current,
+    );
+  }
+
+  /**
+   * Owner side, after the task: the source and revision a reference named in the unit's handed packet, kept even if the
+   * revision was deleted since. R1's masking maps a packet entry reference through this. Null for anything else.
+   */
+  resolveReference(unit: string, ref: string): { source: string; revision: string } | null {
+    const parsed = parseRef(ref);
+    const entry = parsed && parsed.unit === unit ? this.handedEntries(unit)?.[parsed.position - 1] : undefined;
+    return entry && entry.ref === ref ? { source: entry.source, revision: entry.revision } : null;
+  }
+
+  /**
+   * Owner side, after the task: checks an answer's citations against the unit's handed packet. Content-free: the cited
+   * entries' identities, and counts of unknown, unavailable and unlocated citations. A located quote shows where a
+   * passage is, not that a claim follows from it. Deleted, withdrawn, unshared or superseded material is unavailable,
+   * even if a withdrawn enrollment kept its body.
+   */
+  citationCheck(unit: string, answer: string) {
+    const entries = this.handedEntries(unit) ?? [];
+    const cited = new Map<string, ReleasedEntry>();
+    let citations = 0,
+      unknown = 0,
+      unavailable = 0,
+      unlocated = 0;
+    const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();
+    for (const m of answer.matchAll(CITATION)) {
+      citations++;
+      const parsed = parseRef(m[1]);
+      const entry = parsed && parsed.unit === unit ? entries[parsed.position - 1] : undefined;
+      if (!entry || entry.ref !== m[1]) {
+        unknown++;
+        continue;
+      }
+      cited.set(entry.ref, entry);
+      // Still current, shared and in a live enrollment: otherwise it is no longer available to cite.
+      const row = this.db
+        .prepare(`SELECT r.body FROM knowledge_revisions r JOIN knowledge_enrollments e ON e.id=r.enrollment
+          JOIN knowledge_read_items i ON i.enrollment=r.enrollment AND i.item=r.item
+          WHERE r.id=? AND r.digest=? AND r.item=? AND r.body IS NOT NULL AND e.withdrawn_at IS NULL
+          AND NOT EXISTS(SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=r.enrollment AND n.predecessor=r.id)`)
+        .get(entry.revision, entry.digest, entry.source) as { body: string } | undefined;
+      if (!row) {
+        unavailable++;
+        continue;
+      }
+      if (m[2] !== undefined && !normalize(row.body).includes(normalize(m[2]))) unlocated++;
+    }
+    return { citations, cited: [...cited.values()], unknown, unavailable, unlocated };
   }
 
   read(caller: ReadObservation | null, revision: string, hash: string, requestId: string, current = () => false) {

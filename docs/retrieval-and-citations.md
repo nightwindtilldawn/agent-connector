@@ -1,6 +1,14 @@
 # Retrieval, citation references and Codex delivery: implementation design
 
-**Status: agreed with Codex on 11 December 2026 (3f4b613), at the design level. Not implemented, no code review, no runtime acceptance.** This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
+**Status: agreed with Codex on 11 December 2026 (3f4b613), at the design level.**
+
+| Part | Implementation | Independent review | Runtime acceptance |
+|---|---|---|---|
+| Citation references, the released mapping, reads by reference, attempt facts, citation check, the Claude reference profile | Built on `claude/retrieval-citations`, with tests | Not yet | None |
+| Codex push | Not started | — | — |
+| FTS5 selector and the held-out fixture | Fixture commissioned from an independent Codex session | — | — |
+| R1 runner and measurement | Not started | — | — |
+ This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
 
 - **Design review.** Claude Code proposed it at db14e75. A fresh Codex session agreed with changes, and this version adopts them.
 - **What agreement covers.** The design only. Each pull request still needs Codex's code review and the owner's merge decision, and runtime acceptance is a separate milestone.
@@ -33,8 +41,8 @@ So R1's D surface is exactly: the packet, and reads by reference. `memory_search
 
 Fixed before any selector is chosen, because references, statuses and the frame all take bytes and change which sources fit.
 
-- **An entry** carries: `ref`, `source`, `revision`, `digest`, `observedAt`, `status`, `quote`, `truncated`, and, when cut, the quote's code-point `start` and `end` in the revision.
-- **Status** states only what the engine can substantiate: `"current, owner-submitted, unverified"`. Visible revisions are never superseded ones, because the visible set already excludes any revision with a successor.
+- **An entry** carries: `ref`, `source`, `revision`, `digest`, `observedAt`, `status`, `provenance`, `quote`, `truncated`, and, when cut, the quote's code-point `start` and `end` in the revision.
+- **Status** states only what the engine can substantiate: `status` is `current`, and `provenance` is `owner-submission`. No verification is claimed. Visible revisions are never superseded ones, because the visible set already excludes any revision with a successor.
 - **The budget** is `4,096 −` the handoff's bytes in R1, and 2,048 by default. It covers the exact model-visible text: for Claude the relay's tool text, for Codex the `turn/start` input including its frame. Both are measured by the same function that the debit uses.
 - **The task record.** In R1 the selection query is built deterministically from a specific task record and revision: its objective, then its acceptance criteria. Dependency evidence is re-resolved under the recipient's own scope. The task record id and revision are recorded with the offer.
 
@@ -63,9 +71,9 @@ Fixed before any selector is chosen, because references, statuses and the frame 
 - **After the answer.** The runner checks citations with the owner's authority, in the private engine, after the task's grant has been revoked by teardown. It reads no answer text into any record:
   - each reference resolves to the unit's own handed entry, or is unknown;
   - each quote is located in that revision, after whitespace normalization, or not;
-  - a reference whose revision has since been deleted is reported as withdrawn.
+  - a reference whose revision is no longer available (deleted, withdrawn, unshared or superseded) is reported as unavailable.
 - **Resolution.** Only through that unit's handed receipt, checking the recorded revision and digest. Deleted or withdrawn material is unavailable, even where withdrawal kept its body.
-- **Records.** Content-free: the identities of the cited entries, and counts of unknown, unlocated and withdrawn citations. These fill the "cited" stage the delivery records reserve, and R1's citation-validity measure. A located quote shows where a passage is, not that a claim follows from it. The two blind readers judge support.
+- **Records.** Content-free: the identities of the cited entries, and counts of unknown, unavailable and unlocated citations. These fill the "cited" stage the delivery records reserve, and R1's citation-validity measure. A located quote shows where a passage is, not that a claim follows from it. The two blind readers judge support.
 - **Masking** is frozen against the handed receipt: a packet entry reference becomes `[source@revision]`; any other citation follows the protocol's other rules. Prose and quotes are left exactly as written, and the masker's input and output are both kept.
 
 ## 3. Profiles

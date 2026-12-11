@@ -25,7 +25,7 @@ The difference is recorded. For Claude, the packet is released only when the age
   - entries are packed into the byte budget, default 2,048 UTF-8 bytes. A candidate of which too little fits is skipped, and packing continues with the next.
 
   The query is kept engine-side and frozen for the unit. In step 3, FTS5 is measured against this cheap baseline as a candidate, with scope-local ranking tests. The packet format doesn't change.
-- **An entry** carries its source, revision, digest, observed time and status, with the quote cut to fit. The revision and digest are the exact values `memory_get_source` accepts, so follow-up reads need no invented handles.
+- **An entry** carries its source, revision, digest, observed time and status, with the quote cut to fit. The revision and digest are the exact values `memory_get_source` accepts, so follow-up reads need no invented handles. Since [citation references](retrieval-and-citations.md#2-citation-references), each entry also carries its `ref`, and a cut quote its code-point offsets.
 
 ## Release checks
 

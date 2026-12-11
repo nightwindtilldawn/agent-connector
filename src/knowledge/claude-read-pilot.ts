@@ -5,7 +5,7 @@ import type { AgentTools } from "../messaging/agent-tools.ts";
 import { CLAUDE_MEMORY, type ClaudeMemoryAdmission } from "./claude-admission.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { CASE_OPERATIONS, type CasePacket } from "./case-packet.ts";
-import { MEMORY_DELIVER_OPERATIONS, MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS } from "./memory-operations.ts";
+import { MEMORY_DELIVER_OPERATIONS, MEMORY_DELIVER_REFERENCE_OPERATIONS, MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS } from "./memory-operations.ts";
 import type { ClaudeTaskReads } from "./task-reads.ts";
 
 export const PILOT_TASK_MS = 15 * 60_000;
@@ -64,7 +64,7 @@ export class ClaudeReadPilot {
   private readonly observations: boolean;
   private closing = false;
   private finished?: Promise<void>;
-  private readonly operations?: readonly ("search" | "read" | "propose" | "context")[];
+  private readonly operations?: readonly ("search" | "read" | "propose" | "context" | "reference")[];
   private teardownFailure?: ClaudeTaskTeardownError;
 
   constructor(
@@ -76,7 +76,7 @@ export class ClaudeReadPilot {
     deploymentCurrent = () => true,
     observations = false,
     /** Pilot runner only: this role's exact memory operations, possibly none. Otherwise set by `observe` per task. */
-    operations?: readonly ("search" | "read" | "propose" | "context")[],
+    operations?: readonly ("search" | "read" | "propose" | "context" | "reference")[],
   ) {
     this.enrollment = new KnowledgeEnrollment(db);
     this.store = store;
@@ -289,10 +289,17 @@ export function registerClaudeMemoryReads(
   tools: AgentTools,
   admission: ClaudeMemoryAdmission,
   store: ClaudeTaskReads,
-  { proposals = false, context = false } = {},
+  { proposals = false, context = false, references = false } = {},
 ) {
-  if (proposals && context) throw unavailable();
-  for (const op of context ? MEMORY_DELIVER_OPERATIONS : proposals ? MEMORY_OBSERVE_OPERATIONS : MEMORY_READ_OPERATIONS)
+  if ((proposals && context) || (references && !context)) throw unavailable();
+  const ops = context
+    ? references
+      ? MEMORY_DELIVER_REFERENCE_OPERATIONS
+      : MEMORY_DELIVER_OPERATIONS
+    : proposals
+      ? MEMORY_OBSERVE_OPERATIONS
+      : MEMORY_READ_OPERATIONS;
+  for (const op of ops)
     tools.register({
       name: op.name,
       description: op.description,

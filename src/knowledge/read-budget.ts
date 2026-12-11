@@ -52,18 +52,20 @@ export function createReadMeter(
     // The caller already resolved the live scope and recomputed the authorized result. Never replay cached data.
     admit(
       scope: ReadScope,
-      operation: "read" | "search" | "context",
+      operation: "read" | "search" | "context" | "reference",
       requestId: string,
       args: readonly string[],
       result: object | null,
       stillAuthorized?: () => boolean,
       /** Context only: the call's position among the unit's tool calls, recorded with its slot. */
       position: number | null = null,
+      /** Context only: whether the agent called for the packet, or its harness adapter released it for a push. */
+      initiator: "agent" | "adapter" = "agent",
     ): boolean {
       if (
         ![scope.unit, scope.enrollment, scope.collection, scope.audience, requestId].every(uuid) ||
         !scope.project ||
-        (operation !== "read" && operation !== "search" && operation !== "context") ||
+        (operation !== "read" && operation !== "search" && operation !== "context" && operation !== "reference") ||
         (operation === "context" && table !== "knowledge_read_debits")
       )
         return false;
@@ -78,7 +80,9 @@ export function createReadMeter(
           : result && Object.hasOwn(result, "entries")
             ? (result as { entries: unknown }).entries
             : result;
-      if ((operation !== "read") !== Array.isArray(hits)) return false;
+      // A read by reference returns one revision, as a read does.
+      const single = operation === "read" || operation === "reference";
+      if (!single !== Array.isArray(hits)) return false;
       const items = Array.isArray(hits) ? hits.length : result === null ? 0 : 1;
       const project = opaque(JSON.stringify(["project", scope.project]));
       const fingerprint = opaque(JSON.stringify(["request", project, scope.enrollment, scope.collection, scope.audience, operation, args, payload]));
@@ -122,8 +126,12 @@ export function createReadMeter(
               items,
               bytes,
             );
+            // The released entries' content-free identities commit with the slot and debit; a transport receipt
+            // later confirms delivery. References resolve, and masking maps, only through a handed slot.
             if (operation === "context")
-              db.prepare("INSERT INTO knowledge_context_slots(unit,request,fingerprint,at,position,items,bytes,transport) VALUES(?,?,?,?,?,?,?,'pending')").run(
+              db.prepare(
+                "INSERT INTO knowledge_context_slots(unit,request,fingerprint,at,position,items,bytes,transport,released) VALUES(?,?,?,?,?,?,?,'pending',?)",
+              ).run(
                 scope.unit,
                 requestId,
                 fingerprint,
@@ -131,14 +139,22 @@ export function createReadMeter(
                 position,
                 items,
                 bytes,
+                JSON.stringify(
+                  (hits as Array<{ ref: string; source: string; revision: string; digest: string }>).map(({ ref, source, revision, digest }) => ({
+                    ref,
+                    source,
+                    revision,
+                    digest,
+                  })),
+                ),
               );
             outcome = "admitted";
           } else outcome = "limited";
         }
         // A released attempt commits with its slot and debit, so an interruption can't leave a release unrecorded.
         if (operation === "context" && (outcome === "admitted" || outcome === "replayed"))
-          db.prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome,transport)
-            VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?,'pending')`).run(
+          db.prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome,transport,initiator,grant_live)
+            VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?,'pending',?,1)`).run(
             scope.unit,
             requestId,
             scope.unit,
@@ -146,6 +162,7 @@ export function createReadMeter(
             now,
             position,
             items > 0 ? "released" : "released-empty",
+            initiator,
           );
         const actor = { kind: "system", component: "knowledge-read" } as const;
         audit.record(actor, operation, scope.unit, outcome, null, now);
