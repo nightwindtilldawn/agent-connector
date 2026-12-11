@@ -152,3 +152,14 @@ test("a grant's budget must hold the empty packet as its delivery sends it", (t)
   assert.equal(f.store.contextRecords(g.unit).slot?.bytes, empty("push"));
   assert.ok(f.authorize(["context"], "tool", 256));
 });
+
+test("an adapter can ask whether the unit's grant is still live before sending what was released", (t) => {
+  const f = setup(t);
+  f.submit("Generated rollout checklist.");
+  const g = f.authorize(["context"], "push");
+  assert.ok(f.store.context(g, randomUUID(), live, "adapter"));
+  assert.equal(f.store.unitLive(g.unit), true);
+  f.store.revoke(g.unit);
+  assert.equal(f.store.unitLive(g.unit), false);
+  assert.equal(f.store.unitLive(randomUUID()), false);
+});

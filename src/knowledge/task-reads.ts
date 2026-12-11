@@ -384,6 +384,11 @@ export class ClaudeTaskReads {
     });
     this.units.delete(unit);
   }
+  /** Whether the unit's grant is live and unrevoked now: for an adapter about to send what the store released. */
+  unitLive(unit: string): boolean {
+    const g = this.units.get(unit);
+    return !!g && this.valid(g);
+  }
   private valid(g: ReadUnitGrant) {
     if (this.clock() >= g.expiresAt) {
       this.units.delete(g.unit);

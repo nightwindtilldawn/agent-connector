@@ -225,16 +225,20 @@ async function arm(model, name, { observations = false, mode = name, taskMs = 60
 
 // The engine pushes the unit's packet into the first turn after task.ready; the agent reads further only through the
 // packet's references. The exact text Codex sent to the model must be the text the debit measured.
-async function pushArm(model, { lapse = false } = {}) {
+// Variants hold the launcher at "released", between the release and the turn: `lapse` until the task expires,
+// `revoke` revoking the unit's grant in the store, `fail` with a throwing checkpoint. Each must send nothing.
+async function pushArm(model, { lapse = false, revoke = false, fail = false } = {}) {
   const root = mkdtempSync(join(temp, "ac-codex-check-"));
   const profile = codexPilotProfile("reference", false);
   const stages = [];
   const taskMs = lapse ? 15000 : 60000;
   let started = Date.now();
-  // The lapse arm holds the launcher, synchronously, between the release and the turn until the task has expired.
   const checkpoint = (s) => {
     stages.push(s);
-    if (lapse && s === "released") while (Date.now() < started + taskMs + 1000);
+    if (s !== "released") return;
+    if (lapse) while (Date.now() < started + taskMs + 1000);
+    if (revoke) f.store.revoke(f.db.prepare("SELECT unit FROM knowledge_read_units").get().unit);
+    if (fail) throw new Error("checkpoint failure");
   };
   const pilot = { packet: new CasePacket("0".repeat(64), new Map()), memory: "reference" };
   const f = fixture(
@@ -257,7 +261,7 @@ async function pushArm(model, { lapse = false } = {}) {
       );
     const unit = f.db.prepare("SELECT unit FROM knowledge_read_units").get()?.unit;
     if (process.env.CODEX_CHECK_DEBUG) console.error("push", JSON.stringify({ outcome, stages, requests: model.state.requests, toolSets: model.state.toolSets }));
-    if (lapse) {
+    if (lapse || revoke || fail) {
       // Released, never sent: no turn reached the model, and the delivery is unknown.
       assert.ok(outcome.error, "the lapsed task is refused");
       assert.equal(model.state.requests, 0, "nothing reached the model");
@@ -268,7 +272,8 @@ async function pushArm(model, { lapse = false } = {}) {
         [["released", "adapter", "unknown"]],
       );
       assert.deepEqual(scratch(), before, "Codex scratch removed");
-      return { arm: "push-lapsed", outcome: "refused", ms: Date.now() - started, modelRequests: 0, stages };
+      const arm = lapse ? "push-lapsed" : revoke ? "push-revoked" : "push-checkpoint-failure";
+      return { arm, outcome: "refused", ms: Date.now() - started, modelRequests: 0, stages };
     }
     assert.equal(model.state.failure, undefined, model.state.failure);
     assert.equal(outcome.answer, visible);
@@ -398,6 +403,8 @@ try {
   results.push({ ...asked, userInput: "refused by Codex" });
   results.push(await pushArm(model));
   results.push(await pushArm(model, { lapse: true }));
+  results.push(await pushArm(model, { revoke: true }));
+  results.push(await pushArm(model, { fail: true }));
   results.push(await attribution(model));
   console.log(JSON.stringify({ provider: "generated loopback", results }, null, 2));
 } finally {

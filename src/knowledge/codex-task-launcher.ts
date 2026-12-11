@@ -563,11 +563,12 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
         if (!packet) throw new CodexTaskProtocolRefusal("push", "context-refused");
         const attempt = host.store.contextAttempt(caller.unit, key);
         const revisions = packet.entries.map((e) => e.revision);
-        host.checkpoint?.("released");
         let handed = false;
         try {
-          // Released is not sent: if the task lapsed meanwhile, nothing is written and the delivery stays unknown.
-          if (!(bound && live())) throw new CodexTaskProtocolRefusal("push", "lapsed");
+          host.checkpoint?.("released");
+          // Released is not sent: if the task lapsed, or the store's grant was revoked or ended meanwhile, nothing is
+          // written and the delivery stays unknown.
+          if (!(bound && live() && host.store.unitLive(caller.unit))) throw new CodexTaskProtocolRefusal("push", "lapsed");
           // One user turn: the framed packet, exactly as measured, then the owner's prompt as its own item. Handed
           // only once the correlated reply is accepted; a lost or malformed reply leaves it unknown. Never retried.
           thread.turnStarted(
