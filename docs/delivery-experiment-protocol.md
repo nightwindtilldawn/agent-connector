@@ -1,6 +1,12 @@
 # Memory-delivery experiment R1: protocol
 
-**Status: draft for owner approval, 11 December 2026.** This is a new protocol, reported separately from the frozen Stage 8A pilot, which stays unchanged. It reuses none of the 8A cases. It doesn't run until the owner approves this protocol and the case material, and until the delivery path, retrieval, citation references and measurement in [Memory delivery](memory-delivery-recommendation.md) are built and independently reviewed. Once approved, it is frozen. A later change needs a new version and a separate report.
+**Status: approved by the owner and frozen, 11 December 2026.** The owner approved this protocol and the six proposed cases.
+- **Separate reporting.** This is a new protocol, reported separately from the frozen Stage 8A pilot, which stays unchanged. It reuses none of the 8A cases.
+- **Changes.** Any change needs a new version and a separate report.
+- **Before it runs:**
+  - The delivery path, retrieval, citation references and measurement in [Memory delivery](memory-delivery-recommendation.md) must be built and independently reviewed.
+  - The case packets must be built from the approved proposals, and their digests recorded.
+- **The approved case file** is `reports/R1-delivery-2026-12-11/sealed/case-proposals.md`: 13,265 bytes, SHA-256 `dbb738874f53b0424bdca41f94c83c3a791acf98652cc5b98d7a88aaf5decd50`.
 
 The case material and its answer key are sealed in the owner's untracked reports folder. This document holds no answers.
 
