@@ -84,15 +84,23 @@ function startModel() {
       if (state.mode === "push") {
         // The first request must carry the framed packet as its own user text, apart from the owner's prompt.
         if (!outputs.length) {
-          const texts = (request.input ?? [])
+          const messages = (request.input ?? [])
             .filter((i) => i.type === "message" && i.role === "user")
-            .flatMap((i) => (Array.isArray(i.content) ? i.content : []).map((c) => c.text));
-          state.pushed = texts.find((t) => typeof t === "string" && t.startsWith(PUSHED_CONTEXT_FRAME));
-          state.prompted = texts.includes("Find the generated fixture.");
+            .map((i) => (Array.isArray(i.content) ? i.content : []).map((c) => c.text));
+          const texts = messages.flat();
+          const framed = texts.filter((t) => typeof t === "string" && t.startsWith(PUSHED_CONTEXT_FRAME));
+          state.pushed = framed[0];
+          // Exactly one framed packet, then exactly one owner prompt, as the next item of the same user message.
+          const turn = messages.find((m) => m.includes(state.pushed));
+          state.prompted =
+            framed.length === 1 &&
+            texts.filter((t) => t === "Find the generated fixture.").length === 1 &&
+            turn?.[turn.indexOf(state.pushed) + 1] === "Find the generated fixture.";
           const packet = state.pushed ? JSON.parse(state.pushed.slice(PUSHED_CONTEXT_FRAME.length + 2)) : undefined;
           if (!packet?.entries?.[0]?.ref) state.failure ??= "no pushed packet";
           return sse(res, call("memory_read_reference", { ref: packet?.entries?.[0]?.ref }));
         }
+        state.referenceText = outputs.at(-1);
         return sse(res, say(last?.source?.quote ?? "missing"));
       }
       if (state.mode === "user-input" && !outputs.length)
@@ -217,22 +225,29 @@ async function arm(model, name, { observations = false, mode = name, taskMs = 60
 
 // The engine pushes the unit's packet into the first turn after task.ready; the agent reads further only through the
 // packet's references. The exact text Codex sent to the model must be the text the debit measured.
-async function pushArm(model) {
+async function pushArm(model, { lapse = false } = {}) {
   const root = mkdtempSync(join(temp, "ac-codex-check-"));
   const profile = codexPilotProfile("reference", false);
   const stages = [];
+  const taskMs = lapse ? 15000 : 60000;
+  let started = Date.now();
+  // The lapse arm holds the launcher, synchronously, between the release and the turn until the task has expired.
+  const checkpoint = (s) => {
+    stages.push(s);
+    if (lapse && s === "released") while (Date.now() < started + taskMs + 1000);
+  };
   const pilot = { packet: new CasePacket("0".repeat(64), new Map()), memory: "reference" };
   const f = fixture(
     root,
     profile,
-    (store) => createCodexTaskLauncher({ store, profile, modelUrl: model.url, pilot, checkpoint: (s) => stages.push(s) }),
-    60000,
+    (store) => createCodexTaskLauncher({ store, profile, modelUrl: model.url, pilot, checkpoint }),
+    taskMs,
     false,
     ["context", "reference"],
   );
-  Object.assign(model.state, { mode: "push", requests: 0, toolSets: [], hold: undefined, pushed: undefined, prompted: undefined, failure: undefined });
+  Object.assign(model.state, { mode: "push", requests: 0, toolSets: [], hold: undefined, pushed: undefined, prompted: undefined, referenceText: undefined, failure: undefined });
   const before = scratch();
-  const started = Date.now();
+  started = Date.now();
   try {
     const outcome = await f.pilot
       .run({ ...f.request, context: { query, budget: 2048, delivery: "push" } }, new AbortController().signal, () => {})
@@ -242,14 +257,30 @@ async function pushArm(model) {
       );
     const unit = f.db.prepare("SELECT unit FROM knowledge_read_units").get()?.unit;
     if (process.env.CODEX_CHECK_DEBUG) console.error("push", JSON.stringify({ outcome, stages, requests: model.state.requests, toolSets: model.state.toolSets }));
+    if (lapse) {
+      // Released, never sent: no turn reached the model, and the delivery is unknown.
+      assert.ok(outcome.error, "the lapsed task is refused");
+      assert.equal(model.state.requests, 0, "nothing reached the model");
+      const records = f.store.contextRecords(unit);
+      assert.equal(records.slot.transport, "unknown");
+      assert.deepEqual(
+        records.attempts.map((a) => [a.outcome, a.initiator, a.transport]),
+        [["released", "adapter", "unknown"]],
+      );
+      assert.deepEqual(scratch(), before, "Codex scratch removed");
+      return { arm: "push-lapsed", outcome: "refused", ms: Date.now() - started, modelRequests: 0, stages };
+    }
     assert.equal(model.state.failure, undefined, model.state.failure);
     assert.equal(outcome.answer, visible);
-    assert.equal(model.state.prompted, true, "the owner's prompt is its own text item");
+    assert.equal(model.state.prompted, true, "one framed packet, then one owner prompt, in the same user turn");
     const records = f.store.contextRecords(unit);
     assert.equal(records.offered, true);
     assert.equal(records.slot.transport, "handed");
     assert.equal(records.slot.bytes, Buffer.byteLength(model.state.pushed, "utf8"), "the model received exactly the measured text");
     assert.deepEqual(records.slot.entries, [f.shared]);
+    // The read by reference is charged exactly what the model received.
+    const debits = f.db.prepare("SELECT bytes FROM knowledge_read_debits WHERE unit=? ORDER BY at, rowid").all(unit).map((d) => Number(d.bytes));
+    assert.deepEqual(debits, [records.slot.bytes, Buffer.byteLength(model.state.referenceText, "utf8")]);
     assert.deepEqual(
       records.attempts.map((a) => [a.outcome, a.initiator, a.transport]),
       [["released", "adapter", "handed"]],
@@ -366,6 +397,7 @@ try {
   assert.match(String(asked.userInput), /unavailable in Default mode/);
   results.push({ ...asked, userInput: "refused by Codex" });
   results.push(await pushArm(model));
+  results.push(await pushArm(model, { lapse: true }));
   results.push(await attribution(model));
   console.log(JSON.stringify({ provider: "generated loopback", results }, null, 2));
 } finally {

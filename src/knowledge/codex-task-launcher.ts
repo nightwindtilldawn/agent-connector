@@ -20,7 +20,7 @@ import { MEMORY_OBSERVE_OPERATIONS, MEMORY_PUSHED_REFERENCE_OPERATIONS, MEMORY_R
 import { stopTree } from "./process-tree.ts";
 import { fileSha256, loadQualifiedBuilds, type QualifiedBuild } from "./qualified-builds.ts";
 import type { ClaudeTaskReads } from "./task-reads.ts";
-import { contextText } from "../tool-text.ts";
+import { contextText, toolResultText } from "../tool-text.ts";
 
 /** The native surface the Codex profiles name. A registered build must reproduce it exactly. */
 export const CODEX_SURFACE = "0.174.0-alpha.17";
@@ -481,10 +481,15 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
             ? op.run(host.store, caller, p.arguments, codexCallKey(binding, thread.turnId as string, p.callId), current)
             : host.store.deny(op.operation, caller);
       }
+      // A read by reference is sent as the meter counts it; the qualified tools keep their compact form.
+      const text =
+        result !== null && result !== undefined && byName.get(name)?.operation === "reference"
+          ? toolResultText(result)
+          : JSON.stringify(result ?? { error: "Memory is unavailable for this call." });
       write({
         id,
         result: {
-          contentItems: [{ type: "inputText", text: JSON.stringify(result ?? { error: "Memory is unavailable for this call." }) }],
+          contentItems: [{ type: "inputText", text }],
           success: result !== null && result !== undefined,
         },
       });
@@ -552,13 +557,17 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
         // a key reserved for the push (no turn exists yet). A refusal sends nothing, and the attempt is on record.
         const key = codexCallKey(binding, "context-push", "context");
         host.checkpoint?.("call:context");
-        if (host.store.contextDelivery(caller.unit) !== "push") throw new CodexTaskProtocolRefusal("push", "context-delivery");
+        // The store enforces the grant's delivery, and records any refusal with the grant's state, so a refused push is
+        // never mistaken for one that wasn't attempted.
         const packet = host.store.context(caller, key, () => bound && live(), "adapter");
         if (!packet) throw new CodexTaskProtocolRefusal("push", "context-refused");
         const attempt = host.store.contextAttempt(caller.unit, key);
         const revisions = packet.entries.map((e) => e.revision);
+        host.checkpoint?.("released");
         let handed = false;
         try {
+          // Released is not sent: if the task lapsed meanwhile, nothing is written and the delivery stays unknown.
+          if (!(bound && live())) throw new CodexTaskProtocolRefusal("push", "lapsed");
           // One user turn: the framed packet, exactly as measured, then the owner's prompt as its own item. Handed
           // only once the correlated reply is accepted; a lost or malformed reply leaves it unknown. Never retried.
           thread.turnStarted(

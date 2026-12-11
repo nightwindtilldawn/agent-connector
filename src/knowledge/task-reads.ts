@@ -334,7 +334,10 @@ export class ClaudeTaskReads {
           input.context.budget > CONTEXT_LIMITS.maxBudget ||
           (input.context.delivery !== undefined && input.context.delivery !== "tool" && input.context.delivery !== "push") ||
           // A registered selector, by id; an unknown one refuses the grant.
-          (input.context.selector !== undefined && (typeof input.context.selector !== "string" || !contextSelector(input.context.selector)))))
+          (input.context.selector !== undefined && (typeof input.context.selector !== "string" || !contextSelector(input.context.selector))) ||
+          // The budget must hold at least the empty packet as that delivery sends it.
+          Buffer.byteLength(contextText({ authorizedEnrollment: input.enrollment, entries: [] }, input.context.delivery ?? "tool"), "utf8") >
+            input.context.budget))
     )
       throw unavailable();
     const grant = {
