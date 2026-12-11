@@ -1,6 +1,10 @@
 # Shared Working State, increment 2: claiming and progress
 
-**Status: approved by the owner on 11 December 2026.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md) and changes neither.
+**Status: direction approved by the owner on 11 December 2026; revised after independent review; not implemented.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
+
+- **Review.** A fresh Codex reviewer requested changes on 2cb40e6, about authorization, concurrent claims, conflicting updates and accountability. This version answers each finding.
+- **Owner decisions in this revision.** Three rules choose the fail-closed option where the approved direction left a choice open. They are marked **Owner decision** below, and they take effect only when the owner confirms them.
+- **Implementation, independent review of the code, and runtime acceptance** are each still to come, and are reported separately.
 
 ## What it adds
 
@@ -8,52 +12,136 @@ Agents get four tools, available only through Agent Connector's authenticated to
 
 | Tool | What it does |
 |---|---|
-| `list_tasks` | The board, limited to tasks in the caller's own project |
-| `claim_task` | Claims one ready task for the calling session |
-| `report_progress` | Adds a progress note to a task the session holds. It can also move the task to `in_progress` or `blocked` (with a blocker), or propose completion with evidence links. |
-| `release_task` | Gives a claim back, with a reason |
+| `list_tasks` | The agent's view of the board: tasks in the caller's own project only |
+| `claim_task` | Requests a claim on one Ready task for the calling session |
+| `report_progress` | Adds a progress note to the caller's live claim. It can also set the claim's progress to `in_progress` or `blocked` (with a blocker), or propose completion with evidence links. |
+| `release_task` | Gives the caller's live claim back, with a reason |
 
-In the workbench, the owner sees claims, notes and completion proposals on the board's cards. There the owner can approve or decline a pending claim, revoke a claim, and confirm or decline a completion proposal.
+In the workbench, the owner sees claims, notes and completion proposals on the board's cards. There the owner can approve or decline a claim request, revoke a claim, and confirm or decline a completion proposal.
 
 ## Rules
 
-1. **A record still never authorizes.**
-   - A claim lets a session write progress notes and its own task's status. It grants no access to files, memory, other agents or tools. Those stay with their existing grants.
-   - An assignee is still a description: naming a session as assignee doesn't let it claim.
-2. **Scope.**
-   - A task gets an optional, owner-set `project`. Agents see and claim only tasks whose project is the caller's own, as placed by the engine from the session's workspace.
-   - A task without a project stays owner-only.
-3. **The owner's setting decides whether agents may write at all.** It is per project, and off by default:
+### 1. A record still never authorizes
 
-   | Setting | Effect |
-   |---|---|
-   | Off | Agents can list tasks, but can't claim |
-   | Ask | Each claim appears as an approval card in the workbench, like first contact. The claim takes effect only when the owner approves. |
-   | Allow | A claim by a session with corroborated identity takes effect at once. A claim from a session whose identity is only asserted still asks. |
+- A claim lets its session write notes, its claim's progress and completion proposals for that one task. It grants no access to files, memory, messaging, other agents or tools. Those stay with their existing grants.
+- An assignee is still a description: naming a session as assignee doesn't let it claim.
+- **Agent-writable fields** are exactly: a note's text, the claim's progress (`in_progress` or `blocked`), a blocker, a release reason, and a proposal's evidence links. Everything else is owner-only: title, objective, acceptance, dependencies, project, assignee, `cancelled`, `done`, and the task's accepted evidence.
 
-4. **What may be claimed.** Only a task in the Ready column: open, with every dependency done.
-5. **Claims are atomic.** A claim is decided in one write transaction. Two sessions claiming the same task can't both succeed: the second is refused, and the same session's retry under the same request id replays its result.
-6. **Authorization is rechecked at every write.** Every claim, note, status change, proposal and release rechecks all of these, inside the write's transaction:
-   - the caller's identity and trust;
-   - the project's setting;
-   - the task's project and the caller's project;
-   - the claim's holder and that the claim is still live;
-   - the session's access.
+### 2. Scope and the agent's view
 
-   A change after an earlier write, such as a project turned to Off or a session revoked, refuses the next write.
-7. **Claims lapse.** A claim lapses when its session is revoked, when its project authorization or setting no longer allows it, and after a period without a progress note. A lapsed claim returns the task to open.
-8. **Completion.**
-   - **In this increment,** only the owner can set `done`, by confirming a completion proposal. The confirmation records the proposal's evidence links on the task.
-   - **An agent's proposal** is an observation it reports, as with `publish_plan`. It records nothing as verified.
-   - **`cancelled` and every owner-authored field** stay owner-only: title, objective, acceptance, dependencies and project.
-   - **Designed for autonomous acceptance later.** Completion is decided by an acceptance policy, not by a hard-coded owner check. This increment's only policy is owner confirmation.
-     - A later increment can add a policy that accepts a proposal on its own, through independent review and verification criteria defined before the work. Examples are named checks that must pass, or an approving review from a session that didn't do the work.
-     - Adding such a policy needs no change to the claim, note or proposal records. The owner chooses the policy per project, so the owner needn't confirm every task.
-9. **Writes are attributed.**
-   - Every claim, note, status change and proposal records the authenticated principal and its trust level.
-   - Each also goes to the audit log as that agent session, never as the owner.
-   - The task's history keeps owner revisions and agent writes apart.
-10. **Agent text is data.** A note is text an agent wrote, so the board and other agents show it framed as agent-reported, never as an instruction.
+- **The project.** A task gets an optional, owner-set `project`. The caller's project is the one the engine places the session in from its workspace, read at each call. A task without a project, or whose project isn't the caller's, is outside the caller's view.
+- **An explicit projection.** `list_tasks` doesn't filter the owner's board; it builds the agent's own view from visible tasks only:
+  - only visible tasks appear, and the column counts count only them;
+  - dependency and dependent lists name only visible tasks;
+  - a dependency outside the view shows as one opaque "waiting on a task outside your view", with no id, title or count;
+  - a task outside the view that depends on a visible one isn't mentioned.
+- **No probing.** A call naming a task outside the view gets the same result as one naming an unknown id.
+- **Checked at each read.** The session's current access, placement and the project's setting are checked at every `list_tasks` call, not cached.
+
+### 3. The owner's setting decides whether agents may write at all
+
+It is per project, and Off by default:
+
+| Setting | Effect |
+|---|---|
+| Off | Agents can list tasks, but can't claim. **Owner decision:** turning a project Off ends its live claims and closes its pending requests. |
+| Ask | Each claim request appears as an approval card in the workbench. A claim takes effect only when the owner approves that card. |
+| Allow | A claim request from a session with corroborated identity takes effect at once. A request from a session whose identity is only asserted still asks. |
+
+### 4. What may be claimed
+
+Only a task in the Ready column: open, with every dependency done, no live claim beyond the per-task cap, and in the caller's view.
+
+### 5. Claim requests and approval cards
+
+- **A card is one request, used once.** It is bound to the requesting session, the task, the project and the task's revision when requested. It isn't a standing permission: unlike first-contact approval, approving it authorizes that one claim and nothing later.
+- **A pending request reserves nothing.** It holds no claim slot and doesn't stop other sessions from requesting.
+- **Approval rechecks everything**, in one write transaction, then consumes the request:
+  - the requester's current access, placement and identity;
+  - the project's current setting, which must not be Off;
+  - the task is still Ready, at the bound revision or one that changed no owner field the claim depends on (status, dependencies, project);
+  - the per-task and per-session caps.
+
+  If anything fails, the card is closed with a recorded outcome (stale, with its reason) and no claim is created.
+- **A policy change never promotes a pending request.** Switching Ask to Allow leaves pending cards pending; the owner still decides each. Switching to Off closes them as stale.
+- **Pending cards are capped and expire.** At most three pending requests per session, and each expires after 24 hours, recorded as expired.
+
+### 6. Claims are atomic and capped
+
+- **One serialized decision.** Creating a claim, by Allow or by an owner approval, happens in one `BEGIN IMMEDIATE` transaction that counts live claims for both the task and the session, and allocates the slot in the same transaction. Two sessions racing for one task, and one session racing for two tasks at its cap, each have exactly one winner.
+- **Owner decision: one holder per task in this increment.** The approved defaults made the per-task cap configurable; this revision fixes it at 1. A configurable multi-holder cap is left for later, with its own rules for status, release and lapse.
+- **Each acquisition is its own claim.** Every claim gets a fresh claim id. Release, lapse, revocation, notes and proposals all name that exact claim, so an old release can't end a newer claim by the same session.
+
+### 7. Idempotency
+
+- **Every agent write carries a request id.** The engine persists the session, operation, request id and a digest of the payload with the write's outcome.
+- **An identical retry** returns the stored outcome, if the caller may still see it, without a second card, write or charge to the rate budget.
+- **The same request id with a different payload** is refused.
+- **A fresh request id** is checked as new. It can't create a second pending request, or a second live claim, for the same session and task: it gets the existing one's outcome.
+
+### 8. Authorization at every write
+
+Each operation has its own predicate, all checked inside the write's transaction:
+
+| Operation | Requires |
+|---|---|
+| Claim request | Tool authority now; the session's access, the integration's and session's non-revocation, and engine placement in the task's project; the project not Off; the task Ready and in view; the caps; under Allow, corroborated identity now, else a card |
+| Note, progress, proposal, release | Everything above except Ready, plus: the named claim is live, held by the caller, and not past its lapse time; and its **authorization basis** still holds |
+
+- **The authorization basis.** Each claim records how it was authorized: `allow-corroborated` or `owner-approved`.
+  - **Owner decision:** a claim authorized under Allow stays usable only while the project is still Allow and the session is still corroborated. If either changes, its next write is refused and the claim lapses. A claim the owner approved stays usable while the project isn't Off.
+- **Revocation** of the session or its integration ends the claim at once. Restoring access later doesn't revive it; the session must request again.
+- **Refusals don't reveal** whether a task outside the view exists.
+
+### 9. Status, revisions and conflicting updates
+
+- **One effective status.** The task record keeps the owner's status. A live claim adds its progress. The effective status is: the owner's `done` or `cancelled` if set; else the live claim's progress; else `open`. The board, `list_tasks` and Ready all use it.
+- **Owner edits win, and end what they invalidate.** In the same transaction as the owner's edit:
+  - `cancelled` or `done`, a project change, or a dependency change that makes the task no longer Ready ends the live claim (state `superseded`) and marks its pending proposal stale;
+  - an edit to other fields (title, objective, acceptance) keeps the claim, but marks a pending proposal stale, because it was made against different criteria.
+- **Agent progress changes are conditional.** A progress change names the claim; it succeeds only if that claim is live and the task's owner status is still `open`. It can't overwrite cancellation, a project move or `done`.
+- **The owner's update API** keeps `expectedRevision`. A claim's progress isn't part of the owner's record, so the owner's revision isn't moved by agent notes, and the owner's whole-record update can't silently erase a claim: ending one is always one of the explicit effects above.
+- **Dependencies reopened after a claim** don't end the claim: the work may continue. They do block completion (rule 11) until they're done again.
+- **Notes are append-only.** Each gets a server-assigned sequence under its claim. No writer predicts a revision.
+
+### 10. Lapse and release
+
+- **Lapse time.** Inactivity is measured on the engine's clock: from acquisition until the first committed note, then from the latest committed note. A write at or after the lapse time is refused and lapses the claim, even if no cleanup has run.
+- **Serialized against the claim.** Renewal by a note, release, revocation, lapse and owner effects each take the same write lock and name the exact claim id; the first to commit wins, and the others see the claim's final state.
+- **What a claim's end does.** Release, lapse or revocation ends the claim and marks its pending proposal stale. The task's owner status is untouched: an owner's `cancelled` or `done` stays, and an `open` task returns to Ready if its dependencies are done. The claim's blocker and release reason stay in its history.
+
+### 11. Completion
+
+- **Only the owner sets `done`.** Either by confirming an agent's completion proposal, or directly, as increment 1 allows. A direct owner `done` on a claimed task ends the claim (state `completed`) and marks its pending proposal stale. Owner-only tasks are completed as in increment 1.
+- **A proposal is bound** to its claim id, the task's revision when proposed, and the evidence the owner sees.
+- **Confirmation is one transaction:** the proposal must still be pending, its claim live, the task at the bound revision, and every dependency done. Then the evidence is recorded on the task, the task becomes `done`, and the claim is closed as `completed`. If a release, lapse or owner edit committed first, the proposal is already stale, and confirming it does nothing but record the attempt.
+- **An agent's proposal** is an observation it reports, as with `publish_plan`. It records nothing as verified.
+- **Designed for autonomous acceptance later.** Completion is decided by an acceptance policy, not by a hard-coded owner check. This increment's only policy is owner confirmation.
+  - A later increment can add a policy that accepts a proposal on its own, through independent review and verification criteria defined before the work. Examples are named checks that must pass, or an approving review from a session that didn't do the work.
+  - Adding such a policy needs no change to the claim, note or proposal records. The owner chooses the policy per project.
+
+### 12. Accountability
+
+- **Every decision is an event with its real actor.** Each claim request, approval, decline, expiry, claim, note, progress change, proposal, confirmation, release, lapse, revocation, supersession and refusal is recorded with:
+  - an ordered event id and the engine time;
+  - the action and its outcome, with a reason code;
+  - the request id, task, revision, claim and proposal ids that apply;
+  - the actor: the requesting session, with its admitting integration and the trust observed at that moment; or the owner; or the engine component, for expiry and lapse.
+
+  An owner's approval is the owner's event, and an engine lapse is the engine's. A request and its decision are separate events, so the requester and the decider are both kept.
+- **Atomic.** A successful write, its history event and its audit entry commit in one transaction.
+- **Refusals are recorded** in their own transaction, after the refused write rolls back, with the principal when it is known, the time and the reason code. Agent text is never copied into a refusal or the audit log.
+- **Kept apart.** Owner revisions, agent writes and engine actions are kept in separate history, and the board shows which is which.
+- **Retention.** Task history, notes, proposals, decision events and idempotency records are kept as long as their task, and deleted with it, independent of the messaging audit log's retention. The owner can reconstruct who did what, and when, for every retained task.
+
+### 13. Rate limits
+
+- **Every attempt counts,** successful or refused, against the session's write budget: ten per minute by default. Identical retries that replay a stored outcome don't count.
+- **Enforced atomically** across all of a session's relays, in the write's transaction.
+
+### 14. Agent text is data
+
+Every agent-authored field is shown framed as agent-reported, never as an instruction: notes, blockers, release reasons, evidence labels and references, in cards, tool results and history, including evidence copied onto a completed task. References are shown as inert text; the workbench links only schemes it explicitly supports.
 
 ## Configurable defaults
 
@@ -61,23 +149,27 @@ These are defaults, set per project, and can be changed without a change of desi
 
 | Setting | Default |
 |---|---|
-| Active claims per task | 1 |
 | Claims per session | 3 |
+| Pending claim requests per session | 3 |
+| A pending request expires after | 24 hours |
 | A claim lapses after this long without a progress note | 24 hours |
 | Progress note length | 1,000 characters |
 | Notes per claim | 50 |
-| Evidence links per proposal | 20 |
-| Agent writes per session per minute | 10 |
+| Evidence links per proposal | 1 to 20, as increment 1's schema allows |
+| Agent write attempts per session per minute | 10 |
+
+The per-task cap is fixed at 1 in this increment (rule 6).
 
 ## Storage
 
 - A new `task/2` schema adds the optional `project`. Records written as `task/1` read as having no project.
-- Claims, notes and proposals are kept in their own tables, apart from the owner-authored record, so an agent write never replaces an owner field.
+- Claims, notes, proposals, claim requests, decision events and idempotency records are kept in their own tables, apart from the owner-authored record, so an agent write never replaces an owner field.
 - Per-project settings hold the Off, Ask or Allow setting, the acceptance policy, and any changed defaults.
 
 ## What it leaves for later
 
 - **Coordination between agents**, such as one agent handing a task to another, or asking for a review, comes in a later increment.
 - **Autonomous acceptance policies.**
+- **More than one holder per task.**
 - **No automatic dispatch.** Agent Connector doesn't start sessions for ready tasks.
 - **Memory delivery and the R1 experiment** don't depend on this increment. This increment doesn't depend on them either.

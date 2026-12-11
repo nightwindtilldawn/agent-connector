@@ -15,7 +15,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Context delivery after authorization, on generated data.** A task unit can receive one context packet through the new `memory_context` tool, only after its grant is live. The packet is selected from a query fixed at launch, with exact source handles, within a byte budget. It is released through the existing read checks, rechecked in the same transaction as its one debit, and recorded by delivery stage without content. It is offered only in private engines on generated data, never on a real-data profile. [Post-admission delivery](docs/post-admission-delivery.md)
 
-- **Task claiming and progress.** Shared Working State's second increment, approved by the owner. Agents can claim ready tasks in their own project, report progress and propose completion. Each project's setting is Off (the default), Ask or Allow. Claims are atomic, and authorization is rechecked at every write. For now only the owner confirms completion, through an acceptance policy that later increments can extend. [Claiming and progress](docs/working-state-claiming.md)
 
 - **Planning board.** The first piece of Shared Working State: task records the owner keeps, with objective, acceptance criteria, assignee, dependencies, status and completion evidence, and a read-only board in the workbench. Tasks are imported from a `tasks/1` file. A task record describes work and never authorizes it, and no agent reads or changes records yet. [Shared Working State](docs/working-state.md)
 
@@ -68,6 +67,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
+- **Task claiming and progress, the design** (`docs/working-state-claiming.md`; not implemented). Shared Working State's
+  second increment: agents claim ready tasks in their own project, report progress and propose completion, under a
+  per-project Off (default), Ask or Allow setting. The owner approved the direction; after an independent review the
+  design now defines the agent's own view of the board, single-use approval cards, atomic claims with per-claim ids,
+  owner edits that win, lapse on the engine's clock, revision-bound completion, and every decision recorded with its
+  real actor. Three fail-closed choices await the owner's confirmation.
 - **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
   built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
   agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The
