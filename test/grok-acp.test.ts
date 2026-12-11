@@ -327,8 +327,9 @@ test("an already-exited Grok child does not cut short another native integration
 });
 
 test("a supervised prepaid confirmation releases only one matching governed Codex request", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const confirmation = { codexSession: "codex-test", text: "reply once", expiresAt: Date.now() + 60_000 };
-  const f = await setup(t, undefined, async () => confirmation);
+  const f = await setup(t, 5000, async () => confirmation);
   const id = f.session.sessionId;
   const to = { agent: f.integration.id, sessionId: id };
   const from = {
@@ -363,6 +364,21 @@ test("a supervised prepaid confirmation releases only one matching governed Code
   const queued = await messenger.approve(held.id!);
   assert.equal(queued.state, "queued", queued.reason);
   assert.equal(f.prompts.length, 1);
+  f.send({
+    id: 71,
+    method: "session/request_permission",
+    params: {
+      sessionId: REMOTE,
+      toolCall: { title: "agent_connector__send_message", rawInput: { text: "ack" } },
+      options: [{ kind: "allow_once", optionId: "once" }],
+    },
+  });
+  const card = f.requests.list()[0];
+  assert.ok(card);
+  t.mock.timers.tick(12_000);
+  assert.equal(f.requests.list()[0].id, card.id);
+  assert.equal(f.requests.decide(card.id, { kind: "allow" }), undefined);
+  assert.equal((f.hostAnswers.at(-1) as { result: { outcome: { optionId: string } } }).result.outcome.optionId, "once");
   f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
   await setImmediate();
   assert.equal((await send("again")).state, "denied");

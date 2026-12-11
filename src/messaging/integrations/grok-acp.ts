@@ -29,6 +29,7 @@ function object(value: unknown): Record<string, unknown> | undefined {
 interface Pending {
   id: number;
   timer: ReturnType<typeof setTimeout>;
+  deadline: number;
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
 }
@@ -87,9 +88,26 @@ class AcpPipe {
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
       const timer = setTimeout(() => this.close(), timeoutMs);
-      this.pending = { id, timer, resolve, reject };
+      this.pending = { id, timer, deadline: Date.now() + timeoutMs, resolve, reject };
       this.write({ id, method, params });
     });
+  }
+
+  /** Give a supervised owner decision its own bounded wait, preserving the remaining execution budget. */
+  waitForOwner(until: number) {
+    const pending = this.pending;
+    if (!pending) return;
+    const now = Date.now();
+    const remaining = pending.deadline - now;
+    if (remaining <= 0 || until <= now) return;
+    clearTimeout(pending.timer);
+    pending.timer = setTimeout(() => this.close(), until - now);
+    return () => {
+      if (this.pending !== pending) return;
+      clearTimeout(pending.timer);
+      pending.deadline = Date.now() + remaining;
+      pending.timer = setTimeout(() => this.close(), remaining);
+    };
   }
 
   cancel(sessionId: string) {
@@ -174,7 +192,7 @@ export async function managedGrokSession(options: {
   const live = () => pipe.open && remoteId !== undefined;
   const relay = options.relay && managedRelay(options.relay.child, options.relay.dataDir, info, live);
   const receipts = new Set<string>();
-  let active: { messageId: string; promptId: string } | undefined;
+  let active: { messageId: string; promptId: string; ownerWaitUntil?: number } | undefined;
   let plans = 0;
   const started = Date.now();
   let updated = started;
@@ -227,7 +245,13 @@ export async function managedGrokSession(options: {
   };
 
   let permission: string | undefined;
+  let resumeExecution: (() => void) | undefined;
+  const resume = () => {
+    resumeExecution?.();
+    resumeExecution = undefined;
+  };
   const withdraw = () => {
+    resume();
     if (permission) options.requests?.withdraw(permission);
     permission = undefined;
   };
@@ -261,6 +285,8 @@ export async function managedGrokSession(options: {
     if (call.rawInput === undefined && call.content === undefined) return false;
     const detail = JSON.stringify(call.rawInput ?? call.content ?? {});
     if (detail.length > 8000 || call.title.length > 256) return false;
+    const ownerWaitUntil = active.ownerWaitUntil;
+    if (ownerWaitUntil !== undefined) resumeExecution = pipe.waitForOwner(ownerWaitUntil);
     permission = options.requests.add(
       AGENT,
       {
@@ -276,6 +302,11 @@ export async function managedGrokSession(options: {
       },
       (response) => {
         permission = undefined;
+        resume();
+        if (ownerWaitUntil !== undefined && Date.now() >= ownerWaitUntil) {
+          pipe.close();
+          return;
+        }
         if (!pipe.waiting || active?.promptId !== promptId) return;
         answer(response ?? { outcome: { outcome: "cancelled" } });
       },
@@ -354,7 +385,10 @@ export async function managedGrokSession(options: {
             accepted.text === check.text
               ? refusal(check, accepted)
               : PREPAID_REASON;
-          if (!reason && live()) usedConfirmation = true;
+          if (!reason && live()) {
+            usedConfirmation = true;
+            active.ownerWaitUntil = check.expiresAt;
+          }
         } else reason = check;
         if (reason || !live()) {
           active = undefined;
@@ -457,6 +491,7 @@ export async function managedGrokSession(options: {
         if (!matches(id) || !active || !pipe.waiting || !remoteId) return { error: "No active Grok turn." };
         if (stop?.status.state !== "waiting") {
           stop = { id: randomUUID(), status: { state: "waiting" } };
+          if (active.ownerWaitUntil !== undefined && permission) options.requests?.settle(permission);
           pipe.cancel(remoteId);
         }
         return { id: stop.id };
