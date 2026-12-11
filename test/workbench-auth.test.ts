@@ -185,6 +185,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/knowledge/enrollment",
       "/api/v1/knowledge/records",
       "/api/v1/knowledge/candidates",
+      "/api/v1/working-state/board",
       "/api/v1/sessions/claude%3As1/stop/abc",
       "/api/v1/workbench/session",
       "/api/v1/messaging/policy",
@@ -198,6 +199,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const writes = [
       "/api/v1/knowledge/search",
       "/api/v1/knowledge/candidates",
+      "/api/v1/working-state/tasks",
       "/api/requests/r1/decision",
       "/api/v1/knowledge/records",
       "/api/v1/knowledge/enrollment",
@@ -246,6 +248,10 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       // An agent can't revoke, restore, register or approve anything: those are workbench actions.
       const revoke = JSON.stringify({ action: "restore", session: "claude:s1" });
       assert.equal((await raw(port, "POST", "/api/v1/messaging/access", { ...headers, ...origin }, revoke)).status, 401);
+      // Nor write a task record or read the board: Shared Working State is owner-only in this increment.
+      const task = JSON.stringify({ action: "import", file: { schema: "tasks/1", tasks: [{ id: "t1", title: "x", objective: "x", acceptance: ["x"] }] } });
+      assert.equal((await raw(port, "POST", "/api/v1/working-state/tasks", { ...headers, ...origin }, task)).status, 401);
+      assert.equal((await raw(port, "GET", "/api/v1/working-state/board", headers)).status, 401);
       // Nor approve its own held message.
       assert.equal((await raw(port, "POST", "/api/v1/messages/m-0123456789ab/approve", { ...headers, ...origin })).status, 401);
       assert.equal((await raw(port, "GET", "/api/v1/messages/held", headers)).status, 401);

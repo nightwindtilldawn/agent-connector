@@ -17,7 +17,7 @@ import { dshPatchPath, dshPluginState } from "./dsh-plugin-install.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
-import { conversation, conversationView, listSessions, summary } from "./queries.ts";
+import { conversationView, listSessions, summary } from "./queries.ts";
 import type { SessionView } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { parseEdges, stats } from "./stats.ts";
@@ -40,6 +40,7 @@ import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.
 import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
+import { TaskError, WorkingState } from "./working-state.ts";
 import type { ClaudeReadPilot } from "./knowledge/claude-read-pilot.ts";
 import type { AccessSubject } from "./messaging/access.ts";
 
@@ -189,6 +190,7 @@ export function startServer({
   const messaging = messagingOptions && { ...messagingOptions, integrations };
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
+  const workingState = new WorkingState(db);
   const replyTarget = (key: string) => {
     const at = key.indexOf(":");
     if (at <= 0) return undefined;
@@ -411,6 +413,27 @@ export function startServer({
               throw error;
             }
           }
+          // Shared Working State: task records only the owner writes, and their read-only board. A record authorizes nothing.
+          if (path === "/api/v1/working-state/board" && method === "GET") return json(res, 200, workingState.board());
+          if (path === "/api/v1/working-state/tasks" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              if (body?.action === "import") {
+                const added = workingState.importFile(body.file);
+                notify();
+                return json(res, 200, { ok: true, added: added.map((t) => t.id) });
+              }
+              if (body?.action === "update") {
+                const task = workingState.update(body.task, body.expectedRevision);
+                notify();
+                return json(res, 200, { ok: true, task });
+              }
+              return json(res, 400, { error: "Unsupported task action." });
+            } catch (error) {
+              if (error instanceof TaskError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
           if (path === "/api/v1/messaging/sign-out-browsers" && method === "POST") {
             if ((await readBody(req))?.confirmed !== true) return json(res, 400, { error: "Confirm signing out browsers." });
             auth.signOutBrowsers();
@@ -480,10 +503,10 @@ export function startServer({
           const key = decodeURIComponent(conv[1]);
           const limit = Number(url.searchParams.get("limit") ?? 300);
           if (url.searchParams.get("plan") === "1") {
-            const view = conversationView(db, engine, key, limit, true, url.searchParams.get("source"));
+            const view = conversationView(db, engine, key, limit, true, url.searchParams.get("source"), integrations);
             return view ? json(res, 200, view) : json(res, 404, { error: "no such session" });
           }
-          const items = conversation(db, engine, key, limit);
+          const items = conversationView(db, engine, key, limit, false, undefined, integrations)?.items;
           return items ? json(res, 200, items) : json(res, 404, { error: "no such session" });
         }
         const changes = /^\/api\/sessions\/([^/]+)\/changes$/.exec(path);

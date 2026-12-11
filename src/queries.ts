@@ -149,7 +149,17 @@ export function conversationView(
   limit: number,
   withPlan: boolean,
   source?: string | null,
+  integrations?: Integrations,
 ): ({ items: ConversationItem[]; supported: boolean } & PlanView) | null {
+  const separator = key.indexOf(":");
+  const external = integrations?.get(key.slice(0, separator))?.workbench?.conversation;
+  if (external) {
+    const items = external(key.slice(separator + 1), limit);
+    if (!items) return null;
+    const plan = new PlanReader();
+    if (withPlan) plan.publish(planReports(db, key));
+    return { items, ...plan.view(), supported: true };
+  }
   if (key.startsWith("antigravity:") || key.startsWith("grok-bot:")) {
     const items = key.startsWith("antigravity:")
       ? antigravityConversation(key.slice("antigravity:".length), limit)

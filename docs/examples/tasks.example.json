@@ -1,0 +1,28 @@
+{
+  "schema": "tasks/1",
+  "tasks": [
+    {
+      "id": "ws-schema",
+      "title": "Task records in SQLite",
+      "objective": "Store task records as Shared Working State's own source of truth.",
+      "acceptance": ["Records keep every revision", "A stale edit is refused"],
+      "assignee": "Claude Code",
+      "status": "done",
+      "evidence": [{ "label": "Pull request", "ref": "#112" }]
+    },
+    {
+      "id": "ws-board",
+      "title": "Read-only planning board",
+      "objective": "Show the owner every task by status, with what it waits on.",
+      "acceptance": ["Open tasks with unfinished dependencies show as waiting"],
+      "dependencies": ["ws-schema"]
+    },
+    {
+      "id": "ws-claiming",
+      "title": "Authorized task claiming",
+      "objective": "Let an authorized agent claim a ready task.",
+      "acceptance": ["A claim never grants access by itself"],
+      "dependencies": ["ws-board"]
+    }
+  ]
+}

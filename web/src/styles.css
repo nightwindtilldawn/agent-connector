@@ -1746,3 +1746,23 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .claude-task button { margin: 4px 8px 4px 0; }
 .claude-task [aria-label="Claude task result"] { white-space: pre-wrap; }
 .evidence-quote { white-space: pre-wrap; }
+
+/* ---- Planning board (Shared Working State; Board.tsx) ---- */
+.board { max-width: none; }
+.board-notice { margin: 0; font-size: 12.5px; }
+.board-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; align-items: start; }
+.board-column { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.board-column h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.board-card { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; min-width: 0; }
+.board-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.board-card-head strong { overflow-wrap: anywhere; }
+.board-card-head code { flex: none; white-space: nowrap; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
+.board-card code { font-size: 11px; background: var(--code); padding: 0 4px; border-radius: 3px; }
+.board-objective { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.board-blocker { margin: 0; font-weight: 600; }
+.board-meta { font-size: 12px; overflow-wrap: anywhere; }
+.board-unmet { text-decoration: underline dotted; }
+.board-card details summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.board-card ul { margin: 4px 0 0; padding-left: 18px; }
+.board-cancelled summary { cursor: pointer; font-size: 13px; }
+.board-cancelled .board-card { margin-top: 8px; max-width: 360px; }
