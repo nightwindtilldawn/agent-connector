@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Experiment R1, the memory-delivery experiment, has a protocol, version 2, approved by the owner and frozen. It closes decision rules an independent review found open in the owner-approved version 1, before anything ran. Its six approved cases and their answer key stay sealed outside the repository, identified by digest. It runs only after the delivery, retrieval, citation and measurement work is reviewed. [R1 protocol](docs/delivery-experiment-protocol.md)
+
 - **Planning board.** The first piece of Shared Working State: task records the owner keeps, with objective, acceptance criteria, assignee, dependencies, status and completion evidence, and a read-only board in the workbench. Tasks are imported from a `tasks/1` file. A task record describes work and never authorizes it, and no agent reads or changes records yet. [Shared Working State](docs/working-state.md)
 
 - The owner approved a revised direction after the Stage 8A pilot. Relevant memory will be delivered automatically after authorization, using deterministic retrieval and reliable citations. Stage 9's Shared Working State, starting with task records and a read-only planning board, will come forward and won't depend on any memory experiment. [Memory delivery](docs/memory-delivery-recommendation.md)
