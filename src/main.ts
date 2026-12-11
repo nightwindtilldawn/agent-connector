@@ -9,7 +9,7 @@ import { config } from "./config.ts";
 import { openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
 import { startManagedGrok } from "./grok-managed.ts";
-import { installEngineShutdown } from "./engine-shutdown.ts";
+import { drainEngineTasks, installEngineShutdown } from "./engine-shutdown.ts";
 import { startServer } from "./server.ts";
 import { runningEngine } from "./server-file.ts";
 import { Requests } from "./requests.ts";
@@ -180,9 +180,12 @@ const managedGrok =
       })
     : undefined;
 void managedGrok?.ready.catch((error) => console.error("[managed Grok]", error.message));
-installEngineShutdown(server, async () => {
-  await Promise.all([reads?.shutdown(), managedGrok?.stop()]);
-});
+installEngineShutdown(server, () =>
+  drainEngineTasks(
+    () => reads?.shutdown(),
+    () => managedGrok?.stop(),
+  ),
+);
 console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
 const relay = superviseRelay(config.dataDir, config.relayPort);
 server.once("close", relay.stop);

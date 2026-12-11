@@ -400,7 +400,6 @@ export async function managedGrokSession(options: {
       status: (id, request) => (id === info.sessionId && stop?.id === request ? stop.status : undefined),
     },
   };
-  options.register?.(integration);
   try {
     const initialized = object(
       await pipe.call(
@@ -414,6 +413,9 @@ export async function managedGrokSession(options: {
       ),
     );
     if (initialized?.protocolVersion !== 1) throw new Error("The ACP agent did not negotiate protocol version 1.");
+    // Grok can start its MCP relay during session/new. Discovery needs the declaration now.
+    // Identity and eligibility remain closed until session/new succeeds. A closed session retains its workbench transcript.
+    options.register?.(integration);
     const opened = object(await pipe.call("session/new", { cwd: workspace, mcpServers: relay ? [relay.server] : [] }, 15_000));
     if (typeof opened?.sessionId !== "string" || !opened.sessionId || opened.sessionId.length > 512) {
       throw new Error("The ACP agent did not return a valid session ID.");

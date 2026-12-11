@@ -43,6 +43,13 @@ export function premiumOnlyRefusal(raw: unknown): string | undefined {
     return "Grok Build has not confirmed that additional spending is disabled. This session uses Premium included usage only.";
 }
 
+export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams, closed: Promise<void>) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null)
+    throw new Error("Managed Grok exited before its process tree could be confirmed. Its temporary directory was retained.");
+  if (!(await stopTree(child.pid, closed, { deadlineMs: 3500 })))
+    throw new Error("Could not confirm managed Grok process-tree shutdown. Its temporary directory was retained.");
+}
+
 /** Single opt-in Windows workbench session. Its registry identity ends with its owned pipes. */
 export function startManagedGrok(options: {
   workspace: string;
@@ -65,8 +72,7 @@ export function startManagedGrok(options: {
     shutdown.abort();
     return (stopping ??= Promise.resolve().then(async () => {
       managed?.close();
-      if (child && closed && (!child.pid || child.exitCode !== null || child.signalCode !== null || !(await stopTree(child.pid, closed, { deadlineMs: 3500 }))))
-        throw new Error("Could not confirm managed Grok process-tree shutdown. Its temporary directory was retained.");
+      if (child && closed) await stopManagedGrokChild(child, closed);
       if (scratch) {
         if ((await realpath(scratch)) !== scratch || dirname(scratch) !== (await realpath(tmpdir())))
           throw new Error("The managed Grok temporary directory changed.");

@@ -7,7 +7,10 @@ import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { managedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
 import { Requests } from "../src/requests.ts";
-import { premiumOnlyRefusal } from "../src/grok-managed.ts";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { drainEngineTasks } from "../src/engine-shutdown.ts";
+import { premiumOnlyRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations, toolAllowed } from "../src/messaging/integration.ts";
@@ -262,4 +265,27 @@ test("Premium-only turns require an available weekly pool and an explicit block 
   const f = await setup(t, undefined, async () => "Included usage unavailable.");
   assert.deepEqual(await f.integration.replies!.send(f.session.sessionId, "decline before inference"), { error: "Included usage unavailable." });
   assert.equal(f.prompts.length, 0);
+});
+
+test("an already-exited Grok child does not cut short another native integration's shutdown", async () => {
+  const child = spawn(process.execPath, ["-e", ""], { windowsHide: true });
+  const closed = once(child, "close").then(() => {});
+  await closed;
+  const grokStop = stopManagedGrokChild(child, closed);
+  await assert.rejects(grokStop, /exited before/);
+  let finishOther!: () => void;
+  const other = new Promise<void>((resolve) => {
+    finishOther = resolve;
+  });
+  let finished = false;
+  const drain = drainEngineTasks(
+    () => grokStop,
+    () => other,
+  ).finally(() => {
+    finished = true;
+  });
+  await setImmediate();
+  assert.equal(finished, false);
+  finishOther();
+  await assert.rejects(drain, AggregateError);
 });
