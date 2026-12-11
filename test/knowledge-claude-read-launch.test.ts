@@ -78,6 +78,7 @@ test("init must name the hashed build, and that build must be registered", () =>
     [
       ["2.1.337", ["read"]],
       ["2.1.341", ["read", "observe", "pilot"]],
+      ["2.1.345", ["read", "observe", "pilot"]],
     ],
   );
   for (const { version } of QUALIFIED_CLAUDE_BUILDS) assert.ok(matchesClaudeReadInit({ ...bareInit(session), claude_code_version: version }, session, version));
