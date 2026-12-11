@@ -162,6 +162,7 @@ export interface WorkbenchSessionSource {
   visibility?(): (id: string, file: string | null, used: boolean) => boolean;
   state?(id: string, file: string | null, updatedAt: number, live: Map<string, ClaudeProcess>): LiveState | undefined;
   list?(limit: number, id?: string): SessionView[];
+  conversation?(sessionId: string, limit: number): import("../agents/types.ts").ConversationItem[] | null;
   ledgerUsage?: boolean;
   footer?(session: SessionView): ReplyFooter | undefined;
 }
