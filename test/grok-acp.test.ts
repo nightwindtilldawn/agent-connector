@@ -389,14 +389,23 @@ test("owner prepaid launch confirmation is time-limited and claimed once across 
   t.after(() => rmdirSync(dir));
   const file = join(dir, "grok-premium-once.json");
   const confirmation = {
-    schema: "grok-supervised-prepaid/1",
+    schema: "grok-supervised-prepaid/2",
+    billingMode: "prepaid",
     autoTopUp: false,
     prepaidBalanceCents: 0,
     codexSession: "00000000-0000-0000-0000-000000000001",
     text: "reply once",
     expiresAt: Date.now() + 60_000,
   };
-  for (const delta of [{ autoTopUp: true }, { prepaidBalanceCents: 5 }, { expiresAt: Date.now() - 1 }, { expiresAt: Date.now() + 30 * 60_000 }]) {
+  for (const delta of [
+    { schema: "grok-supervised-prepaid/1" },
+    { billingMode: undefined },
+    { billingMode: "postpaid" },
+    { autoTopUp: true },
+    { prepaidBalanceCents: 5 },
+    { expiresAt: Date.now() - 1 },
+    { expiresAt: Date.now() + 30 * 60_000 },
+  ]) {
     writeFileSync(file, JSON.stringify({ ...confirmation, ...delta }));
     assert.equal(await claimPrepaidConfirmation(dir, true), undefined);
   }

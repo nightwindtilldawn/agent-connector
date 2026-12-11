@@ -29,7 +29,8 @@ export async function claimPrepaidConfirmation(dataDir: string, enabled: boolean
       const raw = JSON.parse(await handle.readFile("utf8"));
       const now = Date.now();
       if (
-        raw?.schema !== "grok-supervised-prepaid/1" ||
+        raw?.schema !== "grok-supervised-prepaid/2" ||
+        raw.billingMode !== "prepaid" ||
         raw.autoTopUp !== false ||
         raw.prepaidBalanceCents !== 0 ||
         typeof raw.codexSession !== "string" ||
