@@ -14,7 +14,7 @@
 - **The new experiment.**
   - 4–6 cases with equal 4 KiB context budgets.
   - Realistic tasks involving session restarts, dependency handoffs and important knowledge that isn't already obvious from the repository.
-  - Proposed targets: no loss of accuracy or traceability; about 25% lower median paired total agent effort; no increase in human interventions; and zero tested authorization violations.
+  - Owner-set targets: no loss of accuracy or traceability; about 25% lower median paired total agent effort; no increase in human interventions; and zero tested authorization violations. The case material, the exact scoring protocol and the decision rules still come back to the owner for approval.
   - Failure and inconclusive outcomes are defined before execution.
   - The case material and the finalized scoring protocol go back to the owner for approval.
 - **The original pilot results** stay unchanged.
@@ -44,7 +44,11 @@ The evidence store held: provenance, authorization, verification and revocation 
 
 Two limits carry over:
 - **Revocation.** It can stop further disclosure and invalidate derived records. It can't retract text already delivered to a provider.
-- **Real data.** The existing bounded real-data authorization covers the pinned Claude read deployment only. New packet or handoff delivery is not covered, and Codex real-data access remains unapproved.
+- **Real data.** Two existing bounded real-data authorizations remain:
+  - the pinned Claude read deployment;
+  - the separately pinned Claude observe profile, for the Agent Connector project's shared Task evidence collection. It is read-only unless the owner opts in for each task. [Observation profile](../experiments/claude-qualification/subscription-profile.md#observation-profile)
+
+  Neither covers new packet or handoff delivery, which needs its own approval. Codex real-data access remains unapproved.
 
 ## Recommendation, in order
 
