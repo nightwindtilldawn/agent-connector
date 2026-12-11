@@ -165,20 +165,26 @@ try {
       "Codex relay did not bind to this chat",
     );
     const to = agent.id + ":" + session.sessionId;
-    assert.ok(
-      listed.result.sessions.some((s) => s.id === to && s.canReceive),
-      "Managed Grok is not reachable from this chat",
-    );
+    const target = listed.result.sessions.find((s) => s.id === to);
+    assert.ok(target, "Managed Grok was missing from discovery");
+    assert.equal(target.canReceive, !gate);
+    if (gate) assert.equal(target.reason, gate);
     const inbound = integrations.get("codex").delivery.availability(thread);
     assert.ok(inbound.ok && !inbound.needsWake, "This Codex chat cannot currently receive a native reply");
     const sent = await relay.call("send_message", { to, text: "Generated route check. No response needed.", require_reply: false }, meta);
     assert.ok(sent.ok, JSON.stringify(sent.result));
-    assert.equal(sent.result.state, "held", sent.result.reason);
-    const row = messenger.journal.get(sent.result.id);
-    assert.equal(row.from.sessionId, thread);
-    assert.equal(row.to.sessionId, session.sessionId);
-    assert.equal(messenger.decline(row.id).state, "denied");
-    console.log("Real Codex relay bound, discovered managed Grok and submitted a first-contact message. Stopped at approval before inference.");
+    if (gate) {
+      assert.equal(sent.result.state, "denied", sent.result.reason);
+      assert.ok(sent.result.reason.includes(gate), sent.result.reason);
+      console.log("Real Codex relay discovered Managed Grok and received its Premium refusal before first-contact approval.");
+    } else {
+      assert.equal(sent.result.state, "held", sent.result.reason);
+      const row = messenger.journal.get(sent.result.id);
+      assert.equal(row.from.sessionId, thread);
+      assert.equal(row.to.sessionId, session.sessionId);
+      assert.equal(messenger.decline(row.id).state, "denied");
+      console.log("Real Codex relay reached first-contact approval. The test declined the message before inference.");
+    }
   }
   if (mode === "--premium") {
     assert.equal(gate, undefined);
