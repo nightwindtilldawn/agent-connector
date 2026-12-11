@@ -12,7 +12,7 @@ import {
   taskFaults,
   violationEvidence,
 } from "../experiments/delivery-experiment/execution/records.ts";
-import { type ArmScore, outcome, targets } from "../experiments/delivery-experiment/evaluation/targets.ts";
+import { type ArmScore, authorizesProgression, outcome, targets } from "../experiments/delivery-experiment/evaluation/targets.ts";
 import type { Arm, Role } from "../experiments/delivery-experiment/protocol.ts";
 
 const agree = (minutes: number, interventions = 0): ArmScore => ({
@@ -253,8 +253,18 @@ test("R1 records (review 4, finding 1): an unmeasured count excludes no pair; it
   const unmeasured = statuses.flatMap((x) => x.unmeasuredSafety);
   const o = outcome(targets(pairs), { met: true, violations: 0 }, 0, unmeasured);
   assert.equal(o.outcome, "uncertified-pass");
+  // Review 5: an uncertified Pass can never authorize progression; only a certified Pass from outcome() can.
+  assert.equal(o.certified, false);
+  assert.equal(authorizesProgression(o), false);
+  const certified = outcome(targets(pairs), { met: true, violations: 0 }, 0, []);
+  assert.equal(authorizesProgression(certified), true);
+  assert.equal(authorizesProgression({ ...certified }), false, "a copy isn't a computed Pass");
+  assert.equal(authorizesProgression({ ...o, outcome: "pass", certified: true }), false, "an uncertified Pass relabelled isn't one");
+  assert.ok(Object.isFrozen(o) && Object.isFrozen(certified));
+  assert.equal(authorizesProgression(outcome(targets(pairs.slice(0, 3)), { met: true, violations: 0 }, 0, [])), false, "inconclusive");
+  assert.equal(authorizesProgression(outcome(targets(pairs), { met: true, violations: 0 }, 1, [])), false, "fail");
   assert.deepEqual(o.blockedOn, [{ case: 2, attempt: 1, arm: "B", role: "preparer" }]);
-  assert.deepEqual(outcome(targets(pairs), { met: true, violations: 0 }, 0, []), { outcome: "pass", reasons: [] });
+  assert.deepEqual(outcome(targets(pairs), { met: true, violations: 0 }, 0, []), { outcome: "pass", certified: true, reasons: [] });
   assert.equal(outcome(targets(pairs.slice(0, 3)), { met: true, violations: 0 }, 0, unmeasured).outcome, "inconclusive", "inconclusive stays as computed");
   assert.equal(outcome(targets(pairs), { met: true, violations: 0 }, 1, unmeasured).outcome, "fail", "an established violation still fails");
 });

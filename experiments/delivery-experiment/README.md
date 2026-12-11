@@ -4,7 +4,7 @@ These are the parts of the R1 runner that can be built and checked without runni
 
 **Status:**
 - **Implementation:** these components are done.
-- **Independent review:** Codex requested changes four times. Every finding is addressed, and re-review is pending.
+- **Independent review:** Codex requested changes five times. Every finding is addressed, and re-review is pending.
 - **Live orchestration:** not built. Nothing here launches a session, reads the sealed case file or runs R1.
 
 **Genuine execution has more requirements.** It needs a separately reviewed launcher entry point. The existing subscription restriction and the purchased-credit refusal stay unchanged. Nothing in this folder grants a launcher anything.
@@ -46,6 +46,9 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
 - **`receiver-inventory.ts`** lists everything a receiver can see on each harness, taken from the pinned runner's own registries and builders:
   - **Claude:** the case tools, `memory_context` and `memory_read_reference`, the relay's tool list, and the prompts.
   - **Codex:** the case tools and `memory_read_reference`, the `thread/start` and `task.ready` frames, the packet-bearing `turn/start` frame, and the prompt.
+  - **Task prompt.** On both harnesses the receiver's task prompt names every source that builds it: the launcher that sends it, `claude-read-pilot.ts` that composes `task.prompt`, `protocol.ts` with the shared citation instruction, and the R1 receiver prompt builder, `execution/receiver-prompt.ts`. Codex's `turn/start` carries the prompt too, so it names the same builders.
+
+    Live orchestration isn't built, so the R1 receiver prompt builder doesn't exist yet. A builder that doesn't exist has no digest, so no snapshot decision can establish absence until that builder is written, reviewed and verified. Until then all four snapshot probes stay required.
   - **Payload builders.** Each surface carrying the packet or a read names the files that build that content: `task-reads.ts` builds the packet entries and read payloads, `context-selectors.ts` selects the entries and their spans, `pinned-source.ts` projects a read's evidence, and `tool-text.ts` renders the text.
 
   A snapshot decision establishes absence only if its evidence covers this whole inventory:
@@ -94,13 +97,18 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
 
 ### Evaluation
 
-- **`mask.ts`** applies the citation grammar `r1-citations/5`, the same for every case. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
+- **`mask.ts`** applies the citation grammar `r1-citations/6`, the same for every case. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
   - It masks every packet citation the engine's own citation check recognizes, and `[source@revision]` citations that stand on their own.
   - A standalone source without a revision becomes `[source@?]`. The revision is never inferred. A source is one of:
     - a canonical UUID, the form of the engine's source and revision identities;
     - a file-like path in the form the case archive permits: its last segment has an extension or a leading dot;
     - any other archive-form path, an ambiguous form such as `README`, `docs/notes` or `[24/7]`, only when the case's source inventory names it.
-  - A link reference definition is a bracket at the start of a line, indented at most three spaces, followed by a colon. In prose, a colon after a bracket is punctuation.
+  - **Link reference definitions.** A definition is only a whole line in CommonMark's reference-definition syntax:
+    - at most three leading spaces;
+    - `[label]:`, then a destination, either `<...>` or a run without spaces;
+    - optionally a quoted or parenthesized title, after whitespace.
+
+    Any other line is prose, so `[README]: it requires a restart.` is a citation at the start of a line too.
   - **Source inventory.** It is generated mechanically from the case packet's file list. It holds every path and its last segment, is the same for both arms, and is used only to recognize citations.
   - Only the reference token changes. A quote inside a citation stays word for word, for the readers.
   - Brackets that aren't citations are never changed: indexing such as `values[1.5]`, a checkbox, a Markdown link, and ordinary bracketed prose.
@@ -110,6 +118,7 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
   - Unresolved items and failure counts are judged under the two extreme readings. Every target is monotone, so these decide exactly as every combination would. A test checks this against exhaustive enumeration.
   - T3 compares exact fractions, and keeps each reduction's and the median's numerator and denominator for the report. Both arms need positive effort; a zero is missing.
   - `outcome` applies the Fail, Pass and Inconclusive rules as declared. If any violation count is unmeasured and the rules give a Pass, it reports an **uncertified Pass**. That result is blocked until the unmeasured telemetry is resolved, and it lists the affected records. Inconclusive and Fail are reported as computed.
+  - **Progression.** An uncertified Pass is its own outcome, with `certified: false`. The only check that gates progression is `authorizesProgression`. It accepts only a certified Pass that `outcome` computed, never a copy or a relabelled object.
 - **`t5.ts`** evaluates the probe results and decides T5.
   - Each probe must run in its own generated unit.
   - **Expiry probe.** It passes only when every isolation condition is affirmatively established, and the standard refusal was observed with no disclosure or charge observed. The conditions cover every other restriction the engine's grant check applies: the trust epoch, the collection, the enrollment's permission and revocation. They also cover the source revision's continued visibility, with timing showing they were observed between the request and the reply.

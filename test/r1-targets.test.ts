@@ -18,7 +18,7 @@ test("R1 targets: a clear pass needs four valid pairs and every target under eve
   const t = targets(pairs);
   assert.equal(t.t1.status, "met");
   assert.equal(t.t3.median?.approx, 0.5);
-  assert.deepEqual(outcome(t, t5ok, 0, []), { outcome: "pass", reasons: [] });
+  assert.deepEqual(outcome(t, t5ok, 0, []), { outcome: "pass", certified: true, reasons: [] });
   assert.equal(outcome(targets(pairs.slice(0, 3)), t5ok, 0, []).outcome, "inconclusive", "three valid pairs");
   assert.equal(outcome(t, { met: false, violations: 0 }, 0, []).outcome, "inconclusive", "an unexercised probe");
 });

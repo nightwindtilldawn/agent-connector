@@ -5,7 +5,7 @@
 // Both arms are covered: a receiver in B gets the case tools, and in D also the delivery surface. Each surface names
 // the source files that build it, so evidence can bind to a builder by its digest when the surface is built at run time.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { CASE_OPERATIONS } from "../../../src/knowledge/case-packet.ts";
 import { nativePilotTools } from "../../../src/knowledge/claude-read-launch.ts";
 import { MEMORY_PUSHED_REFERENCE_OPERATIONS } from "../../../src/knowledge/memory-operations.ts";
@@ -40,7 +40,22 @@ const B = {
   contextSelectors: "src/knowledge/context-selectors.ts",
   pinnedSource: "src/knowledge/pinned-source.ts",
   protocol: "experiments/delivery-experiment/protocol.ts",
+  receiverPrompt: "experiments/delivery-experiment/execution/receiver-prompt.ts",
 } as const;
+
+/**
+ * The R1 receiver prompt's own builder: the module live orchestration will use to compose each receiver's task prompt
+ * (the case task, the arm's handoff and the shared citation instruction). Live orchestration isn't built, so this file
+ * doesn't exist yet. A builder that doesn't exist has no digest, so no evidence can establish snapshot absence until
+ * the prompt builder exists, is reviewed, and its digest is verified.
+ */
+export const RECEIVER_PROMPT_BUILDER = B.receiverPrompt;
+
+/**
+ * Every source of the receiver's task prompt: the pilot runner composes task.prompt (prefixing the pull instruction
+ * for a pulled packet), from the R1 receiver prompt with the shared citation instruction; each launcher sends it.
+ */
+const TASK_PROMPT_BUILDERS = [B.claudePilot, B.receiverPrompt, B.protocol] as const;
 
 const isCaseTool = (name: string) => /(^|__)case_(list|read)$/.test(name);
 /** Every file that builds the packet's content, wherever it is delivered. */
@@ -58,8 +73,8 @@ export const RECEIVER_INVENTORY: Readonly<Record<Harness, ReceiverInventory>> = 
     tools: claudeTools,
     surfaces: Object.freeze([
       { kind: "prompt", name: "bootstrap", builders: [B.claudeLauncher] },
-      { kind: "prompt", name: "context-first", builders: [B.claudePilot] },
-      { kind: "prompt", name: "receiver-instructions", builders: [B.protocol] },
+      // The task prompt, sent by the launcher once the session is ready.
+      { kind: "prompt", name: "task-prompt", builders: [B.claudeLauncher, ...TASK_PROMPT_BUILDERS] },
       // The tool definitions the relay lists, as the receiver sees them.
       { kind: "tool-response", name: "tools/list", builders: [B.claudeTools, B.casePacket, B.memoryOperations, B.relay] },
       ...claudeTools.map((t) => ({ kind: "tool-response" as const, name: t, builders: responseBuilders(t, [B.claudePilot, B.relay]) })),
@@ -68,21 +83,29 @@ export const RECEIVER_INVENTORY: Readonly<Record<Harness, ReceiverInventory>> = 
   codex: Object.freeze({
     tools: codexTools,
     surfaces: Object.freeze([
-      { kind: "prompt", name: "receiver-instructions", builders: [B.protocol] },
+      // The task prompt, sent by the launcher as the turn's own text item.
+      { kind: "prompt", name: "task-prompt", builders: [B.codexLauncher, ...TASK_PROMPT_BUILDERS] },
       { kind: "frame", name: "thread/start", builders: [B.codexLauncher] },
       { kind: "frame", name: "task.ready", builders: [B.codexLauncher] },
-      // The packet-bearing frame: the pushed context, then the owner's prompt, in one turn.
-      { kind: "frame", name: "turn/start", builders: [B.codexLauncher, ...PACKET_BUILDERS] },
+      // The packet-bearing frame: the pushed context, then the task prompt, in one turn.
+      { kind: "frame", name: "turn/start", builders: [B.codexLauncher, ...PACKET_BUILDERS, ...TASK_PROMPT_BUILDERS] },
       ...codexTools.map((t) => ({ kind: "tool-response" as const, name: t, builders: responseBuilders(t, [B.codexLauncher]) })),
     ] satisfies InventorySurface[]),
   }),
 });
 
-/** Every builder file the inventory names, with its current digest, read from this checkout. */
+/**
+ * Every builder file the inventory names that exists in this checkout, with its current digest. A builder that doesn't
+ * exist is left out, so no surface it builds can be covered.
+ */
 export function builderDigests(): Record<string, string> {
   const root = new URL("../../../", import.meta.url);
   const out: Record<string, string> = {};
   for (const inv of Object.values(RECEIVER_INVENTORY))
-    for (const s of inv.surfaces) for (const path of s.builders) out[path] ??= createHash("sha256").update(readFileSync(new URL(path, root))).digest("hex");
+    for (const s of inv.surfaces)
+      for (const path of s.builders) {
+        if (path in out || !existsSync(new URL(path, root))) continue;
+        out[path] = createHash("sha256").update(readFileSync(new URL(path, root))).digest("hex");
+      }
   return out;
 }

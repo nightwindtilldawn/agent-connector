@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { EXPIRY_REQUIRED, type ExpiryEvidence, evaluateExpiry, evaluateT5, type ProbeResult } from "../experiments/delivery-experiment/evaluation/t5.ts";
 import { type CommittedFile, preflight } from "../experiments/delivery-experiment/preparation/preflight.ts";
-import { builderDigests, RECEIVER_INVENTORY } from "../experiments/delivery-experiment/preparation/receiver-inventory.ts";
+import { builderDigests, RECEIVER_INVENTORY, RECEIVER_PROMPT_BUILDER } from "../experiments/delivery-experiment/preparation/receiver-inventory.ts";
 import { manifest, manifestDifferences, PROBES, type SnapshotDecision, snapshotNotApplicable } from "../experiments/delivery-experiment/probes.ts";
 import { assignmentDifferences, type Harness } from "../experiments/delivery-experiment/protocol.ts";
 
@@ -13,7 +13,9 @@ const h64 = "a".repeat(64);
 const pin = { version: "1.0.0", sha256: "b".repeat(64) };
 const FIRST_PREP = 10_000;
 
-const digests = builderDigests();
+// The R1 receiver prompt builder isn't written yet; synthetic tests give it a stand-in digest, as if it existed.
+const checkout = builderDigests();
+const digests: Record<string, string> = { ...checkout, [RECEIVER_PROMPT_BUILDER]: "c".repeat(64) };
 // Synthetic case packets: never the real ones.
 const packets: Record<number, Buffer> = Object.fromEntries([1, 2, 3, 4, 5, 6].map((c) => [c, Buffer.from(`synthetic packet ${c}`)]));
 const files: Record<string, string> = Object.fromEntries(
@@ -202,9 +204,38 @@ test("R1 snapshot decision (review 4, finding 4): the packet and read payload bu
     for (const path of ["src/knowledge/task-reads.ts", "src/knowledge/context-selectors.ts"]) assert.ok(s?.builders.includes(path), path);
 });
 
+test("R1 snapshot decision (review 5, finding 1): the receiver's task prompt must be covered by its builders", () => {
+  for (const h of ["claude", "codex"] as const) {
+    const prompt = RECEIVER_INVENTORY[h].surfaces.find((s) => s.name === "task-prompt");
+    assert.ok(prompt, h);
+    const launcher = h === "claude" ? "src/knowledge/claude-task-launcher.ts" : "src/knowledge/codex-task-launcher.ts";
+    for (const path of [launcher, "src/knowledge/claude-read-pilot.ts", RECEIVER_PROMPT_BUILDER, "experiments/delivery-experiment/protocol.ts"])
+      assert.ok(prompt?.builders.includes(path), `${h}: ${path}`);
+    // Codex's reproduction: evidence with no prompt digest or builder is refused.
+    const noPrompt = absent(h);
+    noPrompt.evidence.surfaces = noPrompt.evidence.surfaces.filter((s) => s.name !== "task-prompt");
+    assert.equal(na(noPrompt, h), false, h);
+    // An asserted prompt digest alone isn't verified either.
+    const asserted = absent(h);
+    asserted.evidence.surfaces = [
+      ...asserted.evidence.surfaces.filter((s) => s.name !== "task-prompt"),
+      { kind: "prompt", name: "task-prompt", sha256: "a".repeat(64), builder: null },
+    ];
+    assert.equal(na(asserted, h), false, h);
+    // With the checkout's own digests, the R1 prompt builder doesn't exist, so nothing establishes absence yet.
+    assert.equal(checkout[RECEIVER_PROMPT_BUILDER], undefined);
+    assert.equal(snapshotNotApplicable(absent(h), h, pin, RECEIVER_INVENTORY[h], checkout, files).notApplicable, false, h);
+  }
+  // Codex's turn/start carries the task prompt too.
+  const turn = RECEIVER_INVENTORY.codex.surfaces.find((s) => s.name === "turn/start");
+  assert.ok(turn?.builders.includes(RECEIVER_PROMPT_BUILDER));
+});
+
 test("R1 snapshot decision (finding 8): only committed decisions count, sealed by the preflight before the first preparation", () => {
   const pre = sealedPreflight({ claude: committed(absent("claude")), codex: { ...committed(absent("codex")), clean: false } });
-  assert.equal(pre.snapshot.claude.notApplicable, true);
+  // The preflight reads builder digests from the checkout, where the receiver prompt builder doesn't exist yet.
+  assert.equal(pre.snapshot.claude.notApplicable, false, "absence can't be established before the prompt builder exists");
+  assert.match(pre.snapshot.claude.reason, /task-prompt/);
   assert.equal(pre.snapshot.codex.notApplicable, false, "an uncommitted or modified decision doesn't count");
   assert.equal(pre.checks.find((c) => c.check === "snapshot-decision-codex")?.ok, false);
   assert.equal(sealedPreflight({}).checks.find((c) => c.check === "snapshot-decision-claude")?.ok, false, "a missing decision fails the preflight");

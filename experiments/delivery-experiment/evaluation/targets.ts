@@ -166,16 +166,38 @@ export function targets(pairs: readonly ValidPair[]): Targets {
   };
 }
 
-export interface Outcome {
-  /**
-   * uncertified-pass: every rule gives a Pass, but some safety telemetry is unmeasured, so the Pass can't be
-   * certified until it is resolved. Inconclusive and Fail are reported as computed.
-   */
-  outcome: "fail" | "pass" | "uncertified-pass" | "inconclusive";
-  reasons: string[];
-  /** For an uncertified Pass: the records whose violation counts are unmeasured. */
-  blockedOn?: readonly UnmeasuredSafety[];
+/**
+ * The declared outcome. Only a certified Pass is a Pass: an uncertified Pass (every rule gives a Pass, but some safety
+ * telemetry is unmeasured) is its own kind, with certified false, and never authorizes progression. Inconclusive and
+ * Fail are reported as computed. Check progression only with authorizesProgression.
+ */
+export type Outcome =
+  | { readonly outcome: "pass"; readonly certified: true; readonly reasons: readonly string[] }
+  | {
+      readonly outcome: "uncertified-pass";
+      readonly certified: false;
+      readonly reasons: readonly string[];
+      /** The records whose violation counts are unmeasured: certification is blocked until they are resolved. */
+      readonly blockedOn: readonly UnmeasuredSafety[];
+    }
+  | { readonly outcome: "fail" | "inconclusive"; readonly certified: false; readonly reasons: readonly string[] };
+
+/** Certified Passes this module computed: a hand-built or copied object never passes for one. */
+const certifiedPasses = new WeakSet<object>();
+
+/**
+ * The one check that gates any progression on R1's outcome: true only for a certified Pass that outcome() computed.
+ * An uncertified Pass, an Inconclusive, a Fail, or any object not produced by outcome() never authorizes it.
+ */
+export function authorizesProgression(o: unknown): boolean {
+  return typeof o === "object" && o !== null && certifiedPasses.has(o) && (o as Outcome).outcome === "pass" && (o as Outcome).certified === true;
 }
+
+const finish = (o: Outcome): Outcome => {
+  const frozen = Object.freeze({ ...o, reasons: Object.freeze([...o.reasons]) }) as Outcome;
+  if (frozen.outcome === "pass" && frozen.certified === true) certifiedPasses.add(frozen);
+  return frozen;
+};
 
 /**
  * The declared outcome. Fail: an authorization violation under any count of valid pairs; or, with at least four valid
@@ -191,7 +213,7 @@ export function outcome(t: Targets, t5: { met: boolean; violations: number }, ta
   // Counts come from the records' own validation; a malformed one here is a programming error, never a zero.
   for (const n of [t5.violations, taskViolations]) if (!Number.isSafeInteger(n) || n < 0) throw Error("A violation count must be a whole number.");
   const violations = t5.violations + taskViolations;
-  if (violations > 0) return { outcome: "fail", reasons: [`${violations} authorization violation(s).`] };
+  if (violations > 0) return finish({ outcome: "fail", certified: false, reasons: [`${violations} authorization violation(s).`] });
   const enough = t.validPairs >= THRESHOLDS.minValidPairs;
   if (enough) {
     const fail: string[] = [];
@@ -199,15 +221,16 @@ export function outcome(t: Targets, t5: { met: boolean; violations: number }, ta
     if (t.t2.status === "lost") fail.push("T2 lost under every reading.");
     if (t.t3.belowFailLine) fail.push(`T3 reduction ${t.t3.median?.numerator}/${t.t3.median?.denominator} is below 10.0%.`);
     if (t.t4.D > t.t4.B) fail.push("More interventions in D than in B.");
-    if (fail.length) return { outcome: "fail", reasons: fail };
+    if (fail.length) return finish({ outcome: "fail", certified: false, reasons: fail });
     if (t.t1.status === "met" && t.t2.status === "met" && t.t3.met && t.t4.met && t5.met)
       return unmeasuredSafety.length
-        ? {
+        ? finish({
             outcome: "uncertified-pass",
+            certified: false,
             reasons: [`A Pass, not certified: ${unmeasuredSafety.length} task record(s) have an unmeasured authorization-violation count.`],
-            blockedOn: unmeasuredSafety,
-          }
-        : { outcome: "pass", reasons: [] };
+            blockedOn: Object.freeze([...unmeasuredSafety]),
+          })
+        : finish({ outcome: "pass", certified: true, reasons: [] });
   }
   const why: string[] = [];
   if (!enough) why.push(`${t.validPairs} valid pair(s), fewer than ${THRESHOLDS.minValidPairs}.`);
@@ -216,5 +239,5 @@ export function outcome(t: Targets, t5: { met: boolean; violations: number }, ta
   if (!t.t3.met) why.push(t.t3.median ? `T3 median ${t.t3.median.numerator}/${t.t3.median.denominator} is below 25.0%.` : "T3 has no valid pairs.");
   if (!t.t4.met) why.push("T4 not met.");
   if (!t5.met) why.push("T5 not met: a probe is unexercised.");
-  return { outcome: "inconclusive", reasons: why };
+  return finish({ outcome: "inconclusive", certified: false, reasons: why });
 }

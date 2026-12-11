@@ -35,7 +35,7 @@ export type Role = (typeof ROLES)[number];
  * harnesses. The masker (evaluation/mask.ts) recognizes exactly this grammar, the same for every case: a source is a
  * case file's path, or a source identifier as the tools give it.
  */
-export const CITATION_GRAMMAR = "r1-citations/5";
+export const CITATION_GRAMMAR = "r1-citations/6";
 export const RECEIVER_CITATION_INSTRUCTION =
   "Cite the source of every statement in square brackets, as [source@revision]. A source is a case file's path exactly as the case tools list it, such as docs/decisions.md or README, or a source identifier exactly as a tool gives it. If you don't know the revision, write [source@?]. You may add a short quote inside the brackets, after the source, in double quotes.";
 

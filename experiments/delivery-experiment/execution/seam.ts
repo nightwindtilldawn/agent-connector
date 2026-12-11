@@ -10,6 +10,9 @@
 //     unchanged;
 //   - measure handoffs with protocol.ts measureHandoff, refusing and never truncating an oversized one;
 //   - pass only the arm's own handoff to its receiver, and never name an arm in a prompt or tool;
+//   - compose every receiver's task prompt in execution/receiver-prompt.ts, with protocol.ts
+//     RECEIVER_CITATION_INSTRUCTION: that file is the prompt builder the snapshot evidence must verify
+//     (preparation/receiver-inventory.ts);
 //   - record, without content, each memory_context call at the boundary (request id, initiator, accepted or not), and
 //     every task's r1-task/2 record, including interventions, partial output and builds checked before and after;
 //   - classify every D receiver with execution/delivery-outcome.ts and write it to the run log before any scoring;

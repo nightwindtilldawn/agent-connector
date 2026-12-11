@@ -83,7 +83,7 @@ test("R1 masking (review 3, finding 1): UUIDs, case paths, extensionless names a
   assert.equal(maskAnswer("- [docs/a.md] says so", [], inv).output, "- [docs/a.md@?] says so");
   assert.equal(maskAnswer("- [x] done", [], sourceInventory(1, ["x"])).output, "- [x] done");
   // The shared instruction states the syntax; the grammar is version 4; the inventory is mechanical and validated.
-  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/5");
+  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/6");
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@revision\]/);
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@\?\]/);
   assert.throws(() => sourceInventory(1, ["../escape"]));
@@ -109,6 +109,28 @@ test("R1 masking (review 4, finding 3): ambiguous paths need the inventory; only
     maskAnswer("    [README]: indented four spaces is code, not a definition", [], inv).output,
     "    [README@?]: indented four spaces is code, not a definition",
   );
+});
+
+test("R1 masking (review 5, finding 2): only a whole CommonMark reference-definition line is a definition", () => {
+  // The verdict's pair: prose at the start of a line is masked exactly as it is mid-line.
+  assert.equal(maskAnswer("[README]: it requires a restart.", [], inv).output, "[README@?]: it requires a restart.");
+  assert.equal(maskAnswer("See [README]: it requires a restart.", [], inv).output, "See [README@?]: it requires a restart.");
+  assert.equal(maskAnswer("Intro\n[README]: it requires a restart.", [], inv).output, "Intro\n[README@?]: it requires a restart.");
+  // Real definitions stay unchanged.
+  for (const line of [
+    "[ref]: https://x.y",
+    '[ref]: <a b> "t"',
+    "[README]: https://example.com",
+    "   [docs/a.md]: ./docs/a.md 'The A doc'",
+    "[README]: <>",
+    "[README]: https://example.com (Title)  ",
+    "Intro\n  [docs/a.md@r1]: https://example.com\nMore",
+  ])
+    assert.equal(maskAnswer(line, [], inv).output, line, line);
+  // Not definitions: more than three spaces, an unquoted title, or text after the title.
+  assert.equal(maskAnswer("    [README]: x", [], inv).output, "    [README@?]: x");
+  assert.equal(maskAnswer("[README]: see the docs", [], inv).output, "[README@?]: see the docs");
+  assert.equal(maskAnswer('[README]: x "t" more', [], inv).output, '[README@?]: x "t" more');
 });
 
 test("R1 masking (finding 9): every packet citation the engine recognizes is masked, including long multi-line quotes", () => {

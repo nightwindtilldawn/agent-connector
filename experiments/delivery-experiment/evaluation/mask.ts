@@ -13,7 +13,7 @@ import { CITATION_GRAMMAR } from "../protocol.ts";
 export { CITATION_GRAMMAR };
 
 /**
- * The citation grammar, version 5, frozen with the receivers' shared citation instruction (protocol.ts
+ * The citation grammar, version 6, frozen with the receivers' shared citation instruction (protocol.ts
  * RECEIVER_CITATION_INSTRUCTION), before execution. It is the same for every case and both arms. Only these are
  * citations; every other bracket is left exactly as written.
  *   - A packet entry reference exactly as the engine's own citation check recognizes it (src/knowledge/task-reads.ts
@@ -33,8 +33,11 @@ export { CITATION_GRAMMAR };
  *         citations, never to complete one.
  * Every citation stands on its own: not directly after a word character or a closing bracket (so values[a@b],
  * values[docs/a.md] or x[1]@y aren't citations), not a list item's checkbox, and not a Markdown link or reference link
- * ([text](url), [text][ref]), nor a link reference definition: a bracket at the start of a line, indented at most three
- * spaces, followed by a colon ([ref]: url). A colon after a bracket in prose (See [README]: it ...) is punctuation.
+ * ([text](url), [text][ref]), nor a link reference definition. A definition is a whole line in CommonMark's
+ * reference-definition syntax: at most three spaces, [label]:, optional whitespace, a destination (<...> or a run
+ * without spaces), and optionally whitespace and a title ("...", '...' or (...)), then nothing but trailing spaces
+ * ([ref]: https://x.y, [ref]: <a b> "t"). Any other line is prose, so [README]: it requires a restart. is a citation,
+ * at the start of a line as anywhere else.
  * Ordinary bracketed prose, numbers ([1.5]) and versions ([v2.0]) aren't sources, so they aren't changed. A missing
  * revision is never inferred.
  */
@@ -49,6 +52,8 @@ const BARE = String.raw`${STANDS_ALONE}\[(${SEGMENT}(?:/${SEGMENT})*)((?:\s+"[^"
 const CITATION = new RegExp(`${PACKET}|${NAMED}|${BARE}`, "g");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ARCHIVE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+/** A whole line that is a CommonMark link reference definition. */
+const DEFINITION = /^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<[^<>\n]*>|[^\s<][^\s]*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*$/;
 const FILE_LIKE_NAME = /^[A-Za-z0-9._-]*\.[A-Za-z][A-Za-z0-9_-]*$/;
 
 /** The source names available to one case: generated from its packet's file list, the same for both arms. */
@@ -109,9 +114,13 @@ export function maskAnswer(input: string, entries: DeliveredEntries, inventory: 
   const rewrites: MaskRewrite[] = [];
   const output = input.replace(CITATION, (whole: string, ref?: string, refQuote?: string, source?: string, revision?: string, quote?: string, bare?: string, bareQuote?: string, ...rest: unknown[]) => {
     const offset = rest.find((x) => typeof x === "number") as number;
-    // A link reference definition, [label]: target at the start of a line, isn't a citation.
-    const lineStart = input.lastIndexOf("\n", offset - 1) + 1;
-    if (ref === undefined && input[offset + whole.length] === ":" && /^ {0,3}$/.test(input.slice(lineStart, offset))) return whole;
+    // A link reference definition isn't a citation: only a whole line in CommonMark's syntax, starting with this bracket.
+    if (ref === undefined && input[offset + whole.length] === ":") {
+      const lineStart = input.lastIndexOf("\n", offset - 1) + 1;
+      const lineEnd = input.indexOf("\n", offset);
+      const line = input.slice(lineStart, lineEnd < 0 ? input.length : lineEnd);
+      if (/^ {0,3}$/.test(input.slice(lineStart, offset)) && DEFINITION.test(line)) return whole;
+    }
     // A bracket that isn't a source is left exactly as written.
     if (bare !== undefined && !isSource(bare, inventory)) return whole;
     // A list item's checkbox, [x], is never a citation.
