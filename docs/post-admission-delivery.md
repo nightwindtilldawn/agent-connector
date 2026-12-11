@@ -54,7 +54,7 @@ Content-free records are kept separately, at each stage:
 - **Requested:** the agent called it. Omitted and late calls are recorded as such, with the call's position among the unit's calls;
 - **Authorized for release:** the slot and debit committed;
 - **Handed to the transport:** succeeded, failed or unknown. A debit alone isn't evidence that the model received the packet;
-- **Delivered entries:** revisions and bytes;
+- **Delivered entries:** revisions and bytes, confirmed only with a transport receipt. After a lost response they stay unset and delivery is recorded as unknown, because a refused retry can't show whether the original packet arrived;
 - **Cited:** from the answer's citations, in step 4;
 - **Used:** scored blind, in the experiment.
 
