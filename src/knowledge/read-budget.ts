@@ -96,6 +96,8 @@ export function createReadMeter(
       const project = opaque(JSON.stringify(["project", scope.project]));
       const fingerprint = opaque(JSON.stringify(["request", project, scope.enrollment, scope.collection, scope.audience, operation, args, payload]));
       db.exec("BEGIN IMMEDIATE");
+      // Everything a release writes is tentative until the final recheck; a failed recheck keeps only its refusal.
+      db.exec("SAVEPOINT tentative");
       try {
         const now = clock();
         const cutoff = Math.max(Number.MIN_SAFE_INTEGER, now - lifetimeMs);
@@ -179,9 +181,11 @@ export function createReadMeter(
         if (context && (outcome === "conflict" || outcome === "limited")) context.refused(context.grantLive());
         if ((outcome === "admitted" || outcome === "replayed") && stillAuthorized && !stillAuthorized()) {
           const live = context?.grantLive() ?? false;
-          db.exec("ROLLBACK");
+          // The tentative release goes; its refusal audit and attempt commit together.
+          db.exec("ROLLBACK TO tentative");
           audit.record(actor, operation, scope.unit, "unavailable", null, now);
           context?.refused(live);
+          db.exec("COMMIT");
           return false;
         }
         db.exec("COMMIT");
