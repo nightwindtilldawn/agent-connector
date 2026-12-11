@@ -80,7 +80,7 @@ function setup(t: TestContext) {
     return packet;
   };
   const debits = (unit: string) => (db.prepare("SELECT count(*) AS n FROM knowledge_read_debits WHERE unit=?").get(unit) as { n: number }).n;
-  return { db, store, submit, remove, authorize, deliver, debits };
+  return { db, store, submit, remove, authorize, deliver, debits, enrollment };
 }
 
 test("a pushed packet's budget covers the frame: the measured text is the frame and the packet, as sent", (t) => {
@@ -110,6 +110,11 @@ test("a push is released only to the adapter, and a tool delivery only to the ag
   const tool = f.authorize(["context", "reference"], "tool");
   assert.equal(f.store.contextDelivery(tool.unit), "tool");
   assert.equal(f.store.context(tool, randomUUID(), live, "adapter"), null, "the adapter can't push a tool delivery");
+  // That refusal is on record, with its initiator and a live grant: R1 reads it as refused, not as never attempted.
+  assert.deepEqual(
+    f.store.contextRecords(tool.unit).attempts.map((a) => [a.outcome, a.initiator, a.grantLive]),
+    [["refused", "adapter", true]],
+  );
   assert.deepEqual(
     f.store.contextRecords(push.unit).attempts.map((a) => [a.request === agentKey, a.outcome, a.initiator, a.grantLive]),
     [
@@ -132,4 +137,18 @@ test("the Codex reference role has its own profile, and only the generated loopb
   assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile("reference", false), modelUrl, pilot }), "function");
   assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile("reference", true), subscription: true, pilot }), /unavailable/);
   assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile("read", false), modelUrl, pilot }), /unavailable/);
+});
+
+test("a grant's budget must hold the empty packet as its delivery sends it", (t) => {
+  const f = setup(t);
+  const empty = (delivery: "tool" | "push") => Buffer.byteLength(contextText({ authorizedEnrollment: f.enrollment, entries: [] }, delivery), "utf8");
+  assert.ok(empty("push") > 256, "the push frame alone exceeds the smallest budget");
+  assert.throws(() => f.authorize(["context"], "push", 256));
+  assert.throws(() => f.authorize(["context"], "push", empty("push") - 1));
+  // At exactly the empty envelope a push is granted, and with nothing matching, releases exactly that.
+  const g = f.authorize(["context"], "push", empty("push"));
+  const packet = f.store.context(g, randomUUID(), live, "adapter")!;
+  assert.deepEqual(packet.entries, []);
+  assert.equal(f.store.contextRecords(g.unit).slot?.bytes, empty("push"));
+  assert.ok(f.authorize(["context"], "tool", 256));
 });

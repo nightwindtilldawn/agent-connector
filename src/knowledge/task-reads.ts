@@ -331,7 +331,10 @@ export class ClaudeTaskReads {
           !Number.isSafeInteger(input.context.budget) ||
           input.context.budget < CONTEXT_LIMITS.minBudget ||
           input.context.budget > CONTEXT_LIMITS.maxBudget ||
-          (input.context.delivery !== undefined && input.context.delivery !== "tool" && input.context.delivery !== "push")))
+          (input.context.delivery !== undefined && input.context.delivery !== "tool" && input.context.delivery !== "push") ||
+          // The budget must hold at least the empty packet as that delivery sends it.
+          Buffer.byteLength(contextText({ authorizedEnrollment: input.enrollment, entries: [] }, input.context.delivery ?? "tool"), "utf8") >
+            input.context.budget))
     )
       throw unavailable();
     const grant = {
