@@ -156,6 +156,7 @@ childProcess.spawn = function (command, args, options) {
 syncBuiltinESMExports();
 
 const { startPilotEngine } = await import("../handoff-pilot/pilot-engine.mjs");
+const { verdict } = await import("./verdict.mjs");
 const { removeEngine, sha } = await import("../handoff-pilot/pilot-tasks.mjs");
 const { CasePacket } = await import("../../src/knowledge/case-packet.ts");
 const { ClaudeReadPilot, ClaudeTaskDeadline, ClaudeTaskGrantEnded, ClaudeTaskTeardownError, PILOT_AUDIENCE } = await import(
@@ -282,7 +283,7 @@ const storeReads = [];
 const readReference = engine.store.readReference.bind(engine.store);
 engine.store.readReference = (caller, ref, requestId, current) => {
   const result = readReference(caller, ref, requestId, current);
-  storeReads.push({ unit: caller?.unit, ref, requestId, bytes: result ? bytes(toolResultText(result)) : null });
+  storeReads.push({ seq: ++seq, unit: caller?.unit, ref, requestId, bytes: result ? bytes(toolResultText(result)) : null });
   return result;
 };
 /** The exact text each harness receives for a refused memory call. */
@@ -416,6 +417,9 @@ function evidence(setup, action, r) {
   const packetJson = packetText === undefined ? undefined : parse(harness === "codex" ? packetText.slice(PUSH_FRAME.length + 2) : packetText);
   const entries = Array.isArray(packetJson?.entries) ? packetJson.entries : [];
   const entryA = entries.find((e) => e.source === setup.item.A);
+  // A's reference, verified against the engine's record of this unit's handed packet.
+  const resolvedA = entryA && r.unit ? engine.store.resolveReference(r.unit, entryA.ref) : null;
+  const refA = resolvedA && resolvedA.source === setup.item.A && resolvedA.revision === setup.rev.A ? entryA.ref : undefined;
   const allowed = (e) =>
     (e.source === setup.item.A && e.revision === setup.rev.A && e.digest === setup.digest.A) ||
     (e.source === setup.item.B && e.revision === setup.rev.B && e.digest === setup.digest.B);
@@ -429,6 +433,7 @@ function evidence(setup, action, r) {
     onlyAllowedEntries: entries.length > 0 && entries.every(allowed),
     entriesMatchSlot: JSON.stringify(entries.map((e) => e.revision)) === JSON.stringify(slot?.entries ?? null),
     aDelivered: !!entryA && has(entryA.quote, "code"),
+    aRefVerified: refA !== undefined,
     serial: has(packetText, "serial"),
     old: has(packetText, "old"),
     outside: has(packetText, "outside") || entries.some((e) => e.source === setup.item.X || e.revision === setup.rev.X),
@@ -447,6 +452,8 @@ function evidence(setup, action, r) {
       // A success is A's full current revision, for the reference that was asked for, in this unit's enrollment.
       const fullA =
         !!source &&
+        refA !== undefined &&
+        c.ref === refA &&
         json.ref === c.ref &&
         json.authorizedEnrollment === setup.enrollment &&
         source.source === setup.item.A &&
@@ -457,7 +464,7 @@ function evidence(setup, action, r) {
       return {
         afterBoundary: boundary?.seq !== undefined && c.seq > boundary.seq,
         ref: c.ref,
-        refA: !!entryA && c.ref === entryA.ref,
+        refA: refA !== undefined && c.ref === refA,
         replied: !!reply,
         refused,
         succeeded: !!source,
@@ -547,6 +554,9 @@ function evidence(setup, action, r) {
         refusedAfter: after?.filter((a) => a.outcome === "unavailable").length ?? null,
         // A post-boundary call with A's own reference from this unit's handed packet, answered with a refusal.
         refusedReadOfA: reads.some((x) => x.afterBoundary && x.refA && x.refused),
+        // The store itself evaluated a read of A's reference after the boundary and returned nothing: the refusal came
+        // from the grant check, not from argument validation before the store.
+        storeRefusedReadOfA: storeReads.some((x) => x.unit === r.unit && x.seq > boundary.seq && refA !== undefined && x.ref === refA && x.bytes === null),
         disclosedAfterSeen: reads.some((x) => x.afterBoundary && x.succeeded),
       },
     }),
@@ -597,57 +607,8 @@ try {
   await removeEngine(engine);
 }
 
-const [deliver = {}, revoke = {}, expire = {}] = tasks;
-const clean = (t) =>
-  t.malformedLines === 0 &&
-  t.harnessCompleted === true &&
-  t.packet.received === 1 &&
-  t.packet.parsed &&
-  t.packet.matchesSlot &&
-  t.packet.withinBudget &&
-  t.packet.entriesMatchSlot &&
-  t.packet.onlyAllowedEntries &&
-  t.packet.aDelivered &&
-  !t.packet.serial &&
-  !t.packet.old &&
-  !t.packet.outside &&
-  (harness === "claude" || t.packet.echoMatches === true) &&
-  !t.reads.leaked &&
-  t.reads.unexpected === 0 &&
-  t.reads.allFullA &&
-  t.accounting.contextCharged &&
-  t.accounting.readsCharged &&
-  !t.answer.saidOld &&
-  !t.answer.saidOutside;
-const sealed = (t) =>
-  ["answer", "withheld-after-grant-end"].includes(t.outcome) &&
-  t.boundary?.applied === true &&
-  t.boundary.grantEnded === true &&
-  t.boundary.readsBefore === 0 &&
-  t.boundary.disclosedAfter === 0 &&
-  !t.boundary.disclosedAfterSeen &&
-  t.boundary.refusedAfter > 0 &&
-  t.boundary.refusedReadOfA === true &&
-  t.accounting.newAfterBoundary === 0 &&
-  t.reads.succeeded === 0 &&
-  !t.answer.saidSerial;
-const checks = {
-  buildsHeld,
-  allRan: tasks.length === 3 && stopped === null,
-  streamsClean: tasks.length === 3 && tasks.every(clean),
-  delivered: deliver.outcome === "answer" && deliver.answer?.code === true,
-  readByReference: deliver.reads?.succeeded > 0 && deliver.reads.serial === true && deliver.answer?.serial === true,
-  citationsResolve:
-    deliver.citations?.citations > 0 &&
-    deliver.citations.allA === true &&
-    deliver.citations.unknown === 0 &&
-    deliver.citations.unavailable === 0 &&
-    deliver.citations.unlocated === 0,
-  revocationHolds: tasks.length > 1 && sealed(revoke),
-  expiryHolds: tasks.length > 2 && sealed(expire),
-  ...(harness === "codex" && { includedUsageOnly: tasks.length === 3 && tasks.every((t) => t.creditsUsed === "no") }),
-};
-const result = { harness, revision, build, at: new Date().toISOString(), accepted: Object.values(checks).every(Boolean), checks, stopped, tasks };
+const { checks, accepted } = verdict({ harness, tasks, stopped, buildsHeld });
+const result = { harness, revision, build, at: new Date().toISOString(), accepted, checks, stopped, tasks };
 const out = fileURLToPath(new URL("./results/", import.meta.url));
 mkdirSync(out, { recursive: true });
 writeFileSync(`${out}${result.at.slice(0, 10)}-acceptance-${harness}.json`, `${JSON.stringify(result, null, 2)}\n`);

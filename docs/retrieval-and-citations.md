@@ -192,10 +192,14 @@ and #122 merge: real Claude Code and Codex sessions on synthetic data, not test-
   - Debits match by request identity. The packet's debit equals the bytes received. Each disclosure the harness
     received is the store's read, in order, for the same reference and size, and its request key is charged once at
     that size; a same-key replay reuses the charge.
-  - After each boundary: the receiver requests A's own reference and gets the refusal; no read is disclosed or charged;
+  - After each boundary: the receiver requests A's own reference (verified against the engine's record of the handed
+    packet), the store itself evaluates that read and refuses it, and the harness gets the refusal. A refusal from
+    argument checks before the store doesn't count. No read is disclosed or charged;
     and the serial appears in nothing the harness says or returns, final turn items included.
   - X and A's superseded text appear in no packet, reply or anything the harness says. Every stream line parses,
     including any unterminated last record.
+- **The verdict** is computed from the evidence alone by `experiments/delivery-acceptance/verdict.mjs`, whose rules
+  have a local regression test.
 - **Evidence** is content-free, in `experiments/delivery-acceptance/results/`: booleans, counts, sizes, fixed outcome
   codes and an answer digest.
 
