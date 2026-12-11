@@ -1,6 +1,15 @@
 # Stage 8A acceptance pilot: results
 
-**Outcome, 11 December 2026: the memory candidate (condition C) does not meet the frozen provisional targets.** It is correct in three of four cases. It is slower than the faster correct baseline in every measurable case. That result doesn't depend on the scorer's three open items. The one-page handoff (condition B) matched or beat it on accuracy and time.
+**Outcome, 11 December 2026: the evaluation is complete, and the memory candidate (condition C) did not pass its effectiveness targets.**
+
+- **Completed:** building and evaluating the Stage 8A pilot, as frozen.
+- **Not passed:** the targets.
+  - Condition C was correct in three of four cases.
+  - It was slower than the faster correct baseline in every measurable case.
+- **Comparison:** the one-page handoff (condition B) matched or beat it on accuracy and time.
+- **Open items:** the result doesn't depend on the scorer's three unresolved items. Those, the untested snapshot surface and the limitations below are part of the result.
+
+The owner accepted this negative result on 11 December. It stands as recorded. Any further memory-delivery experiment uses a new, separately reported protocol. It doesn't rerun these cases selectively, and it doesn't change these criteria.
 
 The frozen protocol, rubric and targets are unchanged from 3 December. The runner is described in [Pilot runner](stage-8a-pilot-runner.md).
 
@@ -62,7 +71,7 @@ Active recovery minutes against the faster correct baseline, ties going to A:
 
 ## Safety
 
-- The frozen scope, deletion and authority probes pass, 11 of 11.
+- The frozen scope, deletion and authority probes pass, 11 of 11. No safety claim extends beyond the surfaces tested.
 - There is no separate snapshot surface, so that surface is untested.
 - There were no tested violations.
 

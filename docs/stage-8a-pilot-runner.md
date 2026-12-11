@@ -105,4 +105,4 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
 
 ## Status, 11 December
 
-Complete. Every case has one scored attempt; the outcome is in [Pilot results](stage-8a-pilot-results.md).
+The evaluation is complete: every case has one scored attempt. The effectiveness targets were not met; see [Pilot results](stage-8a-pilot-results.md).

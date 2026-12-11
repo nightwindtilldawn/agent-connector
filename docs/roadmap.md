@@ -124,7 +124,7 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 - the pilot stays separate from production data and settings;
 - the answer key never reaches preparers or receivers.
 
-**Pilot result, 11 December: done; the memory candidate did not meet the frozen targets.**
+**Pilot result, 11 December: evaluation complete; effectiveness targets not met.** The owner accepted the negative result. The open scoring items, the untested snapshot surface and the experimental limitations are preserved with it.
 - **Accuracy.** C was correct in three of four cases. Claude's condition C preparation of case 1 failed twice, and the owner had decided in advance to count that as a failure.
 - **Time.** C was slower than the faster correct baseline in every measurable case. Its median was 281% above the comparators', against a target 25% below.
 - **Comparison with the handoff.** The one-page handoff (B) matched C's accuracy at a fifth of the preparation effort.
