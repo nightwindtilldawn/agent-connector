@@ -1,9 +1,14 @@
 # Shared Working State, increment 2: claiming and progress
 
-**Status: direction approved by the owner on 11 December 2026; revised after independent review; not implemented.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
+**Status: direction and all three fail-closed decisions approved by the owner on 11 December 2026; revised after independent review; implementation in progress.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
 
 - **Review.** A fresh Codex reviewer requested changes on 2cb40e6 again on b926dee and on 6211875, about authorization, concurrent claims, conflicting updates and accountability. This version answers each finding.
-- **Owner decisions in this revision.** Three rules choose the fail-closed option where the approved direction left a choice open. They are marked **Owner decision** below, and they take effect only when the owner confirms them.
+- **Owner decisions.** Three rules choose the fail-closed option where the approved direction left a choice open. They are marked **Owner decision** below. The owner confirmed all three on 11 December 2026:
+  - turning a project Off ends its live claims;
+  - each task has at most one live holder;
+  - claims established under Allow end when the project leaves Allow.
+
+  The owner also required that these rules be enforced transactionally, including against concurrent claims, authorization transitions and late updates from former holders, and that an ended claim never silently reactivates. Rule 15 states how.
 - **Implementation, independent review of the code, and runtime acceptance** are each still to come, and are reported separately.
 
 ## What it adds
@@ -148,6 +153,13 @@ Acquiring a claim and acting as its holder have separate predicates, each checke
 ### 14. Agent text is data
 
 Every agent-authored field is shown framed as agent-reported, never as an instruction: notes, blockers, release reasons, evidence labels and references, in cards, tool results and history, including evidence copied onto a completed task. References are shown as inert text; the workbench links only schemes it explicitly supports.
+
+### 15. Ended claims stay ended
+
+- **Terminal states are final.** `released`, `lapsed`, `revoked`, `policy-ended`, `superseded` and `completed` never change again. No write, setting change or restored access moves a claim out of them; the session must request a new claim, which gets a new claim id.
+- **Enforced in storage, not only in code.** A database trigger refuses any update that changes a terminal claim's state, and a partial unique index allows at most one live claim per task. A concurrent second claim, or a bug that skips a check, fails at commit instead of creating a second holder or reviving an old one.
+- **Late writes from a former holder** name the ended claim id, so they're refused inside the write's transaction and recorded, and change nothing.
+- **Transitions end claims in the same transaction.** A project turned Off, or leaving Allow, ends its claims in the same transaction that changes the setting, so no write can commit between the change and the end.
 
 ## Configurable defaults
 
