@@ -252,11 +252,15 @@ function main() {
   } else if (mode === "holdout" && rest.length === 2 && rest[0] === "--verdict") {
     // Everything that could disqualify the run is checked before the held-out set is opened. The commit is the one the
     // independent reviewer's verdict approves, read from the verdict itself and kept with the claim.
+    // The verdict's location is checked before anything is read: never inside the checkout or the fixture, so a
+    // mistaken argument can't open the held-out set without a claim.
+    const verdictPath = canonical(resolve(rest[1]));
+    const inside = (dir: string) => verdictPath === dir || verdictPath.startsWith(dir + sep);
+    if (inside(canonical(root)) || inside(fixture)) throw new Error("the verdict comes from outside the checkout and the fixture");
     const verdictBytes = readFileSync(rest[1]);
     const line = verdictBytes.toString("utf8").replace(/\0/g, "").trimStart().split(/\r?\n/, 1)[0].trim();
     const approved = /^APPROVE ([0-9a-f]{40})$/.exec(line)?.[1];
     if (!approved) throw new Error('the verdict must begin "APPROVE <full commit id>"');
-    if (canonical(resolve(rest[1])).startsWith(canonical(root) + sep)) throw new Error("the verdict comes from outside the checkout");
     if (git("rev-parse", "HEAD") !== approved) throw new Error("the held-out run uses the approved commit only");
     if (git("status", "--porcelain", "--untracked-files=all")) throw new Error("the held-out run needs a clean tree");
     out = join(FIXTURE, PINS.result);
