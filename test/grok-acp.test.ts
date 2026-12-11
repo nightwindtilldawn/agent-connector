@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmdirSync } from "node:fs";
+import { mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { managedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
+import { claimPrepaidConfirmation, PREPAID_REASON, type PremiumCheck } from "../src/grok-prepaid.ts";
 import { Requests } from "../src/requests.ts";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
@@ -21,7 +22,7 @@ import { planReports } from "../src/plan-reports.ts";
 
 const REMOTE = "vendor-session";
 
-async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promise<string | undefined>) {
+async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promise<PremiumCheck>) {
   const workspace = mkdtempSync(join(tmpdir(), "acp-test-"));
   const db = openDb(":memory:");
   t.after(() => {
@@ -267,6 +268,41 @@ test("Premium-only turns require an available weekly pool and an explicit block 
   assert.equal(f.prompts.length, 0);
 });
 
+test("discovery and the composer show the Premium gate; stale status refreshes once and a turn always rechecks", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const blocked = "Included usage unavailable.";
+  let reason: string | undefined = blocked;
+  let calls = 0;
+  const f = await setup(t, undefined, async () => {
+    calls++;
+    return reason;
+  });
+  const id = f.session.sessionId;
+  const available = () => f.integration.delivery!.availability(id);
+  const footer = () => f.integration.workbench!.footer!(f.integration.workbench!.list!(1, id)[0]);
+  assert.deepEqual(available(), { ok: false, reason: blocked });
+  assert.deepEqual(footer(), { kind: "readonly", title: blocked });
+  assert.equal(calls, 1);
+  reason = undefined;
+  t.mock.timers.tick(60_001);
+  assert.deepEqual(available(), { ok: false, reason: blocked });
+  assert.deepEqual(available(), { ok: false, reason: blocked });
+  await setImmediate();
+  assert.equal(calls, 2);
+  assert.equal(available().ok, true);
+  assert.deepEqual(footer(), { kind: "composer" });
+  t.mock.timers.tick(60_001);
+  assert.equal(available().ok, true);
+  assert.equal(available().ok, true);
+  await setImmediate();
+  assert.equal(calls, 3);
+  reason = blocked;
+  assert.deepEqual(await f.integration.replies!.send(id, "status changed since discovery"), { error: blocked });
+  assert.equal(calls, 4);
+  assert.equal(f.prompts.length, 0);
+  assert.deepEqual(available(), { ok: false, reason: blocked });
+});
+
 test("an already-exited Grok child does not cut short another native integration's shutdown", async () => {
   const child = spawn(process.execPath, ["-e", ""], { windowsHide: true });
   const closed = once(child, "close").then(() => {});
@@ -288,4 +324,84 @@ test("an already-exited Grok child does not cut short another native integration
   assert.equal(finished, false);
   finishOther();
   await assert.rejects(drain, AggregateError);
+});
+
+test("a supervised prepaid confirmation releases only one matching governed Codex request", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const confirmation = { codexSession: "codex-test", text: "reply once", expiresAt: Date.now() + 60_000 };
+  const f = await setup(t, 5000, async () => confirmation);
+  const id = f.session.sessionId;
+  const to = { agent: f.integration.id, sessionId: id };
+  const from = {
+    kind: "agent-session" as const,
+    agent: "codex",
+    sessionId: confirmation.codexSession,
+    workspace: f.session.workspace,
+    evidence: [],
+    trust: "routing" as const,
+  };
+  const projects = new Projects(f.db);
+  assert.ok(projects.register(f.session.workspace!).ok);
+  const registry = new Integrations().register(f.integration).register({
+    id: "codex",
+    sessions: { eligibility: (sessionId) => ({ ok: true, session: { agent: "codex", sessionId, workspace: from.workspace, title: "Codex" } }) },
+    delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "pending" },
+  });
+  const messenger = new Messenger(f.db, registry, {
+    projects,
+    access: new AgentAccess(f.db),
+    policy: () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: true }),
+  });
+  const send = (key: string, text = confirmation.text, sender = from) =>
+    messenger.send({ from: sender, to, text, presenter: "codex:" + sender.sessionId, idempotencyKey: key, requireReply: true });
+  assert.equal(f.integration.delivery!.availability(id).ok, false);
+  assert.equal(((await f.integration.replies!.send(id, confirmation.text)) as { error: string }).error, PREPAID_REASON);
+  assert.equal((await send("other", "different")).state, "denied");
+  assert.equal((await send("foreign", confirmation.text, { ...from, sessionId: "other" })).state, "denied");
+  const held = await send("match");
+  assert.equal(held.state, "held", held.reason);
+  assert.equal(f.prompts.length, 0);
+  const queued = await messenger.approve(held.id!);
+  assert.equal(queued.state, "queued", queued.reason);
+  assert.equal(f.prompts.length, 1);
+  f.send({
+    id: 71,
+    method: "session/request_permission",
+    params: {
+      sessionId: REMOTE,
+      toolCall: { title: "agent_connector__send_message", rawInput: { text: "ack" } },
+      options: [{ kind: "allow_once", optionId: "once" }],
+    },
+  });
+  const card = f.requests.list()[0];
+  assert.ok(card);
+  t.mock.timers.tick(12_000);
+  assert.equal(f.requests.list()[0].id, card.id);
+  assert.equal(f.requests.decide(card.id, { kind: "allow" }), undefined);
+  assert.equal((f.hostAnswers.at(-1) as { result: { outcome: { optionId: string } } }).result.outcome.optionId, "once");
+  f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
+  await setImmediate();
+  assert.equal((await send("again")).state, "denied");
+});
+
+test("owner prepaid launch confirmation is time-limited and claimed once across concurrent starts", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-prepaid-"));
+  t.after(() => rmdirSync(dir));
+  const file = join(dir, "grok-premium-once.json");
+  const confirmation = {
+    schema: "grok-supervised-prepaid/1",
+    autoTopUp: false,
+    prepaidBalanceCents: 0,
+    codexSession: "00000000-0000-0000-0000-000000000001",
+    text: "reply once",
+    expiresAt: Date.now() + 60_000,
+  };
+  for (const delta of [{ autoTopUp: true }, { prepaidBalanceCents: 5 }, { expiresAt: Date.now() - 1 }, { expiresAt: Date.now() + 30 * 60_000 }]) {
+    writeFileSync(file, JSON.stringify({ ...confirmation, ...delta }));
+    assert.equal(await claimPrepaidConfirmation(dir, true), undefined);
+  }
+  writeFileSync(file, JSON.stringify(confirmation));
+  assert.equal(await claimPrepaidConfirmation(dir, false), undefined);
+  const claims = await Promise.all([claimPrepaidConfirmation(dir, true), claimPrepaidConfirmation(dir, true)]);
+  assert.deepEqual(claims.filter(Boolean), [{ codexSession: confirmation.codexSession, text: confirmation.text, expiresAt: confirmation.expiresAt }]);
 });

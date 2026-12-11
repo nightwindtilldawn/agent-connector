@@ -12,6 +12,10 @@ import type { AgentIntegration, Delivery, Eligibility, SessionInfo } from "../in
 import { canonicalPath } from "../projects.ts";
 import { addPlanReport, PLAN_LIMITS, planArguments } from "../../plan-reports.ts";
 
+import { Journal } from "../journal.ts";
+import type { Principal } from "../principal.ts";
+import { type PremiumCheck, PREPAID_REASON } from "../../grok-prepaid.ts";
+
 const AGENT = "grok-acp";
 const FRAME_LIMIT = 256 * 1024;
 const RECENT_RECEIPTS = 128;
@@ -25,6 +29,7 @@ function object(value: unknown): Record<string, unknown> | undefined {
 interface Pending {
   id: number;
   timer: ReturnType<typeof setTimeout>;
+  deadline: number;
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
 }
@@ -83,9 +88,26 @@ class AcpPipe {
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
       const timer = setTimeout(() => this.close(), timeoutMs);
-      this.pending = { id, timer, resolve, reject };
+      this.pending = { id, timer, deadline: Date.now() + timeoutMs, resolve, reject };
       this.write({ id, method, params });
     });
+  }
+
+  /** Give a supervised owner decision its own bounded wait, preserving the remaining execution budget. */
+  waitForOwner(until: number) {
+    const pending = this.pending;
+    if (!pending) return;
+    const now = Date.now();
+    const remaining = pending.deadline - now;
+    if (remaining <= 0 || until <= now) return;
+    clearTimeout(pending.timer);
+    pending.timer = setTimeout(() => this.close(), until - now);
+    return () => {
+      if (this.pending !== pending) return;
+      clearTimeout(pending.timer);
+      pending.deadline = Date.now() + remaining;
+      pending.timer = setTimeout(() => this.close(), remaining);
+    };
   }
 
   cancel(sessionId: string) {
@@ -154,7 +176,7 @@ export async function managedGrokSession(options: {
   relay?: { child: ChildProcessWithoutNullStreams; dataDir: string };
   register?: (integration: AgentIntegration) => void;
   expectedModel?: string;
-  beforeTurn?: () => Promise<string | undefined>;
+  beforeTurn?: () => Promise<PremiumCheck>;
   changed?: () => void;
   disconnected?: () => void;
 }): Promise<{ integration: AgentIntegration; close: () => void }> {
@@ -170,7 +192,7 @@ export async function managedGrokSession(options: {
   const live = () => pipe.open && remoteId !== undefined;
   const relay = options.relay && managedRelay(options.relay.child, options.relay.dataDir, info, live);
   const receipts = new Set<string>();
-  let active: { messageId: string; promptId: string } | undefined;
+  let active: { messageId: string; promptId: string; ownerWaitUntil?: number } | undefined;
   let plans = 0;
   const started = Date.now();
   let updated = started;
@@ -223,7 +245,13 @@ export async function managedGrokSession(options: {
   };
 
   let permission: string | undefined;
+  let resumeExecution: (() => void) | undefined;
+  const resume = () => {
+    resumeExecution?.();
+    resumeExecution = undefined;
+  };
   const withdraw = () => {
+    resume();
     if (permission) options.requests?.withdraw(permission);
     permission = undefined;
   };
@@ -257,6 +285,8 @@ export async function managedGrokSession(options: {
     if (call.rawInput === undefined && call.content === undefined) return false;
     const detail = JSON.stringify(call.rawInput ?? call.content ?? {});
     if (detail.length > 8000 || call.title.length > 256) return false;
+    const ownerWaitUntil = active.ownerWaitUntil;
+    if (ownerWaitUntil !== undefined) resumeExecution = pipe.waitForOwner(ownerWaitUntil);
     permission = options.requests.add(
       AGENT,
       {
@@ -272,6 +302,11 @@ export async function managedGrokSession(options: {
       },
       (response) => {
         permission = undefined;
+        resume();
+        if (ownerWaitUntil !== undefined && Date.now() >= ownerWaitUntil) {
+          pipe.close();
+          return;
+        }
         if (!pipe.waiting || active?.promptId !== promptId) return;
         answer(response ?? { outcome: { outcome: "cancelled" } });
       },
@@ -286,19 +321,78 @@ export async function managedGrokSession(options: {
   };
 
   const matches = (id: string) => live() && id === info.sessionId;
-  const availability: Delivery["availability"] = (id) =>
-    !matches(id) ? { ok: false, reason: CLOSED } : active !== undefined ? { ok: false, reason: BUSY } : { ok: true, needsWake: false };
+  // Discovery is synchronous. Refresh its status on demand, and always run a fresh check for dispatch.
+  const checking = "Checking Grok Premium availability.";
+  let premiumReason: PremiumCheck;
+  let usedConfirmation = false;
+  const journal = new Journal(options.db);
+  function refusal(check: PremiumCheck, request?: { from: Principal; text?: unknown }) {
+    if (typeof check !== "object") return check;
+    const from = request?.from;
+    return !usedConfirmation &&
+      Date.now() < check.expiresAt &&
+      from?.kind === "agent-session" &&
+      from.agent === "codex" &&
+      from.sessionId === check.codexSession &&
+      (request?.text === undefined || request?.text === check.text)
+      ? undefined
+      : PREPAID_REASON;
+  }
+  let statusUntil = 0;
+  let latestCheck: Promise<PremiumCheck> | undefined;
+  async function checkPremium() {
+    const pending = Promise.resolve()
+      .then(() => options.beforeTurn?.())
+      .catch(() => "Grok Premium usage could not be checked.");
+    latestCheck = pending;
+    const reason = await pending;
+    if (latestCheck === pending) {
+      latestCheck = undefined;
+      premiumReason = reason;
+      statusUntil = Date.now() + 60_000;
+      if (live()) options.changed?.();
+    }
+    return reason;
+  }
+  function readiness(request?: { from: Principal; text?: unknown }) {
+    if (!options.beforeTurn) return undefined;
+    if (Date.now() < statusUntil) return refusal(premiumReason, request);
+    if (!latestCheck) void checkPremium();
+    return statusUntil === 0 ? checking : refusal(premiumReason, request);
+  }
+  const availability: Delivery["availability"] = (id, request) => {
+    const reason = !matches(id) ? CLOSED : active ? BUSY : readiness(request);
+    return reason ? { ok: false, reason } : { ok: true, needsWake: false };
+  };
 
   const delivery: Delivery = {
     availability,
     async dispatch(id, message) {
-      const available = availability(id);
-      if (!available.ok) return { state: "refused", reason: available.reason };
+      if (!matches(id)) return { state: "refused", reason: CLOSED };
+      if (active) return { state: "refused", reason: BUSY };
       active = { messageId: message.id, promptId: randomUUID() };
       if (options.beforeTurn) {
-        const reason = await options.beforeTurn().catch(() => "Grok Premium usage could not be checked.");
+        const check = await checkPremium();
+        let reason: string | undefined;
+        if (typeof check === "object") {
+          const accepted = journal.get(message.id);
+          reason =
+            accepted?.state === "accepted" &&
+            accepted.to.agent === AGENT &&
+            accepted.to.sessionId === id &&
+            accepted.requireReply &&
+            !accepted.replyTo &&
+            accepted.text === check.text
+              ? refusal(check, accepted)
+              : PREPAID_REASON;
+          if (!reason && live()) {
+            usedConfirmation = true;
+            active.ownerWaitUntil = check.expiresAt;
+          }
+        } else reason = check;
         if (reason || !live()) {
           active = undefined;
+          options.changed?.();
           return { state: "refused", reason: reason ?? CLOSED };
         }
       }
@@ -372,7 +466,11 @@ export async function managedGrokSession(options: {
               },
             ],
       conversation: (id, limit) => (id === info.sessionId ? transcript.slice(-Math.max(1, Math.min(100, limit))).map((i) => ({ ...i })) : null),
-      footer: (s) => (s.reachable ? { kind: "composer" } : { kind: "offline", title: CLOSED }),
+      footer: (s) => {
+        if (!s.reachable || !live()) return { kind: "offline", title: CLOSED };
+        const reason = active ? undefined : readiness();
+        return reason ? { kind: "readonly", title: reason } : { kind: "composer" };
+      },
     },
     replies: {
       async send(id, text) {
@@ -393,6 +491,7 @@ export async function managedGrokSession(options: {
         if (!matches(id) || !active || !pipe.waiting || !remoteId) return { error: "No active Grok turn." };
         if (stop?.status.state !== "waiting") {
           stop = { id: randomUUID(), status: { state: "waiting" } };
+          if (active.ownerWaitUntil !== undefined && permission) options.requests?.settle(permission);
           pipe.cancel(remoteId);
         }
         return { id: stop.id };
@@ -428,6 +527,7 @@ export async function managedGrokSession(options: {
           : undefined);
       if (model !== options.expectedModel) throw new Error("The managed session did not confirm the requested model.");
     }
+    if (options.beforeTurn) await checkPremium();
     remoteId = opened.sessionId;
   } catch (error) {
     pipe.close();
