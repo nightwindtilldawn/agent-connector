@@ -389,6 +389,8 @@ function createTaskLauncher(
   const observeProfile = recipient === "subscription" ? WORKBENCH_CLAUDE_OBSERVE_PROFILE : LOOPBACK_WORKBENCH_OBSERVE_PROFILE;
   if (pilot) {
     if (!isPilotTools(tools) || profile !== claudePilotProfile(tools, recipient === "subscription" ? "subscription" : "loopback")) throw refused();
+    // Context delivery is generated data only (docs/post-admission-delivery.md): never a subscription recipient.
+    if (tools === nativePilotTools.deliver && recipient === "subscription") throw refused();
   } else if (tools !== nativeReadTools && (tools !== nativeObserveTools || !workbench || profile !== observeProfile)) throw refused();
   const shutdownSignal = workbench ? scope.shutdownSignal : undefined;
   const dataDir = workbench ? canonicalPath(resolve(hostData)) : hostData;

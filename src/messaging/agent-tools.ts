@@ -12,6 +12,11 @@ export interface ToolCall {
   /** Integration that admitted the call, taken from the verified grant. */
   integration?: string;
   args: Record<string, unknown>;
+  /**
+   * Called once the HTTP response carrying this call's result was written ("handed") or its connection closed first
+   * ("unknown"). Handed means the transport took it, not that the model saw it.
+   */
+  afterResponse?: (listener: (outcome: "handed" | "unknown") => void) => void;
   /** The relay's key for this call: a repeated request with it must not act twice. */
   idempotencyKey: string;
   /** What the call's context showed (for whoami's report). */

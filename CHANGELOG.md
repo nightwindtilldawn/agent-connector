@@ -13,7 +13,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- A proposal for Shared Working State's second increment, awaiting the owner's decision. Agents could claim ready tasks in their own project, report progress and propose completion. Whether they may is set per project, off by default, and only the owner confirms completion. [Claiming and progress](docs/working-state-claiming.md)
+- **Context delivery after authorization, on generated data.** A task unit can receive one context packet through the new `memory_context` tool, only after its grant is live. The packet is selected from a query fixed at launch, with exact source handles, within a byte budget. It is released through the existing read checks, rechecked in the same transaction as its one debit, and recorded by delivery stage without content. It is offered only in private engines on generated data, never on a real-data profile. [Post-admission delivery](docs/post-admission-delivery.md)
+
+- **Task claiming and progress.** Shared Working State's second increment, approved by the owner. Agents can claim ready tasks in their own project, report progress and propose completion. Each project's setting is Off (the default), Ask or Allow. Claims are atomic, and authorization is rechecked at every write. For now only the owner confirms completion, through an acceptance policy that later increments can extend. [Claiming and progress](docs/working-state-claiming.md)
 
 - **Planning board.** The first piece of Shared Working State: task records the owner keeps, with objective, acceptance criteria, assignee, dependencies, status and completion evidence, and a read-only board in the workbench. Tasks are imported from a `tasks/1` file. A task record describes work and never authorizes it, and no agent reads or changes records yet. [Shared Working State](docs/working-state.md)
 

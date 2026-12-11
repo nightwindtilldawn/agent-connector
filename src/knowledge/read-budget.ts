@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
+import { toolResultText } from "../tool-text.ts";
 
 interface Capacity {
   callsPerMinute: number;
@@ -51,23 +52,33 @@ export function createReadMeter(
     // The caller already resolved the live scope and recomputed the authorized result. Never replay cached data.
     admit(
       scope: ReadScope,
-      operation: "read" | "search",
+      operation: "read" | "search" | "context",
       requestId: string,
       args: readonly string[],
       result: object | null,
       stillAuthorized?: () => boolean,
+      /** Context only: the call's position among the unit's tool calls, recorded with its slot. */
+      position: number | null = null,
     ): boolean {
       if (
         ![scope.unit, scope.enrollment, scope.collection, scope.audience, requestId].every(uuid) ||
         !scope.project ||
-        (operation !== "read" && operation !== "search")
+        (operation !== "read" && operation !== "search" && operation !== "context") ||
+        (operation === "context" && table !== "knowledge_read_debits")
       )
         return false;
       const payload = JSON.stringify(result);
-      const bytes = Buffer.byteLength(payload, "utf8");
-      // The public envelope includes its authorized enrollment in bytes. Count the actual hits as items.
-      const hits = result && "matches" in result ? result.matches : result;
-      if ((operation === "search") !== Array.isArray(hits)) return false;
+      // A context packet is counted as the exact text the model receives; other results as before.
+      const bytes = Buffer.byteLength(operation === "context" ? toolResultText(result) : payload, "utf8");
+      // The public envelope includes its authorized enrollment in bytes. Count the actual hits, or packet entries, as items.
+      // Own properties only: an array result has an inherited `entries` method.
+      const hits =
+        result && Object.hasOwn(result, "matches")
+          ? (result as { matches: unknown }).matches
+          : result && Object.hasOwn(result, "entries")
+            ? (result as { entries: unknown }).entries
+            : result;
+      if ((operation !== "read") !== Array.isArray(hits)) return false;
       const items = Array.isArray(hits) ? hits.length : result === null ? 0 : 1;
       const project = opaque(JSON.stringify(["project", scope.project]));
       const fingerprint = opaque(JSON.stringify(["request", project, scope.enrollment, scope.collection, scope.audience, operation, args, payload]));
@@ -76,9 +87,26 @@ export function createReadMeter(
         const now = clock();
         const cutoff = Math.max(Number.MIN_SAFE_INTEGER, now - lifetimeMs);
         if (table === "knowledge_read_debits") db.prepare(`DELETE FROM ${table} WHERE at<=?`).run(cutoff);
-        const prior = db.prepare(`SELECT fingerprint FROM ${table} WHERE unit=? AND request=?`).get(scope.unit, requestId);
+        // A unit's delivery records go together, once its newest record is past the window: a delivered packet never
+        // loses its offer, nor an attempt its slot.
+        if (operation === "context") {
+          const stale = `SELECT unit FROM (SELECT unit,at FROM knowledge_context_offers UNION ALL SELECT unit,at FROM knowledge_context_slots
+            UNION ALL SELECT unit,at FROM knowledge_context_attempts) GROUP BY unit HAVING max(at)<=?`;
+          for (const t of ["knowledge_context_slots", "knowledge_context_attempts", "knowledge_context_offers"])
+            db.prepare(`DELETE FROM ${t} WHERE unit IN (${stale})`).run(cutoff);
+        }
+        // One context packet per unit: the slot, keyed by unit, holds the first admitted request and its packet.
+        const slot =
+          operation === "context"
+            ? (db.prepare("SELECT request, fingerprint FROM knowledge_context_slots WHERE unit=?").get(scope.unit) as
+                | { request: string; fingerprint: string }
+                | undefined)
+            : undefined;
+        const prior = slot ?? db.prepare(`SELECT fingerprint FROM ${table} WHERE unit=? AND request=?`).get(scope.unit, requestId);
         let outcome: "admitted" | "replayed" | "conflict" | "limited";
-        if (prior) {
+        if (slot) {
+          outcome = slot.request === requestId && slot.fingerprint === fingerprint ? "replayed" : "conflict";
+        } else if (prior) {
           outcome = prior.fingerprint === fingerprint ? "replayed" : "conflict";
         } else {
           const fits = (used: Record<string, unknown>, cap: Capacity) =>
@@ -94,9 +122,31 @@ export function createReadMeter(
               items,
               bytes,
             );
+            if (operation === "context")
+              db.prepare("INSERT INTO knowledge_context_slots(unit,request,fingerprint,at,position,items,bytes,transport) VALUES(?,?,?,?,?,?,?,'pending')").run(
+                scope.unit,
+                requestId,
+                fingerprint,
+                now,
+                position,
+                items,
+                bytes,
+              );
             outcome = "admitted";
           } else outcome = "limited";
         }
+        // A released attempt commits with its slot and debit, so an interruption can't leave a release unrecorded.
+        if (operation === "context" && (outcome === "admitted" || outcome === "replayed"))
+          db.prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome,transport)
+            VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?,'pending')`).run(
+            scope.unit,
+            requestId,
+            scope.unit,
+            requestId,
+            now,
+            position,
+            items > 0 ? "released" : "released-empty",
+          );
         const actor = { kind: "system", component: "knowledge-read" } as const;
         audit.record(actor, operation, scope.unit, outcome, null, now);
         if ((outcome === "admitted" || outcome === "replayed") && stillAuthorized && !stillAuthorized()) {

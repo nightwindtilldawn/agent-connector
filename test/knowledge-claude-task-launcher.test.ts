@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -328,13 +329,25 @@ test("case-file tools need the pilot capability on a genuine recipient; a genera
 
 test("pilot profiles name every tool and the recipient, and the pilot launcher refuses anything outside its scope", () => {
   const profiles = Object.values(nativePilotTools).flatMap((t) => [claudePilotProfile(t, "subscription"), claudePilotProfile(t, "loopback")]);
-  assert.equal(new Set(profiles).size, 6);
+  assert.equal(new Set(profiles).size, 8);
   const host = { root: tmpdir(), dataDir: tmpdir(), profile: profiles[0], admission: {} as never, deadlineMs: 60_000 };
   const loopback = { modelUrl: "http://127.0.0.1:4555", modelToken: "t".repeat(32) };
   assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: [...nativePilotTools.none], loopback }), /unavailable/);
   assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: nativeReadTools, loopback }), /unavailable/);
   for (const deadlineMs of [999, 20 * 60 * 1000 + 1, 1.5, Number.NaN])
     assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: nativePilotTools.none, deadlineMs, loopback }), /unavailable/);
+  // Context delivery is generated data only: its tool list never launches for a subscription recipient, even from the
+  // pilot runner itself, where an ordinary pilot list with its matching profile is accepted.
+  const argv = process.argv[1];
+  process.argv[1] = fileURLToPath(new URL("../experiments/handoff-pilot/run-pilot.mjs", import.meta.url));
+  try {
+    const none = { ...host, profile: claudePilotProfile(nativePilotTools.none, "subscription"), tools: nativePilotTools.none };
+    assert.equal(typeof createPilotClaudeTaskLauncher(none), "function");
+    const deliver = { ...host, profile: claudePilotProfile(nativePilotTools.deliver, "subscription"), tools: nativePilotTools.deliver };
+    assert.throws(() => createPilotClaudeTaskLauncher(deliver), /unavailable/);
+  } finally {
+    process.argv[1] = argv;
+  }
   // A genuine pilot launch is only for the pilot scripts, never this test runner.
   assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: nativePilotTools.none }), /unavailable/);
 });

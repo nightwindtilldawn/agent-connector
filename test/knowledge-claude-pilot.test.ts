@@ -5,14 +5,19 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
-import { ClaudeReadPilot, type ClaudeReadTask, ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
+import { CONTEXT_FIRST, ClaudeReadPilot, type ClaudeReadTask, ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
 import { OwnerCuration } from "../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
 import { Projects } from "../src/messaging/projects.ts";
 
 const windows = { skip: process.platform !== "win32" };
-function setup(t: TestContext, launch: (task: ClaudeReadTask, store: ClaudeTaskReads) => Promise<string>, observations = false) {
+function setup(
+  t: TestContext,
+  launch: (task: ClaudeReadTask, store: ClaudeTaskReads) => Promise<string>,
+  observations = false,
+  operations?: readonly ("search" | "read" | "propose" | "context")[],
+) {
   const temp = realpathSync.native(tmpdir());
   const root = mkdtempSync(join(temp, "ac-pilot-"));
   const db = openDb(":memory:");
@@ -31,7 +36,7 @@ function setup(t: TestContext, launch: (task: ClaudeReadTask, store: ClaudeTaskR
   new OwnerCuration(db, owner).change({ action: "submit", enrollment, item, id: item, predecessor: null, body: "Synthetic violet evidence." });
   const profile = "a".repeat(64);
   const store = new ClaudeTaskReads(db);
-  const pilot = new ClaudeReadPilot(db, store, profile, (task) => launch(task, store), undefined, undefined, observations);
+  const pilot = new ClaudeReadPilot(db, store, profile, (task) => launch(task, store), undefined, undefined, observations, operations);
   pilot.change({ action: "trust", launchProfile: profile, epoch: null });
   pilot.change({ action: "collection", enrollment, collection: null, name: "Trial", includeNew: true });
   const first = pilot.view(enrollment);
@@ -156,4 +161,30 @@ test("observations are a per-task owner choice, offered only by an engine whose 
   await enabled.pilot.run(enabled.request, new AbortController().signal, () => {});
   await enabled.pilot.run({ ...enabled.request, observe: true }, new AbortController().signal, () => {});
   assert.deepEqual(outcomes, [null, null, "candidate"]);
+});
+
+test("a context unit's owner turn asks for memory_context first, and its budget defaults to 2,048 bytes", windows, async (t) => {
+  let prompt = "";
+  let bytes = -1;
+  const { pilot, request } = setup(
+    t,
+    async (task, reads) => {
+      prompt = task.prompt;
+      task.ready(randomUUID(), () => true);
+      const packet = reads.context(task, randomUUID(), () => true);
+      assert.ok(packet && packet.entries.length === 1, "the default budget admits the packet");
+      bytes = reads.contextRecords(task.unit).slot!.bytes;
+      return "Synthetic answer";
+    },
+    false,
+    ["context", "search", "read"],
+  );
+  // No budget named: the default applies. An explicit budget is still validated.
+  await assert.rejects(() => pilot.run({ ...request, context: { query: "violet evidence", budget: 1.5 } }, new AbortController().signal, () => {}));
+  assert.deepEqual(await pilot.run({ ...request, context: { query: "violet evidence" } }, new AbortController().signal, () => {}), {
+    answer: "Synthetic answer",
+  });
+  assert.ok(prompt.startsWith(CONTEXT_FIRST), prompt);
+  assert.ok(prompt.endsWith(request.prompt));
+  assert.ok(bytes > 0 && bytes <= 2048);
 });

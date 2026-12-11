@@ -5,11 +5,16 @@ import type { AgentTools } from "../messaging/agent-tools.ts";
 import { CLAUDE_MEMORY, type ClaudeMemoryAdmission } from "./claude-admission.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { CASE_OPERATIONS, type CasePacket } from "./case-packet.ts";
-import { MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS } from "./memory-operations.ts";
+import { MEMORY_DELIVER_OPERATIONS, MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS } from "./memory-operations.ts";
 import type { ClaudeTaskReads } from "./task-reads.ts";
 
 export const PILOT_TASK_MS = 15 * 60_000;
 export const PILOT_AUDIENCE = "748bbf51-0518-4984-bab3-d3f95f47d348";
+/** A context unit's byte budget when the launch names none (docs/post-admission-delivery.md). */
+export const CONTEXT_DEFAULT_BUDGET = 2048;
+/** Put before a context unit's owner prompt: the packet is read first. */
+export const CONTEXT_FIRST =
+  "Before anything else, call memory_context once, with no arguments. It returns the context Agent Connector selected for this task.";
 
 /** Native process or scratch cleanup failed. Keep that failure visible to the engine's shutdown join. */
 export class ClaudeTaskTeardownError extends Error {
@@ -59,7 +64,7 @@ export class ClaudeReadPilot {
   private readonly observations: boolean;
   private closing = false;
   private finished?: Promise<void>;
-  private readonly operations?: readonly ("search" | "read" | "propose")[];
+  private readonly operations?: readonly ("search" | "read" | "propose" | "context")[];
   private teardownFailure?: ClaudeTaskTeardownError;
 
   constructor(
@@ -71,7 +76,7 @@ export class ClaudeReadPilot {
     deploymentCurrent = () => true,
     observations = false,
     /** Pilot runner only: this role's exact memory operations, possibly none. Otherwise set by `observe` per task. */
-    operations?: readonly ("search" | "read" | "propose")[],
+    operations?: readonly ("search" | "read" | "propose" | "context")[],
   ) {
     this.enrollment = new KnowledgeEnrollment(db);
     this.store = store;
@@ -149,8 +154,16 @@ export class ClaudeReadPilot {
   }
 
   async run(body: Record<string, unknown>, disconnected: AbortSignal, changed: () => void) {
-    const { enrollment, collection, epoch, prompt, observe = false } = body;
+    const { enrollment, collection, epoch, prompt, observe = false, context } = body;
+    // A context unit (generated data, private engine only) carries the selection query the owner fixed for it.
+    const delivers = this.operations?.includes("context") === true;
     if (
+      delivers !== (context !== undefined) ||
+      (context !== undefined &&
+        (!context ||
+          typeof context !== "object" ||
+          typeof (context as { query?: unknown }).query !== "string" ||
+          ((context as { budget?: unknown }).budget !== undefined && !Number.isSafeInteger((context as { budget?: unknown }).budget)))) ||
       typeof observe !== "boolean" ||
       (observe && !this.observations) ||
       this.closing ||
@@ -202,7 +215,7 @@ export class ClaudeReadPilot {
         audience: PILOT_AUDIENCE,
         profile: this.profile,
         workspace: project.root,
-        prompt,
+        prompt: delivers ? `${CONTEXT_FIRST}\n\n${prompt}` : prompt,
         signal: abort.signal,
         expiresAt,
         failing: () => {
@@ -228,6 +241,9 @@ export class ClaudeReadPilot {
             audience: PILOT_AUDIENCE,
             // The owner chooses once per task whether this unit may file unverified observations.
             operations: this.operations ?? (observe ? ["search", "read", "propose"] : ["search", "read"]),
+            ...(delivers && {
+              context: { query: (context as { query: string }).query, budget: (context as { budget?: number }).budget ?? CONTEXT_DEFAULT_BUDGET },
+            }),
             launchedAt,
             expiresAt,
           });
@@ -269,18 +285,40 @@ export class ClaudeReadPilot {
 }
 
 /** Only the private Claude memory transport declares these tools. Every call obtains fresh peer evidence. */
-export function registerClaudeMemoryReads(tools: AgentTools, admission: ClaudeMemoryAdmission, store: ClaudeTaskReads, { proposals = false } = {}) {
-  for (const op of proposals ? MEMORY_OBSERVE_OPERATIONS : MEMORY_READ_OPERATIONS)
+export function registerClaudeMemoryReads(
+  tools: AgentTools,
+  admission: ClaudeMemoryAdmission,
+  store: ClaudeTaskReads,
+  { proposals = false, context = false } = {},
+) {
+  if (proposals && context) throw unavailable();
+  for (const op of context ? MEMORY_DELIVER_OPERATIONS : proposals ? MEMORY_OBSERVE_OPERATIONS : MEMORY_READ_OPERATIONS)
     tools.register({
       name: op.name,
       description: op.description,
       requiredTrust: "corroborated",
       inputSchema: op.inputSchema,
       async run(call) {
-        if (call.integration !== CLAUDE_MEMORY || !op.accepts(call.args)) return null;
+        if (call.integration !== CLAUDE_MEMORY) return null;
+        // Arguments are checked after admission, so an authenticated call with invalid arguments still counts.
+        const valid = op.accepts(call.args);
         return admission.atEffect(
           call,
-          (caller) => op.run(store, caller, call.args, call.idempotencyKey, caller.stillCurrent),
+          (caller) => {
+            if (!valid) {
+              if (op.operation === "context") store.contextRejected(caller, call.idempotencyKey);
+              else store.deny(op.operation, caller);
+              return null;
+            }
+            const result = op.run(store, caller, call.args, call.idempotencyKey, caller.stillCurrent);
+            // A released packet's delivery is recorded once the transport took the response, or as unknown.
+            if (op.operation === "context" && result && typeof result === "object" && "entries" in result) {
+              const entries = (result.entries as Array<{ revision: string }>).map((e) => e.revision);
+              const attempt = store.contextAttempt(caller.unit, call.idempotencyKey);
+              call.afterResponse?.((outcome) => store.contextTransport(caller.unit, call.idempotencyKey, attempt, outcome, entries));
+            }
+            return result;
+          },
           () => store.deny(op.operation, null),
         );
       },
@@ -303,8 +341,10 @@ export function registerCaseTools(
       requiredTrust: "corroborated",
       inputSchema: op.inputSchema,
       async run(call) {
-        if (call.integration !== CLAUDE_MEMORY || !op.accepts(call.args)) return null;
+        if (call.integration !== CLAUDE_MEMORY) return null;
+        const valid = op.accepts(call.args);
         return admission.atEffect(call, (caller) => {
+          if (!valid) return null;
           const packet = packetFor(caller.unit, caller.profile, op.name);
           return packet ? op.run(packet, call.args) : null;
         });

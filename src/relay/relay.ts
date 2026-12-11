@@ -13,6 +13,7 @@
 // them against runtime evidence where it can.
 //
 // The MCP SDK is used here only; the engine doesn't depend on it.
+import { toolResultText } from "../tool-text.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -117,7 +118,14 @@ export class RelayClient {
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
         signal: AbortSignal.timeout(init.timeoutMs ?? 60_000),
       });
-      const body = await res.json().catch(() => ({}));
+      // A connection lost while the body is read throws to the same-key retry below; only a malformed body reads as {}.
+      const text = await res.text();
+      let body: any;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = {};
+      }
       // A restarted engine has a new key or address: look again once.
       if (res.status === 403 && /agent key/.test(String(body?.error)) && !retried) return this.request(path, init, true);
       return { status: res.status, body };
@@ -201,7 +209,7 @@ export function relayServer(
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args, _meta } = request.params as { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
     const r = await client.call(name, args ?? {}, context(_meta));
-    const text = typeof r.result === "string" ? r.result : JSON.stringify(r.result, null, 2);
+    const text = toolResultText(r.result);
     return { content: [{ type: "text", text }], isError: !r.ok };
   });
   return server;

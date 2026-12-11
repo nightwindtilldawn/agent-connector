@@ -32,6 +32,8 @@ export const nativePilotTools = Object.freeze({
   none: Object.freeze([...nativeCaseTools]),
   read: Object.freeze([...nativeCaseTools, ...nativeReadTools]),
   observe: Object.freeze([...nativeCaseTools, ...nativeObserveTools]),
+  /** Generated data only (docs/post-admission-delivery.md): the context packet first, then the reads. Its own profile. */
+  deliver: Object.freeze([...nativeCaseTools, `mcp__${readServer}__memory_context`, ...nativeReadTools]),
 });
 export const isPilotTools = (tools: readonly string[]) => Object.values(nativePilotTools).includes(tools);
 
