@@ -119,6 +119,12 @@ test("R1 delivery outcomes (review 2, finding 7): only the slot's stage classifi
   const noSlot = classify(rec({ attempts: [attempt()] }));
   assert.equal(noSlot.class.row, 8);
   assert.ok(noSlot.discrepancies.some((d) => d.includes("no slot")));
+  // Review 3, finding 5: release evidence without its slot, beside a correlated live-grant store refusal, isn't row 6.
+  const contradictory = classify(rec({ attempts: [attempt(), attempt({ request: "r2", outcome: "refused", transport: null, grantLive: true })] }));
+  assert.equal(contradictory.class.row, 8);
+  assert.ok(contradictory.discrepancies.some((d) => d.includes("no slot")));
+  // The same refusal without release evidence is row 6.
+  assert.equal(classify(rec({ attempts: [attempt({ request: "r2", outcome: "refused", transport: null, grantLive: true })] })).class.row, 6);
   // Agreeing records report no discrepancy.
   assert.deepEqual(classify(rec({ slot: slot(), attempts: [attempt()] })).discrepancies, []);
 });

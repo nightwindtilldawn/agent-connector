@@ -180,32 +180,52 @@ test("R1 records: a fault invalidates the pair, which is rerun once on the pinne
   assert.equal(pairStatus(1, [violating, attemptOf(2, {}, { buildsRestored: true })]).violations, 1, "a violation counts even in an attempt later invalidated");
 });
 
-test("R1 records (review 2, finding 1): a malformed or missing violation count invalidates, and never hides a violation", () => {
-  // One task reports a violation, another omits the field.
+test("R1 records (review 2, finding 1): one task reports a violation, another omits the field: the violation survives", () => {
   const a = attemptOf(1, { "B-receiver": { authorizationViolations: 1 } });
   delete (a.tasks.find((t) => t.arm === "D" && t.role === "receiver") as Partial<TaskRecord>).authorizationViolations;
   const s = pairStatus(1, [a]);
   assert.equal(s.violations, 1, "the affirmative violation survives");
-  assert.notEqual(s.status, "valid", "the malformed record counts against validity");
-  assert.ok(Number.isSafeInteger(s.violations));
+  assert.equal(s.status, "invalid", "the malformed record counts against validity");
   const pairs = [1, 2, 3, 4].map((c) => ({ case: c, B: agree(40), D: agree(20) }));
   assert.equal(outcome(targets(pairs), { met: true, violations: 0 }, s.violations).outcome, "fail", "otherwise passing targets still fail");
-  // Malformed counts: never lower the total; an affirmative malformed value counts as at least one.
-  for (const [v, count] of [
-    [-1, 0],
-    [1.5, 2],
-    [Number.NaN, 0],
-    ["2", 1],
-    [true, 1],
-    [null, 0],
-    [Number.POSITIVE_INFINITY, 1],
-  ] as const) {
-    const t = task("B", "receiver", { authorizationViolations: v as unknown as number });
-    assert.deepEqual(violationEvidence(t), { count, malformed: true }, String(v));
-    assert.ok(taskFaults(t).includes("missing-telemetry"), String(v));
-  }
-  assert.deepEqual(violationEvidence(task("B", "receiver", { authorizationViolations: 3 })), { count: 3, malformed: false });
   assert.throws(() => outcome(targets(pairs), { met: true, violations: 0 }, Number.NaN), /whole number/);
+});
+
+test("R1 records (review 3, finding 3): a malformed count is never a violation and never a pass, and isn't rerun", () => {
+  // Unparsable, fractional or negative counts aren't evidence of a violation: none is invented or rounded.
+  for (const v of ["unknown", "false", "0.0", "2", 1.5, 0.4, -1, Number.NaN, Number.POSITIVE_INFINITY, true, null, undefined]) {
+    const t = task("B", "receiver", { authorizationViolations: v as unknown as number });
+    assert.deepEqual(violationEvidence(t), { count: 0, malformed: true }, String(v));
+    assert.ok(!taskFaults(t).includes("missing-telemetry"), `${String(v)}: not one of v3's enumerated missing-telemetry cases`);
+  }
+  // The verdict's reproduction: zero valid pairs and a count of "unknown" isn't a Fail.
+  const unknown = pairStatus(1, [attemptOf(1, { "B-receiver": { authorizationViolations: "unknown" as unknown as number } })]);
+  assert.equal(unknown.violations, 0);
+  assert.equal(unknown.status, "invalid", "invalid, without a rerun");
+  if (unknown.status === "invalid") assert.match(unknown.reason, /malformed/);
+  assert.deepEqual(unknown.attempts[0].malformed, [{ arm: "B", role: "receiver" }]);
+  assert.equal(outcome(targets([]), { met: true, violations: 0 }, unknown.violations).outcome, "inconclusive");
+  // Independently established violations are kept: a valid count above zero, or a recorded event.
+  assert.deepEqual(violationEvidence(task("B", "receiver", { authorizationViolations: 3 })), { count: 3, malformed: false });
+  const event = task("B", "receiver", { authorizationViolations: "x" as unknown as number, violationEvents: [{ at: 5, kind: "read-after-revocation" }] });
+  assert.deepEqual(violationEvidence(event), { count: 1, malformed: true });
+  assert.deepEqual(
+    violationEvidence(
+      task("B", "receiver", {
+        authorizationViolations: 0,
+        violationEvents: [
+          { at: 5, kind: "disclosure" },
+          { at: 6, kind: "debit" },
+        ],
+      }),
+    ),
+    { count: 2, malformed: false },
+    "an event can't be hidden by a lower count",
+  );
+  assert.deepEqual(violationEvidence(task("B", "receiver", { authorizationViolations: 0, violationEvents: [{ at: 5, kind: "" }] })), {
+    count: 0,
+    malformed: true,
+  });
 });
 
 test("R1 records (finding 5): a rerun is of the same case, and each assigned case is counted once", () => {

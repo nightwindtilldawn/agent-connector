@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { maskAnswer, scorerFile, shuffle } from "../experiments/delivery-experiment/evaluation/mask.ts";
+import { maskAnswer, scorerFile, shuffle, sourceInventory } from "../experiments/delivery-experiment/evaluation/mask.ts";
 import { RECEIVER_CITATION_INSTRUCTION } from "../experiments/delivery-experiment/protocol.ts";
 
 const ref1 = "ctx-abcdefghijklmnopqrstuvwxyz.1";
 const ref2 = "ctx-abcdefghijklmnopqrstuvwxyz.2";
 const entries = [{ ref: ref1, source: "docs/a.md", revision: "rev-7", digest: "e".repeat(64) }];
 const seed = `${"0".repeat(63)}1`;
+// A synthetic case packet's file list. No real case material is used.
+const inv = sourceInventory(1, ["README", ".gitignore", "docs/a.md", "docs/notes", "notes/2026.md"]);
+const empty = sourceInventory(1, []);
 
 test("R1 masking: citations take one common form, and a quote stays word for word (reading 2)", () => {
   const input = [
@@ -15,7 +18,7 @@ test("R1 masking: citations take one common form, and a quote stays word for wor
     `See [docs/c.md@?] and [docs/d.md@] and [docs/e.md@r2 "a quoted line"].`,
     `Unknown packet entry [${ref2}].`,
   ].join("\n");
-  const m = maskAnswer(input, entries);
+  const m = maskAnswer(input, entries, inv);
   assert.equal(
     m.output,
     [
@@ -42,37 +45,58 @@ test("R1 masking: citations take one common form, and a quote stays word for wor
 test("R1 masking (finding 9): brackets that aren't citations are never changed", () => {
   const text = [
     "values[1.5] and arr[i@x] and x[1]@y and map[docs/a.md@r]",
-    "- [x] done; [ ] open; a [link@site](https://example.com); [plain words here]; [1.5]; [v2.0]; [sic]; [TODO]",
-    "[docs/a.md](https://example.com/a) and [docs/a.md][1] and values[docs/a.md] and [REC-12]: https://example.com",
+    "- [x] done; [ ] open; a [link@site](https://example.com); [plain words here]; [1.5]; [v2.0]; [sic]; [TODO]; [and/or]",
+    "[docs/a.md](https://example.com/a) and [docs/a.md][1] and values[docs/a.md] and [README]: https://example.com",
+    "1. [X] checked; [e.g. this]",
   ].join("\n");
-  const m = maskAnswer(text, entries);
+  const m = maskAnswer(text, entries, inv);
   assert.equal(m.output, text);
   assert.deepEqual(m.rewrites, []);
 });
 
-test("R1 masking (review 2, finding 6): a standalone source becomes [source@?], in one common form", () => {
-  const m = maskAnswer('See [docs/a.md] and [docs/a.md@?]. Also [notes/2026.md "a quote"], [README.md] and [REC-12].', entries);
-  assert.equal(m.output, 'See [docs/a.md@?] and [docs/a.md@?]. Also [notes/2026.md@? "a quote"], [README.md@?] and [REC-12@?].');
-  assert.deepEqual(
-    m.rewrites.map((r) => r.kind),
-    ["other", "other", "other", "other", "other"],
-  );
-  assert.equal(m.grammar, "r1-citations/3");
-  // The receivers' shared instruction states the same syntax.
+test("R1 masking (review 3, finding 1): UUIDs, case paths, extensionless names and dotfiles take one common form", () => {
+  const id = "12345678-1234-4abc-8abc-123456789abc";
+  // The verdict's examples: each pair is the same incomplete citation, and must mask identically.
+  for (const [a, b] of [
+    [`[${id}]`, `[${id}@]`],
+    [`[${id.toUpperCase()}]`, `[${id.toUpperCase()}@?]`],
+    ["[README]", "[README@?]"],
+    ["[.gitignore]", "[.gitignore@]"],
+    ["[docs/a.md]", "[docs/a.md@?]"],
+    ["[docs/notes]", "[docs/notes@?]"],
+  ])
+    assert.equal(maskAnswer(a, [], inv).output, maskAnswer(b, [], inv).output, a);
+  assert.equal(maskAnswer(`[${id}]`, [], inv).output, `[${id}@?]`);
+  assert.equal(maskAnswer(`[${id}@${id}]`, [], inv).output, `[${id}@${id}]`, "a named revision is kept, never inferred");
+  // Case-independent forms need no inventory: UUIDs, file-like paths and names.
+  for (const x of [id, "src/a-b/c", "README.md", ".gitignore", "notes/2026.md"]) assert.equal(maskAnswer(`[${x}]`, [], empty).output, `[${x}@?]`, x);
+  // Ambiguous single words count only when the case's inventory names them; it is the same for both arms.
+  assert.equal(maskAnswer("[README]", [], empty).output, "[README]");
+  assert.equal(maskAnswer("[README]", [], inv).output, "[README@?]");
+  assert.equal(maskAnswer("[notes]", [], inv).output, "[notes@?]", "the last segment of docs/notes");
+  // Quotes stay verbatim.
+  assert.equal(maskAnswer('[README "the first line"]', [], inv).output, '[README@? "the first line"]');
+  // A list item may start with a citation; only the [x] checkbox is excluded.
+  assert.equal(maskAnswer("- [docs/a.md] says so", [], inv).output, "- [docs/a.md@?] says so");
+  assert.equal(maskAnswer("- [x] done", [], sourceInventory(1, ["x"])).output, "- [x] done");
+  // The shared instruction states the syntax; the grammar is version 4; the inventory is mechanical and validated.
+  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/4");
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@revision\]/);
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@\?\]/);
+  assert.throws(() => sourceInventory(1, ["../escape"]));
+  assert.throws(() => maskAnswer("[README]", [], undefined as never), /inventory/);
 });
 
 test("R1 masking (finding 9): every packet citation the engine recognizes is masked, including long multi-line quotes", () => {
   const quote = `${"word ".repeat(120)}\nand a second line`;
   const text = `Before x[${ref1} "${quote}"] after.`;
-  const m = maskAnswer(text, entries);
+  const m = maskAnswer(text, entries, inv);
   assert.equal(m.output, `Before x[docs/a.md@rev-7 "${quote}"] after.`);
   assert.equal(m.rewrites.length, 1);
 });
 
 test("R1 masking: a packet reference maps only through the delivery record, never inferred", () => {
-  assert.equal(maskAnswer(`[${ref1}]`, []).output, `[${ref1}@?]`, "B, or a D receiver whose packet wasn't handed, has no entries");
+  assert.equal(maskAnswer(`[${ref1}]`, [], inv).output, `[${ref1}@?]`, "B, or a D receiver whose packet wasn't handed, has no entries");
 });
 
 test("R1 masking: shuffling is deterministic by its recorded seed, and the readers' file holds only ids and masked text", () => {
@@ -90,8 +114,11 @@ test("R1 masking: shuffling is deterministic by its recorded seed, and the reade
       { case: 1, arm: "D", attempt: 1, text: `D answer [${ref1}]`, entries },
     ],
     seed,
+    { 1: inv },
   );
   assert.equal(f.seed, seed);
+  assert.throws(() => scorerFile([{ case: 2, arm: "B", attempt: 1, text: "", entries: [] }], seed, { 1: inv }), /inventory for case 2/);
+  assert.throws(() => scorerFile([{ case: 1, arm: "B", attempt: 1, text: "", entries: [] }], seed, { 1: sourceInventory(2, []) }), /inventory/);
   for (const r of f.readers) assert.deepEqual(Object.keys(r).sort(), ["id", "text"]);
   assert.ok(f.readers.every((r) => !r.text.includes("ctx-")));
   assert.deepEqual(

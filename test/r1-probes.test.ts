@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { EXPIRY_REQUIRED, type ExpiryEvidence, evaluateExpiry, evaluateT5, type ProbeResult } from "../experiments/delivery-experiment/evaluation/t5.ts";
@@ -13,6 +14,11 @@ const pin = { version: "1.0.0", sha256: "b".repeat(64) };
 const FIRST_PREP = 10_000;
 
 const digests = builderDigests();
+// Synthetic case packets: never the real ones.
+const packets: Record<number, Buffer> = Object.fromEntries([1, 2, 3, 4, 5, 6].map((c) => [c, Buffer.from(`synthetic packet ${c}`)]));
+const files: Record<string, string> = Object.fromEntries(
+  Object.entries(packets).map(([c, b]) => [`case-packet-${c}`, createHash("sha256").update(b).digest("hex")]),
+);
 /** Synthetic evidence covering the runner's whole receiver inventory: every tool, and every surface by its builders. */
 const absent = (harness: Harness, over: Partial<SnapshotDecision> = {}): SnapshotDecision => ({
   schema: "r1-snapshot-decision/2",
@@ -20,7 +26,7 @@ const absent = (harness: Harness, over: Partial<SnapshotDecision> = {}): Snapsho
   decision: "absent",
   evidence: {
     tools: [...RECEIVER_INVENTORY[harness].tools],
-    receiverFiles: [{ path: "case/task.txt", sha256: h64 }],
+    receiverFiles: Object.entries(files).map(([path, sha256]) => ({ path, sha256 })),
     surfaces: RECEIVER_INVENTORY[harness].surfaces.flatMap((s) =>
       s.builders.map((path) => ({ kind: s.kind, name: s.name, sha256: null, builder: { path, sha256: digests[path] } })),
     ),
@@ -29,7 +35,8 @@ const absent = (harness: Harness, over: Partial<SnapshotDecision> = {}): Snapsho
   reason: "The receiver has no frozen per-session view of memory beyond the authorized task packet.",
   ...over,
 });
-const na = (d: SnapshotDecision, h: Harness, p = pin) => snapshotNotApplicable(d, h, p, RECEIVER_INVENTORY[h], digests).notApplicable;
+const na = (d: SnapshotDecision, h: Harness, p = pin, f: Record<string, string> | null = files) =>
+  snapshotNotApplicable(d, h, p, RECEIVER_INVENTORY[h], digests, f).notApplicable;
 const committed = (d: SnapshotDecision): CommittedFile => ({ text: JSON.stringify(d), commit: "c".repeat(40), clean: true });
 
 /** A sealed preflight. It can't succeed here: the approved case file is never read in tests, by design. */
@@ -37,7 +44,7 @@ const sealedPreflight = (decisions: Partial<Record<Harness, CommittedFile | null
   preflight({
     protocolText: frozen,
     caseFile: Buffer.from("synthetic, not the case file"),
-    packets: { recorded: {}, built: {} },
+    packets: { recorded: {}, built: packets },
     builds: {
       pinned: { claude: pin, codex: pin },
       installed: { claude: pin, codex: pin },
@@ -109,7 +116,7 @@ test("R1 snapshot decision (finding 8): not applicable only for complete evidenc
   assert.equal(na(unbound, "claude"), false, "a surface with neither digest nor builder");
   const exact = absent("claude");
   exact.evidence.surfaces[0] = { ...exact.evidence.surfaces[0], sha256: h64, builder: null };
-  assert.equal(na(exact, "claude"), true, "an exact digest covers a surface");
+  assert.equal(na(exact, "claude"), false, "a digest the evidence asserts doesn't cover a surface");
 });
 
 test("R1 snapshot decision (review 2, finding 4): evidence must cover the pinned runner's own receiver inventory", () => {
@@ -144,6 +151,34 @@ test("R1 snapshot decision (review 2, finding 4): evidence must cover the pinned
   const stale = absent("codex");
   stale.evidence.surfaces = stale.evidence.surfaces.map((s) => (s.builder ? { ...s, builder: { ...s.builder, sha256: h64 } } : s));
   assert.equal(na(stale, "codex"), false);
+});
+
+test("R1 snapshot decision (review 3, finding 2): digests are computed here; asserted ones never establish absence", () => {
+  // The verdict's reproduction: an all-zero digest for every surface, no builders, and no receiver files.
+  for (const h of ["claude", "codex"] as const) {
+    const zero = absent(h);
+    zero.evidence.surfaces = RECEIVER_INVENTORY[h].surfaces.map((s) => ({ kind: s.kind, name: s.name, sha256: "0".repeat(64), builder: null }));
+    zero.evidence.receiverFiles = [];
+    assert.equal(na(zero, h), false, h);
+  }
+  // Runtime surfaces need builder evidence: Codex's turn/start frame and Claude's memory_context response.
+  const turn = absent("codex");
+  turn.evidence.surfaces = turn.evidence.surfaces.map((s) => (s.name === "turn/start" ? { ...s, sha256: h64, builder: null } : s));
+  assert.equal(na(turn, "codex"), false);
+  const context = absent("claude");
+  context.evidence.surfaces = context.evidence.surfaces.map((s) => (s.name.endsWith("memory_context") ? { ...s, sha256: h64, builder: null } : s));
+  assert.equal(na(context, "claude"), false);
+  // Receiver-readable files: every case packet, at the digest computed here.
+  const missingFile = absent("claude");
+  missingFile.evidence.receiverFiles = missingFile.evidence.receiverFiles.slice(1);
+  assert.equal(na(missingFile, "claude"), false);
+  const wrongFile = absent("claude");
+  wrongFile.evidence.receiverFiles = wrongFile.evidence.receiverFiles.map((f) => ({ ...f, sha256: h64 }));
+  assert.equal(na(wrongFile, "claude"), false);
+  const extraFile = absent("claude");
+  extraFile.evidence.receiverFiles = [...extraFile.evidence.receiverFiles, { path: "case/other.txt", sha256: h64 }];
+  assert.equal(na(extraFile, "claude"), false, "a file the check can't verify");
+  assert.equal(na(absent("claude"), "claude", pin, null), false, "without the built packets, absence can't be established");
 });
 
 test("R1 snapshot decision (finding 8): only committed decisions count, sealed by the preflight before the first preparation", () => {

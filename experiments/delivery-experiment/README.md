@@ -4,7 +4,7 @@ These are the parts of the R1 runner that can be built and checked without runni
 
 **Status:**
 - **Implementation:** these components are done.
-- **Independent review:** Codex requested changes twice. All nine findings of each review are addressed, and re-review is pending.
+- **Independent review:** Codex requested changes three times. Every finding is addressed, and re-review is pending.
 - **Live orchestration:** not built. Nothing here launches a session, reads the sealed case file or runs R1.
 
 **Genuine execution has more requirements.** It needs a separately reviewed launcher entry point. The existing subscription restriction and the purchased-credit refusal stay unchanged. Nothing in this folder grants a launcher anything.
@@ -47,10 +47,17 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
   - **Claude:** the case tools, `memory_context` and `memory_read_reference`, the relay's tool list, and the prompts.
   - **Codex:** the case tools and `memory_read_reference`, the `thread/start` and `task.ready` frames, the packet-bearing `turn/start` frame, and the prompt.
 
-  A snapshot decision establishes absence only if its evidence covers this whole inventory. Each surface is covered by an exact digest, or by each of its builders at the builder's current digest. Otherwise all four snapshot probes stay required on that harness.
+  A snapshot decision establishes absence only if its evidence covers this whole inventory:
+  - every inventory tool is listed;
+  - every surface names each code file and template that builds it, at the digest the preflight computes from this checkout, never at one the evidence asserts;
+  - every file a receiver can read, each built case packet, is listed at the digest the preflight computes.
+
+  Anything missing or unverified leaves all four snapshot probes required on that harness.
 - **`authorization.ts`** is the owner's execution-authorization gate.
   - **Production gate.** `productionGate()` takes no caller input but the use. It derives the record's path, its state folder, the repository root and the clock itself, from fixed locations. A caller can't point it at another record, or reset its reservation history by naming another folder. It refuses everything until the owner binding is configured (see the open decision above).
   - **Test gate.** `testGate(config)` is a separate constructor with injected locations and clock, for synthetic tests. Its permits are test permits, which execution refuses. A test checks that no other module in this folder refers to it.
+  - **Provenance.** Production provenance is module-private. Only `productionGate()` makes a production gate, and a gate built through an instance's constructor is a test gate. The owner binding is enforced at issuance and again in `requireAuthorized`.
+  - **The checkout boundary.** A path is outside the checkout only when its relative path climbs out by an exact `..` component, or is on another drive.
   - **The record.** The gate reads the owner's record file itself. The file must be outside the repository checkout. It names the protocol's id, version and digest, an id, a statement, a window of at most 30 days, and a scope: cases, harnesses, whether probes may run, and at most two attempts per case.
   - **Retention.** The first use retains a copy of the record. Other content under the same id is refused, and from then on so is the id.
   - **The clock.** It must be at or after the issue time, before the expiry, and never behind a logged use.
@@ -73,11 +80,12 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
   - **Row 6** needs a store refusal under a live grant, and a boundary acceptance of the same request from the same initiator.
   - **Row 7** needs a unanimous shape rejection for the same requests, on a complete record.
 
-  Anything else falls to row 8, so missing evidence never helps D.
+  Release evidence without its slot leaves the release state unestablished, so it is row 8, never rows 5 to 7. Anything else falls to row 8, so missing evidence never helps D.
 - **`records.ts`** defines the `r1-task/2` record and applies the protocol's rules:
   - **Cutoffs are enforced.** A receiver's answer counts only before its cutoff: one at exactly 1,200,000 ms is late. A late answer or handoff is a timeout. What arrived is partial output, kept and reported, never scored.
   - **Missing telemetry is a fault**, absent or null, never a zero.
-  - **Violation counts** must be nonnegative whole numbers. A malformed or missing count is a fault against the pair's validity, and never lowers the count: an affirmative violation still counts. A receiver left unlaunched after a successful preparation is a missing task.
+  - **Violation counts.** Only established violations count: a valid count above zero, or a recorded violation event, whichever is larger. A missing, unparsable, fractional or negative count is never read as a violation, rounded or invented.
+  - **A malformed violation record** leaves its pair invalid, without a rerun. It is not one of v3's enumerated missing-telemetry cases. This is an open reading for the owner, because v3 is silent on it. The rule applied is the most conservative one that invents nothing: never a pass, and never a violation. A receiver left unlaunched after a successful preparation is a missing task.
   - **Time** is kept in whole milliseconds.
   - **Faults.** A fault reruns the pair once, as the same case, on restored builds. Each assigned case is counted once, and task harnesses must be the assigned ones.
   - **Delivery measures** are kept separate: packet bytes, and released, handed, cited and used entries, with the citation check's counts. Unmeasured values are explicit.
@@ -85,9 +93,13 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
 
 ### Evaluation
 
-- **`mask.ts`** applies the citation grammar `r1-citations/3`. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
+- **`mask.ts`** applies the citation grammar `r1-citations/4`, the same for every case. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
   - It masks every packet citation the engine's own citation check recognizes, and `[source@revision]` citations that stand on their own.
-  - A standalone source without a revision becomes `[source@?]`. A source is a file path, such as `[docs/a.md]`, or a record identifier, such as `[REC-12]`.
+  - A standalone source without a revision becomes `[source@?]`. The revision is never inferred. A source is one of:
+    - a canonical UUID, the form of the engine's source and revision identities;
+    - a file-like path in the form the case archive permits, including dotfiles;
+    - any archive-form path, extensionless names included, that the case's source inventory names.
+  - **Source inventory.** It is generated mechanically from the case packet's file list. It holds every path and its last segment, is the same for both arms, and is used only to recognize citations.
   - Only the reference token changes. A quote inside a citation stays word for word, for the readers.
   - Brackets that aren't citations are never changed: indexing such as `values[1.5]`, a checkbox, a Markdown link, and ordinary bracketed prose.
   - Answers are shuffled by a recorded seed. Readers get only ids and masked text.

@@ -87,7 +87,7 @@ export interface SnapshotDecision {
   evidence: {
     /** The tools the receiver sees. Must include every tool in the runner's receiver inventory. */
     tools: string[];
-    /** Every file the receiver can read, by path and digest. */
+    /** Every file the receiver can read, by path and digest: each case packet, as case-packet-<n>. */
     receiverFiles: Array<{ path: string; sha256: string }>;
     /**
      * Every exact prompt, tool response and frame the receiver gets: by digest, or, for one built at run time, by the
@@ -118,11 +118,15 @@ const sha = (s: unknown) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 
 /**
  * Whether the snapshot row is not applicable on this harness, judged from its committed decision against the pinned
- * runner's own receiver inventory (preparation/receiver-inventory.ts), never against a list the evidence gives. Only an
- * "absent" decision for this harness, taken against the pinned build, whose evidence lists every inventory tool and
- * covers every inventory surface, makes it so: a surface is covered by its exact digest, or by every one of its builders
- * at the builder's current digest. Anything missing leaves all four snapshot probes required. Commitment and timing are
- * the preflight's to establish.
+ * runner's own receiver inventory (preparation/receiver-inventory.ts), never against a list or a digest the evidence
+ * gives. Only an "absent" decision for this harness, taken against the pinned build, makes it so, and only when its
+ * evidence:
+ *   - lists every inventory tool;
+ *   - names, for every inventory surface, every one of the code files and templates that build it, each at the digest
+ *     computed here from this checkout (builders), never at one the evidence asserts. A digest of a surface's output
+ *     alone never establishes its absence, since v3 requires naming the code that builds runtime responses and frames;
+ *   - covers every file the receiver can read (receiverFiles), at the digest computed here from the built case packets.
+ * Anything missing or unverified leaves all four snapshot probes required. Commitment and timing are the preflight's.
  */
 export function snapshotNotApplicable(
   d: SnapshotDecision | undefined,
@@ -130,6 +134,7 @@ export function snapshotNotApplicable(
   pinned: { version: string; sha256: string } | undefined,
   inventory: Inventory | undefined,
   builders: Readonly<Record<string, string>>,
+  receiverFiles: Readonly<Record<string, string>> | null,
 ): { notApplicable: boolean; reason: string } {
   if (!d) return { notApplicable: false, reason: "No decision recorded." };
   if (d.schema !== "r1-snapshot-decision/2" || d.harness !== harness) return { notApplicable: false, reason: "The decision is for another schema or harness." };
@@ -143,11 +148,15 @@ export function snapshotNotApplicable(
   const missingTools = inventory.tools.filter((t) => !tools.includes(t));
   const covered = (s: Inventory["surfaces"][number]) => {
     const mine = surfaces.filter((x) => x?.kind === s.kind && x?.name === s.name);
-    if (mine.some((x) => sha(x.sha256))) return true;
-    return s.builders.every((path) => sha(builders[path]) && mine.some((x) => x.builder?.path === path && x.builder?.sha256 === builders[path]));
+    return s.builders.length > 0 && s.builders.every((path) => sha(builders[path]) && mine.some((x) => x.builder?.path === path && x.builder?.sha256 === builders[path]));
   };
   const missingSurfaces = inventory.surfaces.filter((s) => !covered(s)).map((s) => `${s.kind} ${s.name}`);
-  const filesOk = Array.isArray(e.receiverFiles) && e.receiverFiles.every((f) => typeof f?.path === "string" && sha(f.sha256));
+  const listed = Array.isArray(e.receiverFiles) ? e.receiverFiles : [];
+  const required = receiverFiles ? Object.entries(receiverFiles) : [];
+  const filesOk =
+    required.length > 0 &&
+    required.every(([path, digest]) => sha(digest) && listed.some((f) => f?.path === path && f?.sha256 === digest)) &&
+    listed.every((f) => typeof f?.path === "string" && receiverFiles?.[f.path] === f.sha256);
   if (missingTools.length || missingSurfaces.length || !filesOk)
     return {
       notApplicable: false,

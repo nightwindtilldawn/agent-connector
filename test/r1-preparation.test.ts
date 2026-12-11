@@ -9,7 +9,9 @@ import {
   consumedSteps,
   consumePermit,
   type ExecutionAuthorization,
+  insideCheckout,
   isPermit,
+  isProductionPermit,
   MAX_AUTHORIZATION_MS,
   OWNER_BINDING,
   OWNER_BINDING_OPEN,
@@ -261,7 +263,7 @@ test("R1 authorization (review 2, finding 3): the production gate takes no calle
   const r = productionGate().authorize(caseUse(1, 1));
   assert.deepEqual(r, { permitted: false, reason: OWNER_BINDING_OPEN });
   // Its locations are fixed, and outside the checkout.
-  for (const p of [PRODUCTION_LOCATIONS.recordPath, PRODUCTION_LOCATIONS.stateDir]) assert.ok(relative(REPO, p).startsWith(".."), p);
+  for (const p of [PRODUCTION_LOCATIONS.recordPath, PRODUCTION_LOCATIONS.stateDir]) assert.equal(insideCheckout(REPO, p), false, p);
   assert.equal(relative(REPO, PRODUCTION_LOCATIONS.repositoryRoot), "");
   // Test injection is a separate constructor that no production module refers to.
   const dir = new URL("../experiments/delivery-experiment/", import.meta.url);
@@ -271,4 +273,42 @@ test("R1 authorization (review 2, finding 3): the production gate takes no calle
     users.map((f) => f.replaceAll("\\", "/")),
     ["preparation/authorization.ts"],
   );
+});
+
+test("R1 authorization (review 3, finding 4): a gate built through an instance's constructor is never a production gate", () => {
+  const g = gate(auth());
+  for (const source of [testGate(g), productionGate()]) {
+    const Ctor = (source as object).constructor as new (locations: TestGateConfig, clock: () => number, ...rest: unknown[]) => ReturnType<typeof testGate>;
+    // Whatever extra arguments a caller passes, production provenance isn't selectable.
+    const forged = new Ctor({ ...g, stateDir: mkdtempSync(join(g.dir, "forged-")) }, g.clock, "production", true);
+    const r = forged.authorize(caseUse(1, 1));
+    assert.ok(r.permitted, "a constructed gate is a test gate");
+    if (!r.permitted) continue;
+    assert.equal(r.permit.origin, "test");
+    assert.equal(isProductionPermit(r.permit), false);
+    const failed = preflight({
+      protocolText: frozen,
+      caseFile: Buffer.from("synthetic"),
+      packets: { recorded: {}, built: {} },
+      builds: { pinned: { claude: pin, codex: pin }, installed: { claude: pin, codex: pin }, registries: { claude: reg, codex: reg } },
+      snapshotDecisions: {},
+      at: NOW - 10,
+    });
+    assert.throws(() => requireAuthorized({ preflight: failed, permit: r.permit }, caseUse(1, 1), task("B", "preparer")));
+  }
+  // The ordinary production factory still refuses while the owner binding is open.
+  assert.equal(productionGate().authorize(caseUse(2, 1)).permitted, false);
+});
+
+test("R1 authorization (review 3, finding 6): the checkout boundary matches parent components exactly", () => {
+  assert.equal(insideCheckout(REPO, REPO), true);
+  assert.equal(insideCheckout(REPO, join(REPO, "state")), true);
+  assert.equal(insideCheckout(REPO, join(REPO, "..cache")), true, "a name starting with '..' is inside");
+  assert.equal(insideCheckout(REPO, join(REPO, "..")), false);
+  assert.equal(insideCheckout(REPO, join(REPO, "..", "elsewhere")), false);
+  if (process.platform === "win32") {
+    // Another drive: path.relative gives an absolute path, which is outside.
+    const other = REPO.slice(0, 1).toUpperCase() === "Z" ? "Y:\\owner" : "Z:\\owner";
+    assert.equal(insideCheckout(REPO, other), false);
+  }
 });

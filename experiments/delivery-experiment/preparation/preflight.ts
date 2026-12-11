@@ -75,7 +75,13 @@ function deepFreeze<T>(x: T): T {
   return x;
 }
 
-function snapshotCheck(h: Harness, file: CommittedFile | null | undefined, pinned: Build | undefined, builders: Record<string, string>): { check: Check; seal: SnapshotSeal } {
+function snapshotCheck(
+  h: Harness,
+  file: CommittedFile | null | undefined,
+  pinned: Build | undefined,
+  builders: Record<string, string>,
+  receiverFiles: Record<string, string> | null,
+): { check: Check; seal: SnapshotSeal } {
   const path = SNAPSHOT_DECISION_PATHS[h];
   const fail = (detail: string, extra: Partial<SnapshotSeal> = {}) => ({
     check: { check: `snapshot-decision-${h}`, ok: false, detail },
@@ -92,7 +98,7 @@ function snapshotCheck(h: Harness, file: CommittedFile | null | undefined, pinne
   if (d?.schema !== "r1-snapshot-decision/2" || d.harness !== h || !["absent", "exposed", "undetermined"].includes(d.decision))
     return fail(`The decision at ${path} has the wrong schema, harness or decision.`);
   // The inventory is the runner's own, and its builders' digests are read here from this checkout.
-  const na = snapshotNotApplicable(d, h, pinned, RECEIVER_INVENTORY[h], builders);
+  const na = snapshotNotApplicable(d, h, pinned, RECEIVER_INVENTORY[h], builders, receiverFiles);
   return {
     check: { check: `snapshot-decision-${h}`, ok: true, detail: `${d.decision}, committed at ${file.commit}; ${na.notApplicable ? "not applicable" : "snapshot probes required"}.` },
     seal: { decision: d.decision, path, sha256: sha256(file.text), commit: file.commit, notApplicable: na.notApplicable, reason: na.reason },
@@ -109,8 +115,12 @@ export function preflight(input: PreflightInputs): Preflight {
   ];
   const snapshot = {} as Record<Harness, SnapshotSeal>;
   const builders = builderDigests();
+  // The files a receiver can read are its case packet's, through the case tools: every built packet, by the digest
+  // computed here. Without all six, no harness's absence can be established.
+  const built = Array.from({ length: LIMITS.cases }, (_, i) => [`case-packet-${i + 1}`, input.packets.built[i + 1]] as const);
+  const receiverFiles = built.every(([, b]) => Buffer.isBuffer(b)) ? Object.fromEntries(built.map(([p, b]) => [p, sha256(b as Buffer)])) : null;
   for (const h of HARNESSES) {
-    const s = snapshotCheck(h, input.snapshotDecisions[h], input.builds.pinned[h], builders);
+    const s = snapshotCheck(h, input.snapshotDecisions[h], input.builds.pinned[h], builders, receiverFiles);
     checks.push(s.check);
     snapshot[h] = s.seal;
   }

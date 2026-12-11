@@ -179,10 +179,16 @@ function parse(text: string): ExecutionAuthorization | string {
   return r;
 }
 
-const inside = (root: string, p: string) => {
+/**
+ * Whether a path is the checkout or inside it. Outside means the relative path climbs out by an exact ".." component,
+ * or is absolute, as Windows gives for another drive. A name merely starting with "..", such as "..cache", is inside.
+ */
+export function insideCheckout(root: string, p: string): boolean {
   const rel = relative(resolve(root), resolve(p));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-};
+  if (isAbsolute(rel)) return false;
+  return rel.split(/[\\/]/)[0] !== "..";
+}
+const inside = insideCheckout;
 
 /** Writes a new file exclusively and durably. Throws EEXIST if it already exists. */
 function createExclusive(path: string, text: string) {
@@ -233,22 +239,33 @@ type Decision = { permitted: true; permit: Permit } | { permitted: false; reason
 type Consumption = { consumed: true } | { consumed: false; reason: string };
 
 const minted = new WeakMap<object, Gate>();
+/**
+ * Production provenance is module-private: a gate is a production gate only if productionGate() put it here, and only
+ * productionGate() does. The class's constructor, reachable through any instance, makes test gates only.
+ */
+const productionGates = new WeakSet<Gate>();
+const ownerBound = () => OWNER_BINDING !== null;
 
 class Gate {
   readonly #recordPath: string;
   readonly #stateDir: string;
   readonly #repositoryRoot: string;
   readonly #clock: () => number;
-  readonly #origin: Permit["origin"];
-  readonly #bound: boolean;
 
-  constructor(locations: { recordPath: string; stateDir: string; repositoryRoot: string }, clock: () => number, origin: Permit["origin"], bound: boolean) {
+  constructor(locations: { recordPath: string; stateDir: string; repositoryRoot: string }, clock: () => number) {
     this.#recordPath = locations.recordPath;
     this.#stateDir = locations.stateDir;
     this.#repositoryRoot = locations.repositoryRoot;
     this.#clock = clock;
-    this.#origin = origin;
-    this.#bound = bound;
+  }
+
+  get #origin(): Permit["origin"] {
+    return productionGates.has(this) ? "production" : "test";
+  }
+
+  /** A production gate acts only under the configured owner binding; a test gate never mints a production permit. */
+  get #bound(): boolean {
+    return productionGates.has(this) ? ownerBound() : true;
   }
 
   #log(entry: LogEntry) {
@@ -448,7 +465,9 @@ export type AuthorizationGate = Pick<Gate, "authorize" | "consume">;
  * owner binding is open.
  */
 export function productionGate(): AuthorizationGate {
-  return new Gate(PRODUCTION_LOCATIONS, Date.now, "production", OWNER_BINDING !== null);
+  const gate = new Gate(PRODUCTION_LOCATIONS, Date.now);
+  productionGates.add(gate);
+  return gate;
 }
 
 /**
@@ -456,7 +475,16 @@ export function productionGate(): AuthorizationGate {
  * execution refuses. No production module refers to this constructor.
  */
 export function testGate(config: TestGateConfig): AuthorizationGate {
-  return new Gate(config, config.clock, "test", true);
+  return new Gate(config, config.clock);
+}
+
+/**
+ * Whether a permit may authorize genuine execution: minted by a gate productionGate() created, under the configured
+ * owner binding. Checked again at execution, not only at issuance.
+ */
+export function isProductionPermit(permit: unknown): boolean {
+  const gate = isPermit(permit) ? minted.get(permit) : undefined;
+  return !!gate && productionGates.has(gate) && ownerBound() && (permit as Permit).origin === "production";
 }
 
 /** Consumes one step under a permit, through the gate that minted it. */

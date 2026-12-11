@@ -100,6 +100,9 @@ export function classifyDelivery(records: ContextRecords, boundary: BoundaryReco
   if (slot && packetStage === "unknown") return out({ row: 2, kind: "fault", label: "transport-unknown" });
   // 3. Released with entries and handed. 4. Released empty and handed. The slot's own item count decides.
   if (slot) return slot.items > 0 ? out({ row: 3, kind: "treatment", label: "delivered" }) : out({ row: 4, kind: "treatment", label: "nothing-matched" });
+  // Rows 5 to 7 need no packet released. Release evidence without its slot contradicts that, and the release state
+  // can't be established: row 8.
+  if (carrying.length) return indeterminate();
   // From here no packet was released.
   const calls = boundary.calls;
   // 5. Offered, but never called: no attempt in the engine and none at a boundary that observed the whole session.

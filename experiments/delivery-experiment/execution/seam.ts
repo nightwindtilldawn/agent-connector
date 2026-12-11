@@ -15,7 +15,7 @@
 //   - classify every D receiver with execution/delivery-outcome.ts and write it to the run log before any scoring;
 //   - keep answers, partial output and the coordinator's mapping apart from the readers' file (evaluation/mask.ts).
 import type { Permit, Step } from "../preparation/authorization.ts";
-import { consumePermit, isPermit, type Use, useKey } from "../preparation/authorization.ts";
+import { consumePermit, isPermit, isProductionPermit, OWNER_BINDING_OPEN, OWNER_BINDING, type Use, useKey } from "../preparation/authorization.ts";
 import { isSealedPreflight, type Preflight } from "../preparation/preflight.ts";
 import type { Arm, Harness } from "../protocol.ts";
 import type { BoundaryRecord, ContextRecords } from "./delivery-outcome.ts";
@@ -41,7 +41,8 @@ export function requireAuthorized(authority: Authority, use: Use, step: Step): v
   if (key === null || permit.useKey !== key) throw Error("The permit is for another use.");
   if (permit.protocolSha256 !== preflight.protocolSha256) throw Error("The permit and the preflight name different protocols.");
   if (preflight.at > permit.at) throw Error("The preflight must run before the permit is issued.");
-  if (permit.origin !== "production") throw Error("A test gate's permit can't authorize execution.");
+  if (OWNER_BINDING === null) throw Error(OWNER_BINDING_OPEN);
+  if (!isProductionPermit(permit)) throw Error("Only the production gate's permit can authorize execution.");
   const consumed = consumePermit(permit, step);
   if (!consumed.consumed) throw Error(consumed.reason);
 }
