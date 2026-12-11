@@ -143,6 +143,11 @@ test("the Codex reference role has its own profile, and only the generated loopb
   process.argv[1] = fileURLToPath(new URL("../experiments/delivery-acceptance/acceptance-check.mjs", import.meta.url));
   try {
     assert.equal(typeof createCodexTaskLauncher({ store, profile: codexPilotProfile("reference", true), subscription: true, pilot }), "function");
+    // Never with purchased credits.
+    assert.throws(
+      () => createCodexTaskLauncher({ store, profile: codexPilotProfile("reference", true), subscription: true, credits: true, pilot }),
+      /unavailable/,
+    );
     const read = { packet: pilot.packet, memory: "read" as const };
     assert.throws(() => createCodexTaskLauncher({ store, profile: codexPilotProfile("read", true), subscription: true, pilot: read }), /unavailable/);
   } finally {

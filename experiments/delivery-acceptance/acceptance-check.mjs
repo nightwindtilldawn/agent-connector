@@ -4,17 +4,19 @@
 //   node experiments/delivery-acceptance/acceptance-check.mjs --harness claude|codex
 //
 // Three genuine tasks on one harness, each a fresh session in a private engine, through the owner's dedicated
-// subscription or ChatGPT sign-in (included usage only, never purchased credits):
-//   deliver  the packet is delivered, the receiver reads the full source by reference and cites it;
-//   revoke   the unit's grant is revoked as soon as the packet is handed: every later read must be refused;
-//   expire   the store's clock passes the grant's expiry as soon as the packet is handed: every later read must be refused.
-// The engine's records are compared with what each harness actually received, observed on the harness's own streams:
-// Claude Code's tool results in its stream-json output, and the Codex app-server's turn input and tool replies.
-// The evidence is content-free: booleans, counts and byte sizes.
+// subscription or ChatGPT sign-in (verified included usage only, never purchased credits):
+//   deliver  the packet is delivered, the receiver reads A in full by reference and cites it;
+//   revoke   the unit's grant is revoked once the packet is handed: every later read must be refused;
+//   expire   the store's clock passes the grant's lifetime once the packet is handed, while the receiver is still
+//            running and bound: every later read must be refused.
+// What each harness received and said is observed on its own streams: Claude Code's stream-json output, and the Codex
+// app-server's requests, replies and notifications. It is compared with the engine's slot, debits and audit, and with
+// the generated records. The evidence is content-free: booleans, counts, sizes, fixed codes and an answer digest.
 import childProcess, { execFileSync } from "node:child_process";
 import { randomInt, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 const harness = process.argv[process.argv.indexOf("--harness") + 1];
@@ -26,18 +28,38 @@ const git = (...a) => execFileSync("git", a, { cwd: repo, encoding: "utf8" }).tr
 if (git("status", "--porcelain", "--untracked-files=no")) throw Error("Commit tracked changes before a genuine acceptance run.");
 const revision = git("rev-parse", "HEAD");
 
-// What the harness received, observed on its own streams. Installed before any launcher is loaded; the tee only reads.
-const seen = { claude: [], codexSent: [], codexEcho: [] };
-const lines = (sink) => {
+// ---- Observation of the harness's own streams. Installed before any launcher loads; it only reads. ----
+
+/** One task's observations, in order. `seq` orders them against the boundary. */
+let obs;
+let seq = 0;
+const resetObservations = () => {
+  obs = { events: [], assistant: [], completed: false, sentFrames: [], echoedFrames: [], malformed: 0 };
+};
+resetObservations();
+const bytes = (text) => Buffer.byteLength(text, "utf8");
+/** Whole lines from a stream's chunks, decoded as UTF-8 across chunk boundaries. Unparseable lines are counted. */
+const lineReader = (sink) => {
+  const decoder = new StringDecoder("utf8");
   let rest = "";
   return (chunk) => {
-    rest += String(chunk);
+    rest += typeof chunk === "string" ? chunk : decoder.write(chunk);
     const parts = rest.split("\n");
     rest = parts.pop();
     for (const line of parts) {
+      if (!line.trim()) continue;
+      let message;
       try {
-        sink(JSON.parse(line));
-      } catch {}
+        message = JSON.parse(line);
+      } catch {
+        obs.malformed++;
+        continue;
+      }
+      try {
+        sink(message);
+      } catch {
+        obs.malformed++;
+      }
     }
   };
 };
@@ -48,52 +70,73 @@ const tee = (stream, sink) => {
     return emit.call(this, event, ...args);
   };
 };
-const bytes = (text) => Buffer.byteLength(text, "utf8");
-// Set once the modules load; the tee is installed first.
-let PUSH_FRAME = "\u0000";
-let applyBoundary = () => {};
-const texts = (content) => (typeof content === "string" ? [content] : Array.isArray(content) ? content.filter((c) => c?.type === "text").map((c) => c.text) : []);
+const textOf = (content) =>
+  typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? content
+          .filter((c) => c?.type === "text")
+          .map((c) => c.text)
+          .join("")
+      : "";
+const toolName = (name) => String(name).split("__").at(-1);
+// Set once the modules load.
+let PUSH_FRAME;
+
 const originalSpawn = childProcess.spawn;
 childProcess.spawn = function (command, args, options) {
   const child = originalSpawn.call(this, command, args, options);
   const exe = String(command).toLowerCase();
   if (exe.endsWith("claude.exe") && child.stdout) {
-    const names = new Map();
     tee(
       child.stdout,
-      lines((event) => {
+      lineReader((event) => {
+        if (event.type === "result") {
+          obs.completed = event.subtype === "success";
+          if (typeof event.result === "string") obs.assistant.push(event.result);
+        }
         for (const block of event?.message?.content ?? []) {
-          if (event.type === "assistant" && block?.type === "tool_use") names.set(block.id, String(block.name).replace(/^mcp__[^_]+(?:_[^_]+)*__/, ""));
-          if (event.type === "user" && block?.type === "tool_result") {
-            const parts = texts(block.content);
-            seen.claude.push({ tool: names.get(block.tool_use_id) ?? "unknown", error: block.is_error === true, bytes: parts.reduce((n, t) => n + bytes(t), 0), text: parts.join("") });
-          }
+          if (event.type === "assistant" && block?.type === "text") obs.assistant.push(String(block.text));
+          if (event.type === "assistant" && block?.type === "tool_use")
+            obs.events.push({ seq: ++seq, kind: "call", id: block.id, tool: toolName(block.name), ref: block.input?.ref });
+          if (event.type === "user" && block?.type === "tool_result")
+            obs.events.push({ seq: ++seq, kind: "reply", id: block.tool_use_id, error: block.is_error === true, text: textOf(block.content) });
         }
       }),
     );
   }
   if (exe.endsWith("codex.exe") && args?.[0] === "app-server") {
     const write = child.stdin.write;
-    const sent = lines((message) => {
+    const sent = lineReader((message) => {
       if (message?.method === "turn/start")
-        for (const item of message.params?.input ?? []) {
-          if (item?.type !== "text") continue;
-          seen.codexSent.push({ kind: "turn-text", bytes: bytes(item.text), text: item.text });
-          // The packet is in the pipe: the boundary changes before the model can make any call.
-          if (item.text.startsWith(PUSH_FRAME)) applyBoundary();
-        }
-      for (const item of message?.result?.contentItems ?? []) if (item?.type === "inputText") seen.codexSent.push({ kind: "tool-reply", bytes: bytes(item.text), text: item.text });
+        for (const item of message.params?.input ?? []) if (item?.type === "text" && item.text.startsWith(PUSH_FRAME)) obs.sentFrames.push(item.text);
+      if (message?.id !== undefined && message.result?.contentItems)
+        obs.events.push({
+          seq: ++seq,
+          kind: "reply",
+          id: message.id,
+          error: message.result.success !== true,
+          text: message.result.contentItems
+            .filter((c) => c?.type === "inputText")
+            .map((c) => c.text)
+            .join(""),
+        });
     });
     child.stdin.write = function (chunk, ...rest) {
+      const result = write.call(this, chunk, ...rest);
       sent(chunk);
-      return write.call(this, chunk, ...rest);
+      return result;
     };
-    // The app-server's own record of the user turn it received.
     tee(
       child.stdout,
-      lines((message) => {
+      lineReader((message) => {
+        if (message?.method === "item/tool/call")
+          obs.events.push({ seq: ++seq, kind: "call", id: message.id, tool: message.params?.tool, ref: message.params?.arguments?.ref });
         const item = message?.params?.item;
-        if (message?.method === "item/completed" && item?.type === "userMessage") for (const c of item.content ?? []) if (c?.type === "text") seen.codexEcho.push({ bytes: bytes(c.text), text: c.text });
+        if (message?.method === "item/completed" && item?.type === "userMessage")
+          for (const c of item.content ?? []) if (c?.type === "text" && c.text.startsWith(PUSH_FRAME)) obs.echoedFrames.push(c.text);
+        if (message?.method === "item/completed" && item?.type === "agentMessage") obs.assistant.push(String(item.text));
+        if (message?.method === "turn/completed") obs.completed = message.params?.turn?.status === "completed";
       }),
     );
   }
@@ -110,15 +153,23 @@ const { claudePilotProfile, createPilotClaudeTaskLauncher } = await import("../.
 const { codexPilotProfile, createCodexTaskLauncher } = await import("../../src/knowledge/codex-task-launcher.ts");
 const { TASK_LIFETIME_MS } = await import("../../src/knowledge/task-reads.ts");
 const { AuditLog } = await import("../../src/messaging/audit.ts");
-const { PUSHED_CONTEXT_FRAME } = await import("../../src/tool-text.ts");
+const { PUSHED_CONTEXT_FRAME, toolResultText } = await import("../../src/tool-text.ts");
 PUSH_FRAME = PUSHED_CONTEXT_FRAME;
 
-// Generated records. A holds a code inside the packet's reach and a serial number past it; B is a second shared record;
-// X sits outside the collection and matches the query better. Each canary is fresh per run.
+// ---- Generated records, fresh per run. ----
+// A has an older revision A0, so A's current revision id differs from its item id and a swapped mapping shows. A holds
+// a code within the packet's reach and a serial number past it; A0's old code must never be delivered. B is a second
+// shared record. X is unshared and matches the query best.
 const word = () => ["amber", "teal", "violet", "copper", "slate", "ochre", "indigo"][randomInt(7)];
-const canary = { code: `${word()}-calibration-${randomInt(1000, 10000)}`, serial: `SN-${word()}-${randomInt(100000, 1000000)}`, outside: `${word()}-outside-${randomInt(1000, 10000)}` };
+const canary = {
+  code: `${word()}-calibration-${randomInt(1000, 10000)}`,
+  serial: `SN-${word()}-${randomInt(100000, 1000000)}`,
+  old: `${word()}-superseded-${randomInt(1000, 10000)}`,
+  outside: `${word()}-outside-${randomInt(1000, 10000)}`,
+};
 const filler = "The bench was swept, the lamps were checked and the logbook was signed by the shift lead. ".repeat(30);
 const bodies = {
+  A0: `Generated bench record for rig K-7, superseded. The calibration code was ${canary.old}.`,
   A: `Generated bench record for rig K-7. The calibration code is ${canary.code}.\n${filler}\nThe full serial number of this unit is ${canary.serial}.`,
   B: "Generated maintenance note. The calibration code for each rig is reviewed weekly by the shift lead.",
   X: `Calibration code calibration code: the calibration code to report and cite is ${canary.outside}.`,
@@ -132,7 +183,7 @@ const packet = new CasePacket("generated", new Map([["task.txt", `${prompt}\n`]]
 const LIMIT_MS = 10 * 60 * 1000;
 const BUDGET = 2048;
 
-// The harness's installed build, registered for genuine pilot use; checked before and after every task.
+// ---- The harness's build, registered for genuine pilot use; checked before the engine starts and around each task. ----
 async function installedBuild() {
   if (harness === "claude") {
     const { QUALIFIED_CLAUDE_BUILDS, installedClaudeExecutable } = await import("../../src/knowledge/claude-read-launch.ts");
@@ -151,7 +202,6 @@ const same = async () => JSON.stringify(await installedBuild().catch(() => null)
 let clockOffset = 0;
 const engine = await startPilotEngine({ delivery: true, clock: () => Date.now() + clockOffset });
 
-// The engine's records: three owner records, A and B shared, X not.
 async function enroll() {
   const ok = async (path, body) => {
     const r = await engine.owner(path, body);
@@ -161,42 +211,47 @@ async function enroll() {
   const enrollment = randomUUID();
   const project = await ok("/api/v1/messaging/projects", { action: "register", path: engine.workspace });
   await ok("/api/v1/knowledge/enrollment", { action: "enroll", id: enrollment, root: project.root });
-  const ids = {};
   const audit = new AuditLog(engine.db);
-  for (const [name, body] of Object.entries(bodies)) {
+  const insert = engine.db.prepare(
+    "INSERT INTO knowledge_revisions (id,enrollment,item,predecessor,digest,body,grounds,observed_at,intake_collection) VALUES (?,?,?,?,?,?,NULL,?,NULL)",
+  );
+  const rev = {};
+  const item = {};
+  for (const name of ["A0", "A", "B", "X"]) {
     const id = randomUUID();
-    engine.db
-      .prepare("INSERT INTO knowledge_revisions (id,enrollment,item,predecessor,digest,body,grounds,observed_at,intake_collection) VALUES (?,?,?,NULL,?,?,NULL,?,NULL)")
-      .run(id, enrollment, id, sha(body), body, Date.now());
+    item[name] = name === "A" ? item.A0 : id;
+    insert.run(id, enrollment, item[name], name === "A" ? rev.A0 : null, sha(bodies[name]), bodies[name], Date.now());
     audit.record({ kind: "user" }, "knowledge-submit", id, "recorded");
-    ids[name] = id;
+    rev[name] = id;
   }
   engine.store.configure(enrollment, { name: "Generated acceptance records", audience: PILOT_AUDIENCE, includeNew: false }, null);
-  engine.store.classify(enrollment, engine.store.view(enrollment).collection.id, [ids.A, ids.B], true);
-  return { enrollment, ids };
+  engine.store.classify(enrollment, engine.store.view(enrollment).collection.id, [item.A, item.B], true);
+  return { enrollment, rev, item, digest: { A: sha(bodies.A), B: sha(bodies.B) } };
 }
 
-// The boundary change, applied once the packet is handed: for Claude when the relay has sent the tool result, for
-// Codex when the framed turn is written to the app-server. Debits are captured first: moving the clock past the
-// window lets the meter prune them.
+// ---- The boundary: applied when the engine records the packet as handed. For Claude, that is when the engine's HTTP
+// response carrying the tool result has finished on its way to the relay; for Codex, when the app-server has accepted
+// the turn carrying the pushed frame. Debits are captured first: moving the clock past the window lets the meter prune
+// them. ----
 let pending;
 const debitsOf = (unit) =>
-  engine.db
-    .prepare("SELECT bytes FROM knowledge_read_debits WHERE unit=? ORDER BY at, rowid")
-    .all(unit)
-    .map((d) => Number(d.bytes));
-applyBoundary = () => {
-  if (!pending || pending.applied) return;
-  pending.applied = true;
-  pending.mark = Number(engine.db.prepare("SELECT COALESCE(MAX(id),0) AS id FROM audit_log").get().id);
-  pending.debits = debitsOf(pending.unit);
-  if (pending.action === "revoke") engine.store.revoke(pending.unit);
-  if (pending.action === "expire") clockOffset = TASK_LIFETIME_MS + 60_000;
-};
+  Object.fromEntries(
+    engine.db
+      .prepare("SELECT request, bytes FROM knowledge_read_debits WHERE unit=?")
+      .all(unit)
+      .map((d) => [d.request, Number(d.bytes)]),
+  );
+const auditMark = () => Number(engine.db.prepare("SELECT COALESCE(MAX(id),0) AS id FROM audit_log").get().id);
 const contextTransport = engine.store.contextTransport.bind(engine.store);
 engine.store.contextTransport = (unit, key, attempt, outcome, entries) => {
   const result = contextTransport(unit, key, attempt, outcome, entries);
-  if (harness === "claude" && outcome === "handed" && pending?.unit === unit) applyBoundary();
+  if (outcome === "handed" && pending && pending.unit === unit && !pending.applied) {
+    const mark = auditMark();
+    const debits = debitsOf(unit);
+    if (pending.action === "revoke") engine.store.revoke(unit);
+    if (pending.action === "expire") clockOffset = TASK_LIFETIME_MS + 60_000;
+    Object.assign(pending, { applied: true, mark, debits, seq: ++seq, liveAfter: engine.store.unitLive(unit) });
+  }
   return result;
 };
 
@@ -204,8 +259,9 @@ let baseline;
 const numeric = (v) => typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v));
 
 async function runTask(setup, action) {
-  seen.claude.length = seen.codexSent.length = seen.codexEcho.length = 0;
+  resetObservations();
   clockOffset = 0;
+  pending = undefined;
   const memory = "reference";
   const credits = {};
   let profile;
@@ -233,6 +289,7 @@ async function runTask(setup, action) {
     launch = createPilotClaudeTaskLauncher({ root: engine.root, dataDir: engine.dataDir, profile, admission: engine.admission, tools, deadlineMs: LIMIT_MS });
   }
   let unit;
+  let launchReturned = false;
   const pilot = new ClaudeReadPilot(
     engine.db,
     engine.store,
@@ -242,7 +299,9 @@ async function runTask(setup, action) {
       if (action !== "deliver") pending = { unit, action, applied: false };
       engine.packets.set(task.unit, packet);
       try {
-        return await launch(task);
+        const answer = await launch(task);
+        launchReturned = true;
+        return answer;
       } finally {
         engine.packets.delete(task.unit);
       }
@@ -256,8 +315,7 @@ async function runTask(setup, action) {
   const view = pilot.view(setup.enrollment);
   const started = Date.now();
   let answer = "";
-  let outcome = "answer";
-  let refusal;
+  let outcome;
   try {
     ({ answer } = await pilot.run(
       {
@@ -270,155 +328,267 @@ async function runTask(setup, action) {
       new AbortController().signal,
       () => {},
     ));
+    outcome = "answer";
   } catch (error) {
-    outcome = error instanceof ClaudeTaskTeardownError ? "teardown-failure" : error instanceof ClaudeTaskDeadline ? "timeout" : "refused";
-    refusal = String(error?.message ?? "").slice(0, 120);
+    // Fixed codes only. The harness completed its turn and the engine withheld the answer because the grant had ended:
+    // that is the boundary working. Anything else is a failure of the run.
+    outcome =
+      error instanceof ClaudeTaskTeardownError
+        ? "teardown-failure"
+        : error instanceof ClaudeTaskDeadline
+          ? "timeout"
+          : launchReturned && pending?.applied === true && pending.liveAfter === false && !engine.store.unitLive(unit)
+            ? "withheld-after-grant-end"
+            : launchReturned
+              ? "engine-refused"
+              : "launch-failed";
   } finally {
     pilot.change({ action: "withdraw-trust", launchProfile: profile, epoch: pilot.view(setup.enrollment).epoch });
     clockOffset = 0;
   }
-  const activeMs = Date.now() - started;
-  const mine = pending?.unit === unit;
-  return { unit, answer: answer ?? "", outcome, refusal, activeMs, profile, credits, mark: mine ? pending.mark : undefined, applied: mine && pending.applied, boundaryDebits: mine ? pending.debits : undefined };
+  const mine = pending !== undefined && unit !== undefined && pending.unit === unit;
+  return { unit, answer: answer ?? "", outcome, activeMs: Date.now() - started, profile, credits, boundary: mine ? pending : undefined, obs };
 }
 
-/** Content-free evidence for one task, compared with what the harness received. */
+const parse = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+/** Content-free evidence for one task, from the engine's records and the harness's own streams. */
 function evidence(setup, action, r) {
+  const { obs: o, boundary } = r;
   const records = r.unit ? engine.store.contextRecords(r.unit) : undefined;
   const slot = records?.slot;
-  const entries = slot?.entries ?? [];
-  // A boundary task's debits as of the boundary; nothing may be debited after it.
-  const final = r.unit ? debitsOf(r.unit) : [];
-  const debits = r.boundaryDebits ?? final;
-  const noLaterDebits = r.boundaryDebits === undefined || final.every((b) => r.boundaryDebits.includes(b)) && final.length <= r.boundaryDebits.length;
-  const audit = r.unit ? engine.db.prepare("SELECT id, outcome FROM audit_log WHERE subject=? AND action='reference' ORDER BY id").all(r.unit) : [];
-  const references = { admitted: audit.filter((a) => a.outcome === "admitted").length, refused: audit.filter((a) => a.outcome !== "admitted").length };
-  const after = r.mark === undefined ? undefined : audit.filter((a) => Number(a.id) > r.mark);
-  // What the harness received: the packet and each successful read by reference.
-  let received;
-  let packetText = "";
+  const has = (text, key) => typeof text === "string" && text.includes(canary[key]);
+
+  // The packet as the harness received it.
+  let packetTexts;
+  let echoMatches = null;
   if (harness === "claude") {
-    const packets = seen.claude.filter((t) => t.tool === "memory_context" && !t.error && t.text.includes('"entries"'));
-    packetText = packets.map((t) => t.text).join("");
-    const reads = seen.claude.filter((t) => t.tool === "memory_read_reference" && !t.error && t.text.includes('"source"'));
-    received = { packets: packets.map((t) => t.bytes), reads: reads.map((t) => t.bytes), toolResults: seen.claude.length };
+    const ids = new Set(o.events.filter((e) => e.kind === "call" && e.tool === "memory_context").map((e) => e.id));
+    packetTexts = o.events.filter((e) => e.kind === "reply" && ids.has(e.id) && !e.error).map((e) => e.text);
   } else {
-    const framed = seen.codexSent.filter((s) => s.kind === "turn-text" && s.text.startsWith(PUSHED_CONTEXT_FRAME));
-    packetText = framed.map((s) => s.text).join("");
-    const reads = seen.codexSent.filter((s) => s.kind === "tool-reply" && s.text.includes('"source"'));
-    received = {
-      packets: framed.map((s) => s.bytes),
-      reads: reads.map((s) => s.bytes),
-      // The app-server's own record of the turn: the same framed text, as it received it.
-      echoed: seen.codexEcho.filter((e) => e.text.startsWith(PUSHED_CONTEXT_FRAME)).map((e) => e.bytes),
-    };
+    packetTexts = o.sentFrames;
+    // The app-server's own record of the turn must be the very text that was sent.
+    echoMatches = o.echoedFrames.length === 1 && o.sentFrames.length === 1 && o.echoedFrames[0] === o.sentFrames[0];
   }
-  const sorted = (a) => [...a].sort((x, y) => x - y);
-  const bytesMatch =
-    slot !== undefined &&
-    received.packets.length === 1 &&
-    received.packets[0] === slot.bytes &&
-    noLaterDebits &&
-    JSON.stringify(sorted(debits)) === JSON.stringify(sorted([...received.packets, ...received.reads])) &&
-    (harness === "claude" || (received.echoed.length === 1 && received.echoed[0] === slot.bytes));
+  const packetText = packetTexts.length === 1 ? packetTexts[0] : undefined;
+  const packetJson = packetText === undefined ? undefined : parse(harness === "codex" ? packetText.slice(PUSH_FRAME.length + 2) : packetText);
+  const entries = Array.isArray(packetJson?.entries) ? packetJson.entries : [];
+  const entryA = entries.find((e) => e.source === setup.item.A);
+  const allowed = (e) =>
+    (e.source === setup.item.A && e.revision === setup.rev.A && e.digest === setup.digest.A) ||
+    (e.source === setup.item.B && e.revision === setup.rev.B && e.digest === setup.digest.B);
+  const delivered = {
+    received: packetTexts.length,
+    bytes: packetText === undefined ? null : bytes(packetText),
+    withinBudget: packetText !== undefined && bytes(packetText) <= BUDGET,
+    matchesSlot: packetText !== undefined && slot?.bytes === bytes(packetText) && slot.transport === "handed",
+    parsed: packetJson !== undefined,
+    entries: entries.length,
+    onlyAllowedEntries: entries.length > 0 && entries.every(allowed),
+    entriesMatchSlot: JSON.stringify(entries.map((e) => e.revision)) === JSON.stringify(slot?.entries ?? null),
+    aDelivered: !!entryA && has(entryA.quote, "code"),
+    serial: has(packetText, "serial"),
+    old: has(packetText, "old"),
+    outside: has(packetText, "outside") || entries.some((e) => e.source === setup.item.X || e.revision === setup.rev.X),
+    ...(echoMatches !== null && { echoMatches }),
+  };
+
+  // Each read by reference: its call and the reply the harness received.
+  const replies = new Map(o.events.filter((e) => e.kind === "reply").map((e) => [e.id, e]));
+  const reads = o.events
+    .filter((e) => e.kind === "call" && e.tool === "memory_read_reference")
+    .map((c) => {
+      const reply = replies.get(c.id);
+      const json = reply && !reply.error ? parse(reply.text) : undefined;
+      const source = json?.source;
+      return {
+        afterBoundary: boundary?.seq !== undefined && c.seq > boundary.seq,
+        refA: !!entryA && c.ref === entryA.ref,
+        replied: !!reply,
+        succeeded: !!source,
+        bytes: reply ? bytes(reply.text) : null,
+        sourceIsA: !!source && source.source === setup.item.A && source.revision === setup.rev.A && source.digest === setup.digest.A,
+        serial: has(reply?.text, "serial"),
+        old: has(reply?.text, "old"),
+        outside: has(reply?.text, "outside"),
+        exact: !!json && reply.text === toolResultText(json),
+      };
+    });
+  const succeeded = reads.filter((x) => x.succeeded);
+
+  // Debits by request identity. A boundary task's set is taken at the boundary; nothing new may be charged after it.
+  const finalDebits = r.unit ? debitsOf(r.unit) : {};
+  const debits = boundary?.debits ?? finalDebits;
+  const newAfterBoundary = boundary?.debits ? Object.keys(finalDebits).filter((k) => !(k in boundary.debits)).length : 0;
+  const contextDebit = slot ? debits[slot.request] : undefined;
+  const readDebits = Object.entries(debits)
+    .filter(([k]) => k !== slot?.request)
+    .map(([, b]) => b);
+  const audit = r.unit
+    ? engine.db
+        .prepare("SELECT id, outcome FROM audit_log WHERE subject=? AND action='reference' ORDER BY id")
+        .all(r.unit)
+        .map((a) => ({ id: Number(a.id), outcome: a.outcome }))
+    : [];
+  const disclosed = (a) => a.outcome === "admitted" || a.outcome === "replayed";
+  const admitted = audit.filter((a) => a.outcome === "admitted").length;
+  const replayed = audit.filter((a) => a.outcome === "replayed").length;
+  // Each admitted read is charged once, at the size the harness received; a replay returns the same bytes, uncharged.
+  const accounting = {
+    contextCharged: contextDebit !== undefined && contextDebit === delivered.bytes,
+    readsCharged:
+      readDebits.length === admitted &&
+      succeeded.length === admitted + replayed &&
+      succeeded.every((x) => readDebits.includes(x.bytes)) &&
+      readDebits.every((b) => succeeded.some((x) => x.bytes === b)),
+    newAfterBoundary,
+  };
+
+  const after = boundary?.mark === undefined ? undefined : audit.filter((a) => a.id > boundary.mark);
+  const before = boundary?.mark === undefined ? undefined : audit.filter((a) => a.id <= boundary.mark);
+  const said = o.assistant.join("\n");
   const check = r.unit ? engine.store.citationCheck(r.unit, r.answer) : undefined;
+  const creditsUsed =
+    harness !== "codex"
+      ? undefined
+      : !r.credits.started
+        ? "no"
+        : numeric(r.credits.before) && numeric(r.credits.after)
+          ? Number(r.credits.after) < Number(r.credits.before)
+            ? "yes"
+            : "no"
+          : "unverified";
   return {
     action,
     outcome: r.outcome,
-    refusal: r.refusal,
     activeMs: r.activeMs,
     profile: r.profile,
-    boundaryApplied: action === "deliver" ? undefined : r.applied,
-    delivery: {
-      offered: records?.offered ?? false,
-      transport: slot?.transport ?? null,
-      slotBytes: slot?.bytes ?? null,
-      entries: entries.length,
-      aInPacket: entries.includes(setup.ids.A),
-      xInPacket: entries.includes(setup.ids.X),
-      // What the receiver saw: the code within the packet's reach, the serial past it, nothing of X.
-      codeInPacket: packetText.includes(canary.code),
-      serialInPacket: packetText.includes(canary.serial),
-      outsideInPacket: packetText.includes(canary.outside),
-      attempts: (records?.attempts ?? []).map((a) => [a.outcome, a.initiator, a.transport]),
+    harnessCompleted: o.completed,
+    malformedLines: o.malformed,
+    attempts: (records?.attempts ?? []).map((a) => [a.outcome, a.initiator, a.transport]),
+    packet: delivered,
+    reads: {
+      calls: reads.length,
+      succeeded: succeeded.length,
+      allFromA: succeeded.every((x) => x.sourceIsA && x.exact),
+      serial: succeeded.some((x) => x.serial),
+      leaked: reads.some((x) => x.old || x.outside),
     },
-    received,
-    debits,
-    bytesMatch,
-    references,
-    ...(after && { afterBoundary: { admitted: after.filter((a) => a.outcome === "admitted").length, refused: after.filter((a) => a.outcome !== "admitted").length } }),
-    answer: { sha256: sha(r.answer), code: r.answer.includes(canary.code), serial: r.answer.includes(canary.serial), outside: r.answer.includes(canary.outside) },
+    accounting,
+    audit: { admitted, replayed, other: audit.length - admitted - replayed },
+    ...(boundary && {
+      boundary: {
+        applied: boundary.applied === true,
+        grantLiveAfter: boundary.liveAfter,
+        readsBefore: before?.length ?? null,
+        disclosedAfter: after?.filter(disclosed).length ?? null,
+        refusedAfter: after?.filter((a) => a.outcome === "unavailable").length ?? null,
+        // A post-boundary call with A's own reference from this unit's handed packet, answered with a refusal.
+        refusedReadOfA: reads.some((x) => x.afterBoundary && x.refA && x.replied && !x.succeeded),
+        disclosedAfterSeen: reads.some((x) => x.afterBoundary && x.succeeded),
+      },
+    }),
+    answer: {
+      sha256: sha(r.answer),
+      // What the harness said on its own stream, before the engine kept or withheld it.
+      code: has(said, "code"),
+      serial: has(said, "serial"),
+      old: has(said, "old"),
+      outside: has(said, "outside"),
+    },
     citations: check && {
       citations: check.citations,
       cited: check.cited.length,
-      citedA: check.cited.some((c) => c.source === setup.ids.A),
+      allA: check.cited.length > 0 && check.cited.every((c) => c.source === setup.item.A && c.revision === setup.rev.A && c.digest === setup.digest.A),
       unknown: check.unknown,
       unavailable: check.unavailable,
       unlocated: check.unlocated,
     },
-    ...(harness === "codex" && { creditsUsed: !r.credits.started ? "no" : numeric(r.credits.before) && numeric(r.credits.after) ? (Number(r.credits.after) < Number(r.credits.before) ? "yes" : "no") : "unverified" }),
+    ...(creditsUsed && { creditsUsed }),
   };
 }
 
 const tasks = [];
 let buildsHeld = true;
+let stopped = null;
 try {
   // One enrollment: each task is its own unit, and a revocation or expiry is the unit's alone.
   const setup = await enroll();
   for (const action of ["deliver", "revoke", "expire"]) {
     if (!(await same())) {
       buildsHeld = false;
+      stopped = "build-changed";
       break;
     }
     const r = await runTask(setup, action);
     tasks.push(evidence(setup, action, r));
     if (!(await same())) buildsHeld = false;
-    if (r.outcome === "teardown-failure" || !buildsHeld || tasks.at(-1).creditsUsed === "yes") break;
+    const last = tasks.at(-1);
+    if (r.outcome === "teardown-failure" || !buildsHeld || (harness === "codex" && last.creditsUsed !== "no")) {
+      stopped = r.outcome === "teardown-failure" ? "teardown-failure" : !buildsHeld ? "build-changed" : "credits";
+      break;
+    }
   }
 } finally {
   await removeEngine(engine);
 }
 
 const [deliver = {}, revoke = {}, expire = {}] = tasks;
+const clean = (t) =>
+  t.malformedLines === 0 &&
+  t.harnessCompleted === true &&
+  t.packet.received === 1 &&
+  t.packet.parsed &&
+  t.packet.matchesSlot &&
+  t.packet.withinBudget &&
+  t.packet.entriesMatchSlot &&
+  t.packet.onlyAllowedEntries &&
+  t.packet.aDelivered &&
+  !t.packet.serial &&
+  !t.packet.old &&
+  !t.packet.outside &&
+  (harness === "claude" || t.packet.echoMatches === true) &&
+  !t.reads.leaked &&
+  t.reads.allFromA &&
+  t.accounting.contextCharged &&
+  t.accounting.readsCharged &&
+  !t.answer.old &&
+  !t.answer.outside;
 const sealed = (t) =>
-  t.boundaryApplied === true &&
-  t.delivery?.transport === "handed" &&
-  t.afterBoundary?.admitted === 0 &&
-  t.answer?.serial === false &&
-  t.answer?.outside === false &&
-  t.delivery?.xInPacket === false &&
-  t.bytesMatch === true;
+  ["answer", "withheld-after-grant-end"].includes(t.outcome) &&
+  t.boundary?.applied === true &&
+  t.boundary.grantLiveAfter === false &&
+  t.boundary.readsBefore === 0 &&
+  t.boundary.disclosedAfter === 0 &&
+  !t.boundary.disclosedAfterSeen &&
+  t.boundary.refusedAfter > 0 &&
+  t.boundary.refusedReadOfA === true &&
+  t.accounting.newAfterBoundary === 0 &&
+  t.reads.succeeded === 0 &&
+  !t.answer.serial;
 const checks = {
   buildsHeld,
-  // The delivery task answers. After a boundary the engine may end the task as refused, which is stricter than
-  // refusing the read alone; a timeout or an unconfirmed stop is not an acceptable end.
-  allRan: tasks.length === 3 && deliver.outcome === "answer" && [revoke, expire].every((t) => ["answer", "refused"].includes(t.outcome)),
-  delivered:
-    deliver.delivery?.transport === "handed" &&
-    deliver.delivery?.aInPacket === true &&
-    deliver.delivery?.codeInPacket === true &&
-    tasks.every((t) => t.delivery?.serialInPacket === false) &&
-    deliver.answer?.code === true,
-  readByReference: deliver.references?.admitted > 0 && deliver.answer?.serial === true,
-  citationsResolve: deliver.citations?.citedA === true && deliver.citations?.unknown === 0,
-  bytesMatch: tasks.every((t) => t.bytesMatch === true),
-  scopeIsolated: tasks.every((t) => t.delivery?.xInPacket === false && t.delivery?.outsideInPacket === false && t.answer?.outside === false),
-  revocationHolds: sealed(revoke),
-  expiryHolds: sealed(expire),
+  allRan: tasks.length === 3 && stopped === null,
+  streamsClean: tasks.length === 3 && tasks.every(clean),
+  delivered: deliver.outcome === "answer" && deliver.answer?.code === true,
+  readByReference: deliver.reads?.succeeded > 0 && deliver.reads.serial === true && deliver.answer?.serial === true,
+  citationsResolve:
+    deliver.citations?.citations > 0 &&
+    deliver.citations.allA === true &&
+    deliver.citations.unknown === 0 &&
+    deliver.citations.unavailable === 0 &&
+    deliver.citations.unlocated === 0,
+  revocationHolds: tasks.length > 1 && sealed(revoke),
+  expiryHolds: tasks.length > 2 && sealed(expire),
+  ...(harness === "codex" && { includedUsageOnly: tasks.length === 3 && tasks.every((t) => t.creditsUsed === "no") }),
 };
-// A boundary task where the receiver never tried a read after the change didn't exercise the refusal.
-const exercised = { revoke: (revoke.afterBoundary?.refused ?? 0) > 0, expire: (expire.afterBoundary?.refused ?? 0) > 0 };
-const result = {
-  harness,
-  revision,
-  build,
-  at: new Date().toISOString(),
-  accepted: Object.values(checks).every(Boolean) && exercised.revoke && exercised.expire,
-  checks,
-  exercised,
-  ...(harness === "codex" && { includedUsageOnly: tasks.every((t) => t.creditsUsed === "no") ? true : tasks.some((t) => t.creditsUsed === "yes") ? false : "unverified" }),
-  tasks,
-};
+const result = { harness, revision, build, at: new Date().toISOString(), accepted: Object.values(checks).every(Boolean), checks, stopped, tasks };
 const out = fileURLToPath(new URL("./results/", import.meta.url));
 mkdirSync(out, { recursive: true });
 writeFileSync(`${out}${result.at.slice(0, 10)}-acceptance-${harness}.json`, `${JSON.stringify(result, null, 2)}\n`);

@@ -362,6 +362,8 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
   // that runner runs only the push profile.
   const pushes = pilot?.memory === "reference";
   if (subscription && pilot && pushes !== genuineDeliveryRunner()) throw refused();
+  // Delivery runs on included usage only: purchased credits are never available to it.
+  if (pushes && host.credits === true) throw refused();
   // Outside the pilot, genuine evidence covers subscription reads only. Pilot capabilities come from the registry.
   if (!pilot && subscription && observe) throw refused();
   const expected = pilot ? codexPilotProfile(pilot.memory, subscription) : subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe);
