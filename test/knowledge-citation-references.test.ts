@@ -55,7 +55,7 @@ function setup(t: TestContext, limits?: ReadLimits) {
     return id;
   };
   const remove = (item: string) => curation.change({ action: "delete", enrollment, id: randomUUID(), item, predecessor: item });
-  const authorize = (operations: ReadUnitGrant["operations"] = ["context", "reference"]) => {
+  const authorize = (operations: ReadUnitGrant["operations"] = ["context", "reference"], delivery: "tool" | "push" = "tool") => {
     const g: ReadUnitGrant = {
       unit: randomUUID(),
       enrollment,
@@ -66,7 +66,7 @@ function setup(t: TestContext, limits?: ReadLimits) {
       launchedAt: now,
       expiresAt: now + TASK_LIFETIME_MS,
       operations,
-      ...(operations.includes("context") && { context: { query: "generated rollout checklist", budget: 2048 } }),
+      ...(operations.includes("context") && { context: { query: "generated rollout checklist", budget: 2048, delivery } }),
     };
     store.grant(g);
     return g;
@@ -211,7 +211,7 @@ test("reads by reference need the reference operation, which needs a context pac
 test("refused attempts record their initiator and whether the grant was live; a release records its initiator", (t) => {
   const f = setup(t);
   f.submit("Generated rollout checklist.");
-  const g = f.authorize();
+  const g = f.authorize(["context", "reference"], "push");
   const pushKey = randomUUID();
   assert.ok(f.store.context(g, pushKey, live, "adapter"));
   const denied = randomUUID();

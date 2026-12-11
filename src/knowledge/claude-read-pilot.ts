@@ -163,7 +163,8 @@ export class ClaudeReadPilot {
         (!context ||
           typeof context !== "object" ||
           typeof (context as { query?: unknown }).query !== "string" ||
-          ((context as { budget?: unknown }).budget !== undefined && !Number.isSafeInteger((context as { budget?: unknown }).budget)))) ||
+          ((context as { budget?: unknown }).budget !== undefined && !Number.isSafeInteger((context as { budget?: unknown }).budget)) ||
+          ![undefined, "tool", "push"].includes((context as { delivery?: unknown }).delivery as string))) ||
       typeof observe !== "boolean" ||
       (observe && !this.observations) ||
       this.closing ||
@@ -190,6 +191,7 @@ export class ClaudeReadPilot {
       !project.available
     )
       throw unavailable();
+    const push = (context as { delivery?: string } | undefined)?.delivery === "push";
     const unit = randomUUID();
     const launchedAt = Date.now();
     const expiresAt = launchedAt + this.taskMs;
@@ -215,7 +217,8 @@ export class ClaudeReadPilot {
         audience: PILOT_AUDIENCE,
         profile: this.profile,
         workspace: project.root,
-        prompt: delivers ? `${CONTEXT_FIRST}\n\n${prompt}` : prompt,
+        // Only an agent that pulls its packet is told to call for it; a pushed packet arrives in the first turn.
+        prompt: delivers && push !== true ? `${CONTEXT_FIRST}\n\n${prompt}` : prompt,
         signal: abort.signal,
         expiresAt,
         failing: () => {
@@ -242,7 +245,11 @@ export class ClaudeReadPilot {
             // The owner chooses once per task whether this unit may file unverified observations.
             operations: this.operations ?? (observe ? ["search", "read", "propose"] : ["search", "read"]),
             ...(delivers && {
-              context: { query: (context as { query: string }).query, budget: (context as { budget?: number }).budget ?? CONTEXT_DEFAULT_BUDGET },
+              context: {
+                query: (context as { query: string }).query,
+                budget: (context as { budget?: number }).budget ?? CONTEXT_DEFAULT_BUDGET,
+                delivery: push ? "push" : "tool",
+              },
             }),
             launchedAt,
             expiresAt,

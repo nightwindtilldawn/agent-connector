@@ -5,7 +5,7 @@ import { AuditLog } from "../messaging/audit.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { projectEvidence } from "./pinned-source.ts";
 import { createReadMeter, DEFAULT_READ_LIMITS, type ReadLimits, TASK_LIFETIME_MS } from "./read-budget.ts";
-import { toolResultText } from "../tool-text.ts";
+import { type ContextDelivery, contextText } from "../tool-text.ts";
 
 type Operation = "search" | "read" | "propose" | "context" | "reference";
 const operationNames: readonly Operation[] = ["search", "read", "propose", "context", "reference"];
@@ -26,8 +26,9 @@ export interface ReadUnitGrant extends ReadObservation {
   /**
    * Post-admission delivery (docs/post-admission-delivery.md): the selection query the owner fixed at launch and the
    * packet's byte budget. Present exactly when `operations` includes "context". The agent never chooses either.
+   * `delivery` (default "tool") says how the packet reaches the model, so the budget covers exactly that text.
    */
-  context?: { query: string; budget: number };
+  context?: { query: string; budget: number; delivery?: ContextDelivery };
 }
 
 /**
@@ -329,12 +330,18 @@ export class ClaudeTaskReads {
           contextTerms(input.context.query).length === 0 ||
           !Number.isSafeInteger(input.context.budget) ||
           input.context.budget < CONTEXT_LIMITS.minBudget ||
-          input.context.budget > CONTEXT_LIMITS.maxBudget))
+          input.context.budget > CONTEXT_LIMITS.maxBudget ||
+          (input.context.delivery !== undefined && input.context.delivery !== "tool" && input.context.delivery !== "push") ||
+          // The budget must hold at least the empty packet as that delivery sends it.
+          Buffer.byteLength(contextText({ authorizedEnrollment: input.enrollment, entries: [] }, input.context.delivery ?? "tool"), "utf8") >
+            input.context.budget))
     )
       throw unavailable();
     const grant = {
       ...input,
-      ...(input.context && { context: Object.freeze({ query: input.context.query, budget: input.context.budget }) }),
+      ...(input.context && {
+        context: Object.freeze({ query: input.context.query, budget: input.context.budget, delivery: input.context.delivery ?? "tool" }),
+      }),
       operations: [...new Set(input.operations)],
       expiresAt: Math.min(input.expiresAt, input.launchedAt + TASK_LIFETIME_MS),
     };
@@ -368,6 +375,11 @@ export class ClaudeTaskReads {
       if (changed.changes) this.ownerAudit("revoke", unit);
     });
     this.units.delete(unit);
+  }
+  /** Whether the unit's grant is live and unrevoked now: for an adapter about to send what the store released. */
+  unitLive(unit: string): boolean {
+    const g = this.units.get(unit);
+    return !!g && this.valid(g);
   }
   private valid(g: ReadUnitGrant) {
     if (this.clock() >= g.expiresAt) {
@@ -422,7 +434,7 @@ export class ClaudeTaskReads {
       args,
       result,
       () => current() === true && isDeepStrictEqual(result, select(g)) && this.valid(g),
-      context && { ...context, grantLive: () => this.valid(g) },
+      context && { ...context, text: contextText(result, g.context?.delivery ?? "tool"), grantLive: () => this.valid(g) },
     );
     return permitted ? result : null;
   }
@@ -480,15 +492,27 @@ export class ClaudeTaskReads {
       recorded = true;
       this.contextAttemptRecord(caller, requestId, position, "refused", initiator, grantLive);
     };
-    const result = g?.context
-      ? this.disclose(caller, "context", requestId, [g.context.query, String(g.context.budget)], (grant) => this.selectContext(grant), current, {
-          position,
-          initiator,
-          refused,
-        })
-      : (this.deny("context", caller), null);
+    // A tool delivery is released only to the agent's call, a push only to its adapter: the debit measures the text
+    // that delivery sends.
+    const result =
+      g?.context && (g.context.delivery === "push") === (initiator === "adapter")
+        ? this.disclose(
+            caller,
+            "context",
+            requestId,
+            [g.context.query, String(g.context.budget), g.context.delivery ?? "tool"],
+            (grant) => this.selectContext(grant),
+            current,
+            { position, initiator, refused },
+          )
+        : (this.deny("context", caller), null);
     if (result === null && !recorded) refused(!!g && this.valid(g));
     return result;
+  }
+
+  /** How a unit's packet reaches the model, as fixed in its grant; null without a context grant. */
+  contextDelivery(unit: string): ContextDelivery | null {
+    return this.units.get(unit)?.context?.delivery ?? null;
   }
 
   /** A context call the tool boundary rejected for its arguments (the tool takes none): counted, never released. */
@@ -595,7 +619,7 @@ export class ClaudeTaskReads {
    * budget. A quote that doesn't fit whole is cut, if enough of it fits, and marked truncated.
    */
   private selectContext(g: ReadUnitGrant): { authorizedEnrollment: string; entries: ContextEntry[] } {
-    const { query, budget } = g.context!;
+    const { query, budget, delivery = "tool" } = g.context!;
     const terms = contextTerms(query);
     const rows = this.db
       .prepare(`SELECT r.item AS source,r.id AS revision,r.digest,r.body,r.observed_at AS observedAt ${this.visible} ORDER BY r.rowid DESC LIMIT ?`)
@@ -608,8 +632,8 @@ export class ClaudeTaskReads {
       .filter((r) => r.score > 0)
       .sort((a, b) => b.score - a.score || a.recency - b.recency);
     const packet = { authorizedEnrollment: g.enrollment, entries: [] as ContextEntry[] };
-    // The exact text the model receives, as the relay formats it.
-    const size = () => Buffer.byteLength(toolResultText(packet), "utf8");
+    // The exact text the model receives: the relay's tool text, or the pushed frame and packet.
+    const size = () => Buffer.byteLength(contextText(packet, delivery), "utf8");
     for (const { row } of ranked) {
       if (packet.entries.length >= CONTEXT_LIMITS.entries) break;
       const entry: ContextEntry = {

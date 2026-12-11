@@ -59,12 +59,13 @@ export function createReadMeter(
       stillAuthorized?: () => boolean,
       /**
        * Context only: the call's position among the unit's tool calls, recorded with its slot; whether the agent called
-       * for the packet or its adapter released it for a push; and how to record a refusal decided here, with the
-       * grant's state at that decision.
+       * for the packet or its adapter released it for a push; the exact text the model receives; and how to record a
+       * refusal decided here, with the grant's state at that decision.
        */
       context?: {
         position: number | null;
         initiator: "agent" | "adapter";
+        text: string;
         refused: (grantLive: boolean) => void;
         grantLive: () => boolean;
       },
@@ -75,12 +76,15 @@ export function createReadMeter(
         ![scope.unit, scope.enrollment, scope.collection, scope.audience, requestId].every(uuid) ||
         !scope.project ||
         (operation !== "read" && operation !== "search" && operation !== "context" && operation !== "reference") ||
-        (operation === "context" && table !== "knowledge_read_debits")
+        (operation === "context" && (table !== "knowledge_read_debits" || context === undefined))
       )
         return false;
       const payload = JSON.stringify(result);
       // A context packet, and a read by reference, are counted as the exact text the model receives; others as before.
-      const bytes = Buffer.byteLength(operation === "context" || operation === "reference" ? toolResultText(result) : payload, "utf8");
+      const bytes = Buffer.byteLength(
+        operation === "context" ? (context as { text: string }).text : operation === "reference" ? toolResultText(result) : payload,
+        "utf8",
+      );
       // The public envelope includes its authorized enrollment in bytes. Count the actual hits, or packet entries, as items.
       // Own properties only: an array result has an inherited `entries` method.
       const hits =

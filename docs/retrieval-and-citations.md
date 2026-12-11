@@ -5,7 +5,7 @@
 | Part | Implementation | Independent review | Runtime acceptance |
 |---|---|---|---|
 | Citation references, the released mapping, reads by reference, attempt facts, citation check, the Claude reference profile | Built on `claude/retrieval-citations`, with tests | Not yet | None |
-| Codex push | Not started | — | — |
+| Codex push | Built on `claude/codex-push`, with tests and a generated app-server arm | Not yet | None; the generated loopback arm passed on the pinned Codex build |
 | FTS5 selector and the held-out fixture | Fixture commissioned from an independent Codex session | — | — |
 | R1 runner and measurement | Not started | — | — |
  This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
@@ -92,7 +92,8 @@ Fixed before any selector is chosen, because references, statuses and the frame 
 - **Transport stage.** The exact released attempt is recorded **handed** when the launcher accepts the correlated `turn/start` reply. A lost or malformed reply, or the server exiting first, leaves it **unknown**. An ambiguously started turn is never retried.
 - **The attempt record** keeps whether the boundary accepted the call and whether the grant was live and unrevoked at a refusal, so R1's rows can be applied from records alone.
 - **R1's delivery table, unchanged, applied in order:** no offer is row 1; released with an unknown stage is row 2; handed with or without entries is row 3 or 4; an offer with no attempt is row 5, including when the adapter stopped before its push; row 6 needs an accepted attempt refused under a live, unrevoked grant with no release. Rows 7 and 8 keep their own predicates; row 8 is for records that can't establish an earlier row. Nothing is manufactured, and ambiguous evidence is never promoted to a rerunnable fault. The classifier has fixtures for each row, including the adapter-crash case.
-- **Verified on the pinned generated loopback:** the actual `turn/start` input is checked against the measured packet.
+- **Verified on the pinned generated loopback:** the actual `turn/start` input is checked against the measured packet. The `push` arm of `experiments/codex-qualification/app-server-check.mjs` does this with the registered Codex build. That is a generated qualification, not runtime acceptance.
+- **Delivery is fixed in the grant.** `context.delivery` is `tool` or `push`. The store releases a tool delivery only to the agent's call and a push only to the adapter, so the debit always measures the text that delivery sends. The fixed frame is `PUSHED_CONTEXT_FRAME` in `src/tool-text.ts`.
 
 ## 5. Retrieval: a selector registry
 

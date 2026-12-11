@@ -13,6 +13,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Context pushed to Codex, on generated data.** For a Codex task, the engine now releases the context packet after
+  the task's grant is live and sends it in the first turn, framed as evidence rather than instructions and kept apart
+  from the owner's prompt. The packet's budget covers the frame. The agent then reads further only through the
+  packet's references. This gives Codex the same delivery as Claude for the R1 experiment; it runs only against the
+  generated loopback model. [Retrieval and citations](docs/retrieval-and-citations.md#4-codex-delivery-a-genuine-push)
+
 - **Citation references, on generated data.** Each context packet entry now carries a reference such as
   `ctx-<unit>.2`, which names the task unit and the entry's position. A new `memory_read_reference` tool reads the full
   source behind a reference from the unit's own delivered packet, and nothing else, while the source is still
