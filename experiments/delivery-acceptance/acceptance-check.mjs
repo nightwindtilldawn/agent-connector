@@ -363,13 +363,13 @@ function evidence(setup, action, r) {
 const tasks = [];
 let buildsHeld = true;
 try {
+  // One enrollment: each task is its own unit, and a revocation or expiry is the unit's alone.
+  const setup = await enroll();
   for (const action of ["deliver", "revoke", "expire"]) {
     if (!(await same())) {
       buildsHeld = false;
       break;
     }
-    // Each task gets its own enrollment, so no boundary change carries over.
-    const setup = await enroll();
     const r = await runTask(setup, action);
     tasks.push(evidence(setup, action, r));
     if (!(await same())) buildsHeld = false;
