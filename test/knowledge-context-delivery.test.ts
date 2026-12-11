@@ -108,10 +108,11 @@ test("the whole serialized packet stays within its budget; a quote that doesn't 
   const f = setup(t);
   f.submit(`Generated rollout checklist: ${"a step with “quotes” and \\ escapes. ".repeat(40)}`);
   f.submit(`Generated rollout checklist two: ${"b ".repeat(400)}`);
-  const g = f.authorize({ query: "generated rollout checklist", budget: 512 });
+  // References, status and offsets take bytes too, so this budget leaves room for one cut quote.
+  const g = f.authorize({ query: "generated rollout checklist", budget: 640 });
   const packet = f.store.context(g, randomUUID(), live)!;
   // The budget covers the exact MCP text the relay gives the model, indentation and escaping included.
-  assert.ok(Buffer.byteLength(toolResultText(packet), "utf8") <= 512);
+  assert.ok(Buffer.byteLength(toolResultText(packet), "utf8") <= 640);
   assert.equal(f.store.contextRecords(g.unit).slot?.bytes, Buffer.byteLength(toolResultText(packet), "utf8"));
   assert.equal(packet.entries.length, 1);
   assert.equal(packet.entries[0].truncated, true);

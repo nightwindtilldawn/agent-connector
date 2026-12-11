@@ -329,7 +329,8 @@ test("case-file tools need the pilot capability on a genuine recipient; a genera
 
 test("pilot profiles name every tool and the recipient, and the pilot launcher refuses anything outside its scope", () => {
   const profiles = Object.values(nativePilotTools).flatMap((t) => [claudePilotProfile(t, "subscription"), claudePilotProfile(t, "loopback")]);
-  assert.equal(new Set(profiles).size, 8);
+  // Every tool set and recipient is its own profile.
+  assert.equal(new Set(profiles).size, Object.keys(nativePilotTools).length * 2);
   const host = { root: tmpdir(), dataDir: tmpdir(), profile: profiles[0], admission: {} as never, deadlineMs: 60_000 };
   const loopback = { modelUrl: "http://127.0.0.1:4555", modelToken: "t".repeat(32) };
   assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: [...nativePilotTools.none], loopback }), /unavailable/);

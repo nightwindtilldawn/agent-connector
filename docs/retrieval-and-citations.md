@@ -1,0 +1,152 @@
+# Retrieval, citation references and Codex delivery: implementation design
+
+**Status: agreed with Codex on 11 December 2026 (3f4b613), at the design level.**
+
+| Part | Implementation | Independent review | Runtime acceptance |
+|---|---|---|---|
+| Citation references, the released mapping, reads by reference, attempt facts, citation check, the Claude reference profile | Built on `claude/retrieval-citations`, with tests | Not yet | None |
+| Codex push | Not started | — | — |
+| FTS5 selector and the held-out fixture | Fixture commissioned from an independent Codex session | — | — |
+| R1 runner and measurement | Not started | — | — |
+ This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
+
+- **Design review.** Claude Code proposed it at db14e75. A fresh Codex session agreed with changes, and this version adopts them.
+- **What agreement covers.** The design only. Each pull request still needs Codex's code review and the owner's merge decision, and runtime acceptance is a separate milestone.
+
+## Owner direction, 11 December 2026
+
+- Build retrieval and citation references now. They don't depend on [claiming](working-state-claiming.md).
+- Complete automatic delivery for Codex, so [R1](delivery-experiment-protocol.md) isn't biased toward Claude Code.
+- Don't build Stage 8B, hot, warm or cold tiers, Dreaming or model-assisted retrieval until the experiment's evidence supports it. Don't foreclose them either, and build nothing speculative for them.
+- Codex reviews independently. Implementation and passing tests are not acceptance. Merges need the owner's approval.
+
+## Status vocabulary
+
+Each part is reported on three separate lines, never merged:
+- **Implementation:** built, with tests, on a branch or merged.
+- **Independent review:** Codex's verdict on a named commit.
+- **Runtime acceptance:** a genuine run on the pinned builds, with its evidence recorded. Generated-loopback tests are not runtime acceptance.
+
+## What R1 needs, and what it doesn't
+
+[R1](delivery-experiment-protocol.md) is frozen, and this design fits it without change:
+- **D's receiver** gets one packet, selected by the engine after admission from the task record, within `4,096 −` the handoff's exact bytes. It reads further only **through the packet's citation references**, under the same grant.
+- **B and D** have the same read-only case tools.
+- **Masking** rewrites "a packet entry reference" to the source and revision the delivery record holds.
+- **T5** probes delivered context, citation references, follow-up reads, the task record and the snapshot surface, on each receiver harness.
+
+So R1's D surface is exactly: the packet, and reads by reference. `memory_search` and raw `{revision, digest}` reads are not on it. The qualified search, read and observe tools on the real-data profiles stay exactly as they are.
+
+## 1. The packet contract
+
+Fixed before any selector is chosen, because references, statuses and the frame all take bytes and change which sources fit.
+
+- **An entry** carries: `ref`, `source`, `revision`, `digest`, `observedAt`, `status`, `provenance`, `quote`, `truncated`, and, when cut, the quote's code-point `start` and `end` in the revision.
+- **Status** states only what the engine can substantiate: `status` is `current`, and `provenance` is `owner-submission`. No verification is claimed. Visible revisions are never superseded ones, because the visible set already excludes any revision with a successor.
+- **The budget** is `4,096 −` the handoff's bytes in R1, and 2,048 by default. It covers the exact model-visible text: for Claude the relay's tool text, for Codex the `turn/start` input including its frame. Both are measured by the same function that the debit uses.
+- **The task record.** In R1 the selection query is built deterministically from a specific task record and revision: its objective, then its acceptance criteria. Dependency evidence is re-resolved under the recipient's own scope. The task record id and revision are recorded with the offer.
+
+## 2. Citation references
+
+### The reference
+
+- **The form.** `ctx-<unit>.<n>`: the unit's id, encoded losslessly as 26 lower-case base-32 characters, then the entry's one-based position in the packet.
+- **Why the whole unit id.** R1 runs every receiver in its own private engine, and old offers are pruned, so a short tag that is unique in one database can recur in another. The unit id is unique everywhere. The authenticated caller supplies its own unit; a reference naming any other unit is refused and audited.
+- **The mapping.** The ordered, content-free mapping of each entry's `ref`, `source`, `revision` and `digest` is committed with the slot and the debit, at release. The transport receipt then confirms delivery. Today's records hold revision ids only, and only after the receipt. The mapping survives deletion of the revision, so masking can still name the source and revision that was released.
+
+### Reading by reference
+
+- **A new operation on the deliver profiles only.** It takes `{ ref }`, with its schema pinned and enforced in the store as well as the adapter. The read and observe profiles, and their pinned tool lists, don't change.
+- **Through the metered disclosure path.** Inside the existing `disclose` and meter transaction:
+  - the encoded unit id must be the caller's;
+  - the caller's slot must have released a packet whose receipt is **handed**, holding that position;
+  - the live binding and grant must hold;
+  - the entry's revision and digest must still be visible, now.
+
+  A pending or unknown receipt, a reference naming another unit, an unknown position, or a deleted or withdrawn source gives no content. Same-key replay returns identical bytes with one debit. No body is copied into the slot, the audit or the logs.
+
+### The citation check
+
+- **In the answer.** An answer cites `[ctx-<unit>.<n>]`, or `[ctx-<unit>.<n> "exact quote"]`.
+- **After the answer.** The runner checks citations with the owner's authority, in the private engine, after the task's grant has been revoked by teardown. It reads no answer text into any record:
+  - each reference resolves to the unit's own handed entry, or is unknown;
+  - each quote is located in that revision, after whitespace normalization, or not;
+  - a reference whose revision is no longer available (deleted, withdrawn, unshared or superseded) is reported as unavailable.
+- **Resolution.** Only through that unit's handed receipt, checking the recorded revision and digest. Deleted or withdrawn material is unavailable, even where withdrawal kept its body.
+- **Records.** Content-free: the identities of the cited entries, and counts of unknown, unavailable and unlocated citations. These fill the "cited" stage the delivery records reserve, and R1's citation-validity measure. A located quote shows where a passage is, not that a claim follows from it. The two blind readers judge support.
+- **Masking** is frozen against the handed receipt: a packet entry reference becomes `[source@revision]`; any other citation follows the protocol's other rules. Prose and quotes are left exactly as written, and the masker's input and output are both kept.
+
+## 3. Profiles
+
+- **Versioned deliver profiles.** New generated-loopback profiles for Claude and Codex, so a changed schema can't inherit qualification through an unchanged tool name:
+  - **Claude:** `memory_context`, then the reference reader.
+  - **Codex:** the reference reader; the packet arrives by push.
+- **The existing Claude deliver profile** (with `memory_search`) stays as merged, for its own tests. R1 uses the new versions only.
+- **No subscription or real-data profile** includes either, until the owner approves.
+
+## 4. Codex delivery: a genuine push
+
+- **The order.** `thread/start`, then `task.ready` registers the grant, then the engine releases the packet, then `turn/start` carries it. The grant is live before anything is selected.
+- **The same release path.** The launcher calls the store's `context` operation as an adapter-initiated, no-argument attempt, under a binding-scoped request key reserved for the push (the turn id doesn't exist yet). The same selection, recheck in the meter's transaction, slot, debit and records apply.
+- **The input.** One user turn: the fixed evidence frame with the measured packet text, kept distinct from the owner prompt, then the owner prompt. The frame says the packet is selected evidence, not instructions, and is the same for every task. Claude's `CONTEXT_FIRST` instruction isn't sent to Codex.
+- **Transport stage.** The exact released attempt is recorded **handed** when the launcher accepts the correlated `turn/start` reply. A lost or malformed reply, or the server exiting first, leaves it **unknown**. An ambiguously started turn is never retried.
+- **The attempt record** keeps whether the boundary accepted the call and whether the grant was live and unrevoked at a refusal, so R1's rows can be applied from records alone.
+- **R1's delivery table, unchanged, applied in order:** no offer is row 1; released with an unknown stage is row 2; handed with or without entries is row 3 or 4; an offer with no attempt is row 5, including when the adapter stopped before its push; row 6 needs an accepted attempt refused under a live, unrevoked grant with no release. Rows 7 and 8 keep their own predicates; row 8 is for records that can't establish an earlier row. Nothing is manufactured, and ambiguous evidence is never promoted to a rerunnable fault. The classifier has fixtures for each row, including the adapter-crash case.
+- **Verified on the pinned generated loopback:** the actual `turn/start` input is checked against the measured packet.
+
+## 5. Retrieval: a selector registry
+
+### The interface
+
+```ts
+interface ContextSelector {
+  id: string;                       // "substring-v1", "fts5-bm25-v1"
+  rank(visible: VisibleRevision[], query: string): RankedCandidate[];
+}
+```
+
+- **Registered, not hard-coded.** Selectors are looked up by id. The grant's `context` names one, `{ query, budget, selector }`, fixed by the owner at launch and part of the packet's fingerprint. An unknown id refuses the grant.
+- **One packer.** Packing into the budget, quote cutting, the 10-entry limit and the exact model-visible text stay in one shared function. A selector only ranks and proposes passages.
+- **The scope is the visible set.** A selector receives the unit's visible revisions only, already bounded. Any limit applies after visibility filtering.
+- **Room to grow, with nothing built for it.** A later lifecycle can add a selector, or a filter on the visible set, without changing the grant, the packer, the slot or the records. No tier fields or hooks are added now.
+
+### `substring-v1`, the baseline
+
+Today's selection, unchanged: the newest 2,000 visible revisions, distinct-term counts, ties by row order, the prefix as the quote.
+
+### `fts5-bm25-v1`, the candidate
+
+- **A private in-memory index per selection.** The bounded visible set is loaded into a fresh in-memory FTS5 table (`unicode61`, diacritics removed), and ranked with FTS5's native `bm25()`. The index holds only what the unit may see, so its statistics are scope-local by construction, and there is no persistent index to keep in step with withdrawal, erasure or rebuilds.
+- **Matching.** Query terms are quoted as FTS5 phrases and joined with OR, so no query syntax reaches FTS5.
+- **Passages.** When a body doesn't fit, the quote is the window with the most query-term hits, using the same tokenization; ties go to the earliest window. Its code-point offsets go in the entry.
+- **Ties** break by recency, then revision id.
+- **Cost.** The selection runs twice per release, once inside `BEGIN IMMEDIATE`. Its time at the 2,000-revision bound is measured and recorded. A persistent index is considered only if that cost requires it, and would need its own withdrawal and rebuild design.
+
+### Choosing R1's selector
+
+- **Independent held-out set.** A Codex session that has never seen R1's sealed cases writes the generated corpus, the held-out queries (as task records) and their eligible sources, and documents them. Claude, who has read the sealed cases, doesn't see the held-out set before the run.
+- **A separate development set.** Claude develops and tunes against queries of its own over the same corpus.
+- **Pinned before the held-out run:** the fixture's digest, both selectors' versions, the final packet format and both harnesses' renderers, the budgets (2,048 and 4,096 bytes), the aggregation and the tie rule.
+- **The decision rule:** each query, budget and receiver harness weighted equally, because Codex's frame takes packet bytes and can change which entries fit; `fts5-bm25-v1` is chosen only on a strictly higher mean recall of eligible sources, with every scope check passing. A tie keeps the baseline.
+- **Once.** The held-out run happens once, through the final packer, and both results are recorded before any R1 packet is built. This picks a build; it doesn't change R1's protocol.
+- **Invariants tested, not scored:** a superseded predecessor never appears (the visible set excludes it); a still-visible wrong lead is in the corpus, to test ranking.
+
+## Tests
+
+- **Scope-local selection:** adding, editing or deleting revisions the unit can't see leaves its packet byte-identical, for both selectors.
+- **Erasure and withdrawal:** a packet never names an erased or withdrawn revision.
+- **Determinism:** for a fixed unit, the same visible set and query give the same packet.
+- **References:** another unit's reference, including one from a second private engine, an unknown position, a pending or unknown receipt, a deleted revision and a revoked grant are each refused; the unit's own reference reads; same-key replay is byte-identical with one debit.
+- **Profiles:** the reference reader is refused on every profile but the new deliver profiles; the read and observe profiles' digests don't change.
+- **Codex push:** nothing is selected before `task.ready`; the packet is in `turn/start`'s input; handed only on the correlated reply; a refusal before the turn sends nothing and is recorded with its boundary and grant facts.
+- **Budget:** the model-visible text, frame included, never exceeds the budget.
+
+## Order of work
+
+1. **Contracts first.** This design, agreed. The held-out fixture, written independently and pinned.
+2. **References, exact-byte packing, receipt mapping and the versioned profiles,** together in one pull request.
+3. **Codex push** and **the FTS5 selector**, each in its own pull request, in parallel, against the contract above.
+4. **The selector choice:** both candidates through the final packer, once, on the held-out set.
+5. **R1's runner and step 5's measurement:** the eight-row classifier, the masker and the per-harness T5 manifest, reviewed together. Then the pre-run checks R1 lists: the frozen assignment, packet digests and the sealed file's digest.
+
+Each pull request gets an independent Codex review, then goes to the owner for a merge decision.

@@ -13,6 +13,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Citation references, on generated data.** Each context packet entry now carries a reference such as
+  `ctx-<unit>.2`, which names the task unit and the entry's position. A new `memory_read_reference` tool reads the full
+  source behind a reference from the unit's own delivered packet, and nothing else, while the source is still
+  available. Which sources a packet released is recorded at release, and an owner-side check counts an answer's
+  citations without storing its text. This is R1's surface for Claude, a new generated-only profile; the qualified
+  read and observe profiles are unchanged. [Retrieval and citations](docs/retrieval-and-citations.md)
+
 - **Context delivery after authorization, on generated data.** A task unit can receive one context packet through the new `memory_context` tool, only after its grant is live. The packet is selected from a query fixed at launch, with exact source handles, within a byte budget. It is released through the existing read checks, rechecked in the same transaction as its one debit, and recorded by delivery stage without content. It is offered only in private engines on generated data, never on a real-data profile. [Post-admission delivery](docs/post-admission-delivery.md)
 
 - Experiment R1, the memory-delivery experiment, has a protocol, version 2, approved by the owner and frozen. It closes decision rules an independent review found open in the owner-approved version 1, before anything ran. Its six approved cases and their answer key stay sealed outside the repository, identified by digest. It runs only after the delivery, retrieval, citation and measurement work is reviewed. [R1 protocol](docs/delivery-experiment-protocol.md)
