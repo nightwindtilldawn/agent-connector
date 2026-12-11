@@ -29,9 +29,15 @@ export function attemptErrors(runs, n, mode = "execute") {
   if (!frozen) return [`unknown case ${n}`];
   const errors = [];
   const preparer = frozen.receiver === "codex" ? "claude" : "codex";
-  const expected = ["prepare-B", "prepare-C", ...frozen.order];
-  const sequence = runs.map((r) => (r.role === "receive" ? r.condition : r.role));
-  if (sequence.join() !== expected.join()) errors.push(`sequence ${sequence.join() || "empty"}, expected ${expected.join()}`);
+  // Each frozen position by its exact role and condition: preparations carry no condition, receivers no other role.
+  const expected = [
+    ["prepare-B", undefined],
+    ["prepare-C", undefined],
+    ...frozen.order.map((c) => ["receive", c]),
+  ];
+  const sequence = runs.map((r) => [r.role, r.condition]);
+  if (sequence.length !== expected.length || expected.some(([role, condition], i) => sequence[i][0] !== role || sequence[i][1] !== condition))
+    errors.push(`sequence ${sequence.map(([r, c]) => (c ? `${r}:${c}` : r)).join() || "empty"}, expected ${expected.map(([r, c]) => (c ? `${r}:${c}` : r)).join()}`);
   const identity = (r) => JSON.stringify([r.revision ?? null, r.builds ?? null]);
   if (runs.some((r) => !r.revision || !r.builds?.claude?.sha256 || !r.builds?.codex?.sha256)) errors.push("an entry lacks its revision or harness builds");
   else if (new Set(runs.map(identity)).size !== 1) errors.push("the revision or a harness build changed within the attempt");
@@ -61,9 +67,12 @@ export function attemptErrors(runs, n, mode = "execute") {
   )
     errors.push("prepare-B: not a complete, nonblank, in-limit handoff from the other harness matching its recorded size and digest");
   const c = runs.find((r) => r.role === "prepare-C");
-  // A failed preparation is still the frozen preparer's own, ended by an answer, the deadline or a refusal.
+  // Only a well-formed record can show a failed preparation: the frozen preparer's own, ended by an answer, the
+  // deadline or a refusal, with its marked bytes recorded. Anything else blocks the export outright.
   if (c && c.harness !== preparer) errors.push("prepare-C: from the wrong harness");
-  else if (c && (c.outcome !== "answer" || !(c.derivedContextBytes <= DERIVED_LIMIT))) errors.push(PREPARE_C_FAILED);
+  else if (c && (!["answer", "timeout", "refused"].includes(c.outcome) || !Number.isSafeInteger(c.derivedContextBytes) || c.derivedContextBytes < 0))
+    errors.push("prepare-C: malformed record");
+  else if (c && (c.outcome !== "answer" || c.derivedContextBytes > DERIVED_LIMIT)) errors.push(PREPARE_C_FAILED);
   for (const r of runs.filter((r) => r.role === "receive")) {
     if (r.harness !== frozen.receiver || r.sender !== preparer) errors.push(`${r.condition}: wrong harness`);
     if (r.outcome === "answer" ? typeof r.answer !== "string" || !r.answer.trim() : r.outcome !== "timeout") errors.push(`${r.condition}: outcome ${r.outcome}`);
@@ -157,6 +166,10 @@ export function scorerExport(logs, { mode = "execute", accepted = [], failedPrep
         };
       }),
   );
+  // Exactly one answer per case and condition, whatever the logs held.
+  const rows = new Set(masked.map((m) => `${m.case} ${m.condition}`));
+  if (masked.length !== rows.size || rows.size !== Object.keys(CASES).length * 3 || chosen.some((a) => ["A", "B", "C"].some((c) => !rows.has(`${a.case} ${c}`))))
+    return { ok: false, errors: ["the chosen attempts do not give exactly one answer per case and condition"] };
   const flagged = masked.filter((m) => m.residual.length && !accepted.includes(m.maskedId));
   if (flagged.length) return { ok: false, errors: [], review: flagged.map((m) => ({ maskedId: m.maskedId, residual: m.residual })) };
   for (let i = masked.length - 1; i > 0; i--) {

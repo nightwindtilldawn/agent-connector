@@ -141,6 +141,25 @@ test("the scorer's file needs exactly one valid attempt for every case and holds
     scorerExport([...logs.slice(1), { log: "first", runs: wrongHarness }], { failedPreparations: [{ log: "first", case: 1 }] as never[] }).ok,
     false,
   );
+  // Malformed or incomplete preparation evidence is never waivable.
+  for (const [label, change] of [
+    ["missing outcome", (r: Entry[]) => Object.assign(r[1], { outcome: undefined, derivedContextBytes: 0 })],
+    ["unknown outcome", (r: Entry[]) => Object.assign(r[1], { outcome: "interrupted", derivedContextBytes: 0 })],
+    ["answer without bytes", (r: Entry[]) => delete r[1].derivedContextBytes],
+  ] as const) {
+    const runs = attempt(1, change);
+    assert.equal(scorerExport([...logs.slice(1), { log: "first", runs }], { failedPreparations: [{ log: "first", case: 1 }] as never[] }).ok, false, label);
+  }
+  // A receiver row relabelled with its condition as its role fails the sequence, and the export never drops a row.
+  const relabelled = attempt(1, (r) => {
+    Object.assign(r[1], { outcome: "timeout", derivedContextBytes: 0 });
+    Object.assign(receive(r, "C"), { role: "C" });
+  });
+  assert.notDeepEqual(attemptErrors(relabelled, 1), []);
+  assert.equal(scorerExport([...logs.slice(1), { log: "first", runs: relabelled }], { failedPreparations: [{ log: "first", case: 1 }] as never[] }).ok, false);
+  const rows = (declared.mapping ?? []).map((m: Entry) => `${m.case} ${m.condition}`);
+  assert.equal(rows.length, 12);
+  assert.equal(new Set(rows).size, 12);
   // A declaration naming an attempt that isn't the one used blocks the export.
   assert.equal(scorerExport([...withFailed, { log: "valid", runs: attempt(1) }], { failedPreparations: [{ log: "first", case: 1 }] as never[] }).ok, false);
   // The declaration must name a real attempt whose preparation actually failed.
@@ -422,4 +441,40 @@ test("an unscored preparation diagnosis keeps only content-free facts and stops 
   assert.equal(endsRun(unsaved.error, { diagnose: true }), true);
   assert.equal(endsRun(unsaved.error), false);
   assert.equal(endsRun(new PilotStopped("stop")), true);
+});
+
+test("mask-answers refuses a pair option without its value", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "ac-mask-cli-"));
+  const logs = [1, 2, 3, 4].map((n) => {
+    const file = join(dir, `log-${n}.jsonl`);
+    writeFileSync(
+      file,
+      `${attempt(n)
+        .map((r) => JSON.stringify(r))
+        .join("\n")}\n`,
+    );
+    return file;
+  });
+  const script = new URL("../experiments/handoff-pilot/mask-answers.mjs", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+  const run = (...extra: string[]) => execFileSync(process.execPath, [script, "--out", join(dir, "out"), ...logs, ...extra], { stdio: "pipe" });
+  for (const extra of [
+    ["--failed-preparation"],
+    ["--failed-preparation", "--accept"],
+    ["--failed-preparation", "=1"],
+    ["--failed-preparation", `${logs[0]}=`],
+    ["--failed-preparation", `${logs[0]}=9`],
+    ["--failed-preparation", "other.jsonl=1"],
+    ["--label"],
+  ])
+    assert.throws(() => run(...extra), Error, extra.join(" "));
+  // The same logs without the stray option export normally.
+  try {
+    run();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
