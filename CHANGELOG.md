@@ -13,6 +13,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Runtime acceptance for context delivery, on generated data.** A check runs real Claude Code and Codex sessions
+  in a private engine against generated records. It confirms that each harness receives the packet, reads by
+  reference and cites correctly, that byte accounting matches what the harness received, and that unshared records
+  stay out. It also confirms that revoking or expiring a grant stops every later read. Only this check may send a
+  context packet to the owner's subscriptions.
+  [Retrieval and citations](docs/retrieval-and-citations.md#runtime-acceptance)
+
 - **Claude 2.1.346 qualified** for reads, observations and the pilot, from the compatibility qualifier and a genuine
   pilot smoke. The installed Claude Code had updated itself to this build.
 

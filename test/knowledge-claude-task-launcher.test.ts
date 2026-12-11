@@ -349,6 +349,17 @@ test("pilot profiles name every tool and the recipient, and the pilot launcher r
   } finally {
     process.argv[1] = argv;
   }
+  // The genuine acceptance runner, and only it, launches the delivery lists for a subscription recipient; it runs no
+  // ordinary pilot list.
+  process.argv[1] = fileURLToPath(new URL("../experiments/delivery-acceptance/acceptance-check.mjs", import.meta.url));
+  try {
+    for (const tools of [nativePilotTools.deliver, nativePilotTools.reference])
+      assert.equal(typeof createPilotClaudeTaskLauncher({ ...host, profile: claudePilotProfile(tools, "subscription"), tools }), "function");
+    const none = { ...host, profile: claudePilotProfile(nativePilotTools.none, "subscription"), tools: nativePilotTools.none };
+    assert.throws(() => createPilotClaudeTaskLauncher(none), /unavailable/);
+  } finally {
+    process.argv[1] = argv;
+  }
   // A genuine pilot launch is only for the pilot scripts, never this test runner.
   assert.throws(() => createPilotClaudeTaskLauncher({ ...host, tools: nativePilotTools.none }), /unavailable/);
 });

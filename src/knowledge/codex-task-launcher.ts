@@ -15,7 +15,7 @@ import { createInterface } from "node:readline";
 import { codexExecutable } from "../agents/codex-hook-review.ts";
 import { canonicalPath } from "../messaging/projects.ts";
 import { type ClaudeReadTask, ClaudeTaskTeardownError } from "./claude-read-pilot.ts";
-import { CASE_OPERATIONS, type CaseOperation, type CasePacket, pilotQualifying } from "./case-packet.ts";
+import { CASE_OPERATIONS, type CaseOperation, type CasePacket, genuineDeliveryRunner, pilotQualifying } from "./case-packet.ts";
 import { MEMORY_OBSERVE_OPERATIONS, MEMORY_PUSHED_REFERENCE_OPERATIONS, MEMORY_READ_OPERATIONS, type MemoryOperation } from "./memory-operations.ts";
 import { stopTree } from "./process-tree.ts";
 import { fileSha256, loadQualifiedBuilds, type QualifiedBuild } from "./qualified-builds.ts";
@@ -358,9 +358,10 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
   const subscription = host.subscription === true;
   if (subscription === (host.modelUrl !== undefined) || (host.credits === true && !subscription)) throw refused();
   if (pilot && host.observations !== undefined) throw refused();
-  // The pushed packet is generated data only: never a subscription recipient until the owner approves.
+  // The pushed packet reaches a subscription recipient only from the genuine acceptance runner, on generated data, and
+  // that runner runs only the push profile.
   const pushes = pilot?.memory === "reference";
-  if (pushes && subscription) throw refused();
+  if (subscription && pilot && pushes !== genuineDeliveryRunner()) throw refused();
   // Outside the pilot, genuine evidence covers subscription reads only. Pilot capabilities come from the registry.
   if (!pilot && subscription && observe) throw refused();
   const expected = pilot ? codexPilotProfile(pilot.memory, subscription) : subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe);
