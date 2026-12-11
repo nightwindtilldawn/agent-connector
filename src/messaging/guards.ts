@@ -128,7 +128,7 @@ export const recipientAvailable: Guard = {
   kind: "enforced",
   check(f) {
     if (!f.delivery) return deny(`${f.to.agent} sessions can't receive messages.`);
-    const available = f.delivery.availability(f.to.sessionId);
+    const available = f.delivery.availability(f.to.sessionId, { from: f.from, text: f.text });
     if (!available.ok) return deny(available.reason);
     if (available.needsWake) return deny("The session isn't open, and agent messages don't wake sessions.");
     return allow;
