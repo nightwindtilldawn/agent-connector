@@ -1,98 +1,123 @@
 # Revised memory delivery: roadmap recommendation
 
-**Status: proposed, 11 December 2026. Not approved.** Claude Code drafted this for joint review with Codex, at the owner's request. It changes no approved scope until the owner decides.
+**Status: proposed, 11 December 2026. Not approved.** Claude Code drafted this and Codex reviewed it, at the owner's request, and it is their one consolidated recommendation. Neither has a material disagreement outstanding. It changes no approved scope until the owner decides.
 
 ## Why
 
-The Stage 8A acceptance pilot was implemented and evaluated, and it did not pass its effectiveness targets. The owner accepted that negative result. [Pilot results](stage-8a-pilot-results.md) This document doesn't reinterpret it. It draws on the measurements the pilot recorded:
+The Stage 8A acceptance pilot was implemented and evaluated, and it did not pass its effectiveness targets. The owner accepted that negative result. [Pilot results](stage-8a-pilot-results.md) This document doesn't reinterpret it, and it doesn't claim the pilot identified a cause. It draws on what the pilot recorded:
 
-- **Receivers didn't use pull-based memory.** Across the four condition C receivers there was one memory search and no reads. The marked spans existed but were almost never seen.
+- **Receivers didn't pull from memory.** Across the four condition C receivers there was one memory search and no reads. The two Codex C receivers made no memory calls. Case 3 is the informative one, because its marks existed; case 1's preparation had failed.
 - **Exact-substring search found little.** In the case 1 diagnosis, 24 of 29 searches matched nothing.
 - **Agents invented handles.** All seven refused reads used revision handles the preparer had made up, never ones its own searches had returned.
-- **Pushed context worked.** The one-page handoff (B), placed in front of the receiver, was at least as accurate as memory in aggregate, and faster. Recovery plus preparation came to 3.59 resource-minutes for the paired comparators, against 21.59 to 41.22 for memory.
+- **Preparation varied by harness.** Codex prepared C in 0.51 minutes (case 2: 6 searches, 3 reads, 10 proposals) and 0.78 minutes (case 4: 17 searches, 41 reads, 10 proposals). Claude took 6.6 minutes for case 3 and failed twice on case 1. Tool counts don't establish token cost or app-server overhead.
+- **The handoff did better.** The one-page handoff (B) was at least as accurate in aggregate: it passed four of four cases on the recorded readings, against at most three for C. It was also faster, at 3.59 resource-minutes of recovery and preparation, against 21.59 to 41.22 for C.
 
-**Conclusion.** Memory is a sound place to keep evidence: provenance, authorization, verification and revocation all held, and the safety probes passed. It is a weak way to deliver context while the agent has to know to ask, phrase an exact query, and copy opaque handles. The delivery mechanism should change. The memory architecture should not.
+The evidence store held: provenance, authorization, verification and revocation worked, and the tested safety probes passed. Those probes cover the tested surfaces only, not anything proposed here. The weak point was how context reached the agent. So the recommendation changes delivery and keeps the architecture.
 
 ## What stays
 
-SQLite as the store of record, revision-level provenance, task-scoped grants and their audit, verification facets with no self-promotion, and revocation and deletion without resurrection. Every proposal below reads and writes through the existing `ClaudeTaskReads` grant and meter. It doesn't add a second path around them.
+- SQLite as the store of record and the evidence store.
+- Revision-level provenance.
+- Task-scoped grants with their meter and audit.
+- Verification facets, with no self-promotion.
+- Revocation and deletion without resurrection.
+- The plain source-linked handoff, as the default way to pass work on.
+- Every change below reads and writes through the existing grant path, with no second path around it.
 
-## Proposed changes, smallest first
+Two limits carry over:
+- **Revocation.** It can stop further disclosure and invalidate derived records. It can't retract text already delivered to a provider.
+- **Real data.** The existing bounded real-data authorization covers the pinned Claude read deployment only. New packet or handoff delivery is not covered, and Codex real-data access remains unapproved.
 
-1. **Ranked deterministic search.**
-   - Add an FTS5 index over authorized revisions, with porter stemming, BM25 ranking and short snippets. It replaces `instr(lower(body), …)` inside the same visibility query.
-   - The bundled SQLite in Node 24.19 supports this today; it was checked on 11 December.
-   - The index is derived data: deletion and withdrawal remove its rows in the same transaction, and it is never a source of truth.
-   - Model-assisted retrieval, such as embeddings or reranking, waits until this has been measured. It brings provider egress and cost that need their own approval.
-2. **Citation without invented handles.**
-   - Search results get short per-task result references, such as `r3`, that the engine resolves to the exact revision and digest. Agents never copy 36- and 64-character handles.
-   - A proposal can cite an exact quote. The engine finds it in the referenced revision, and refuses if it's absent or ambiguous. That avoids code-point offset arithmetic.
-   - A refused citation says only that the reference isn't one of this task's results. That discloses nothing new.
-   - The opaque handles remain the stored identity.
-3. **Context delivered when an authorized task begins.**
-   - When the engine grants a task, it assembles a bounded packet and places it in the task prompt. The packet is 4 KiB by default, the hot budget the Stage 8 requirements already name.
-   - It holds ranked excerpts, each with its source, revision, verification status and a result reference for follow-up reads. Only what the grant authorizes is included.
-   - The packet's revisions are recorded with the task, so revocation and deletion can show what an agent saw. This brings forward the minimal part of 8B's frozen per-task snapshot; it isn't a new mechanism.
-4. **Governed handoffs.**
-   - Keep the one-page handoff, and make it a memory record: an unverified proposal whose decision-relevant lines cite revisions through the same quote resolution.
-   - The receiver's packet puts the handoff first, followed by the cited excerpts.
-   - This keeps B's proven delivery, and adds provenance, verification status and revocation to what B passed along unchecked.
-5. **Measurement built in.** Each task records, content-free:
-   - the packet size and the revisions it held;
-   - which packet entries the answer cited;
-   - follow-up searches and reads, with their hits and refusals, using the call shapes added in PR #107;
-   - citation validity;
-   - token use where the harness reports it;
-   - preparation minutes by agent and human;
-   - human interventions.
+## Recommendation, in order
 
-   Accuracy stays with a blind scorer.
+### 1. Prove authorized delivery after admission, per harness
 
-## Stage 9 Shared Working State, brought forward
+Context must reach the agent only after its grant is live. The two harnesses order this differently:
 
-The relevance problem is mostly a question of what this task is for. The planned Shared Working State answers it, so bring its foundation forward as a minimal domain beside memory, not inside it.
+- **Codex** calls `task.ready` after `thread/start` and before `turn/start`.
+- **Claude** receives the owner prompt after bootstrap. It registers its grant only after accepting the fresh owner-turn init.
 
-- **Task records.**
-  - Fields: objective, owner session, assignee, dependencies, acceptance criteria, status and completion evidence (links to revisions, commits, PRs or handoffs).
-  - They live in SQLite with their own source of truth.
-  - They describe work, and never authorize it. A task record is not an approval, and agreement between agents isn't a decision. Governance stays with the control plane.
-- **A planning board** in the workbench, read-only at first. It builds on `publish_plan`, which already gives every connected agent a typed, rate-limited plan channel.
-- **Memory selection from working state.**
-  - The context packet's query comes from the task's objective and acceptance criteria.
-  - The completion evidence of its dependencies ranks first, because it's what the previous step actually produced.
-  - This is deterministic, explainable and auditable before any model ranks anything.
-- **Deferred:** leader roles, orchestration strategies, budgets and peer review remain later Stage 9 work.
+So adding evidence to Claude's existing prompt would disclose it before admission, and would change its qualified prompt profile. Each harness needs its own proven path.
+
+- **What to build.** A post-admission packet path for each harness, proven on generated data. Where a genuine push after binding isn't available, an automatic first context read is the candidate, and the difference is recorded.
+- **Checks at release.** Recheck the live grant and recipient, the current revisions, the selection and the meter immediately before release, with a single idempotent debit.
+- **Tests.** Refusal and revocation during assembly.
+- **Records.** Kept apart: what was delivered, what was cited, and what was used.
+
+### 2. Bring forward the minimum Shared Working State
+
+- **The schema.** A stable task ID, objective, assignment, acceptance criteria, dependencies and links to completion evidence. It's stored in SQLite as its own source of truth.
+- **The board.** A read-only projection in the workbench.
+- **Starting data.** Owner-curated fixtures.
+- **Limits.**
+  - A task record describes work and never authorizes it.
+  - A session plan, including one sent through `publish_plan`, is an observation the agent reports. Completing a step can't set verified completion or grant access.
+  - Agreement between agents isn't a decision; governance stays with the control plane.
+- **Use for memory selection.**
+  - The objective and acceptance criteria shape the packet's query.
+  - Dependency evidence is re-resolved under the recipient's own scope. It's a candidate for the packet, not guaranteed first place.
+- **What it doesn't need.** The packet and measurement stand on this record; a finished board UI isn't a prerequisite.
+- **Deferred:** leader roles, orchestration, budgets and peer review remain later Stage 9 work.
+
+### 3. Deterministic retrieval, cheapest first
+
+- **A baseline.** Exact identifiers and paths, plus simple token matching.
+- **The candidate.** SQLite FTS5 with BM25 ranking. The bundled SQLite in Node 24.19 supports it; this was checked on 11 December.
+- **How to compare.** Measure both by how many eligible sources they recall within the packet's byte budget, on held-out generated queries.
+- **Scope-local ranking.** FTS5's BM25 uses statistics from the whole index, and a final visibility filter doesn't make ranking scope-local. [SQLite FTS5](https://www.sqlite.org/fts5.html#the_bm25_function)
+  - Test that adding inaccessible data can't change the order or snippets of visible results.
+  - Test withdrawal, reindexing, rebuilds and stale references.
+  - If those tests fail, score within the scope.
+- **Derived data.** The index is never a source of truth. Deletion and withdrawal remove its rows.
+- **Deferred:** model-assisted retrieval, such as embeddings or reranking. It brings provider egress and cost that need their own approval.
+
+### 4. Citation without invented handles
+
+- **Short references.** Search results get references such as `r3`, scoped to one authorized run and bound to an immutable revision and digest. Agents don't copy the opaque handles.
+- **Quote citations.** A citation can name an exact quote, which the engine locates. A quote establishes where a passage is, not whether a claim follows from it.
+- **Withdrawal and deletion.** These suppress or invalidate the handoff lines and packets that depend on the withdrawn material. No stale body is copied into the audit, the board or the logs.
+- **Prose handoffs.** A governed prose handoff with several citations would be a new kind of derived write: today's proposal operation accepts one span, not free text. That is a decision for the owner.
+- **First experiment.** Use an ephemeral handoff with bounded references instead, and no automatic promotion of anything.
+
+### 5. Measure
+
+Each task records, content-free:
+- what was delivered, cited and used, recorded separately;
+- the first valid cited answer;
+- traceability and support;
+- total preparer and receiver resource-minutes;
+- actual human interventions;
+- input, output and cached tokens for each harness, where the harness reports them;
+- inference costs separately from tool and host costs, only where measured.
+
+Failed preparations and missing telemetry are counted explicitly, never as zero. A citation shows the material was used, not that it helped.
 
 ## A small new experiment, separately reported
 
-- **Separate protocol.** It gets a new protocol version, written and frozen before any preparation. It is reported separately from the frozen 8A pilot. It doesn't reuse the four frozen cases, rerun any of them, or change their criteria.
-- **Handoffs.** Four to six new handoffs. The case material needs the owner's approval: synthetic material, or project history the owner names.
-- **Conditions.**
-
-  | Condition | What the receiver gets |
-  |---|---|
-  | B | The plain handoff, as the baseline that won |
-  | D | The governed handoff plus the task-start packet, under ranked search and quote citation |
-
-  A third condition, packet only with no handoff, is optional. It would show whether the packet stands alone.
-- **Measures.** Blind-scored accuracy, active time, tokens, preparation effort, human interventions, citation validity, packet use and follow-up retrieval. The targets are declared before any run.
-- **Guards.** The same isolation, masking and safety probes as before, with the snapshot surface now in scope.
+- **The protocol.** A new protocol, frozen before any preparation and reported separately from the 8A pilot. It doesn't reuse or rerun the four frozen cases, and it doesn't change their criteria.
+- **The comparison.** Paired: B, the plain handoff, against D, the handoff plus the authorized task-start packet with ranked retrieval and citation references. They run on 4–6 fresh handoffs whose material the owner approves.
+- **Equal envelopes.** Both arms get one 4 KiB package of UTF-8 bytes, counting the handoff, excerpts, labels and citations. Both get the same preparation time, task facts and source access, apart from the treatment.
+- **Controls.** The order is counterbalanced, the builds are pinned, the scoring is blind, and failed preparations and missing telemetry are counted explicitly.
+- **Targets.** Declared beforehand: a useful gain, floors for accuracy and safety, and an inconclusive outcome.
+- **Reading the result.** A win supports the next bounded trial only. A bundled result can't show which component helped, so a third arm is added only if attribution is a declared question.
+- **Safety probes.** Extended to the new surfaces: the packet, the board, derived handoffs, and the snapshot surface the pilot left untested.
 
 ## Recommended order
 
-1. Merge the pilot report (PR #109). Stage 8A's implementation and evaluation are complete; its effectiveness targets were not met; real-data agent access remains unapproved.
-2. Build changes 1 and 2: ranked search and citation without invented handles. These are small, self-contained, and useful whatever comes later.
-3. Build the Stage 9 Shared Working State foundation: task records and a read-only board.
-4. Build changes 3 and 4 on top: the task-start packet and governed handoffs, with measurement (change 5).
-5. Freeze and run the new experiment.
-6. Decide after it:
-   - **If D beats B:** continue into 8B's lifecycle (tiers, snapshots, invalidation).
-   - **If not:** keep the handoff as the primary delivery and memory as its governed evidence store, and stop advanced memory infrastructure there.
+1. Merge the pilot report (PR #109). Stage 8A's implementation and evaluation are complete; its effectiveness targets were not met.
+2. Prove post-admission delivery for each harness, on generated data (step 1).
+3. Build the Shared Working State schema and its read-only projection, on owner-curated fixtures (step 2).
+4. Run the retrieval baseline, then FTS5 with the scope-local ranking checks (step 3), and add citation references (step 4).
+5. Build in the measurement (step 5). Then freeze and run the B vs D experiment.
+6. Decide after it reports:
+   - **If D shows the declared gain** within the floors: continue into a further bounded trial, and then 8B's lifecycle.
+   - **If not:** keep the plain handoff as the primary delivery and SQLite memory as its evidence store, and stop investing in advanced memory infrastructure.
 
-**Deferred until the experiment reports:** 8C Dreaming, model-assisted retrieval and the other advanced memory infrastructure. The Obsidian viewer trial stays an optional owner trial.
+**Deferred until then:** 8C Dreaming, model-assisted retrieval and 8B's tiers. The Obsidian viewer trial stays an optional owner trial.
 
 ## Owner decisions this needs
 
 - Approval of this direction, including moving the Shared Working State foundation ahead of 8B.
-- The case material for the new experiment, and its targets once drafted.
-- Any real-data agent access, which remains a separate approval.
+- Whether a governed prose handoff becomes a new kind of derived write. Until then, the experiment uses an ephemeral handoff.
+- The case material for the new experiment, and its predeclared targets once drafted.
+- Any new real-data delivery, and Codex real-data access, each of which remains a separate approval.
