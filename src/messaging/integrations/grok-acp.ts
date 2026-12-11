@@ -367,6 +367,7 @@ export async function managedGrokSession(options: {
 
   const delivery: Delivery = {
     availability,
+    deferReply: (id) => matches(id) && !!active && !readiness(),
     async dispatch(id, message) {
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       if (active) return { state: "refused", reason: BUSY };

@@ -222,6 +222,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/not-a-route",
     ];
     const writes = [
+      "/api/v1/workbench/grok-session",
       "/api/v1/knowledge/search",
       "/api/v1/knowledge/candidates",
       "/api/v1/working-state/tasks",

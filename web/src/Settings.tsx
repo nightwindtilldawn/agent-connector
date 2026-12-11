@@ -138,6 +138,7 @@ export function SettingsDialog({
   onClose,
   section,
   onSection,
+  onOpenSession,
   changes,
   theme,
   setTheme,
@@ -147,6 +148,7 @@ export function SettingsDialog({
   open: boolean;
   onClose: () => void;
   section: SettingsSection;
+  onOpenSession: (key: string) => void;
   onSection: (s: SettingsSection) => void;
   changes: EventTarget;
   theme: Theme;
@@ -286,7 +288,7 @@ export function SettingsDialog({
             {section === "notifications" && <Notifications />}
             {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
             {section === "knowledge" && <KnowledgeSettings changes={changes} />}
-            {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} />}
+            {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
           </div>
         </div>
       </div>
@@ -743,7 +745,7 @@ const PLUGIN: Record<Integrations["deepseekPlugin"]["state"], [Tone, string]> = 
 };
 
 /** Every agent, one card each, the same layout; only what each supports. */
-function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks) => void }) {
+function Agents({ hooks, setHooks, onOpenSession }: { hooks: Hooks | null; setHooks: (h: Hooks) => void; onOpenSession: (key: string) => void }) {
   const [integrations, setIntegrations] = useState<Integrations | null>(null);
   const [checking, setChecking] = useState(false);
   const check = useCallback(async () => {
@@ -856,6 +858,7 @@ function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks)
         }
       />
 
+      <GrokBuildCard onOpenSession={onOpenSession} />
       <AgentCard
         agent="grok"
         name="Grok CLI and Grok Bot"
@@ -869,6 +872,56 @@ function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks)
         </button>
       </div>
     </>
+  );
+}
+
+function GrokBuildCard({ onOpenSession }: { onOpenSession: (key: string) => void }) {
+  const [workspace, setWorkspace] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return (
+    <section className="agent-card" aria-label="Grok Build">
+      <div className="agent-head">
+        <AgentLogo agent="grok-acp" size={18} />
+        <h4>Grok Build</h4>
+      </div>
+      <p className="set-help">Open a managed session to exchange messages with agents in the same project. Choose a disposable workspace for qualification.</p>
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (busy || !workspace.trim()) return;
+          setBusy(true);
+          setError("");
+          try {
+            const { key } = await api.openGrok(workspace.trim());
+            if (mounted.current) onOpenSession(key);
+          } catch (e) {
+            setError((e as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <label>
+          Workspace folder <input value={workspace} onChange={(event) => setWorkspace(event.target.value)} disabled={busy} />
+        </label>
+        <button type="submit" className="set-button" disabled={busy || !workspace.trim()}>
+          {busy ? "Opening…" : "Open Grok Build"}
+        </button>
+      </form>
+      {error && (
+        <p className="agent-notice" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 
