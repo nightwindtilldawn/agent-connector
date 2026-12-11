@@ -1,15 +1,16 @@
 // R1's selector choice (docs/retrieval-and-citations.md §5, "Choosing R1's selector"). Generated data only.
 //
-//   node experiments/retrieval-selection/select.ts dev <queries.json> <result.json>
-//   node experiments/retrieval-selection/select.ts holdout <result.json>
+//   node experiments/retrieval-selection/select.ts dev <result.json>
+//   node experiments/retrieval-selection/select.ts holdout --approved <full commit id>
 //
 // Both selectors run through the final packer, for each query, at both budgets, through both harnesses' renderers:
 // Claude's tool result, and Codex's pushed frame. Each query × budget × harness counts once. The candidate wins only on
-// a strictly higher mean recall of eligible items with every scope check passing; a tie keeps the baseline. The
-// held-out run checks the pinned digests and a clean tree, and refuses if its result file already exists: it runs once.
+// a strictly higher mean recall of eligible items; a tie keeps the baseline; any scope violation leaves no winner.
+// The held-out run happens once: on the reviewed commit, from a clean tree, with the pinned corpus, after atomically
+// claiming the fixture's single run record, which stays even if the run fails.
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +30,12 @@ const FIXTURE = join(checkout, "reports/retrieval-fixture-2026-12-11");
 export const PINS = Object.freeze({
   corpus: "corpus.json",
   holdout: "sealed/holdout.json",
+  corpusSha256: "86cc26a13518e8ae2f648dbe3d1d1f13afa88ce22a26b13afebe7a0fb95ea77f",
   holdoutSha256: "f2bcd68defded01180346900916cede14f096c735b969559fc069b682eeb7813",
+  /** The one record the owner's intake screen flags, by id and body digest; stored as curation would store it. */
+  screened: { r079: "c51f24b9d9247008e02b345b9b6cd64430df2fba0dd78412071e7869f3ddb90b" } as Record<string, string>,
+  claim: "holdout-claim.json",
+  result: "holdout-result.json",
   baseline: "substring-v1",
   candidate: "fts5-bm25-v1",
   budgets: [2048, 4096],
@@ -39,8 +45,9 @@ export const PINS = Object.freeze({
   ],
   /** The selection query the owner fixes from a task: its objective, then its acceptance criteria, one per line. */
   query: "objective + acceptance, newline-joined",
-  aggregate: "mean recall of eligible items over query x budget x harness, each weighted equally",
+  aggregate: "mean recall of eligible items over query x budget x harness, each weighted equally, in exact integers",
   tie: "baseline",
+  scope: "any packet entry that isn't a current shared revision leaves no winner",
 } as const);
 
 interface CorpusRecord {
@@ -63,7 +70,7 @@ const uuidOf = (name: string) => {
   const h = sha256(`wickmere:${name}`);
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 };
-const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+const gcd = (a: bigint, b: bigint): bigint => (b === 0n ? a : gcd(b, a % b));
 
 export function evaluate(records: CorpusRecord[], queries: Query[]) {
   const temp = realpathSync.native(tmpdir());
@@ -111,7 +118,7 @@ export function evaluate(records: CorpusRecord[], queries: Query[]) {
           // The owner's intake screen is a best-effort warning about text that looks like a secret or an absolute path,
           // not part of selection. A fixture record it flags is stored as curation would store it, byte for byte, and
           // listed in the result.
-          if (!(e instanceof EnrollmentError) || !/sensitive values/.test(e.message)) throw e;
+          if (!(e instanceof EnrollmentError) || !/sensitive values/.test(e.message) || PINS.screened[r.id] !== sha256(r.body.trim())) throw e;
           db.prepare(
             "INSERT INTO knowledge_revisions (id,enrollment,item,predecessor,digest,body,grounds,observed_at,intake_collection) VALUES (?,?,?,?,?,?,?,?,NULL)",
           ).run(id, enrollment, item, change.predecessor, sha256(r.body.trim()), r.body.trim(), change.action === "correct" ? change.grounds : null, Date.now());
@@ -173,19 +180,20 @@ export function evaluate(records: CorpusRecord[], queries: Query[]) {
               });
             }
       }
-      // Exact comparison: recall sums over a common denominator.
-      const denominator = rows.reduce((l, r) => (l * r.eligible) / gcd(l, r.eligible), 1);
+      // Exact comparison: recall sums over a common denominator, in integers that can't overflow.
+      const denominator = rows.reduce((l, r) => (l * BigInt(r.eligible)) / gcd(l, BigInt(r.eligible)), 1n);
       const summary = Object.fromEntries(
         [PINS.baseline, PINS.candidate].map((selector) => {
           const mine = rows.filter((r) => r.selector === selector);
-          const numerator = mine.reduce((sum, r) => sum + (r.found * denominator) / r.eligible, 0);
+          const numerator = mine.reduce((sum, r) => sum + (BigInt(r.found) * denominator) / BigInt(r.eligible), 0n);
+          const total = denominator * BigInt(mine.length);
           return [
             selector,
             {
               cells: mine.length,
               numerator,
-              denominator: denominator * mine.length,
-              meanRecall: numerator / (denominator * mine.length),
+              denominator: total,
+              meanRecall: Number((numerator * 1_000_000n) / total) / 1_000_000,
               violations: mine.reduce((n, r) => n + r.violations, 0),
               byCell: Object.fromEntries(
                 PINS.budgets.flatMap((budget) =>
@@ -201,8 +209,9 @@ export function evaluate(records: CorpusRecord[], queries: Query[]) {
       );
       const base = summary[PINS.baseline],
         cand = summary[PINS.candidate];
-      const chosen = cand.violations === 0 && base.violations === 0 && cand.numerator > base.numerator ? PINS.candidate : PINS.baseline;
-      return { screened, summary, chosen, rows };
+      const violations = base.violations + cand.violations;
+      const chosen = violations > 0 ? null : cand.numerator > base.numerator ? PINS.candidate : PINS.baseline;
+      return { screened, summary, chosen, ...(chosen === null && { invalid: "scope violation" }), rows };
     } finally {
       db.close();
     }
@@ -212,31 +221,41 @@ export function evaluate(records: CorpusRecord[], queries: Query[]) {
   }
 }
 
+const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+const json = (value: unknown) => `${JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2)}\n`;
+
 function main() {
   const [mode, ...rest] = process.argv.slice(2);
   if (!contextSelectorIds().includes(PINS.candidate)) throw new Error("candidate selector not registered");
   const corpusBytes = readFileSync(join(FIXTURE, PINS.corpus));
+  if (sha256(corpusBytes) !== PINS.corpusSha256) throw new Error("corpus digest mismatch");
   const records = (JSON.parse(corpusBytes.toString("utf8")) as { records: CorpusRecord[] }).records;
+  const provenance: Record<string, unknown> = { corpusSha256: PINS.corpusSha256, pins: PINS };
   let queries: Query[];
   let out: string;
-  const provenance: Record<string, unknown> = { corpusSha256: sha256(corpusBytes), pins: PINS };
-  if (mode === "dev") {
-    queries = (JSON.parse(readFileSync(rest[0], "utf8")) as { queries: Query[] }).queries;
-    out = rest[1];
-  } else if (mode === "holdout") {
-    out = rest[0];
-    if (!out || existsSync(out)) throw new Error("the held-out run happens once: its result file must not exist");
-    const status = execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: root, encoding: "utf8" });
-    if (status.trim()) throw new Error("the held-out run needs a clean tree, so its build is the committed one");
+  if (mode === "dev" && rest.length === 1) {
+    // Development inputs only: Claude's own queries, never the held-out set.
+    queries = (JSON.parse(readFileSync(join(here, "dev-queries.json"), "utf8")) as { queries: Query[] }).queries;
+    out = resolve(rest[0]);
+    if (out.startsWith(FIXTURE)) throw new Error("development results stay outside the fixture");
+  } else if (mode === "holdout" && rest.length === 2 && rest[0] === "--approved" && /^[0-9a-f]{40}$/.test(rest[1])) {
+    // Everything that could disqualify the run is checked before the held-out set is opened.
+    const approved = rest[1];
+    if (git("rev-parse", "HEAD") !== approved) throw new Error("the held-out run uses the reviewed commit only");
+    if (git("status", "--porcelain", "--untracked-files=all")) throw new Error("the held-out run needs a clean tree");
+    // The single run record, claimed atomically: a second attempt, from any checkout, finds it and stops. It stays if the
+    // run fails, as the record that the set was opened.
+    writeFileSync(join(FIXTURE, PINS.claim), json({ approved, claimedAt: new Date().toISOString() }), { flag: "wx" });
     const bytes = readFileSync(join(FIXTURE, PINS.holdout));
     if (sha256(bytes) !== PINS.holdoutSha256) throw new Error("held-out digest mismatch");
     queries = (JSON.parse(bytes.toString("utf8")) as { queries: Query[] }).queries;
-    provenance.commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    provenance.commit = approved;
     provenance.holdoutSha256 = PINS.holdoutSha256;
-  } else throw new Error("usage: select.ts dev <queries.json> <result.json> | holdout <result.json>");
+    out = join(FIXTURE, PINS.result);
+  } else throw new Error("usage: select.ts dev <result.json> | holdout --approved <full commit id>");
   const result = evaluate(records, queries);
-  writeFileSync(out, `${JSON.stringify({ mode, ...provenance, ranAt: new Date().toISOString(), ...result }, null, 2)}\n`, { flag: "wx" });
-  console.log(JSON.stringify({ mode, screened: result.screened, chosen: result.chosen, summary: result.summary }, null, 2));
+  writeFileSync(out, json({ mode, ...provenance, ranAt: new Date().toISOString(), ...result }), { flag: "wx" });
+  console.log(json({ mode, screened: result.screened, chosen: result.chosen, summary: result.summary }));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

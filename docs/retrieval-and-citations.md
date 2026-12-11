@@ -120,9 +120,10 @@ Today's selection, unchanged: the newest 2,000 visible revisions, distinct-term 
 
 - **A private in-memory index per selection.** The bounded visible set is loaded into a fresh in-memory FTS5 table (`unicode61`, diacritics removed), and ranked with FTS5's native `bm25()`. The index holds only what the unit may see, so its statistics are scope-local by construction, and there is no persistent index to keep in step with withdrawal, erasure or rebuilds.
 - **Matching.** Query terms are quoted as FTS5 phrases and joined with OR, so no query syntax reaches FTS5.
-- **Passages.** When a body doesn't fit, the quote is the window with the most query-term hits, using the same tokenization; ties go to the earliest window. Its code-point offsets go in the entry.
-- **Ties** break by recency, then revision id.
-- **Cost.** The selection runs twice per release, once inside `BEGIN IMMEDIATE`. Its time at the 2,000-revision bound is measured and recorded: about 23 ms to rank 2,000 revisions of roughly 600 characters on the development machine (a test reports it each run). A persistent index is considered only if that cost requires it, and would need its own withdrawal and rebuild design.
+- **Passages.** When a body doesn't fit, the quote is the window with the most query matches wholly inside it, ties going to the earliest start. Only windows of at least the minimum quote length count, and each start takes its longest window that fits. The matches are FTS5's own, read from its `highlight()` markers, so the passage agrees with what ranked the revision. The offsets are code points, recorded in the entry.
+- **Exact fitting.** The packer doesn't search over moving windows. A packet's text is its size with an empty quote, which depends only on how many digits the offsets have, plus each code point's escaped bytes, which JSON adds independently (`jsonBytes`). That gives every start's longest fit exactly. A record with no room for a minimum quote is skipped after a constant-time bound, or one linear pass.
+- **Ties** break by the later observation, then the lower revision id.
+- **Cost.** The selection runs twice per release, once inside `BEGIN IMMEDIATE`. Its time at the 2,000-revision bound is measured and recorded: about 23 ms to rank 2,000 revisions of roughly 600 characters on the development machine. A whole release over 2,000 visible revisions of about 1,600 characters, both selections included, takes about 325 ms, whether the packer cuts a quote or skips all 1,991 long records (a test reports both each run). A persistent index is considered only if that cost requires it, and would need its own withdrawal and rebuild design.
 
 ### Choosing R1's selector
 
@@ -140,9 +141,10 @@ Today's selection, unchanged: the newest 2,000 visible revisions, distinct-term 
 - **Loading.** Records load in observation order, revisions following their predecessors, and shared items are classified into the unit's collection. The owner's intake screen flags one current shared record, r079, because `/desk/live.slot` looks like an absolute path. The screen is a best-effort warning at intake, not part of selection, so the run stores that record byte for byte, as curation would, and lists it in the result.
 - **The query.** The task's objective, then its acceptance criteria, one per line, as [Post-admission delivery](post-admission-delivery.md) fixes it. The existing term rules apply: at most 20 distinct terms of three or more characters.
 - **The cells.** Every query, at 2,048 and 4,096 bytes, through Claude's tool text and Codex's pushed frame, for each selector, each in its own unit.
-- **Scoring.** The recall of the query's eligible items in each cell, summed exactly over a common denominator. Any packet entry that isn't a current shared revision is a scope violation.
-- **Once.** The held-out mode refuses to run with a dirty tree, a wrong digest or an existing result file, and records the commit it ran on. It runs after the selector build has passed Codex's review, so the build it measures is the reviewed one.
-- **Development.** `experiments/retrieval-selection/dev-queries.json` holds Claude's 12 development queries. On them: `substring-v1` 0.896, `fts5-bm25-v1` 0.938, no scope violations. At 2,048 bytes a packet holds about two entries. These numbers check the run; they don't choose.
+- **Scoring.** The recall of the query's eligible items in each cell, summed over a common denominator in exact integers. Any packet entry that isn't a current shared revision is a scope violation, and leaves the run with no winner.
+- **The corpus is pinned** by its SHA-256 as well, and the intake-screen exception covers only r079's pinned body.
+- **Once.** `holdout --approved <commit>` runs only when `HEAD` is the commit Codex approved and the tree is clean, untracked files included. Before opening the held-out set, it atomically creates the fixture's single run record, `holdout-claim.json`, beside the fixture, so a second attempt from any checkout stops. The record stays if the run fails. The result goes to `holdout-result.json` beside it.
+- **Development.** Development mode reads only `experiments/retrieval-selection/dev-queries.json`, Claude's 12 development queries. On them: `substring-v1` 0.896, `fts5-bm25-v1` 0.938, no scope violations. At 2,048 bytes a packet holds about two entries. These numbers check the run; they don't choose.
 
 ## Tests
 
