@@ -10,6 +10,7 @@ import { openDb } from "../src/db.ts";
 import { OwnerCuration } from "../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { memoryContext } from "../src/knowledge/memory-operations.ts";
+import { toolResultText } from "../src/tool-text.ts";
 import { ClaudeTaskReads, contextTerms, TASK_LIFETIME_MS, type ContextEntry, type ReadUnitGrant } from "../src/knowledge/task-reads.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -97,7 +98,7 @@ test("the packet ranks visible records by distinct terms matched, then newest fi
     packet.entries.map((e) => e.revision),
     [newer, older, one],
   );
-  assert.ok(Buffer.byteLength(JSON.stringify(packet), "utf8") <= 2048);
+  assert.ok(Buffer.byteLength(toolResultText(packet), "utf8") <= 2048);
   // The handles are the exact ones the read tool accepts: no invented handles needed to follow up.
   const entry = packet.entries[0] as ContextEntry;
   assert.equal(f.store.read(g, entry.revision, entry.digest, randomUUID(), live)?.source.quote, entry.quote);
@@ -109,7 +110,9 @@ test("the whole serialized packet stays within its budget; a quote that doesn't 
   f.submit(`Generated rollout checklist two: ${"b ".repeat(400)}`);
   const g = f.authorize({ query: "generated rollout checklist", budget: 512 });
   const packet = f.store.context(g, randomUUID(), live)!;
-  assert.ok(Buffer.byteLength(JSON.stringify(packet), "utf8") <= 512);
+  // The budget covers the exact MCP text the relay gives the model, indentation and escaping included.
+  assert.ok(Buffer.byteLength(toolResultText(packet), "utf8") <= 512);
+  assert.equal(f.store.contextRecords(g.unit).slot?.bytes, Buffer.byteLength(toolResultText(packet), "utf8"));
   assert.equal(packet.entries.length, 1);
   assert.equal(packet.entries[0].truncated, true);
   assert.ok(packet.entries[0].quote.length >= 80);
@@ -131,8 +134,12 @@ test("one packet per unit: the same request replays without a second debit; anot
   const records = f.store.contextRecords(g.unit);
   assert.equal(records.slot?.request, first);
   assert.deepEqual(
-    records.requests.map((r) => r.outcome),
-    ["released", "refused"],
+    records.attempts.map((r) => [r.request === first, r.attempt, r.outcome]),
+    [
+      [true, 1, "released"],
+      [true, 2, "released"],
+      [false, 1, "refused"],
+    ],
   );
 });
 
@@ -143,7 +150,7 @@ test("an empty packet is the unit's one packet, recorded as empty and distinct f
   assert.deepEqual(f.store.context(g, randomUUID(), live), { authorizedEnrollment: f.enrollment, entries: [] });
   assert.equal(f.store.context(g, randomUUID(), live), null);
   assert.deepEqual(
-    f.store.contextRecords(g.unit).requests.map((r) => r.outcome),
+    f.store.contextRecords(g.unit).attempts.map((r) => r.outcome),
     ["released-empty", "refused"],
   );
   assert.equal(f.store.contextRecords(g.unit).slot?.items, 0);
@@ -232,7 +239,7 @@ test("delivered entries are recorded only once the transport took the response, 
   const { slot } = f.store.contextRecords(g.unit);
   assert.equal(slot?.transport, "handed");
   assert.deepEqual(slot?.entries, [id]);
-  assert.equal(slot?.priorCalls, 0);
+  assert.equal(slot?.position, null, "not observed at the tool boundary in a direct store call");
 });
 
 test("a context unit needs its fixed query and budget; other units can't call it", (t) => {
@@ -342,8 +349,9 @@ test("the agent API reports a tool's response as handed once written, and as unk
   assert.equal(first.ok, true, JSON.stringify(first.result));
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(outcomes, ["handed"]);
-  // The connection drops while the tool is still running: no receipt, so that response's outcome is unknown. The relay
-  // then retries the same request once, under the same idempotency key, and that response is handed.
+  // The connection drops while the tool is still running, before any response headers: no receipt, so that response's
+  // outcome is unknown. The relay then retries the same request once, under the same idempotency key, and that response
+  // is handed. (A loss after headers, while the body is read, is a different path in the relay and isn't covered here.)
   let release = () => {};
   hold = new Promise<void>((r) => (release = r));
   const inside = new Promise<void>((r) => (entered = r));
@@ -357,4 +365,63 @@ test("the agent API reports a tool's response as handed once written, and as unk
   assert.equal(keys.length, 3);
   assert.notEqual(keys[0], keys[1]);
   assert.equal(keys[1], keys[2], "the relay's retry after a lost connection keeps the request's key");
+});
+
+test("a candidate too long to fit is skipped, and packing continues with the next one that fits", (t) => {
+  const f = setup(t);
+  const short = f.submit("Generated rollout checklist: short.");
+  f.submit(`Generated rollout checklist, long: ${"x".repeat(3000)}`);
+  // The size of a packet holding only the short record, measured as the model would receive it.
+  const alone = f.store.context(f.authorize({ query: "short", budget: 4096 }), randomUUID(), live)!;
+  const shortSize = Buffer.byteLength(toolResultText(alone), "utf8");
+  // Ten bytes more: the newer long record ranks first, but far less than the minimum quote of it fits, so it is
+  // skipped and the short one, behind it, is packed whole.
+  const g = f.authorize({ query: "generated rollout checklist", budget: shortSize + 10 });
+  const packet = f.store.context(g, randomUUID(), live)!;
+  assert.deepEqual(
+    packet.entries.map((e) => [e.revision, e.truncated]),
+    [[short, false]],
+  );
+  assert.ok(Buffer.byteLength(toolResultText(packet), "utf8") <= shortSize + 10);
+  // With room, the long record comes first, cut to fit the budget.
+  const roomy = f.store.context(f.authorize({ query: "generated rollout checklist", budget: 1024 }), randomUUID(), live)!;
+  assert.equal(roomy.entries[0].truncated, true);
+  assert.ok(Buffer.byteLength(toolResultText(roomy), "utf8") <= 1024);
+});
+
+test("attempts under one key keep every outcome: refusal then release, and release then refusal after withdrawal", (t) => {
+  const f = setup(t);
+  f.submit("Generated rollout checklist.");
+  const g = f.authorize();
+  const key = randomUUID();
+  assert.equal(
+    f.store.context(g, key, () => false),
+    null,
+  );
+  assert.ok(f.store.context(g, key, live));
+  f.store.revoke(g.unit);
+  assert.equal(f.store.context(g, key, live), null);
+  assert.deepEqual(
+    f.store.contextRecords(g.unit).attempts.map((a) => [a.attempt, a.outcome]),
+    [
+      [1, "refused"],
+      [2, "released"],
+      [3, "refused"],
+    ],
+  );
+  assert.equal(f.debits(g.unit), 1, "one debit across all attempts");
+});
+
+test("an offered tool the agent never called reads differently from one never offered; positions come from the boundary", (t) => {
+  const f = setup(t);
+  f.submit("Generated rollout checklist.");
+  const omitted = f.authorize();
+  assert.deepEqual(f.store.contextRecords(omitted.unit), { offered: true, slot: undefined, attempts: [] });
+  const reader = f.authorize(null);
+  assert.deepEqual(f.store.contextRecords(reader.unit), { offered: false, slot: undefined, attempts: [] });
+  const g = f.authorize();
+  f.store.context({ ...g, position: 2 }, randomUUID(), live);
+  const records = f.store.contextRecords(g.unit);
+  assert.equal(records.slot?.position, 2, "two other tool calls came first");
+  assert.equal(records.attempts[0].position, 2);
 });

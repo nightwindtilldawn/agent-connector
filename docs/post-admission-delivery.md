@@ -21,7 +21,8 @@ The difference is recorded. For Claude, the packet is released only when the age
   - terms are taken from the query;
   - each visible revision is matched by exact substring per term;
   - revisions are ranked by the number of distinct terms matched, then by recency;
-  - entries are packed into the byte budget, default 2,048 UTF-8 bytes.
+  - only the 2,000 most recent visible revisions are scanned, a deliberate bound for version 1;
+  - entries are packed into the byte budget, default 2,048 UTF-8 bytes. A candidate of which too little fits is skipped, and packing continues with the next.
 
   The query is kept engine-side and frozen for the unit. In step 3, FTS5 is measured against this cheap baseline as a candidate, with scope-local ranking tests. The packet format doesn't change.
 - **An entry** carries its source, revision, digest, observed time and status, with the quote cut to fit. The revision and digest are the exact values `memory_get_source` accepts, so follow-up reads need no invented handles.
@@ -43,17 +44,17 @@ Release goes through the existing `disclose` path, never around it.
   - **A failed authorization** commits neither the slot nor the debit.
   - **An empty packet** that was delivered successfully counts as the unit's one packet. It is recorded as empty, which is distinct from denied.
   - **Transport retries.** `RelayClient.call` gives each call one request id. Its `request` re-sends the same body once after a connection error (`src/relay/relay.ts`), so a response lost in transit is retried once under the same id. The slot replays the same packet, without a second debit, if the grant is still live and the packet unchanged. A later call from the model gets a new id and is refused. The lost response's stage stays unknown; the retried one is recorded as handed if the transport takes it.
-- **Limits.** Every returned entry counts against the item limit. The complete serialized UTF-8 packet, metadata and escaping included, counts against the byte limit.
+- **Limits.** Every returned entry counts against the item limit. The byte limit applies to the exact text the model receives: the relay's formatting (`src/tool-text.ts`, shared by the relay, the packing and the debit), with metadata, indentation and escaping included. Other tools' formatting and accounting are unchanged.
   - Qualification default: 2,048 bytes.
   - In the experiment, the handoff and the packet together stay within 4 KiB.
 
 ## Records
 
 Content-free records are kept separately, at each stage:
-- **Offered:** the tool was on the unit's list;
-- **Requested:** the agent called it. Omitted and late calls are recorded as such, with the call's position among the unit's calls;
+- **Offered:** recorded when the unit's grant carries a context selection. Offered with no attempts means the agent never called it, which is distinct from a unit never offered it;
+- **Requested:** every attempt is kept, with its outcome (released, released-empty or refused), so a refusal then a release under one key, or the reverse, reads as it happened. Each attempt carries the call's position: how many of the unit's distinct tool calls, case and memory tools alike, the authenticated boundary saw before it. A relay retry under the same key is one call;
 - **Authorized for release:** the slot and debit committed;
-- **Handed to the transport:** succeeded, failed or unknown. A debit alone isn't evidence that the model received the packet;
+- **Handed to the transport:** handed (the engine finished writing the response to the relay's connection) or unknown. Handed isn't model receipt, and a debit alone isn't evidence that the model received the packet;
 - **Delivered entries:** revisions and bytes, confirmed only with a transport receipt. After a lost response they stay unset and delivery is recorded as unknown, because a refused retry can't show whether the original packet arrived;
 - **Cited:** from the answer's citations, in step 4;
 - **Used:** scored blind, in the experiment.

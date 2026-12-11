@@ -5,6 +5,7 @@ import { AuditLog } from "../messaging/audit.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { projectEvidence } from "./pinned-source.ts";
 import { createReadMeter, DEFAULT_READ_LIMITS, type ReadLimits, TASK_LIFETIME_MS } from "./read-budget.ts";
+import { toolResultText } from "../tool-text.ts";
 
 type Operation = "search" | "read" | "propose" | "context";
 const operationNames: readonly Operation[] = ["search", "read", "propose", "context"];
@@ -12,6 +13,8 @@ export interface ReadObservation {
   unit: string;
   audience: string;
   profile: string;
+  /** The call's position among the unit's distinct tool calls, where the authenticated tool boundary observed it. */
+  position?: number;
 }
 export interface ReadUnitGrant extends ReadObservation {
   epoch: string;
@@ -282,6 +285,7 @@ export class ClaudeTaskReads {
         !this.db.prepare("INSERT OR IGNORE INTO knowledge_read_units(unit,revoked) VALUES(?,0)").run(grant.unit).changes
       )
         throw unavailable();
+      if (grant.context) this.db.prepare("INSERT INTO knowledge_context_offers(unit,at) VALUES(?,?)").run(grant.unit, now);
       this.ownerAudit("grant", grant.unit);
     });
     this.units.set(grant.unit, grant);
@@ -319,6 +323,7 @@ export class ClaudeTaskReads {
     args: string[],
     select: (g: ReadUnitGrant) => T,
     current: () => boolean,
+    position: number | null = null,
   ): T | null {
     const g = caller && this.units.get(caller.unit);
     if (
@@ -346,6 +351,7 @@ export class ClaudeTaskReads {
       args,
       result,
       () => current() === true && isDeepStrictEqual(result, select(g)) && this.valid(g),
+      position,
     );
     return permitted ? result : null;
   }
@@ -394,14 +400,24 @@ export class ClaudeTaskReads {
    */
   context(caller: ReadObservation | null, requestId: string, current = () => false) {
     const g = caller && this.units.get(caller.unit);
-    const prior = g ? this.priorCalls(g.unit) : 0;
+    const position = Number.isSafeInteger(caller?.position) && caller!.position! >= 0 ? caller!.position! : null;
     const result = g?.context
-      ? this.disclose(caller, "context", requestId, [g.context.query, String(g.context.budget)], (grant) => this.selectContext(grant), current)
+      ? this.disclose(caller, "context", requestId, [g.context.query, String(g.context.budget)], (grant) => this.selectContext(grant), current, position)
       : (this.deny("context", caller), null);
+    // Every attempt is kept, so a refusal followed by a release (or the reverse) under one key reads as it happened.
     if (caller && uuid(caller.unit) && uuid(requestId))
       this.db
-        .prepare("INSERT OR IGNORE INTO knowledge_context_requests(unit,request,at,prior_calls,outcome) VALUES(?,?,?,?,?)")
-        .run(caller.unit, requestId, this.clock(), prior, result === null ? "refused" : result.entries.length ? "released" : "released-empty");
+        .prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome)
+          VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?)`)
+        .run(
+          caller.unit,
+          requestId,
+          caller.unit,
+          requestId,
+          this.clock(),
+          position,
+          result === null ? "refused" : result.entries.length ? "released" : "released-empty",
+        );
     return result;
   }
 
@@ -418,19 +434,19 @@ export class ClaudeTaskReads {
       .run(outcome, outcome === "handed" ? JSON.stringify(entries) : null, unit, requestId);
   }
 
-  /** Content-free delivery records for one unit: its slot and every request, in order. */
+  /**
+   * Content-free delivery records for one unit: whether the tool was offered, its slot, and every attempt in order.
+   * Offered with no attempts means the agent never called it; not offered means the unit had no context grant.
+   */
   contextRecords(unit: string) {
-    const slot = this.db
-      .prepare("SELECT request,at,prior_calls AS priorCalls,items,bytes,transport,entries FROM knowledge_context_slots WHERE unit=?")
-      .get(unit) as { request: string; at: number; priorCalls: number; items: number; bytes: number; transport: string; entries: string | null } | undefined;
-    const requests = this.db
-      .prepare("SELECT request,at,prior_calls AS priorCalls,outcome FROM knowledge_context_requests WHERE unit=? ORDER BY at, rowid")
-      .all(unit) as Array<{ request: string; at: number; priorCalls: number; outcome: string }>;
-    return { slot: slot && { ...slot, entries: slot.entries === null ? null : (JSON.parse(slot.entries) as string[]) }, requests };
-  }
-
-  private priorCalls(unit: string) {
-    return Number((this.db.prepare("SELECT count(*) AS n FROM knowledge_read_debits WHERE unit=?").get(unit) as { n: number }).n);
+    const offered = !!this.db.prepare("SELECT 1 FROM knowledge_context_offers WHERE unit=?").get(unit);
+    const slot = this.db.prepare("SELECT request,at,position,items,bytes,transport,entries FROM knowledge_context_slots WHERE unit=?").get(unit) as
+      | { request: string; at: number; position: number | null; items: number; bytes: number; transport: string; entries: string | null }
+      | undefined;
+    const attempts = this.db
+      .prepare("SELECT request,attempt,at,position,outcome FROM knowledge_context_attempts WHERE unit=? ORDER BY rowid")
+      .all(unit) as Array<{ request: string; attempt: number; at: number; position: number | null; outcome: string }>;
+    return { offered, slot: slot && { ...slot, entries: slot.entries === null ? null : (JSON.parse(slot.entries) as string[]) }, attempts };
   }
 
   /**
@@ -452,7 +468,8 @@ export class ClaudeTaskReads {
       .filter((r) => r.score > 0)
       .sort((a, b) => b.score - a.score || a.recency - b.recency);
     const packet = { authorizedEnrollment: g.enrollment, entries: [] as ContextEntry[] };
-    const size = () => Buffer.byteLength(JSON.stringify(packet), "utf8");
+    // The exact text the model receives, as the relay formats it.
+    const size = () => Buffer.byteLength(toolResultText(packet), "utf8");
     for (const { row } of ranked) {
       if (packet.entries.length >= CONTEXT_LIMITS.entries) break;
       const entry: ContextEntry = {
@@ -478,7 +495,11 @@ export class ClaudeTaskReads {
         else high = mid - 1;
       }
       entry.quote = points.slice(0, low).join("");
-      if (low < Math.min(CONTEXT_LIMITS.minQuote, points.length)) packet.entries.pop();
+      // Too little of this quote fits: skip it and try the next, possibly shorter, candidate. Otherwise the budget is full.
+      if (low < Math.min(CONTEXT_LIMITS.minQuote, points.length)) {
+        packet.entries.pop();
+        continue;
+      }
       break;
     }
     return packet;

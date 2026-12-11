@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
+import { toolResultText } from "../tool-text.ts";
 
 interface Capacity {
   callsPerMinute: number;
@@ -56,6 +57,8 @@ export function createReadMeter(
       args: readonly string[],
       result: object | null,
       stillAuthorized?: () => boolean,
+      /** Context only: the call's position among the unit's tool calls, recorded with its slot. */
+      position: number | null = null,
     ): boolean {
       if (
         ![scope.unit, scope.enrollment, scope.collection, scope.audience, requestId].every(uuid) ||
@@ -65,7 +68,8 @@ export function createReadMeter(
       )
         return false;
       const payload = JSON.stringify(result);
-      const bytes = Buffer.byteLength(payload, "utf8");
+      // A context packet is counted as the exact text the model receives; other results as before.
+      const bytes = Buffer.byteLength(operation === "context" ? toolResultText(result) : payload, "utf8");
       // The public envelope includes its authorized enrollment in bytes. Count the actual hits, or packet entries, as items.
       // Own properties only: an array result has an inherited `entries` method.
       const hits =
@@ -83,7 +87,9 @@ export function createReadMeter(
         const now = clock();
         const cutoff = Math.max(Number.MIN_SAFE_INTEGER, now - lifetimeMs);
         if (table === "knowledge_read_debits") db.prepare(`DELETE FROM ${table} WHERE at<=?`).run(cutoff);
-        if (operation === "context") db.prepare("DELETE FROM knowledge_context_slots WHERE at<=?").run(cutoff);
+        if (operation === "context")
+          for (const t of ["knowledge_context_slots", "knowledge_context_attempts", "knowledge_context_offers"])
+            db.prepare(`DELETE FROM ${t} WHERE at<=?`).run(cutoff);
         // One context packet per unit: the slot, keyed by unit, holds the first admitted request and its packet.
         const slot =
           operation === "context"
@@ -111,14 +117,16 @@ export function createReadMeter(
               items,
               bytes,
             );
-            if (operation === "context") {
-              const priorCalls = Number(
-                (db.prepare(`SELECT count(*) AS n FROM ${table} WHERE unit=? AND request<>?`).get(scope.unit, requestId) as { n: number }).n,
+            if (operation === "context")
+              db.prepare("INSERT INTO knowledge_context_slots(unit,request,fingerprint,at,position,items,bytes,transport) VALUES(?,?,?,?,?,?,?,'pending')").run(
+                scope.unit,
+                requestId,
+                fingerprint,
+                now,
+                position,
+                items,
+                bytes,
               );
-              db.prepare(
-                "INSERT INTO knowledge_context_slots(unit,request,fingerprint,at,prior_calls,items,bytes,transport) VALUES(?,?,?,?,?,?,?,'pending')",
-              ).run(scope.unit, requestId, fingerprint, now, priorCalls, items, bytes);
-            }
             outcome = "admitted";
           } else outcome = "limited";
         }

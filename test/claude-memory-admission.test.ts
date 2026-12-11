@@ -298,3 +298,17 @@ test("only the pilot engine's admission lists the case tools", () => {
     "memory_propose",
   ]);
 });
+
+test("each distinct call of a bound unit gets its position at the boundary; a same-key retry keeps it, and a new unit starts over", async () => {
+  const f = setup();
+  f.admission.register(f.reg);
+  const position = (key: string) => f.admission.atEffect({ ...f.call, idempotencyKey: key }, (p) => p.position);
+  assert.equal(await position("case-list"), 0);
+  assert.equal(await position("memory-context"), 1);
+  assert.equal(await position("case-list"), 0, "the relay's retry of one call is one logical call");
+  assert.equal(await position("memory-search"), 2);
+  // Another unit counts its own calls from zero.
+  const other = setup();
+  other.admission.register(other.reg);
+  assert.equal(await other.admission.atEffect({ ...other.call, idempotencyKey: "memory-context" }, (p) => p.position), 0);
+});

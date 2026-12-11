@@ -13,6 +13,7 @@
 // them against runtime evidence where it can.
 //
 // The MCP SDK is used here only; the engine doesn't depend on it.
+import { toolResultText } from "../tool-text.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -201,7 +202,7 @@ export function relayServer(
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args, _meta } = request.params as { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
     const r = await client.call(name, args ?? {}, context(_meta));
-    const text = typeof r.result === "string" ? r.result : JSON.stringify(r.result, null, 2);
+    const text = toolResultText(r.result);
     return { content: [{ type: "text", text }], isError: !r.ok };
   });
   return server;

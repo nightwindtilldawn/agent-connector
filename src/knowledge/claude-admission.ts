@@ -41,6 +41,8 @@ interface MemoryObservation {
   profile: string;
   audience: string;
   stillCurrent(): boolean;
+  /** How many distinct tool calls of this unit came before this one, case and memory tools alike. A retry keeps its key. */
+  position: number;
 }
 
 function socketOf(context: CallContext): ClaudeSocket | undefined {
@@ -62,6 +64,8 @@ export class ClaudeMemoryAdmission {
   private readonly startedAt: number;
   private readonly sessions = new Map<string, Binding>();
   private readonly usedUnits = new Set<string>();
+  /** Per bound unit: each distinct call key, in the order the authenticated boundary first saw it. Content-free. */
+  private readonly callOrder = new Map<string, Map<string, number>>();
   private readonly usedSessions = new Set<string>();
   private readonly usedHarnesses = new Set<string>();
   private readonly tools: readonly string[];
@@ -142,6 +146,7 @@ export class ClaudeMemoryAdmission {
 
   end(unit: string): void {
     for (const [id, b] of this.sessions) if (b.unit === unit) this.sessions.delete(id);
+    this.callOrder.delete(unit);
   }
 
   reset(): void {
@@ -231,10 +236,15 @@ export class ClaudeMemoryAdmission {
       return denied();
     const b = await this.identify(socket);
     if (!b || b.reference.sessionId !== call.principal.sessionId) return denied();
+    // Every call the bound unit makes counts, allowed or not; the relay's same-key retry is one logical call.
+    let order = this.callOrder.get(b.unit);
+    if (!order) this.callOrder.set(b.unit, (order = new Map()));
+    let position = order.get(call.idempotencyKey);
+    if (position === undefined) order.set(call.idempotencyKey, (position = order.size));
     let active = true;
     const stillCurrent = () => active && !socket.destroyed && this.clock() < call.grantExpiresAt && !!call.transportCurrent?.() && this.current(b);
     try {
-      return stillCurrent() ? effect({ unit: b.unit, profile: b.profile, audience: b.audience, stillCurrent }) : denied();
+      return stillCurrent() ? effect({ unit: b.unit, profile: b.profile, audience: b.audience, position, stillCurrent }) : denied();
     } finally {
       active = false;
     }

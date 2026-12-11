@@ -337,19 +337,22 @@ export const MIGRATIONS: Migration[] = [
     version: 16,
     description: "Post-admission context packets: one slot per task unit and its delivery stages (src/knowledge/task-reads.ts)",
     up(db) {
-      // Content-free. `entries` (revision ids) is set only once the response was handed to the transport.
+      // Content-free. `position` counts the unit's earlier distinct tool calls at the authenticated boundary (null when
+      // not observed there). `entries` (revision ids) is set only once the response was handed to the transport.
       db.exec(`
+        CREATE TABLE knowledge_context_offers (unit TEXT PRIMARY KEY, at INTEGER NOT NULL);
         CREATE TABLE knowledge_context_slots (
-          unit TEXT PRIMARY KEY, request TEXT NOT NULL, fingerprint TEXT NOT NULL, at INTEGER NOT NULL,
-          prior_calls INTEGER NOT NULL, items INTEGER NOT NULL, bytes INTEGER NOT NULL,
+          unit TEXT PRIMARY KEY, request TEXT NOT NULL, fingerprint TEXT NOT NULL, at INTEGER NOT NULL, position INTEGER,
+          items INTEGER NOT NULL, bytes INTEGER NOT NULL,
           transport TEXT NOT NULL CHECK (transport IN ('pending', 'handed', 'unknown')), entries TEXT
         );
-        CREATE TABLE knowledge_context_requests (
-          unit TEXT NOT NULL, request TEXT NOT NULL, at INTEGER NOT NULL, prior_calls INTEGER NOT NULL, outcome TEXT NOT NULL,
-          PRIMARY KEY(unit, request)
+        CREATE TABLE knowledge_context_attempts (
+          unit TEXT NOT NULL, request TEXT NOT NULL, attempt INTEGER NOT NULL, at INTEGER NOT NULL, position INTEGER,
+          outcome TEXT NOT NULL, PRIMARY KEY(unit, request, attempt)
         );
+        CREATE INDEX knowledge_context_offer_time ON knowledge_context_offers(at);
         CREATE INDEX knowledge_context_slot_time ON knowledge_context_slots(at);
-        CREATE INDEX knowledge_context_request_time ON knowledge_context_requests(at);
+        CREATE INDEX knowledge_context_attempt_time ON knowledge_context_attempts(at);
       `);
     },
   },
