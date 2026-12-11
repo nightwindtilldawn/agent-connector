@@ -1,6 +1,6 @@
 # Memory-delivery experiment R1: protocol, version 3
 
-**Status: version 3, co-authored draft. Independent review and freeze are required before R1 runs.**
+**Status: version 3, frozen.** The owner approved the expiry probe and the freeze on 11 December 2026. The text was independently reviewed and approved at `56f1416`; this status line records the freeze and changes nothing else. R1 runs under this version only, and not before its runner, measurement, safety controls and execution authorization are independently reviewed.
 
 - **Version 2** stays in [delivery-experiment-protocol.md](delivery-experiment-protocol.md) for traceability. The owner approved the text reviewed at `1b7daed`. Its freeze was recorded at `5472401` on 11 December 2026. Nothing has run under it.
 - **Version 1** was approved by the owner and frozen at `de6e8c1`. An independent review found that several of its decision rules left choices open that could change the verdict after the results were known. Nothing had run, so version 1 is superseded before execution. Its approved cases are unchanged.
