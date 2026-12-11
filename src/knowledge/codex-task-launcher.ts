@@ -16,10 +16,11 @@ import { codexExecutable } from "../agents/codex-hook-review.ts";
 import { canonicalPath } from "../messaging/projects.ts";
 import { type ClaudeReadTask, ClaudeTaskTeardownError } from "./claude-read-pilot.ts";
 import { CASE_OPERATIONS, type CaseOperation, type CasePacket, pilotQualifying } from "./case-packet.ts";
-import { MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS, type MemoryOperation } from "./memory-operations.ts";
+import { MEMORY_OBSERVE_OPERATIONS, MEMORY_PUSHED_REFERENCE_OPERATIONS, MEMORY_READ_OPERATIONS, type MemoryOperation } from "./memory-operations.ts";
 import { stopTree } from "./process-tree.ts";
 import { fileSha256, loadQualifiedBuilds, type QualifiedBuild } from "./qualified-builds.ts";
 import type { ClaudeTaskReads } from "./task-reads.ts";
+import { contextText } from "../tool-text.ts";
 
 /** The native surface the Codex profiles name. A registered build must reproduce it exactly. */
 export const CODEX_SURFACE = "0.174.0-alpha.17";
@@ -112,9 +113,14 @@ export const codexSubscriptionProfile = (observations: boolean) =>
   );
 export const CODEX_SUBSCRIPTION_READ_PROFILE = codexSubscriptionProfile(false);
 
-/** Which memory tools a frozen-pilot role adds to the case-file tools. */
-export type PilotMemory = "none" | "read" | "observe";
-const pilotMemory = (memory: PilotMemory) => (memory === "none" ? [] : operations(memory === "observe"));
+/**
+ * Which memory tools a frozen-pilot role adds to the case-file tools. "reference" is R1's D surface for Codex, on
+ * generated data only: the engine pushes the context packet into the first turn, and the agent reads further only
+ * through the packet's references (docs/retrieval-and-citations.md#4-codex-delivery-a-genuine-push).
+ */
+export type PilotMemory = "none" | "read" | "observe" | "reference";
+const pilotMemory = (memory: PilotMemory) =>
+  memory === "none" ? [] : memory === "reference" ? MEMORY_PUSHED_REFERENCE_OPERATIONS : operations(memory === "observe");
 /** Frozen acceptance pilot profiles, in the pilot runner's private engine only. They name the recipient and every tool. */
 export const codexPilotProfile = (memory: PilotMemory, subscription: boolean) =>
   sha(
@@ -123,7 +129,7 @@ export const codexPilotProfile = (memory: PilotMemory, subscription: boolean) =>
       ...pilotMemory(memory),
     ]
       .map((o) => o.name)
-      .join(",")}/${subscription ? "chatgpt-subscription" : "generated-loopback"}`,
+      .join(",")}${memory === "reference" ? "+context-push" : ""}/${subscription ? "chatgpt-subscription" : "generated-loopback"}`,
   );
 
 /**
@@ -352,6 +358,9 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
   const subscription = host.subscription === true;
   if (subscription === (host.modelUrl !== undefined) || (host.credits === true && !subscription)) throw refused();
   if (pilot && host.observations !== undefined) throw refused();
+  // The pushed packet is generated data only: never a subscription recipient until the owner approves.
+  const pushes = pilot?.memory === "reference";
+  if (pushes && subscription) throw refused();
   // Outside the pilot, genuine evidence covers subscription reads only. Pilot capabilities come from the registry.
   if (!pilot && subscription && observe) throw refused();
   const expected = pilot ? codexPilotProfile(pilot.memory, subscription) : subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe);
@@ -537,7 +546,32 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       bound = true;
       task.ready(binding, deliveryAllowed);
       host.checkpoint?.("bound");
-      thread.turnStarted(await request("turn/start", { threadId, input: [{ type: "text", text: task.prompt, text_elements: [] }] }));
+      const prompt = { type: "text", text: task.prompt, text_elements: [] };
+      if (pushes) {
+        // The grant is live: the engine releases the unit's one packet through the same checks as a tool call, under
+        // a key reserved for the push (no turn exists yet). A refusal sends nothing, and the attempt is on record.
+        const key = codexCallKey(binding, "context-push", "context");
+        host.checkpoint?.("call:context");
+        if (host.store.contextDelivery(caller.unit) !== "push") throw new CodexTaskProtocolRefusal("push", "context-delivery");
+        const packet = host.store.context(caller, key, () => bound && live(), "adapter");
+        if (!packet) throw new CodexTaskProtocolRefusal("push", "context-refused");
+        const attempt = host.store.contextAttempt(caller.unit, key);
+        const revisions = packet.entries.map((e) => e.revision);
+        let handed = false;
+        try {
+          // One user turn: the framed packet, exactly as measured, then the owner's prompt as its own item. Handed
+          // only once the correlated reply is accepted; a lost or malformed reply leaves it unknown. Never retried.
+          thread.turnStarted(
+            await request("turn/start", {
+              threadId,
+              input: [{ type: "text", text: contextText(packet, "push"), text_elements: [] }, prompt],
+            }),
+          );
+          handed = true;
+        } finally {
+          host.store.contextTransport(caller.unit, key, attempt, handed ? "handed" : "unknown", handed ? revisions : []);
+        }
+      } else thread.turnStarted(await request("turn/start", { threadId, input: [prompt] }));
       await done.promise;
       if (!thread.completed || !live()) throw refused();
       host.checkpoint?.("result");

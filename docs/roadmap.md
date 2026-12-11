@@ -129,7 +129,7 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 |---|---|---|---|
 | Delivery for Claude ([#114](https://github.com/nightwindtilldawn/agent-connector/pull/114)) | Merged | Codex approved the final revision | None yet |
 | Citation references and reads by reference | On a branch | Pending | None |
-| Codex delivery | Not started | — | — |
+| Codex delivery | On a branch; generated app-server arm passed | Pending | None |
 | FTS5 selector, chosen on an independently written held-out set | Not started | — | — |
 | R1 runner and measurement | Not started | — | — |
 | Claiming and progress, the design ([#117](https://github.com/nightwindtilldawn/agent-connector/pull/117)) | Design only | Codex approved the design | — |

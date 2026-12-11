@@ -4,7 +4,8 @@
 //
 // Runs the registered Codex build against a scripted Responses endpoint on 127.0.0.1 with generated records. Submits
 // nothing to any provider. Arms: read, observation, refused argument shape, owner stop, deadline, an unexpected
-// server request, and a raw two-thread attribution and ephemeral-resume probe outside the adapter.
+// server request, the engine-pushed context packet with a read by reference, and a raw two-thread attribution and
+// ephemeral-resume probe outside the adapter.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -14,12 +15,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { openDb } from "../../src/db.ts";
+import { CasePacket } from "../../src/knowledge/case-packet.ts";
 import { ClaudeReadPilot } from "../../src/knowledge/claude-read-pilot.ts";
 import {
   CODEX_DISABLED_BUILTINS,
   CODEX_LOOPBACK_MODEL,
   CODEX_LOOPBACK_OBSERVE_PROFILE,
   CODEX_LOOPBACK_READ_PROFILE,
+  codexPilotProfile,
   createCodexTaskLauncher,
   qualifiedCodexExecutable,
 } from "../../src/knowledge/codex-task-launcher.ts";
@@ -28,6 +31,7 @@ import { KnowledgeEnrollment } from "../../src/knowledge/enrollment.ts";
 import { ClaudeTaskReads } from "../../src/knowledge/task-reads.ts";
 import { AuditLog } from "../../src/messaging/audit.ts";
 import { Projects } from "../../src/messaging/projects.ts";
+import { PUSHED_CONTEXT_FRAME } from "../../src/tool-text.ts";
 
 if (process.platform !== "win32") throw Error("Run on Windows.");
 const temp = realpathSync.native(tmpdir());
@@ -77,6 +81,20 @@ function startModel() {
         if (res.destroyed) return;
       }
       if (state.mode === "probe") return sse(res, outputs.length ? say("DONE") : call("memory_search", { query }));
+      if (state.mode === "push") {
+        // The first request must carry the framed packet as its own user text, apart from the owner's prompt.
+        if (!outputs.length) {
+          const texts = (request.input ?? [])
+            .filter((i) => i.type === "message" && i.role === "user")
+            .flatMap((i) => (Array.isArray(i.content) ? i.content : []).map((c) => c.text));
+          state.pushed = texts.find((t) => typeof t === "string" && t.startsWith(PUSHED_CONTEXT_FRAME));
+          state.prompted = texts.includes("Find the generated fixture.");
+          const packet = state.pushed ? JSON.parse(state.pushed.slice(PUSHED_CONTEXT_FRAME.length + 2)) : undefined;
+          if (!packet?.entries?.[0]?.ref) state.failure ??= "no pushed packet";
+          return sse(res, call("memory_read_reference", { ref: packet?.entries?.[0]?.ref }));
+        }
+        return sse(res, say(last?.source?.quote ?? "missing"));
+      }
       if (state.mode === "user-input" && !outputs.length)
         return sse(
           res,
@@ -111,7 +129,7 @@ function startModel() {
   );
 }
 
-function fixture(root, profile, launcher, taskMs, observations) {
+function fixture(root, profile, launcher, taskMs, observations, operations) {
   const db = openDb(":memory:");
   const registered = new Projects(db).register(root);
   assert.ok(registered.ok);
@@ -124,7 +142,7 @@ function fixture(root, profile, launcher, taskMs, observations) {
   curation.change({ action: "submit", enrollment, item: shared, id: shared, predecessor: null, body: visible });
   curation.change({ action: "submit", enrollment, item: other, id: other, predecessor: null, body: hidden });
   const store = new ClaudeTaskReads(db);
-  const pilot = new ClaudeReadPilot(db, store, profile, launcher(store), taskMs, undefined, observations);
+  const pilot = new ClaudeReadPilot(db, store, profile, launcher(store), taskMs, undefined, observations, operations);
   pilot.change({ action: "trust", launchProfile: profile, epoch: null });
   pilot.change({ action: "collection", enrollment, collection: null, name: "Task evidence", includeNew: false });
   const first = pilot.view(enrollment);
@@ -190,6 +208,56 @@ async function arm(model, name, { observations = false, mode = name, taskMs = 60
       result.observation = { receipt: "candidate", ownerVisible: true, contentFreeAudit: true };
     }
     return result;
+  } finally {
+    f.pilot.close();
+    f.db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// The engine pushes the unit's packet into the first turn after task.ready; the agent reads further only through the
+// packet's references. The exact text Codex sent to the model must be the text the debit measured.
+async function pushArm(model) {
+  const root = mkdtempSync(join(temp, "ac-codex-check-"));
+  const profile = codexPilotProfile("reference", false);
+  const stages = [];
+  const pilot = { packet: new CasePacket("0".repeat(64), new Map()), memory: "reference" };
+  const f = fixture(
+    root,
+    profile,
+    (store) => createCodexTaskLauncher({ store, profile, modelUrl: model.url, pilot, checkpoint: (s) => stages.push(s) }),
+    60000,
+    false,
+    ["context", "reference"],
+  );
+  Object.assign(model.state, { mode: "push", requests: 0, toolSets: [], hold: undefined, pushed: undefined, prompted: undefined, failure: undefined });
+  const before = scratch();
+  const started = Date.now();
+  try {
+    const outcome = await f.pilot
+      .run({ ...f.request, context: { query, budget: 2048, delivery: "push" } }, new AbortController().signal, () => {})
+      .then(
+        (r) => ({ answer: r.answer }),
+        (e) => ({ error: e.message }),
+      );
+    const unit = f.db.prepare("SELECT unit FROM knowledge_read_units").get()?.unit;
+    if (process.env.CODEX_CHECK_DEBUG) console.error("push", JSON.stringify({ outcome, stages, requests: model.state.requests, toolSets: model.state.toolSets }));
+    assert.equal(model.state.failure, undefined, model.state.failure);
+    assert.equal(outcome.answer, visible);
+    assert.equal(model.state.prompted, true, "the owner's prompt is its own text item");
+    const records = f.store.contextRecords(unit);
+    assert.equal(records.offered, true);
+    assert.equal(records.slot.transport, "handed");
+    assert.equal(records.slot.bytes, Buffer.byteLength(model.state.pushed, "utf8"), "the model received exactly the measured text");
+    assert.deepEqual(records.slot.entries, [f.shared]);
+    assert.deepEqual(
+      records.attempts.map((a) => [a.outcome, a.initiator, a.transport]),
+      [["released", "adapter", "handed"]],
+    );
+    assert.ok(!model.state.pushed.includes("owner only"), "the unshared record is not in the packet");
+    for (const tools of model.state.toolSets) assert.deepEqual(tools, ["case_list", "case_read", "memory_read_reference", "request_user_input"]);
+    assert.deepEqual(scratch(), before, "Codex scratch removed");
+    return { arm: "push", outcome: "answer", ms: Date.now() - started, modelRequests: model.state.requests, pushedBytes: records.slot.bytes, stages };
   } finally {
     f.pilot.close();
     f.db.close();
@@ -297,6 +365,7 @@ try {
   // Codex answers request_user_input itself outside Plan mode. No request reaches the engine.
   assert.match(String(asked.userInput), /unavailable in Default mode/);
   results.push({ ...asked, userInput: "refused by Codex" });
+  results.push(await pushArm(model));
   results.push(await attribution(model));
   console.log(JSON.stringify({ provider: "generated loopback", results }, null, 2));
 } finally {
