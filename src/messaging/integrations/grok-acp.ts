@@ -309,7 +309,7 @@ export async function managedGrokSession(options: {
     if (!options.beforeTurn) return undefined;
     if (Date.now() < statusUntil) return premiumReason;
     if (!latestCheck) void checkPremium();
-    return checking;
+    return statusUntil === 0 ? checking : premiumReason;
   }
   const availability: Delivery["availability"] = (id) => {
     const reason = !matches(id) ? CLOSED : active ? BUSY : readiness();
