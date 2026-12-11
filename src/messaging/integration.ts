@@ -3,7 +3,7 @@
 // actually has; everything else asks the registry instead of naming agents.
 // Stage 8 adds capabilities (context injection, capture) here, without
 // changing the ones below.
-import type { AgentSessionPrincipal } from "./principal.ts";
+import type { AgentSessionPrincipal, Principal } from "./principal.ts";
 import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 import type { ClaudeProcess } from "../live.ts";
@@ -97,7 +97,7 @@ export interface Delivery {
   /** The longest message this client takes; checked before anything is journaled. */
   maxChars?: number;
   /** Whether the session can take a message now, and whether that would need waking it. */
-  availability(sessionId: string): { ok: true; needsWake: boolean } | { ok: false; reason: string };
+  availability(sessionId: string, request?: { from: Principal; text?: unknown }): { ok: true; needsWake: boolean } | { ok: false; reason: string };
   /** Hands over one message under its journal id. The engine never retries it on its own. */
   dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false }): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */

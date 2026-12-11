@@ -55,7 +55,7 @@ export function listSessionsTool(deps: MessagingToolDeps): AgentTool {
         if (!enabled) return no("Agent messaging is turned off in Agent Connector's Settings.");
         const delivery = integration?.delivery;
         if (!delivery) return no(`${base.agentName} sessions can't receive messages.`);
-        const available = delivery.availability(s.sessionId);
+        const available = delivery.availability(s.sessionId, { from: call.principal });
         if (!available.ok) return no(available.reason);
         if (available.needsWake) return no("The session isn't open, and agent messages don't wake sessions.");
         return { ...base, canReceive: true };
