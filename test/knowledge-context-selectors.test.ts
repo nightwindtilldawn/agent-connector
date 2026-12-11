@@ -217,3 +217,29 @@ test("fts5-bm25-v1 at the 2,000-revision bound: its time is measured", (t) => {
   assert.ok(ranked.length > 0);
   assert.ok(ranked[0].revision.body.includes("dispatch") && ranked[0].revision.body.includes("reserve"));
 });
+
+test("the selection run scores recall of eligible items exactly, checks scope, and keeps the baseline on a tie", async () => {
+  const { evaluate } = await import("../experiments/retrieval-selection/select.ts");
+  const at = (i: number) => 1_772_452_800_000 + i;
+  const records = [
+    { id: "r1", item: "ops/reserve", predecessor: null, observedAt: at(1), shared: true, body: "Old rule: the dispatch reserve is 8 MiB." },
+    { id: "r2", item: "ops/reserve", predecessor: "r1", observedAt: at(2), shared: true, body: "The dispatch reserve is 64 MiB on every stick." },
+    { id: "r3", item: "ops/hidden", predecessor: null, observedAt: at(3), shared: false, body: "Dispatch reserve dispatch reserve, never shared." },
+    { id: "r4", item: "ops/envelope", predecessor: null, observedAt: at(4), shared: true, body: "The envelope holds the edition number." },
+  ];
+  const queries = [
+    { id: "q1", task: { objective: "Set the dispatch reserve.", acceptance: ["The stick keeps the reserve."] }, eligible: ["ops/reserve"] },
+    { id: "q2", task: { objective: "Fill the envelope.", acceptance: ["The edition number goes in."] }, eligible: ["ops/envelope", "r2"] },
+  ];
+  const result = evaluate(records, queries);
+  // Two queries × two budgets × two harnesses per selector.
+  for (const selector of SELECTORS) {
+    const summary = result.summary[selector];
+    assert.equal(summary.cells, 8);
+    assert.equal(summary.violations, 0);
+    // q1 finds its one item; q2 finds the envelope, not the reserve record its query doesn't name: 1 and 1/2.
+    assert.equal(summary.meanRecall, 0.75);
+  }
+  assert.equal(result.chosen, "substring-v1");
+  assert.ok(result.rows.every((r) => !r.items.includes("ops/hidden")));
+});

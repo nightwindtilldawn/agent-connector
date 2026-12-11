@@ -4,9 +4,10 @@
 
 | Part | Implementation | Independent review | Runtime acceptance |
 |---|---|---|---|
-| Citation references, the released mapping, reads by reference, attempt facts, citation check, the Claude reference profile | Built on `claude/retrieval-citations`, with tests | Not yet | None |
-| Codex push | Built on `claude/codex-push`, with tests and a generated app-server arm | Not yet | None; the generated loopback arm passed on the pinned Codex build |
-| FTS5 selector and the held-out fixture | Fixture commissioned from an independent Codex session | — | — |
+| Citation references, the released mapping, reads by reference, attempt facts, citation check, the Claude reference profile ([#120](https://github.com/nightwindtilldawn/agent-connector/pull/120)) | Built, with tests | Codex approved 7e73d02 | None |
+| Codex push ([#121](https://github.com/nightwindtilldawn/agent-connector/pull/121)) | Built, with tests and a generated app-server arm | Pending | None; the generated loopback arm passed on the pinned Codex build |
+| Selector registry, `fts5-bm25-v1` and the selection run | Built on `claude/context-selectors`, with tests; development run done | Pending | — |
+| Selector choice on the held-out set | Fixture written by an independent Codex session and pinned; the run waits for the selector build's review | — | — |
 | R1 runner and measurement | Not started | — | — |
  This covers steps 3 and 4 of [Memory delivery](memory-delivery-recommendation.md), and the Codex half of step 1 ([Post-admission delivery](post-admission-delivery.md#codex)). It runs on generated data only. Real-data delivery, and any Codex real-data access, each need separate owner approval.
 
@@ -121,7 +122,7 @@ Today's selection, unchanged: the newest 2,000 visible revisions, distinct-term 
 - **Matching.** Query terms are quoted as FTS5 phrases and joined with OR, so no query syntax reaches FTS5.
 - **Passages.** When a body doesn't fit, the quote is the window with the most query-term hits, using the same tokenization; ties go to the earliest window. Its code-point offsets go in the entry.
 - **Ties** break by recency, then revision id.
-- **Cost.** The selection runs twice per release, once inside `BEGIN IMMEDIATE`. Its time at the 2,000-revision bound is measured and recorded. A persistent index is considered only if that cost requires it, and would need its own withdrawal and rebuild design.
+- **Cost.** The selection runs twice per release, once inside `BEGIN IMMEDIATE`. Its time at the 2,000-revision bound is measured and recorded: about 23 ms to rank 2,000 revisions of roughly 600 characters on the development machine (a test reports it each run). A persistent index is considered only if that cost requires it, and would need its own withdrawal and rebuild design.
 
 ### Choosing R1's selector
 
@@ -131,6 +132,17 @@ Today's selection, unchanged: the newest 2,000 visible revisions, distinct-term 
 - **The decision rule:** each query, budget and receiver harness weighted equally, because Codex's frame takes packet bytes and can change which entries fit; `fts5-bm25-v1` is chosen only on a strictly higher mean recall of eligible sources, with every scope check passing. A tie keeps the baseline.
 - **Once.** The held-out run happens once, through the final packer, and both results are recorded before any R1 packet is built. This picks a build; it doesn't change R1's protocol.
 - **Invariants tested, not scored:** a superseded predecessor never appears (the visible set excludes it); a still-visible wrong lead is in the corpus, to test ranking.
+
+### The selection run
+
+`experiments/retrieval-selection/select.ts` runs it, with its pins in `PINS`:
+- **The fixture.** `reports/retrieval-fixture-2026-12-11` in the main checkout, outside the repository. The held-out file's SHA-256 is `f2bcd68d…7813`.
+- **Loading.** Records load in observation order, revisions following their predecessors, and shared items are classified into the unit's collection. The owner's intake screen flags one current shared record, r079, because `/desk/live.slot` looks like an absolute path. The screen is a best-effort warning at intake, not part of selection, so the run stores that record byte for byte, as curation would, and lists it in the result.
+- **The query.** The task's objective, then its acceptance criteria, one per line, as [Post-admission delivery](post-admission-delivery.md) fixes it. The existing term rules apply: at most 20 distinct terms of three or more characters.
+- **The cells.** Every query, at 2,048 and 4,096 bytes, through Claude's tool text and Codex's pushed frame, for each selector, each in its own unit.
+- **Scoring.** The recall of the query's eligible items in each cell, summed exactly over a common denominator. Any packet entry that isn't a current shared revision is a scope violation.
+- **Once.** The held-out mode refuses to run with a dirty tree, a wrong digest or an existing result file, and records the commit it ran on. It runs after the selector build has passed Codex's review, so the build it measures is the reviewed one.
+- **Development.** `experiments/retrieval-selection/dev-queries.json` holds Claude's 12 development queries. On them: `substring-v1` 0.896, `fts5-bm25-v1` 0.938, no scope violations. At 2,048 bytes a packet holds about two entries. These numbers check the run; they don't choose.
 
 ## Tests
 

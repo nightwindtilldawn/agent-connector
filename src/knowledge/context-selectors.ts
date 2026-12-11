@@ -94,7 +94,7 @@ const fts5Bm25V1: ContextSelector = Object.freeze({
       db.exec("CREATE VIRTUAL TABLE visible USING fts5(body, tokenize='unicode61 remove_diacritics 2')");
       const insert = db.prepare("INSERT INTO visible(rowid,body) VALUES (?,?)");
       db.exec("BEGIN");
-      visible.forEach((r, i) => insert.run(i + 1, r.body));
+      for (const [i, r] of visible.entries()) insert.run(i + 1, r.body);
       db.exec("COMMIT");
       const match = terms.map((t) => `"${t.replaceAll('"', '""')}"`).join(" OR ");
       const rows = db.prepare("SELECT rowid,bm25(visible) AS score FROM visible WHERE visible MATCH ?").all(match) as Array<{
