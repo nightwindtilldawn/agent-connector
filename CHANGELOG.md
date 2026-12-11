@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- The Stage 8A acceptance pilot has been run and scored. The memory candidate did not pass its effectiveness targets, and the owner accepted that negative result. It passed three of four cases on the recorded readings, and two or three with the unresolved items. It was slower than the faster correct baseline in every measurable case. The one-page handoff was at least as accurate in aggregate. [Pilot results](docs/stage-8a-pilot-results.md)
+
 - The pilot's scorer export can count an owner-declared failed condition C preparation as a failure of condition C, scoring that answer as no answer. [Pilot runner](docs/stage-8a-pilot-runner.md)
 
 - The pilot runner records each memory search, read and proposal by shape only, and has an unscored `--diagnose-prepare` mode for one condition C preparation. Claude 2.1.345 is qualified for the pilot. [Pilot runner](docs/stage-8a-pilot-runner.md)
