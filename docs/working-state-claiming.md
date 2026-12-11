@@ -2,7 +2,7 @@
 
 **Status: direction approved by the owner on 11 December 2026; revised after independent review; not implemented.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
 
-- **Review.** A fresh Codex reviewer requested changes on 2cb40e6 and again on b926dee, about authorization, concurrent claims, conflicting updates and accountability. This version answers each finding.
+- **Review.** A fresh Codex reviewer requested changes on 2cb40e6 again on b926dee and on 6211875, about authorization, concurrent claims, conflicting updates and accountability. This version answers each finding.
 - **Owner decisions in this revision.** Three rules choose the fail-closed option where the approved direction left a choice open. They are marked **Owner decision** below, and they take effect only when the owner confirms them.
 - **Implementation, independent review of the code, and runtime acceptance** are each still to come, and are reported separately.
 
@@ -99,7 +99,7 @@ Acquiring a claim and acting as its holder have separate predicates, each checke
 - **The owner sets `blocked` or `in_progress` on a claimed task.** The claim stays, and the holder may still write notes. Its progress changes are refused while the owner's status isn't `open`; the owner's status shows.
 - **Two progress reports on one claim** are applied in commit order. Each gets the claim's next sequence, so the history shows the order.
 - **Owner edits win, and end what they invalidate.** In the same transaction as the owner's edit:
-  - `cancelled`, a project change, or a dependency change that makes the task no longer Ready ends the live claim (state `superseded`) and marks its pending proposal stale;
+  - `cancelled`, a project change, or a dependency edit that adds a prerequisite not yet done, ends the live claim (state `superseded`) and marks its pending proposal stale. The guard is on the dependency list itself, not on the Ready column, which a claimed task has already left;
   - a direct owner `done` ends the live claim (state `completed`, the same in its history and audit) and marks its pending proposal stale;
   - an edit to other fields (title, objective, acceptance) keeps the claim, but marks a pending proposal stale, because it was made against different criteria.
 - **Agent progress changes are conditional.** A progress change names the claim; it succeeds only if that claim is live and the task's owner status is still `open`. It can't overwrite cancellation, a project move or `done`.
@@ -138,7 +138,7 @@ Acquiring a claim and acting as its holder have separate predicates, each checke
 - **Refusals are atomic too.** For an authenticated request, the decision, its idempotency record, the rate charge and the audit event commit in one transaction. Any attempted task change runs inside a savepoint that is rolled back on refusal, so the refusal and its records survive while the change doesn't. An identical retry then replays the recorded refusal; a crash can't lose it. Agent text is never copied into a refusal or the audit log.
 - **Policy changes are owner events.** Each change of a project's setting records the owner, the project, the old and new setting, the time and a decision id, even when the project has no tasks. The claims and cards it ends or closes link to that decision.
 - **Kept apart.** Owner revisions, agent writes and engine actions are kept in separate history, and the board shows which is which.
-- **Retention.** Task history, notes, proposals, decision events and idempotency records are kept as long as their task, and deleted with it, independent of the messaging audit log's retention. Refusals with no matching task (an unknown or hidden id), and policy decisions, are kept for 90 days. The owner can reconstruct who did what, and when, for every retained task.
+- **Retention.** Task history, notes, proposals, decision events and idempotency records are kept as long as their task, and deleted with it, independent of the messaging audit log's retention. Refusals with no matching task (an unknown or hidden id) are kept for 90 days. A policy decision is kept for at least 90 days, and for as long as any retained task event links to it. The owner can reconstruct who did what, and when, for every retained task.
 
 ### 13. Rate limits
 
