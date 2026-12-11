@@ -41,6 +41,7 @@ import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
+import { ClaimError, WorkClaims } from "./working-claims.ts";
 import type { ClaudeReadPilot } from "./knowledge/claude-read-pilot.ts";
 import type { AccessSubject } from "./messaging/access.ts";
 
@@ -155,6 +156,9 @@ export interface ServerOptions {
   integrations: Integrations;
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
+  /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
+  workingState?: WorkingState;
+  workClaims?: WorkClaims;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {
     resetAgentKey?: () => void;
@@ -183,6 +187,8 @@ export function startServer({
   quotas,
   messaging: messagingOptions,
   integrations,
+  workingState = new WorkingState(db),
+  workClaims,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
   fx = new FxRates(dataDir),
@@ -190,7 +196,12 @@ export function startServer({
   const messaging = messagingOptions && { ...messagingOptions, integrations };
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
-  const workingState = new WorkingState(db);
+  // A task's project is a project's id, as the engine places sessions: the owner may name any folder inside it.
+  const canonicalProject = (folder: string) => (folder.trim() && messaging?.projects.place(folder.trim())?.project?.id) || folder;
+  const withCanonicalProject = (task: unknown) =>
+    task && typeof task === "object" && typeof (task as { project?: unknown }).project === "string"
+      ? { ...task, project: canonicalProject((task as { project: string }).project) }
+      : task;
   const replyTarget = (key: string) => {
     const at = key.indexOf(":");
     if (at <= 0) return undefined;
@@ -413,18 +424,50 @@ export function startServer({
               throw error;
             }
           }
-          // Shared Working State: task records only the owner writes, and their read-only board. A record authorizes nothing.
-          if (path === "/api/v1/working-state/board" && method === "GET") return json(res, 200, workingState.board());
+          // Shared Working State: task records only the owner writes, and their board. A record authorizes nothing.
+          if (path === "/api/v1/working-state/board" && method === "GET") return json(res, 200, workClaims ? workClaims.board() : workingState.board());
+          // The owner's decisions on agents' claim requests, claims and completion proposals, and each project's setting.
+          if (workClaims && method === "POST" && /^\/api\/v1\/working-state\/(requests|claims|proposals|projects)$/.test(path)) {
+            try {
+              const body = await readBody(req);
+              let result: unknown;
+              if (path.endsWith("/requests")) {
+                if (body?.action !== "approve" && body?.action !== "decline") return json(res, 400, { error: "Unsupported request action." });
+                result = workClaims.decideRequest(body.request, body.action === "approve");
+              } else if (path.endsWith("/claims")) {
+                if (body?.action !== "revoke") return json(res, 400, { error: "Unsupported claim action." });
+                result = workClaims.revokeClaim(body.claim);
+              } else if (path.endsWith("/proposals")) {
+                if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
+                result = workClaims.decideProposal(body.proposal, body.action === "confirm");
+              } else {
+                const project = typeof body?.project === "string" ? canonicalProject(body.project) : body?.project;
+                result = workClaims.setSettings(project, { mode: body?.mode, acceptance: body?.acceptance, limits: body?.limits });
+              }
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError || error instanceof TaskError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          if (workClaims && path === "/api/v1/working-state/events" && method === "GET") {
+            const task = url.searchParams.get("task");
+            if (!task) return json(res, 400, { error: "Name the task." });
+            return json(res, 200, { task, events: workClaims.events(task) });
+          }
           if (path === "/api/v1/working-state/tasks" && method === "POST") {
             try {
               const body = await readBody(req);
               if (body?.action === "import") {
-                const added = workingState.importFile(body.file);
+                const raw = body.file as { tasks?: unknown } | null | undefined;
+                const file = raw && typeof raw === "object" && Array.isArray(raw.tasks) ? { ...raw, tasks: raw.tasks.map(withCanonicalProject) } : raw;
+                const added = workingState.importFile(file);
                 notify();
                 return json(res, 200, { ok: true, added: added.map((t) => t.id) });
               }
               if (body?.action === "update") {
-                const task = workingState.update(body.task, body.expectedRevision);
+                const task = workingState.update(withCanonicalProject(body.task), body.expectedRevision);
                 notify();
                 return json(res, 200, { ok: true, task });
               }

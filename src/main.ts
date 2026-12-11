@@ -39,6 +39,9 @@ import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
+import { WorkClaims } from "./working-claims.ts";
+import { workingStateTools } from "./working-claims-tools.ts";
+import { WorkingState } from "./working-state.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
 import { Messenger } from "./messaging/messenger.ts";
@@ -103,6 +106,12 @@ const tools = new AgentTools()
   .register(sendMessageTool(toolDeps))
   .register(getRepliesTool(toolDeps))
   .register(publishPlanTool(db, () => engine.emit("change")));
+// Shared Working State: agents claim tasks in their own project, under the owner's per-project setting
+// (docs/working-state-claiming.md). The server's owner routes use the same instances, so an owner edit and its
+// effects on claims commit together.
+const workingState = new WorkingState(db);
+const workClaims = new WorkClaims(db, workingState, { access, projectOf: (workspace) => projects.place(workspace)?.project?.id ?? null });
+for (const tool of workingStateTools(workClaims)) tools.register(tool);
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
 let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
@@ -110,6 +119,7 @@ let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
 setInterval(() => {
   grants.sweep();
   bindLimiter.sweep();
+  workClaims.sweep();
 }, GRANT_SWEEP_MS).unref();
 let agentKey = ensureAgentKey(config.dataDir);
 const messaging = {
@@ -129,6 +139,7 @@ const messaging = {
     reads?.claudeReadPilot.close();
   },
   onAccessRevoked: (subject: AccessSubject) => {
+    workClaims.revokeSubject(subject);
     reads?.admission.revokeSubject(subject);
     reads?.claudeReadPilot.revokeSubject(subject);
   },
@@ -154,6 +165,8 @@ const server = startServer({
   port: config.port,
   quotas,
   messaging,
+  workingState,
+  workClaims,
   workbenchKey: ensureWorkbenchKey(config.dataDir),
 });
 process.once("exit", () => directoryLock.close());

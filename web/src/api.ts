@@ -264,8 +264,16 @@ export const api = {
     body?: string;
     grounds?: string;
   }) => post<{ ok: true }>("/api/v1/knowledge/records", data),
-  /** The read-only planning board (Shared Working State). */
+  /** The planning board (Shared Working State), with agents' claims, requests and proposals. */
   board: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board", signal),
+  /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
+  setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode) =>
+    post<{ ok: true }>("/api/v1/working-state/projects", { project, mode }),
+  decideClaimRequest: (request: string, action: "approve" | "decline") =>
+    post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/requests", { action, request }),
+  revokeClaim: (claim: string) => post<{ ok: true }>("/api/v1/working-state/claims", { action: "revoke", claim }),
+  decideProposal: (proposal: string, action: "confirm" | "decline") =>
+    post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/proposals", { action, proposal }),
   /** Adds the tasks of an owner-curated `tasks/1` file, all or none. */
   importTasks: (file: unknown) => post<{ ok: true; added: string[] }>("/api/v1/working-state/tasks", { action: "import", file }),
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),

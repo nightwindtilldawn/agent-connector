@@ -1,6 +1,6 @@
 # Shared Working State, increment 2: claiming and progress
 
-**Status: direction and all three fail-closed decisions approved by the owner on 11 December 2026; revised after independent review; implementation in progress.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
+**Status: direction and all three fail-closed decisions approved by the owner on 11 December 2026. Design revised after independent review. Implemented (`src/working-claims.ts`, migration 18); independent review of the code pending; no runtime acceptance yet.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
 
 - **Review.** A fresh Codex reviewer requested changes on 2cb40e6 again on b926dee and on 6211875, about authorization, concurrent claims, conflicting updates and accountability. This version answers each finding.
 - **Owner decisions.** Three rules choose the fail-closed option where the approved direction left a choice open. They are marked **Owner decision** below. The owner confirmed all three on 11 December 2026:
@@ -9,7 +9,7 @@
   - claims established under Allow end when the project leaves Allow.
 
   The owner also required that these rules be enforced transactionally, including against concurrent claims, authorization transitions and late updates from former holders, and that an ended claim never silently reactivates. Rule 15 states how.
-- **Implementation, independent review of the code, and runtime acceptance** are each still to come, and are reported separately.
+- **Implementation, independent review of the code, and runtime acceptance** are reported separately. The implementation is in `src/working-claims.ts` (decisions), `src/working-claims-tools.ts` (the four tools) and migration 18 (storage); its tests are `test/working-claims.test.ts`. Code review and runtime acceptance are still to come.
 
 ## What it adds
 
@@ -183,6 +183,9 @@ The per-task cap is fixed at 1 in this increment (rule 6).
 - A new `task/2` schema adds the optional `project`. Records written as `task/1` read as having no project.
 - Claims, notes, proposals, claim requests, decision events and idempotency records are kept in their own tables, apart from the owner-authored record, so an agent write never replaces an owner field.
 - Per-project settings hold the Off, Ask or Allow setting, the acceptance policy, and any changed defaults.
+- **Migration 18** creates these tables. A partial unique index allows one active claim per task. Triggers refuse any change to an ended claim, a decided request or a decided proposal, and refuse notes or proposals on a claim that isn't active.
+- **Request ids.** An agent write's request id is the relay's idempotency key for the call, so a relay's retry replays the stored outcome.
+- **Project ids.** A task's `project` is the id the engine places sessions in: the project's canonical root. The workbench canonicalizes a folder the owner names to it.
 
 ## What it leaves for later
 

@@ -13,6 +13,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Task claiming and progress for agents** (Shared Working State, increment 2; implemented, independent review
+  pending, no runtime acceptance yet). Agents get `list_tasks`, `claim_task`, `report_progress` and
+  `release_task` for tasks in their own project, under a per-project Off (default), Ask or Allow setting the owner
+  chooses on the planning board, where the owner also approves requests, revokes claims and confirms completion.
+  The owner's three decisions are enforced in the decision's own transaction: turning a project Off ends its live
+  claims, a task has at most one holder, and claims Allow authorized end when the project leaves Allow. Storage
+  refuses a second active claim on a task and any change to an ended claim, so a former holder's late write is
+  refused and an ended claim never reactivates. Every decision is recorded with its real actor, refusals included.
+  Task records move to `task/2`, which adds an owner-set `project`; `task/1` records read as having none.
+  Database migration 18. [Claiming and progress](docs/working-state-claiming.md)
+
 - **Runtime acceptance for context delivery, on generated data.** A check runs real Claude Code and Codex sessions
   in a private engine against generated records. It confirms that each harness receives the packet, reads by
   reference and cites correctly, that byte accounting matches what the harness received, and that unshared records
@@ -97,12 +108,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
-- **Task claiming and progress, the design** (`docs/working-state-claiming.md`; not implemented). Shared Working State's
-  second increment: agents claim ready tasks in their own project, report progress and propose completion, under a
-  per-project Off (default), Ask or Allow setting. The owner approved the direction; after an independent review the
-  design now defines the agent's own view of the board, single-use approval cards, atomic claims with per-claim ids,
-  owner edits that win, lapse on the engine's clock, revision-bound completion, and every decision recorded with its
-  real actor. Three fail-closed choices await the owner's confirmation.
 - **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
   built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
   agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The

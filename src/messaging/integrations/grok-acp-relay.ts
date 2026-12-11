@@ -5,7 +5,17 @@ import type { CallContext, IdentityResolver, SessionInfo } from "../integration.
 import { ancestry, connectionOwnerAsync, processTableAsync } from "../process-tree.ts";
 
 const LAUNCH_ENV = "AGENT_CONNECTOR_GROK_LAUNCH";
-export const GROK_MANAGED_TOOLS = ["whoami", "list_sessions", "send_message", "get_replies", "publish_plan"] as const;
+export const GROK_MANAGED_TOOLS = [
+  "whoami",
+  "list_sessions",
+  "send_message",
+  "get_replies",
+  "publish_plan",
+  "list_tasks",
+  "claim_task",
+  "report_progress",
+  "release_task",
+] as const;
 
 /** Each managed child receives only its relay's launch nonce. The engine separately checks the calling process. */
 export function managedRelay(child: ChildProcessWithoutNullStreams, dataDir: string, session: SessionInfo, live: () => boolean) {

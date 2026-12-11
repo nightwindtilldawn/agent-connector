@@ -375,6 +375,84 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 18,
+    description:
+      "Shared Working State, increment 2: per-project agent settings, claim requests, claims, notes, completion proposals, decision events and idempotency records (src/working-claims.ts)",
+    up(db) {
+      // Agent writes stay apart from the owner's task records. Storage enforces the two rules no code path may skip:
+      // at most one active claim per task, and an ended claim never changes again (docs/working-state-claiming.md
+      // rules 6 and 15). Notes and proposals can be added only to an active claim.
+      db.exec(`
+        CREATE TABLE work_project_settings (
+          project TEXT PRIMARY KEY,
+          mode TEXT NOT NULL CHECK (mode IN ('off', 'ask', 'allow')),
+          acceptance TEXT NOT NULL CHECK (acceptance IN ('owner')),
+          limits TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE work_policy_decisions (
+          id TEXT PRIMARY KEY, project TEXT NOT NULL, old_mode TEXT NOT NULL, new_mode TEXT NOT NULL, at INTEGER NOT NULL
+        );
+        CREATE TABLE work_claim_requests (
+          id TEXT PRIMARY KEY, task TEXT NOT NULL, project TEXT NOT NULL, revision INTEGER NOT NULL, terms TEXT NOT NULL,
+          session TEXT NOT NULL, integration TEXT NOT NULL, principal TEXT NOT NULL, trust TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'declined', 'stale', 'expired', 'withdrawn')),
+          reason TEXT, claim TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, decided_at INTEGER
+        );
+        CREATE UNIQUE INDEX work_claim_requests_one_pending ON work_claim_requests(session, task) WHERE state = 'pending';
+        CREATE INDEX work_claim_requests_task ON work_claim_requests(task, state);
+        CREATE TRIGGER work_claim_requests_final BEFORE UPDATE ON work_claim_requests WHEN OLD.state <> 'pending'
+          BEGIN SELECT RAISE(ABORT, 'A decided claim request stays decided.'); END;
+        CREATE TABLE work_claims (
+          id TEXT PRIMARY KEY, task TEXT NOT NULL, project TEXT NOT NULL,
+          session TEXT NOT NULL, integration TEXT NOT NULL, principal TEXT NOT NULL, trust TEXT NOT NULL,
+          basis TEXT NOT NULL CHECK (basis IN ('allow-corroborated', 'owner-approved')), card TEXT,
+          state TEXT NOT NULL CHECK (state IN ('active', 'released', 'lapsed', 'revoked', 'policy-ended', 'superseded', 'completed')),
+          progress TEXT NOT NULL CHECK (progress IN ('in_progress', 'blocked')), blocker TEXT, reason TEXT,
+          notes INTEGER NOT NULL DEFAULT 0,
+          acquired_at INTEGER NOT NULL, renewed_at INTEGER NOT NULL, ended_at INTEGER, decision TEXT
+        );
+        CREATE UNIQUE INDEX work_claims_one_holder ON work_claims(task) WHERE state = 'active';
+        CREATE INDEX work_claims_session ON work_claims(session, state);
+        CREATE INDEX work_claims_project ON work_claims(project, state);
+        CREATE TRIGGER work_claims_final BEFORE UPDATE ON work_claims WHEN OLD.state <> 'active'
+          BEGIN SELECT RAISE(ABORT, 'An ended claim stays ended.'); END;
+        CREATE TABLE work_claim_notes (
+          claim TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT,
+          progress TEXT CHECK (progress IS NULL OR progress IN ('in_progress', 'blocked')), blocker TEXT,
+          PRIMARY KEY (claim, seq)
+        );
+        CREATE TRIGGER work_claim_notes_live BEFORE INSERT ON work_claim_notes
+          WHEN (SELECT state FROM work_claims WHERE id = NEW.claim) IS NOT 'active'
+          BEGIN SELECT RAISE(ABORT, 'Notes are added only to an active claim.'); END;
+        CREATE TABLE work_proposals (
+          id TEXT PRIMARY KEY, claim TEXT NOT NULL, task TEXT NOT NULL, revision INTEGER NOT NULL, evidence TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('pending', 'confirmed', 'declined', 'stale', 'superseded')),
+          reason TEXT, at INTEGER NOT NULL, decided_at INTEGER
+        );
+        CREATE UNIQUE INDEX work_proposals_one_pending ON work_proposals(claim) WHERE state = 'pending';
+        CREATE TRIGGER work_proposals_live BEFORE INSERT ON work_proposals
+          WHEN (SELECT state FROM work_claims WHERE id = NEW.claim) IS NOT 'active'
+          BEGIN SELECT RAISE(ABORT, 'A proposal is made only on an active claim.'); END;
+        CREATE TRIGGER work_proposals_final BEFORE UPDATE ON work_proposals WHEN OLD.state <> 'pending'
+          BEGIN SELECT RAISE(ABORT, 'A decided proposal stays decided.'); END;
+        CREATE TABLE work_agent_requests (
+          session TEXT NOT NULL, operation TEXT NOT NULL, request TEXT NOT NULL, digest TEXT NOT NULL,
+          task TEXT, outcome TEXT NOT NULL, at INTEGER NOT NULL,
+          PRIMARY KEY (session, operation, request)
+        );
+        CREATE TABLE work_agent_writes (session TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE INDEX work_agent_writes_session ON work_agent_writes(session, at);
+        CREATE TABLE work_events (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
+          action TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, actor TEXT NOT NULL,
+          request TEXT, task TEXT, revision INTEGER, claim TEXT, card TEXT, proposal TEXT, decision TEXT
+        );
+        CREATE INDEX work_events_task ON work_events(task, seq);
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

@@ -8,6 +8,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freePort, WORKBENCH_KEY, WORKBENCH_INSTANCE as INSTANCE } from "./workbench-client.ts";
+import { WorkClaims } from "../src/working-claims.ts";
+import { WorkingState } from "../src/working-state.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-workbench-auth-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -147,7 +149,20 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     messenger: new Messenger(db, integrations, { projects: new Projects(db), access: new AgentAccess(db) }),
     agentKey: () => agentKey,
   };
-  const server = startServer({ db, engine: new Engine(db, []), requests: new Requests(), webDir: join(root, "web"), dataDir, port, integrations, messaging });
+  const workingState = new WorkingState(db);
+  const workClaims = new WorkClaims(db, workingState, { access: messaging.access, projectOf: (w) => messaging.projects.place(w)?.project?.id ?? null });
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests: new Requests(),
+    webDir: join(root, "web"),
+    dataDir,
+    port,
+    integrations,
+    messaging,
+    workingState,
+    workClaims,
+  });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
   const origin = { origin: base };
@@ -160,6 +175,15 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     assert.notEqual(info.hookKey, workbenchKey);
     assert.ok(!readFileSync(join(dataDir, "server.json"), "utf8").includes(workbenchKey));
     const key = { authorization: `Bearer ${appBearer(workbenchKey, info)}` };
+    // The owner's working-state routes: a project's agent setting, and decisions that must name something that exists.
+    const owner = async (route: string, body: unknown) =>
+      raw(port, "POST", `/api/v1/working-state/${route}`, { ...key, origin: `http://127.0.0.1:${port}` }, JSON.stringify(body));
+    assert.equal((await owner("projects", { project: join(root, "fixture-project"), mode: "ask" })).status, 200);
+    assert.equal((await owner("projects", { project: join(root, "fixture-project"), mode: "always" })).status, 409);
+    assert.equal((await owner("requests", { action: "approve", request: "missing" })).status, 409);
+    assert.equal((await owner("claims", { action: "promote", claim: "missing" })).status, 400);
+    assert.equal((await owner("claims", { action: "revoke", claim: "missing" })).status, 409);
+    assert.equal((await owner("proposals", { action: "confirm", proposal: "missing" })).status, 409);
 
     // Public: which engine this is, and the page itself.
     assert.deepEqual(JSON.parse((await raw(port, "GET", "/api/v1/engine")).body), { name: "agent-connector", pid: process.pid, instance: info.instance });
@@ -186,6 +210,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/knowledge/records",
       "/api/v1/knowledge/candidates",
       "/api/v1/working-state/board",
+      "/api/v1/working-state/events?task=t1",
       "/api/v1/sessions/claude%3As1/stop/abc",
       "/api/v1/workbench/session",
       "/api/v1/messaging/policy",
@@ -200,6 +225,10 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/knowledge/search",
       "/api/v1/knowledge/candidates",
       "/api/v1/working-state/tasks",
+      "/api/v1/working-state/requests",
+      "/api/v1/working-state/claims",
+      "/api/v1/working-state/proposals",
+      "/api/v1/working-state/projects",
       "/api/requests/r1/decision",
       "/api/v1/knowledge/records",
       "/api/v1/knowledge/enrollment",
@@ -252,6 +281,13 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       const task = JSON.stringify({ action: "import", file: { schema: "tasks/1", tasks: [{ id: "t1", title: "x", objective: "x", acceptance: ["x"] }] } });
       assert.equal((await raw(port, "POST", "/api/v1/working-state/tasks", { ...headers, ...origin }, task)).status, 401);
       assert.equal((await raw(port, "GET", "/api/v1/working-state/board", headers)).status, 401);
+      // Nor approve its own claim request, confirm its own completion, or turn on claiming for a project.
+      for (const [route, body] of [
+        ["requests", { action: "approve", request: "r1" }],
+        ["proposals", { action: "confirm", proposal: "p1" }],
+        ["projects", { project: "C:\\x", mode: "allow" }],
+      ] as const)
+        assert.equal((await raw(port, "POST", `/api/v1/working-state/${route}`, { ...headers, ...origin }, JSON.stringify(body))).status, 401, route);
       // Nor approve its own held message.
       assert.equal((await raw(port, "POST", "/api/v1/messages/m-0123456789ab/approve", { ...headers, ...origin })).status, 401);
       assert.equal((await raw(port, "GET", "/api/v1/messages/held", headers)).status, 401);
