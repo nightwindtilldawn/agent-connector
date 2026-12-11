@@ -1,0 +1,53 @@
+# Shared Working State: task records and the planning board
+
+The first increment of Stage 9's Shared Working State, brought forward by the owner on 11 December 2026.
+[Memory delivery](memory-delivery-recommendation.md) It stays useful on its own and doesn't depend on any memory
+experiment.
+
+## What it holds
+
+A **task record** (`task/1`) has:
+
+| Field | Meaning |
+|---|---|
+| `id` | A stable id the owner chooses: lower-case letters, digits, `.`, `_` or `-` |
+| `title` | One line, up to 120 characters |
+| `objective` | What the work is for, up to 2,000 characters |
+| `acceptance` | 1 to 20 criteria, one line each |
+| `assignee` | Who is meant to do it, as a description. Optional. |
+| `dependencies` | Up to 20 other task ids. Each must exist, and dependencies can't form a cycle. |
+| `status` | `open`, `in_progress`, `blocked`, `done` or `cancelled`. Default `open`. |
+| `blocker` | Required for, and only for, a blocked task |
+| `evidence` | Up to 20 `{ label, ref }` links to completion evidence, such as a commit or pull request. A done task needs at least one. |
+
+The store is SQLite (migration 15), apart from Shared Knowledge and governance. Every revision is kept, and each
+change is written to the audit log as the owner's.
+
+## What it doesn't do
+
+- **A task record describes work and never authorizes it.** An assignee, a status or an evidence link grants no
+  agent any access, and records nothing as verified.
+- **Only the owner writes records** in this increment, from the workbench. No agent reads or changes them yet.
+  Authorized claiming, progress updates and coordination come in later increments, each reviewed.
+
+## Using it
+
+- **The board.** The workbench's **Planning board** button shows every task in a column:
+
+  | Column | Holds |
+  |---|---|
+  | Ready | open tasks whose dependencies are all done |
+  | Waiting | open tasks with a dependency not yet done. A cancelled dependency stays unmet. |
+  | In progress, Blocked, Done | tasks with that status |
+  | Cancelled | folded away below |
+
+  Each card shows its dependencies, the tasks that need it, the acceptance criteria, the evidence and the revision.
+- **Adding tasks.** **Import tasks…** reads a `tasks/1` file and adds its tasks, all or none. A dependency may name
+  a task in the same file. An id that already exists is refused. [Example](examples/tasks.example.json)
+- **Changing a task.** `POST /api/v1/working-state/tasks` with `{ "action": "update", "task": {…},
+  "expectedRevision": n }` replaces the whole record. A stale revision is refused, and an identical record changes
+  nothing. The board doesn't edit tasks yet.
+
+## Limits
+
+500 tasks in all, and 200 in one import. The field limits are in the table above.

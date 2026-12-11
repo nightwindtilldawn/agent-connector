@@ -29,6 +29,7 @@ import { UpdateNotice } from "./UpdateNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
+import { BoardPage } from "./Board.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
   running: "Running",
@@ -50,7 +51,7 @@ function linkedKey() {
 /** The Statistics page is open (?view=stats), in place of a conversation. */
 function linkedView() {
   const view = new URL(window.location.href).searchParams.get("view");
-  return view === "messages" || view === "stats" ? view : null;
+  return view === "messages" || view === "stats" || view === "board" ? view : null;
 }
 
 export function App() {
@@ -79,7 +80,7 @@ export function App() {
     },
     [select],
   );
-  const openView = useCallback((next: "messages" | "stats") => {
+  const openView = useCallback((next: "messages" | "stats" | "board") => {
     if (linkedView() === next) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
@@ -273,6 +274,8 @@ export function App() {
         onOpenSettings={openSettings}
         onOpenStats={() => openView("stats")}
         statsOpen={view === "stats"}
+        onOpenBoard={() => openView("board")}
+        boardOpen={view === "board"}
         onOpenMessages={() => openView("messages")}
         messagesOpen={view === "messages"}
       />
@@ -344,6 +347,8 @@ export function App() {
             )}
             {view === "stats" ? (
               <StatsPage changes={changes} onOpen={(key) => select(key)} />
+            ) : view === "board" ? (
+              <BoardPage changes={changes} />
             ) : current ? (
               <>
                 {excerpt && (
@@ -377,7 +382,7 @@ export function App() {
             )}
           </main>
 
-          {current && view !== "stats" ? (
+          {current && view !== "stats" && view !== "board" ? (
             <RunInspector
               key={current.key}
               tab={inspectorTab}

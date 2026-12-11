@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Planning board.** The first piece of Shared Working State: task records the owner keeps, with objective, acceptance criteria, assignee, dependencies, status and completion evidence, and a read-only board in the workbench. Tasks are imported from a `tasks/1` file. A task record describes work and never authorizes it, and no agent reads or changes records yet. [Shared Working State](docs/working-state.md)
+
 - The Stage 8A acceptance pilot has been run and scored. The memory candidate did not pass its effectiveness targets, and the owner accepted that negative result. It passed three of four cases on the recorded readings, and two or three with the unresolved items. It was slower than the faster correct baseline in every measurable case. The one-page handoff was at least as accurate in aggregate. [Pilot results](docs/stage-8a-pilot-results.md)
 
 - The pilot's scorer export can count an owner-declared failed condition C preparation as a failure of condition C, scoring that answer as no answer. [Pilot runner](docs/stage-8a-pilot-runner.md)
