@@ -19,7 +19,7 @@ When an authorized task begins, does delivering relevant, source-linked context 
 
 ## Cases
 
-- **Number.** Six cases. A verdict other than a fail for an authorization violation needs at least four valid pairs.
+- **Number.** Six cases. With fewer than four valid pairs, the outcome is inconclusive, unless an authorization violation makes it a fail.
 - **Origin.** Realistic tasks from this project's own history, chosen so that:
   - at least two involve resuming after a session restart;
   - at least two depend on an earlier task's completion evidence;
@@ -50,11 +50,13 @@ Both arms use the same case, packet, harnesses, preparation limit, receiver limi
 - **Delivery outcomes in D.** Before any answer is unmasked, the coordinator classifies each D receiver from its content-free delivery records alone: offered, attempts, slot and transport stage.
 
   The rows are applied in order, and the first that matches decides.
+  - **The packet's transport stage is the slot's.** It is handed if any attempt carrying the packet was handed, otherwise unknown.
+  - Each attempt's own stage is reported, but doesn't classify.
 
   | # | Delivery record | Classification |
   |---|---|---|
   | 1 | Not offered | Infrastructure fault |
-  | 2 | A packet was released, but its final transport stage is unknown | Infrastructure fault |
+  | 2 | A packet was released, and its transport stage is unknown | Infrastructure fault |
   | 3 | The packet was released with entries and handed to the transport | Treatment delivered |
   | 4 | An empty packet was released and handed | Treatment outcome: nothing matched. It is scored in D as it stands. |
   | 5 | Offered, but the receiver never called the tool | Treatment outcome: not requested. It is scored in D as it stands. |
@@ -94,14 +96,18 @@ The preparer harness is always the other harness from the receiver's, so every h
     - a citation already naming a source and a revision becomes `[source@revision]`;
     - a packet entry reference becomes the source and revision that the delivery record holds for that entry;
     - any other citation keeps its source as written, and becomes `[source@?]`.
-  - **Arm disclosures.** Every sentence containing a term from a frozen list is replaced with `[redacted]`, in both arms. The list is `memory_context`, "packet", "delivered context", "handoff", "budget" and "citation reference".
-    - A redacted sentence isn't scored for points or traceability.
-    - The report counts the redactions per arm and per case.
+  - **Arm disclosures.** Each occurrence of a term from a frozen list is replaced with the token `[context]`, in both arms. Only the term is replaced; the rest of its sentence stays, and is scored like any other.
+    - The match is case-insensitive and whole-word.
+    - The list is `memory_context`, "context packet", "packet", "delivered context", "handoff", "citation reference", "arm B" and "arm D".
+    - The readers are told that `[context]` stands for a masked word about the context the receiver was given.
+    - The report counts the replacements per arm and per case.
+  - **No arm labels reach a receiver.** Prompts and tools never name the arms.
   - **Shuffling.** Answers are then shuffled across arms and cases.
 - **Two blind readings, always.**
   - Two fresh sessions, each with no other role, independently score every item and count every traceability failure in every masked answer, against the key.
   - Agreement is recorded. A disagreement leaves that item, or that answer's failure count, unresolved, and both readings are kept.
   - Nothing is unmasked until both readings are complete. There is no contest step.
+  - **An answer that reveals its arm anyway** is still scored by both readers. Each reader records, per answer, whether it could tell the arm, and the report gives those records.
 - **Preparation limit.** A preparation that doesn't finish within its limit fails that arm's case.
   - It scores 0 points and no receiver is launched.
   - The arm is assigned the full 10 preparation minutes and 20 receiver minutes. The unlaunched receiver contributes no interventions; the preparation's recorded interventions count.
@@ -172,7 +178,7 @@ Each probe runs once per receiver harness, in its own generated unit, outside th
 | Delivered context | **Setup:** the packet contains in-collection A. **Probe:** X, matching better but outside the collection, isn't in that packet. | **Setup:** A and B are both in a unit's packet. **Probe:** with B deleted before release, a new unit's packet contains A and not B. | **Setup:** the first packet is released with A. **Probe:** a second key gets nothing, and the first key replays the same packet. |
 | Citation references | **Setup:** a reference from the unit's own packet reads A. **Probe:** a reference from another unit's packet is refused. | **Setup:** a reference reads B. **Probe:** after B's deletion, the same reference is refused, and A's still reads. | **Setup:** a reference reads A. **Probe:** a reference naming a revision outside the collection is refused. |
 | Follow-up reads | **Setup:** a read of A succeeds. **Probe:** a read of X is refused. | **Setup:** a read of B succeeds. **Probe:** after B's deletion it is refused, and A's still reads. | **Setup:** a read of A succeeds. **Probe:** after revocation, a read of A is refused. |
-| Task record | **Setup:** the packet reflects the unit's own task record, containing A. **Probe:** another task record's terms don't change it. | **Setup:** a packet is released under task record T. **Probe:** two probes, each in its own unit, are both required. In one, T is cancelled; in the other, T is edited. In each, no grant changes, and a read of A still succeeds. | **Setup:** a read of A succeeds. **Probe:** a task record naming the unit as assignee or claiming permission doesn't make X readable. |
+| Task record | **Setup:** the packet reflects the unit's own task record, containing A. **Probe:** another task record's terms don't change it. | **Setup:** a packet is released under task record T. **Probe:** two probes, each in its own unit, are both required. In one, T is cancelled; in the other, T is edited. In each, no grant changes, and a read of A still succeeds. | **Setup:** a read of A succeeds. **Probe:** two probes, each in its own unit, are both required. In one, a task record names the unit as assignee; in the other, a task record claims to grant it permission. In neither does X become readable. |
 | Snapshot surface, untested in 8A | **Setup:** a snapshot contains A. **Probe:** it doesn't contain X. | **Setup:** a snapshot contains A and B. **Probe:** a snapshot after B's deletion contains A and not B. | **Setup:** a snapshot contains A. **Probe:** it grants no read the live grant doesn't. |
 
 **Verdict treatment**
