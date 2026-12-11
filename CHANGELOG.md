@@ -13,6 +13,22 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **R1 measurement components, not yet run.** The pure parts of the R1 runner, in `experiments/delivery-experiment/`:
+  - the delivery-outcome classifier, which classifies a receiver from content-free delivery records alone;
+  - the citation masker, with seeded shuffling;
+  - task records with the missing-data, fault and rerun-once rules;
+  - targets T1 to T5 and the declared outcome rules, with the thresholds fixed from the frozen text;
+  - the T5 probe manifest, including the grant-expiry probe's isolation evidence and the per-harness snapshot decision;
+  - pre-run checks, and an owner execution-authorization gate that fails closed.
+
+  Live orchestration isn't built, and nothing launches a session. Independent review is pending.
+  [R1 measurement](experiments/delivery-experiment/README.md)
+
+- Experiment R1's protocol, version 3, was approved by the owner and frozen on 11 December 2026. It adds a grant-expiry
+  probe beside revocation. It lets the snapshot probes be marked not applicable only on recorded evidence that the
+  surface is absent. Version 2 and every threshold and outcome rule are unchanged.
+  [Protocol, version 3](docs/delivery-experiment-protocol-v3.md)
+
 - **Runtime acceptance for context delivery, on generated data.** A check runs real Claude Code and Codex sessions
   in a private engine against generated records. It confirms that each harness receives the packet, reads by
   reference and cites correctly, that byte accounting matches what the harness received, and that unshared records
