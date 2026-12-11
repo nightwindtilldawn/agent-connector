@@ -14,7 +14,8 @@ const deliverTools = Object.freeze(["memory_context", ...readTools]);
 /** Generated data only (docs/retrieval-and-citations.md): the packet, then reads through its references. */
 const referenceTools = Object.freeze(["memory_context", "memory_read_reference"]);
 /** The pilot runner's private engine only: memory tools and the case-file tools. Each role disallows what it lacks. */
-const pilotTools = Object.freeze(["case_list", "case_read", ...observeTools]);
+const caseTools = Object.freeze(["case_list", "case_read"]);
+const pilotTools = Object.freeze([...caseTools, ...observeTools]);
 const maxTaskMs = 8 * 60 * 60 * 1000;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const unavailable: Unavailable = { ok: false, unavailable: true, reason: "Memory caller evidence unavailable.", retryAfterMs: 1000 };
@@ -91,7 +92,10 @@ export class ClaudeMemoryAdmission {
     if (options.references === true && options.context !== true) throw Error("Reference reads come with a context packet.");
     const base = options.cases === true ? pilotTools : options.proposals === true ? observeTools : readTools;
     const delivered = options.references === true ? referenceTools : deliverTools;
-    const withCases = Object.freeze([...pilotTools, ...delivered.filter((t) => !pilotTools.includes(t))]);
+    // The reference surface declares only its own tools; the older deliver surface keeps the pilot's full list.
+    const withCases = Object.freeze(
+      options.references === true ? [...caseTools, ...referenceTools] : [...pilotTools, ...delivered.filter((t) => !pilotTools.includes(t))],
+    );
     this.tools = options.context === true ? (options.cases === true ? withCases : delivered) : base;
     this.peer = options.observePeer ?? observePeer;
     this.clock = options.now ?? Date.now;

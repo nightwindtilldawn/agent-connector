@@ -99,7 +99,7 @@ function parseRef(ref: unknown): { unit: string; position: number } | null {
   return m && unit ? { unit, position: Number(m[2]) } : null;
 }
 /** A citation in an answer: `[ctx-<unit>.<n>]`, optionally with an exact quote. */
-const CITATION = /\[(ctx-[a-z2-7]{26}\.[1-9][0-9]?)(?:\s+"([^"\]]*)")?\]/g;
+const CITATION = /\[(ctx-[a-z2-7]{26}\.[1-9][0-9]?)(?:\s+"([^"]*)")?\]/g;
 export const CONTEXT_LIMITS = Object.freeze({ query: 2000, minBudget: 256, maxBudget: 4096, entries: 10, terms: 20, scan: 2000, minQuote: 80 });
 const STOP_WORDS = new Set(
   "the and for are but not you all any can had her was one our out has his how its may new now see two who did get him let say she too use with that this from they will what when your have been into than then them were which their there these those about after before should could would".split(
@@ -390,10 +390,11 @@ export class ClaudeTaskReads {
     args: string[],
     select: (g: ReadUnitGrant) => T,
     current: () => boolean,
-    position: number | null = null,
-    initiator: "agent" | "adapter" = "agent",
+    /** Context only: its call position and initiator, and where to record a refusal with the grant's state at that decision. */
+    context?: { position: number | null; initiator: "agent" | "adapter"; refused: (grantLive: boolean) => void },
   ): T | null {
     const g = caller && this.units.get(caller.unit);
+    const live = !!g && this.valid(g);
     if (
       !g ||
       caller.profile !== g.profile ||
@@ -401,17 +402,24 @@ export class ClaudeTaskReads {
       !g.operations.includes(operation) ||
       !uuid(request) ||
       current() !== true ||
-      !this.valid(g)
+      !live
     ) {
       this.deny(operation, caller);
+      context?.refused(live);
       return null;
     }
     const project = this.db.prepare("SELECT root FROM knowledge_enrollments WHERE id=? AND withdrawn_at IS NULL").get(g.enrollment)?.root;
     if (typeof project !== "string") {
       this.deny(operation, caller);
+      context?.refused(this.valid(g));
       return null;
     }
     const result = select(g);
+    // A reference that names nothing available now is refused outright, and audited as such: no debit, no admission.
+    if (result === null && operation === "reference") {
+      this.deny(operation, caller);
+      return null;
+    }
     const permitted = this.meter.admit(
       { ...g, project },
       operation,
@@ -419,8 +427,7 @@ export class ClaudeTaskReads {
       args,
       result,
       () => current() === true && isDeepStrictEqual(result, select(g)) && this.valid(g),
-      position,
-      initiator,
+      context && { ...context, grantLive: () => this.valid(g) },
     );
     return permitted ? result : null;
   }
@@ -470,28 +477,30 @@ export class ClaudeTaskReads {
   context(caller: ReadObservation | null, requestId: string, current = () => false, initiator: "agent" | "adapter" = "agent") {
     const g = caller && this.units.get(caller.unit);
     const position = Number.isSafeInteger(caller?.position) && caller!.position! >= 0 ? caller!.position! : null;
+    // Every attempt is kept, so a refusal followed by a release (or the reverse) under one key reads as it happened.
+    // A release is recorded with its slot and debit, and a refusal the meter decides in the same transaction, each with
+    // the grant's state at that decision.
+    let recorded = false;
+    const refused = (grantLive: boolean) => {
+      recorded = true;
+      this.contextAttemptRecord(caller, requestId, position, "refused", initiator, grantLive);
+    };
     const result = g?.context
-      ? this.disclose(
-          caller,
-          "context",
-          requestId,
-          [g.context.query, String(g.context.budget)],
-          (grant) => this.selectContext(grant),
-          current,
+      ? this.disclose(caller, "context", requestId, [g.context.query, String(g.context.budget)], (grant) => this.selectContext(grant), current, {
           position,
           initiator,
-        )
+          refused,
+        })
       : (this.deny("context", caller), null);
-    // Every attempt is kept, so a refusal followed by a release (or the reverse) under one key reads as it happened.
-    // A release was recorded with its slot and debit, in the meter's transaction.
-    if (result === null) this.contextAttemptRecord(caller, requestId, position, "refused", initiator);
+    if (result === null && !recorded) refused(!!g && this.valid(g));
     return result;
   }
 
   /** A context call the tool boundary rejected for its arguments (the tool takes none): counted, never released. */
   contextRejected(caller: ReadObservation | null, requestId: string) {
     const position = Number.isSafeInteger(caller?.position) && caller!.position! >= 0 ? caller!.position! : null;
-    this.contextAttemptRecord(caller, requestId, position, "rejected-arguments", "agent");
+    const g = caller && this.units.get(caller.unit);
+    this.contextAttemptRecord(caller, requestId, position, "rejected-arguments", "agent", !!g && this.valid(g));
     this.deny("context", caller);
   }
 
@@ -505,10 +514,10 @@ export class ClaudeTaskReads {
     position: number | null,
     outcome: "refused" | "rejected-arguments",
     initiator: "agent" | "adapter",
+    grantLive: boolean,
   ) {
     if (!caller || !uuid(caller.unit) || !uuid(requestId)) return;
-    const g = this.units.get(caller.unit);
-    const live = g && this.valid(g) ? 1 : 0;
+    const live = grantLive ? 1 : 0;
     this.db
       .prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome,initiator,grant_live)
         VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?,?,?)`)
