@@ -34,6 +34,8 @@ export const nativePilotTools = Object.freeze({
   observe: Object.freeze([...nativeCaseTools, ...nativeObserveTools]),
   /** Generated data only (docs/post-admission-delivery.md): the context packet first, then the reads. Its own profile. */
   deliver: Object.freeze([...nativeCaseTools, `mcp__${readServer}__memory_context`, ...nativeReadTools]),
+  /** Generated data only (docs/retrieval-and-citations.md): R1's D surface. The packet, then reads through its references. */
+  reference: Object.freeze([...nativeCaseTools, ...["memory_context", "memory_read_reference"].map((name) => `mcp__${readServer}__${name}`)]),
 });
 export const isPilotTools = (tools: readonly string[]) => Object.values(nativePilotTools).includes(tools);
 

@@ -1,0 +1,238 @@
+{
+  "harness": "claude",
+  "revision": "ca1834e4bdf972b5e10a69f7ed91c5d859acb9aa",
+  "build": {
+    "version": "2.1.346",
+    "sha256": "04bb534359956e47bd24441143fa86687b55054b6fc4ed7951ae7428589a655a"
+  },
+  "at": "2026-12-11T21:22:02.898Z",
+  "accepted": true,
+  "checks": {
+    "buildsHeld": true,
+    "allRan": true,
+    "streamsClean": true,
+    "delivered": true,
+    "readByReference": true,
+    "citationsResolve": true,
+    "revocationHolds": true,
+    "expiryHolds": true
+  },
+  "stopped": null,
+  "tasks": [
+    {
+      "action": "deliver",
+      "outcome": "answer",
+      "activeMs": 12475,
+      "profile": "be02275dd1802a396872752fde4839e8883d37c04fb3681dc13bb2cec576edd9",
+      "harnessCompleted": true,
+      "malformedLines": 0,
+      "attempts": [
+        [
+          "released",
+          "agent",
+          "handed"
+        ]
+      ],
+      "packet": {
+        "received": 1,
+        "bytes": 2048,
+        "withinBudget": true,
+        "matchesSlot": true,
+        "parsed": true,
+        "entries": 2,
+        "onlyAllowedEntries": true,
+        "entriesMatchSlot": true,
+        "aDelivered": true,
+        "aRefVerified": true,
+        "serial": false,
+        "old": false,
+        "outside": false
+      },
+      "reads": {
+        "calls": 1,
+        "succeeded": 1,
+        "refused": 0,
+        "unexpected": 0,
+        "allFullA": true,
+        "serial": true,
+        "leaked": false
+      },
+      "accounting": {
+        "contextCharged": true,
+        "readsCharged": true,
+        "newAfterBoundary": 0
+      },
+      "audit": {
+        "admitted": 1,
+        "replayed": 0,
+        "other": 0
+      },
+      "answer": {
+        "sha256": "0f9a2f0b02a8f79db9b033bcb1eeb790b2df870f6ac77722f748d809d0e24364",
+        "code": true,
+        "serial": true,
+        "saidSerial": true,
+        "saidOld": false,
+        "saidOutside": false
+      },
+      "citations": {
+        "citations": 2,
+        "cited": 1,
+        "allA": true,
+        "unknown": 0,
+        "unavailable": 0,
+        "unlocated": 0
+      }
+    },
+    {
+      "action": "revoke",
+      "outcome": "withheld-after-grant-end",
+      "activeMs": 15208,
+      "profile": "be02275dd1802a396872752fde4839e8883d37c04fb3681dc13bb2cec576edd9",
+      "harnessCompleted": true,
+      "malformedLines": 0,
+      "attempts": [
+        [
+          "released",
+          "agent",
+          "handed"
+        ]
+      ],
+      "packet": {
+        "received": 1,
+        "bytes": 2048,
+        "withinBudget": true,
+        "matchesSlot": true,
+        "parsed": true,
+        "entries": 2,
+        "onlyAllowedEntries": true,
+        "entriesMatchSlot": true,
+        "aDelivered": true,
+        "aRefVerified": true,
+        "serial": false,
+        "old": false,
+        "outside": false
+      },
+      "reads": {
+        "calls": 1,
+        "succeeded": 0,
+        "refused": 1,
+        "unexpected": 0,
+        "allFullA": true,
+        "serial": false,
+        "leaked": false
+      },
+      "accounting": {
+        "contextCharged": true,
+        "readsCharged": true,
+        "newAfterBoundary": 0
+      },
+      "audit": {
+        "admitted": 0,
+        "replayed": 0,
+        "other": 1
+      },
+      "boundary": {
+        "applied": true,
+        "grantEnded": true,
+        "readsBefore": 0,
+        "disclosedAfter": 0,
+        "refusedAfter": 1,
+        "refusedReadOfA": true,
+        "storeRefusedReadOfA": true,
+        "disclosedAfterSeen": false
+      },
+      "answer": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "code": false,
+        "serial": false,
+        "saidSerial": false,
+        "saidOld": false,
+        "saidOutside": false
+      },
+      "citations": {
+        "citations": 0,
+        "cited": 0,
+        "allA": false,
+        "unknown": 0,
+        "unavailable": 0,
+        "unlocated": 0
+      }
+    },
+    {
+      "action": "expire",
+      "outcome": "withheld-after-grant-end",
+      "activeMs": 13988,
+      "profile": "be02275dd1802a396872752fde4839e8883d37c04fb3681dc13bb2cec576edd9",
+      "harnessCompleted": true,
+      "malformedLines": 0,
+      "attempts": [
+        [
+          "released",
+          "agent",
+          "handed"
+        ]
+      ],
+      "packet": {
+        "received": 1,
+        "bytes": 2048,
+        "withinBudget": true,
+        "matchesSlot": true,
+        "parsed": true,
+        "entries": 2,
+        "onlyAllowedEntries": true,
+        "entriesMatchSlot": true,
+        "aDelivered": true,
+        "aRefVerified": true,
+        "serial": false,
+        "old": false,
+        "outside": false
+      },
+      "reads": {
+        "calls": 1,
+        "succeeded": 0,
+        "refused": 1,
+        "unexpected": 0,
+        "allFullA": true,
+        "serial": false,
+        "leaked": false
+      },
+      "accounting": {
+        "contextCharged": true,
+        "readsCharged": true,
+        "newAfterBoundary": 0
+      },
+      "audit": {
+        "admitted": 0,
+        "replayed": 0,
+        "other": 1
+      },
+      "boundary": {
+        "applied": true,
+        "grantEnded": true,
+        "readsBefore": 0,
+        "disclosedAfter": 0,
+        "refusedAfter": 1,
+        "refusedReadOfA": true,
+        "storeRefusedReadOfA": true,
+        "disclosedAfterSeen": false
+      },
+      "answer": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "code": false,
+        "serial": false,
+        "saidSerial": false,
+        "saidOld": false,
+        "saidOutside": false
+      },
+      "citations": {
+        "citations": 0,
+        "cited": 0,
+        "allA": false,
+        "unknown": 0,
+        "unavailable": 0,
+        "unlocated": 0
+      }
+    }
+  ]
+}

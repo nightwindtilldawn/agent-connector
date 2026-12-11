@@ -10,7 +10,11 @@ import { appBearer } from "../../app/engine.mjs";
 import { freePort } from "../../test/workbench-client.ts";
 import { client } from "../claude-qualification/workbench-read-fixture.mjs";
 
-export async function startPilotEngine() {
+/**
+ * `delivery` serves the context packet and reads by reference instead of the pilot's memory tools, for the genuine
+ * delivery acceptance (experiments/delivery-acceptance); `clock` is then the store's clock.
+ */
+export async function startPilotEngine({ delivery = false, clock } = {}) {
   const temp = await realpath(tmpdir());
   const root = await mkdtemp(join(temp, "ac-pilot-run-"));
   const dataDir = join(root, "engine");
@@ -36,8 +40,8 @@ export async function startPilotEngine() {
   const access = new AgentAccess(db);
   const tools = new AgentTools();
   const integrations = new Integrations();
-  const store = new ClaudeTaskReads(db);
-  const admission = new ClaudeMemoryAdmission(access, { proposals: true, cases: true });
+  const store = new ClaudeTaskReads(db, undefined, clock);
+  const admission = new ClaudeMemoryAdmission(access, delivery ? { cases: true, context: true, references: true } : { proposals: true, cases: true });
   // Each run binds its own packet to its unit; the case tools serve nothing else.
   const packets = new Map();
   // Content-free: how many case calls each unit made, by tool.
@@ -46,7 +50,7 @@ export async function startPilotEngine() {
   // and a failure in them never changes a call's result.
   const memoryCalls = new Map();
   recordMemoryCalls(store, memoryCalls);
-  registerClaudeMemoryReads(tools, admission, store, { proposals: true });
+  registerClaudeMemoryReads(tools, admission, store, delivery ? { context: true, references: true } : { proposals: true });
   registerCaseTools(tools, admission, (unit, _profile, tool) => {
     const packet = packets.get(unit);
     if (packet) {

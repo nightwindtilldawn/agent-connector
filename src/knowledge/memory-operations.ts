@@ -7,8 +7,8 @@ import type { ClaudeTaskReads, ReadObservation } from "./task-reads.ts";
  * by the store, with a content-free audit entry.
  */
 export interface MemoryOperation {
-  name: "memory_search" | "memory_get_source" | "memory_propose" | "memory_context";
-  operation: "search" | "read" | "propose" | "context";
+  name: "memory_search" | "memory_get_source" | "memory_propose" | "memory_context" | "memory_read_reference";
+  operation: "search" | "read" | "propose" | "context" | "reference";
   description: string;
   inputSchema: Record<string, unknown>;
   /** Exact argument shape. Anything else is denied before the store sees it. */
@@ -82,7 +82,38 @@ export const memoryContext: MemoryOperation = Object.freeze<MemoryOperation>({
   run: (store, caller, _args, requestId, current) => store.context(caller, requestId, current),
 });
 
+/**
+ * Reads by citation reference (docs/retrieval-and-citations.md): only an entry of the caller's own released and handed
+ * packet, and only while its revision is still visible under the live grant. The store refuses any other shape too.
+ */
+export const memoryReadReference: MemoryOperation = Object.freeze<MemoryOperation>({
+  name: "memory_read_reference",
+  operation: "reference",
+  description:
+    "Retrieve the full current evidence revision behind a reference from your context packet, such as ctx-<unit>.2. " +
+    "Cite the same reference in your answer.",
+  inputSchema: {
+    type: "object",
+    properties: { ref: { type: "string", pattern: "^ctx-[a-z2-7]{26}\\.[1-9][0-9]?$" } },
+    required: ["ref"],
+    additionalProperties: false,
+  },
+  accepts: (args) => exactly(args, ["ref"]) && typeof args.ref === "string",
+  run: (store, caller, args, requestId, current) => store.readReference(caller, args.ref as string, requestId, current),
+});
+
 export const MEMORY_READ_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memorySearch, memoryGetSource]);
 export const MEMORY_OBSERVE_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memorySearch, memoryGetSource, memoryPropose]);
 /** Generated data only, in a private engine: the context packet first, then the read tools. */
 export const MEMORY_DELIVER_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memoryContext, memorySearch, memoryGetSource]);
+/** The same packet on the reference surface, whose follow-up reads go through each entry's reference. */
+export const memoryContextReferenced: MemoryOperation = Object.freeze<MemoryOperation>({
+  ...memoryContext,
+  description:
+    "Call this first. Returns the context Agent Connector selected for this task: evidence entries, each with a ref " +
+    "such as ctx-<unit>.1. Read an entry's full source with memory_read_reference, and cite entries by ref. One packet per task.",
+});
+/** Generated data only: R1's D surface for Claude. The packet, then reads through its references; no search, no raw reads. */
+export const MEMORY_DELIVER_REFERENCE_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memoryContextReferenced, memoryReadReference]);
+/** Generated data only: R1's D surface for a harness the engine pushes the packet to. Reads through its references only. */
+export const MEMORY_PUSHED_REFERENCE_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memoryReadReference]);

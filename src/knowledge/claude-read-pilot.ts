@@ -5,7 +5,7 @@ import type { AgentTools } from "../messaging/agent-tools.ts";
 import { CLAUDE_MEMORY, type ClaudeMemoryAdmission } from "./claude-admission.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { CASE_OPERATIONS, type CasePacket } from "./case-packet.ts";
-import { MEMORY_DELIVER_OPERATIONS, MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS } from "./memory-operations.ts";
+import { MEMORY_DELIVER_OPERATIONS, MEMORY_DELIVER_REFERENCE_OPERATIONS, MEMORY_OBSERVE_OPERATIONS, MEMORY_READ_OPERATIONS } from "./memory-operations.ts";
 import type { ClaudeTaskReads } from "./task-reads.ts";
 
 export const PILOT_TASK_MS = 15 * 60_000;
@@ -48,6 +48,15 @@ export class ClaudeTaskDeadline extends EnrollmentError {
     super("Claude memory is unavailable for this task. Refresh its settings.");
   }
 }
+/**
+ * The harness finished, but the unit's grant had ended (revoked or expired) by then, so its answer is withheld. It
+ * looks like any other refusal to the workbench; the delivery acceptance check uses it to tell this from other failures.
+ */
+export class ClaudeTaskGrantEnded extends EnrollmentError {
+  constructor() {
+    super("Claude memory is unavailable for this task. Refresh its settings.");
+  }
+}
 const id = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
 const nullableId = (v: unknown): v is string | null => v === null || id(v);
 
@@ -64,7 +73,7 @@ export class ClaudeReadPilot {
   private readonly observations: boolean;
   private closing = false;
   private finished?: Promise<void>;
-  private readonly operations?: readonly ("search" | "read" | "propose" | "context")[];
+  private readonly operations?: readonly ("search" | "read" | "propose" | "context" | "reference")[];
   private teardownFailure?: ClaudeTaskTeardownError;
 
   constructor(
@@ -76,7 +85,7 @@ export class ClaudeReadPilot {
     deploymentCurrent = () => true,
     observations = false,
     /** Pilot runner only: this role's exact memory operations, possibly none. Otherwise set by `observe` per task. */
-    operations?: readonly ("search" | "read" | "propose" | "context")[],
+    operations?: readonly ("search" | "read" | "propose" | "context" | "reference")[],
   ) {
     this.enrollment = new KnowledgeEnrollment(db);
     this.store = store;
@@ -163,7 +172,9 @@ export class ClaudeReadPilot {
         (!context ||
           typeof context !== "object" ||
           typeof (context as { query?: unknown }).query !== "string" ||
-          ((context as { budget?: unknown }).budget !== undefined && !Number.isSafeInteger((context as { budget?: unknown }).budget)))) ||
+          ((context as { budget?: unknown }).budget !== undefined && !Number.isSafeInteger((context as { budget?: unknown }).budget)) ||
+          ![undefined, "tool", "push"].includes((context as { delivery?: unknown }).delivery as string) ||
+          ((context as { selector?: unknown }).selector !== undefined && typeof (context as { selector?: unknown }).selector !== "string"))) ||
       typeof observe !== "boolean" ||
       (observe && !this.observations) ||
       this.closing ||
@@ -190,6 +201,7 @@ export class ClaudeReadPilot {
       !project.available
     )
       throw unavailable();
+    const push = (context as { delivery?: string } | undefined)?.delivery === "push";
     const unit = randomUUID();
     const launchedAt = Date.now();
     const expiresAt = launchedAt + this.taskMs;
@@ -215,7 +227,8 @@ export class ClaudeReadPilot {
         audience: PILOT_AUDIENCE,
         profile: this.profile,
         workspace: project.root,
-        prompt: delivers ? `${CONTEXT_FIRST}\n\n${prompt}` : prompt,
+        // Only an agent that pulls its packet is told to call for it; a pushed packet arrives in the first turn.
+        prompt: delivers && push !== true ? `${CONTEXT_FIRST}\n\n${prompt}` : prompt,
         signal: abort.signal,
         expiresAt,
         failing: () => {
@@ -242,7 +255,12 @@ export class ClaudeReadPilot {
             // The owner chooses once per task whether this unit may file unverified observations.
             operations: this.operations ?? (observe ? ["search", "read", "propose"] : ["search", "read"]),
             ...(delivers && {
-              context: { query: (context as { query: string }).query, budget: (context as { budget?: number }).budget ?? CONTEXT_DEFAULT_BUDGET },
+              context: {
+                query: (context as { query: string }).query,
+                budget: (context as { budget?: number }).budget ?? CONTEXT_DEFAULT_BUDGET,
+                delivery: push ? "push" : "tool",
+                ...((context as { selector?: string }).selector !== undefined && { selector: (context as { selector: string }).selector }),
+              },
             }),
             launchedAt,
             expiresAt,
@@ -257,10 +275,10 @@ export class ClaudeReadPilot {
         !deliveryAllowed?.() ||
         !this.deploymentCurrent() ||
         abort.signal.aborted ||
-        Date.now() >= expiresAt ||
-        !this.store.view(enrollment).units.some((u) => u.unit === unit)
+        Date.now() >= expiresAt
       )
         throw unavailable();
+      if (!this.store.view(enrollment).units.some((u) => u.unit === unit)) throw new ClaudeTaskGrantEnded();
       return { answer };
     } catch (error) {
       if (error instanceof ClaudeTaskTeardownError) this.teardownFailure = error;
@@ -289,10 +307,17 @@ export function registerClaudeMemoryReads(
   tools: AgentTools,
   admission: ClaudeMemoryAdmission,
   store: ClaudeTaskReads,
-  { proposals = false, context = false } = {},
+  { proposals = false, context = false, references = false } = {},
 ) {
-  if (proposals && context) throw unavailable();
-  for (const op of context ? MEMORY_DELIVER_OPERATIONS : proposals ? MEMORY_OBSERVE_OPERATIONS : MEMORY_READ_OPERATIONS)
+  if ((proposals && context) || (references && !context)) throw unavailable();
+  const ops = context
+    ? references
+      ? MEMORY_DELIVER_REFERENCE_OPERATIONS
+      : MEMORY_DELIVER_OPERATIONS
+    : proposals
+      ? MEMORY_OBSERVE_OPERATIONS
+      : MEMORY_READ_OPERATIONS;
+  for (const op of ops)
     tools.register({
       name: op.name,
       description: op.description,

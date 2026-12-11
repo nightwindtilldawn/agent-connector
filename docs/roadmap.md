@@ -123,6 +123,17 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 - Approved: deterministic retrieval, scoped ranking, reliable citation references and measurement. Deferred: embeddings and model-assisted retrieval.
 - A new 4–6 case experiment with equal 4 KiB budgets and temporary handoffs comes back for approval before it runs.
 
+**Retrieval and citations, 11 December.** The owner directed retrieval, citation references and Codex delivery to proceed, so that R1 isn't biased toward Claude Code. Stage 8B, tiers, Dreaming and model-assisted retrieval wait for R1's evidence. Merges need the owner's approval. [Design](retrieval-and-citations.md), agreed with Codex.
+
+| Part | Implementation | Independent review | Runtime acceptance |
+|---|---|---|---|
+| Delivery for Claude ([#114](https://github.com/nightwindtilldawn/agent-connector/pull/114)) | Merged | Codex approved the final revision | None yet |
+| Citation references and reads by reference ([#120](https://github.com/nightwindtilldawn/agent-connector/pull/120)) | Built, awaiting the owner's merge decision | Codex approved 7e73d02 | None |
+| Codex delivery ([#121](https://github.com/nightwindtilldawn/agent-connector/pull/121)) | Built, awaiting the owner's merge decision; generated app-server arms passed | Codex approved b3b83da | None |
+| FTS5 selector, chosen on an independently written held-out set ([#122](https://github.com/nightwindtilldawn/agent-connector/pull/122)) | Built, awaiting the owner's merge decision. Held-out run once: `fts5-bm25-v1` 0.675 against 0.442, chosen | Codex approved 3d721e6 | None |
+| R1 runner and measurement | Not started | — | — |
+| Claiming and progress, the design ([#117](https://github.com/nightwindtilldawn/agent-connector/pull/117)) | Design only | Codex approved the design | — |
+
 **Frozen acceptance pilot, 10 December.** The owner chose to run it through Agent Connector and approved autonomous implementation, review, rehearsal, execution and reporting. That approval comes with fixed terms:
 - the cases, questions, scoring criteria and thresholds stay unchanged;
 - the scorer stays independent and conditions stay masked;

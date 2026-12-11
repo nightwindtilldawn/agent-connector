@@ -131,6 +131,15 @@ export const CASE_OPERATIONS: readonly CaseOperation[] = Object.freeze([caseList
  * True only in the genuine pilot smoke script, which produces the evidence for the "pilot" capability. Every other
  * genuine pilot launch needs a registry entry that lists it.
  */
+/**
+ * Whether this process is the genuine context-delivery acceptance runner (docs/retrieval-and-citations.md), the only
+ * process that may send a context packet, or reads by reference, to a subscription recipient. It runs on generated
+ * data in a private engine; the owner approved genuine runtime verification on synthetic data on 11 December 2026.
+ */
+export function genuineDeliveryRunner() {
+  return process.argv[1] === fileURLToPath(new URL("../../experiments/delivery-acceptance/acceptance-check.mjs", import.meta.url));
+}
+
 export function pilotQualifying() {
   return process.argv[1] === fileURLToPath(new URL("../../experiments/handoff-pilot/pilot-smoke.mjs", import.meta.url));
 }

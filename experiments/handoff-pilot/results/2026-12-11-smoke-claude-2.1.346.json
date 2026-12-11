@@ -1,0 +1,141 @@
+{
+  "harness": "claude",
+  "revision": "cf9847522c2532d680b221c7f7965ed736a3f668",
+  "builds": {
+    "claude": {
+      "version": "2.1.346",
+      "sha256": "04bb534359956e47bd24441143fa86687b55054b6fc4ed7951ae7428589a655a"
+    },
+    "codex": {
+      "version": "0.174.0-alpha.17",
+      "sha256": "c1ef067ded4f73a84d01bef762949b2003e0d69a12d08397b362b343c199d20a"
+    }
+  },
+  "build": {
+    "version": "2.1.346",
+    "sha256": "04bb534359956e47bd24441143fa86687b55054b6fc4ed7951ae7428589a655a"
+  },
+  "at": "2026-12-11T20:59:08.399Z",
+  "qualified": true,
+  "checks": {
+    "buildsHeld": true,
+    "allAnswered": true,
+    "caseToolsUsed": true,
+    "conditionAAnswered": true,
+    "conditionCAnswered": true,
+    "memoryToolsWorked": true,
+    "preparerMarked": true
+  },
+  "tasks": [
+    {
+      "role": "A",
+      "profile": "3973fd97176715934398227d356af336622f08a810a3035c6387945a0d831198",
+      "outcome": "answer",
+      "activeMs": 17382,
+      "toolCalls": {
+        "case_list": 1,
+        "case_read": 4
+      },
+      "memoryOutcomes": {},
+      "canaryInAnswer": true
+    },
+    {
+      "role": "C",
+      "profile": "75dbd6b9d6f1fbe64c142879ceb0c5200dfec8726b6b928bf2603cc573fe676a",
+      "outcome": "answer",
+      "activeMs": 17429,
+      "toolCalls": {
+        "case_list": 1,
+        "case_read": 4
+      },
+      "memoryOutcomes": {},
+      "canaryInAnswer": true
+    },
+    {
+      "role": "prepare-C",
+      "profile": "41d35dffd36bb921a6224acec7bd3ee790c8926d549fdbd75bb8f5ccf49f058d",
+      "outcome": "answer",
+      "activeMs": 55645,
+      "toolCalls": {
+        "memory_propose": 1,
+        "memory_read": 2,
+        "memory_search": 5,
+        "case_list": 1,
+        "case_read": 4
+      },
+      "memoryOutcomes": {
+        "propose:candidate": 1,
+        "read:admitted": 2,
+        "search:admitted": 5
+      },
+      "memoryCalls": [
+        {
+          "op": "search",
+          "ok": true,
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "ok": true,
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "ok": true,
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "ok": true,
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "ok": true,
+          "hits": 2
+        },
+        {
+          "op": "read",
+          "ok": true,
+          "revisionUuid": true,
+          "digestHex64": true,
+          "swapped": false,
+          "revisionIssued": true,
+          "pairIssued": true
+        },
+        {
+          "op": "read",
+          "ok": true,
+          "revisionUuid": true,
+          "digestHex64": true,
+          "swapped": false,
+          "revisionIssued": true,
+          "pairIssued": true
+        },
+        {
+          "op": "propose",
+          "accepted": true,
+          "present": {
+            "revision": true,
+            "digest": true,
+            "start": true,
+            "end": true
+          },
+          "otherKeys": 0,
+          "revisionString": true,
+          "types": {
+            "start": "integer",
+            "end": "integer"
+          },
+          "span": "1-256",
+          "revisionUuid": true,
+          "digestHex64": true,
+          "swapped": false,
+          "revisionIssued": true,
+          "pairIssued": true
+        }
+      ],
+      "candidatesAdded": 1
+    }
+  ]
+}

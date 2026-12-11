@@ -13,8 +13,38 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Runtime acceptance for context delivery, on generated data.** A check runs real Claude Code and Codex sessions
+  in a private engine against generated records. It confirms that each harness receives the packet, reads by
+  reference and cites correctly, that byte accounting matches what the harness received, and that unshared records
+  stay out. It also confirms that revoking or expiring a grant stops every later read. Only this check may send a
+  context packet to the owner's subscriptions.
+  [Retrieval and citations](docs/retrieval-and-citations.md#runtime-acceptance)
+
+- **Claude 2.1.346 qualified** for reads, observations and the pilot, from the compatibility qualifier and a genuine
+  pilot smoke. The installed Claude Code had updated itself to this build.
+
+- **Context selectors, on generated data.** A context packet's ranking now comes from a registered selector named in
+  the task's grant: the existing substring ranking, or `fts5-bm25-v1`, which ranks the unit's visible records with
+  SQLite's full-text bm25 in a private index built for each selection, and quotes the passage with the most query terms
+  when a record doesn't fit. A selection run compares them for R1 on an independently written fixture.
+  [Retrieval and citations](docs/retrieval-and-citations.md#5-retrieval-a-selector-registry)
+
+- **Context pushed to Codex, on generated data.** For a Codex task, the engine now releases the context packet after
+  the task's grant is live and sends it in the first turn, framed as evidence rather than instructions and kept apart
+  from the owner's prompt. The packet's budget covers the frame. The agent then reads further only through the
+  packet's references. This gives Codex the same delivery as Claude for the R1 experiment; it runs only against the
+  generated loopback model. [Retrieval and citations](docs/retrieval-and-citations.md#4-codex-delivery-a-genuine-push)
+
+- **Citation references, on generated data.** Each context packet entry now carries a reference such as
+  `ctx-<unit>.2`, which names the task unit and the entry's position. A new `memory_read_reference` tool reads the full
+  source behind a reference from the unit's own delivered packet, and nothing else, while the source is still
+  available. Which sources a packet released is recorded at release, and an owner-side check counts an answer's
+  citations without storing its text. This is R1's surface for Claude, a new generated-only profile; the qualified
+  read and observe profiles are unchanged. [Retrieval and citations](docs/retrieval-and-citations.md)
+
 - **Context delivery after authorization, on generated data.** A task unit can receive one context packet through the new `memory_context` tool, only after its grant is live. The packet is selected from a query fixed at launch, with exact source handles, within a byte budget. It is released through the existing read checks, rechecked in the same transaction as its one debit, and recorded by delivery stage without content. It is offered only in private engines on generated data, never on a real-data profile. [Post-admission delivery](docs/post-admission-delivery.md)
 
+- Experiment R1, the memory-delivery experiment, has a protocol, version 2, approved by the owner and frozen. It closes decision rules an independent review found open in the owner-approved version 1, before anything ran. Its six approved cases and their answer key stay sealed outside the repository, identified by digest. It runs only after the delivery, retrieval, citation and measurement work is reviewed. [R1 protocol](docs/delivery-experiment-protocol.md)
 
 - **Planning board.** The first piece of Shared Working State: task records the owner keeps, with objective, acceptance criteria, assignee, dependencies, status and completion evidence, and a read-only board in the workbench. Tasks are imported from a `tasks/1` file. A task record describes work and never authorizes it, and no agent reads or changes records yet. [Shared Working State](docs/working-state.md)
 

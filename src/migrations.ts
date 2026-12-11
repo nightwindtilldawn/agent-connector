@@ -360,6 +360,21 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 17,
+    description:
+      "Citation references: released entry identities with each context slot, and attempt facts for delivery classification (src/knowledge/task-reads.ts)",
+    up(db) {
+      // Content-free. `released` is the ordered mapping of each entry's reference to its source, revision and digest,
+      // committed with the slot and debit at release. `initiator` says whether the agent called for the packet or its
+      // adapter released it for a push; `grant_live` whether the unit's grant was live and unrevoked at that attempt.
+      db.exec(`
+        ALTER TABLE knowledge_context_slots ADD COLUMN released TEXT;
+        ALTER TABLE knowledge_context_attempts ADD COLUMN initiator TEXT CHECK (initiator IS NULL OR initiator IN ('agent', 'adapter'));
+        ALTER TABLE knowledge_context_attempts ADD COLUMN grant_live INTEGER CHECK (grant_live IS NULL OR grant_live IN (0, 1));
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

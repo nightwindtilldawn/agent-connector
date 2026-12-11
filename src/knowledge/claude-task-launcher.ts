@@ -28,7 +28,7 @@ import {
   readRelayConfig,
   restrictedReadSettings,
 } from "./claude-read-launch.ts";
-import { pilotQualifying } from "./case-packet.ts";
+import { genuineDeliveryRunner, pilotQualifying } from "./case-packet.ts";
 import { type ClaudeReadTask, ClaudeTaskTeardownError, PILOT_AUDIENCE } from "./claude-read-pilot.ts";
 import {
   dedicatedConfigDir,
@@ -341,7 +341,7 @@ export function createPilotClaudeTaskLauncher(
   if (!isPilotTools(host.tools) || !Number.isSafeInteger(host.deadlineMs) || host.deadlineMs < 1000 || host.deadlineMs > 20 * 60 * 1000) throw refused();
   if (!host.loopback) {
     const runners = ["run-pilot.mjs", "pilot-smoke.mjs"].map((f) => fileURLToPath(new URL(`../../experiments/handoff-pilot/${f}`, import.meta.url)));
-    if (!runners.includes(process.argv[1])) throw refused();
+    if (!runners.includes(process.argv[1]) && !genuineDeliveryRunner()) throw refused();
   }
   const recipient = host.loopback ? loopbackProvider(host.loopback) : "subscription";
   return createTaskLauncher(host, recipient, { pilot: { root: host.root, deadlineMs: host.deadlineMs } }, host.tools);
@@ -389,8 +389,10 @@ function createTaskLauncher(
   const observeProfile = recipient === "subscription" ? WORKBENCH_CLAUDE_OBSERVE_PROFILE : LOOPBACK_WORKBENCH_OBSERVE_PROFILE;
   if (pilot) {
     if (!isPilotTools(tools) || profile !== claudePilotProfile(tools, recipient === "subscription" ? "subscription" : "loopback")) throw refused();
-    // Context delivery is generated data only (docs/post-admission-delivery.md): never a subscription recipient.
-    if (tools === nativePilotTools.deliver && recipient === "subscription") throw refused();
+    // Context delivery reaches a subscription recipient only from the genuine acceptance runner, on generated data. The
+    // runner runs only the delivery profiles: the pilot's own profiles stay with the pilot runners.
+    const delivers = tools === nativePilotTools.deliver || tools === nativePilotTools.reference;
+    if (recipient === "subscription" && delivers !== genuineDeliveryRunner()) throw refused();
   } else if (tools !== nativeReadTools && (tools !== nativeObserveTools || !workbench || profile !== observeProfile)) throw refused();
   const shutdownSignal = workbench ? scope.shutdownSignal : undefined;
   const dataDir = workbench ? canonicalPath(resolve(hostData)) : hostData;
