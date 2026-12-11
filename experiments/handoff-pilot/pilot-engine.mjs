@@ -42,14 +42,10 @@ export async function startPilotEngine() {
   const packets = new Map();
   // Content-free: how many case calls each unit made, by tool.
   const caseCalls = new Map();
-  // Content-free diagnostics for each proposal: argument shape, span length and whether it fits its revision.
+  // Content-free diagnostics for each proposal: argument shape only. They read nothing from the store, and a failure
+  // in them never changes the proposal's result.
   const proposals = new Map();
-  const propose = store.propose.bind(store);
-  store.propose = (caller, input, requestId, current) => {
-    const result = propose(caller, input, requestId, current);
-    if (caller?.unit) proposals.set(caller.unit, [...(proposals.get(caller.unit) ?? []), proposalShape(db, input, result)]);
-    return result;
-  };
+  recordProposals(store, proposals);
   registerClaudeMemoryReads(tools, admission, store, { proposals: true });
   registerCaseTools(tools, admission, (unit, _profile, tool) => {
     const packet = packets.get(unit);
@@ -105,18 +101,35 @@ export async function startPilotEngine() {
   };
 }
 
-/** Numbers, types and booleans only: never the cited text, revision or digest. */
-function proposalShape(db, input, result) {
-  const f = input && typeof input === "object" ? input : {};
-  const row = typeof f.revision === "string" ? db.prepare("SELECT digest, body FROM knowledge_revisions WHERE id=?").get(f.revision) : undefined;
-  const chars = row?.body ? Array.from(row.body).length : null;
+/** Wraps the store's propose with best-effort diagnostics that never change its result. */
+export function recordProposals(store, proposals) {
+  const propose = store.propose.bind(store);
+  store.propose = (caller, input, requestId, current) => {
+    const result = propose(caller, input, requestId, current);
+    try {
+      if (caller?.unit) proposals.set(caller.unit, [...(proposals.get(caller.unit) ?? []), proposalShape(input, result)]);
+    } catch {}
+    return result;
+  };
+}
+
+const PROPOSAL_KEYS = ["revision", "digest", "start", "end"];
+
+/**
+ * Booleans, types and a span bucket only: never the cited text, the revision or digest, any other key name, or
+ * anything read from the store.
+ */
+export function proposalShape(input, result) {
+  const f = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const integer = (v) => (Number.isInteger(v) ? "integer" : typeof v);
+  const span = Number.isInteger(f.start) && Number.isInteger(f.end) ? f.end - f.start : null;
   return {
     accepted: !!result,
-    keys: Object.keys(f).sort().join(","),
-    types: ["start", "end"].map((k) => typeof f[k]).join(","),
-    span: typeof f.start === "number" && typeof f.end === "number" ? f.end - f.start : null,
-    knownRevision: !!row,
-    digestMatches: !!row && row.digest === f.digest,
-    endInRange: chars !== null && typeof f.end === "number" ? f.end <= chars : null,
+    present: Object.fromEntries(PROPOSAL_KEYS.map((k) => [k, Object.hasOwn(f, k)])),
+    otherKeys: Object.keys(f).filter((k) => !PROPOSAL_KEYS.includes(k)).length,
+    revisionString: typeof f.revision === "string",
+    digestHex64: typeof f.digest === "string" && /^[0-9a-f]{64}$/.test(f.digest),
+    types: { start: integer(f.start), end: integer(f.end) },
+    span: span === null ? "none" : span <= 0 ? "empty" : span <= 256 ? "1-256" : "over-256",
   };
 }

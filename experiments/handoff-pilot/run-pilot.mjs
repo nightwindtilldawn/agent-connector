@@ -13,7 +13,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPilotEngine } from "./pilot-engine.mjs";
-import { enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
+import { enrollSources, harnessBuilds, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
 import { CASES, outsideCheckout, scorerExport } from "./pilot-validate.mjs";
 import { PILOT_PROMPTS } from "./prompts.mjs";
 import { startClaudeScripted, startCodexScripted } from "./scripted-agents.mjs";
@@ -102,18 +102,3 @@ async function run() {
   writeFileSync(join(outDir, `${mode}-${stamp}-coordinator-mapping.json`), JSON.stringify(result.mapping, null, 2));
 }
 
-/**
- * The installed Claude and Codex builds, by version and digest. Each must be registered; a measured run also needs
- * both to list the pilot capability and observations.
- */
-async function harnessBuilds(genuine) {
-  const { QUALIFIED_CLAUDE_BUILDS, installedClaudeExecutable } = await import("../../src/knowledge/claude-read-launch.ts");
-  const { QUALIFIED_CODEX_BUILDS, QUALIFIED_CODEX_SUBSCRIPTION_BUILDS, qualifiedCodexExecutable } = await import("../../src/knowledge/codex-task-launcher.ts");
-  const { sha256 } = await installedClaudeExecutable();
-  const claude = QUALIFIED_CLAUDE_BUILDS.find((b) => b.sha256 === sha256);
-  const { build: codex } = await qualifiedCodexExecutable(genuine ? QUALIFIED_CODEX_SUBSCRIPTION_BUILDS : QUALIFIED_CODEX_BUILDS);
-  if (!claude) throw new PilotStopped("The installed Claude build is not registered.");
-  if (genuine && ![claude, codex].every((b) => b.profiles.includes("pilot") && b.profiles.includes("observe")))
-    throw new PilotStopped("An installed build is not qualified for the pilot.");
-  return { claude: { version: claude.version, sha256: claude.sha256 }, codex: { version: codex.version, sha256: codex.sha256 } };
-}

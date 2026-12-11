@@ -10,7 +10,7 @@ import { randomInt } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { startPilotEngine } from "./pilot-engine.mjs";
-import { enrollSources, markedSpans, pilotTasks, removeEngine } from "./pilot-tasks.mjs";
+import { enrollSources, harnessBuilds, markedSpans, pilotTasks, removeEngine } from "./pilot-tasks.mjs";
 import { PILOT_PROMPTS } from "./prompts.mjs";
 
 const harness = process.argv[process.argv.indexOf("--harness") + 1];
@@ -37,6 +37,10 @@ const packet = new CasePacket(
 // Purchased Codex credits only with the owner's explicit approval, named on the command line.
 const credits = harness === "codex" && process.argv.includes("--codex-credits");
 const { runTask } = pilotTasks({ genuine: true, models: {}, credits });
+// The smoke qualifies one pair of builds: it pins them and checks them before and after every task.
+const builds = await harnessBuilds(true, { requirePilot: false });
+const same = async () => JSON.stringify(await harnessBuilds(true, { requirePilot: false }).catch(() => null)) === JSON.stringify(builds);
+let buildsHeld = true;
 const engine = await startPilotEngine();
 const tasks = [];
 try {
@@ -46,6 +50,10 @@ try {
     ["C", PILOT_PROMPTS.receiveC],
     ["prepare-C", PILOT_PROMPTS.prepareC],
   ]) {
+    if (!(await same())) {
+      buildsHeld = false;
+      break;
+    }
     const before = markedSpans(engine, setup.enrollment).candidates;
     const r = await runTask(engine, harness, role, packet, prompt, 10 * 60 * 1000, setup);
     tasks.push({
@@ -61,13 +69,15 @@ try {
       ...(r.credits && { creditsUsed: r.credits.used }),
       ...(role === "prepare-C" ? { candidatesAdded: markedSpans(engine, setup.enrollment).candidates - before } : { canaryInAnswer: (r.answer ?? "").includes(canary) }),
     });
-    if (r.outcome === "teardown-failure" || r.creditsStop) break;
+    if (!(await same())) buildsHeld = false;
+    if (r.outcome === "teardown-failure" || r.creditsStop || !buildsHeld) break;
   }
 } finally {
   await removeEngine(engine);
 }
 const [a = {}, c = {}, prep = {}] = tasks;
 const checks = {
+  buildsHeld,
   allAnswered: tasks.length === 3 && tasks.every((t) => t.outcome === "answer"),
   caseToolsUsed: tasks.every((t) => (t.toolCalls.case_read ?? 0) > 0),
   conditionAAnswered: a.canaryInAnswer === true && !a.toolCalls?.memory_search,
@@ -84,7 +94,7 @@ const billing =
         includedUsageOnly: tasks.every((t) => t.creditsUsed === "no") ? true : tasks.some((t) => t.creditsUsed === "yes") ? false : "unverified",
       }
     : undefined;
-const result = { harness, revision, at: new Date().toISOString(), qualified: Object.values(checks).every(Boolean), checks, ...(billing && { billing }), tasks };
+const result = { harness, revision, builds, build: builds[harness], at: new Date().toISOString(), qualified: Object.values(checks).every(Boolean), checks, ...(billing && { billing }), tasks };
 const out = fileURLToPath(new URL("./results/", import.meta.url));
 mkdirSync(out, { recursive: true });
 writeFileSync(`${out}${result.at.slice(0, 10)}-smoke-${harness}.json`, `${JSON.stringify(result, null, 2)}\n`);
