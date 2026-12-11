@@ -1,15 +1,16 @@
 # Memory-delivery experiment R1: protocol, version 2
 
-**Status: version 2, draft for owner approval, 11 December 2026.**
+**Status: version 2, approved by the owner and frozen on 11 December 2026.** The approved text is the version reviewed at `1b7daed`; only this status block has changed since.
 
 - **Version 1** was approved by the owner and frozen at `de6e8c1`. An independent review found that several of its decision rules left choices open that could change the verdict after the results were known. Nothing had run, so version 1 is superseded before execution. Its approved cases are unchanged.
 - **Separate reporting.** This is a new protocol, reported separately from the frozen Stage 8A pilot, which stays unchanged. It reuses none of the 8A cases.
-- **Freezing.** Once approved, this version is frozen. Any change needs a new version and a separate report.
+- **Freezing.** This version is frozen. Any change needs a new version and a separate report.
 - **Before it runs:**
   - The delivery path, retrieval, citation references and measurement in [Memory delivery](memory-delivery-recommendation.md) must be built and independently reviewed.
   - The case packets must be built from the approved proposals, and their digests recorded.
   - The assignment table and probe manifest below must be checked against the built runner.
-- **The approved case file** is `reports/R1-delivery-2026-12-11/sealed/case-proposals.md`: 13,265 bytes, SHA-256 `dbb738874f53b0424bdca41f94c83c3a791acf98652cc5b98d7a88aaf5decd50`.
+  - The approved case file must be checked against its recorded digest and size, again, immediately before execution.
+- **The approved case file** is `reports/R1-delivery-2026-12-11/sealed/case-proposals.md`: 13,265 bytes, SHA-256 `dbb738874f53b0424bdca41f94c83c3a791acf98652cc5b98d7a88aaf5decd50`. It matched on 11 December 2026, when version 2 was approved.
 
 The case material and its answer key are sealed in the owner's untracked reports folder. This document holds no answers.
 
