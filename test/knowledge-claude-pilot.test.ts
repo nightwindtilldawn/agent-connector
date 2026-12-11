@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
-import { CONTEXT_FIRST, ClaudeReadPilot, type ClaudeReadTask, ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
+import { CONTEXT_FIRST, ClaudeReadPilot, type ClaudeReadTask, ClaudeTaskGrantEnded, ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
 import { OwnerCuration } from "../src/knowledge/curation.ts";
-import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
+import { EnrollmentError, KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
 import { Projects } from "../src/messaging/projects.ts";
 
@@ -161,6 +161,27 @@ test("observations are a per-task owner choice, offered only by an engine whose 
   await enabled.pilot.run(enabled.request, new AbortController().signal, () => {});
   await enabled.pilot.run({ ...enabled.request, observe: true }, new AbortController().signal, () => {});
   assert.deepEqual(outcomes, [null, null, "candidate"]);
+});
+
+test("an answer finished after the unit's grant ended is withheld as a grant-ended refusal", windows, async (t) => {
+  const { pilot, request } = setup(t, async (task, reads) => {
+    task.ready(randomUUID(), () => true);
+    reads.revoke(task.unit);
+    return "Synthetic answer";
+  });
+  await assert.rejects(
+    () => pilot.run(request, new AbortController().signal, () => {}),
+    (error) => error instanceof ClaudeTaskGrantEnded && error instanceof EnrollmentError,
+  );
+  // Any other post-launch failure stays an ordinary refusal.
+  const other = setup(t, async (task) => {
+    task.ready(randomUUID(), () => true);
+    return "x".repeat(32769);
+  });
+  await assert.rejects(
+    () => other.pilot.run(other.request, new AbortController().signal, () => {}),
+    (error) => error instanceof EnrollmentError && !(error instanceof ClaudeTaskGrantEnded),
+  );
 });
 
 test("a context unit's owner turn asks for memory_context first, and its budget defaults to 2,048 bytes", windows, async (t) => {

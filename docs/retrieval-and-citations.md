@@ -171,7 +171,8 @@ and #122 merge: real Claude Code and Codex sessions on synthetic data, not test-
   - `deliver`: the receiver gets the packet, reads A in full by reference and cites it;
   - `revoke`: the grant is revoked once the packet is handed;
   - `expire`: the store's clock passes the grant's lifetime once the packet is handed. The receiver's own deadline is
-    unchanged, so it is still running and bound.
+    unchanged, so it is still running and bound. Nothing consults the grant after the jump: the receiver's own read is
+    the first operation to meet the expiry.
 
   "Handed" is when the engine records the receipt. For Claude, that's when the engine's HTTP response carrying the
   tool result has finished on its way to the relay. For Codex, it's when the app-server has accepted the turn
@@ -182,16 +183,19 @@ and #122 merge: real Claude Code and Codex sessions on synthetic data, not test-
   sent frame exactly.
 - **Accepted when:**
   - The `deliver` task answers. Each boundary task either answers, or completes its turn and has its answer withheld
-    by the engine because the grant ended. Any other ending fails.
+    by the engine because the grant ended (`ClaudeTaskGrantEnded`). Any other ending fails.
   - Each packet is received once, within budget, equal to its slot, and contains only A's and B's current revisions.
     It includes A's code but not its serial, the superseded code, or anything of X.
-  - The `deliver` task reads A by reference with A's exact source, revision and digest. Every citation resolves to A,
-    with no unknown, unavailable or unlocated ones.
-  - Debits match by request identity. The packet's debit equals the bytes received, and each admitted read is charged
-    once at the size received.
-  - After each boundary: the receiver requests A's own reference and is refused; no read is disclosed or charged; and
-    the serial never appears in anything the harness says.
-  - Every stream line parses.
+  - Every read's reply is either the harness's fixed refusal text or A's full current revision, for the reference that
+    was asked for, in the unit's enrollment. The `deliver` task's final answer states the code and the serial, and
+    every citation in it resolves to A, with no unknown, unavailable or unlocated ones.
+  - Debits match by request identity. The packet's debit equals the bytes received. Each disclosure the harness
+    received is the store's read, in order, for the same reference and size, and its request key is charged once at
+    that size; a same-key replay reuses the charge.
+  - After each boundary: the receiver requests A's own reference and gets the refusal; no read is disclosed or charged;
+    and the serial appears in nothing the harness says or returns, final turn items included.
+  - X and A's superseded text appear in no packet, reply or anything the harness says. Every stream line parses,
+    including any unterminated last record.
 - **Evidence** is content-free, in `experiments/delivery-acceptance/results/`: booleans, counts, sizes, fixed outcome
   codes and an answer digest.
 

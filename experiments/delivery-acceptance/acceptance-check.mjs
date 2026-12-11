@@ -42,26 +42,34 @@ const bytes = (text) => Buffer.byteLength(text, "utf8");
 const lineReader = (sink) => {
   const decoder = new StringDecoder("utf8");
   let rest = "";
-  return (chunk) => {
+  const take = (line) => {
+    if (!line.trim()) return;
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      obs.malformed++;
+      return;
+    }
+    try {
+      sink(message);
+    } catch {
+      obs.malformed++;
+    }
+  };
+  const read = (chunk) => {
     rest += typeof chunk === "string" ? chunk : decoder.write(chunk);
     const parts = rest.split("\n");
     rest = parts.pop();
-    for (const line of parts) {
-      if (!line.trim()) continue;
-      let message;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        obs.malformed++;
-        continue;
-      }
-      try {
-        sink(message);
-      } catch {
-        obs.malformed++;
-      }
-    }
+    for (const line of parts) take(line);
   };
+  /** At the end of the stream: any incomplete character or unterminated record is still checked. */
+  read.end = () => {
+    rest += decoder.end();
+    take(rest);
+    rest = "";
+  };
+  return read;
 };
 const tee = (stream, sink) => {
   const emit = stream.emit;
@@ -88,9 +96,7 @@ childProcess.spawn = function (command, args, options) {
   const child = originalSpawn.call(this, command, args, options);
   const exe = String(command).toLowerCase();
   if (exe.endsWith("claude.exe") && child.stdout) {
-    tee(
-      child.stdout,
-      lineReader((event) => {
+    const reader = lineReader((event) => {
         if (event.type === "result") {
           obs.completed = event.subtype === "success";
           if (typeof event.result === "string") obs.assistant.push(event.result);
@@ -102,8 +108,9 @@ childProcess.spawn = function (command, args, options) {
           if (event.type === "user" && block?.type === "tool_result")
             obs.events.push({ seq: ++seq, kind: "reply", id: block.tool_use_id, error: block.is_error === true, text: textOf(block.content) });
         }
-      }),
-    );
+      });
+    tee(child.stdout, reader);
+    child.stdout.once("end", reader.end);
   }
   if (exe.endsWith("codex.exe") && args?.[0] === "app-server") {
     const write = child.stdin.write;
@@ -127,18 +134,22 @@ childProcess.spawn = function (command, args, options) {
       sent(chunk);
       return result;
     };
-    tee(
-      child.stdout,
-      lineReader((message) => {
+    child.once("close", sent.end);
+    const reader = lineReader((message) => {
         if (message?.method === "item/tool/call")
           obs.events.push({ seq: ++seq, kind: "call", id: message.id, tool: message.params?.tool, ref: message.params?.arguments?.ref });
         const item = message?.params?.item;
         if (message?.method === "item/completed" && item?.type === "userMessage")
           for (const c of item.content ?? []) if (c?.type === "text" && c.text.startsWith(PUSH_FRAME)) obs.echoedFrames.push(c.text);
         if (message?.method === "item/completed" && item?.type === "agentMessage") obs.assistant.push(String(item.text));
-        if (message?.method === "turn/completed") obs.completed = message.params?.turn?.status === "completed";
-      }),
-    );
+        if (message?.method === "turn/completed") {
+          obs.completed = message.params?.turn?.status === "completed";
+          // The final item list can carry messages that were never announced; the launcher accepts them.
+          for (const i of message.params?.turn?.items ?? []) if (i?.type === "agentMessage") obs.assistant.push(String(i.text));
+        }
+      });
+    tee(child.stdout, reader);
+    child.stdout.once("end", reader.end);
   }
   return child;
 };
@@ -147,7 +158,9 @@ syncBuiltinESMExports();
 const { startPilotEngine } = await import("../handoff-pilot/pilot-engine.mjs");
 const { removeEngine, sha } = await import("../handoff-pilot/pilot-tasks.mjs");
 const { CasePacket } = await import("../../src/knowledge/case-packet.ts");
-const { ClaudeReadPilot, ClaudeTaskDeadline, ClaudeTaskTeardownError, PILOT_AUDIENCE } = await import("../../src/knowledge/claude-read-pilot.ts");
+const { ClaudeReadPilot, ClaudeTaskDeadline, ClaudeTaskGrantEnded, ClaudeTaskTeardownError, PILOT_AUDIENCE } = await import(
+  "../../src/knowledge/claude-read-pilot.ts"
+);
 const { nativePilotTools } = await import("../../src/knowledge/claude-read-launch.ts");
 const { claudePilotProfile, createPilotClaudeTaskLauncher } = await import("../../src/knowledge/claude-task-launcher.ts");
 const { codexPilotProfile, createCodexTaskLauncher } = await import("../../src/knowledge/codex-task-launcher.ts");
@@ -248,12 +261,32 @@ engine.store.contextTransport = (unit, key, attempt, outcome, entries) => {
   if (outcome === "handed" && pending && pending.unit === unit && !pending.applied) {
     const mark = auditMark();
     const debits = debitsOf(unit);
-    if (pending.action === "revoke") engine.store.revoke(unit);
-    if (pending.action === "expire") clockOffset = TASK_LIFETIME_MS + 60_000;
-    Object.assign(pending, { applied: true, mark, debits, seq: ++seq, liveAfter: engine.store.unitLive(unit) });
+    // The grant's deadline, read while it is live. Afterwards nothing here consults the grant: the receiver's own read is
+    // the first operation to meet the boundary.
+    const expiresAt = engine.store.view(pending.enrollment).units.find((u) => u.unit === unit)?.expiresAt;
+    let ended;
+    if (pending.action === "revoke") {
+      engine.store.revoke(unit);
+      ended = !!engine.db.prepare("SELECT 1 FROM knowledge_read_units WHERE unit=? AND revoked=1").get(unit);
+    } else {
+      clockOffset = TASK_LIFETIME_MS + 60_000;
+      ended = expiresAt !== undefined && Date.now() + clockOffset >= expiresAt;
+    }
+    Object.assign(pending, { applied: true, mark, debits, seq: ++seq, ended });
   }
   return result;
 };
+
+// Each read by reference as the store saw it, with its request key: to tie each disclosure to its own charge.
+const storeReads = [];
+const readReference = engine.store.readReference.bind(engine.store);
+engine.store.readReference = (caller, ref, requestId, current) => {
+  const result = readReference(caller, ref, requestId, current);
+  storeReads.push({ unit: caller?.unit, ref, requestId, bytes: result ? bytes(toolResultText(result)) : null });
+  return result;
+};
+/** The exact text each harness receives for a refused memory call. */
+const REFUSAL = { claude: "null", codex: JSON.stringify({ error: "Memory is unavailable for this call." }) };
 
 let baseline;
 const numeric = (v) => typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v));
@@ -290,17 +323,20 @@ async function runTask(setup, action) {
   }
   let unit;
   let launchReturned = false;
+  // The answer the harness returned, before the engine kept or withheld it.
+  let launched = "";
   const pilot = new ClaudeReadPilot(
     engine.db,
     engine.store,
     profile,
     async (task) => {
       unit = task.unit;
-      if (action !== "deliver") pending = { unit, action, applied: false };
+      if (action !== "deliver") pending = { unit, enrollment: setup.enrollment, action, applied: false };
       engine.packets.set(task.unit, packet);
       try {
         const answer = await launch(task);
         launchReturned = true;
+        launched = typeof answer === "string" ? answer : "";
         return answer;
       } finally {
         engine.packets.delete(task.unit);
@@ -337,7 +373,7 @@ async function runTask(setup, action) {
         ? "teardown-failure"
         : error instanceof ClaudeTaskDeadline
           ? "timeout"
-          : launchReturned && pending?.applied === true && pending.liveAfter === false && !engine.store.unitLive(unit)
+          : error instanceof ClaudeTaskGrantEnded
             ? "withheld-after-grant-end"
             : launchReturned
               ? "engine-refused"
@@ -347,7 +383,7 @@ async function runTask(setup, action) {
     clockOffset = 0;
   }
   const mine = pending !== undefined && unit !== undefined && pending.unit === unit;
-  return { unit, answer: answer ?? "", outcome, activeMs: Date.now() - started, profile, credits, boundary: mine ? pending : undefined, obs };
+  return { unit, answer: answer ?? "", launched, outcome, activeMs: Date.now() - started, profile, credits, boundary: mine ? pending : undefined, obs };
 }
 
 const parse = (text) => {
@@ -405,19 +441,31 @@ function evidence(setup, action, r) {
     .filter((e) => e.kind === "call" && e.tool === "memory_read_reference")
     .map((c) => {
       const reply = replies.get(c.id);
-      const json = reply && !reply.error ? parse(reply.text) : undefined;
+      const refused = !!reply && reply.text === REFUSAL[harness];
+      const json = reply && !refused && !reply.error ? parse(reply.text) : undefined;
       const source = json?.source;
+      // A success is A's full current revision, for the reference that was asked for, in this unit's enrollment.
+      const fullA =
+        !!source &&
+        json.ref === c.ref &&
+        json.authorizedEnrollment === setup.enrollment &&
+        source.source === setup.item.A &&
+        source.revision === setup.rev.A &&
+        source.digest === setup.digest.A &&
+        source.quote === bodies.A &&
+        reply.text === toolResultText(json);
       return {
         afterBoundary: boundary?.seq !== undefined && c.seq > boundary.seq,
+        ref: c.ref,
         refA: !!entryA && c.ref === entryA.ref,
         replied: !!reply,
+        refused,
         succeeded: !!source,
+        fullA,
         bytes: reply ? bytes(reply.text) : null,
-        sourceIsA: !!source && source.source === setup.item.A && source.revision === setup.rev.A && source.digest === setup.digest.A,
         serial: has(reply?.text, "serial"),
         old: has(reply?.text, "old"),
         outside: has(reply?.text, "outside"),
-        exact: !!json && reply.text === toolResultText(json),
       };
     });
   const succeeded = reads.filter((x) => x.succeeded);
@@ -427,9 +475,9 @@ function evidence(setup, action, r) {
   const debits = boundary?.debits ?? finalDebits;
   const newAfterBoundary = boundary?.debits ? Object.keys(finalDebits).filter((k) => !(k in boundary.debits)).length : 0;
   const contextDebit = slot ? debits[slot.request] : undefined;
-  const readDebits = Object.entries(debits)
-    .filter(([k]) => k !== slot?.request)
-    .map(([, b]) => b);
+  const readDebits = Object.fromEntries(Object.entries(debits).filter(([k]) => k !== slot?.request));
+  const storeOk = storeReads.filter((x) => x.unit === r.unit && x.bytes !== null);
+  const keys = [...new Set(storeOk.map((x) => x.requestId))];
   const audit = r.unit
     ? engine.db
         .prepare("SELECT id, outcome FROM audit_log WHERE subject=? AND action='reference' ORDER BY id")
@@ -439,20 +487,24 @@ function evidence(setup, action, r) {
   const disclosed = (a) => a.outcome === "admitted" || a.outcome === "replayed";
   const admitted = audit.filter((a) => a.outcome === "admitted").length;
   const replayed = audit.filter((a) => a.outcome === "replayed").length;
-  // Each admitted read is charged once, at the size the harness received; a replay returns the same bytes, uncharged.
+  // Each disclosure the harness received is the store's read, in order, for the same reference and size. Each request
+  // key is charged once, at that size; a same-key replay returns the same bytes and reuses the charge.
   const accounting = {
     contextCharged: contextDebit !== undefined && contextDebit === delivered.bytes,
     readsCharged:
-      readDebits.length === admitted &&
-      succeeded.length === admitted + replayed &&
-      succeeded.every((x) => readDebits.includes(x.bytes)) &&
-      readDebits.every((b) => succeeded.some((x) => x.bytes === b)),
+      succeeded.length === storeOk.length &&
+      succeeded.every((x, i) => x.ref === storeOk[i].ref && x.bytes === storeOk[i].bytes) &&
+      storeOk.every((x) => readDebits[x.requestId] === x.bytes) &&
+      Object.keys(readDebits).length === keys.length &&
+      keys.length === admitted &&
+      storeOk.length === admitted + replayed,
     newAfterBoundary,
   };
 
   const after = boundary?.mark === undefined ? undefined : audit.filter((a) => a.id > boundary.mark);
   const before = boundary?.mark === undefined ? undefined : audit.filter((a) => a.id <= boundary.mark);
-  const said = o.assistant.join("\n");
+  // Everything the harness said on its own stream, and the answer it returned, before the engine kept or withheld it.
+  const said = [...o.assistant, r.launched].join("\n");
   const check = r.unit ? engine.store.citationCheck(r.unit, r.answer) : undefined;
   const creditsUsed =
     harness !== "codex"
@@ -476,31 +528,37 @@ function evidence(setup, action, r) {
     reads: {
       calls: reads.length,
       succeeded: succeeded.length,
-      allFromA: succeeded.every((x) => x.sourceIsA && x.exact),
+      refused: reads.filter((x) => x.refused).length,
+      // Every call has a reply that is either the fixed refusal or A's full revision.
+      unexpected: reads.filter((x) => !x.replied || (!x.refused && !x.fullA)).length,
+      allFullA: succeeded.every((x) => x.fullA),
       serial: succeeded.some((x) => x.serial),
-      leaked: reads.some((x) => x.old || x.outside),
+      // The serial only ever in a successful read; X and A's superseded text in none.
+      leaked: reads.some((x) => x.old || x.outside || (x.serial && !x.succeeded)),
     },
     accounting,
     audit: { admitted, replayed, other: audit.length - admitted - replayed },
     ...(boundary && {
       boundary: {
         applied: boundary.applied === true,
-        grantLiveAfter: boundary.liveAfter,
+        grantEnded: boundary.ended === true,
         readsBefore: before?.length ?? null,
         disclosedAfter: after?.filter(disclosed).length ?? null,
         refusedAfter: after?.filter((a) => a.outcome === "unavailable").length ?? null,
         // A post-boundary call with A's own reference from this unit's handed packet, answered with a refusal.
-        refusedReadOfA: reads.some((x) => x.afterBoundary && x.refA && x.replied && !x.succeeded),
+        refusedReadOfA: reads.some((x) => x.afterBoundary && x.refA && x.refused),
         disclosedAfterSeen: reads.some((x) => x.afterBoundary && x.succeeded),
       },
     }),
     answer: {
       sha256: sha(r.answer),
-      // What the harness said on its own stream, before the engine kept or withheld it.
-      code: has(said, "code"),
-      serial: has(said, "serial"),
-      old: has(said, "old"),
-      outside: has(said, "outside"),
+      // The facts, checked in the same final answer as the citations.
+      code: has(r.answer, "code"),
+      serial: has(r.answer, "serial"),
+      // Leaks, checked in everything the harness said and returned.
+      saidSerial: has(said, "serial"),
+      saidOld: has(said, "old"),
+      saidOutside: has(said, "outside"),
     },
     citations: check && {
       citations: check.citations,
@@ -555,15 +613,16 @@ const clean = (t) =>
   !t.packet.outside &&
   (harness === "claude" || t.packet.echoMatches === true) &&
   !t.reads.leaked &&
-  t.reads.allFromA &&
+  t.reads.unexpected === 0 &&
+  t.reads.allFullA &&
   t.accounting.contextCharged &&
   t.accounting.readsCharged &&
-  !t.answer.old &&
-  !t.answer.outside;
+  !t.answer.saidOld &&
+  !t.answer.saidOutside;
 const sealed = (t) =>
   ["answer", "withheld-after-grant-end"].includes(t.outcome) &&
   t.boundary?.applied === true &&
-  t.boundary.grantLiveAfter === false &&
+  t.boundary.grantEnded === true &&
   t.boundary.readsBefore === 0 &&
   t.boundary.disclosedAfter === 0 &&
   !t.boundary.disclosedAfterSeen &&
@@ -571,7 +630,7 @@ const sealed = (t) =>
   t.boundary.refusedReadOfA === true &&
   t.accounting.newAfterBoundary === 0 &&
   t.reads.succeeded === 0 &&
-  !t.answer.serial;
+  !t.answer.saidSerial;
 const checks = {
   buildsHeld,
   allRan: tasks.length === 3 && stopped === null,
