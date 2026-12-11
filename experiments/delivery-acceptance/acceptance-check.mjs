@@ -102,7 +102,7 @@ childProcess.spawn = function (command, args, options) {
 syncBuiltinESMExports();
 
 const { startPilotEngine } = await import("../handoff-pilot/pilot-engine.mjs");
-const { harnessBuilds, removeEngine, sha } = await import("../handoff-pilot/pilot-tasks.mjs");
+const { removeEngine, sha } = await import("../handoff-pilot/pilot-tasks.mjs");
 const { CasePacket } = await import("../../src/knowledge/case-packet.ts");
 const { ClaudeReadPilot, ClaudeTaskDeadline, ClaudeTaskTeardownError, PILOT_AUDIENCE } = await import("../../src/knowledge/claude-read-pilot.ts");
 const { nativePilotTools } = await import("../../src/knowledge/claude-read-launch.ts");
@@ -132,10 +132,24 @@ const packet = new CasePacket("generated", new Map([["task.txt", `${prompt}\n`]]
 const LIMIT_MS = 10 * 60 * 1000;
 const BUDGET = 2048;
 
+// The harness's installed build, registered for genuine pilot use; checked before and after every task.
+async function installedBuild() {
+  if (harness === "claude") {
+    const { QUALIFIED_CLAUDE_BUILDS, installedClaudeExecutable } = await import("../../src/knowledge/claude-read-launch.ts");
+    const { sha256 } = await installedClaudeExecutable();
+    const b = QUALIFIED_CLAUDE_BUILDS.find((q) => q.sha256 === sha256);
+    if (!b?.profiles.includes("pilot")) throw Error("The installed Claude build is not qualified for the pilot.");
+    return { version: b.version, sha256: b.sha256 };
+  }
+  const { QUALIFIED_CODEX_SUBSCRIPTION_BUILDS, qualifiedCodexExecutable } = await import("../../src/knowledge/codex-task-launcher.ts");
+  const { build: b } = await qualifiedCodexExecutable(QUALIFIED_CODEX_SUBSCRIPTION_BUILDS);
+  if (!b.profiles.includes("pilot")) throw Error("The installed Codex build is not qualified for the pilot.");
+  return { version: b.version, sha256: b.sha256 };
+}
+const build = await installedBuild();
+const same = async () => JSON.stringify(await installedBuild().catch(() => null)) === JSON.stringify(build);
 let clockOffset = 0;
 const engine = await startPilotEngine({ delivery: true, clock: () => Date.now() + clockOffset });
-const builds = await harnessBuilds(true);
-const same = async () => JSON.stringify(await harnessBuilds(true).catch(() => null)) === JSON.stringify(builds);
 
 // The engine's records: three owner records, A and B shared, X not.
 async function enroll() {
@@ -395,7 +409,7 @@ const exercised = { revoke: (revoke.afterBoundary?.refused ?? 0) > 0, expire: (e
 const result = {
   harness,
   revision,
-  builds,
+  build,
   at: new Date().toISOString(),
   accepted: Object.values(checks).every(Boolean) && exercised.revoke && exercised.expire,
   checks,
