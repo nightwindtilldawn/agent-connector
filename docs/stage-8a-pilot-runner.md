@@ -82,7 +82,7 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
   - exactly prepare-B, prepare-C, then the receivers in the frozen order, and nothing else;
   - one revision and one pair of builds throughout. A log from before entries named them needs the coordinator's explicit `--label`, which the mapping records;
   - a nonblank handoff whose recorded size and digest match its text;
-  - a complete condition C preparation, unless the owner decided to count that attempt's failed preparation as a failure of condition C. The coordinator then names it with `mask-answers.mjs --failed-preparation <log>=<case>`. Only the prepare-C gate is waived; the attempt must be the one used for its case, the preparation must be the frozen preparer's own, and its C answer is scored as no answer. The owner made this decision for case 1 on 11 December, after a diagnosis found the store refused only handles that the preparer had made up;
+  - a complete condition C preparation, unless the owner decided to count that attempt's failed preparation as a failure of condition C. The coordinator then names it with `mask-answers.mjs --failed-preparation <log>=<case>`. Only the prepare-C gate is waived; the attempt must be the one used for its case, the preparation must be the frozen preparer's own, and its C answer is scored as no answer. For case 1, on 11 December, the owner set this treatment after both measured failures and before the diagnosis and blind scoring, conditional on the diagnosis finding the preparer's behaviour rather than a tool defect. The diagnosis then found the store had refused only handles the preparer had made up;
   - the frozen digest and harnesses;
   - complete in-limit preparations;
   - no memory use in a case-only role;

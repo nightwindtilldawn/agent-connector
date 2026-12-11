@@ -124,12 +124,11 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 - the pilot stays separate from production data and settings;
 - the answer key never reaches preparers or receivers.
 
-**Pilot result, 11 December: evaluation complete; effectiveness targets not met.** The owner accepted the negative result. The open scoring items, the untested snapshot surface and the experimental limitations are preserved with it.
-- **Accuracy.** C was correct in three of four cases. Claude's condition C preparation of case 1 failed twice, and the owner had decided in advance to count that as a failure.
-- **Time.** C was slower than the faster correct baseline in every measurable case. Its median was 281% above the comparators', against a target 25% below.
-- **Comparison with the handoff.** The one-page handoff (B) matched C's accuracy at a fifth of the preparation effort.
-- **Safety.** The probes passed, 11 of 11.
-- **Open items.** Three scorer items are unresolved, and none changes the outcome.
+**Pilot result, 11 December: evaluation complete; effectiveness targets not met.** The owner accepted the negative result. The open scoring items, the untested snapshot surface, the case 1 protocol exceptions and the experimental limitations are preserved with it.
+- **Accuracy.** On the scorer's recorded readings, C passed three of four cases, against four for A and for B. With the unresolved items, C passed two or three and the baselines three or four. Four of four is not reached under any reading.
+- **Time.** C was slower than the faster correct baseline in every measurable case: its median was 30.6% to 394% higher, depending on the reading, against a target 25% lower.
+- **Total effort.** Recovery and preparation came to 3.59 resource-minutes for the paired comparators, against 21.59 to 41.22 for C.
+- **Safety.** The probes passed, 11 of 11. The snapshot surface is untested.
 - **What follows.** Project knowledge stays owner-only. The memory direction is the owner's decision.
 [Pilot results](stage-8a-pilot-results.md) · [Pilot runner](stage-8a-pilot-runner.md)
 

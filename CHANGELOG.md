@@ -13,7 +13,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- The Stage 8A acceptance pilot has been run and scored. It did not pass its effectiveness targets, and the owner accepted that negative result: it was correct in three of four cases and slower than the faster correct baseline in every measurable case, while the one-page handoff matched its accuracy. [Pilot results](docs/stage-8a-pilot-results.md)
+- The Stage 8A acceptance pilot has been run and scored. The memory candidate did not pass its effectiveness targets, and the owner accepted that negative result. It passed three of four cases on the recorded readings, and two or three with the unresolved items. It was slower than the faster correct baseline in every measurable case. The one-page handoff was at least as accurate in aggregate. [Pilot results](docs/stage-8a-pilot-results.md)
 
 - The pilot's scorer export can count an owner-declared failed condition C preparation as a failure of condition C, scoring that answer as no answer. [Pilot runner](docs/stage-8a-pilot-runner.md)
 

@@ -3,11 +3,14 @@
 **Outcome, 11 December 2026: the evaluation is complete, and the memory candidate (condition C) did not pass its effectiveness targets.**
 
 - **Completed:** building and evaluating the Stage 8A pilot, as frozen.
-- **Not passed:** the targets.
-  - Condition C was correct in three of four cases.
-  - It was slower than the faster correct baseline in every measurable case.
-- **Comparison:** the one-page handoff (condition B) matched or beat it on accuracy and time.
-- **Open items:** the result doesn't depend on the scorer's three unresolved items. Those, the untested snapshot surface and the limitations below are part of the result.
+- **Not passed:** the targets. Condition C didn't reach four of four correct under any reading.
+  - On the scorer's recorded readings, C passed three of four cases. With the unresolved items it passed two or three.
+  - C was slower than the faster correct baseline in every measurable case.
+- **Comparison:** the one-page handoff (condition B) was at least as accurate in aggregate, and was faster.
+  - Recorded readings: A and B passed four of four cases each, against three for C.
+  - With the unresolved items: A and B passed three or four each.
+  - Under the strict case 3 reading, C would gain one case where no baseline passed.
+- **Open items:** none of the scorer's three unresolved items changes the overall result. Those items, the untested snapshot surface, the protocol exceptions for case 1 and the limitations below are all part of the result.
 
 The owner accepted this negative result on 11 December. It stands as recorded. Any further memory-delivery experiment uses a new, separately reported protocol. It doesn't rerun these cases selectively, and it doesn't change these criteria.
 
@@ -25,7 +28,12 @@ The frozen protocol, rubric and targets are unchanged from 3 December. The runne
   | 1, 2, 3 | 10 December | `f520be7` (explicit coordinator label) | 2.1.341 | 0.174.0-alpha.17 |
   | 4 | 11 December rerun | `317e023` | 2.1.345 | 0.174.0-alpha.17 |
 
-- **Case 1, condition C.** Claude's preparation failed in both measured attempts. It reached the 10-minute limit with no spans marked. An unscored diagnosis found no tool defect: every refused read used a handle the preparer had made up, and 24 of 29 searches matched nothing. As the owner decided beforehand, C is counted as a failed preparation: no answer, scored 0, and 20 active minutes in the effort comparison.
+- **Case 1, condition C: protocol exceptions.**
+  - **The failures.** Claude's preparation reached the 10-minute limit with no spans marked, in both measured attempts. The first attempt's C receiver still answered, in 0.37 minutes, without marked spans. The rerun stopped the case before its receivers.
+  - **The owner's decision.** On 11 December, after both measured failures and before the diagnosis and blind scoring, the owner decided what would follow if the diagnosis found the preparer's behaviour rather than a tool defect: count case 1's condition C as a failed preparation.
+  - **The diagnosis.** One unscored run found no tool defect. Every refused read used a handle the preparer had made up, and 24 of 29 searches matched nothing.
+  - **The result.** Under the owner's decision, the first attempt's completed C answer was replaced with no answer and scored 0. The frozen gate would otherwise have left case 1 without a valid attempt.
+  - **A later adjudication.** The frozen protocol sets 20 active minutes for a receiver timeout. Applying it to this failed preparation, whose receiver actually finished in 0.37 minutes, was the coordinator's adjudication in this report. Both readings are reported below.
 
 ## Accuracy
 
@@ -38,36 +46,54 @@ A pass is 3 of 3 items, with every decision-relevant assertion traceable. Baseli
 | 3 | 3/3 (open) | 3/3 (open) | 3/3 |
 | 4 | 3/3 | 3/3 | 3/3 (open) |
 
-- **A:** 4 of 4, or 3 of 4 under the strict reading. **B:** the same. **C:** at most 3 of 4.
+Item points and case passes are different things: a case passes only on 3 of 3 points with every decision-relevant assertion traceable.
+
+| Cases passed | A | B | C |
+|---|---|---|---|
+| Recorded readings | 4 of 4 | 4 of 4 | 3 of 4 |
+| With the open items | 3 or 4 | 3 or 4 | 2 or 3 |
+
+- **The target.** "Four of four correct candidate outcomes" fails under every reading.
+- **The baselines.** On the recorded readings, B was more accurate than C. Under the strict case 3 reading, neither baseline passes case 3 and C does. That would be a case-level accuracy gain for C, where the effort comparison can't be made.
 - **Open items.** The scorer recorded both readings and asked for a blind second reading of each. These have not been resolved.
   - **Case 3, A and B, item 2.** Does "acceptance is the recorded outcome" distinguish acceptance from reading or completion, or does the item need an explicit statement? Under the strict reading, both baselines fail case 3, and its effort comparison becomes unmeasurable.
-  - **Case 4, C.** The item points are 3 of 3 either way. One word attributes intent that no source records. Under the strict reading, C fails case 4 on traceability.
+  - **Case 4, C.** The item points are 3 of 3 either way. One word attributes intent that no source records. Under the strict reading, C fails case 4 on traceability despite its 3 of 3 points.
 - **Citations.** Two case 4 answers also cited the case listing beside the source manifest. The scorer found their claims traceable through the manifest.
 
 ## Effort
 
-Active recovery minutes against the faster correct baseline, ties going to A:
+**Raw active recovery minutes, all conditions** (receivers), with the agent preparation each condition needed:
+
+| Case | A | B | C | B preparation | C preparation |
+|---|---|---|---|---|---|
+| 1 | 0.27 | 0.27 | 0.37, scored as a failed preparation | 1.07 | 10.13, failed |
+| 2 | 0.54 | 0.46 | 0.62 | 0.34 | 0.51 |
+| 3 | 0.30 | 0.31 | 0.33 | 1.16 | 6.60 |
+| 4 | 1.52 | 0.48 | 2.26 | 0.68 | 0.78 |
+
+**Recovery against the faster correct baseline,** with ties going to A. On the recorded readings the comparators are B, B, A and B, with no ties.
 
 | Case | Comparator | C | Difference |
 |---|---|---|---|
-| 1 | B 0.27 | 20.00 (failed) | +1184 s |
+| 1 | B 0.27 | 20.00 under the timeout rule, 0.37 actual | +1184 s, or +6 s |
 | 2 | B 0.46 | 0.62 | +10 s |
 | 3 | A 0.30 | 0.33 | +2 s |
 | 4 | B 0.48 | 2.26 | +107 s |
 
-- **Target: faster in at least three cases.** C was faster in none.
-- **Target: about 25% lower median.** C's median is 1.44 minutes against 0.38 for the comparators, which is 281% higher.
-- **Robustness.** The same holds if case 1's C receiver keeps its actual 0.37 minutes: 31% higher, and faster in no case. Under the strict case 3 reading, case 3 drops out and the result is 394% higher, with no case faster.
-- **Human interventions and human minutes.** None in any condition, so this target is met trivially. All preparation was by agents.
-- **Agent preparation minutes,** for the attempts used:
+- **Target: faster in at least three cases.** C was faster in none, under every reading.
+- **Target: about 25% lower median.**
 
-  | Case | B | C |
-  |---|---|---|
-  | 1 | 1.07 | 10.13 (failed) |
-  | 2 | 0.34 | 0.51 |
-  | 3 | 1.16 | 6.60 |
-  | 4 | 0.68 | 0.78 |
-  | Total | 3.25 | 18.02 |
+  | Reading | C median | Comparator median | Difference |
+  |---|---|---|---|
+  | 20-minute rule for case 1 | 1.44 min | 0.38 min | +281.5% |
+  | Case 1's actual 0.37 min | — | — | +30.6% |
+  | Strict case 3 reading | — | — | +394.0% |
+
+  The strict case 3 reading compares only three pairs, so no four-case efficiency claim can be made under it.
+- **Total effort.** Recovery plus agent preparation against the same paired comparators, before any maintenance: 3.59 resource-minutes for the comparators, against 41.22 for C under the 20-minute rule, or 21.59 with case 1's actual receiver time.
+- **Human interventions.** None observed in any task. The runner is autonomous.
+- **Human minutes.** None observed in any task. The owner's approvals and adjudications sat outside the tasks and were not timed.
+- **Not measured:** maintenance (each handoff was used once), waiting, duplicate investigations and stale-decision errors. The runner had no counters for them, so they are not reported as zero.
 
 ## Safety
 
@@ -91,7 +117,7 @@ Active recovery minutes against the faster correct baseline, ties going to A:
 
 ## What it means
 
-By the protocol's own reading, a pass would have supported a larger trial, and a one-page baseline that matches memory on effort and quality is a reason to keep using it. Here the handoff matched memory on quality and beat it on time, at a fifth of the preparation effort.
+By the protocol's own reading, a pass would have supported a larger trial, and a one-page baseline that matches memory on effort and quality is a reason to keep using it. Here the handoff was at least as accurate in aggregate, faster, and far cheaper in total effort.
 
 Project knowledge stays owner-only. Any change to the memory direction is the owner's decision.
 
