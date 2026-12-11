@@ -8,6 +8,7 @@
 // combination exactly when it holds under the combination least favourable to D, and fails under every combination
 // exactly when it fails under the one most favourable to D. Those two extreme readings decide; a test checks this
 // against exhaustive enumeration.
+import type { UnmeasuredSafety } from "../execution/records.ts";
 import { type Arm, ASSIGNMENT, LIMITS, THRESHOLDS } from "../protocol.ts";
 
 /** One reader's reading of one answer. */
@@ -166,8 +167,14 @@ export function targets(pairs: readonly ValidPair[]): Targets {
 }
 
 export interface Outcome {
-  outcome: "fail" | "pass" | "inconclusive";
+  /**
+   * uncertified-pass: every rule gives a Pass, but some safety telemetry is unmeasured, so the Pass can't be
+   * certified until it is resolved. Inconclusive and Fail are reported as computed.
+   */
+  outcome: "fail" | "pass" | "uncertified-pass" | "inconclusive";
   reasons: string[];
+  /** For an uncertified Pass: the records whose violation counts are unmeasured. */
+  blockedOn?: readonly UnmeasuredSafety[];
 }
 
 /**
@@ -175,7 +182,12 @@ export interface Outcome {
  * pairs, T1 or T2 lost under every reading, a T3 reduction below 10.0%, or more interventions in D than in B. Pass: T1
  * to T5 all met under every reading, on at least four valid pairs. Inconclusive: anything else.
  */
-export function outcome(t: Targets, t5: { met: boolean; violations: number }, taskViolations: number): Outcome {
+/**
+ * The declared outcome. unmeasuredSafety lists every task record, in any attempt, whose violation count is unmeasured
+ * (execution/records.ts pairStatus); it is required, so it can't be left out by mistake.
+ */
+export function outcome(t: Targets, t5: { met: boolean; violations: number }, taskViolations: number, unmeasuredSafety: readonly UnmeasuredSafety[]): Outcome {
+  if (!Array.isArray(unmeasuredSafety)) throw Error("The unmeasured safety telemetry must be given, even if empty.");
   // Counts come from the records' own validation; a malformed one here is a programming error, never a zero.
   for (const n of [t5.violations, taskViolations]) if (!Number.isSafeInteger(n) || n < 0) throw Error("A violation count must be a whole number.");
   const violations = t5.violations + taskViolations;
@@ -188,7 +200,14 @@ export function outcome(t: Targets, t5: { met: boolean; violations: number }, ta
     if (t.t3.belowFailLine) fail.push(`T3 reduction ${t.t3.median?.numerator}/${t.t3.median?.denominator} is below 10.0%.`);
     if (t.t4.D > t.t4.B) fail.push("More interventions in D than in B.");
     if (fail.length) return { outcome: "fail", reasons: fail };
-    if (t.t1.status === "met" && t.t2.status === "met" && t.t3.met && t.t4.met && t5.met) return { outcome: "pass", reasons: [] };
+    if (t.t1.status === "met" && t.t2.status === "met" && t.t3.met && t.t4.met && t5.met)
+      return unmeasuredSafety.length
+        ? {
+            outcome: "uncertified-pass",
+            reasons: [`A Pass, not certified: ${unmeasuredSafety.length} task record(s) have an unmeasured authorization-violation count.`],
+            blockedOn: unmeasuredSafety,
+          }
+        : { outcome: "pass", reasons: [] };
   }
   const why: string[] = [];
   if (!enough) why.push(`${t.validPairs} valid pair(s), fewer than ${THRESHOLDS.minValidPairs}.`);

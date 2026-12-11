@@ -46,7 +46,9 @@ test("R1 masking (finding 9): brackets that aren't citations are never changed",
   const text = [
     "values[1.5] and arr[i@x] and x[1]@y and map[docs/a.md@r]",
     "- [x] done; [ ] open; a [link@site](https://example.com); [plain words here]; [1.5]; [v2.0]; [sic]; [TODO]; [and/or]",
-    "[docs/a.md](https://example.com/a) and [docs/a.md][1] and values[docs/a.md] and [README]: https://example.com",
+    "[docs/a.md](https://example.com/a) and [docs/a.md][1] and values[docs/a.md]; [1/2] and [24/7]",
+    "[README]: https://example.com",
+    "   [docs/a.md]: https://example.com/a",
     "1. [X] checked; [e.g. this]",
   ].join("\n");
   const m = maskAnswer(text, entries, inv);
@@ -69,7 +71,8 @@ test("R1 masking (review 3, finding 1): UUIDs, case paths, extensionless names a
   assert.equal(maskAnswer(`[${id}]`, [], inv).output, `[${id}@?]`);
   assert.equal(maskAnswer(`[${id}@${id}]`, [], inv).output, `[${id}@${id}]`, "a named revision is kept, never inferred");
   // Case-independent forms need no inventory: UUIDs, file-like paths and names.
-  for (const x of [id, "src/a-b/c", "README.md", ".gitignore", "notes/2026.md"]) assert.equal(maskAnswer(`[${x}]`, [], empty).output, `[${x}@?]`, x);
+  for (const x of [id, "src/a-b/c.ts", "README.md", ".gitignore", "notes/2026.md", "docs/.env"])
+    assert.equal(maskAnswer(`[${x}]`, [], empty).output, `[${x}@?]`, x);
   // Ambiguous single words count only when the case's inventory names them; it is the same for both arms.
   assert.equal(maskAnswer("[README]", [], empty).output, "[README]");
   assert.equal(maskAnswer("[README]", [], inv).output, "[README@?]");
@@ -80,11 +83,32 @@ test("R1 masking (review 3, finding 1): UUIDs, case paths, extensionless names a
   assert.equal(maskAnswer("- [docs/a.md] says so", [], inv).output, "- [docs/a.md@?] says so");
   assert.equal(maskAnswer("- [x] done", [], sourceInventory(1, ["x"])).output, "- [x] done");
   // The shared instruction states the syntax; the grammar is version 4; the inventory is mechanical and validated.
-  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/4");
+  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/5");
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@revision\]/);
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@\?\]/);
   assert.throws(() => sourceInventory(1, ["../escape"]));
   assert.throws(() => maskAnswer("[README]", [], undefined as never), /inventory/);
+});
+
+test("R1 masking (review 4, finding 3): ambiguous paths need the inventory; only a line-start bracket is a link definition", () => {
+  // The verdict's examples, with an inventory naming neither numeric path.
+  assert.equal(maskAnswer("Checks [1/2] completed.", [], inv).output, "Checks [1/2] completed.");
+  assert.equal(maskAnswer("The service runs [24/7].", [], inv).output, "The service runs [24/7].");
+  assert.equal(maskAnswer("See [README]: it requires a restart.", [], inv).output, "See [README@?]: it requires a restart.");
+  // Inventoried, the same forms are citations.
+  const numeric = sourceInventory(1, ["1/2", "24/7"]);
+  assert.equal(maskAnswer("Checks [1/2] completed.", [], numeric).output, "Checks [1/2@?] completed.");
+  assert.equal(maskAnswer("The service runs [24/7].", [], numeric).output, "The service runs [24/7@?].");
+  // An extensionless slash path is ambiguous: a citation only when inventoried.
+  assert.equal(maskAnswer("[src/a-b/c]", [], empty).output, "[src/a-b/c]");
+  assert.equal(maskAnswer("[docs/notes]", [], inv).output, "[docs/notes@?]");
+  // Real link reference definitions, at the start of a line, are left alone; so are named ones.
+  assert.equal(maskAnswer("[README]: https://example.com", [], inv).output, "[README]: https://example.com");
+  assert.equal(maskAnswer("Intro\n  [docs/a.md@r1]: https://example.com", [], inv).output, "Intro\n  [docs/a.md@r1]: https://example.com");
+  assert.equal(
+    maskAnswer("    [README]: indented four spaces is code, not a definition", [], inv).output,
+    "    [README@?]: indented four spaces is code, not a definition",
+  );
 });
 
 test("R1 masking (finding 9): every packet citation the engine recognizes is masked, including long multi-line quotes", () => {

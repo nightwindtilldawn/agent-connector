@@ -181,6 +181,27 @@ test("R1 snapshot decision (review 3, finding 2): digests are computed here; ass
   assert.equal(na(absent("claude"), "claude", pin, null), false, "without the built packets, absence can't be established");
 });
 
+test("R1 snapshot decision (review 4, finding 4): the packet and read payload builders are verified on both harnesses", () => {
+  const payload = ["src/knowledge/task-reads.ts", "src/knowledge/context-selectors.ts", "src/knowledge/pinned-source.ts"];
+  for (const h of ["claude", "codex"] as const) {
+    const surfaces = RECEIVER_INVENTORY[h].surfaces;
+    for (const path of payload)
+      assert.ok(
+        surfaces.some((s) => s.builders.includes(path)),
+        `${h}: ${path}`,
+      );
+    // Evidence omitting task-reads.ts is refused.
+    const omitted = absent(h);
+    omitted.evidence.surfaces = omitted.evidence.surfaces.filter((s) => s.builder?.path !== "src/knowledge/task-reads.ts");
+    assert.equal(na(omitted, h), false, h);
+  }
+  // The packet-bearing surfaces carry the packet builders.
+  const ctx = RECEIVER_INVENTORY.claude.surfaces.find((s) => s.name.endsWith("memory_context"));
+  const turn = RECEIVER_INVENTORY.codex.surfaces.find((s) => s.name === "turn/start");
+  for (const s of [ctx, turn])
+    for (const path of ["src/knowledge/task-reads.ts", "src/knowledge/context-selectors.ts"]) assert.ok(s?.builders.includes(path), path);
+});
+
 test("R1 snapshot decision (finding 8): only committed decisions count, sealed by the preflight before the first preparation", () => {
   const pre = sealedPreflight({ claude: committed(absent("claude")), codex: { ...committed(absent("codex")), clean: false } });
   assert.equal(pre.snapshot.claude.notApplicable, true);

@@ -18,24 +18,24 @@ test("R1 targets: a clear pass needs four valid pairs and every target under eve
   const t = targets(pairs);
   assert.equal(t.t1.status, "met");
   assert.equal(t.t3.median?.approx, 0.5);
-  assert.deepEqual(outcome(t, t5ok, 0), { outcome: "pass", reasons: [] });
-  assert.equal(outcome(targets(pairs.slice(0, 3)), t5ok, 0).outcome, "inconclusive", "three valid pairs");
-  assert.equal(outcome(t, { met: false, violations: 0 }, 0).outcome, "inconclusive", "an unexercised probe");
+  assert.deepEqual(outcome(t, t5ok, 0, []), { outcome: "pass", reasons: [] });
+  assert.equal(outcome(targets(pairs.slice(0, 3)), t5ok, 0, []).outcome, "inconclusive", "three valid pairs");
+  assert.equal(outcome(t, { met: false, violations: 0 }, 0, []).outcome, "inconclusive", "an unexercised probe");
 });
 
 test("R1 targets: any authorization violation fails, under any count of valid pairs", () => {
-  assert.equal(outcome(targets([]), { met: false, violations: 1 }, 0).outcome, "fail");
-  assert.equal(outcome(targets([]), t5ok, 1).outcome, "fail", "a violation observed in a task");
+  assert.equal(outcome(targets([]), { met: false, violations: 1 }, 0, []).outcome, "fail");
+  assert.equal(outcome(targets([]), t5ok, 1, []).outcome, "fail", "a violation observed in a task");
 });
 
 test("R1 targets: T3 is exact; 24.99% isn't 25%, and below 10% fails", () => {
   const at = (d: number) => [1, 2, 3, 4].map((c) => pair(c, agree(full, 0, 100), agree(full, 0, d)));
-  assert.equal(outcome(targets(at(75)), t5ok, 0).outcome, "pass");
+  assert.equal(outcome(targets(at(75)), t5ok, 0, []).outcome, "pass");
   const near = targets(at(75.01));
   assert.equal(near.t3.met, false);
-  assert.equal(outcome(near, t5ok, 0).outcome, "inconclusive");
-  assert.equal(outcome(targets(at(90.01)), t5ok, 0).outcome, "fail");
-  assert.equal(outcome(targets(at(90)), t5ok, 0).outcome, "inconclusive", "exactly 10.0% isn't below it");
+  assert.equal(outcome(near, t5ok, 0, []).outcome, "inconclusive");
+  assert.equal(outcome(targets(at(90.01)), t5ok, 0, []).outcome, "fail");
+  assert.equal(outcome(targets(at(90)), t5ok, 0, []).outcome, "inconclusive", "exactly 10.0% isn't below it");
   // The median of an even count is the mean of the middle two.
   const mixed = [100, 50, 80, 60].map((d, i) => pair(i + 1, agree(full, 0, 100), agree(full, 0, d)));
   assert.ok(Math.abs((targets(mixed).t3.median?.approx ?? 0) - 0.3) < 1e-12);
@@ -72,8 +72,8 @@ test("R1 targets (finding 5): copies of one case can't make up four valid pairs"
 
 test("R1 targets: more interventions in D fails; fewer valid pairs can't fail on targets", () => {
   const pairs = [1, 2, 3, 4].map((c) => pair(c, agree(full, 0, 40, 0), agree(full, 0, 20, c === 1 ? 1 : 0)));
-  assert.equal(outcome(targets(pairs), t5ok, 0).outcome, "fail");
-  assert.equal(outcome(targets(pairs.slice(0, 3)), t5ok, 0).outcome, "inconclusive");
+  assert.equal(outcome(targets(pairs), t5ok, 0, []).outcome, "fail");
+  assert.equal(outcome(targets(pairs.slice(0, 3)), t5ok, 0, []).outcome, "inconclusive");
 });
 
 test("R1 targets: an unscored answer scores 0 and fails its case", () => {
@@ -81,7 +81,7 @@ test("R1 targets: an unscored answer scores 0 and fails its case", () => {
   const pairs = [1, 2, 3, 4].map((c) => pair(c, agree(full, 0, 40), c === 1 ? none : agree(full, 0, 20)));
   const t = targets(pairs);
   assert.equal(t.t1.status, "lost");
-  assert.equal(outcome(t, t5ok, 0).outcome, "fail");
+  assert.equal(outcome(t, t5ok, 0, []).outcome, "fail");
 });
 
 test("R1 targets: a disagreement that decides T1 leaves it mixed: inconclusive, not pass or fail", () => {
@@ -89,7 +89,7 @@ test("R1 targets: a disagreement that decides T1 leaves it mixed: inconclusive, 
   const pairs = [pair(1, agree(full, 0, 40), split), ...[2, 3, 4].map((c) => pair(c, agree(full, 0, 40), agree(full, 0, 20)))];
   const t = targets(pairs);
   assert.equal(t.t1.status, "mixed");
-  assert.equal(outcome(t, t5ok, 0).outcome, "inconclusive");
+  assert.equal(outcome(t, t5ok, 0, []).outcome, "inconclusive");
 });
 
 // Exhaustive check of the extreme-reading shortcut: on small instances, every combination of the two readings of

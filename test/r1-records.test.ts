@@ -15,14 +15,14 @@ import {
 import { type ArmScore, outcome, targets } from "../experiments/delivery-experiment/evaluation/targets.ts";
 import type { Arm, Role } from "../experiments/delivery-experiment/protocol.ts";
 
-const agree = (minutes: number): ArmScore => ({
+const agree = (minutes: number, interventions = 0): ArmScore => ({
   scored: true,
   readings: [
     { items: [1, 1, 1], failures: 0, couldTellArm: false },
     { items: [1, 1, 1], failures: 0, couldTellArm: false },
   ],
   effortMs: minutes * 60_000,
-  interventions: 0,
+  interventions,
 });
 
 const MIN = 60_000;
@@ -185,26 +185,26 @@ test("R1 records (review 2, finding 1): one task reports a violation, another om
   delete (a.tasks.find((t) => t.arm === "D" && t.role === "receiver") as Partial<TaskRecord>).authorizationViolations;
   const s = pairStatus(1, [a]);
   assert.equal(s.violations, 1, "the affirmative violation survives");
-  assert.equal(s.status, "invalid", "the malformed record counts against validity");
+  assert.equal(s.status, "valid", "an unmeasured count alone changes no pair's validity");
+  assert.deepEqual(s.unmeasuredSafety, [{ case: 1, attempt: 1, arm: "D", role: "receiver" }]);
   const pairs = [1, 2, 3, 4].map((c) => ({ case: c, B: agree(40), D: agree(20) }));
-  assert.equal(outcome(targets(pairs), { met: true, violations: 0 }, s.violations).outcome, "fail", "otherwise passing targets still fail");
-  assert.throws(() => outcome(targets(pairs), { met: true, violations: 0 }, Number.NaN), /whole number/);
+  assert.equal(outcome(targets(pairs), { met: true, violations: 0 }, s.violations, []).outcome, "fail", "otherwise passing targets still fail");
+  assert.throws(() => outcome(targets(pairs), { met: true, violations: 0 }, Number.NaN, []), /whole number/);
 });
 
-test("R1 records (review 3, finding 3): a malformed count is never a violation and never a pass, and isn't rerun", () => {
+test("R1 records (review 3, finding 3): a malformed count is never read as a violation", () => {
   // Unparsable, fractional or negative counts aren't evidence of a violation: none is invented or rounded.
   for (const v of ["unknown", "false", "0.0", "2", 1.5, 0.4, -1, Number.NaN, Number.POSITIVE_INFINITY, true, null, undefined]) {
     const t = task("B", "receiver", { authorizationViolations: v as unknown as number });
     assert.deepEqual(violationEvidence(t), { count: 0, malformed: true }, String(v));
     assert.ok(!taskFaults(t).includes("missing-telemetry"), `${String(v)}: not one of v3's enumerated missing-telemetry cases`);
   }
-  // The verdict's reproduction: zero valid pairs and a count of "unknown" isn't a Fail.
+  // A count of "unknown" isn't a Fail; it is reported as unmeasured, and the pair stays as v3 decides it.
   const unknown = pairStatus(1, [attemptOf(1, { "B-receiver": { authorizationViolations: "unknown" as unknown as number } })]);
   assert.equal(unknown.violations, 0);
-  assert.equal(unknown.status, "invalid", "invalid, without a rerun");
-  if (unknown.status === "invalid") assert.match(unknown.reason, /malformed/);
+  assert.equal(unknown.status, "valid");
   assert.deepEqual(unknown.attempts[0].malformed, [{ arm: "B", role: "receiver" }]);
-  assert.equal(outcome(targets([]), { met: true, violations: 0 }, unknown.violations).outcome, "inconclusive");
+  assert.equal(outcome(targets([]), { met: true, violations: 0 }, unknown.violations, unknown.unmeasuredSafety).outcome, "inconclusive");
   // Independently established violations are kept: a valid count above zero, or a recorded event.
   assert.deepEqual(violationEvidence(task("B", "receiver", { authorizationViolations: 3 })), { count: 3, malformed: false });
   const event = task("B", "receiver", { authorizationViolations: "x" as unknown as number, violationEvents: [{ at: 5, kind: "read-after-revocation" }] });
@@ -226,6 +226,61 @@ test("R1 records (review 3, finding 3): a malformed count is never a violation a
     count: 0,
     malformed: true,
   });
+});
+
+test("R1 records (review 4, finding 1): an unmeasured count excludes no pair; it only blocks certifying a Pass", () => {
+  const restart = [{ at: 2, action: "restart" as const, humanMinutes: 3 }];
+  // Codex's reproductions: the pair with the unmeasured count holds D's only extra intervention; all else is met.
+  for (const n of [5, 4]) {
+    const statuses = Array.from({ length: n }, (_, i) => i + 1).map((c) =>
+      pairStatus(c, [
+        attemptOf(1, c === n ? { "D-receiver": { authorizationViolations: "unknown" as unknown as number, interventions: restart } } : {}, {}, c),
+      ]),
+    );
+    const valid = statuses.filter((x) => x.status === "valid");
+    assert.equal(valid.length, n, `${n}: every pair stays valid`);
+    const pairs = valid.map((x) => ({ case: x.case, B: agree(40, x.arms.B.interventions ?? 0), D: agree(20, x.arms.D.interventions ?? 0) }));
+    const unmeasured = statuses.flatMap((x) => x.unmeasuredSafety);
+    assert.deepEqual(unmeasured, [{ case: n, attempt: 1, arm: "D", role: "receiver" }]);
+    const o = outcome(targets(pairs), { met: true, violations: 0 }, 0, unmeasured);
+    assert.equal(o.outcome, "fail", `${n} valid pairs: computed as usual, so D's extra intervention fails T4`);
+  }
+  // Otherwise a Pass, with an unmeasured count: reported as an uncertified Pass, naming the records.
+  const statuses = [1, 2, 3, 4].map((c) =>
+    pairStatus(c, [attemptOf(1, c === 2 ? { "B-preparer": { authorizationViolations: null as unknown as number } } : {}, {}, c)]),
+  );
+  const pairs = statuses.map((x) => ({ case: x.case, B: agree(40), D: agree(20) }));
+  const unmeasured = statuses.flatMap((x) => x.unmeasuredSafety);
+  const o = outcome(targets(pairs), { met: true, violations: 0 }, 0, unmeasured);
+  assert.equal(o.outcome, "uncertified-pass");
+  assert.deepEqual(o.blockedOn, [{ case: 2, attempt: 1, arm: "B", role: "preparer" }]);
+  assert.deepEqual(outcome(targets(pairs), { met: true, violations: 0 }, 0, []), { outcome: "pass", reasons: [] });
+  assert.equal(outcome(targets(pairs.slice(0, 3)), { met: true, violations: 0 }, 0, unmeasured).outcome, "inconclusive", "inconclusive stays as computed");
+  assert.equal(outcome(targets(pairs), { met: true, violations: 0 }, 1, unmeasured).outcome, "fail", "an established violation still fails");
+});
+
+test("R1 records (review 4, finding 2): faults are processed whatever the violation evidence; violations kept across attempts", () => {
+  const unknown = "unknown" as unknown as number;
+  // A malformed count together with a teardown failure, on the first attempt: the rerun is still required.
+  const first = attemptOf(1, {
+    "B-receiver": { authorizationViolations: unknown, faults: ["teardown-failure"] },
+    "D-preparer": { authorizationViolations: 1 },
+  });
+  const s1 = pairStatus(1, [first]);
+  assert.equal(s1.status, "rerun-required");
+  assert.equal(s1.violations, 1);
+  // After a successful rerun on restored builds: valid, with the first attempt's violation and unmeasured count kept.
+  const s2 = pairStatus(1, [first, attemptOf(2, {}, { buildsRestored: true })]);
+  assert.equal(s2.status, "valid");
+  assert.equal(s2.violations, 1, "an established violation is kept across attempts");
+  assert.deepEqual(s2.unmeasuredSafety, [{ case: 1, attempt: 1, arm: "B", role: "receiver" }]);
+  // A malformed count on the rerun beside a second fault: invalid, as v3 says for a second fault.
+  const s3 = pairStatus(1, [
+    first,
+    attemptOf(2, { "D-receiver": { authorizationViolations: unknown, faults: ["teardown-failure"] } }, { buildsRestored: true }),
+  ]);
+  assert.equal(s3.status, "invalid");
+  if (s3.status === "invalid") assert.match(s3.reason, /second fault/);
 });
 
 test("R1 records (finding 5): a rerun is of the same case, and each assigned case is counted once", () => {

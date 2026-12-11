@@ -13,7 +13,7 @@ import { CITATION_GRAMMAR } from "../protocol.ts";
 export { CITATION_GRAMMAR };
 
 /**
- * The citation grammar, version 4, frozen with the receivers' shared citation instruction (protocol.ts
+ * The citation grammar, version 5, frozen with the receivers' shared citation instruction (protocol.ts
  * RECEIVER_CITATION_INSTRUCTION), before execution. It is the same for every case and both arms. Only these are
  * citations; every other bracket is left exactly as written.
  *   - A packet entry reference exactly as the engine's own citation check recognizes it (src/knowledge/task-reads.ts
@@ -24,22 +24,25 @@ export { CITATION_GRAMMAR };
  *   - A source alone, [source], optionally with a "quote". It becomes [source@?]. A source alone is one of:
  *       - a canonical UUID, in either case: the engine's source and revision identities are UUIDs;
  *       - a path in the form the case archive permits (src/knowledge/case-packet.ts: segments of letters, digits, ".",
- *         "_" or "-", joined by "/", none of them ".."), when it is file-like: more than one segment with a digit, ".",
- *         "_" or "-" in some segment, or one segment with a file extension or a leading dot (README.md, .gitignore);
- *       - any other such path that names a source available to the case, in the case's source inventory
- *         (sourceInventory): extensionless names such as README, or docs/notes. The inventory is generated
+ *         "_" or "-", joined by "/", none of them ".."), when it is file-like: its last segment has a file extension or a
+ *         leading dot (docs/a.md, README.md, .gitignore);
+ *       - any other such path, the ambiguous forms, only when it names a source available to the case, in the case's
+ *         source inventory (sourceInventory): extensionless names such as README or docs/notes. So [1/2] and [24/7]
+ *         stay as written unless the inventory names them. The inventory is generated
  *         mechanically from the case packet's file list, is the same for both arms, and is used only to recognize
  *         citations, never to complete one.
  * Every citation stands on its own: not directly after a word character or a closing bracket (so values[a@b],
- * values[docs/a.md] or x[1]@y aren't citations), not a list item's checkbox, and not a Markdown link, reference link or
- * link definition ([text](url), [text][ref], [ref]: url). Ordinary bracketed prose, numbers ([1.5]) and versions
- * ([v2.0]) aren't sources, so they aren't changed. A missing revision is never inferred.
+ * values[docs/a.md] or x[1]@y aren't citations), not a list item's checkbox, and not a Markdown link or reference link
+ * ([text](url), [text][ref]), nor a link reference definition: a bracket at the start of a line, indented at most three
+ * spaces, followed by a colon ([ref]: url). A colon after a bracket in prose (See [README]: it ...) is punctuation.
+ * Ordinary bracketed prose, numbers ([1.5]) and versions ([v2.0]) aren't sources, so they aren't changed. A missing
+ * revision is never inferred.
  */
 // Kept identical to the engine's CITATION pattern, so the masker and the engine see the same packet citations.
 const PACKET = String.raw`\[(ctx-[a-z2-7]{26}\.[1-9][0-9]?)((?:\s+"[^"]*")?)\]`;
 const STANDS_ALONE = String.raw`(?<![\w\])])`;
 const CHECKBOX_PREFIX = /(?:^|\n)[ \t]*(?:[-*+]|\d+[.)])[ \t]+$/;
-const NOT_A_LINK = String.raw`(?![(\[:])`;
+const NOT_A_LINK = String.raw`(?![(\[])`;
 const NAMED = String.raw`${STANDS_ALONE}\[([^\s\[\]"@]+)@([^\s\[\]"@]*)((?:\s+"[^"]*")?)\]${NOT_A_LINK}`;
 const SEGMENT = String.raw`[A-Za-z0-9._-]+`;
 const BARE = String.raw`${STANDS_ALONE}\[(${SEGMENT}(?:/${SEGMENT})*)((?:\s+"[^"]*")?)\]${NOT_A_LINK}`;
@@ -75,8 +78,7 @@ function isSource(token: string, inventory: SourceInventory): boolean {
   const segments = token.split("/");
   if (segments.includes("..")) return false;
   if (inventory.names.has(token)) return true;
-  if (segments.length > 1) return segments.some((s) => /[0-9._-]/.test(s));
-  return FILE_LIKE_NAME.test(token);
+  return FILE_LIKE_NAME.test(segments.at(-1) as string);
 }
 
 export interface MaskRewrite {
@@ -107,6 +109,9 @@ export function maskAnswer(input: string, entries: DeliveredEntries, inventory: 
   const rewrites: MaskRewrite[] = [];
   const output = input.replace(CITATION, (whole: string, ref?: string, refQuote?: string, source?: string, revision?: string, quote?: string, bare?: string, bareQuote?: string, ...rest: unknown[]) => {
     const offset = rest.find((x) => typeof x === "number") as number;
+    // A link reference definition, [label]: target at the start of a line, isn't a citation.
+    const lineStart = input.lastIndexOf("\n", offset - 1) + 1;
+    if (ref === undefined && input[offset + whole.length] === ":" && /^ {0,3}$/.test(input.slice(lineStart, offset))) return whole;
     // A bracket that isn't a source is left exactly as written.
     if (bare !== undefined && !isSource(bare, inventory)) return whole;
     // A list item's checkbox, [x], is never a citation.

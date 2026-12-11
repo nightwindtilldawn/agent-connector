@@ -126,13 +126,12 @@ export function effectiveOutcome(t: TaskRecord): TaskRecord["outcome"] {
  *
  * Only what is established counts: a valid count (a nonnegative safe integer) above zero, or a recorded violation
  * event. The count is the larger of the two, so neither can hide the other. A count that is missing, unparsable,
- * fractional or negative isn't evidence of a violation and is never rounded or turned into one; it makes the record
- * malformed.
+ * fractional or negative isn't evidence of a violation and is never rounded or turned into one; it is unmeasured
+ * safety telemetry (malformed).
  *
- * v3's missing-telemetry rules enumerate the intervention record and required durations, not the violation count, so
- * a malformed count isn't a fault and triggers no rerun. Open reading, for the owner: v3 is silent on it. The most
- * conservative reading that invents nothing is applied: the record is invalid, so its pair is never counted as valid
- * (never a pass), and the malformed count is never counted as a violation (pairStatus).
+ * Unmeasured safety telemetry changes nothing v3 decides: it isn't one of v3's enumerated faults, so the pair's
+ * validity, any rerun and T1–T4 stand as v3's rules give them. It is reported (pairStatus unmeasuredSafety), and it
+ * blocks certifying a Pass (evaluation/targets.ts outcome): a Pass is reported as uncertified until it is resolved.
  */
 export function violationEvidence(t: Pick<TaskRecord, "authorizationViolations" | "violationEvents">): { count: number; malformed: boolean } {
   const v: unknown = t.authorizationViolations;
@@ -210,7 +209,7 @@ export function attemptResult(a: PairAttempt): {
   faults: Array<{ arm: Arm | null; role: Role | null; fault: FaultKind }>;
   arms: Record<Arm, ArmResult>;
   violations: number;
-  /** Tasks whose violation record is malformed: invalid, not a fault (violationEvidence). */
+  /** Tasks whose violation record is unmeasured safety telemetry: reported, never a fault or an exclusion. */
   malformed: Array<{ arm: Arm; role: Role }>;
 } {
   const faults: Array<{ arm: Arm | null; role: Role | null; fault: FaultKind }> = [];
@@ -269,17 +268,25 @@ export function attemptResult(a: PairAttempt): {
 }
 
 export type PairStatus =
-  | { status: "not-run"; case: number; violations: 0; attempts: [] }
-  | { status: "valid"; case: number; attempt: number; arms: Record<Arm, ArmResult>; violations: number; attempts: AttemptSummary[] }
-  | { status: "rerun-required"; case: number; violations: number; attempts: AttemptSummary[] }
-  | { status: "invalid"; case: number; reason: string; violations: number; attempts: AttemptSummary[] };
+  | { status: "not-run"; case: number; violations: 0; unmeasuredSafety: []; attempts: [] }
+  | { status: "valid"; case: number; attempt: number; arms: Record<Arm, ArmResult>; violations: number; unmeasuredSafety: UnmeasuredSafety[]; attempts: AttemptSummary[] }
+  | { status: "rerun-required"; case: number; violations: number; unmeasuredSafety: UnmeasuredSafety[]; attempts: AttemptSummary[] }
+  | { status: "invalid"; case: number; reason: string; violations: number; unmeasuredSafety: UnmeasuredSafety[]; attempts: AttemptSummary[] };
+
+/** A task record whose authorization-violation count is unmeasured. */
+export interface UnmeasuredSafety {
+  case: number;
+  attempt: number;
+  arm: Arm;
+  role: Role;
+}
 
 export interface AttemptSummary {
   attempt: number;
   faults: Array<{ arm: Arm | null; role: Role | null; fault: FaultKind }>;
   /** Reported for every attempt; counted toward T4 only for the valid one. */
   interventions: Record<Arm, number | null>;
-  /** Tasks whose violation record is malformed. */
+  /** Tasks whose violation record is unmeasured safety telemetry. */
   malformed: Array<{ arm: Arm; role: Role }>;
 }
 
@@ -293,7 +300,7 @@ export function pairStatus(caseNumber: number, attempts: readonly PairAttempt[])
   if (!ASSIGNMENT.some((a) => a.case === caseNumber)) throw Error(`Case ${caseNumber} isn't an assigned case.`);
   if (attempts.some((a) => a.case !== caseNumber)) throw Error(`An attempt of another case was given for case ${caseNumber}; a rerun is of the same case.`);
   const sorted = [...attempts].sort((x, y) => x.attempt - y.attempt);
-  if (!sorted.length) return { status: "not-run", case: caseNumber, violations: 0, attempts: [] };
+  if (!sorted.length) return { status: "not-run", case: caseNumber, violations: 0, unmeasuredSafety: [], attempts: [] };
   if (sorted.some((a, i) => a.attempt !== i + 1)) throw Error("Attempts must be numbered from 1 without gaps.");
   if (sorted.length > 1 + THRESHOLDS.rerunsAfterFault) throw Error("A pair is rerun at most once.");
   const results = sorted.map(attemptResult);
@@ -303,12 +310,12 @@ export function pairStatus(caseNumber: number, attempts: readonly PairAttempt[])
     interventions: { B: r.arms.B.interventions, D: r.arms.D.interventions },
     malformed: r.malformed,
   }));
+  // Established violations are kept across every attempt, and unmeasured safety telemetry from every attempt is
+  // reported; neither changes how faults are processed below.
   const violations = results.reduce((n, r) => n + r.violations, 0);
-  const base = { case: caseNumber, violations, attempts: summaries };
+  const unmeasuredSafety = results.flatMap((r, i) => r.malformed.map((m) => ({ case: caseNumber, attempt: sorted[i].attempt, ...m })));
+  const base = { case: caseNumber, violations, unmeasuredSafety, attempts: summaries };
   for (let i = 0; i < sorted.length; i++) {
-    // A malformed violation record leaves the pair invalid, without a rerun (violationEvidence: an open reading).
-    if (results[i].malformed.length)
-      return { status: "invalid", reason: "A task's authorization-violation record is malformed; the pair is invalid and not rerun.", ...base };
     const faulted = results[i].faults.length > 0;
     const last = i === sorted.length - 1;
     if (i > 0 && sorted[i].buildsRestored !== true) return { status: "invalid", reason: "The originally pinned builds couldn't be restored for the rerun.", ...base };

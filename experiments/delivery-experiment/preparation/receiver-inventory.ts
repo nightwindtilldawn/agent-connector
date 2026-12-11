@@ -34,12 +34,19 @@ const B = {
   casePacket: "src/knowledge/case-packet.ts",
   memoryOperations: "src/knowledge/memory-operations.ts",
   toolText: "src/tool-text.ts",
+  // The payload builders: the packet's entries and the follow-up read payloads (task-reads), which entries are selected
+  // and their spans (context-selectors), and the read's evidence projection (pinned-source).
+  taskReads: "src/knowledge/task-reads.ts",
+  contextSelectors: "src/knowledge/context-selectors.ts",
+  pinnedSource: "src/knowledge/pinned-source.ts",
   protocol: "experiments/delivery-experiment/protocol.ts",
 } as const;
 
 const isCaseTool = (name: string) => /(^|__)case_(list|read)$/.test(name);
+/** Every file that builds the packet's content, wherever it is delivered. */
+const PACKET_BUILDERS = [B.taskReads, B.contextSelectors, B.toolText] as const;
 const responseBuilders = (name: string, carrier: readonly string[]) =>
-  isCaseTool(name) ? [B.casePacket, ...carrier] : [B.memoryOperations, B.toolText, ...carrier];
+  isCaseTool(name) ? [B.casePacket, ...carrier] : [B.memoryOperations, ...PACKET_BUILDERS, B.pinnedSource, ...carrier];
 
 /** Claude's receiver tools: the pilot runner's B list (case tools) and D list (case tools, memory_context, memory_read_reference). */
 const claudeTools = Object.freeze([...new Set([...nativePilotTools.none, ...nativePilotTools.reference])]);
@@ -65,7 +72,7 @@ export const RECEIVER_INVENTORY: Readonly<Record<Harness, ReceiverInventory>> = 
       { kind: "frame", name: "thread/start", builders: [B.codexLauncher] },
       { kind: "frame", name: "task.ready", builders: [B.codexLauncher] },
       // The packet-bearing frame: the pushed context, then the owner's prompt, in one turn.
-      { kind: "frame", name: "turn/start", builders: [B.codexLauncher, B.toolText] },
+      { kind: "frame", name: "turn/start", builders: [B.codexLauncher, ...PACKET_BUILDERS] },
       ...codexTools.map((t) => ({ kind: "tool-response" as const, name: t, builders: responseBuilders(t, [B.codexLauncher]) })),
     ] satisfies InventorySurface[]),
   }),
