@@ -22,7 +22,13 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
+export interface GrokWalletReading {
+  billing: unknown;
+  topUp: unknown;
+}
+
 interface Pending {
+  method: string;
   id: number;
   timer: ReturnType<typeof setTimeout>;
   resolve: (result: unknown) => void;
@@ -74,8 +80,8 @@ class AcpPipe {
     return !this.closed;
   }
 
-  get waiting() {
-    return this.pending !== undefined;
+  get promptPending() {
+    return this.pending?.method === "session/prompt";
   }
 
   call(method: string, params: object, timeoutMs: number): Promise<unknown> {
@@ -83,13 +89,13 @@ class AcpPipe {
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
       const timer = setTimeout(() => this.close(), timeoutMs);
-      this.pending = { id, timer, resolve, reject };
+      this.pending = { id, method, timer, resolve, reject };
       this.write({ id, method, params });
     });
   }
 
   cancel(sessionId: string) {
-    if (this.open && this.waiting) this.write({ method: "session/cancel", params: { sessionId } });
+    if (this.open && this.promptPending) this.write({ method: "session/cancel", params: { sessionId } });
   }
 
   close() {
@@ -154,10 +160,10 @@ export async function managedGrokSession(options: {
   relay?: { child: ChildProcessWithoutNullStreams; dataDir: string };
   register?: (integration: AgentIntegration) => void;
   expectedModel?: string;
-  beforeTurn?: () => Promise<string | undefined>;
+  beforeTurn?: (readWallet: () => Promise<GrokWalletReading>) => Promise<string | undefined>;
   changed?: () => void;
   disconnected?: () => void;
-}): Promise<{ integration: AgentIntegration; close: () => void }> {
+}): Promise<{ integration: AgentIntegration; close: () => void; checkPremium: () => Promise<string | undefined> }> {
   const workspace = isAbsolute(options.workspace) && canonicalPath(options.workspace);
   if (!workspace) throw new Error("A managed Grok session needs an existing absolute workspace.");
   const pipe = new AcpPipe(options.input, options.output);
@@ -193,7 +199,7 @@ export async function managedGrokSession(options: {
 
   pipe.onNotice = (method, raw) => {
     const params = object(raw);
-    if (!active || !pipe.waiting || !params || params.sessionId !== remoteId) return;
+    if (!active || !pipe.promptPending || !params || params.sessionId !== remoteId) return;
     if (method === "_x.ai/queue/changed" && params.runningKind === "prompt" && params.runningPromptId === active.promptId) {
       remember(active.messageId);
       return;
@@ -238,7 +244,7 @@ export async function managedGrokSession(options: {
     const call = object(params?.toolCall);
     if (
       !active ||
-      !pipe.waiting ||
+      !pipe.promptPending ||
       !options.requests ||
       permission ||
       !params ||
@@ -272,7 +278,7 @@ export async function managedGrokSession(options: {
       },
       (response) => {
         permission = undefined;
-        if (!pipe.waiting || active?.promptId !== promptId) return;
+        if (!pipe.promptPending || active?.promptId !== promptId) return;
         answer(response ?? { outcome: { outcome: "cancelled" } });
       },
       (_request, decision) =>
@@ -291,9 +297,15 @@ export async function managedGrokSession(options: {
   let premiumReason: string | undefined;
   let statusUntil = 0;
   let latestCheck: Promise<string | undefined> | undefined;
-  async function checkPremium() {
+  async function checkPremium(sessionId: string) {
+    // Use the launched session's own account. Unsupported methods supply no evidence.
+    const readWallet = async (): Promise<GrokWalletReading> => {
+      const billing = await pipe.call("_x.ai/billing", { sessionId }, 10_000).catch(() => undefined);
+      const topUp = await pipe.call("_x.ai/auto-topup-rule", { sessionId }, 10_000).catch(() => undefined);
+      return { billing, topUp };
+    };
     const pending = Promise.resolve()
-      .then(() => options.beforeTurn?.())
+      .then(() => options.beforeTurn?.(readWallet))
       .catch(() => "Grok Premium usage could not be checked.");
     latestCheck = pending;
     const reason = await pending;
@@ -305,10 +317,15 @@ export async function managedGrokSession(options: {
     }
     return reason;
   }
+  async function refreshPremium() {
+    if (!live()) return CLOSED;
+    if (active) return BUSY;
+    return latestCheck ?? checkPremium(remoteId!);
+  }
   function readiness() {
     if (!options.beforeTurn) return undefined;
     if (Date.now() < statusUntil) return premiumReason;
-    if (!latestCheck) void checkPremium();
+    if (!active && !latestCheck && live()) void refreshPremium();
     return statusUntil === 0 ? checking : premiumReason;
   }
   const availability: Delivery["availability"] = (id) => {
@@ -324,7 +341,9 @@ export async function managedGrokSession(options: {
       if (active) return { state: "refused", reason: BUSY };
       active = { messageId: message.id, promptId: randomUUID() };
       if (options.beforeTurn) {
-        const reason = await checkPremium();
+        // Finish any discovery read before starting this turn's own check on the single ACP pipe.
+        await latestCheck;
+        const reason = await checkPremium(remoteId!);
         if (reason || !live()) {
           active = undefined;
           options.changed?.();
@@ -421,9 +440,9 @@ export async function managedGrokSession(options: {
       },
     },
     interrupt: {
-      availability: (id) => (matches(id) && pipe.waiting && active ? { ok: true } : { ok: false, reason: "No active Grok turn." }),
+      availability: (id) => (matches(id) && pipe.promptPending && active ? { ok: true } : { ok: false, reason: "No active Grok turn." }),
       async request(id) {
-        if (!matches(id) || !active || !pipe.waiting || !remoteId) return { error: "No active Grok turn." };
+        if (!matches(id) || !active || !pipe.promptPending || !remoteId) return { error: "No active Grok turn." };
         if (stop?.status.state !== "waiting") {
           stop = { id: randomUUID(), status: { state: "waiting" } };
           pipe.cancel(remoteId);
@@ -461,12 +480,12 @@ export async function managedGrokSession(options: {
           : undefined);
       if (model !== options.expectedModel) throw new Error("The managed session did not confirm the requested model.");
     }
-    if (options.beforeTurn) await checkPremium();
+    if (options.beforeTurn) await checkPremium(opened.sessionId);
     remoteId = opened.sessionId;
   } catch (error) {
     pipe.close();
     throw error;
   }
 
-  return { integration, close: () => pipe.close() };
+  return { integration, close: () => pipe.close(), checkPremium: refreshPremium };
 }

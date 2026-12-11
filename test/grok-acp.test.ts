@@ -21,7 +21,12 @@ import { planReports } from "../src/plan-reports.ts";
 
 const REMOTE = "vendor-session";
 
-async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promise<string | undefined>) {
+async function setup(
+  t: TestContext,
+  timeout?: number,
+  beforeTurn?: Parameters<typeof managedGrokSession>[0]["beforeTurn"],
+  wallet?: (method: string) => unknown,
+) {
   const workspace = mkdtempSync(join(tmpdir(), "acp-test-"));
   const db = openDb(":memory:");
   t.after(() => {
@@ -44,6 +49,11 @@ async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promis
     } else if (msg.method === "session/new") {
       assert.deepEqual(msg.params.mcpServers, []);
       send({ id: msg.id, result: { sessionId: REMOTE } });
+    } else if (wallet && ["_x.ai/billing", "_x.ai/auto-topup-rule"].includes(msg.method)) {
+      assert.deepEqual(msg.params, { sessionId: REMOTE });
+      const result = wallet(msg.method);
+      if (result === undefined) send({ id: msg.id, error: { code: -32601, message: "Method not found" } });
+      else send({ id: msg.id, result });
     } else if (msg.method === "session/prompt") {
       prompts.push(msg);
     } else {
@@ -302,24 +312,51 @@ test("workbench messages, transcript, one-time approvals and stop belong to the 
   assert.equal(agent.workbench!.list!(1, id)[0].state, "idle");
 });
 
-test("Premium-only turns require an available weekly pool and an explicit block on additional usage", async (t) => {
-  const reading = { status: "ok", plan: "Premium", period: "weekly", partialFailure: null, usedPercent: 6.5, payAsYouGo: { mode: "disabled", usedCents: 0 } };
-  assert.equal(premiumOnlyRefusal(reading), undefined);
-  for (const delta of [
-    { plan: "Free" },
-    { period: "daily" },
-    { partialFailure: "unknown" },
-    { usedPercent: 100 },
-    { usedPercent: NaN },
-    { payAsYouGo: null },
-    { payAsYouGo: { mode: "unlimited", usedCents: 0 } },
-    { payAsYouGo: { mode: "capped", limitCents: 2000 } },
-  ]) {
-    assert.ok(premiumOnlyRefusal({ ...reading, ...delta }));
-  }
-  const f = await setup(t, undefined, async () => "Included usage unavailable.");
-  assert.deepEqual(await f.integration.replies!.send(f.session.sessionId, "decline before inference"), { error: "Included usage unavailable." });
-  assert.equal(f.prompts.length, 0);
+const weekly = { status: "ok", plan: "Premium", period: "weekly", partialFailure: null, usedPercent: 6.5, payAsYouGo: { mode: "unlimited", usedCents: 0 } };
+const prepaid = { config: { isUnifiedBillingUser: true, prepaidBalance: { val: "0" } } };
+const off = { rule: { enabled: false } };
+
+test("included-only turns require positive evidence for all three conditions", () => {
+  const wallet = { billing: prepaid, topUp: off };
+  assert.equal(premiumOnlyRefusal(weekly, wallet), undefined);
+  for (const delta of [{ plan: "Free" }, { period: "daily" }, { partialFailure: "unknown" }, { usedPercent: 100 }, { usedPercent: NaN }])
+    assert.ok(premiumOnlyRefusal({ ...weekly, ...delta }, wallet));
+  for (const topUp of [undefined, {}, { rule: null }, { rule: {} }, { rule: { enabled: true } }, { rule: { enabled: "false" } }])
+    assert.ok(premiumOnlyRefusal(weekly, { ...wallet, topUp }));
+  for (const val of [0, "0"])
+    assert.equal(premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, prepaidBalance: { val } } } }), undefined);
+  for (const val of [undefined, null, 1, -1, "0.00", false])
+    assert.ok(premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, prepaidBalance: { val } } } }));
+  assert.ok(premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, isUnifiedBillingUser: false } } }));
+  for (const payAsYouGo of [{ mode: "disabled" }, { mode: "capped", limitCents: 0 }])
+    assert.ok(premiumOnlyRefusal({ ...weekly, payAsYouGo }, { billing: undefined, topUp: undefined }));
+});
+
+test("wallet requests use the managed session and repeat before each prompt", async (t) => {
+  const reads: string[] = [];
+  let rule: unknown = off;
+  const f = await setup(
+    t,
+    undefined,
+    async (read) => premiumOnlyRefusal(weekly, await read()),
+    (method) => {
+      reads.push(method);
+      return method === "_x.ai/billing" ? prepaid : rule;
+    },
+  );
+  const id = f.session.sessionId;
+  const submit = () => f.integration.replies!.send(id, "review the generated example");
+  assert.equal(f.integration.delivery!.availability(id).ok, true);
+  assert.ok("id" in (await submit()));
+  assert.equal(f.prompts.length, 1);
+  f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
+  await setImmediate();
+  rule = { rule: { enabled: true } };
+  assert.deepEqual(await submit(), { error: "Grok auto top-up is on." });
+  rule = undefined;
+  assert.match(String(((await submit()) as { error: string }).error), /could not verify/);
+  assert.equal(f.prompts.length, 1);
+  assert.deepEqual(reads, Array.from({ length: 4 }, () => ["_x.ai/billing", "_x.ai/auto-topup-rule"]).flat());
 });
 
 test("discovery and the composer show the Premium gate; stale status refreshes once and a turn always rechecks", async (t) => {
