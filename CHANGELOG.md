@@ -13,6 +13,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Claude 2.1.346 qualified** for reads, observations and the pilot, from the compatibility qualifier and a genuine
+  pilot smoke. The installed Claude Code had updated itself to this build.
+
 - **Context selectors, on generated data.** A context packet's ranking now comes from a registered selector named in
   the task's grant: the existing substring ranking, or `fts5-bm25-v1`, which ranks the unit's visible records with
   SQLite's full-text bm25 in a private index built for each selection, and quotes the passage with the most query terms

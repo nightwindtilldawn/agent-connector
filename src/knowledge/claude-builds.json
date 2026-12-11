@@ -37,9 +37,11 @@
     "sha256": "04bb534359956e47bd24441143fa86687b55054b6fc4ed7951ae7428589a655a",
     "qualified": "2026-12-11",
     "evidence": "experiments/claude-qualification/compatibility/2.1.346.json",
+    "pilotEvidence": "experiments/handoff-pilot/results/2026-12-11-smoke-claude-2.1.346.json",
     "profiles": [
       "read",
-      "observe"
+      "observe",
+      "pilot"
     ]
   }
 ]
