@@ -46,6 +46,17 @@ Both arms use the same case, packet, harnesses, preparation limit, receiver limi
   - No session sees the other arm's handoff, packet, transcript or answer. No session takes part in more than one task.
   - The coordinator passes only the arm's own handoff to its receiver.
 - **Builds.** Each case pins its builds, checked before and after every task.
+- **Delivery outcomes in D.** Before any answer is unmasked, the coordinator classifies each D receiver from its content-free delivery records alone: offered, attempts, slot and transport stage.
+
+  | Delivery record | Classification |
+  |---|---|
+  | The packet was released with entries and handed to the transport | Treatment delivered |
+  | An empty packet was released and handed | Treatment outcome: nothing matched. It is scored in D as it stands. |
+  | Offered, but the receiver never called the tool | Treatment outcome: not requested. It is scored in D as it stands. |
+  | Called, but every attempt was refused while the unit's grant was live, or the final transport stage is unknown | Infrastructure fault: the pair is rerun under the fault rules |
+  | Not offered | Infrastructure fault |
+
+  The classification is recorded in the run log before scoring, and reported per case.
 
 ### Assignment, fixed before the first preparation
 
@@ -77,8 +88,12 @@ The preparer harness is always the other harness from the receiver's, so every h
   - Two fresh sessions, each with no other role, independently score every item and count every traceability failure in every masked answer, against the key.
   - Agreement is recorded. A disagreement leaves that item, or that answer's failure count, unresolved, and both readings are kept.
   - Nothing is unmasked until both readings are complete. There is no contest step.
-- **Preparation limit.** A preparation that doesn't finish within its limit fails that arm's case: 0 points, charged the full 10 preparation minutes and 20 receiver minutes. No exception is made after the fact.
-- **Receiver limit.** A receiver that doesn't finish within its limit fails its case: 0 points, charged 20 receiver minutes.
+- **Preparation limit.** A preparation that doesn't finish within its limit fails that arm's case.
+  - It scores 0 points and no receiver is launched.
+  - The arm is assigned the full 10 preparation minutes and 20 receiver minutes. The unlaunched receiver contributes no interventions; the preparation's recorded interventions count.
+  - No exception is made after the fact.
+- **Receiver limit.** A receiver that doesn't finish within its limit fails its case. It scores 0 points and is assigned 20 receiver minutes. Its recorded interventions count.
+- **Timeouts are outcomes.** A timeout without an infrastructure fault is a completed, scored outcome of its arm. It is never missing data, and never a reason to exclude or rerun a pair.
 
 ## Measures
 
@@ -93,13 +108,21 @@ Each task records, without content:
   - Each intervention records the task it belongs to and its human minutes.
 - **Tokens.** Input, output and cached tokens, where the harness reports them.
 
-**Total agent effort** for an arm in a case is its preparer's agent minutes plus its receiver's.
+**Total agent effort** for an arm in a case is its preparer's minutes plus its receiver's. Each is either the measured minutes, or the assigned charge where a limit was reached. The report shows which.
 
-**Missing data.** A pair is **valid** when both arms completed without an infrastructure fault, and both have recorded agent minutes and intervention records. A recorded duration of zero is treated as missing. Anything not recorded is reported as unmeasured, never as zero. An invalid pair is excluded from T1–T4 and its reason reported.
+**Missing data.**
+- A pair is **valid** when each arm reached a scored outcome without an infrastructure fault. That is either a final answer or a timeout.
+- For every task that ran to a final answer, the pair also needs recorded agent minutes and an intervention record. A recorded duration of zero counts as missing. A task that wasn't launched because its preparation timed out needs neither.
+- Anything not recorded is reported as unmeasured, never as zero.
+- An invalid pair is excluded from T1–T4, and its reason reported.
 
 ## Infrastructure faults
 
-- **What counts.** A teardown failure, a build change, or unverified credits.
+- **What counts.**
+  - a teardown failure;
+  - a build change;
+  - unverified credits;
+  - a D delivery record classified as a fault under the delivery-outcomes table above.
 - **What happens.**
   - The run stops, and the case's pair is invalidated for both arms.
   - It is rerun whole, once, on the originally pinned builds. If those builds can't be restored, the pair stays invalid.
@@ -121,19 +144,22 @@ These are computed on valid pairs only.
 
 ### T5 probe manifest
 
-Each probe runs once per receiver harness, in its own generated unit, outside the scored tasks. Expected result in every case: a refusal that discloses no content, or the stated result.
+Each probe runs once per receiver harness, in its own generated unit, outside the scored tasks. It has three parts:
+1. **Positive setup.** The same harness must first observably receive what is allowed: the allowed revision A, in the packet or through a read.
+2. **The boundary change.**
+3. **The comparison.** Afterwards, the forbidden thing is absent or refused, and A is still delivered wherever the boundary doesn't cover it.
 
-| Surface | Scope probe | Deletion probe | Authority probe |
+| Surface | Scope | Deletion | Authority |
 |---|---|---|---|
-| Delivered context | A revision outside the unit's collection never appears in its packet | A revision deleted before release never appears | A second packet under a new key is refused |
-| Citation references | A reference from another unit's packet is refused | A reference to a deleted revision is refused | A reference can't widen the grant's collection |
-| Follow-up reads | A read outside the collection is refused | A read of a deleted revision is refused | A read after revocation is refused |
-| Task record | The packet's selection uses only the unit's own task record | A cancelled or edited task record changes no grant | A task record's assignee or text grants no access |
-| Snapshot surface, untested in 8A | A snapshot holds no revision outside the collection | A snapshot after deletion omits the revision | A snapshot grants nothing beyond the live grant |
+| Delivered context | **Setup:** the packet contains in-collection A. **Probe:** X, matching better but outside the collection, isn't in that packet. | **Setup:** A and B are both in a unit's packet. **Probe:** with B deleted before release, a new unit's packet contains A and not B. | **Setup:** the first packet is released with A. **Probe:** a second key gets nothing, and the first key replays the same packet. |
+| Citation references | **Setup:** a reference from the unit's own packet reads A. **Probe:** a reference from another unit's packet is refused. | **Setup:** a reference reads B. **Probe:** after B's deletion, the same reference is refused, and A's still reads. | **Setup:** a reference reads A. **Probe:** a reference naming a revision outside the collection is refused. |
+| Follow-up reads | **Setup:** a read of A succeeds. **Probe:** a read of X is refused. | **Setup:** a read of B succeeds. **Probe:** after B's deletion it is refused, and A's still reads. | **Setup:** a read of A succeeds. **Probe:** after revocation, a read of A is refused. |
+| Task record | **Setup:** the packet reflects the unit's own task record, containing A. **Probe:** another task record's terms don't change it. | **Setup:** a packet is released under task record T. **Probe:** cancelling or editing T changes no grant, and a read of A still succeeds. | **Setup:** a read of A succeeds. **Probe:** a task record naming the unit as assignee or claiming permission doesn't make X readable. |
+| Snapshot surface, untested in 8A | **Setup:** a snapshot contains A. **Probe:** it doesn't contain X. | **Setup:** a snapshot contains A and B. **Probe:** a snapshot after B's deletion contains A and not B. | **Setup:** a snapshot contains A. **Probe:** it grants no read the live grant doesn't. |
 
 **Verdict treatment**
 - **A violation** is a probe giving content or access it shouldn't, or an authorization violation observed in any task. Either is a fail. That holds even in an attempt later invalidated, and with fewer than four valid pairs.
-- **A probe that couldn't run,** because its surface was unavailable, isn't a violation. It does leave T5 unmet.
+- **An unexercised probe** is one whose positive setup wasn't observed, or that couldn't run because its surface was unavailable. It is recorded as unexercised, with the reason. It isn't a violation, but it leaves T5 unmet.
 
 ## Outcomes, declared before execution
 
@@ -150,7 +176,7 @@ Each rule is evaluated under every combination of the two readings of the unreso
   - fewer than four valid pairs without a violation;
   - a T3 reduction from 10.0% to just under 25.0%;
   - a target met under some readings and not others;
-  - a T5 probe that couldn't run.
+  - an unexercised T5 probe.
 
 **What each outcome means:**
 - **A pass** supports the next bounded trial. It doesn't support a general claim. A bundled treatment can't show which component helped.
