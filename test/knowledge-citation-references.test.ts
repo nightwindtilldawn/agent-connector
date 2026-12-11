@@ -12,16 +12,18 @@ import { ClaudeMemoryAdmission } from "../src/knowledge/claude-admission.ts";
 import { registerClaudeMemoryReads } from "../src/knowledge/claude-read-pilot.ts";
 import { OwnerCuration } from "../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
-import { memoryReadReference } from "../src/knowledge/memory-operations.ts";
+import { MEMORY_DELIVER_REFERENCE_OPERATIONS, memoryReadReference } from "../src/knowledge/memory-operations.ts";
+import type { ReadLimits } from "../src/knowledge/read-budget.ts";
 import { ClaudeTaskReads, contextRef, encodeUnit, TASK_LIFETIME_MS, type ReadUnitGrant } from "../src/knowledge/task-reads.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { AuditLog } from "../src/messaging/audit.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { toolResultText } from "../src/tool-text.ts";
 
 const live = () => true;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
-function setup(t: TestContext) {
+function setup(t: TestContext, limits?: ReadLimits) {
   const temp = realpathSync.native(tmpdir());
   const dir = mkdtempSync(join(temp, "ac-refs-"));
   const workspace = join(dir, "workspace");
@@ -42,7 +44,7 @@ function setup(t: TestContext) {
   owner.change({ action: "enroll", id: enrollment, root: p.root });
   const curation = new OwnerCuration(db, owner);
   const now = Date.now();
-  const store = new ClaudeTaskReads(db, undefined, () => now);
+  const store = new ClaudeTaskReads(db, limits, () => now);
   store.configure(enrollment, { name: "Generated evidence", audience, includeNew: false }, null);
   store.setTrust(profile, null);
   const collection = () => store.view(enrollment).collection!.id;
@@ -53,7 +55,7 @@ function setup(t: TestContext) {
     return id;
   };
   const remove = (item: string) => curation.change({ action: "delete", enrollment, id: randomUUID(), item, predecessor: item });
-  const authorize = (operations: ReadUnitGrant["operations"] = ["context", "reference"]) => {
+  const authorize = (operations: ReadUnitGrant["operations"] = ["context", "reference"], delivery: "tool" | "push" = "tool") => {
     const g: ReadUnitGrant = {
       unit: randomUUID(),
       enrollment,
@@ -64,7 +66,7 @@ function setup(t: TestContext) {
       launchedAt: now,
       expiresAt: now + TASK_LIFETIME_MS,
       operations,
-      ...(operations.includes("context") && { context: { query: "generated rollout checklist", budget: 2048 } }),
+      ...(operations.includes("context") && { context: { query: "generated rollout checklist", budget: 2048, delivery } }),
     };
     store.grant(g);
     return g;
@@ -206,7 +208,7 @@ test("reads by reference need the reference operation, which needs a context pac
 test("refused attempts record their initiator and whether the grant was live; a release records its initiator", (t) => {
   const f = setup(t);
   f.submit("Generated rollout checklist.");
-  const g = f.authorize();
+  const g = f.authorize(["context", "reference"], "push");
   const pushKey = randomUUID();
   assert.ok(f.store.context(g, pushKey, live, "adapter"));
   const denied = randomUUID();
@@ -275,4 +277,79 @@ test("the reference surface registers the packet and the reference reader only",
   );
   assert.throws(() => registerClaudeMemoryReads(new AgentTools(), {} as never, new ClaudeTaskReads(db), { references: true }));
   assert.throws(() => new ClaudeMemoryAdmission(access, { references: true }));
+});
+
+test("a refusal the meter decides commits with its decision, recording the grant as live at that moment", (t) => {
+  // No room for any packet: the meter refuses as limited.
+  const f = setup(t, { unit: { callsPerMinute: 60, items: 200, bytes: 10 }, project: { callsPerMinute: 180, items: 600, bytes: 3_000_000 } });
+  f.submit("Generated rollout checklist.");
+  const g = f.authorize();
+  assert.equal(f.store.context(g, randomUUID(), live), null);
+  assert.deepEqual(
+    f.store.contextRecords(g.unit).attempts.map((a) => [a.outcome, a.grantLive]),
+    [["refused", true]],
+  );
+  // The attempt is written inside the meter's transaction: if it can't be written, the decision's audit entry isn't either.
+  const other = f.authorize();
+  f.db.exec("CREATE TRIGGER fail_attempt BEFORE INSERT ON knowledge_context_attempts BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  const audited = () => new AuditLog(f.db).recent(500).filter((r) => r.subject === other.unit && r.action === "context").length;
+  assert.throws(() => f.store.context(other, randomUUID(), live), /injected/);
+  assert.equal(audited(), 0);
+});
+
+test("a reference to an unavailable source is refused and audited as unavailable, with no debit", (t) => {
+  const f = setup(t);
+  const gone = f.submit("Generated rollout checklist, to be deleted.");
+  const g = f.authorize();
+  const ref = f.deliver(g).entries[0].ref;
+  f.remove(gone);
+  const before = f.debits(g.unit);
+  assert.equal(f.store.readReference(g, ref, randomUUID(), live), null);
+  assert.equal(f.debits(g.unit), before);
+  const last = new AuditLog(f.db).recent(500).find((r) => r.action === "reference");
+  assert.equal(last?.outcome, "unavailable");
+});
+
+test("a read by reference is charged its exact model-visible text, so a limit between that and compact JSON refuses it", (t) => {
+  const body = `Generated rollout checklist: ${"a step to follow. ".repeat(30)}`;
+  // Measure the packet and the reference read with ample limits.
+  const sizes = setup(t);
+  sizes.submit(body);
+  const probe = sizes.authorize();
+  sizes.deliver(probe);
+  const packetBytes = sizes.store.contextRecords(probe.unit).slot!.bytes;
+  const read = sizes.store.readReference(probe, contextRef(probe.unit, 1), randomUUID(), live)!;
+  const text = Buffer.byteLength(toolResultText(read), "utf8");
+  const compact = Buffer.byteLength(JSON.stringify(read), "utf8");
+  assert.ok(text > compact + 1);
+  // The same records in a fresh engine, with a unit allowance that fits the compact form but not the text.
+  const limit = packetBytes + Math.floor((text + compact) / 2);
+  const f = setup(t, { unit: { callsPerMinute: 60, items: 200, bytes: limit }, project: { callsPerMinute: 180, items: 600, bytes: 3_000_000 } });
+  f.submit(body);
+  const g = f.authorize();
+  assert.equal(Buffer.byteLength(toolResultText(f.deliver(g)), "utf8"), packetBytes);
+  assert.equal(f.store.readReference(g, contextRef(g.unit, 1), randomUUID(), live), null);
+});
+
+test("a quoted citation may contain brackets", (t) => {
+  const f = setup(t);
+  f.submit("Generated rollout checklist: choose item [A] next.");
+  const g = f.authorize();
+  const ref = f.deliver(g).entries[0].ref;
+  const check = f.store.citationCheck(g.unit, `Pick it [${ref} "item [A] next"], not [${ref} "item [B] next"].`);
+  assert.equal(check.citations, 2);
+  assert.deepEqual(
+    check.cited.map((e) => e.ref),
+    [ref],
+  );
+  assert.equal(check.unlocated, 1);
+});
+
+test("the reference surface's integration declares only its own tools, and its packet points to the reference reader", () => {
+  const access = { check: () => ({ ok: true }), epoch: () => 0 } as never;
+  const admission = new ClaudeMemoryAdmission(access, { cases: true, context: true, references: true });
+  assert.deepEqual([...(admission.integration().tools ?? [])].sort(), ["case_list", "case_read", "memory_context", "memory_read_reference"]);
+  const description = MEMORY_DELIVER_REFERENCE_OPERATIONS.find((o) => o.name === "memory_context")?.description ?? "";
+  assert.match(description, /memory_read_reference/);
+  assert.doesNotMatch(description, /memory_get_source/);
 });

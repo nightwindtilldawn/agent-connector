@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
+import { toolResultText } from "../tool-text.ts";
 
 interface Capacity {
   callsPerMinute: number;
@@ -57,10 +58,17 @@ export function createReadMeter(
       result: object | null,
       stillAuthorized?: () => boolean,
       /**
-       * Context only: the call's position among the unit's tool calls, recorded with its slot; whether the agent
-       * called for the packet or its adapter released it for a push; and the exact text the model receives.
+       * Context only: the call's position among the unit's tool calls, recorded with its slot; whether the agent called
+       * for the packet or its adapter released it for a push; the exact text the model receives; and how to record a
+       * refusal decided here, with the grant's state at that decision.
        */
-      context?: { position: number | null; initiator: "agent" | "adapter"; text: string },
+      context?: {
+        position: number | null;
+        initiator: "agent" | "adapter";
+        text: string;
+        refused: (grantLive: boolean) => void;
+        grantLive: () => boolean;
+      },
     ): boolean {
       const position = context?.position ?? null;
       const initiator = context?.initiator ?? "agent";
@@ -72,8 +80,11 @@ export function createReadMeter(
       )
         return false;
       const payload = JSON.stringify(result);
-      // A context packet is counted as the exact text the model receives; other results as before.
-      const bytes = Buffer.byteLength(operation === "context" ? (context as { text: string }).text : payload, "utf8");
+      // A context packet, and a read by reference, are counted as the exact text the model receives; others as before.
+      const bytes = Buffer.byteLength(
+        operation === "context" ? (context as { text: string }).text : operation === "reference" ? toolResultText(result) : payload,
+        "utf8",
+      );
       // The public envelope includes its authorized enrollment in bytes. Count the actual hits, or packet entries, as items.
       // Own properties only: an array result has an inherited `entries` method.
       const hits =
@@ -168,9 +179,13 @@ export function createReadMeter(
           );
         const actor = { kind: "system", component: "knowledge-read" } as const;
         audit.record(actor, operation, scope.unit, outcome, null, now);
+        // A refused context attempt commits with this decision's audit entry, with the grant's state now.
+        if (context && (outcome === "conflict" || outcome === "limited")) context.refused(context.grantLive());
         if ((outcome === "admitted" || outcome === "replayed") && stillAuthorized && !stillAuthorized()) {
+          const live = context?.grantLive() ?? false;
           db.exec("ROLLBACK");
           audit.record(actor, operation, scope.unit, "unavailable", null, now);
+          context?.refused(live);
           return false;
         }
         db.exec("COMMIT");

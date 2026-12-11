@@ -106,7 +106,14 @@ export const MEMORY_READ_OPERATIONS: readonly MemoryOperation[] = Object.freeze(
 export const MEMORY_OBSERVE_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memorySearch, memoryGetSource, memoryPropose]);
 /** Generated data only, in a private engine: the context packet first, then the read tools. */
 export const MEMORY_DELIVER_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memoryContext, memorySearch, memoryGetSource]);
+/** The same packet on the reference surface, whose follow-up reads go through each entry's reference. */
+export const memoryContextReferenced: MemoryOperation = Object.freeze<MemoryOperation>({
+  ...memoryContext,
+  description:
+    "Call this first. Returns the context Agent Connector selected for this task: evidence entries, each with a ref " +
+    "such as ctx-<unit>.1. Read an entry's full source with memory_read_reference, and cite entries by ref. One packet per task.",
+});
 /** Generated data only: R1's D surface for Claude. The packet, then reads through its references; no search, no raw reads. */
-export const MEMORY_DELIVER_REFERENCE_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memoryContext, memoryReadReference]);
+export const MEMORY_DELIVER_REFERENCE_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memoryContextReferenced, memoryReadReference]);
 /** Generated data only: R1's D surface for a harness the engine pushes the packet to. Reads through its references only. */
 export const MEMORY_PUSHED_REFERENCE_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memoryReadReference]);
