@@ -129,7 +129,7 @@ export function pilotTasks({ genuine, models, credits: codexCredits = false, lau
       activeMs: ended - started,
       toolCalls: counts,
       memoryOutcomes,
-      ...(engine.proposals?.has(unit) && { proposals: engine.proposals.get(unit) }),
+      ...(engine.memoryCalls?.has(unit) && { memoryCalls: engine.memoryCalls.get(unit) }),
       profile,
       promptSha256: sha(prompt),
       ...(billing && { credits: billing, creditsStop: !codexCredits && billing.used !== "no" }),

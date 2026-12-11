@@ -2,7 +2,11 @@
 //
 //   node experiments/handoff-pilot/run-pilot.mjs --rehearse --cases <dir> --out <dir> [--case N]
 //   node experiments/handoff-pilot/run-pilot.mjs --execute  --cases <dir> --out <dir> [--case N] [--codex-credits]
+//   node experiments/handoff-pilot/run-pilot.mjs --execute  --cases <dir> --out <dir> --case N --diagnose-prepare
 //
+// `--diagnose-prepare` runs one unscored condition C preparation of case N by its frozen preparer, with the frozen
+// prompt and limit, and writes only content-free call shapes and counts. Its answer and marked spans are discarded,
+// it adds no entry to any run log, and it never contributes to the scorer's file.
 // `--cases` is the folder holding the frozen case-N.zip archives. Each is verified against its frozen digest.
 // `--rehearse` uses scripted models on 127.0.0.1. `--execute` uses the owner's dedicated Claude subscription and
 // ChatGPT sign-in on included usage; `--codex-credits` lets Codex draw on purchased credits and needs the owner's
@@ -13,7 +17,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPilotEngine } from "./pilot-engine.mjs";
-import { enrollSources, harnessBuilds, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
+import { enrollSources, harnessBuilds, markedSpans, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
 import { CASES, outsideCheckout, scorerExport } from "./pilot-validate.mjs";
 import { PILOT_PROMPTS } from "./prompts.mjs";
 import { startClaudeScripted, startCodexScripted } from "./scripted-agents.mjs";
@@ -32,7 +36,9 @@ async function run() {
   const mode = args.includes("--execute") ? "execute" : args.includes("--rehearse") ? "rehearse" : undefined;
   const casesDir = flag("--cases");
   const only = flag("--case");
-  if (process.platform !== "win32" || !mode || !casesDir || !flag("--out") || (only && !CASES[only])) throw Error("Usage: see the header of run-pilot.mjs.");
+  const diagnose = args.includes("--diagnose-prepare");
+  if (process.platform !== "win32" || !mode || !casesDir || !flag("--out") || (only && !CASES[only]) || (diagnose && !only))
+    throw Error("Usage: see the header of run-pilot.mjs.");
   const outDir = outsideCheckout(flag("--out"));
   const genuine = mode === "execute";
   // Purchased Codex credits only with the owner's explicit approval, named on the command line.
@@ -75,6 +81,11 @@ async function run() {
       };
       try {
         const setup = await enrollSources(engine, packet);
+        if (diagnose) {
+          await diagnosePrepare({ engine, packet, frozen, setup, runTask, file: join(outDir, `${mode}-${stamp}-diagnose-case-${n}.json`), n });
+          summary.push({ case: Number(n), outcome: "diagnosed" });
+          continue;
+        }
         await runCaseSequence({ engine, packet, frozen, setup, runTask, log, prompts: PILOT_PROMPTS, limits: LIMITS, n });
         summary.push({ case: Number(n), records: setup.records, outcome: "complete" });
       } catch (error) {
@@ -91,6 +102,7 @@ async function run() {
     await models.codex?.close();
     console.log(JSON.stringify({ mode, stamp, summary }, null, 2));
   }
+  if (diagnose) return;
   if (only) return console.log("One case only: build the scorer's file with mask-answers.mjs once every case has one valid attempt.");
   const result = scorerExport([{ log: runLog, runs }], { mode });
   if (!result.ok) {
@@ -102,3 +114,28 @@ async function run() {
   writeFileSync(join(outDir, `${mode}-${stamp}-coordinator-mapping.json`), JSON.stringify(result.mapping, null, 2));
 }
 
+/** One unscored condition C preparation. Only content-free facts are kept; the answer and spans are discarded. */
+async function diagnosePrepare({ engine, packet, frozen, setup, runTask, file, n }) {
+  const preparer = frozen.receiver === "codex" ? "claude" : "codex";
+  const r = await runTask(engine, preparer, "prepare-C", packet, PILOT_PROMPTS.prepareC, LIMITS.prepare, setup);
+  const spans = markedSpans(engine, setup.enrollment);
+  const record = {
+    diagnostic: "prepare-C",
+    scored: false,
+    case: Number(n),
+    harness: preparer,
+    revision: r.revision,
+    builds: r.builds,
+    outcome: r.outcome,
+    refusal: r.refusal,
+    activeMs: r.activeMs,
+    toolCalls: r.toolCalls,
+    memoryOutcomes: r.memoryOutcomes,
+    memoryCalls: r.memoryCalls ?? [],
+    candidates: spans.candidates,
+    derivedContextBytes: spans.derivedContextBytes,
+    records: setup.records,
+  };
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  console.log(JSON.stringify({ ...record, memoryCalls: record.memoryCalls.length }, null, 2));
+}

@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- The pilot runner records each memory search, read and proposal by shape only, and has an unscored `--diagnose-prepare` mode for one condition C preparation. Claude 2.1.345 is qualified for the pilot. [Pilot runner](docs/stage-8a-pilot-runner.md)
+
 - The frozen Stage 8A acceptance pilot has a runner, in `experiments/handoff-pilot/`. Its private engine serves read-only case-file tools from each verified archive to that case's own tasks. Both harnesses gain pilot profiles that name the recipient and every tool. Genuine pilot launches need the registry's new `pilot` capability, and the genuine smoke that qualifies it ran for Claude 2.1.341. The runner rehearses all four cases with scripted models, masks and shuffles answers for the blind scorer, and the frozen scope, deletion and authority probes pass. [Pilot runner](docs/stage-8a-pilot-runner.md)
 
 - Grok CLI can list eligible sessions and send one-way messages through its opt-in HTTPS relay. Reply-required sends are refused before they use the message allowance.
