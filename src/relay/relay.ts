@@ -118,7 +118,14 @@ export class RelayClient {
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
         signal: AbortSignal.timeout(init.timeoutMs ?? 60_000),
       });
-      const body = await res.json().catch(() => ({}));
+      // A connection lost while the body is read throws to the same-key retry below; only a malformed body reads as {}.
+      const text = await res.text();
+      let body: any;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = {};
+      }
       // A restarted engine has a new key or address: look again once.
       if (res.status === 403 && /agent key/.test(String(body?.error)) && !retried) return this.request(path, init, true);
       return { status: res.status, body };

@@ -123,6 +123,11 @@ export class ClaudeTaskReads {
     this.transaction(() => {
       db.prepare("UPDATE knowledge_read_settings SET engine=? WHERE singleton=1").run(this.engine);
       db.exec("UPDATE knowledge_read_units SET revoked=1 WHERE revoked=0");
+      // A transport receipt can't survive a restart: a release still pending reads as unknown. (A ledger from before
+      // migration 16 has no delivery records.)
+      for (const t of ["knowledge_context_attempts", "knowledge_context_slots"])
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t))
+          db.exec(`UPDATE ${t} SET transport='unknown' WHERE transport='pending'`);
     });
   }
 
@@ -405,27 +410,42 @@ export class ClaudeTaskReads {
       ? this.disclose(caller, "context", requestId, [g.context.query, String(g.context.budget)], (grant) => this.selectContext(grant), current, position)
       : (this.deny("context", caller), null);
     // Every attempt is kept, so a refusal followed by a release (or the reverse) under one key reads as it happened.
-    if (caller && uuid(caller.unit) && uuid(requestId))
-      this.db
-        .prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome)
-          VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?)`)
-        .run(
-          caller.unit,
-          requestId,
-          caller.unit,
-          requestId,
-          this.clock(),
-          position,
-          result === null ? "refused" : result.entries.length ? "released" : "released-empty",
-        );
+    // A release was recorded with its slot and debit, in the meter's transaction.
+    if (result === null) this.contextAttemptRecord(caller, requestId, position, "refused");
     return result;
+  }
+
+  /** A context call the tool boundary rejected for its arguments (the tool takes none): counted, never released. */
+  contextRejected(caller: ReadObservation | null, requestId: string) {
+    const position = Number.isSafeInteger(caller?.position) && caller!.position! >= 0 ? caller!.position! : null;
+    this.contextAttemptRecord(caller, requestId, position, "rejected-arguments");
+    this.deny("context", caller);
+  }
+
+  private contextAttemptRecord(caller: ReadObservation | null, requestId: string, position: number | null, outcome: "refused" | "rejected-arguments") {
+    if (!caller || !uuid(caller.unit) || !uuid(requestId)) return;
+    this.db
+      .prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome)
+        VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?)`)
+      .run(caller.unit, requestId, caller.unit, requestId, this.clock(), position, outcome);
+  }
+
+  /** The newest attempt under a key: read synchronously after a release, it is that release's own attempt. */
+  contextAttempt(unit: string, requestId: string): number | null {
+    const row = this.db.prepare("SELECT max(attempt) AS attempt FROM knowledge_context_attempts WHERE unit=? AND request=?").get(unit, requestId);
+    return row && Number.isSafeInteger(row.attempt) ? Number(row.attempt) : null;
   }
 
   /**
    * After the response carrying a released packet was written (or its connection closed first). Only a response the
    * transport took records the delivered entries; otherwise delivery stays unknown. A debit alone proves nothing.
    */
-  contextTransport(unit: string, requestId: string, outcome: "handed" | "unknown", entries: readonly string[]) {
+  contextTransport(unit: string, requestId: string, attempt: number | null, outcome: "handed" | "unknown", entries: readonly string[]) {
+    // The attempt's own stage is final once set; the slot summarizes the packet across its attempts.
+    if (attempt !== null)
+      this.db
+        .prepare("UPDATE knowledge_context_attempts SET transport=? WHERE unit=? AND request=? AND attempt=? AND transport='pending'")
+        .run(outcome, unit, requestId, attempt);
     this.db
       .prepare(
         // A receipt is final. A same-key retry the transport took after a lost response replaces "unknown".
@@ -444,8 +464,8 @@ export class ClaudeTaskReads {
       | { request: string; at: number; position: number | null; items: number; bytes: number; transport: string; entries: string | null }
       | undefined;
     const attempts = this.db
-      .prepare("SELECT request,attempt,at,position,outcome FROM knowledge_context_attempts WHERE unit=? ORDER BY rowid")
-      .all(unit) as Array<{ request: string; attempt: number; at: number; position: number | null; outcome: string }>;
+      .prepare("SELECT request,attempt,at,position,outcome,transport FROM knowledge_context_attempts WHERE unit=? ORDER BY rowid")
+      .all(unit) as Array<{ request: string; attempt: number; at: number; position: number | null; outcome: string; transport: string | null }>;
     return { offered, slot: slot && { ...slot, entries: slot.entries === null ? null : (JSON.parse(slot.entries) as string[]) }, attempts };
   }
 

@@ -87,9 +87,14 @@ export function createReadMeter(
         const now = clock();
         const cutoff = Math.max(Number.MIN_SAFE_INTEGER, now - lifetimeMs);
         if (table === "knowledge_read_debits") db.prepare(`DELETE FROM ${table} WHERE at<=?`).run(cutoff);
-        if (operation === "context")
+        // A unit's delivery records go together, once its newest record is past the window: a delivered packet never
+        // loses its offer, nor an attempt its slot.
+        if (operation === "context") {
+          const stale = `SELECT unit FROM (SELECT unit,at FROM knowledge_context_offers UNION ALL SELECT unit,at FROM knowledge_context_slots
+            UNION ALL SELECT unit,at FROM knowledge_context_attempts) GROUP BY unit HAVING max(at)<=?`;
           for (const t of ["knowledge_context_slots", "knowledge_context_attempts", "knowledge_context_offers"])
-            db.prepare(`DELETE FROM ${t} WHERE at<=?`).run(cutoff);
+            db.prepare(`DELETE FROM ${t} WHERE unit IN (${stale})`).run(cutoff);
+        }
         // One context packet per unit: the slot, keyed by unit, holds the first admitted request and its packet.
         const slot =
           operation === "context"
@@ -130,6 +135,18 @@ export function createReadMeter(
             outcome = "admitted";
           } else outcome = "limited";
         }
+        // A released attempt commits with its slot and debit, so an interruption can't leave a release unrecorded.
+        if (operation === "context" && (outcome === "admitted" || outcome === "replayed"))
+          db.prepare(`INSERT INTO knowledge_context_attempts(unit,request,attempt,at,position,outcome,transport)
+            VALUES(?,?,(SELECT coalesce(max(attempt),0)+1 FROM knowledge_context_attempts WHERE unit=? AND request=?),?,?,?,'pending')`).run(
+            scope.unit,
+            requestId,
+            scope.unit,
+            requestId,
+            now,
+            position,
+            items > 0 ? "released" : "released-empty",
+          );
         const actor = { kind: "system", component: "knowledge-read" } as const;
         audit.record(actor, operation, scope.unit, outcome, null, now);
         if ((outcome === "admitted" || outcome === "replayed") && stillAuthorized && !stillAuthorized()) {

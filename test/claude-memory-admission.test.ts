@@ -268,6 +268,7 @@ test("the observation tool exists only when the engine enables it, and its denia
   const finding = { revision: randomUUID(), digest: "f".repeat(64), start: 0, end: 4 };
   // The store holds no grant for this unit: the call is admitted by the transport and refused by the store.
   assert.equal(await propose.run({ ...f.call, args: finding }), null);
+  // Invalid arguments are refused after admission, so the call is counted and denied without its content.
   assert.equal(await propose.run({ ...f.call, args: { ...finding, note: "private synthetic text" } }), null);
   assert.equal(await propose.run({ ...f.call, integration: "claude", args: finding }), null);
   admission.end(f.reg.unit);
@@ -275,7 +276,7 @@ test("the observation tool exists only when the engine enables it, and its denia
   const rows = db.prepare("SELECT actor,action,subject,outcome,reason FROM audit_log ORDER BY id").all();
   assert.deepEqual(
     rows.map((row) => ({ ...row, actor: JSON.parse(String(row.actor)) })),
-    [f.reg.unit, null].map((subject) => ({
+    [f.reg.unit, f.reg.unit, null].map((subject) => ({
       actor: { kind: "system", component: "knowledge-propose" },
       action: "propose",
       subject,
@@ -311,4 +312,27 @@ test("each distinct call of a bound unit gets its position at the boundary; a sa
   const other = setup();
   other.admission.register(other.reg);
   assert.equal(await other.admission.atEffect({ ...other.call, idempotencyKey: "memory-context" }, (p) => p.position), 0);
+});
+
+test("an authenticated call with invalid arguments still takes its position, and a rejected context call is recorded", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const f = setup();
+  const store = new ClaudeTaskReads(db);
+  const tools = new AgentTools();
+  registerClaudeMemoryReads(tools, f.admission, store, { context: true });
+  f.admission.register(f.reg);
+  const call = (name: string, args: Record<string, unknown>, key = randomUUID()) => tools.get(name)!.run({ ...f.call, idempotencyKey: key, args });
+  assert.equal(await call("memory_search", {}), null, "invalid: no query");
+  const rejected = randomUUID();
+  assert.equal(await call("memory_context", { query: "steer the selection" }, rejected), null);
+  const valid = randomUUID();
+  assert.equal(await call("memory_context", {}, valid), null, "no context grant for this unit: refused by the store");
+  assert.deepEqual(
+    store.contextRecords(f.reg.unit).attempts.map((a) => [a.request, a.position, a.outcome]),
+    [
+      [rejected, 1, "rejected-arguments"],
+      [valid, 2, "refused"],
+    ],
+  );
 });

@@ -200,6 +200,7 @@ test("after a lost response: a same-key retry after withdrawal gets nothing, and
   f.store.contextTransport(
     g.unit,
     key,
+    f.store.contextAttempt(g.unit, key),
     "unknown",
     packet.entries.map((e) => e.revision),
   );
@@ -218,13 +219,21 @@ test("the relay's same-key retry after a lost response replays the packet withou
   const g = f.authorize();
   const key = randomUUID();
   const packet = f.store.context(g, key, live)!;
-  f.store.contextTransport(g.unit, key, "unknown", [id]);
+  f.store.contextTransport(g.unit, key, f.store.contextAttempt(g.unit, key), "unknown", [id]);
   assert.deepEqual(f.store.context(g, key, live), packet);
   assert.equal(f.debits(g.unit), 1);
-  f.store.contextTransport(g.unit, key, "handed", [id]);
-  const { slot } = f.store.contextRecords(g.unit);
-  assert.equal(slot?.transport, "handed");
+  f.store.contextTransport(g.unit, key, f.store.contextAttempt(g.unit, key), "handed", [id]);
+  const { slot, attempts } = f.store.contextRecords(g.unit);
+  assert.equal(slot?.transport, "handed", "the packet reached the transport on its retry");
   assert.deepEqual(slot?.entries, [id]);
+  assert.deepEqual(
+    attempts.map((a) => [a.attempt, a.outcome, a.transport]),
+    [
+      [1, "released", "unknown"],
+      [2, "released", "handed"],
+    ],
+    "each attempt keeps its own stage: the lost response stays on record",
+  );
 });
 
 test("delivered entries are recorded only once the transport took the response, and only once", (t) => {
@@ -234,8 +243,9 @@ test("delivered entries are recorded only once the transport took the response, 
   const key = randomUUID();
   f.store.context(g, key, live);
   assert.equal(f.store.contextRecords(g.unit).slot?.transport, "pending");
-  f.store.contextTransport(g.unit, key, "handed", [id]);
-  f.store.contextTransport(g.unit, key, "unknown", []);
+  const attempt = f.store.contextAttempt(g.unit, key);
+  f.store.contextTransport(g.unit, key, attempt, "handed", [id]);
+  f.store.contextTransport(g.unit, key, attempt, "unknown", []);
   const { slot } = f.store.contextRecords(g.unit);
   assert.equal(slot?.transport, "handed");
   assert.deepEqual(slot?.entries, [id]);
@@ -424,4 +434,98 @@ test("an offered tool the agent never called reads differently from one never of
   const records = f.store.contextRecords(g.unit);
   assert.equal(records.slot?.position, 2, "two other tool calls came first");
   assert.equal(records.attempts[0].position, 2);
+});
+
+test("a release commits its attempt with the slot and debit; after a restart, a receipt still pending reads as unknown", (t) => {
+  const f = setup(t);
+  f.submit("Generated rollout checklist.");
+  const g = f.authorize();
+  const key = randomUUID();
+  // An interrupted meter transaction leaves nothing; a committed one leaves slot, debit and attempt together.
+  assert.ok(f.store.context(g, key, live));
+  const before = f.store.contextRecords(g.unit);
+  assert.deepEqual(
+    before.attempts.map((a) => [a.outcome, a.transport]),
+    [["released", "pending"]],
+  );
+  assert.equal(before.slot?.transport, "pending");
+  assert.equal(f.debits(g.unit), 1);
+  // The engine restarts before the transport reported: no callback can resolve the stage any more.
+  new ClaudeTaskReads(f.db);
+  const after = f.store.contextRecords(g.unit);
+  assert.deepEqual(
+    after.attempts.map((a) => [a.outcome, a.transport]),
+    [["released", "unknown"]],
+  );
+  assert.equal(after.slot?.transport, "unknown");
+  assert.equal(after.slot?.entries, null);
+});
+
+test("a unit's delivery records are kept and pruned together, by the newest of them", (t) => {
+  const f = setup(t);
+  f.submit("Generated rollout checklist.");
+  let now = Date.now();
+  const store = new ClaudeTaskReads(f.db, undefined, () => now);
+  const view = store.view(f.enrollment);
+  const grant = (launchedAt: number): ReadUnitGrant => ({
+    unit: randomUUID(),
+    enrollment: f.enrollment,
+    audience: view.collection!.audience,
+    profile: sha("generated deliver profile"),
+    epoch: view.epoch!,
+    collection: view.collection!.id,
+    launchedAt,
+    expiresAt: launchedAt + TASK_LIFETIME_MS,
+    operations: ["context", "search", "read"],
+    context: { query: "generated rollout checklist", budget: 2048 },
+  });
+  const early = grant(now);
+  store.grant(early);
+  now += 5 * 60_000;
+  assert.ok(store.context(early, randomUUID(), live));
+  // Just under the window after the offer, but within it of the release: another unit's admission prunes nothing of it.
+  now += TASK_LIFETIME_MS - 3 * 60_000;
+  const later = grant(now);
+  store.grant(later);
+  assert.ok(store.context(later, randomUUID(), live));
+  const kept = store.contextRecords(early.unit);
+  assert.equal(kept.offered, true, "a delivered packet keeps its offer");
+  assert.ok(kept.slot);
+  assert.equal(kept.attempts.length, 1);
+  // Once its newest record is past the window, all of the unit's records go at once.
+  now += 10 * 60_000;
+  const last = grant(now);
+  store.grant(last);
+  assert.ok(store.context(last, randomUUID(), live));
+  assert.deepEqual(store.contextRecords(early.unit), { offered: false, slot: undefined, attempts: [] });
+});
+
+test("the relay retries under the same key when the connection is lost after headers, while the body is read", async (t) => {
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-context-body-"));
+  const keys: string[] = [];
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      keys.push(JSON.parse(body).idempotencyKey);
+      if (keys.length === 1) {
+        // Headers and part of the body, then the connection drops.
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"result":{"entr');
+        setTimeout(() => res.socket?.destroy(), 20);
+      } else res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result: { entries: [] } }));
+    });
+  });
+  t.after(() => {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  ensureAgentKey(dir);
+  writeFileSync(join(dir, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port, pid: process.pid }));
+  const relay = new RelayClient({ client: "gamma", sessionEnv: "GAMMA_SESSION" }, { AGENT_CONNECTOR_DATA: dir, GAMMA_SESSION: "s1" });
+  const r = await relay.call("memory_context", {}, undefined);
+  assert.deepEqual(r, { ok: true, result: { entries: [] } });
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1], "one logical call: the retry keeps the key");
 });
