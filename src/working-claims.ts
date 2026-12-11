@@ -503,7 +503,8 @@ export class WorkClaims {
     const at = this.clock();
     this.tx(() => {
       this.settleDue(at);
-      const call = this.callRecord(caller, operation, args, this.deps.projectOf(caller.principal.workspace), at);
+      // Its current access and placement can't be established, so it is linked to no task.
+      const call = this.callRecord(caller, operation, args, null, at);
       call.refuse(new ClaimError("access-or-eligibility", "This session may not act now."));
     });
   }
@@ -751,7 +752,10 @@ export class WorkClaims {
     return this.tx(() => {
       this.settleDue(at);
       const project = this.deps.projectOf(caller.principal.workspace);
-      const call = this.callRecord(caller, operation, args, project, at);
+      // A call is linked to the task it concerned only when its grant and access hold now: otherwise its records
+      // couldn't tell a hidden task from an unknown one.
+      const linkable = (!caller.current || caller.current()) && this.deps.access.check(caller.principal, caller.integration).ok;
+      const call = this.callRecord(caller, operation, args, linkable ? project : null, at);
       if (caller.current && !caller.current()) return call.refuse(new ClaimError("grant-ended", "This call's grant ended. Bind again and retry."));
       this.settleCallerTrust(caller, at);
       if (call.prior && call.prior.digest === call.digest) {
@@ -789,7 +793,8 @@ export class WorkClaims {
 
   /**
    * The records of one identified call, inside its transaction: its digest, any earlier outcome for its request id,
-   * and how to charge it, refuse it and remember its outcome. What it concerned is attached only when in view.
+   * and how to charge it, refuse it and remember its outcome. What it concerned is attached only when in view of
+   * `project`, which is null when the caller's current visibility couldn't be established.
    */
   private callRecord(
     caller: Pick<AgentCaller, "principal" | "integration" | "request">,

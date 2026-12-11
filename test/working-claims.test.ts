@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { type AccessSubject, AgentAccess } from "../src/messaging/access.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
-import { type AgentCaller, ClaimError, WorkClaims } from "../src/working-claims.ts";
+import { type AgentCaller, ClaimError, DEFAULT_CLAIM_LIMITS, WorkClaims } from "../src/working-claims.ts";
 import { WorkingState, type TaskInput } from "../src/working-state.ts";
 
 const P = "C:\\work\\project";
@@ -610,7 +610,7 @@ test("a revocation recorded another way still ends claims and requests, and rest
     const card = s.claims.claim(s.caller("one"), "b") as unknown as { request: string };
     // Another AgentAccess, with no observer, revokes and restores before any claims decision runs.
     const other = new AgentAccess(s.db);
-    other.revoke({ kind: "session", agent: "claude", sessionId: "one" });
+    other.revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now());
     other.restore({ kind: "session", agent: "claude", sessionId: "one" });
     assert.equal(stateOf(s, id), "revoked");
     assert.equal((s.db.prepare("SELECT state FROM work_proposals WHERE id = ?").get(p.proposal) as { state: string }).state, "stale");
@@ -1003,6 +1003,114 @@ test("deleting a task deletes its owner history too, so its id can be used again
     assert.equal(s.count("SELECT count(*) AS n FROM work_task_history WHERE task = 'a'"), 0);
     s.ws.create([task("a")]);
     assert.equal(s.ws.task("a")!.revision, 1);
+  } finally {
+    s.done();
+  }
+});
+
+// ---- third review of #127 ----
+
+test("a refusal whose caller's visibility can't be established links no task, so retries can't tell hidden from unknown", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    s.revoked.add("claude:one");
+    s.claims.dispatchRefused(s.caller("one", { request: "d-known" }), "claim", { task: "a" });
+    s.claims.dispatchRefused(s.caller("one", { request: "d-unknown" }), "claim", { task: "nope" });
+    const ended = (request: string) => ({ ...s.caller("one", { request }), current: () => false });
+    s.claims.claim(ended("g-known"), "a");
+    s.claims.claim(ended("g-unknown"), "nope");
+    assert.equal(s.count("SELECT count(*) AS n FROM work_agent_requests WHERE task IS NOT NULL"), 0);
+    s.revoked.delete("claude:one");
+    s.placement.set("ws-one", OTHER);
+    for (const [known, unknown] of [
+      ["d-known", "d-unknown"],
+      ["g-known", "g-unknown"],
+    ]) {
+      const a = s.claims.claim(s.caller("one", { request: known }), "a");
+      const b = s.claims.claim(s.caller("one", { request: unknown }), "nope");
+      assert.deepEqual(a, b);
+    }
+  } finally {
+    s.done();
+  }
+});
+
+test("a revocation however recorded meets what was due first, with the engine as actor and an audit entry per event", async () => {
+  const s = setup();
+  try {
+    s.ws.create([task("c"), task("d")]);
+    s.claims.setSettings(P, { mode: "ask", limits: { requestExpiresAfterMs: 60_000 } });
+    const card = s.claims.claim(s.caller("two"), "c") as unknown as { request: string };
+    s.tick(60_000);
+    // Fresh activity on a second claim, so only the first and the request are due.
+    const approved = s.claims.claim(s.caller("two"), "d") as unknown as { request: string };
+    const fresh = (await s.claims.decideRequest(approved.request, true)).claim as string;
+    const before = s.count("SELECT count(*) AS n FROM audit_log WHERE action LIKE 'work-%'");
+    const eventsBefore = s.count("SELECT count(*) AS n FROM work_events");
+    // A raw write, as another connection might make it: due effects are the engine's, the rest the owner's.
+    s.db.prepare("INSERT INTO agent_access_revocations (subject, revoked_at, reason) VALUES ('integration:claude', ?, NULL)").run(s.now());
+    const outcome = (table: string, id: string) => s.db.prepare(`SELECT state, reason FROM ${table} WHERE id = ?`).get(id) as { state: string; reason: string };
+    assert.deepEqual({ ...outcome("work_claim_requests", card.request) }, { state: "expired", reason: "expired" });
+    assert.equal(stateOf(s, fresh), "revoked");
+    const added = s.count("SELECT count(*) AS n FROM work_events") - eventsBefore;
+    assert.equal(s.count("SELECT count(*) AS n FROM audit_log WHERE action LIKE 'work-%'") - before, added);
+    const actorOf = (card: string) =>
+      JSON.parse((s.db.prepare("SELECT actor FROM work_events WHERE card = ? ORDER BY seq DESC").get(card) as { actor: string }).actor).kind;
+    assert.equal(actorOf(card.request), "engine");
+  } finally {
+    s.done();
+  }
+});
+
+test("a revocation recorded another way lapses an overdue claim under the default limit and stales its proposal, with matching audit entries", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    const id = claimed(s.claims.claim(s.caller("one"), "a"));
+    s.claims.report(s.caller("one"), { claim: id, proposal: { revision: 1, evidence: [{ label: "PR", ref: "#1" }] } });
+    s.tick(DEFAULT_CLAIM_LIMITS.lapseAfterMs);
+    const before = { events: s.count("SELECT count(*) AS n FROM work_events"), audit: s.count("SELECT count(*) AS n FROM audit_log") };
+    new AgentAccess(s.db).revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now());
+    assert.equal(stateOf(s, id), "lapsed");
+    const ends = s.db.prepare("SELECT action, outcome, actor FROM work_events WHERE seq > ? ORDER BY seq").all(0) as Array<{
+      action: string;
+      outcome: string;
+      actor: string;
+    }>;
+    assert.deepEqual(
+      ends.slice(-2).map((e) => [e.action, e.outcome, JSON.parse(e.actor).kind]),
+      [
+        ["proposal-close", "stale", "engine"],
+        ["claim-end", "lapsed", "engine"],
+      ],
+    );
+    assert.equal(s.count("SELECT count(*) AS n FROM work_events") - before.events, 2);
+    assert.equal(s.count("SELECT count(*) AS n FROM audit_log") - before.audit, 2);
+  } finally {
+    s.done();
+  }
+});
+
+test("a committed request record never changes", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    claimed(s.claims.claim(s.caller("one", { request: "k" }), "a"));
+    assert.throws(() => s.db.prepare("UPDATE work_agent_requests SET request = 'other'").run(), /never changes/);
+    assert.throws(() => s.db.prepare("UPDATE work_agent_requests SET task = NULL").run(), /never changes/);
+    assert.throws(
+      () =>
+        s.db
+          .prepare(
+            "REPLACE INTO work_agent_requests(session, request, operation, digest, task, outcome, at) VALUES ('claude:one', 'k', 'x', 'x', NULL, '{}', 0)",
+          )
+          .run(),
+      /never changes/,
+    );
   } finally {
     s.done();
   }
