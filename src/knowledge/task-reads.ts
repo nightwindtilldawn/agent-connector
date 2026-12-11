@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Db } from "../db.ts";
 import { AuditLog } from "../messaging/audit.ts";
+import { contextSelector, DEFAULT_CONTEXT_SELECTOR, spansWithin } from "./context-selectors.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { projectEvidence } from "./pinned-source.ts";
 import { createReadMeter, DEFAULT_READ_LIMITS, type ReadLimits, TASK_LIFETIME_MS } from "./read-budget.ts";
@@ -28,7 +29,7 @@ export interface ReadUnitGrant extends ReadObservation {
    * packet's byte budget. Present exactly when `operations` includes "context". The agent never chooses either.
    * `delivery` (default "tool") says how the packet reaches the model, so the budget covers exactly that text.
    */
-  context?: { query: string; budget: number; delivery?: ContextDelivery };
+  context?: { query: string; budget: number; delivery?: ContextDelivery; selector?: string };
 }
 
 /**
@@ -108,6 +109,16 @@ const STOP_WORDS = new Set(
   ),
 );
 /** The selection terms of a query: lower-cased words of three or more letters or digits, without common words. */
+/** The UTF-8 bytes one code point takes inside a JSON string, as JSON.stringify escapes it. */
+export function jsonBytes(point: string): number {
+  const c = point.codePointAt(0)!;
+  if (c === 0x22 || c === 0x5c) return 2;
+  if (c < 0x20) return c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d ? 2 : 6;
+  if (c < 0x80) return 1;
+  if (c < 0x800) return 2;
+  if (c >= 0xd800 && c <= 0xdfff) return 6;
+  return c < 0x10000 ? 3 : 4;
+}
 export function contextTerms(query: string): string[] {
   const words = query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
   return [...new Set(words.filter((w) => !STOP_WORDS.has(w)))].slice(0, CONTEXT_LIMITS.terms);
@@ -332,6 +343,8 @@ export class ClaudeTaskReads {
           input.context.budget < CONTEXT_LIMITS.minBudget ||
           input.context.budget > CONTEXT_LIMITS.maxBudget ||
           (input.context.delivery !== undefined && input.context.delivery !== "tool" && input.context.delivery !== "push") ||
+          // A registered selector, by id; an unknown one refuses the grant.
+          (input.context.selector !== undefined && (typeof input.context.selector !== "string" || !contextSelector(input.context.selector))) ||
           // The budget must hold at least the empty packet as that delivery sends it.
           Buffer.byteLength(contextText({ authorizedEnrollment: input.enrollment, entries: [] }, input.context.delivery ?? "tool"), "utf8") >
             input.context.budget))
@@ -340,7 +353,12 @@ export class ClaudeTaskReads {
     const grant = {
       ...input,
       ...(input.context && {
-        context: Object.freeze({ query: input.context.query, budget: input.context.budget, delivery: input.context.delivery ?? "tool" }),
+        context: Object.freeze({
+          query: input.context.query,
+          budget: input.context.budget,
+          delivery: input.context.delivery ?? "tool",
+          selector: input.context.selector ?? DEFAULT_CONTEXT_SELECTOR,
+        }),
       }),
       operations: [...new Set(input.operations)],
       expiresAt: Math.min(input.expiresAt, input.launchedAt + TASK_LIFETIME_MS),
@@ -500,7 +518,7 @@ export class ClaudeTaskReads {
             caller,
             "context",
             requestId,
-            [g.context.query, String(g.context.budget), g.context.delivery ?? "tool"],
+            [g.context.query, String(g.context.budget), g.context.delivery ?? "tool", g.context.selector ?? DEFAULT_CONTEXT_SELECTOR],
             (grant) => this.selectContext(grant),
             current,
             { position, initiator, refused },
@@ -614,27 +632,28 @@ export class ClaudeTaskReads {
   }
 
   /**
-   * Deterministic selection, version 1: visible revisions ranked by how many distinct query terms they contain
-   * (exact substring, case-insensitive), then newest first, packed until the whole serialized packet reaches the
-   * budget. A quote that doesn't fit whole is cut, if enough of it fits, and marked truncated.
+   * Deterministic selection: the grant's selector ranks the newest visible revisions, and this one packer fills the
+   * budget with the exact text the model receives. A quote that doesn't fit whole is cut to the selector's window, if
+   * enough of it fits, and marked truncated, with its code-point offsets.
    */
   private selectContext(g: ReadUnitGrant): { authorizedEnrollment: string; entries: ContextEntry[] } {
-    const { query, budget, delivery = "tool" } = g.context!;
+    const { query, budget, delivery = "tool", selector = DEFAULT_CONTEXT_SELECTOR } = g.context!;
     const terms = contextTerms(query);
     const rows = this.db
       .prepare(`SELECT r.item AS source,r.id AS revision,r.digest,r.body,r.observed_at AS observedAt ${this.visible} ORDER BY r.rowid DESC LIMIT ?`)
       .all(g.enrollment, CONTEXT_LIMITS.scan) as Array<{ source: string; revision: string; digest: string; body: string; observedAt: number }>;
-    const ranked = rows
-      .map((row, recency) => {
-        const body = row.body.toLowerCase();
-        return { row, recency, score: terms.filter((t) => body.includes(t)).length };
-      })
-      .filter((r) => r.score > 0)
-      .sort((a, b) => b.score - a.score || a.recency - b.recency);
+    const visible = rows.map((row) => ({
+      source: String(row.source),
+      revision: String(row.revision),
+      digest: String(row.digest),
+      body: String(row.body),
+      observedAt: Number(row.observedAt),
+    }));
+    const ranked = contextSelector(selector)!.rank(visible, terms);
     const packet = { authorizedEnrollment: g.enrollment, entries: [] as ContextEntry[] };
     // The exact text the model receives: the relay's tool text, or the pushed frame and packet.
     const size = () => Buffer.byteLength(contextText(packet, delivery), "utf8");
-    for (const { row } of ranked) {
+    for (const { revision: row, hits } of ranked) {
       if (packet.entries.length >= CONTEXT_LIMITS.entries) break;
       const entry: ContextEntry = {
         ref: contextRef(g.unit, packet.entries.length + 1),
@@ -649,30 +668,83 @@ export class ClaudeTaskReads {
       };
       packet.entries.push(entry);
       if (size() <= budget) continue;
-      // Cut on code points, keeping the longest prefix that fits.
-      const points = [...row.body];
-      let low = 0,
-        high = points.length;
-      entry.truncated = true;
-      entry.start = 0;
-      entry.end = points.length;
-      while (low < high) {
-        const mid = Math.ceil((low + high) / 2);
-        entry.quote = points.slice(0, mid).join("");
-        entry.end = mid;
-        if (size() <= budget) low = mid;
-        else high = mid - 1;
-      }
-      entry.quote = points.slice(0, low).join("");
-      entry.end = low;
-      // Too little of this quote fits: skip it and try the next, possibly shorter, candidate. Otherwise the budget is full.
-      if (low < Math.min(CONTEXT_LIMITS.minQuote, points.length)) {
-        packet.entries.pop();
-        continue;
-      }
-      break;
+      const cut = this.cutQuote(entry, [...row.body], hits, size, budget);
+      if (cut) break;
+      // Too little of this quote fits: skip it and try the next, possibly shorter, candidate.
+      packet.entries.pop();
     }
     return packet;
+  }
+
+  /**
+   * Cuts a quote that doesn't fit whole to the window with the most query matches, ties going to the earliest start,
+   * each start taking the longest window that fits. The size is exact without trying every window: the packet's text is
+   * its size with an empty quote (which depends only on how many digits the offsets have) plus each code point's
+   * escaped bytes, which JSON adds independently. False, with the entry unchanged, if no window of the minimum
+   * length fits.
+   */
+  private cutQuote(entry: ContextEntry, points: string[], hits: readonly (readonly [number, number])[], size: () => number, budget: number) {
+    const n = points.length;
+    const shortest = Math.min(CONTEXT_LIMITS.minQuote, n);
+    const bases = new Map<string, number>();
+    const base = (start: number, end: number) => {
+      const key = `${String(start).length}:${String(end).length}`;
+      let b = bases.get(key);
+      if (b === undefined) {
+        Object.assign(entry, { truncated: true, start, end, quote: "" });
+        b = size();
+        bases.set(key, b);
+      }
+      return b;
+    };
+    const fits = (start: number, end: number) => base(start, end) + prefix[end] - prefix[start] <= budget;
+    const restore = () => {
+      Object.assign(entry, { truncated: false, quote: points.join("") });
+      delete entry.start;
+      delete entry.end;
+    };
+    // No start has fewer offset digits than 0, and every code point takes at least a byte: if that bound doesn't fit,
+    // no minimum quote fits anywhere, decided without reading the body.
+    if (base(0, shortest) + shortest > budget) {
+      restore();
+      return false;
+    }
+    const prefix = [0];
+    for (const p of points) prefix.push(prefix.at(-1)! + jsonBytes(p));
+    // Nor if no minimum-length window fits, each priced with its own offsets: one linear pass decides.
+    let any = false;
+    for (let start = 0; start + shortest <= n && !any; start++) any = fits(start, start + shortest);
+    if (!any) {
+      restore();
+      return false;
+    }
+    /** The longest window from `start` that fits, as its end, or -1. */
+    const longest = (start: number) => {
+      let low = start,
+        high = n;
+      if (!fits(start, start)) return -1;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (fits(start, mid)) low = mid;
+        else high = mid - 1;
+      }
+      return low;
+    };
+    // Among windows of at least the minimum length. Without matches to place, only the prefix is a candidate.
+    let best: { start: number; end: number; hits: number } | null = null;
+    for (let start = 0; start < (hits.length > 0 ? n : 1); start++) {
+      const end = longest(start);
+      if (end < 0 || end - start < shortest) continue;
+      const within = spansWithin(hits, start, end);
+      if (!best || within > best.hits) best = { start, end, hits: within };
+    }
+    if (!best) {
+      restore();
+      return false;
+    }
+    Object.assign(entry, { truncated: true, start: best.start, end: best.end, quote: points.slice(best.start, best.end).join("") });
+    if (size() > budget) throw new Error("context packer: a cut quote exceeded its budget");
+    return true;
   }
 
   /** The released mapping of a unit's packet, once its transport receipt is handed. Owner side and store side only. */

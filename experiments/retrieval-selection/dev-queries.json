@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "note": "Claude's development queries over the Wickmere corpus, written without the held-out set. For developing and checking the run, not for choosing.",
+  "queries": [
+    { "id": "d01", "task": { "objective": "Implement the free-space check before copying an edition to an exchange stick.", "acceptance": ["Dispatch stops before the first file when less than the reserve would remain after the whole edition.", "Exactly the reserve above the edition passes."] }, "eligible": ["media/headroom", "bench/small-stick"] },
+    { "id": "d02", "task": { "objective": "Make reopening a cabinet's lid safe for the next visitor.", "acceptance": ["On the visitor login nothing resumes and the amplifier stays silent.", "An editor login can still resume the exact passage."] }, "eligible": ["desk/wake-marker", "bench/lid-cycle"] },
+    { "id": "d03", "task": { "objective": "Count presses from brass and adapted switches correctly.", "acceptance": ["A bouncing or held closure advances one stop.", "Two clean closures with a short gap advance twice."] }, "eligible": ["controls/contact-window", "bench/switch-jig"] },
+    { "id": "d04", "task": { "objective": "Carry a narrator's retraction into the next public edition.", "acceptance": ["The narrator leaves no trace on the wheel.", "The teaser loop, printed strips and search index are checked against the removal ledger."] }, "eligible": ["rights/pull-display", "rights/derivative-sweep"] },
+    { "id": "d05", "task": { "objective": "Switch a cabinet to a newly delivered edition.", "acceptance": ["A visitor never hears part of the old walk and part of the new.", "The previous edition stays available until the next good launch."] }, "eligible": ["delivery/edition-switch"] },
+    { "id": "d06", "task": { "objective": "Place chapter markers for the public listening copy.", "acceptance": ["Positions count from the first sample of the edited copy.", "Old cue sheets are not corrected by subtracting one constant."] }, "eligible": ["timing/cue-origin"] },
+    { "id": "d07", "task": { "objective": "Label cases for a loan that visits several rooms.", "acceptance": ["Nothing but the inventory mark shows on a case in transit.", "The destination travels separately with the clerk."] }, "eligible": ["loans/case-label"] },
+    { "id": "d08", "task": { "objective": "Count visitor activity without following people between visits.", "acceptance": ["A receipt is discarded when a visit ends or the cabinet sits idle.", "No count spans visits."] }, "eligible": ["metrics/visit-key"] },
+    { "id": "d09", "task": { "objective": "Decide when a day-only loan expires.", "acceptance": ["The loan lasts through the final date where the room is.", "The dispatch card records which zone that is."] }, "eligible": ["clock/loan-expiry"] },
+    { "id": "d10", "task": { "objective": "Join two recorded faces into one transfer only when they belong together.", "acceptance": ["Only matching accession stamps with complementary face letters are joined.", "An uncertain face is set aside separately."] }, "eligible": ["intake/side-link", "intake/unpaired-tray"] },
+    { "id": "d11", "task": { "objective": "Apply a later permission slip to the right recording.", "acceptance": ["It changes only the accession its signed grant number names.", "A slip that can't be matched leaves the current terms in force."] }, "eligible": ["rights/addendum-match", "rights/unmatched-slip"] },
+    { "id": "d12", "task": { "objective": "Prepare the handover papers that travel with a cabinet.", "acceptance": ["The receiving steward gets the edition, the cabinet serial and the date.", "The borrower can verify the delivery without the master book."] }, "eligible": ["ops/edition-envelope", "ops/checksum-book"] }
+  ]
+}

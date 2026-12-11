@@ -164,7 +164,8 @@ export class ClaudeReadPilot {
           typeof context !== "object" ||
           typeof (context as { query?: unknown }).query !== "string" ||
           ((context as { budget?: unknown }).budget !== undefined && !Number.isSafeInteger((context as { budget?: unknown }).budget)) ||
-          ![undefined, "tool", "push"].includes((context as { delivery?: unknown }).delivery as string))) ||
+          ![undefined, "tool", "push"].includes((context as { delivery?: unknown }).delivery as string) ||
+          ((context as { selector?: unknown }).selector !== undefined && typeof (context as { selector?: unknown }).selector !== "string"))) ||
       typeof observe !== "boolean" ||
       (observe && !this.observations) ||
       this.closing ||
@@ -249,6 +250,7 @@ export class ClaudeReadPilot {
                 query: (context as { query: string }).query,
                 budget: (context as { budget?: number }).budget ?? CONTEXT_DEFAULT_BUDGET,
                 delivery: push ? "push" : "tool",
+                ...((context as { selector?: string }).selector !== undefined && { selector: (context as { selector: string }).selector }),
               },
             }),
             launchedAt,
