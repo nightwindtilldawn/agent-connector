@@ -1,0 +1,34 @@
+{
+  "evidence": "Supervised Windows round trip, recorded by the Codex operator after the reply arrived in the originating chat",
+  "build": "2.0.15",
+  "model": "grok-4.7",
+  "environment": "Private Agent Connector engine",
+  "request": {
+    "sender": "Codex",
+    "recipient": "Managed Grok",
+    "id": "m-7049d902966a",
+    "receipt": "observed"
+  },
+  "reply": {
+    "sender": "Managed Grok",
+    "recipient": "Codex",
+    "id": "m-4f44fedb3dc3",
+    "replyTo": "m-7049d902966a",
+    "nativeQueue": "accepted",
+    "originatingChat": "The Codex operator saw the Agent Connector reply envelope with the matching parent and the expected synthetic acknowledgement."
+  },
+  "billing": {
+    "plan": "Premium",
+    "before": {
+      "weeklyUsedPercent": 6.522,
+      "additionalCentsUsed": 0
+    },
+    "after": {
+      "weeklyUsedPercent": 6.522,
+      "additionalCentsUsed": 0
+    },
+    "payAsYouGoMode": "unlimited",
+    "authorization": "The owner explicitly authorized one supervised synthetic exchange after the additional-spending uncertainty was disclosed. The ordinary preflight would refuse this account setting. Its refusal was waived for this trial only."
+  },
+  "scope": "Operator observation, including CLI snapshots and the delivered reply envelope. The weekly meter and additional-spending readings are snapshots, not per-turn invoices."
+}

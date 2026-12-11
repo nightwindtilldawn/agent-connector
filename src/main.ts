@@ -8,7 +8,8 @@ import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
 import { openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
-import { installEngineShutdown } from "./engine-shutdown.ts";
+import { startManagedGrok } from "./grok-managed.ts";
+import { drainEngineTasks, installEngineShutdown } from "./engine-shutdown.ts";
 import { startServer } from "./server.ts";
 import { runningEngine } from "./server-file.ts";
 import { Requests } from "./requests.ts";
@@ -164,7 +165,27 @@ process.once("exit", () => directoryLock.close());
 // its agent asks in its own window. The exit handler then removes server.json,
 // only while it's still this process's. Run on its own (npm start), there is
 // no channel and none of this happens.
-installEngineShutdown(server, () => reads?.shutdown());
+const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
+const grokExecutable = process.env.AGENT_CONNECTOR_GROK_ACP_EXE;
+const managedGrok =
+  grokWorkspace && grokExecutable
+    ? startManagedGrok({
+        workspace: grokWorkspace,
+        executable: grokExecutable,
+        dataDir: config.dataDir,
+        db,
+        integrations,
+        requests,
+        changed: () => engine.emit("change"),
+      })
+    : undefined;
+void managedGrok?.ready.catch((error) => console.error("[managed Grok]", error.message));
+installEngineShutdown(server, () =>
+  drainEngineTasks(
+    () => reads?.shutdown(),
+    () => managedGrok?.stop(),
+  ),
+);
 console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
 const relay = superviseRelay(config.dataDir, config.relayPort);
 server.once("close", relay.stop);
