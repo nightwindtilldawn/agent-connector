@@ -274,6 +274,7 @@ function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, Boar
             {task.endedClaims.map((c) => (
               <li key={c.id}>
                 <code>{c.holder}</code>: {c.state.replace("-", " ")} ({c.reason.replace("-", " ")}) · {timeAgo(c.endedAt)}
+                {c.blocker && <div>Agent-reported blocker: {c.blocker}</div>}
                 {c.releaseReason && <div>Agent's reason: {c.releaseReason}</div>}
                 {c.notes.length > 0 && (
                   <ul>

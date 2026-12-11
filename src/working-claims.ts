@@ -11,7 +11,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
-import type { AccessSubject, RevocationObserver } from "./messaging/access.ts";
+import type { RevocationObserver } from "./messaging/access.ts";
 import { type AgentSessionPrincipal, meetsTrust, type Principal, sessionKey } from "./messaging/principal.ts";
 import {
   ACCEPTANCE_POLICIES,
@@ -78,7 +78,7 @@ export class ClaimError extends Error {
 }
 
 export interface ClaimDeps {
-  /** Whether the session may act now. With `observeRevocations`, a revocation ends claims in its own transaction. */
+  /** Whether the session may act now. With `observeRevocations`, due effects are applied before a revocation. */
   access: {
     check(principal: AgentSessionPrincipal, integration: string): { ok: true } | { ok: false; reason: string };
     observeRevocations?(observer: RevocationObserver): void;
@@ -230,7 +230,8 @@ export class WorkClaims {
     this.audit = new AuditLog(db);
     this.clock = deps.clock ?? Date.now;
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
-    deps.access.observeRevocations?.((subject, at) => this.revokedWithin(subject, at));
+    // Before a revocation is recorded, what is already due is applied; storage then ends what the revocation ends.
+    deps.access.observeRevocations?.((_subject, at) => this.settleDue(at));
   }
 
   // ---- the owner's settings ----
@@ -353,9 +354,9 @@ export class WorkClaims {
    * once; otherwise the request waits for the owner as a single-use card that reserves nothing.
    */
   claim(caller: AgentCaller, taskId: unknown): AgentOutcome {
-    return this.agentWrite(caller, "claim", { task: taskId }, (at) => {
+    return this.agentWrite(caller, "claim", { task: taskId }, (at, project) => {
       const session = sessionKey(caller.principal);
-      const task = this.visibleTask(caller, taskId);
+      const task = this.visibleTask(caller, project, taskId);
       const settings = this.acquiring(task);
       const actor = this.actorOf(caller);
       const held = this.row<ClaimRow>("SELECT * FROM work_claims WHERE task = ? AND session = ? AND state = 'active'", task.id, session);
@@ -411,8 +412,8 @@ export class WorkClaims {
    * blocker), a completion proposal bound to the revision the agent saw, or several at once (rules 9 and 11).
    */
   report(caller: AgentCaller, args: { claim?: unknown; note?: unknown; progress?: unknown; blocker?: unknown; proposal?: unknown }): AgentOutcome {
-    return this.agentWrite(caller, "report", args, (at) => {
-      const { claim, task, settings } = this.holding(caller, args.claim);
+    return this.agentWrite(caller, "report", args, (at, project) => {
+      const { claim, task, settings } = this.holding(caller, project, args.claim);
       const limits = settings.limits;
       const note = args.note === undefined || args.note === null ? null : args.note;
       if (note !== null && (typeof note !== "string" || !note.trim() || note.length > limits.noteChars))
@@ -480,8 +481,8 @@ export class WorkClaims {
 
   /** The caller gives its active claim back, with a reason (rule 10). */
   release(caller: AgentCaller, args: { claim?: unknown; reason?: unknown }): AgentOutcome {
-    return this.agentWrite(caller, "release", args, (at) => {
-      const { claim, task } = this.holding(caller, args.claim);
+    return this.agentWrite(caller, "release", args, (at, project) => {
+      const { claim, task } = this.holding(caller, project, args.claim);
       if (typeof args.reason !== "string" || !args.reason.trim() || args.reason.length > TASK_LIMITS.blocker)
         throw new ClaimError("invalid", `A reason of at most ${TASK_LIMITS.blocker} characters is required.`);
       this.endClaim(claim, "released", "released", this.actorOf(caller), at, {
@@ -493,17 +494,17 @@ export class WorkClaims {
     });
   }
 
-  /** The dispatcher refused an identified caller before the tool ran (access or eligibility): recorded and charged. */
-  dispatchRefused(caller: Pick<AgentCaller, "principal" | "integration">, operation: string) {
+  /**
+   * The dispatcher refused an identified caller before the tool ran, because its access or eligibility no longer
+   * holds. Like any refusal it is recorded and charged, and its request id keeps the refusal, so a retry with it later
+   * gets the same answer.
+   */
+  dispatchRefused(caller: Pick<AgentCaller, "principal" | "integration" | "request">, operation: string, args: Record<string, unknown>) {
     const at = this.clock();
     this.tx(() => {
-      const session = sessionKey(caller.principal);
-      this.db.prepare("INSERT INTO work_agent_writes(session, at) VALUES (?, ?)").run(session, at);
-      this.event(
-        { kind: "session", session, integration: caller.integration, trust: caller.principal.trust },
-        { action: operation, outcome: "refused", reason: "access-or-eligibility" },
-        at,
-      );
+      this.settleDue(at);
+      const call = this.callRecord(caller, operation, args, this.deps.projectOf(caller.principal.workspace), at);
+      call.refuse(new ClaimError("access-or-eligibility", "This session may not act now."));
     });
   }
 
@@ -618,18 +619,12 @@ export class WorkClaims {
       const evidence = [...task.evidence, ...proposed.filter((e) => !seen.has(`${e.label}\n${e.ref}`))];
       if (evidence.length > TASK_LIMITS.evidence) return attempt("evidence-full");
       // The proposal and claim close first, so the owner's edit below finds nothing left to end.
-      this.closeProposal(p, "confirmed", "owner-confirmed", { kind: "owner" }, at);
+      this.closeProposal(p, "confirmed", "owner-confirmed", { kind: "owner" }, at, null, task.revision + 1);
       this.endClaim(claim, "completed", "owner-confirmed", { kind: "owner" }, at);
       const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = task;
       const done = this.state.updateWithin({ ...input, status: "done", blocker: null, evidence }, revision, at);
       return { state: "confirmed", task: done };
     });
-  }
-
-  /** Ends a revoked subject's claims and closes its requests, in a transaction of its own. */
-  revokeSubject(subject: AccessSubject) {
-    const at = this.clock();
-    this.tx(() => this.revokedWithin(subject, at));
   }
 
   // ---- the owner's board ----
@@ -739,101 +734,133 @@ export class WorkClaims {
   }
 
   /**
-   * One agent write (rules 7, 12, 13). What is due is settled first, so it holds even when the call is refused or
-   * replayed. An identical retry replays its stored outcome without a charge, if the caller still has access and may
-   * still see its task. A reused request id with a different payload is refused and charged. Otherwise the session's
-   * rate is charged and the operation runs in a savepoint: a refusal rolls the operation back, and is recorded with
-   * its idempotency record and charge in the same transaction.
+   * One agent write (rules 7, 12, 13), in one transaction. What is due is settled first, so it holds even when the
+   * call is refused or replayed. The caller's placement is read once, and that one decision is used throughout. A call
+   * whose grant has ended is refused before any effect of its own. An identical retry replays its stored outcome without
+   * a charge, if the caller still has access and may still see its task. Every other outcome is charged, and a refusal
+   * is recorded with its event; a request id is recorded with its first outcome, refusals included, so a retry with it
+   * gets that outcome again. The operation runs in a savepoint, and a refusal rolls it back.
    */
-  private agentWrite(caller: AgentCaller, operation: string, args: Record<string, unknown>, run: (at: number) => AgentOutcome): AgentOutcome {
+  private agentWrite(
+    caller: AgentCaller,
+    operation: string,
+    args: Record<string, unknown>,
+    run: (at: number, project: string | null) => AgentOutcome,
+  ): AgentOutcome {
     const at = this.clock();
-    const session = sessionKey(caller.principal);
-    const digest = createHash("sha256")
-      .update(JSON.stringify(canonical([operation, args])))
-      .digest("hex");
     return this.tx(() => {
       this.settleDue(at);
-      this.settleCallerTrust(caller, at);
-      const actor = this.actorOf(caller);
-      if (caller.current && !caller.current()) {
-        this.event(actor, { action: operation, outcome: "refused", reason: "grant-ended", request: caller.request }, at);
-        return refusal(new ClaimError("grant-ended", "This call's grant ended. Bind again and retry."));
-      }
-      const context = this.contextOfCall(caller, operation, args);
-      const prior = this.row<{ digest: string; task: string | null; outcome: string }>(
-        "SELECT digest, task, outcome FROM work_agent_requests WHERE session = ? AND request = ?",
-        session,
-        caller.request,
-      );
-      if (prior && prior.digest === digest) {
-        const allowed = this.deps.access.check(caller.principal, caller.integration);
-        if (!allowed.ok) return refusal(new ClaimError("access-revoked", allowed.reason));
-        if (prior.task && !this.inView(caller, prior.task)) return refusal(notInView());
-        return JSON.parse(prior.outcome) as AgentOutcome;
-      }
       const project = this.deps.projectOf(caller.principal.workspace);
+      const call = this.callRecord(caller, operation, args, project, at);
+      if (caller.current && !caller.current()) return call.refuse(new ClaimError("grant-ended", "This call's grant ended. Bind again and retry."));
+      this.settleCallerTrust(caller, at);
+      if (call.prior && call.prior.digest === call.digest) {
+        const allowed = this.deps.access.check(caller.principal, caller.integration);
+        if (!allowed.ok) return call.refuse(new ClaimError("access-revoked", allowed.reason));
+        if (call.prior.task && !this.inView(project, call.prior.task)) return call.refuse(notInView());
+        return JSON.parse(call.prior.outcome) as AgentOutcome;
+      }
+      if (call.prior)
+        return call.refuse(new ClaimError("request-reused", "This request id was already used for a different request. Make the new request as a new call."));
       const limits = project ? this.settings(project).limits : DEFAULT_CLAIM_LIMITS;
-      const recent = this.count("SELECT count(*) AS n FROM work_agent_writes WHERE session = ? AND at > ?", session, at - RATE_WINDOW_MS);
-      this.db.prepare("INSERT INTO work_agent_writes(session, at) VALUES (?, ?)").run(session, at);
-      if (prior) {
-        const e = new ClaimError("request-reused", "This request id was already used for a different request. Make the new request as a new call.");
-        this.event(actor, { action: operation, outcome: "refused", reason: e.code, request: caller.request, ...context }, at);
-        return refusal(e);
-      }
+      if (call.recent >= limits.writesPerMinute)
+        return call.refuse(new ClaimError("rate", "Too many task writes from this session in the last minute. Try again shortly."));
       let outcome: AgentOutcome;
-      if (recent >= limits.writesPerMinute)
-        outcome = refusal(new ClaimError("rate", "Too many task writes from this session in the last minute. Try again shortly."));
-      else {
-        this.db.exec("SAVEPOINT work_agent_write");
-        try {
-          outcome = run(at);
-        } catch (error) {
-          if (!(error instanceof ClaimError)) {
-            this.db.exec("ROLLBACK TO work_agent_write");
-            this.db.exec("RELEASE work_agent_write");
-            throw error;
-          }
-          outcome = refusal(error);
-        }
-        if (!outcome.ok) this.db.exec("ROLLBACK TO work_agent_write");
+      this.db.exec("SAVEPOINT work_agent_write");
+      try {
+        outcome = run(at, project);
+      } catch (error) {
+        this.db.exec("ROLLBACK TO work_agent_write");
         this.db.exec("RELEASE work_agent_write");
+        if (!(error instanceof ClaimError)) throw error;
+        return call.refuse(error);
       }
-      if (!outcome.ok) this.event(actor, { action: operation, outcome: "refused", reason: outcome.code, request: caller.request, ...context }, at);
-      this.db
-        .prepare("INSERT INTO work_agent_requests(session, request, operation, digest, task, outcome, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .run(session, caller.request, operation, digest, context.task, JSON.stringify(outcome), at);
+      if (!outcome.ok) {
+        this.db.exec("ROLLBACK TO work_agent_write");
+        this.db.exec("RELEASE work_agent_write");
+        return call.refuse(new ClaimError(outcome.code, outcome.refused));
+      }
+      this.db.exec("RELEASE work_agent_write");
+      call.charge();
+      call.remember(outcome);
       return outcome;
     });
   }
 
   /**
-   * What a call concerned, when it's in the caller's view now: its task, and for a holder's call its claim and the
-   * task's revision. Kept with the call's records; a hidden task's id is never attached.
+   * The records of one identified call, inside its transaction: its digest, any earlier outcome for its request id,
+   * and how to charge it, refuse it and remember its outcome. What it concerned is attached only when in view.
    */
-  private contextOfCall(caller: AgentCaller, operation: string, args: Record<string, unknown>): { task: string | null; claim?: string; revision?: number } {
+  private callRecord(
+    caller: Pick<AgentCaller, "principal" | "integration" | "request">,
+    operation: string,
+    args: Record<string, unknown>,
+    project: string | null,
+    at: number,
+  ) {
+    const session = sessionKey(caller.principal);
+    const digest = createHash("sha256")
+      .update(JSON.stringify(canonical([operation, args])))
+      .digest("hex");
+    const prior = this.row<{ digest: string; task: string | null; outcome: string }>(
+      "SELECT digest, task, outcome FROM work_agent_requests WHERE session = ? AND request = ?",
+      session,
+      caller.request,
+    );
+    const context = this.contextOfCall(session, project, operation, args);
+    const recent = this.count("SELECT count(*) AS n FROM work_agent_writes WHERE session = ? AND at > ?", session, at - RATE_WINDOW_MS);
+    const charge = () => this.db.prepare("INSERT INTO work_agent_writes(session, at) VALUES (?, ?)").run(session, at);
+    const remember = (outcome: AgentOutcome) => {
+      if (prior) return;
+      this.db
+        .prepare("INSERT INTO work_agent_requests(session, request, operation, digest, task, outcome, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(session, caller.request, operation, digest, context.task, JSON.stringify(outcome), at);
+    };
+    const refuse = (e: ClaimError): AgentOutcome => {
+      charge();
+      this.event(
+        { kind: "session", session, integration: caller.integration, trust: caller.principal.trust },
+        { action: operation, outcome: "refused", reason: e.code, request: caller.request, ...context },
+        at,
+      );
+      const outcome = refusal(e);
+      remember(outcome);
+      return outcome;
+    };
+    return { digest, prior, recent, charge, remember, refuse };
+  }
+
+  /**
+   * What a call concerned, when it's in the caller's view: its task, and for a holder's call its claim and the task's
+   * revision. Kept with the call's records; a hidden task's id is never attached.
+   */
+  private contextOfCall(
+    session: string,
+    project: string | null,
+    operation: string,
+    args: Record<string, unknown>,
+  ): { task: string | null; claim?: string; revision?: number } {
     if (operation === "claim") {
-      if (typeof args.task !== "string" || !this.inView(caller, args.task)) return { task: null };
+      if (typeof args.task !== "string" || !this.inView(project, args.task)) return { task: null };
       return { task: args.task, revision: this.state.task(args.task)?.revision };
     }
-    const c =
-      typeof args.claim === "string"
-        ? this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ? AND session = ?", args.claim, sessionKey(caller.principal))
-        : undefined;
-    if (!c || !this.inView(caller, c.task)) return { task: null };
+    const c = typeof args.claim === "string" ? this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ? AND session = ?", args.claim, session) : undefined;
+    if (!c || !this.inView(project, c.task)) return { task: null };
     return { task: c.task, claim: c.id, revision: this.state.task(c.task)?.revision };
   }
 
-  private inView(caller: AgentCaller, taskId: string): boolean {
+  /** Whether a task is in the view of a caller placed in `project`. */
+  private inView(project: string | null, taskId: string): boolean {
     const task = this.state.task(taskId);
-    return !!task?.project && task.project === this.deps.projectOf(caller.principal.workspace);
+    return !!project && task?.project === project;
   }
 
-  /** A task in the caller's view, checked now; any other id gets the same refusal as an unknown one. */
-  private visibleTask(caller: AgentCaller, taskId: unknown): TaskRecord {
+  /** A task in the caller's view; any other id gets the same refusal as an unknown one. */
+  private visibleTask(caller: AgentCaller, project: string | null, taskId: unknown): TaskRecord {
     if (typeof taskId !== "string" || taskId.length > TASK_LIMITS.id) throw notInView();
     const allowed = this.deps.access.check(caller.principal, caller.integration);
     if (!allowed.ok) throw new ClaimError("access-revoked", allowed.reason);
-    if (!this.inView(caller, taskId)) throw notInView();
+    if (!this.inView(project, taskId)) throw notInView();
     return this.state.task(taskId) as TaskRecord;
   }
 
@@ -871,14 +898,14 @@ export class WorkClaims {
    * caller's view (otherwise the same answer as no claim, so nothing about a hidden task is disclosed); the claim
    * active; and its authorization basis still holding. No cap or card check.
    */
-  private holding(caller: AgentCaller, claimId: unknown): { claim: ClaimRow; task: TaskRecord; settings: ProjectWorkSettings } {
+  private holding(caller: AgentCaller, project: string | null, claimId: unknown): { claim: ClaimRow; task: TaskRecord; settings: ProjectWorkSettings } {
     const allowed = this.deps.access.check(caller.principal, caller.integration);
     if (!allowed.ok) throw new ClaimError("access-revoked", allowed.reason);
     const claim =
       typeof claimId === "string"
         ? this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ? AND session = ?", claimId, sessionKey(caller.principal))
         : undefined;
-    if (!claim || this.deps.projectOf(caller.principal.workspace) !== claim.project) throw noClaim();
+    if (!claim || project !== claim.project) throw noClaim();
     const task = this.state.task(claim.task);
     if (!task || task.project !== claim.project) throw noClaim();
     if (claim.state !== "active")
@@ -964,21 +991,19 @@ export class WorkClaims {
     this.event(actor, { action: "claim-request-close", outcome: state, reason, task: card.task, revision: card.revision, card: card.id, claim, decision }, at);
   }
 
-  private closeProposal(p: ProposalRow, state: string, reason: string, actor: Actor, at: number, decision: string | null = null) {
-    this.db.prepare("UPDATE work_proposals SET state = ?, reason = ?, decided_at = ? WHERE id = ? AND state = 'pending'").run(state, reason, at, p.id);
+  private closeProposal(
+    p: ProposalRow,
+    state: string,
+    reason: string,
+    actor: Actor,
+    at: number,
+    decision: string | null = null,
+    acceptedRevision: number | null = null,
+  ) {
+    this.db
+      .prepare("UPDATE work_proposals SET state = ?, reason = ?, decided_at = ?, accepted_revision = ? WHERE id = ? AND state = 'pending'")
+      .run(state, reason, at, acceptedRevision, p.id);
     this.event(actor, { action: "proposal-close", outcome: state, reason, task: p.task, revision: p.revision, claim: p.claim, proposal: p.id, decision }, at);
-  }
-
-  /** A revocation, inside its own transaction: the subject's claims end and its requests close, as the owner's act. */
-  private revokedWithin(subject: AccessSubject, at: number) {
-    const matches = (r: { session: string; integration: string }) =>
-      subject.kind === "session"
-        ? r.session === `${subject.agent}:${subject.sessionId}`
-        : r.integration === subject.integration || r.session.startsWith(`${subject.integration}:`);
-    for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE state = 'active'").filter(matches))
-      this.endClaim(c, "revoked", "access-revoked", { kind: "owner" }, at);
-    for (const card of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE state = 'pending'").filter(matches))
-      this.closeCard(card, "stale", "access-revoked", { kind: "owner" }, at);
   }
 
   /**
@@ -987,6 +1012,8 @@ export class WorkClaims {
    * its pending proposal stale, because it was made against a different revision.
    */
   private ownerEdited(before: TaskRecord, after: TaskRecord, at: number) {
+    // What was already due happened first, by this module's clock; the owner's edit then meets what is left.
+    this.settleDue(this.clock());
     const claim = this.row<ClaimRow>("SELECT * FROM work_claims WHERE task = ? AND state = 'active'", after.id);
     if (!claim) return;
     const unmetAdded = after.dependencies.filter((d) => !before.dependencies.includes(d)).some((d) => this.state.task(d)?.status !== "done");
@@ -1072,13 +1099,28 @@ export class WorkClaims {
   }
 
   /** Evidence from proposals the owner confirmed on this task, with who reported it (rule 14). */
-  private reportedEvidence(task: string): ReportedEvidence[] {
-    return this.rows<ProposalRow & { session: string }>(
-      "SELECT p.*, c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.task = ? AND p.state = 'confirmed' ORDER BY p.decided_at",
-      task,
-    ).flatMap((p) =>
-      (JSON.parse(p.evidence) as TaskEvidence[]).map((e) => ({ ...e, reportedBy: p.session, claim: p.claim, proposal: p.id, confirmedAt: p.decided_at ?? 0 })),
+  /**
+   * Who reported each entry of the task's current evidence, when an agent's confirmed proposal recorded it: the entry
+   * must have been present continuously since the very revision that confirmation wrote. An entry the owner added, or
+   * one removed and added again since, is not attributed. A revision missing from history leaves it unattributed.
+   */
+  private reportedEvidence(taskId: string): ReportedEvidence[] {
+    const task = this.state.task(taskId);
+    if (!task) return [];
+    const confirmed = this.rows<ProposalRow & { session: string; accepted_revision: number }>(
+      "SELECT p.*, c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.task = ? AND p.state = 'confirmed' AND p.accepted_revision IS NOT NULL",
+      taskId,
     );
+    if (!confirmed.length) return [];
+    const key = (e: TaskEvidence) => `${e.label}\n${e.ref}`;
+    const byRevision = new Map(this.state.history(taskId).map((h) => [h.revision, h.body.evidence.map(key)]));
+    byRevision.set(task.revision, task.evidence.map(key));
+    return task.evidence.flatMap((e) => {
+      let added = task.revision;
+      while (byRevision.get(added - 1)?.includes(key(e))) added--;
+      const p = confirmed.find((c) => c.accepted_revision === added && (JSON.parse(c.evidence) as TaskEvidence[]).some((x) => key(x) === key(e)));
+      return p ? [{ ...e, reportedBy: p.session, claim: p.claim, proposal: p.id, confirmedAt: p.decided_at ?? 0 }] : [];
+    });
   }
 
   private row<T>(sql: string, ...args: Array<string | number | null>): T | undefined {

@@ -152,6 +152,8 @@ const messaging = {
   onAccessRevoked: (subject: AccessSubject) => {
     reads?.admission.revokeSubject(subject);
     reads?.claudeReadPilot.revokeSubject(subject);
+    // The revocation ended the subject's task claims in storage; the board shows it.
+    engine.emit("change");
   },
 };
 const quotas = new Quotas(

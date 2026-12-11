@@ -383,8 +383,10 @@ export const MIGRATIONS: Migration[] = [
       // Agent writes stay apart from the owner's task records. Storage enforces what no code path may skip
       // (docs/working-state-claiming.md rules 6, 12 and 15): at most one active claim per task; an ended claim, a
       // decided request or a decided proposal never changes again, and no id is reused, so a replacing insert can't
-      // recreate one; notes and proposals are added only to an active claim; notes and events are append-only; and a
-      // task's agent records are deleted only with the task.
+      // recreate one; identities never change; notes and proposals are added only to an active claim; notes and events
+      // are append-only; a revocation ends its subject's claims however it is recorded; and a task's records are deleted
+      // only with the task. A replacing write's implicit deletes meet these guards because openDb turns on
+      // recursive_triggers (src/db.ts).
       db.exec(`
         CREATE TABLE work_project_settings (
           project TEXT PRIMARY KEY,
@@ -431,7 +433,8 @@ export const MIGRATIONS: Migration[] = [
         CREATE TABLE work_proposals (
           id TEXT PRIMARY KEY, claim TEXT NOT NULL, task TEXT NOT NULL, revision INTEGER NOT NULL, evidence TEXT NOT NULL,
           state TEXT NOT NULL CHECK (state IN ('pending', 'confirmed', 'declined', 'stale', 'superseded')),
-          reason TEXT, at INTEGER NOT NULL, decided_at INTEGER
+          reason TEXT, at INTEGER NOT NULL, decided_at INTEGER,
+          accepted_revision INTEGER -- the task revision that recorded its evidence, when confirmed
         );
         CREATE UNIQUE INDEX work_proposals_one_pending ON work_proposals(claim) WHERE state = 'pending';
         CREATE TRIGGER work_proposals_live BEFORE INSERT ON work_proposals
@@ -455,8 +458,14 @@ export const MIGRATIONS: Migration[] = [
 
         CREATE TRIGGER work_claims_new_id BEFORE INSERT ON work_claims WHEN EXISTS (SELECT 1 FROM work_claims WHERE id = NEW.id)
           BEGIN SELECT RAISE(ABORT, 'A claim id is never reused.'); END;
-        CREATE TRIGGER work_claims_fixed_id BEFORE UPDATE OF id, task, session, basis ON work_claims
+        CREATE TRIGGER work_claims_fixed_id BEFORE UPDATE OF id, task, project, session, integration, principal, trust, basis, card, acquired_at ON work_claims
           BEGIN SELECT RAISE(ABORT, 'A claim''s identity never changes.'); END;
+        CREATE TRIGGER work_claim_requests_fixed_id BEFORE UPDATE OF id, task, project, revision, terms, session, integration, principal, trust, created_at, expires_at ON work_claim_requests
+          BEGIN SELECT RAISE(ABORT, 'A claim request''s identity never changes.'); END;
+        CREATE TRIGGER work_proposals_fixed_id BEFORE UPDATE OF id, claim, task, revision, evidence, at ON work_proposals
+          BEGIN SELECT RAISE(ABORT, 'A proposal''s identity never changes.'); END;
+        CREATE TRIGGER work_events_new BEFORE INSERT ON work_events WHEN NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM work_events WHERE seq = NEW.seq)
+          BEGIN SELECT RAISE(ABORT, 'Events are append-only.'); END;
         CREATE TRIGGER work_claim_requests_new_id BEFORE INSERT ON work_claim_requests WHEN EXISTS (SELECT 1 FROM work_claim_requests WHERE id = NEW.id)
           BEGIN SELECT RAISE(ABORT, 'A claim request id is never reused.'); END;
         CREATE TRIGGER work_proposals_new_id BEFORE INSERT ON work_proposals WHEN EXISTS (SELECT 1 FROM work_proposals WHERE id = NEW.id)
@@ -479,8 +488,50 @@ export const MIGRATIONS: Migration[] = [
           BEGIN SELECT RAISE(ABORT, 'A note is kept as long as its task.'); END;
         CREATE TRIGGER work_events_kept BEFORE DELETE ON work_events WHEN EXISTS (SELECT 1 FROM work_tasks WHERE id = OLD.task)
           BEGIN SELECT RAISE(ABORT, 'A task''s events are kept as long as the task.'); END;
-        -- A deleted task takes its agent records with it (rule 12's retention).
+        CREATE TRIGGER work_agent_requests_kept BEFORE DELETE ON work_agent_requests WHEN EXISTS (SELECT 1 FROM work_tasks WHERE id = OLD.task)
+          BEGIN SELECT RAISE(ABORT, 'A task''s request records are kept as long as the task.'); END;
+
+        -- A revocation, however it is recorded, ends its subject's active claims (and their pending proposals) and
+        -- closes its pending requests, in the revocation's own statement: restoring access later revives nothing.
+        -- The owner revokes, so the owner is the actor. A subject is "session:<agent>:<id>" or "integration:<id>".
+        CREATE TRIGGER work_access_revoked AFTER INSERT ON agent_access_revocations BEGIN
+          INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, claim, proposal)
+            SELECT NEW.revoked_at, 'proposal-close', 'stale', 'claim-revoked', '{"kind":"owner"}', p.task,
+                   (SELECT revision FROM work_tasks WHERE id = p.task), p.claim, p.id
+            FROM work_proposals p JOIN work_claims c ON c.id = p.claim
+            WHERE p.state = 'pending' AND c.state = 'active'
+              AND NEW.subject IN ('session:' || c.session, 'integration:' || c.integration, 'integration:' || substr(c.session, 1, instr(c.session, ':') - 1));
+          UPDATE work_proposals SET state = 'stale', reason = 'claim-revoked', decided_at = NEW.revoked_at
+            WHERE state = 'pending' AND claim IN (SELECT id FROM work_claims c WHERE c.state = 'active'
+              AND NEW.subject IN ('session:' || c.session, 'integration:' || c.integration, 'integration:' || substr(c.session, 1, instr(c.session, ':') - 1)));
+          INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, claim)
+            SELECT NEW.revoked_at, 'claim-end', 'revoked', 'access-revoked', '{"kind":"owner"}', c.task,
+                   (SELECT revision FROM work_tasks WHERE id = c.task), c.id
+            FROM work_claims c WHERE c.state = 'active'
+              AND NEW.subject IN ('session:' || c.session, 'integration:' || c.integration, 'integration:' || substr(c.session, 1, instr(c.session, ':') - 1));
+          INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+            SELECT NEW.revoked_at, '{"kind":"user"}', 'work-claim-end', c.task, 'revoked', 'access-revoked'
+            FROM work_claims c WHERE c.state = 'active'
+              AND NEW.subject IN ('session:' || c.session, 'integration:' || c.integration, 'integration:' || substr(c.session, 1, instr(c.session, ':') - 1));
+          UPDATE work_claims SET state = 'revoked', reason = 'access-revoked', ended_at = NEW.revoked_at
+            WHERE state = 'active'
+              AND NEW.subject IN ('session:' || session, 'integration:' || integration, 'integration:' || substr(session, 1, instr(session, ':') - 1));
+          INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, card)
+            SELECT NEW.revoked_at, 'claim-request-close', 'stale', 'access-revoked', '{"kind":"owner"}', r.task, r.revision, r.id
+            FROM work_claim_requests r WHERE r.state = 'pending'
+              AND NEW.subject IN ('session:' || r.session, 'integration:' || r.integration, 'integration:' || substr(r.session, 1, instr(r.session, ':') - 1));
+          INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+            SELECT NEW.revoked_at, '{"kind":"user"}', 'work-claim-request-close', r.task, 'stale', 'access-revoked'
+            FROM work_claim_requests r WHERE r.state = 'pending'
+              AND NEW.subject IN ('session:' || r.session, 'integration:' || r.integration, 'integration:' || substr(r.session, 1, instr(r.session, ':') - 1));
+          UPDATE work_claim_requests SET state = 'stale', reason = 'access-revoked', decided_at = NEW.revoked_at
+            WHERE state = 'pending'
+              AND NEW.subject IN ('session:' || session, 'integration:' || integration, 'integration:' || substr(session, 1, instr(session, ':') - 1));
+        END;
+
+        -- A deleted task takes its records with it: its owner history and its agent records (rule 12's retention).
         CREATE TRIGGER work_tasks_cleanup AFTER DELETE ON work_tasks BEGIN
+          DELETE FROM work_task_history WHERE task = OLD.id;
           DELETE FROM work_claim_notes WHERE claim IN (SELECT id FROM work_claims WHERE task = OLD.id);
           DELETE FROM work_proposals WHERE task = OLD.id;
           DELETE FROM work_claims WHERE task = OLD.id;

@@ -305,10 +305,12 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         unavailable(res, json, admission);
         return true;
       }
+      const idempotencyKey = typeof body.idempotencyKey === "string" && /^[\w-]{1,80}$/.test(body.idempotencyKey) ? body.idempotencyKey : randomUUID();
+      const args = body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments) ? body.arguments : {};
       if (!admission.ok) {
         grants.revoke(grant.token);
         // A tool that keeps its own decision record (src/working-claims.ts) records the refusal of an identified caller.
-        tool.refused?.({ principal: grant.principal, integration: grant.integration });
+        tool.refused?.({ principal: grant.principal, integration: grant.integration, idempotencyKey, args });
         json(res, 403, { error: admission.reason });
         return true;
       }
@@ -316,8 +318,6 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 403, { error: `${tool.name} needs ${tool.requiredTrust} identity; this session has ${grant.principal.trust}.` });
         return true;
       }
-      const idempotencyKey = typeof body.idempotencyKey === "string" && /^[\w-]{1,80}$/.test(body.idempotencyKey) ? body.idempotencyKey : randomUUID();
-      const args = body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments) ? body.arguments : {};
       const afterResponse: Array<(outcome: "handed" | "unknown") => void> = [];
       // In flight: the grant isn't evicted or swept until the tool returns.
       const result = await grants.track(grant, () =>

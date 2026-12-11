@@ -20,9 +20,20 @@ const callerOf = (call: ToolCall): AgentCaller => ({
   current: call.transportCurrent,
 });
 
+/** Each write's arguments as WorkClaims records them: a dispatch refusal and the call itself digest the same payload. */
+const claimArgs = (a: Record<string, unknown>) => ({ task: a.task });
+const reportArgs = ({ claim, note, progress, blocker, proposal }: Record<string, unknown>) => ({ claim, note, progress, blocker, proposal });
+const releaseArgs = (a: Record<string, unknown>) => ({ claim: a.claim, reason: a.reason });
+
 /** The dispatcher refused an identified caller before the tool ran: the claims' own record keeps it too. */
-const recordRefusal = (claims: WorkClaims, operation: string) => (call: Pick<ToolCall, "principal" | "integration">) =>
-  claims.dispatchRefused({ principal: call.principal, integration: call.integration ?? call.principal.agent }, operation);
+const recordRefusal =
+  (claims: WorkClaims, operation: string, argsOf: (a: Record<string, unknown>) => Record<string, unknown>) =>
+  (call: Pick<ToolCall, "principal" | "integration" | "idempotencyKey" | "args">) =>
+    claims.dispatchRefused(
+      { principal: call.principal, integration: call.integration ?? call.principal.agent, request: call.idempotencyKey },
+      operation,
+      argsOf(call.args),
+    );
 
 export function workingStateTools(claims: WorkClaims): AgentTool[] {
   return [
@@ -56,9 +67,9 @@ export function workingStateTools(claims: WorkClaims): AgentTool[] {
       },
       requiredTrust: "routing",
       async run(call) {
-        return claims.claim(callerOf(call), call.args.task);
+        return claims.claim(callerOf(call), claimArgs(call.args).task);
       },
-      refused: recordRefusal(claims, "claim"),
+      refused: recordRefusal(claims, "claim", claimArgs),
     },
     {
       name: "report_progress",
@@ -97,10 +108,9 @@ export function workingStateTools(claims: WorkClaims): AgentTool[] {
       },
       requiredTrust: "routing",
       async run(call) {
-        const { claim, note, progress, blocker, proposal } = call.args;
-        return claims.report(callerOf(call), { claim, note, progress, blocker, proposal });
+        return claims.report(callerOf(call), reportArgs(call.args));
       },
-      refused: recordRefusal(claims, "report"),
+      refused: recordRefusal(claims, "report", reportArgs),
     },
     {
       name: "release_task",
@@ -113,9 +123,9 @@ export function workingStateTools(claims: WorkClaims): AgentTool[] {
       },
       requiredTrust: "routing",
       async run(call) {
-        return claims.release(callerOf(call), { claim: call.args.claim, reason: call.args.reason });
+        return claims.release(callerOf(call), releaseArgs(call.args));
       },
-      refused: recordRefusal(claims, "release"),
+      refused: recordRefusal(claims, "release", releaseArgs),
     },
   ];
 }

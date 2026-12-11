@@ -40,7 +40,7 @@ export interface AgentTool {
   requiredTrust: TrustLevel;
   run(call: ToolCall): Promise<unknown>;
   /** Told when an identified caller was refused before `run` because its access or eligibility no longer holds. */
-  refused?(call: Pick<ToolCall, "principal" | "integration">): void;
+  refused?(call: Pick<ToolCall, "principal" | "integration" | "idempotencyKey" | "args">): void;
 }
 
 export class AgentTools {

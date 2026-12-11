@@ -35,7 +35,10 @@ function parseSubject(key: string): AccessSubject | null {
   return i ? { kind: "integration", integration: i[1] } : null;
 }
 
-/** Runs in a revocation's own transaction, so what the revocation ends commits with it, or not at all. */
+/**
+ * Runs in a revocation's own transaction, just before the revocation is recorded: for example, to apply effects
+ * already due before it. What the revocation itself ends is ended in storage (migration 18), however it is recorded.
+ */
 export type RevocationObserver = (subject: AccessSubject, at: number) => void;
 
 export class AgentAccess {
@@ -46,7 +49,7 @@ export class AgentAccess {
     this.db = db;
   }
 
-  /** Runs `observer` inside every revocation's transaction (for example, ending the subject's task claims). */
+  /** Runs `observer` inside every revocation's transaction, before the revocation is recorded. */
   observeRevocations(observer: RevocationObserver) {
     this.observers.push(observer);
   }
@@ -56,8 +59,8 @@ export class AgentAccess {
     const key = subjectKey(subject);
     if (!key) return false;
     const run = () => {
-      this.db.prepare("INSERT OR IGNORE INTO agent_access_revocations (subject, revoked_at, reason) VALUES (?, ?, ?)").run(key, now, reason);
       for (const observe of this.observers) observe(subject, now);
+      this.db.prepare("INSERT OR IGNORE INTO agent_access_revocations (subject, revoked_at, reason) VALUES (?, ?, ?)").run(key, now, reason);
     };
     if (this.db.isTransaction) run();
     else {
