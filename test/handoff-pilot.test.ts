@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
-import { enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence } from "../experiments/handoff-pilot/pilot-tasks.mjs";
+import { diagnosePrepare, enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence } from "../experiments/handoff-pilot/pilot-tasks.mjs";
 import { attemptErrors, CASES, maskAnswer, NO_ANSWER, scorerExport } from "../experiments/handoff-pilot/pilot-validate.mjs";
 import { CasePacket } from "../src/knowledge/case-packet.ts";
 import { ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
@@ -320,4 +320,59 @@ test("memory call diagnostics are shape-only and never change the store's result
   // Nothing named: no handle, digest, query, key name or source text.
   const text = JSON.stringify(recorded);
   for (const leaked of [revision, outside, digest, "f".repeat(64), "query", "extra-key-name", "secret text"]) assert.ok(!text.includes(leaked), leaked);
+});
+
+test("an unscored preparation diagnosis keeps only content-free facts and stops on the same fatal conditions", async () => {
+  const diagnose = async (result: Entry) => {
+    const written: Entry[] = [];
+    const started: string[] = [];
+    const runTask = async (_engine: unknown, harness: string, role: string, _packet: unknown, prompt: string, limit: number) => {
+      started.push(`${harness} ${role} ${prompt} ${limit}`);
+      return {
+        answer: "secret answer",
+        outcome: "answer",
+        activeMs: 5,
+        toolCalls: {},
+        memoryOutcomes: {},
+        revision: "r1",
+        builds: BUILDS,
+        ...result,
+      };
+    };
+    let error: unknown;
+    try {
+      await diagnosePrepare({
+        engine: {},
+        packet: {},
+        frozen: CASES[1],
+        setup: { enrollment: "e", records: 3 },
+        runTask,
+        prompts: { prepareC: "frozen-prepare-c" },
+        limits: { prepare: 600000 },
+        n: 1,
+        write: (r: Entry) => written.push(r),
+        spans: () => ({ candidates: 0, derivedContextBytes: 0 }),
+      });
+    } catch (e) {
+      error = e;
+    }
+    return { written, started, error };
+  };
+  // Case 1 is prepared by Claude, with the frozen prompt and limit; the answer is never written.
+  const timeout = await diagnose({ outcome: "timeout", answer: undefined });
+  assert.equal(timeout.error, undefined);
+  assert.deepEqual(timeout.started, ["claude prepare-C frozen-prepare-c 600000"]);
+  assert.equal(timeout.written[0].outcome, "timeout");
+  assert.equal(timeout.written[0].scored, false);
+  assert.ok(!JSON.stringify((await diagnose({})).written).includes("secret answer"));
+  for (const [fatal, flag] of [
+    [{ outcome: "teardown-failure" }, "outcome"],
+    [{ buildChanged: true }, "buildChanged"],
+    [{ creditsStop: true, credits: { used: "unverified" } }, "creditsStop"],
+  ] as const) {
+    const r = await diagnose(fatal);
+    assert.ok(r.error instanceof PilotStopped, flag);
+    assert.equal(r.written.length, 1);
+    assert.equal(r.written[0][flag], fatal[flag as keyof typeof fatal]);
+  }
 });

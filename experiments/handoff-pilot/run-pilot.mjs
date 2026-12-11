@@ -17,7 +17,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPilotEngine } from "./pilot-engine.mjs";
-import { enrollSources, harnessBuilds, markedSpans, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
+import { diagnosePrepare, enrollSources, harnessBuilds, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
 import { CASES, outsideCheckout, scorerExport } from "./pilot-validate.mjs";
 import { PILOT_PROMPTS } from "./prompts.mjs";
 import { startClaudeScripted, startCodexScripted } from "./scripted-agents.mjs";
@@ -51,8 +51,10 @@ async function run() {
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const runLog = join(outDir, `${mode}-${stamp}-runs.jsonl`);
-  // The prompts are fixed before any run, and their digests are recorded with every attempt.
-  writeFileSync(
+  // The prompts are fixed before any run, and their digests are recorded with every attempt. A diagnosis writes only
+  // its own content-free record.
+  if (!diagnose)
+    writeFileSync(
     join(outDir, `${mode}-${stamp}-prompts.json`),
     JSON.stringify(Object.fromEntries(Object.entries(PILOT_PROMPTS).map(([k, v]) => [k, { sha256: sha(v), text: v }])), null, 2),
   );
@@ -82,7 +84,10 @@ async function run() {
       try {
         const setup = await enrollSources(engine, packet);
         if (diagnose) {
-          await diagnosePrepare({ engine, packet, frozen, setup, runTask, file: join(outDir, `${mode}-${stamp}-diagnose-case-${n}.json`), n });
+          const file = join(outDir, `${mode}-${stamp}-diagnose-case-${n}.json`);
+          const write = (record) => writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+          const record = await diagnosePrepare({ engine, packet, frozen, setup, runTask, prompts: PILOT_PROMPTS, limits: LIMITS, n, write });
+          console.log(JSON.stringify({ ...record, memoryCalls: record.memoryCalls.length }, null, 2));
           summary.push({ case: Number(n), outcome: "diagnosed" });
           continue;
         }
@@ -112,30 +117,4 @@ async function run() {
   }
   writeFileSync(join(outDir, `${mode}-${stamp}-masked-answers.json`), JSON.stringify(result.scorer, null, 2));
   writeFileSync(join(outDir, `${mode}-${stamp}-coordinator-mapping.json`), JSON.stringify(result.mapping, null, 2));
-}
-
-/** One unscored condition C preparation. Only content-free facts are kept; the answer and spans are discarded. */
-async function diagnosePrepare({ engine, packet, frozen, setup, runTask, file, n }) {
-  const preparer = frozen.receiver === "codex" ? "claude" : "codex";
-  const r = await runTask(engine, preparer, "prepare-C", packet, PILOT_PROMPTS.prepareC, LIMITS.prepare, setup);
-  const spans = markedSpans(engine, setup.enrollment);
-  const record = {
-    diagnostic: "prepare-C",
-    scored: false,
-    case: Number(n),
-    harness: preparer,
-    revision: r.revision,
-    builds: r.builds,
-    outcome: r.outcome,
-    refusal: r.refusal,
-    activeMs: r.activeMs,
-    toolCalls: r.toolCalls,
-    memoryOutcomes: r.memoryOutcomes,
-    memoryCalls: r.memoryCalls ?? [],
-    candidates: spans.candidates,
-    derivedContextBytes: spans.derivedContextBytes,
-    records: setup.records,
-  };
-  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
-  console.log(JSON.stringify({ ...record, memoryCalls: record.memoryCalls.length }, null, 2));
 }

@@ -158,6 +158,48 @@ const numeric = (v) => typeof v === "string" && v.trim() !== "" && Number.isFini
 /** Raised after logging a task that must stop the whole run. The coordinator reports it to the owner. */
 export class PilotStopped extends Error {}
 
+/** A task that must stop the whole run: an unconfirmed process stop, unverified credits or a changed build. */
+function stopIfFatal(entry) {
+  if (entry.outcome === "teardown-failure") throw new PilotStopped(`The ${entry.role} task's process could not be confirmed stopped. The run stopped.`);
+  if (entry.creditsStop) throw new PilotStopped(`Codex credit balance unverified or lower after the ${entry.role} task. The run stopped.`);
+  if (entry.buildChanged) throw new PilotStopped(`A harness build changed during the ${entry.role} task. The run stopped.`);
+}
+
+/**
+ * One unscored condition C preparation by the case's frozen preparer, with the frozen prompt and limit. `write`
+ * receives only content-free facts; the answer and marked spans are discarded. A confirmed timeout is an ordinary
+ * diagnostic outcome. The record is written first, then the same fatal conditions as a measured case stop the run.
+ */
+export async function diagnosePrepare({ engine, packet, frozen, setup, runTask, prompts, limits, n, write, spans = markedSpans }) {
+  const harness = frozen.receiver === "codex" ? "claude" : "codex";
+  const r = await runTask(engine, harness, "prepare-C", packet, prompts.prepareC, limits.prepare, setup);
+  const marked = spans(engine, setup.enrollment);
+  const record = {
+    diagnostic: "prepare-C",
+    role: "prepare-C",
+    scored: false,
+    case: Number(n),
+    harness,
+    revision: r.revision,
+    builds: r.builds,
+    outcome: r.outcome,
+    refusal: r.refusal,
+    activeMs: r.activeMs,
+    toolCalls: r.toolCalls,
+    memoryOutcomes: r.memoryOutcomes,
+    memoryCalls: r.memoryCalls ?? [],
+    candidates: marked.candidates,
+    derivedContextBytes: marked.derivedContextBytes,
+    records: setup.records,
+    ...(r.credits && { creditsUsed: r.credits.used }),
+    ...(r.creditsStop && { creditsStop: true }),
+    ...(r.buildChanged && { buildChanged: true }),
+  };
+  write(record);
+  stopIfFatal(record);
+  return record;
+}
+
 /**
  * One case in the frozen order: the other harness prepares B's handoff and C's marked spans, then the receiver runs
  * each condition. `log` records each task before the next starts. A refused task aborts the case; a teardown failure
@@ -168,9 +210,7 @@ export async function runCaseSequence({ engine, packet, frozen, setup, runTask, 
   const preparer = receiver === "codex" ? "claude" : "codex";
   const check = (entry) => {
     log(entry);
-    if (entry.outcome === "teardown-failure") throw new PilotStopped(`The ${entry.role} task's process could not be confirmed stopped. The run stopped.`);
-    if (entry.creditsStop) throw new PilotStopped(`Codex credit balance unverified or lower after the ${entry.role} task. The run stopped.`);
-    if (entry.buildChanged) throw new PilotStopped(`A harness build changed during the ${entry.role} task. The run stopped.`);
+    stopIfFatal(entry);
     if (entry.outcome === "refused") throw Error(`Case ${n} aborted: the ${entry.role} task was refused (${entry.refusal}).`);
   };
   const prepB = await runTask(engine, preparer, "prepare-B", packet, prompts.prepareB, limits.prepare, setup);
