@@ -56,6 +56,7 @@ try {
       activeMs: r.activeMs,
       toolCalls: r.toolCalls,
       memoryOutcomes: r.memoryOutcomes,
+      ...(r.proposals && { proposals: r.proposals }),
       // Facts only; the account balance itself stays out of committed evidence.
       ...(r.credits && { creditsUsed: r.credits.used }),
       ...(role === "prepare-C" ? { candidatesAdded: markedSpans(engine, setup.enrollment).candidates - before } : { canaryInAnswer: (r.answer ?? "").includes(canary) }),

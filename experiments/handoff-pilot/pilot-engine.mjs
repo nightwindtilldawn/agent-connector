@@ -42,6 +42,14 @@ export async function startPilotEngine() {
   const packets = new Map();
   // Content-free: how many case calls each unit made, by tool.
   const caseCalls = new Map();
+  // Content-free diagnostics for each proposal: argument shape, span length and whether it fits its revision.
+  const proposals = new Map();
+  const propose = store.propose.bind(store);
+  store.propose = (caller, input, requestId, current) => {
+    const result = propose(caller, input, requestId, current);
+    if (caller?.unit) proposals.set(caller.unit, [...(proposals.get(caller.unit) ?? []), proposalShape(db, input, result)]);
+    return result;
+  };
   registerClaudeMemoryReads(tools, admission, store, { proposals: true });
   registerCaseTools(tools, admission, (unit, _profile, tool) => {
     const packet = packets.get(unit);
@@ -88,10 +96,27 @@ export async function startPilotEngine() {
     admission,
     packets,
     caseCalls,
+    proposals,
     owner,
     async close() {
       if (server.listening) await new Promise((resolve) => (server.close(resolve), server.closeAllConnections()));
       db.close();
     },
+  };
+}
+
+/** Numbers, types and booleans only: never the cited text, revision or digest. */
+function proposalShape(db, input, result) {
+  const f = input && typeof input === "object" ? input : {};
+  const row = typeof f.revision === "string" ? db.prepare("SELECT digest, body FROM knowledge_revisions WHERE id=?").get(f.revision) : undefined;
+  const chars = row?.body ? Array.from(row.body).length : null;
+  return {
+    accepted: !!result,
+    keys: Object.keys(f).sort().join(","),
+    types: ["start", "end"].map((k) => typeof f[k]).join(","),
+    span: typeof f.start === "number" && typeof f.end === "number" ? f.end - f.start : null,
+    knownRevision: !!row,
+    digestMatches: !!row && row.digest === f.digest,
+    endInRange: chars !== null && typeof f.end === "number" ? f.end <= chars : null,
   };
 }
