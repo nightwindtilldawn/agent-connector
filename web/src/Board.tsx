@@ -250,9 +250,41 @@ function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, Boar
         <details>
           <summary>Completion evidence ({task.evidence.length})</summary>
           <ul>
-            {task.evidence.map((e) => (
-              <li key={e.label + e.ref}>
-                {e.label}: <code>{e.ref}</code>
+            {task.evidence.map((e) => {
+              const by = task.reportedEvidence.find((r) => r.label === e.label && r.ref === e.ref);
+              return (
+                <li key={e.label + e.ref}>
+                  {e.label}: <code>{e.ref}</code>
+                  {by && (
+                    <span className="muted">
+                      {" "}
+                      · reported by <code>{by.reportedBy}</code>, you confirmed {timeAgo(by.confirmedAt)}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
+      {task.endedClaims.length > 0 && (
+        <details>
+          <summary>Earlier claims ({task.endedClaims.length})</summary>
+          <ul className="board-reported">
+            {task.endedClaims.map((c) => (
+              <li key={c.id}>
+                <code>{c.holder}</code>: {c.state.replace("-", " ")} ({c.reason.replace("-", " ")}) · {timeAgo(c.endedAt)}
+                {c.releaseReason && <div>Agent's reason: {c.releaseReason}</div>}
+                {c.notes.length > 0 && (
+                  <ul>
+                    {c.notes.map((n) => (
+                      <li key={n.seq}>
+                        <span className="muted">{timeAgo(n.at)}</span> {n.progress && `[${n.progress.replace("_", " ")}] `}
+                        {n.text}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             ))}
           </ul>

@@ -380,9 +380,11 @@ export const MIGRATIONS: Migration[] = [
     description:
       "Shared Working State, increment 2: per-project agent settings, claim requests, claims, notes, completion proposals, decision events and idempotency records (src/working-claims.ts)",
     up(db) {
-      // Agent writes stay apart from the owner's task records. Storage enforces the two rules no code path may skip:
-      // at most one active claim per task, and an ended claim never changes again (docs/working-state-claiming.md
-      // rules 6 and 15). Notes and proposals can be added only to an active claim.
+      // Agent writes stay apart from the owner's task records. Storage enforces what no code path may skip
+      // (docs/working-state-claiming.md rules 6, 12 and 15): at most one active claim per task; an ended claim, a
+      // decided request or a decided proposal never changes again, and no id is reused, so a replacing insert can't
+      // recreate one; notes and proposals are added only to an active claim; notes and events are append-only; and a
+      // task's agent records are deleted only with the task.
       db.exec(`
         CREATE TABLE work_project_settings (
           project TEXT PRIMARY KEY,
@@ -409,7 +411,7 @@ export const MIGRATIONS: Migration[] = [
           session TEXT NOT NULL, integration TEXT NOT NULL, principal TEXT NOT NULL, trust TEXT NOT NULL,
           basis TEXT NOT NULL CHECK (basis IN ('allow-corroborated', 'owner-approved')), card TEXT,
           state TEXT NOT NULL CHECK (state IN ('active', 'released', 'lapsed', 'revoked', 'policy-ended', 'superseded', 'completed')),
-          progress TEXT NOT NULL CHECK (progress IN ('in_progress', 'blocked')), blocker TEXT, reason TEXT,
+          progress TEXT NOT NULL CHECK (progress IN ('in_progress', 'blocked')), blocker TEXT, reason TEXT, release_reason TEXT,
           notes INTEGER NOT NULL DEFAULT 0,
           acquired_at INTEGER NOT NULL, renewed_at INTEGER NOT NULL, ended_at INTEGER, decision TEXT
         );
@@ -438,9 +440,9 @@ export const MIGRATIONS: Migration[] = [
         CREATE TRIGGER work_proposals_final BEFORE UPDATE ON work_proposals WHEN OLD.state <> 'pending'
           BEGIN SELECT RAISE(ABORT, 'A decided proposal stays decided.'); END;
         CREATE TABLE work_agent_requests (
-          session TEXT NOT NULL, operation TEXT NOT NULL, request TEXT NOT NULL, digest TEXT NOT NULL,
+          session TEXT NOT NULL, request TEXT NOT NULL, operation TEXT NOT NULL, digest TEXT NOT NULL,
           task TEXT, outcome TEXT NOT NULL, at INTEGER NOT NULL,
-          PRIMARY KEY (session, operation, request)
+          PRIMARY KEY (session, request)
         );
         CREATE TABLE work_agent_writes (session TEXT NOT NULL, at INTEGER NOT NULL);
         CREATE INDEX work_agent_writes_session ON work_agent_writes(session, at);
@@ -450,6 +452,42 @@ export const MIGRATIONS: Migration[] = [
           request TEXT, task TEXT, revision INTEGER, claim TEXT, card TEXT, proposal TEXT, decision TEXT
         );
         CREATE INDEX work_events_task ON work_events(task, seq);
+
+        CREATE TRIGGER work_claims_new_id BEFORE INSERT ON work_claims WHEN EXISTS (SELECT 1 FROM work_claims WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A claim id is never reused.'); END;
+        CREATE TRIGGER work_claims_fixed_id BEFORE UPDATE OF id, task, session, basis ON work_claims
+          BEGIN SELECT RAISE(ABORT, 'A claim''s identity never changes.'); END;
+        CREATE TRIGGER work_claim_requests_new_id BEFORE INSERT ON work_claim_requests WHEN EXISTS (SELECT 1 FROM work_claim_requests WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A claim request id is never reused.'); END;
+        CREATE TRIGGER work_proposals_new_id BEFORE INSERT ON work_proposals WHEN EXISTS (SELECT 1 FROM work_proposals WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A proposal id is never reused.'); END;
+        CREATE TRIGGER work_claim_notes_new BEFORE INSERT ON work_claim_notes WHEN EXISTS (SELECT 1 FROM work_claim_notes WHERE claim = NEW.claim AND seq = NEW.seq)
+          BEGIN SELECT RAISE(ABORT, 'Notes are append-only.'); END;
+        CREATE TRIGGER work_claim_notes_append_only BEFORE UPDATE ON work_claim_notes
+          BEGIN SELECT RAISE(ABORT, 'Notes are append-only.'); END;
+        CREATE TRIGGER work_events_append_only BEFORE UPDATE ON work_events
+          BEGIN SELECT RAISE(ABORT, 'Events are append-only.'); END;
+
+        CREATE TRIGGER work_claims_kept BEFORE DELETE ON work_claims WHEN EXISTS (SELECT 1 FROM work_tasks WHERE id = OLD.task)
+          BEGIN SELECT RAISE(ABORT, 'A claim is kept as long as its task.'); END;
+        CREATE TRIGGER work_claim_requests_kept BEFORE DELETE ON work_claim_requests WHEN EXISTS (SELECT 1 FROM work_tasks WHERE id = OLD.task)
+          BEGIN SELECT RAISE(ABORT, 'A claim request is kept as long as its task.'); END;
+        CREATE TRIGGER work_proposals_kept BEFORE DELETE ON work_proposals WHEN EXISTS (SELECT 1 FROM work_tasks WHERE id = OLD.task)
+          BEGIN SELECT RAISE(ABORT, 'A proposal is kept as long as its task.'); END;
+        CREATE TRIGGER work_claim_notes_kept BEFORE DELETE ON work_claim_notes
+          WHEN EXISTS (SELECT 1 FROM work_claims c JOIN work_tasks t ON t.id = c.task WHERE c.id = OLD.claim)
+          BEGIN SELECT RAISE(ABORT, 'A note is kept as long as its task.'); END;
+        CREATE TRIGGER work_events_kept BEFORE DELETE ON work_events WHEN EXISTS (SELECT 1 FROM work_tasks WHERE id = OLD.task)
+          BEGIN SELECT RAISE(ABORT, 'A task''s events are kept as long as the task.'); END;
+        -- A deleted task takes its agent records with it (rule 12's retention).
+        CREATE TRIGGER work_tasks_cleanup AFTER DELETE ON work_tasks BEGIN
+          DELETE FROM work_claim_notes WHERE claim IN (SELECT id FROM work_claims WHERE task = OLD.id);
+          DELETE FROM work_proposals WHERE task = OLD.id;
+          DELETE FROM work_claims WHERE task = OLD.id;
+          DELETE FROM work_claim_requests WHERE task = OLD.id;
+          DELETE FROM work_events WHERE task = OLD.id;
+          DELETE FROM work_agent_requests WHERE task = OLD.id;
+        END;
       `);
     },
   },

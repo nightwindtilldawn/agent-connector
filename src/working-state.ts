@@ -264,7 +264,18 @@ export class WorkingState {
       const waitingOn = t.dependencies.filter((d) => byId.get(d)?.status !== "done");
       const column: BoardColumn = t.status === "open" ? (waitingOn.length ? "waiting" : "ready") : t.status;
       counts[column]++;
-      return { ...t, column, waitingOn, dependents: dependents.get(t.id) ?? [], claim: null, requests: [], notes: [], proposal: null };
+      return {
+        ...t,
+        column,
+        waitingOn,
+        dependents: dependents.get(t.id) ?? [],
+        claim: null,
+        requests: [],
+        notes: [],
+        proposal: null,
+        endedClaims: [],
+        reportedEvidence: [],
+      };
     });
     return { schema: "board/1", at, tasks: out, counts, projects: [] };
   }

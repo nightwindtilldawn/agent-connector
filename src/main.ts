@@ -110,7 +110,18 @@ const tools = new AgentTools()
 // (docs/working-state-claiming.md). The server's owner routes use the same instances, so an owner edit and its
 // effects on claims commit together.
 const workingState = new WorkingState(db);
-const workClaims = new WorkClaims(db, workingState, { access, projectOf: (workspace) => projects.place(workspace)?.project?.id ?? null });
+const workClaims = new WorkClaims(db, workingState, {
+  access,
+  // Uncached: a decision reads the project boundary as it is now.
+  projectOf: (workspace) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null),
+  // For the owner's approval of a request: the requester's session as its integration sees it now.
+  sessionNow: async (principal, integration) => {
+    const sessions = integrations.get(integration)?.sessions;
+    const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
+    return eligible?.ok ? { workspace: eligible.session.workspace } : null;
+  },
+  onChange: () => engine.emit("change"),
+});
 for (const tool of workingStateTools(workClaims)) tools.register(tool);
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
@@ -139,7 +150,6 @@ const messaging = {
     reads?.claudeReadPilot.close();
   },
   onAccessRevoked: (subject: AccessSubject) => {
-    workClaims.revokeSubject(subject);
     reads?.admission.revokeSubject(subject);
     reads?.claudeReadPilot.revokeSubject(subject);
   },

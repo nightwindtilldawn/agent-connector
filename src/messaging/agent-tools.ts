@@ -11,6 +11,8 @@ export interface ToolCall {
   principal: AgentSessionPrincipal;
   /** Integration that admitted the call, taken from the verified grant. */
   integration?: string;
+  /** The session's folder as its integration reported it at this call's admission check (the grant's may be older). */
+  sessionWorkspace?: string | null;
   args: Record<string, unknown>;
   /**
    * Called once the HTTP response carrying this call's result was written ("handed") or its connection closed first
@@ -37,6 +39,8 @@ export interface AgentTool {
   /** The least trust a caller needs (§7.1). */
   requiredTrust: TrustLevel;
   run(call: ToolCall): Promise<unknown>;
+  /** Told when an identified caller was refused before `run` because its access or eligibility no longer holds. */
+  refused?(call: Pick<ToolCall, "principal" | "integration">): void;
 }
 
 export class AgentTools {

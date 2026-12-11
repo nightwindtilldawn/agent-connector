@@ -27,7 +27,16 @@ import type { AgentAccess } from "./access.ts";
 import type { Projects } from "./projects.ts";
 import { MAX_PRESENTED_GRANTS, type BindLimiter, type Grants } from "./grants.ts";
 import { validIntegrationId } from "../agents/types.ts";
-import { toolAllowed, isUnavailable, type AgentIntegration, type CallContext, type Integrations, type Refusal, type Unavailable } from "./integration.ts";
+import {
+  toolAllowed,
+  isUnavailable,
+  type AgentIntegration,
+  type CallContext,
+  type Integrations,
+  type Refusal,
+  type SessionInfo,
+  type Unavailable,
+} from "./integration.ts";
 import { keyMatches } from "./agent-key.ts";
 import type { Messenger } from "./messenger.ts";
 import { meetsTrust, sessionKey, type AgentSessionPrincipal } from "./principal.ts";
@@ -77,12 +86,16 @@ const relayIdOf = (body: any) => (typeof body?.relayId === "string" && /^[\w-]{1
  * Whether a resolved session may act now: the user hasn't revoked it or its agent, and its integration's session
  * source finds it visible and live. An integration without a session source has no eligible session.
  */
-async function admitted(integration: AgentIntegration, principal: AgentSessionPrincipal, access: AgentAccess): Promise<{ ok: true } | Refusal | Unavailable> {
+async function admitted(
+  integration: AgentIntegration,
+  principal: AgentSessionPrincipal,
+  access: AgentAccess,
+): Promise<{ ok: true; session: SessionInfo } | Refusal | Unavailable> {
   const allowed = access.check(principal, integration.id);
   if (!allowed.ok) return allowed;
   if (!integration.sessions) return { ok: false, reason: `${integration.id} sessions can't take part in messaging.` };
   const eligible = await integration.sessions.eligibility(principal.sessionId);
-  return eligible.ok ? { ok: true } : eligible;
+  return eligible.ok ? { ok: true, session: eligible.session } : eligible;
 }
 
 /** Seconds to wait after a check that couldn't be made now (at least one). */
@@ -294,6 +307,8 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       }
       if (!admission.ok) {
         grants.revoke(grant.token);
+        // A tool that keeps its own decision record (src/working-claims.ts) records the refusal of an identified caller.
+        tool.refused?.({ principal: grant.principal, integration: grant.integration });
         json(res, 403, { error: admission.reason });
         return true;
       }
@@ -315,6 +330,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
             },
           },
           integration: grant.integration,
+          sessionWorkspace: admission.session.workspace,
           transportCurrent: () => grants.active(grant) && deps.access.check(grant.principal, grant.integration).ok,
           principal: grant.principal,
           args,

@@ -1,6 +1,6 @@
 # Shared Working State, increment 2: claiming and progress
 
-**Status: direction and all three fail-closed decisions approved by the owner on 11 December 2026. Design revised after independent review. Implemented (`src/working-claims.ts`, migration 18); independent review of the code pending; no runtime acceptance yet.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
+**Status: direction and all three fail-closed decisions approved by the owner on 11 December 2026. Design revised after independent review. Implemented (`src/working-claims.ts`, migration 18) and revised after Codex's code review; re-review pending; no runtime acceptance yet.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
 
 - **Review.** A fresh Codex reviewer requested changes on 2cb40e6 again on b926dee and on 6211875, about authorization, concurrent claims, conflicting updates and accountability. This version answers each finding.
 - **Owner decisions.** Three rules choose the fail-closed option where the approved direction left a choice open. They are marked **Owner decision** below. The owner confirmed all three on 11 December 2026:
@@ -79,9 +79,9 @@ Only a task in the Ready column: open, with every dependency done, no live claim
 
 ### 7. Idempotency
 
-- **Every agent write carries a request id.** The engine persists the session, operation, request id and a digest of the payload with the write's outcome.
-- **An identical retry** returns the stored outcome, if the caller may still see it, without a second card, write or charge to the rate budget.
-- **The same request id with a different payload** is refused.
+- **Every agent write carries a request id.** The engine persists the session, request id, operation and a digest of the operation and payload with the write's outcome. A request id names one request per session, whatever its operation.
+- **An identical retry** returns the stored outcome without a second card, write or charge to the rate budget. What is due is settled first, and the caller's access and view of the task are checked again; if either no longer holds, the retry is refused instead.
+- **The same request id with a different operation or payload** is refused, recorded and charged.
 - **A fresh request id** is checked as new. It can't create a second pending request, or a second live claim, for the same session and task: it gets the existing one's outcome.
 
 ### 8. Authorization at every write
@@ -95,7 +95,9 @@ Acquiring a claim and acting as its holder have separate predicates, each checke
 
 - **The authorization basis.** Each claim records how it was authorized: `allow-corroborated` or `owner-approved`.
   - **Owner decision:** a claim authorized under Allow stays usable only while the project is still Allow and the session is still corroborated. When the project's setting leaves Allow, every Allow-basis claim in it ends at that transition (state `policy-ended`), so an Allow, Ask, Allow cycle can't leave an old automatic claim usable. If the session's trust drops, its next write is refused and the claim lapses. A claim the owner approved stays usable while the project isn't Off.
-- **Revocation** of the session or its integration ends the claim at once. Restoring access later doesn't revive it; the session must request again.
+- **Revocation** of the session or its integration ends the claim, and closes its pending requests, in the revocation's own transaction. A revocation recorded any other way is settled before the next decision. Restoring access later doesn't revive it; the session must request again.
+- **What is due is settled first.** Every decision, the agent's or the owner's, first lapses claims past their lapse time and expires requests past their expiry, under the limits in force, in its own transaction. A later change of limits can't revive what was already due, and an owner's approval or confirmation of something that expired records only the attempt.
+- **The current session.** Placement is read uncached at each decision, from the session's folder as its integration reports it at this call's admission check, and the call's grant must still be live when the transaction runs. An owner's approval uses the requester's session as its integration reports it now; a requester no longer eligible makes the request stale. The task must not have changed status, dependencies or project at any revision since the request, even if a later edit restored them.
 - **Refusals don't reveal** whether a task outside the view exists.
 
 ### 9. Status, revisions and conflicting updates
@@ -183,9 +185,10 @@ The per-task cap is fixed at 1 in this increment (rule 6).
 - A new `task/2` schema adds the optional `project`. Records written as `task/1` read as having no project.
 - Claims, notes, proposals, claim requests, decision events and idempotency records are kept in their own tables, apart from the owner-authored record, so an agent write never replaces an owner field.
 - Per-project settings hold the Off, Ask or Allow setting, the acceptance policy, and any changed defaults.
-- **Migration 18** creates these tables. A partial unique index allows one active claim per task. Triggers refuse any change to an ended claim, a decided request or a decided proposal, and refuse notes or proposals on a claim that isn't active.
+- **Migration 18** creates these tables. A partial unique index allows one active claim per task. Triggers refuse any change to an ended claim, a decided request or a decided proposal; refuse notes or proposals on a claim that isn't active; refuse reusing a claim, request or proposal id, so a replacing insert can't recreate one; keep notes and events append-only; and keep a task's agent records as long as the task, deleting them with it.
+- **History and provenance.** The board shows a task's recent ended claims with their notes and the holder's reasons. Evidence that came from a proposal the owner confirmed keeps its reporter, on the board and in agents' views.
 - **Request ids.** An agent write's request id is the relay's idempotency key for the call, so a relay's retry replays the stored outcome.
-- **Project ids.** A task's `project` is the id the engine places sessions in: the project's canonical root. The workbench canonicalizes a folder the owner names to it.
+- **Project ids.** A task's `project` is the id the engine places sessions in: the project's canonical root. The workbench canonicalizes a folder the owner names to it on a task. A project's setting is changed by its exact stored id, never resolved again.
 
 ## What it leaves for later
 

@@ -13,14 +13,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- **Task claiming and progress for agents** (Shared Working State, increment 2; implemented, independent review
-  pending, no runtime acceptance yet). Agents get `list_tasks`, `claim_task`, `report_progress` and
+- **Task claiming and progress for agents** (Shared Working State, increment 2; implemented and revised after
+  independent review, re-review pending, no runtime acceptance yet). Agents get `list_tasks`, `claim_task`, `report_progress` and
   `release_task` for tasks in their own project, under a per-project Off (default), Ask or Allow setting the owner
   chooses on the planning board, where the owner also approves requests, revokes claims and confirms completion.
   The owner's three decisions are enforced in the decision's own transaction: turning a project Off ends its live
   claims, a task has at most one holder, and claims Allow authorized end when the project leaves Allow. Storage
   refuses a second active claim on a task and any change to an ended claim, so a former holder's late write is
-  refused and an ended claim never reactivates. Every decision is recorded with its real actor, refusals included.
+  refused and an ended claim never reactivates. Revoking a session's access ends its claims in the same
+  transaction, and every decision first settles lapses and expiries that are due. Every decision is recorded with
+  its real actor, refusals included; notes and events are append-only. The board keeps earlier claims with their
+  notes, and confirmed evidence names the agent that reported it.
   Task records move to `task/2`, which adds an owner-set `project`; `task/1` records read as having none.
   Database migration 18. [Claiming and progress](docs/working-state-claiming.md)
 

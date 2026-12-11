@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
+import { type AccessSubject, AgentAccess } from "../src/messaging/access.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { type AgentCaller, ClaimError, WorkClaims } from "../src/working-claims.ts";
 import { WorkingState, type TaskInput } from "../src/working-state.ts";
@@ -19,14 +20,28 @@ function setup() {
   const db = openDb(join(dir, "ledger.db"));
   const ws = new WorkingState(db);
   let now = 1_000_000;
-  const revoked = new Set<string>();
+  const access = new AgentAccess(db);
+  /** "claude:one" names a session, "claude" the integration; revoking goes through the real access store. */
+  const subjectOf = (key: string): AccessSubject => {
+    const [agent, sessionId] = key.split(":");
+    return sessionId ? { kind: "session", agent, sessionId } : { kind: "integration", integration: agent };
+  };
+  const revoked = {
+    add: (key: string) => access.revoke(subjectOf(key), null, now),
+    delete: (key: string) => access.restore(subjectOf(key)),
+  };
   const placement = new Map<string, string | null>();
+  /** What the requester's integration reports now, for approvals: a session missing here is no longer eligible. */
+  const ineligible = new Set<string>();
+  const currentWorkspace = new Map<string, string>();
+  let changes = 0;
   const claims = new WorkClaims(db, ws, {
-    access: {
-      check: (p, integration) =>
-        revoked.has(`${p.agent}:${p.sessionId}`) || revoked.has(integration) ? { ok: false, reason: "The user revoked this session's access." } : { ok: true },
-    },
+    access,
     projectOf: (workspace) => (workspace ? (placement.get(workspace) ?? null) : null),
+    sessionNow: async (p) => (ineligible.has(p.sessionId) ? null : { workspace: currentWorkspace.get(p.sessionId) ?? p.workspace }),
+    onChange: () => {
+      changes++;
+    },
     clock: () => now,
   });
   let requests = 0;
@@ -45,7 +60,11 @@ function setup() {
     claims,
     caller,
     revoked,
+    access,
     placement,
+    ineligible,
+    currentWorkspace,
+    changes: () => changes,
     count,
     tick: (ms: number) => {
       now += ms;
@@ -126,7 +145,7 @@ test("one holder per task: the second claimant is refused, and storage refuses a
   }
 });
 
-test("a session at its cap racing for two tasks gets exactly one; an approval that loses a race closes stale", () => {
+test("a session at its cap racing for two tasks gets exactly one; an approval that loses a race closes stale", async () => {
   const s = setup();
   try {
     s.ws.create([task("a"), task("b"), task("c"), task("d")]);
@@ -139,10 +158,10 @@ test("a session at its cap racing for two tasks gets exactly one; an approval th
     assert.equal(pending.state, "pending-approval");
     s.claims.setSettings(P, { mode: "allow" });
     claimed(s.claims.claim(s.caller("three"), "c"));
-    assert.deepEqual(s.claims.decideRequest(pending.request, true), { state: "stale", reason: "claimed" });
+    assert.deepEqual(await s.claims.decideRequest(pending.request, true), { state: "stale", reason: "claimed" });
     assert.equal(s.count("SELECT count(*) AS n FROM work_claims WHERE task = 'c'"), 1);
     // A closed request stays closed: approving it again changes nothing.
-    assert.equal(s.claims.decideRequest(pending.request, true).state, "stale");
+    assert.equal((await s.claims.decideRequest(pending.request, true)).state, "stale");
     assert.throws(() => s.db.prepare("UPDATE work_claim_requests SET state = 'pending' WHERE id = ?").run(pending.request), /stays decided/);
   } finally {
     s.done();
@@ -185,7 +204,7 @@ test("turning a project Off ends its live claims and closes its requests, in the
   }
 });
 
-test("leaving Allow ends the claims Allow authorized, keeps owner-approved ones, and an Allow-Ask-Allow cycle revives nothing", () => {
+test("leaving Allow ends the claims Allow authorized, keeps owner-approved ones, and an Allow-Ask-Allow cycle revives nothing", async () => {
   const s = setup();
   try {
     s.ws.create([task("a"), task("b")]);
@@ -194,7 +213,7 @@ test("leaving Allow ends the claims Allow authorized, keeps owner-approved ones,
     // A session whose identity is only asserted still asks under Allow; the owner approves it.
     const card = s.claims.claim(s.caller("two", { trust: "routing" }), "b") as unknown as { state: string; request: string };
     assert.equal(card.state, "pending-approval");
-    const approved = s.claims.decideRequest(card.request, true);
+    const approved = await s.claims.decideRequest(card.request, true);
     assert.equal(approved.state, "approved");
     s.claims.setSettings(P, { mode: "ask" });
     s.claims.setSettings(P, { mode: "allow" });
@@ -238,16 +257,15 @@ test("revoking a session's access ends its claim at once; restored access doesn'
     s.ws.create([task("a"), task("b")]);
     s.claims.setSettings(P, { mode: "allow" });
     const id = claimed(s.claims.claim(s.caller("one"), "a"));
+    // The revocation and the claim's end commit together.
     s.revoked.add("claude:one");
-    // Before the revocation hook runs, the next write is already refused inside its transaction.
-    assert.equal((s.claims.report(s.caller("one"), { claim: id, note: "x" }) as { code: string }).code, "access-revoked");
-    s.claims.revokeSubject({ kind: "session", agent: "claude", sessionId: "one" });
     assert.equal(s.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(id)?.state, "revoked");
+    assert.equal((s.claims.report(s.caller("one"), { claim: id, note: "x" }) as { code: string }).code, "access-revoked");
     s.revoked.delete("claude:one");
     assert.equal((s.claims.report(s.caller("one"), { claim: id, note: "x" }) as { code: string }).code, "claim-ended");
     // Revoking the integration ends every claim it admitted.
     const other = claimed(s.claims.claim(s.caller("two"), "b"));
-    s.claims.revokeSubject({ kind: "integration", integration: "claude" });
+    s.revoked.add("claude");
     assert.equal(s.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(other)?.state, "revoked");
   } finally {
     s.done();
@@ -430,7 +448,7 @@ test("completion: bound to the revision the agent read; only the owner's confirm
   }
 });
 
-test("Ask: one single-use request per session and task, capped and expiring; Ask to Allow promotes nothing", () => {
+test("Ask: one single-use request per session and task, capped and expiring; Ask to Allow promotes nothing", async () => {
   const s = setup();
   try {
     s.ws.create([task("a"), task("b"), task("c")]);
@@ -444,19 +462,32 @@ test("Ask: one single-use request per session and task, capped and expiring; Ask
     assert.equal(s.count("SELECT count(*) AS n FROM work_claims"), 0);
     assert.equal(s.count("SELECT count(*) AS n FROM work_claim_requests WHERE state = 'pending'"), 2);
     s.tick(60_000);
-    assert.equal(s.claims.decideRequest(r1.request, true).state, "expired");
-    s.claims.sweep();
+    // Approving or declining an expired request: the engine records the expiry, then the owner's attempt alone.
+    assert.deepEqual(await s.claims.decideRequest(r1.request, true), { state: "expired", reason: "request-expired" });
+    const events = (card: string) =>
+      (
+        s.db.prepare("SELECT action, outcome, actor FROM work_events WHERE card = ? ORDER BY seq").all(card) as Array<{
+          action: string;
+          outcome: string;
+          actor: string;
+        }>
+      ).map((e) => `${e.action}/${e.outcome}/${JSON.parse(e.actor).kind}`);
+    assert.deepEqual(events(r1.request), [
+      "claim-request/pending/session",
+      "claim-request/existing/session",
+      "claim-request-close/expired/engine",
+      "approve/not-applied/owner",
+    ]);
+    const r2 = s.db.prepare("SELECT id FROM work_claim_requests WHERE task = 'b'").get() as { id: string };
+    assert.deepEqual(await s.claims.decideRequest(r2.id, false), { state: "expired", reason: "request-expired" });
+    assert.deepEqual(events(r2.id), ["claim-request/pending/session", "claim-request-close/expired/engine", "decline/not-applied/owner"]);
     assert.equal(s.count("SELECT count(*) AS n FROM work_claim_requests WHERE state = 'expired'"), 2);
-    const expiry = s.db.prepare("SELECT actor FROM work_events WHERE action = 'claim-request-close' AND outcome = 'expired' ORDER BY seq DESC").get() as {
-      actor: string;
-    };
-    assert.equal(JSON.parse(expiry.actor).kind, "engine");
   } finally {
     s.done();
   }
 });
 
-test("an approval rechecks the requester and the task: revoked access, a move, or changed terms close it stale", () => {
+test("an approval rechecks the requester and the task: revoked access, a move, or changed terms close it stale", async () => {
   const s = setup();
   try {
     s.ws.create([task("a"), task("b"), task("c"), task("pre")]);
@@ -467,15 +498,17 @@ test("an approval rechecks the requester and the task: revoked access, a move, o
     s.revoked.add("claude:one");
     s.placement.set("ws-two", OTHER);
     edit(s.ws, "c", { dependencies: ["pre"] });
-    assert.deepEqual(s.claims.decideRequest(ra.request, true), { state: "stale", reason: "access-revoked" });
-    assert.deepEqual(s.claims.decideRequest(rb.request, true), { state: "stale", reason: "placement-changed" });
-    assert.deepEqual(s.claims.decideRequest(rc.request, true), { state: "stale", reason: "task-changed" });
+    // The revocation itself closed the request.
+    assert.deepEqual(await s.claims.decideRequest(ra.request, true), { state: "stale", reason: "request-stale" });
+    assert.equal((s.db.prepare("SELECT reason FROM work_claim_requests WHERE id = ?").get(ra.request) as { reason: string }).reason, "access-revoked");
+    assert.deepEqual(await s.claims.decideRequest(rb.request, true), { state: "stale", reason: "placement-changed" });
+    assert.deepEqual(await s.claims.decideRequest(rc.request, true), { state: "stale", reason: "task-changed" });
     assert.equal(s.count("SELECT count(*) AS n FROM work_claims"), 0);
     // An edit that changes no field the claim depends on doesn't stop approval.
     s.ws.create([task("d")]);
     const rd = s.claims.claim(s.caller("four"), "d") as unknown as { request: string };
     edit(s.ws, "d", { title: "Clearer title" });
-    assert.equal(s.claims.decideRequest(rd.request, true).state, "approved");
+    assert.equal((await s.claims.decideRequest(rd.request, true)).state, "approved");
   } finally {
     s.done();
   }
@@ -548,6 +581,259 @@ test("the tools pass the engine's verified caller through and return refusals as
     assert.equal(/script|IGNORE/.test(refused.refused), false);
     const row = s.db.prepare("SELECT integration FROM work_claims WHERE id = ?").get(got.claim) as { integration: string };
     assert.equal(row.integration, "claude");
+  } finally {
+    s.done();
+  }
+});
+
+// ---- review findings on #127 ----
+
+const stateOf = (s: ReturnType<typeof setup>, id: string) => (s.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(id) as { state: string }).state;
+const code = (o: unknown) => (o as { code?: string }).code;
+
+test("a revocation recorded another way is settled before the next decision, and restored access revives nothing", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    const id = claimed(s.claims.claim(s.caller("one"), "a"));
+    // As if another connection wrote the revocation without the observer: the next decision settles it first.
+    s.db.prepare("INSERT INTO agent_access_revocations (subject, revoked_at, reason) VALUES ('session:claude:one', 0, NULL)").run();
+    s.db.prepare("DELETE FROM agent_access_revocations").run();
+    assert.equal(stateOf(s, id), "active");
+    s.db.prepare("INSERT INTO agent_access_revocations (subject, revoked_at, reason) VALUES ('session:claude:one', 0, NULL)").run();
+    assert.deepEqual(
+      s.claims.view(s.caller("two")).tasks.map((t) => t.column),
+      ["ready"],
+    );
+    assert.equal(stateOf(s, id), "revoked");
+    s.db.prepare("DELETE FROM agent_access_revocations").run();
+    assert.equal(code(s.claims.report(s.caller("one"), { claim: id, note: "back" })), "claim-ended");
+    assert.equal(stateOf(s, id), "revoked");
+  } finally {
+    s.done();
+  }
+});
+
+test("an overdue claim lapses before any decision, and raising the lapse limit afterwards doesn't revive it", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a"), task("b")]);
+    s.claims.setSettings(P, { mode: "allow", limits: { lapseAfterMs: 60_000 } });
+    const a = claimed(s.claims.claim(s.caller("one"), "a"));
+    const p = s.claims.report(s.caller("one"), { claim: a, proposal: { revision: 1, evidence: [{ label: "PR", ref: "#1" }] } }) as unknown as {
+      proposal: string;
+    };
+    s.tick(60_000);
+    // Settled under the limits in force before the change.
+    s.claims.setSettings(P, { limits: { lapseAfterMs: 600_000 } });
+    assert.equal(stateOf(s, a), "lapsed");
+    assert.deepEqual(s.claims.decideProposal(p.proposal, true), { state: "stale", reason: "proposal-stale" });
+    assert.equal(s.ws.task("a")!.status, "open");
+    // The owner's confirmation of a due claim: the engine lapses it first, so the confirmation isn't applied.
+    const b = claimed(s.claims.claim(s.caller("two"), "b"));
+    const q = s.claims.report(s.caller("two"), { claim: b, proposal: { revision: 1, evidence: [{ label: "PR", ref: "#2" }] } }) as unknown as {
+      proposal: string;
+    };
+    s.tick(600_000);
+    assert.equal(s.claims.decideProposal(q.proposal, true).state, "stale");
+    assert.equal(stateOf(s, b), "lapsed");
+    assert.equal(s.ws.task("b")!.status, "open");
+  } finally {
+    s.done();
+  }
+});
+
+test("a call whose grant ended is refused in its transaction; the tools use the session's folder from this call's admission", async () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    const live = false;
+    const c = { ...s.caller("one"), current: () => live };
+    assert.equal(code(s.claims.claim(c, "a")), "grant-ended");
+    assert.equal(s.count("SELECT count(*) AS n FROM work_claims"), 0);
+    const { workingStateTools } = await import("../src/working-claims-tools.ts");
+    const list = workingStateTools(s.claims).find((t) => t.name === "list_tasks")!;
+    s.placement.set("moved", OTHER);
+    const base = { principal: s.caller("two").principal, integration: "claude", args: {}, idempotencyKey: "k", meta: undefined, grantExpiresAt: 0 };
+    const seen = (await list.run({ ...base, sessionWorkspace: "moved" } as Parameters<typeof list.run>[0])) as { tasks: unknown[] };
+    assert.equal(seen.tasks.length, 0);
+    const stale = (await list.run({ ...base, sessionWorkspace: undefined, transportCurrent: () => false } as Parameters<typeof list.run>[0])) as {
+      tasks: unknown[];
+    };
+    assert.equal(stale.tasks.length, 0);
+  } finally {
+    s.done();
+  }
+});
+
+test("an approval uses the requester's current session and every revision since the request", async () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a"), task("b"), task("c")]);
+    s.claims.setSettings(P, { mode: "ask" });
+    const ra = s.claims.claim(s.caller("one"), "a") as unknown as { request: string };
+    const rb = s.claims.claim(s.caller("two"), "b") as unknown as { request: string };
+    const rc = s.claims.claim(s.caller("three"), "c") as unknown as { request: string };
+    // Cancelled and reopened: the current terms match the request's, but a revision in between didn't.
+    edit(s.ws, "a", { status: "cancelled" });
+    edit(s.ws, "a", { status: "open" });
+    assert.deepEqual(await s.claims.decideRequest(ra.request, true), { state: "stale", reason: "task-changed" });
+    // The requester's session moved to another project since it asked.
+    s.placement.set("ws-moved", OTHER);
+    s.currentWorkspace.set("two", "ws-moved");
+    assert.deepEqual(await s.claims.decideRequest(rb.request, true), { state: "stale", reason: "placement-changed" });
+    s.ineligible.add("three");
+    assert.deepEqual(await s.claims.decideRequest(rc.request, true), { state: "stale", reason: "session-ineligible" });
+    assert.equal(s.count("SELECT count(*) AS n FROM work_claims"), 0);
+  } finally {
+    s.done();
+  }
+});
+
+test("a replay settles what is due and rechecks access and view; a changed or cross-operation reuse is refused and charged", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a"), task("b")]);
+    s.claims.setSettings(P, { mode: "allow", limits: { writesPerMinute: 4 } });
+    const first = s.claims.claim(s.caller("one", { request: "r" }), "a");
+    const id = claimed(first);
+    const writes = () => s.count("SELECT count(*) AS n FROM work_agent_writes");
+    assert.equal(writes(), 1);
+    assert.deepEqual(s.claims.claim(s.caller("one", { request: "r" }), "a"), first);
+    assert.equal(writes(), 1);
+    // The same request id for another task, or another operation: refused and charged.
+    assert.equal(code(s.claims.claim(s.caller("one", { request: "r" }), "b")), "request-reused");
+    assert.equal(code(s.claims.release(s.caller("one", { request: "r" }), { claim: id, reason: "x" })), "request-reused");
+    assert.equal(writes(), 3);
+    assert.equal(stateOf(s, id), "active");
+    // Once access is revoked, a replay is refused, not served from the record.
+    s.revoked.add("claude:one");
+    assert.equal(code(s.claims.claim(s.caller("one", { request: "r" }), "a")), "access-revoked");
+    s.revoked.delete("claude:one");
+    // Once the task leaves the caller's view, so does its replay.
+    s.placement.set("ws-one", OTHER);
+    assert.equal(code(s.claims.claim(s.caller("one", { request: "r" }), "a")), "not-in-view");
+  } finally {
+    s.done();
+  }
+});
+
+test("a claim whose task left the caller's view looks like no claim, and refusals never link a hidden task", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    const id = claimed(s.claims.claim(s.caller("one"), "a"));
+    s.claims.revokeClaim(id);
+    s.placement.set("ws-one", OTHER);
+    assert.equal(code(s.claims.report(s.caller("one", { request: "hidden" }), { claim: id, note: "x" })), "no-claim");
+    assert.equal(code(s.claims.claim(s.caller("one", { request: "hidden2" }), "a")), "not-in-view");
+    const linked = s.db.prepare("SELECT task FROM work_events WHERE request IN ('hidden', 'hidden2')").all() as Array<{ task: string | null }>;
+    assert.deepEqual(
+      linked.map((e) => e.task),
+      [null, null],
+    );
+    assert.equal(s.count("SELECT count(*) AS n FROM work_agent_requests WHERE request IN ('hidden', 'hidden2') AND task IS NOT NULL"), 0);
+  } finally {
+    s.done();
+  }
+});
+
+test("refusals record the claim and revision they concern; a dispatch refusal is recorded and charged", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    const id = claimed(s.claims.claim(s.caller("one"), "a"));
+    s.claims.report(s.caller("one", { request: "bad" }), { claim: id, progress: "sideways" });
+    const e = s.db.prepare("SELECT task, claim, revision, reason FROM work_events WHERE request = 'bad'").get() as Record<string, unknown>;
+    assert.deepEqual({ ...e }, { task: "a", claim: id, revision: 1, reason: "invalid" });
+    s.claims.dispatchRefused(s.caller("one"), "report");
+    assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE action = 'report' AND reason = 'access-or-eligibility'"), 1);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_agent_writes"), 3);
+  } finally {
+    s.done();
+  }
+});
+
+test("storage refuses replacing rows and editing notes or events, and a deleted task takes its agent records", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    const id = claimed(s.claims.claim(s.caller("one"), "a"));
+    s.claims.report(s.caller("one"), { claim: id, note: "first" });
+    s.claims.release(s.caller("one"), { claim: id, reason: "done" });
+    assert.throws(
+      () =>
+        s.db
+          .prepare(
+            `REPLACE INTO work_claims(id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
+             VALUES (?, 'a', ?, 'claude:one', 'claude', '{}', 'verified', 'allow-corroborated', 'active', 'in_progress', 0, 0)`,
+          )
+          .run(id, P),
+      /never reused/,
+    );
+    assert.throws(() => s.db.prepare("UPDATE work_claim_notes SET text = 'rewritten'").run(), /append-only/);
+    assert.throws(() => s.db.prepare("REPLACE INTO work_claim_notes(claim, seq, at, text) VALUES (?, 1, 0, 'x')").run(id), /append-only|active claim/);
+    assert.throws(() => s.db.prepare("UPDATE work_events SET outcome = 'x'").run(), /append-only/);
+    assert.throws(() => s.db.prepare("DELETE FROM work_claims").run(), /kept as long as its task/);
+    s.db.prepare("DELETE FROM work_tasks WHERE id = 'a'").run();
+    for (const table of ["work_claims", "work_claim_notes", "work_events WHERE task IS NOT NULL", "work_agent_requests WHERE task IS NOT NULL"])
+      assert.equal(s.count(`SELECT count(*) AS n FROM ${table}`), 0, table);
+  } finally {
+    s.done();
+  }
+});
+
+test("the board keeps ended claims with their notes, and confirmed evidence names its reporter; changes are announced", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a"), task("b")]);
+    const before = s.changes();
+    s.claims.setSettings(P, { mode: "allow" });
+    assert.ok(s.changes() > before);
+    const first = claimed(s.claims.claim(s.caller("one"), "a"));
+    s.claims.report(s.caller("one"), { claim: first, note: "tried X" });
+    s.claims.release(s.caller("one"), { claim: first, reason: "needs Y" });
+    const second = claimed(s.claims.claim(s.caller("two"), "a"));
+    const p = s.claims.report(s.caller("two"), { claim: second, proposal: { revision: 1, evidence: [{ label: "PR", ref: "#9" }] } }) as unknown as {
+      proposal: string;
+    };
+    const quiet = s.changes();
+    s.claims.view(s.caller("two"));
+    assert.equal(s.changes(), quiet);
+    assert.equal(s.claims.decideProposal(p.proposal, true).state, "confirmed");
+    const a = s.claims.board().tasks.find((t) => t.id === "a")!;
+    assert.deepEqual(
+      a.endedClaims.map((c) => [c.holder, c.state, c.releaseReason]),
+      [
+        ["claude:two", "completed", null],
+        ["claude:one", "released", "needs Y"],
+      ],
+    );
+    assert.equal(a.endedClaims[1].notes[0].text, "tried X");
+    assert.deepEqual(
+      a.reportedEvidence.map((e) => [e.label, e.ref, e.reportedBy]),
+      [["PR", "#9", "claude:two"]],
+    );
+    const seen = s.claims.view(s.caller("three")).tasks.find((t) => t.id === "a")!;
+    assert.deepEqual(seen.evidence, [{ label: "PR", ref: "#9", reportedBy: "claude:two" }]);
+  } finally {
+    s.done();
+  }
+});
+
+test("an owner edit that sets done and moves the project completes the claim", () => {
+  const s = setup();
+  try {
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    const id = claimed(s.claims.claim(s.caller("one"), "a"));
+    edit(s.ws, "a", { status: "done", project: OTHER, evidence: [{ label: "PR", ref: "#1" }] });
+    assert.equal(stateOf(s, id), "completed");
   } finally {
     s.done();
   }

@@ -223,6 +223,27 @@ export interface BoardTask extends TaskRecord {
   notes: NoteView[];
   /** The active claim's completion proposal waiting for acceptance. */
   proposal: ProposalView | null;
+  /** The newest ended claims, with what their holders reported: kept as long as the task. */
+  endedClaims: EndedClaimView[];
+  /** Evidence on the record that came from an agent's proposal the owner confirmed: who reported it. */
+  reportedEvidence: ReportedEvidence[];
+}
+
+export interface EndedClaimView extends ClaimView {
+  /** Why it ended, as a reason code. */
+  reason: string;
+  /** The holder's own reason, when it released the claim. Agent-reported. */
+  releaseReason: string | null;
+  endedAt: number;
+  notes: NoteView[];
+}
+
+export interface ReportedEvidence extends TaskEvidence {
+  /** The session that reported it, as "<agent>:<session id>". */
+  reportedBy: string;
+  claim: string;
+  proposal: string;
+  confirmedAt: number;
 }
 
 /** Whether agents in a project may claim its tasks: Off (the default), Ask (each claim waits for the owner) or Allow. */

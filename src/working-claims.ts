@@ -2,15 +2,16 @@
 // report progress and propose completion, under the owner's per-project setting: Off (the default), Ask or Allow.
 //
 // A claim lets its session write notes, its claim's progress and completion proposals for that one task. It grants
-// nothing else. Every decision runs in one write transaction that rechecks the caller's authorization, and commits
-// with its event, audit entry, idempotency record and rate charge, refusals included. Storage enforces what no code
-// path may skip: at most one active claim per task, and an ended claim, a decided request or a decided proposal never
-// changes again (migration 18). Only an acceptance policy sets a task done; this increment's one policy is the
-// owner's confirmation.
+// nothing else. Every decision runs in one write transaction that first settles what is already due (lapse, expiry,
+// revoked access), then rechecks the caller's authorization, and commits with its event, audit entry, idempotency
+// record and rate charge, refusals included. A revocation ends its subject's claims inside the revocation's own
+// transaction. Storage enforces what no code path may skip: at most one active claim per task, and an ended claim, a
+// decided request or a decided proposal never changes again (migration 18). Only an acceptance policy sets a task
+// done; this increment's one policy is the owner's confirmation.
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
-import { type AccessSubject } from "./messaging/access.ts";
+import type { AccessSubject, RevocationObserver } from "./messaging/access.ts";
 import { type AgentSessionPrincipal, meetsTrust, type Principal, sessionKey } from "./messaging/principal.ts";
 import {
   ACCEPTANCE_POLICIES,
@@ -25,10 +26,13 @@ import {
   type ClaimRequestView,
   type ClaimState,
   type ClaimView,
+  type EndedClaimView,
   type NoteView,
   type ProjectWorkSettings,
   type ProposalView,
+  type ReportedEvidence,
   type TaskEvidence,
+  type TaskInput,
   type TaskRecord,
 } from "./api-types.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
@@ -61,7 +65,8 @@ const LIMIT_BOUNDS: Record<keyof ClaimLimits, [number, number]> = {
 export const UNLINKED_RETENTION_MS = 90 * 24 * 60 * 60_000;
 const RATE_WINDOW_MS = 60_000;
 const NOTES_SHOWN = 5;
-const ENGINE: Principal = { kind: "system", component: "working-claims" };
+const ENDED_SHOWN = 3;
+const ENGINE_ACTOR: Actor = { kind: "engine", component: "working-claims" };
 
 /** A refusal: nothing it names was changed. `code` is the reason recorded with its event. */
 export class ClaimError extends Error {
@@ -73,18 +78,29 @@ export class ClaimError extends Error {
 }
 
 export interface ClaimDeps {
-  /** Whether the session may act now: neither it nor its integration is revoked. */
-  access: { check(principal: AgentSessionPrincipal, integration: string): { ok: true } | { ok: false; reason: string } };
-  /** The project a session's folder is placed in now, by id, or null. Read at every call, never cached. */
+  /** Whether the session may act now. With `observeRevocations`, a revocation ends claims in its own transaction. */
+  access: {
+    check(principal: AgentSessionPrincipal, integration: string): { ok: true } | { ok: false; reason: string };
+    observeRevocations?(observer: RevocationObserver): void;
+  };
+  /** The project a session's folder is placed in now, by id, or null. Read at every decision, never cached. */
   projectOf: (workspace: string | null) => string | null;
+  /** The requester's session as its integration sees it now, for an owner's approval; null when it isn't eligible. */
+  sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<{ workspace: string | null } | null>;
+  /** Called after a committed change the board shows. */
+  onChange?: () => void;
   clock?: () => number;
 }
 
-/** An agent's call, as the engine verified it: the session, the relay's integration, and the call's request id. */
+/**
+ * An agent's call, as the engine verified it: the session (its workspace as its integration reported it at this
+ * call), the relay's integration, the call's request id, and whether the call's grant and access still hold.
+ */
 export interface AgentCaller {
   principal: AgentSessionPrincipal;
   integration: string;
   request: string;
+  current?: () => boolean;
 }
 
 /** What an agent write returns: its result, or a refusal. Either is recorded, and replayed for the same request id. */
@@ -110,7 +126,8 @@ export interface AgentTask {
   claim: { id: string; progress: string; lapsesAt: string } | { heldByAnotherSession: true } | null;
   /** The caller's own request waiting for the owner, if any. */
   request: { id: string; expiresAt: string } | null;
-  evidence: TaskEvidence[];
+  /** Completion evidence on the record. An entry an agent reported, and the owner confirmed, names its reporter. */
+  evidence: Array<TaskEvidence & { reportedBy?: string }>;
 }
 
 interface ClaimRow {
@@ -127,9 +144,11 @@ interface ClaimRow {
   progress: "in_progress" | "blocked";
   blocker: string | null;
   reason: string | null;
+  release_reason: string | null;
   notes: number;
   acquired_at: number;
   renewed_at: number;
+  ended_at: number | null;
 }
 
 interface CardRow {
@@ -155,6 +174,7 @@ interface ProposalRow {
   evidence: string;
   state: string;
   at: number;
+  decided_at: number | null;
 }
 
 type Actor = { kind: "session"; session: string; integration: string; trust: string } | { kind: "owner" } | { kind: "engine"; component: string };
@@ -172,13 +192,16 @@ interface WorkEvent {
   decision?: string | null;
 }
 
-/** The owner fields a claim depends on: a request approved later must still find them as they were. */
-const termsOf = (t: TaskRecord) => JSON.stringify({ status: t.status, dependencies: t.dependencies, project: t.project });
+/** The owner fields a claim depends on: a request approved later must find them unchanged at every revision since. */
+const termsOf = (t: Pick<TaskInput, "status" | "dependencies" | "project">) =>
+  JSON.stringify({ status: t.status, dependencies: t.dependencies, project: t.project ?? null });
 
 const refusal = (e: ClaimError): AgentOutcome => ({ ok: false, code: e.code, refused: e.message });
 const iso = (ms: number) => new Date(ms).toISOString();
 /** No task, or one outside the caller's view: the same answer, so a refusal never says which (rule 2). */
 const notInView = () => new ClaimError("not-in-view", "No task with that id is in your view.");
+/** No claim, or one whose task has left the caller's view: the same answer. */
+const noClaim = () => new ClaimError("no-claim", "This session holds no claim with that id in your view.");
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -197,6 +220,8 @@ export class WorkClaims {
   private readonly deps: ClaimDeps;
   private readonly audit: AuditLog;
   private readonly clock: () => number;
+  /** Set when a transaction records a change the board shows. */
+  private changed = false;
 
   constructor(db: Db, state: WorkingState, deps: ClaimDeps) {
     this.db = db;
@@ -205,6 +230,7 @@ export class WorkClaims {
     this.audit = new AuditLog(db);
     this.clock = deps.clock ?? Date.now;
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
+    deps.access.observeRevocations?.((subject, at) => this.revokedWithin(subject, at));
   }
 
   // ---- the owner's settings ----
@@ -218,14 +244,16 @@ export class WorkClaims {
   }
 
   /**
-   * The owner sets a project's agent setting, acceptance policy or limits. In the same transaction, turning a project
-   * Off ends its active claims and closes its pending requests, and leaving Allow ends the claims Allow authorized
-   * (rule 3, rule 8). Each change is the owner's decision event, and what it ends links to it.
+   * The owner sets a project's agent setting, acceptance policy or limits, for that exact project id. What is due
+   * under the limits in force is settled first. In the same transaction, turning a project Off ends its active claims
+   * and closes its pending requests, and leaving Allow ends the claims Allow authorized (rules 3 and 8). Each change
+   * is the owner's decision event, and what it ends links to it.
    */
   setSettings(project: unknown, change: { mode?: unknown; acceptance?: unknown; limits?: unknown }): ProjectWorkSettings & { decision: string } {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const at = this.clock();
-    return this.state.transaction(() => {
+    return this.tx(() => {
+      this.settleDue(at);
       const current = this.settings(project);
       const mode = change.mode ?? current.mode;
       if (!(AGENT_WRITE_MODES as readonly unknown[]).includes(mode)) throw new ClaimError("invalid", `mode must be one of ${AGENT_WRITE_MODES.join(", ")}.`);
@@ -255,12 +283,12 @@ export class WorkClaims {
       this.event({ kind: "owner" }, { action: "policy", outcome: `${current.mode}->${mode as string}`, decision }, at);
       if (mode === "off") {
         for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE project = ? AND state = 'active'", project))
-          this.endClaim(c, "policy-ended", "project-off", { kind: "owner" }, at, decision);
+          this.endClaim(c, "policy-ended", "project-off", { kind: "owner" }, at, { decision });
         for (const card of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE project = ? AND state = 'pending'", project))
           this.closeCard(card, "stale", "project-off", { kind: "owner" }, at, decision);
       } else if (current.mode === "allow" && mode !== "allow") {
         for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE project = ? AND state = 'active' AND basis = 'allow-corroborated'", project))
-          this.endClaim(c, "policy-ended", "left-allow", { kind: "owner" }, at, decision);
+          this.endClaim(c, "policy-ended", "left-allow", { kind: "owner" }, at, { decision });
       }
       return { ...this.settings(project), decision };
     });
@@ -268,51 +296,56 @@ export class WorkClaims {
 
   // ---- agent operations (src/working-claims-tools.ts) ----
 
-  /** The caller's view of the board: its own project's tasks only, projected for it (rule 2). Changes nothing. */
+  /** The caller's view of the board: its own project's tasks only, projected for it (rule 2), after settling what is due. */
   view(caller: AgentCaller): { project: string | null; mode: AgentWriteMode; tasks: AgentTask[]; counts: Record<BoardColumn, number> } {
     const counts = Object.fromEntries(BOARD_COLUMNS.map((c) => [c, 0])) as Record<BoardColumn, number>;
-    const allowed = this.deps.access.check(caller.principal, caller.integration);
-    const project = allowed.ok ? this.deps.projectOf(caller.principal.workspace) : null;
-    if (!project) return { project: null, mode: "off", tasks: [], counts };
     const at = this.clock();
-    const session = sessionKey(caller.principal);
-    const all = this.state.tasks();
-    const byId = new Map(all.map((t) => [t.id, t]));
-    const visible = all.filter((t) => t.project === project);
-    const inView = new Set(visible.map((t) => t.id));
-    const active = new Map(this.rows<ClaimRow>("SELECT * FROM work_claims WHERE project = ? AND state = 'active'", project).map((c) => [c.task, c]));
-    const mine = new Map(
-      this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE session = ? AND state = 'pending' AND expires_at > ?", session, at).map((r) => [r.task, r]),
-    );
-    const limits = this.settings(project).limits;
-    const tasks = visible.map((t): AgentTask => {
-      const claim = active.get(t.id);
-      const unmet = t.dependencies.filter((d) => byId.get(d)?.status !== "done");
-      const column: BoardColumn = t.status !== "open" ? t.status : claim ? claim.progress : unmet.length ? "waiting" : "ready";
-      counts[column]++;
-      const card = mine.get(t.id);
-      return {
-        id: t.id,
-        title: t.title,
-        objective: t.objective,
-        acceptance: t.acceptance,
-        assignee: t.assignee,
-        status: t.status === "open" && claim ? claim.progress : t.status,
-        column,
-        revision: t.revision,
-        dependencies: t.dependencies.filter((d) => inView.has(d)),
-        dependents: visible.filter((o) => o.dependencies.includes(t.id)).map((o) => o.id),
-        waitingOnTaskOutsideView: unmet.some((d) => !inView.has(d)),
-        claim: !claim
-          ? null
-          : claim.session === session
-            ? { id: claim.id, progress: claim.progress, lapsesAt: iso(claim.renewed_at + limits.lapseAfterMs) }
-            : { heldByAnotherSession: true },
-        request: card ? { id: card.id, expiresAt: iso(card.expires_at) } : null,
-        evidence: t.evidence,
-      };
+    return this.tx(() => {
+      this.settleDue(at);
+      const allowed = (!caller.current || caller.current()) && this.deps.access.check(caller.principal, caller.integration).ok;
+      const project = allowed ? this.deps.projectOf(caller.principal.workspace) : null;
+      if (!project) return { project: null, mode: "off" as AgentWriteMode, tasks: [], counts };
+      const session = sessionKey(caller.principal);
+      const all = this.state.tasks();
+      const byId = new Map(all.map((t) => [t.id, t]));
+      const visible = all.filter((t) => t.project === project);
+      const inView = new Set(visible.map((t) => t.id));
+      const active = new Map(this.rows<ClaimRow>("SELECT * FROM work_claims WHERE project = ? AND state = 'active'", project).map((c) => [c.task, c]));
+      const mine = new Map(this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE session = ? AND state = 'pending'", session).map((r) => [r.task, r]));
+      const limits = this.settings(project).limits;
+      const tasks = visible.map((t): AgentTask => {
+        const claim = active.get(t.id);
+        const unmet = t.dependencies.filter((d) => byId.get(d)?.status !== "done");
+        const column: BoardColumn = t.status !== "open" ? t.status : claim ? claim.progress : unmet.length ? "waiting" : "ready";
+        counts[column]++;
+        const card = mine.get(t.id);
+        const reported = this.reportedEvidence(t.id);
+        return {
+          id: t.id,
+          title: t.title,
+          objective: t.objective,
+          acceptance: t.acceptance,
+          assignee: t.assignee,
+          status: t.status === "open" && claim ? claim.progress : t.status,
+          column,
+          revision: t.revision,
+          dependencies: t.dependencies.filter((d) => inView.has(d)),
+          dependents: visible.filter((o) => o.dependencies.includes(t.id)).map((o) => o.id),
+          waitingOnTaskOutsideView: unmet.some((d) => !inView.has(d)),
+          claim: !claim
+            ? null
+            : claim.session === session
+              ? { id: claim.id, progress: claim.progress, lapsesAt: iso(claim.renewed_at + limits.lapseAfterMs) }
+              : { heldByAnotherSession: true },
+          request: card ? { id: card.id, expiresAt: iso(card.expires_at) } : null,
+          evidence: t.evidence.map((e) => {
+            const by = reported.find((r) => r.label === e.label && r.ref === e.ref);
+            return by ? { ...e, reportedBy: by.reportedBy } : e;
+          }),
+        };
+      });
+      return { project, mode: this.settings(project).mode, tasks, counts };
     });
-    return { project, mode: this.settings(project).mode, tasks, counts };
   }
 
   /**
@@ -324,19 +357,26 @@ export class WorkClaims {
       const session = sessionKey(caller.principal);
       const task = this.visibleTask(caller, taskId);
       const settings = this.acquiring(task);
+      const actor = this.actorOf(caller);
       const held = this.row<ClaimRow>("SELECT * FROM work_claims WHERE task = ? AND session = ? AND state = 'active'", task.id, session);
-      if (held) return { ok: true, state: "active", claim: held.id, existing: true };
+      if (held) {
+        this.event(actor, { action: "claim", outcome: "existing", request: caller.request, task: task.id, revision: task.revision, claim: held.id }, at);
+        return { ok: true, state: "active", claim: held.id, existing: true };
+      }
       const waiting = this.row<CardRow>("SELECT * FROM work_claim_requests WHERE task = ? AND session = ? AND state = 'pending'", task.id, session);
-      if (waiting) return { ok: true, state: "pending-approval", request: waiting.id, existing: true };
+      if (waiting) {
+        this.event(
+          actor,
+          { action: "claim-request", outcome: "existing", request: caller.request, task: task.id, revision: task.revision, card: waiting.id },
+          at,
+        );
+        return { ok: true, state: "pending-approval", request: waiting.id, existing: true };
+      }
       this.ready(task);
       this.sessionRoom(session, settings.limits);
       if (settings.mode === "allow" && meetsTrust(caller.principal.trust, "corroborated")) {
         const id = this.insertClaim(task, caller.principal, caller.integration, "allow-corroborated", null, at);
-        this.event(
-          this.actorOf(caller),
-          { action: "claim", outcome: "active", request: caller.request, task: task.id, revision: task.revision, claim: id },
-          at,
-        );
+        this.event(actor, { action: "claim", outcome: "active", request: caller.request, task: task.id, revision: task.revision, claim: id }, at);
         return { ok: true, state: "active", claim: id, lapsesAt: iso(at + settings.limits.lapseAfterMs) };
       }
       const pending = this.count("SELECT count(*) AS n FROM work_claim_requests WHERE session = ? AND state = 'pending'", session);
@@ -361,11 +401,7 @@ export class WorkClaims {
           at,
           at + settings.limits.requestExpiresAfterMs,
         );
-      this.event(
-        this.actorOf(caller),
-        { action: "claim-request", outcome: "pending", request: caller.request, task: task.id, revision: task.revision, card: id },
-        at,
-      );
+      this.event(actor, { action: "claim-request", outcome: "pending", request: caller.request, task: task.id, revision: task.revision, card: id }, at);
       return { ok: true, state: "pending-approval", request: id, expiresAt: iso(at + settings.limits.requestExpiresAfterMs) };
     });
   }
@@ -402,30 +438,16 @@ export class WorkClaims {
         );
       if (claim.notes >= limits.notesPerClaim) throw new ClaimError("note-cap", `This claim already has ${claim.notes} notes, the most it may.`);
       const seq = claim.notes + 1;
+      const blockerText = progress === "blocked" ? (blocker as string).trim() : null;
       this.db
         .prepare("INSERT INTO work_claim_notes(claim, seq, at, text, progress, blocker) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(
-          claim.id,
-          seq,
-          at,
-          note === null ? null : (note as string).trim(),
-          progress as string | null,
-          progress === "blocked" ? (blocker as string).trim() : null,
-        );
+        .run(claim.id, seq, at, note === null ? null : (note as string).trim(), progress as string | null, blockerText);
       this.db
         .prepare(
           `UPDATE work_claims SET notes = ?, renewed_at = ?, progress = coalesce(?, progress),
              blocker = CASE WHEN ? IS NULL THEN blocker WHEN ? = 'blocked' THEN ? ELSE NULL END WHERE id = ?`,
         )
-        .run(
-          seq,
-          at,
-          progress as string | null,
-          progress as string | null,
-          progress as string | null,
-          progress === "blocked" ? (blocker as string).trim() : null,
-          claim.id,
-        );
+        .run(seq, at, progress as string | null, progress as string | null, progress as string | null, blockerText, claim.id);
       const actor = this.actorOf(caller);
       this.event(
         actor,
@@ -462,46 +484,68 @@ export class WorkClaims {
       const { claim, task } = this.holding(caller, args.claim);
       if (typeof args.reason !== "string" || !args.reason.trim() || args.reason.length > TASK_LIMITS.blocker)
         throw new ClaimError("invalid", `A reason of at most ${TASK_LIMITS.blocker} characters is required.`);
-      this.endClaim(claim, "released", "released", this.actorOf(caller), at, null, args.reason.trim(), caller.request, task.revision);
+      this.endClaim(claim, "released", "released", this.actorOf(caller), at, {
+        releaseReason: args.reason.trim(),
+        request: caller.request,
+        revision: task.revision,
+      });
       return { ok: true, claim: claim.id, state: "released" };
+    });
+  }
+
+  /** The dispatcher refused an identified caller before the tool ran (access or eligibility): recorded and charged. */
+  dispatchRefused(caller: Pick<AgentCaller, "principal" | "integration">, operation: string) {
+    const at = this.clock();
+    this.tx(() => {
+      const session = sessionKey(caller.principal);
+      this.db.prepare("INSERT INTO work_agent_writes(session, at) VALUES (?, ?)").run(session, at);
+      this.event(
+        { kind: "session", session, integration: caller.integration, trust: caller.principal.trust },
+        { action: operation, outcome: "refused", reason: "access-or-eligibility" },
+        at,
+      );
     });
   }
 
   // ---- the owner's decisions ----
 
   /**
-   * Approves or declines one pending request (rule 5). Approval rechecks everything in this transaction; if any check
-   * fails, the request is closed as stale with its reason, and no claim is made.
+   * Approves or declines one pending request (rule 5). Approval rechecks everything in this transaction, against the
+   * requester's session as its integration sees it now: access, placement, the project's setting, the task's terms at
+   * every revision since the request, readiness and caps. If any check fails, the request is closed as stale with its
+   * reason, and no claim is made. A request already closed, or expired by now, records only the owner's attempt.
    */
-  decideRequest(cardId: unknown, approve: boolean): { state: string; reason?: string; claim?: string } {
+  async decideRequest(cardId: unknown, approve: boolean): Promise<{ state: string; reason?: string; claim?: string }> {
+    const first = typeof cardId === "string" ? this.row<CardRow>("SELECT * FROM work_claim_requests WHERE id = ?", cardId) : undefined;
+    if (!first) throw new ClaimError("unknown", "There's no such claim request.");
+    const now =
+      approve && first.state === "pending" && this.deps.sessionNow ? await this.deps.sessionNow(JSON.parse(first.principal), first.integration) : undefined;
     const at = this.clock();
-    return this.state.transaction(() => {
-      const card = typeof cardId === "string" ? this.row<CardRow>("SELECT * FROM work_claim_requests WHERE id = ?", cardId) : undefined;
-      if (!card) throw new ClaimError("unknown", "There's no such claim request.");
+    return this.tx(() => {
+      this.settleDue(at);
+      const card = this.row<CardRow>("SELECT * FROM work_claim_requests WHERE id = ?", first.id) as CardRow;
       if (card.state !== "pending") {
         this.event(
           { kind: "owner" },
-          { action: approve ? "approve" : "decline", outcome: "already-closed", reason: card.state, task: card.task, card: card.id },
+          { action: approve ? "approve" : "decline", outcome: "not-applied", reason: `request-${card.state}`, task: card.task, card: card.id },
           at,
         );
-        return { state: card.state, reason: "This request was already closed." };
+        return { state: card.state, reason: `request-${card.state}` };
       }
       if (!approve) {
         this.closeCard(card, "declined", "owner-declined", { kind: "owner" }, at);
         return { state: "declined" };
       }
-      if (at >= card.expires_at) {
-        this.closeCard(card, "expired", "expired", { kind: "owner" }, at);
-        return { state: "expired" };
-      }
       const principal = JSON.parse(card.principal) as AgentSessionPrincipal;
-      let reason: string | null = null;
+      const workspace = now === undefined ? principal.workspace : now?.workspace;
       const task = this.state.task(card.task);
       const settings = this.settings(card.project);
-      if (!this.deps.access.check(principal, card.integration).ok) reason = "access-revoked";
-      else if (this.deps.projectOf(principal.workspace) !== card.project) reason = "placement-changed";
+      let reason: string | null = null;
+      if (now === null) reason = "session-ineligible";
+      else if (!this.deps.access.check(principal, card.integration).ok) reason = "access-revoked";
+      else if (this.deps.projectOf(workspace ?? null) !== card.project) reason = "placement-changed";
       else if (settings.mode === "off") reason = "project-off";
-      else if (!task || task.project !== card.project || termsOf(task) !== card.terms) reason = "task-changed";
+      else if (!task || task.project !== card.project || this.termsChangedSince(card)) reason = "task-changed";
       else {
         try {
           this.ready(task);
@@ -515,7 +559,7 @@ export class WorkClaims {
         this.closeCard(card, "stale", reason ?? "task-changed", { kind: "owner" }, at);
         return { state: "stale", reason: reason ?? "task-changed" };
       }
-      const claim = this.insertClaim(task, principal, card.integration, "owner-approved", card.id, at);
+      const claim = this.insertClaim(task, { ...principal, workspace: workspace ?? null }, card.integration, "owner-approved", card.id, at);
       this.closeCard(card, "approved", "owner-approved", { kind: "owner" }, at, null, claim);
       this.event({ kind: "owner" }, { action: "claim", outcome: "active", task: task.id, revision: task.revision, claim, card: card.id }, at);
       return { state: "approved", claim };
@@ -525,10 +569,14 @@ export class WorkClaims {
   /** Ends an active claim at the owner's word. */
   revokeClaim(claimId: unknown): { state: string } {
     const at = this.clock();
-    return this.state.transaction(() => {
+    return this.tx(() => {
+      this.settleDue(at);
       const claim = typeof claimId === "string" ? this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ?", claimId) : undefined;
       if (!claim) throw new ClaimError("unknown", "There's no such claim.");
-      if (claim.state !== "active") return { state: claim.state };
+      if (claim.state !== "active") {
+        this.event({ kind: "owner" }, { action: "revoke", outcome: "not-applied", reason: `claim-${claim.state}`, task: claim.task, claim: claim.id }, at);
+        return { state: claim.state };
+      }
       this.endClaim(claim, "revoked", "owner-revoked", { kind: "owner" }, at);
       return { state: "revoked" };
     });
@@ -536,13 +584,14 @@ export class WorkClaims {
 
   /**
    * Confirms or declines a completion proposal under the project's acceptance policy (rule 11). Confirmation is one
-   * transaction: the proposal pending, its claim active, the task at the bound revision and every dependency done.
-   * Then the evidence is recorded, the task becomes done, and the claim completes. Otherwise only the attempt is
-   * recorded.
+   * transaction: after settling what is due, the proposal pending, its claim active, the task at the bound revision
+   * and every dependency done. Then the evidence is recorded, the task becomes done, and the claim completes.
+   * Otherwise only the attempt is recorded.
    */
   decideProposal(proposalId: unknown, confirm: boolean): { state: string; reason?: string; task?: TaskRecord } {
     const at = this.clock();
-    return this.state.transaction(() => {
+    return this.tx(() => {
+      this.settleDue(at);
       const p = typeof proposalId === "string" ? this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", proposalId) : undefined;
       if (!p) throw new ClaimError("unknown", "There's no such proposal.");
       const claim = this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ?", p.claim) as ClaimRow;
@@ -577,30 +626,15 @@ export class WorkClaims {
     });
   }
 
-  /** The user revoked a session's or an integration's access: its claims end now, and its requests close (rule 8). */
+  /** Ends a revoked subject's claims and closes its requests, in a transaction of its own. */
   revokeSubject(subject: AccessSubject) {
     const at = this.clock();
-    this.state.transaction(() => {
-      const claims =
-        subject.kind === "session"
-          ? this.rows<ClaimRow>("SELECT * FROM work_claims WHERE session = ? AND state = 'active'", `${subject.agent}:${subject.sessionId}`)
-          : this.rows<ClaimRow>("SELECT * FROM work_claims WHERE state = 'active'").filter(
-              (c) => c.integration === subject.integration || c.session.startsWith(`${subject.integration}:`),
-            );
-      for (const c of claims) this.endClaim(c, "revoked", "access-revoked", { kind: "owner" }, at);
-      const cards =
-        subject.kind === "session"
-          ? this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE session = ? AND state = 'pending'", `${subject.agent}:${subject.sessionId}`)
-          : this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE state = 'pending'").filter(
-              (c) => c.integration === subject.integration || c.session.startsWith(`${subject.integration}:`),
-            );
-      for (const card of cards) this.closeCard(card, "stale", "access-revoked", { kind: "owner" }, at);
-    });
+    this.tx(() => this.revokedWithin(subject, at));
   }
 
   // ---- the owner's board ----
 
-  /** The planning board, with each task's active claim, its newest notes, waiting requests and proposal. */
+  /** The planning board, with each task's active claim, its newest notes, waiting requests, proposal and claim history. */
   board(): Board {
     this.sweep();
     const at = this.clock();
@@ -619,13 +653,27 @@ export class WorkClaims {
         requests: cards.filter((r) => r.task === t.id).map((r) => this.cardView(r)),
         notes: c ? this.notes(c.id) : [],
         proposal: c ? this.pendingProposal(c.id) : null,
+        endedClaims: this.rows<ClaimRow>(
+          "SELECT * FROM work_claims WHERE task = ? AND state <> 'active' ORDER BY ended_at DESC, rowid DESC LIMIT ?",
+          t.id,
+          ENDED_SHOWN,
+        ).map(
+          (e): EndedClaimView => ({
+            ...this.claimView(e),
+            reason: e.reason ?? "",
+            releaseReason: e.release_reason,
+            endedAt: e.ended_at ?? 0,
+            notes: this.notes(e.id),
+          }),
+        ),
+        reportedEvidence: this.reportedEvidence(t.id),
       };
     });
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
     return { ...board, tasks, counts, projects };
   }
 
-  /** A task's agent and engine events, newest first: who did what, and when (rule 12). */
+  /** A task's agent, owner and engine events, newest first: who did what, and when (rule 12). */
   events(task: string, limit = 200) {
     return this.rows<Record<string, unknown> & { actor: string }>("SELECT * FROM work_events WHERE task = ? ORDER BY seq DESC LIMIT ?", task, limit).map(
       (e) => ({ ...e, actor: JSON.parse(e.actor) }),
@@ -633,18 +681,13 @@ export class WorkClaims {
   }
 
   /**
-   * The engine's housekeeping, in a transaction of its own: claims past their lapse time lapse, requests past their
-   * expiry expire, and the rate window and unlinked records past retention are pruned. Writes check lapse and expiry
-   * themselves too, so nothing depends on this having run.
+   * The engine's housekeeping, in a transaction of its own: what is due is settled, and the rate window and unlinked
+   * records past retention are pruned. Every decision settles what is due itself, so nothing depends on this running.
    */
   sweep() {
     const at = this.clock();
-    this.state.transaction(() => {
-      for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE state = 'active'"))
-        if (at >= c.renewed_at + this.settings(c.project).limits.lapseAfterMs)
-          this.endClaim(c, "lapsed", "no-progress", { kind: "engine", component: "working-claims" }, at);
-      for (const card of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE state = 'pending' AND expires_at <= ?", at))
-        this.closeCard(card, "expired", "expired", { kind: "engine", component: "working-claims" }, at);
+    this.tx(() => {
+      this.settleDue(at);
       this.db.prepare("DELETE FROM work_agent_writes WHERE at <= ?").run(at - RATE_WINDOW_MS);
       const cutoff = at - UNLINKED_RETENTION_MS;
       this.db.prepare("DELETE FROM work_events WHERE task IS NULL AND decision IS NULL AND at <= ?").run(cutoff);
@@ -662,11 +705,45 @@ export class WorkClaims {
 
   // ---- inside a write transaction ----
 
+  /** One write transaction; the board hears of it once it commits a change it shows. */
+  private tx<T>(fn: () => T): T {
+    this.changed = false;
+    const result = this.state.transaction(fn);
+    if (this.changed) this.deps.onChange?.();
+    return result;
+  }
+
   /**
-   * One agent write (rules 7, 12, 13): replays an identical retry, refuses a reused request id with a different
-   * payload, charges the session's rate, and runs the operation in a savepoint. A refusal rolls the operation back,
-   * and is recorded with its idempotency record and charge in the same transaction. Engine effects due before the
-   * call (lapse, expiry, lost trust) are applied first, so they hold even when the call is refused.
+   * What is due now, under the limits in force, applied by the engine before any decision: claims past their lapse
+   * time lapse, requests past their expiry expire, and claims or requests whose access was revoked end.
+   */
+  private settleDue(at: number) {
+    for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE state = 'active'")) {
+      if (!this.deps.access.check(JSON.parse(c.principal), c.integration).ok) this.endClaim(c, "revoked", "access-revoked", ENGINE_ACTOR, at);
+      else if (at >= c.renewed_at + this.settings(c.project).limits.lapseAfterMs) this.endClaim(c, "lapsed", "no-progress", ENGINE_ACTOR, at);
+    }
+    for (const card of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE state = 'pending'")) {
+      if (at >= card.expires_at) this.closeCard(card, "expired", "expired", ENGINE_ACTOR, at);
+      else if (!this.deps.access.check(JSON.parse(card.principal), card.integration).ok) this.closeCard(card, "stale", "access-revoked", ENGINE_ACTOR, at);
+    }
+  }
+
+  /** The caller's Allow claims end when it calls without the corroborated trust Allow required (rule 8). */
+  private settleCallerTrust(caller: AgentCaller, at: number) {
+    if (meetsTrust(caller.principal.trust, "corroborated")) return;
+    for (const c of this.rows<ClaimRow>(
+      "SELECT * FROM work_claims WHERE session = ? AND state = 'active' AND basis = 'allow-corroborated'",
+      sessionKey(caller.principal),
+    ))
+      this.endClaim(c, "lapsed", "trust-dropped", ENGINE_ACTOR, at);
+  }
+
+  /**
+   * One agent write (rules 7, 12, 13). What is due is settled first, so it holds even when the call is refused or
+   * replayed. An identical retry replays its stored outcome without a charge, if the caller still has access and may
+   * still see its task. A reused request id with a different payload is refused and charged. Otherwise the session's
+   * rate is charged and the operation runs in a savepoint: a refusal rolls the operation back, and is recorded with
+   * its idempotency record and charge in the same transaction.
    */
   private agentWrite(caller: AgentCaller, operation: string, args: Record<string, unknown>, run: (at: number) => AgentOutcome): AgentOutcome {
     const at = this.clock();
@@ -674,28 +751,35 @@ export class WorkClaims {
     const digest = createHash("sha256")
       .update(JSON.stringify(canonical([operation, args])))
       .digest("hex");
-    return this.state.transaction(() => {
+    return this.tx(() => {
+      this.settleDue(at);
+      this.settleCallerTrust(caller, at);
+      const actor = this.actorOf(caller);
+      if (caller.current && !caller.current()) {
+        this.event(actor, { action: operation, outcome: "refused", reason: "grant-ended", request: caller.request }, at);
+        return refusal(new ClaimError("grant-ended", "This call's grant ended. Bind again and retry."));
+      }
+      const context = this.contextOfCall(caller, operation, args);
       const prior = this.row<{ digest: string; task: string | null; outcome: string }>(
-        "SELECT digest, task, outcome FROM work_agent_requests WHERE session = ? AND operation = ? AND request = ?",
+        "SELECT digest, task, outcome FROM work_agent_requests WHERE session = ? AND request = ?",
         session,
-        operation,
         caller.request,
       );
-      if (prior) {
-        if (prior.digest !== digest) {
-          const e = new ClaimError("request-reused", "This request id was already used for a different request. Make the new request as a new call.");
-          this.event(this.actorOf(caller), { action: operation, outcome: "refused", reason: e.code, request: caller.request }, at);
-          return refusal(e);
-        }
-        // An identical retry: the stored outcome, if the caller may still see the task it concerned.
+      if (prior && prior.digest === digest) {
+        const allowed = this.deps.access.check(caller.principal, caller.integration);
+        if (!allowed.ok) return refusal(new ClaimError("access-revoked", allowed.reason));
         if (prior.task && !this.inView(caller, prior.task)) return refusal(notInView());
         return JSON.parse(prior.outcome) as AgentOutcome;
       }
-      this.settleCaller(caller, at);
       const project = this.deps.projectOf(caller.principal.workspace);
       const limits = project ? this.settings(project).limits : DEFAULT_CLAIM_LIMITS;
       const recent = this.count("SELECT count(*) AS n FROM work_agent_writes WHERE session = ? AND at > ?", session, at - RATE_WINDOW_MS);
       this.db.prepare("INSERT INTO work_agent_writes(session, at) VALUES (?, ?)").run(session, at);
+      if (prior) {
+        const e = new ClaimError("request-reused", "This request id was already used for a different request. Make the new request as a new call.");
+        this.event(actor, { action: operation, outcome: "refused", reason: e.code, request: caller.request, ...context }, at);
+        return refusal(e);
+      }
       let outcome: AgentOutcome;
       if (recent >= limits.writesPerMinute)
         outcome = refusal(new ClaimError("rate", "Too many task writes from this session in the last minute. Try again shortly."));
@@ -714,38 +798,29 @@ export class WorkClaims {
         if (!outcome.ok) this.db.exec("ROLLBACK TO work_agent_write");
         this.db.exec("RELEASE work_agent_write");
       }
-      const task = this.taskOfCall(caller, operation, args);
-      if (!outcome.ok) this.event(this.actorOf(caller), { action: operation, outcome: "refused", reason: outcome.code, request: caller.request, task }, at);
+      if (!outcome.ok) this.event(actor, { action: operation, outcome: "refused", reason: outcome.code, request: caller.request, ...context }, at);
       this.db
-        .prepare("INSERT INTO work_agent_requests(session, operation, request, digest, task, outcome, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .run(session, operation, caller.request, digest, task, JSON.stringify(outcome), at);
+        .prepare("INSERT INTO work_agent_requests(session, request, operation, digest, task, outcome, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(session, caller.request, operation, digest, context.task, JSON.stringify(outcome), at);
       return outcome;
     });
   }
 
-  /** The task a call concerned, when it's in the caller's view: kept with the call's records, never a hidden id. */
-  private taskOfCall(caller: AgentCaller, operation: string, args: Record<string, unknown>): string | null {
-    if (operation === "claim") return typeof args.task === "string" && this.inView(caller, args.task) ? args.task : null;
+  /**
+   * What a call concerned, when it's in the caller's view now: its task, and for a holder's call its claim and the
+   * task's revision. Kept with the call's records; a hidden task's id is never attached.
+   */
+  private contextOfCall(caller: AgentCaller, operation: string, args: Record<string, unknown>): { task: string | null; claim?: string; revision?: number } {
+    if (operation === "claim") {
+      if (typeof args.task !== "string" || !this.inView(caller, args.task)) return { task: null };
+      return { task: args.task, revision: this.state.task(args.task)?.revision };
+    }
     const c =
       typeof args.claim === "string"
-        ? this.row<ClaimRow>("SELECT task FROM work_claims WHERE id = ? AND session = ?", args.claim, sessionKey(caller.principal))
+        ? this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ? AND session = ?", args.claim, sessionKey(caller.principal))
         : undefined;
-    return c?.task ?? null;
-  }
-
-  /** Engine effects already due for the caller: its claims past lapse time, or authorized by trust it no longer has. */
-  private settleCaller(caller: AgentCaller, at: number) {
-    const engine: Actor = { kind: "engine", component: "working-claims" };
-    for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE session = ? AND state = 'active'", sessionKey(caller.principal))) {
-      if (at >= c.renewed_at + this.settings(c.project).limits.lapseAfterMs) this.endClaim(c, "lapsed", "no-progress", engine, at);
-      else if (c.basis === "allow-corroborated" && !meetsTrust(caller.principal.trust, "corroborated")) this.endClaim(c, "lapsed", "trust-dropped", engine, at);
-    }
-    for (const card of this.rows<CardRow>(
-      "SELECT * FROM work_claim_requests WHERE session = ? AND state = 'pending' AND expires_at <= ?",
-      sessionKey(caller.principal),
-      at,
-    ))
-      this.closeCard(card, "expired", "expired", engine, at);
+    if (!c || !this.inView(caller, c.task)) return { task: null };
+    return { task: c.task, claim: c.id, revision: this.state.task(c.task)?.revision };
   }
 
   private inView(caller: AgentCaller, taskId: string): boolean {
@@ -783,9 +858,18 @@ export class WorkClaims {
     if (held >= limits.claimsPerSession) throw new ClaimError("session-cap", `This session already holds ${held} claims, the most it may.`);
   }
 
+  /** Whether any revision since the request changed a field the claim depends on: status, dependencies or project. */
+  private termsChangedSince(card: CardRow): boolean {
+    return this.state
+      .history(card.task)
+      .filter((h) => h.revision > card.revision)
+      .some((h) => termsOf(h.body) !== card.terms);
+  }
+
   /**
-   * The holding predicate (rule 8): the caller's access and placement now, the named claim active and the caller's,
-   * not past its lapse time, and its authorization basis still holding. No cap or card check.
+   * The holding predicate (rule 8): the caller's access now; the named claim the caller's and its task still in the
+   * caller's view (otherwise the same answer as no claim, so nothing about a hidden task is disclosed); the claim
+   * active; and its authorization basis still holding. No cap or card check.
    */
   private holding(caller: AgentCaller, claimId: unknown): { claim: ClaimRow; task: TaskRecord; settings: ProjectWorkSettings } {
     const allowed = this.deps.access.check(caller.principal, caller.integration);
@@ -794,19 +878,18 @@ export class WorkClaims {
       typeof claimId === "string"
         ? this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ? AND session = ?", claimId, sessionKey(caller.principal))
         : undefined;
-    if (!claim) throw new ClaimError("no-claim", "This session holds no claim with that id.");
+    if (!claim || this.deps.projectOf(caller.principal.workspace) !== claim.project) throw noClaim();
+    const task = this.state.task(claim.task);
+    if (!task || task.project !== claim.project) throw noClaim();
     if (claim.state !== "active")
       throw new ClaimError(
         "claim-ended",
         `That claim has ended (${claim.state.replace("-", " ")}). Claim the task again to continue: a new claim gets a new id.`,
       );
-    if (this.deps.projectOf(caller.principal.workspace) !== claim.project) throw new ClaimError("placement", "This session isn't in the task's project now.");
     const settings = this.settings(claim.project);
     if (settings.mode === "off") throw new ClaimError("project-off", "Agents can't work on tasks in this project now.");
     if (claim.basis === "allow-corroborated" && (settings.mode !== "allow" || !meetsTrust(caller.principal.trust, "corroborated")))
       throw new ClaimError("basis", "This claim's authorization no longer holds.");
-    const task = this.state.task(claim.task);
-    if (!task || task.project !== claim.project) throw notInView();
     return { claim, task, settings };
   }
 
@@ -851,17 +934,27 @@ export class WorkClaims {
     reason: string,
     actor: Actor,
     at: number,
-    decision: string | null = null,
-    agentReason: string | null = null,
-    request: string | null = null,
-    revision: number | null = null,
+    extra: { decision?: string | null; releaseReason?: string | null; request?: string | null; revision?: number | null } = {},
   ) {
     this.db
-      .prepare("UPDATE work_claims SET state = ?, reason = ?, ended_at = ?, decision = ? WHERE id = ? AND state = 'active'")
-      .run(state, agentReason ?? reason, at, decision, claim.id);
-    this.event(actor, { action: "claim-end", outcome: state, reason, request, task: claim.task, revision, claim: claim.id, decision }, at);
+      .prepare("UPDATE work_claims SET state = ?, reason = ?, release_reason = ?, ended_at = ?, decision = ? WHERE id = ? AND state = 'active'")
+      .run(state, reason, extra.releaseReason ?? null, at, extra.decision ?? null, claim.id);
+    this.event(
+      actor,
+      {
+        action: "claim-end",
+        outcome: state,
+        reason,
+        request: extra.request,
+        task: claim.task,
+        revision: extra.revision ?? this.state.task(claim.task)?.revision ?? null,
+        claim: claim.id,
+        decision: extra.decision,
+      },
+      at,
+    );
     for (const p of this.rows<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id))
-      this.closeProposal(p, "stale", `claim-${state}`, actor, at, decision);
+      this.closeProposal(p, "stale", `claim-${state}`, actor, at, extra.decision ?? null);
   }
 
   private closeCard(card: CardRow, state: string, reason: string, actor: Actor, at: number, decision: string | null = null, claim: string | null = null) {
@@ -876,32 +969,35 @@ export class WorkClaims {
     this.event(actor, { action: "proposal-close", outcome: state, reason, task: p.task, revision: p.revision, claim: p.claim, proposal: p.id, decision }, at);
   }
 
+  /** A revocation, inside its own transaction: the subject's claims end and its requests close, as the owner's act. */
+  private revokedWithin(subject: AccessSubject, at: number) {
+    const matches = (r: { session: string; integration: string }) =>
+      subject.kind === "session"
+        ? r.session === `${subject.agent}:${subject.sessionId}`
+        : r.integration === subject.integration || r.session.startsWith(`${subject.integration}:`);
+    for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE state = 'active'").filter(matches))
+      this.endClaim(c, "revoked", "access-revoked", { kind: "owner" }, at);
+    for (const card of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE state = 'pending'").filter(matches))
+      this.closeCard(card, "stale", "access-revoked", { kind: "owner" }, at);
+  }
+
   /**
-   * An owner edit, in its own transaction (rule 9): cancellation, a project move, or a dependency added that isn't
-   * done supersedes the active claim; a direct done completes it; any other change leaves the claim but makes its
-   * pending proposal stale, because it was made against a different revision.
+   * An owner edit, in its own transaction (rule 9): a direct done completes the active claim; otherwise cancellation,
+   * a project move or a dependency added that isn't done supersedes it; any other change leaves the claim but makes
+   * its pending proposal stale, because it was made against a different revision.
    */
   private ownerEdited(before: TaskRecord, after: TaskRecord, at: number) {
     const claim = this.row<ClaimRow>("SELECT * FROM work_claims WHERE task = ? AND state = 'active'", after.id);
     if (!claim) return;
-    const added = after.dependencies.filter((d) => !before.dependencies.includes(d));
-    const unmetAdded = added.some((d) => this.state.task(d)?.status !== "done");
-    if (after.status === "cancelled" || after.project !== before.project || unmetAdded)
-      this.endClaim(
-        claim,
-        "superseded",
-        after.status === "cancelled" ? "cancelled" : after.project !== before.project ? "project-moved" : "dependency-added",
-        { kind: "owner" },
-        at,
-        null,
-        null,
-        null,
-        after.revision,
-      );
-    else if (after.status === "done") this.endClaim(claim, "completed", "owner-done", { kind: "owner" }, at, null, null, null, after.revision);
+    const unmetAdded = after.dependencies.filter((d) => !before.dependencies.includes(d)).some((d) => this.state.task(d)?.status !== "done");
+    const owner: Actor = { kind: "owner" };
+    if (after.status === "done") this.endClaim(claim, "completed", "owner-done", owner, at, { revision: after.revision });
+    else if (after.status === "cancelled") this.endClaim(claim, "superseded", "cancelled", owner, at, { revision: after.revision });
+    else if (after.project !== before.project) this.endClaim(claim, "superseded", "project-moved", owner, at, { revision: after.revision });
+    else if (unmetAdded) this.endClaim(claim, "superseded", "dependency-added", owner, at, { revision: after.revision });
     else
       for (const p of this.rows<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id))
-        this.closeProposal(p, "stale", "task-edited", { kind: "owner" }, at);
+        this.closeProposal(p, "stale", "task-edited", owner, at);
   }
 
   private actorOf(caller: AgentCaller): Actor {
@@ -929,15 +1025,17 @@ export class WorkClaims {
         e.proposal ?? null,
         e.decision ?? null,
       );
+    if (e.outcome !== "refused" && e.outcome !== "not-applied") this.changed = true;
+    const colon = actor.kind === "session" ? actor.session.indexOf(":") : -1;
     const principal: Principal =
       actor.kind === "owner"
         ? { kind: "user" }
         : actor.kind === "engine"
-          ? ENGINE
+          ? { kind: "system", component: actor.component }
           : {
               kind: "agent-session",
-              agent: actor.session.slice(0, actor.session.indexOf(":")),
-              sessionId: actor.session.slice(actor.session.indexOf(":") + 1),
+              agent: actor.session.slice(0, colon),
+              sessionId: actor.session.slice(colon + 1),
               workspace: null,
               evidence: [],
               trust: actor.trust as AgentSessionPrincipal["trust"],
@@ -971,6 +1069,16 @@ export class WorkClaims {
   private pendingProposal(claim: string): ProposalView | null {
     const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim);
     return p ? { id: p.id, claim: p.claim, revision: p.revision, at: p.at, evidence: JSON.parse(p.evidence) } : null;
+  }
+
+  /** Evidence from proposals the owner confirmed on this task, with who reported it (rule 14). */
+  private reportedEvidence(task: string): ReportedEvidence[] {
+    return this.rows<ProposalRow & { session: string }>(
+      "SELECT p.*, c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.task = ? AND p.state = 'confirmed' ORDER BY p.decided_at",
+      task,
+    ).flatMap((p) =>
+      (JSON.parse(p.evidence) as TaskEvidence[]).map((e) => ({ ...e, reportedBy: p.session, claim: p.claim, proposal: p.id, confirmedAt: p.decided_at ?? 0 })),
+    );
   }
 
   private row<T>(sql: string, ...args: Array<string | number | null>): T | undefined {

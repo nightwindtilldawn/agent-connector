@@ -433,7 +433,7 @@ export function startServer({
               let result: unknown;
               if (path.endsWith("/requests")) {
                 if (body?.action !== "approve" && body?.action !== "decline") return json(res, 400, { error: "Unsupported request action." });
-                result = workClaims.decideRequest(body.request, body.action === "approve");
+                result = await workClaims.decideRequest(body.request, body.action === "approve");
               } else if (path.endsWith("/claims")) {
                 if (body?.action !== "revoke") return json(res, 400, { error: "Unsupported claim action." });
                 result = workClaims.revokeClaim(body.claim);
@@ -441,8 +441,8 @@ export function startServer({
                 if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
                 result = workClaims.decideProposal(body.proposal, body.action === "confirm");
               } else {
-                const project = typeof body?.project === "string" ? canonicalProject(body.project) : body?.project;
-                result = workClaims.setSettings(project, { mode: body?.mode, acceptance: body?.acceptance, limits: body?.limits });
+                // The exact project id the owner chose on the board: never resolved again, which could pick another project.
+                result = workClaims.setSettings(body?.project, { mode: body?.mode, acceptance: body?.acceptance, limits: body?.limits });
               }
               notify();
               return json(res, 200, { ok: true, result });
