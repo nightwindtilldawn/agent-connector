@@ -17,6 +17,8 @@ export const DERIVED_LIMIT = 4096;
 const MEMORY_CALLS = ["memory_search", "memory_read", "memory_propose"];
 const CASE_ONLY = new Set(["prepare-B", "A", "B"]);
 
+const PREPARE_C_FAILED = "prepare-C: not a complete in-limit preparation from the other harness";
+
 /**
  * Every gate one case attempt must pass before it can be scored. `runs` are that attempt's log entries in order:
  * exactly prepare-B, prepare-C, then the receivers in the frozen order. Every entry names the same revision and the
@@ -59,8 +61,9 @@ export function attemptErrors(runs, n, mode = "execute") {
   )
     errors.push("prepare-B: not a complete, nonblank, in-limit handoff from the other harness matching its recorded size and digest");
   const c = runs.find((r) => r.role === "prepare-C");
-  if (c && (c.harness !== preparer || c.outcome !== "answer" || !(c.derivedContextBytes <= DERIVED_LIMIT)))
-    errors.push("prepare-C: not a complete in-limit preparation from the other harness");
+  // A failed preparation is still the frozen preparer's own, ended by an answer, the deadline or a refusal.
+  if (c && c.harness !== preparer) errors.push("prepare-C: from the wrong harness");
+  else if (c && (c.outcome !== "answer" || !(c.derivedContextBytes <= DERIVED_LIMIT))) errors.push(PREPARE_C_FAILED);
   for (const r of runs.filter((r) => r.role === "receive")) {
     if (r.harness !== frozen.receiver || r.sender !== preparer) errors.push(`${r.condition}: wrong harness`);
     if (r.outcome === "answer" ? typeof r.answer !== "string" || !r.answer.trim() : r.outcome !== "timeout") errors.push(`${r.condition}: outcome ${r.outcome}`);
@@ -112,31 +115,47 @@ export const NO_ANSWER = "No answer was returned within the time limit.";
  * The scorer's file, only when exactly one valid attempt exists for every frozen case. `accepted` lists masked IDs whose
  * residual terms the coordinator reviewed by hand. Returns { ok, errors, masked?, mapping? }.
  */
-export function scorerExport(logs, { mode = "execute", accepted = [] } = {}) {
+export function scorerExport(logs, { mode = "execute", accepted = [], failedPreparations = [] } = {}) {
   const all = attempts(logs);
   const errors = [];
   const chosen = [];
+  // An owner-decided failed condition C preparation: that attempt may fail only the prepare-C gate, and its C answer
+  // is then scored as no answer. Every other gate still applies.
+  const declared = (a) => failedPreparations.some((f) => f.log === a.log && Number(f.case) === a.case);
+  const attemptFailures = (a) => {
+    const found = attemptErrors(a.runs, a.case, mode);
+    if (!declared(a)) return found;
+    if (!found.includes(PREPARE_C_FAILED)) return [...found, "declared a failed preparation, but prepare-C passed its gate"];
+    return found.filter((e) => e !== PREPARE_C_FAILED);
+  };
   for (const n of Object.keys(CASES).map(Number)) {
-    const valid = all.filter((a) => a.case === n && attemptErrors(a.runs, n, mode).length === 0);
-    for (const a of all.filter((a) => a.case === n && !valid.includes(a))) errors.push(`case ${n} in ${a.log}: ${attemptErrors(a.runs, n, mode).join("; ")}`);
+    const valid = all.filter((a) => a.case === n && attemptFailures(a).length === 0);
+    for (const a of all.filter((a) => a.case === n && !valid.includes(a))) errors.push(`case ${n} in ${a.log}: ${attemptFailures(a).join("; ")}`);
     if (valid.length !== 1) errors.push(`case ${n}: ${valid.length} valid attempts, expected exactly 1`);
     else chosen.push(valid[0]);
   }
-  if (chosen.length !== Object.keys(CASES).length) return { ok: false, errors };
+  // Every declaration must name the attempt actually used for its case.
+  const unused = failedPreparations.filter((f) => !chosen.some((a) => a.log === f.log && a.case === Number(f.case)));
+  for (const f of unused) errors.push(`declared failed preparation: case ${f.case} in ${f.log} is not the attempt used`);
+  if (unused.length || chosen.length !== Object.keys(CASES).length) return { ok: false, errors };
   const masked = chosen.flatMap((a) =>
     a.runs
       .filter((r) => r.role === "receive")
-      .map((r) => ({
-        maskedId: r.maskedId,
-        case: r.case,
-        condition: r.condition,
-        log: a.log,
-        labelled: a.labelled,
-        revision: r.revision,
-        builds: r.builds,
-        outcome: r.outcome,
-        ...maskAnswer(r.outcome === "answer" ? r.answer : NO_ANSWER),
-      })),
+      .map((r) => {
+        const failedPreparation = r.condition === "C" && declared(a);
+        return {
+          maskedId: r.maskedId,
+          case: r.case,
+          condition: r.condition,
+          log: a.log,
+          labelled: a.labelled,
+          revision: r.revision,
+          builds: r.builds,
+          outcome: failedPreparation ? "failed-preparation" : r.outcome,
+          ...(failedPreparation && { failedPreparation: true }),
+          ...maskAnswer(r.outcome === "answer" && !failedPreparation ? r.answer : NO_ANSWER),
+        };
+      }),
   );
   const flagged = masked.filter((m) => m.residual.length && !accepted.includes(m.maskedId));
   if (flagged.length) return { ok: false, errors: [], review: flagged.map((m) => ({ maskedId: m.maskedId, residual: m.residual })) };

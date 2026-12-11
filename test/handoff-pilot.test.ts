@@ -118,6 +118,42 @@ test("the scorer's file needs exactly one valid attempt for every case and holds
   const labelled = scorerExport([...logs.slice(0, 3), { log: "old", runs: unlabelled, label: { revision: "f520be7", builds: BUILDS } }]);
   assert.equal(labelled.ok, true);
   assert.ok(labelled.mapping?.some((m: Entry) => m.log === "old" && m.labelled === true && m.revision === "f520be7"));
+  // An owner-declared failed condition C preparation: only that gate is waived, and C is scored as no answer.
+  const failedPrep = attempt(1, (r) => Object.assign(r[1], { outcome: "timeout", derivedContextBytes: 0, answer: null }));
+  const withFailed = [...logs.slice(1), { log: "first", runs: failedPrep }];
+  assert.equal(scorerExport(withFailed).ok, false);
+  const declared = scorerExport(withFailed, { failedPreparations: [{ log: "first", case: 1 }] as never[] });
+  assert.equal(declared.ok, true);
+  const c1 = declared.mapping?.find((m: Entry) => m.case === 1 && m.condition === "C");
+  assert.equal(c1?.outcome, "failed-preparation");
+  assert.equal(c1?.failedPreparation, true);
+  assert.equal(declared.scorer?.find((e: Entry) => e.maskedId === c1?.maskedId)?.answer, NO_ANSWER);
+  // A and B of that attempt are still scored as answered.
+  assert.ok(declared.mapping?.filter((m: Entry) => m.case === 1 && m.condition !== "C").every((m: Entry) => m.outcome === "answer"));
+  // Any other failure in that attempt still blocks it.
+  const alsoRefused = attempt(1, (r) => {
+    Object.assign(r[1], { outcome: "timeout", derivedContextBytes: 0 });
+    Object.assign(receive(r, "B"), { outcome: "refused", answer: null });
+  });
+  assert.equal(scorerExport([...logs.slice(1), { log: "first", runs: alsoRefused }], { failedPreparations: [{ log: "first", case: 1 }] as never[] }).ok, false);
+  const wrongHarness = attempt(1, (r) => Object.assign(r[1], { outcome: "timeout", harness: "codex" }));
+  assert.equal(
+    scorerExport([...logs.slice(1), { log: "first", runs: wrongHarness }], { failedPreparations: [{ log: "first", case: 1 }] as never[] }).ok,
+    false,
+  );
+  // A declaration naming an attempt that isn't the one used blocks the export.
+  assert.equal(scorerExport([...withFailed, { log: "valid", runs: attempt(1) }], { failedPreparations: [{ log: "first", case: 1 }] as never[] }).ok, false);
+  // The declaration must name a real attempt whose preparation actually failed.
+  assert.equal(scorerExport(logs, { failedPreparations: [{ log: "log-1", case: 1 }] as never[] }).ok, false);
+  assert.equal(
+    scorerExport(withFailed, {
+      failedPreparations: [
+        { log: "first", case: 1 },
+        { log: "missing", case: 2 },
+      ] as never[],
+    }).ok,
+    false,
+  );
   // Rehearsal logs never make a measured scorer's file.
   assert.equal(scorerExport(logs.map((l) => ({ ...l, runs: l.runs.map((r) => ({ ...r, mode: "rehearse" })) }))).ok, false);
 });
