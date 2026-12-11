@@ -1,5 +1,12 @@
 import type { Server } from "node:http";
 
+/** Drain every native integration before propagating a shutdown failure, including a previously rejected stop. */
+export async function drainEngineTasks(...closers: (() => Promise<void> | undefined)[]) {
+  const outcomes = await Promise.allSettled(closers.map((close) => Promise.resolve().then(close)));
+  const errors = outcomes.filter((result) => result.status === "rejected").map((result) => result.reason);
+  if (errors.length) throw new AggregateError(errors, "Native task teardown failed.");
+}
+
 /** The app allows five seconds before killing an unresponsive engine. Stop accepting
  * requests and revoke immediately, then let healthy native processes and scratch drain. */
 export function installEngineShutdown(server: Server, closeTasks: () => Promise<void> | undefined) {
