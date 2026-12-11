@@ -1,37 +1,47 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyDelivery } from "../experiments/delivery-experiment/execution/delivery-outcome.ts";
-import { agentMinutes, type PairAttempt, pairStatus, type TaskRecord, taskFaults } from "../experiments/delivery-experiment/execution/records.ts";
+import { type ContextRecords, classifyDelivery } from "../experiments/delivery-experiment/execution/delivery-outcome.ts";
+import {
+  agentTime,
+  caseStatuses,
+  deliveryMeasures,
+  effectiveOutcome,
+  type PairAttempt,
+  pairStatus,
+  type TaskRecord,
+  taskFaults,
+} from "../experiments/delivery-experiment/execution/records.ts";
 import type { Arm, Role } from "../experiments/delivery-experiment/protocol.ts";
 
 const MIN = 60_000;
-const delivered = classifyDelivery(
-  {
-    offered: true,
-    slot: {
-      request: "r",
-      at: 1,
-      position: 0,
-      items: 1,
-      bytes: 100,
-      transport: "handed",
-      entries: ["ctx-aaaaaaaaaaaaaaaaaaaaaaaaaa.1"],
-      released: [{ ref: "ctx-aaaaaaaaaaaaaaaaaaaaaaaaaa.1", source: "s", revision: "r", digest: "d".repeat(64) }],
-    },
-    attempts: [{ request: "r", attempt: 1, at: 1, position: 0, outcome: "released", transport: "handed", initiator: "agent", grantLive: true }],
+const ref = "ctx-aaaaaaaaaaaaaaaaaaaaaaaaaa.1";
+const records: ContextRecords = {
+  offered: true,
+  slot: {
+    request: "r",
+    at: 1,
+    position: 0,
+    items: 1,
+    bytes: 1500,
+    transport: "handed",
+    entries: ["rev-a"],
+    released: [{ ref, source: "item-a", revision: "rev-a", digest: "d".repeat(64) }],
   },
-  [{ accepted: true }],
-);
-const notOffered = classifyDelivery({ offered: false, slot: undefined, attempts: [] }, []);
+  attempts: [{ request: "r", attempt: 1, at: 1, position: 0, outcome: "released", transport: "handed", initiator: "agent", grantLive: true }],
+};
+const delivered = classifyDelivery(records, { complete: true, calls: [{ requestId: "r", initiator: "agent", accepted: true }] }, "tool");
+const notOffered = classifyDelivery({ offered: false, slot: undefined, attempts: [] }, { complete: true, calls: [] }, "tool");
 
+// Case 1: Codex prepares, Claude receives (the frozen assignment).
 function task(arm: Arm, role: Role, over: Partial<TaskRecord> = {}, c = 1, attempt = 1): TaskRecord {
+  const swap = c === 2 || c === 4 || c === 6;
   return {
-    schema: "r1-task/1",
+    schema: "r1-task/2",
     case: c,
     attempt,
     arm,
     role,
-    harness: role === "preparer" ? "codex" : "claude",
+    harness: (role === "preparer") !== swap ? "codex" : "claude",
     outcome: "answer",
     launchedAt: 1_000,
     answeredAt: 1_000 + (role === "preparer" ? 4 : 8) * MIN,
@@ -43,75 +53,142 @@ function task(arm: Arm, role: Role, over: Partial<TaskRecord> = {}, c = 1, attem
     ...over,
   };
 }
-const attemptOf = (attempt: number, over: Partial<Record<`${Arm}-${Role}`, Partial<TaskRecord>>> = {}, extra: Partial<PairAttempt> = {}): PairAttempt => ({
-  case: 1,
+const attemptOf = (
+  attempt: number,
+  over: Partial<Record<`${Arm}-${Role}`, Partial<TaskRecord>>> = {},
+  extra: Partial<PairAttempt> = {},
+  c = 1,
+): PairAttempt => ({
+  case: c,
   attempt,
-  tasks: (["B", "D"] as const).flatMap((arm) => (["preparer", "receiver"] as const).map((role) => task(arm, role, over[`${arm}-${role}`], 1, attempt))),
+  tasks: (["B", "D"] as const).flatMap((arm) => (["preparer", "receiver"] as const).map((role) => task(arm, role, over[`${arm}-${role}`], c, attempt))),
   ...extra,
 });
 
-test("R1 records: agent minutes are measured to the final answer, capped, or assigned at the limit", () => {
-  assert.deepEqual(agentMinutes(task("B", "receiver")), { ms: 8 * MIN, minutes: 8, basis: "measured" });
-  assert.deepEqual(agentMinutes(task("B", "receiver", { answeredAt: 1_000 + 25 * MIN })), { ms: 20 * MIN, minutes: 20, basis: "measured" });
-  assert.deepEqual(agentMinutes(task("B", "receiver", { outcome: "timeout", answeredAt: null })), { ms: 20 * MIN, minutes: 20, basis: "assigned" });
-  assert.deepEqual(agentMinutes(task("B", "preparer", { outcome: "timeout", answeredAt: null })), { ms: 10 * MIN, minutes: 10, basis: "assigned" });
-  assert.equal(agentMinutes(task("B", "receiver", { answeredAt: 1_000 })), null, "a recorded zero duration is missing");
-  assert.equal(agentMinutes(task("B", "receiver", { launchedAt: null })), null);
+test("R1 records: agent time is measured to the final answer, or assigned at the limit", () => {
+  assert.deepEqual(agentTime(task("B", "receiver")), { ms: 8 * MIN, minutes: 8, basis: "measured" });
+  assert.deepEqual(
+    agentTime(task("B", "receiver", { answeredAt: 1_000 + 20 * MIN })),
+    { ms: 20 * MIN, minutes: 20, basis: "measured" },
+    "exactly at the cutoff is in time",
+  );
+  assert.deepEqual(agentTime(task("B", "receiver", { outcome: "timeout", answeredAt: null })), { ms: 20 * MIN, minutes: 20, basis: "assigned" });
+  assert.deepEqual(agentTime(task("B", "preparer", { outcome: "timeout", answeredAt: null })), { ms: 10 * MIN, minutes: 10, basis: "assigned" });
+  assert.equal(agentTime(task("B", "receiver", { answeredAt: 1_000 })), null, "a recorded zero duration is missing");
+  assert.equal(agentTime(task("B", "receiver", { launchedAt: null })), null);
 });
 
-test("R1 records: missing telemetry is a fault, never a zero", () => {
+test("R1 records (finding 4): the cutoff is enforced; a late answer is a timeout kept as partial output", () => {
+  const late = task("B", "receiver", { answeredAt: 1_000 + 25 * MIN });
+  assert.equal(effectiveOutcome(late), "timeout");
+  assert.deepEqual(agentTime(late), { ms: 20 * MIN, minutes: 20, basis: "assigned" });
+  const s = pairStatus(1, [attemptOf(1, { "B-receiver": { answeredAt: 1_000 + 25 * MIN } })]);
+  assert.equal(s.status, "valid");
+  if (s.status !== "valid") return;
+  assert.equal(s.arms.B.answered, false, "a late answer isn't scored");
+  assert.deepEqual(s.arms.B.partialOutput, { measured: true, value: true });
+  // A late handoff is a preparation timeout.
+  const lateHandoff = pairStatus(1, [
+    attemptOf(1, {
+      "D-preparer": { answeredAt: 1_000 + 11 * MIN },
+      "D-receiver": { outcome: "not-launched", launchedAt: null, answeredAt: null, interventions: null, delivery: undefined },
+    }),
+  ]);
+  assert.equal(lateHandoff.status, "valid");
+  if (lateHandoff.status === "valid") assert.equal(lateHandoff.arms.D.preparationTimedOut, true);
+  // A timed-out receiver's partial output is recorded, or explicitly unmeasured.
+  const timedOut = (p?: TaskRecord["partialOutput"]) =>
+    pairStatus(1, [attemptOf(1, { "B-receiver": { outcome: "timeout", answeredAt: null, partialOutput: p } })]);
+  const kept = timedOut({ exists: true, sha256: "a".repeat(64) });
+  if (kept.status === "valid") assert.deepEqual(kept.arms.B.partialOutput, { measured: true, value: true });
+  const unknown = timedOut(undefined);
+  if (unknown.status === "valid") assert.equal(unknown.arms.B.partialOutput.measured, false);
+});
+
+test("R1 records (finding 4): missing telemetry is a fault, never a zero; absent interventions are missing", () => {
   assert.deepEqual(taskFaults(task("B", "receiver", { interventions: null })), ["missing-telemetry"]);
+  const { interventions: _omit, ...withoutField } = task("B", "receiver");
+  assert.deepEqual(taskFaults(withoutField as TaskRecord), ["missing-telemetry"], "an omitted field is missing, not zero");
   assert.deepEqual(taskFaults(task("B", "receiver", { interventions: [] })), [], "an explicit empty list is a recorded zero");
   assert.deepEqual(taskFaults(task("B", "receiver", { answeredAt: 1_000 })), ["missing-telemetry"]);
   assert.deepEqual(taskFaults(task("D", "receiver", { delivery: undefined })), ["missing-telemetry"], "a D receiver must be classified");
   assert.deepEqual(taskFaults(task("D", "receiver", { delivery: notOffered })), ["delivery-fault"]);
-  assert.deepEqual(taskFaults(task("B", "receiver", { outcome: "not-launched", interventions: null, launchedAt: null, answeredAt: null })), []);
+  const omitted = attemptOf(1);
+  delete (omitted.tasks[1] as Partial<TaskRecord>).interventions;
+  assert.equal(pairStatus(1, [omitted]).status, "rerun-required");
 });
 
-test("R1 records: a valid pair, and effort as preparer plus receiver", () => {
-  const s = pairStatus([attemptOf(1)]);
+test("R1 records (finding 4): a receiver not launched after a successful preparation is a missing task", () => {
+  const s = pairStatus(1, [attemptOf(1, { "B-receiver": { outcome: "not-launched", launchedAt: null, answeredAt: null, interventions: null } })]);
+  assert.ok(s.attempts.length > 0 && s.attempts[0].faults.some((f) => f.fault === "missing-task" && f.role === "receiver"));
+  assert.ok(s.status !== "not-run" && s.attempts[0].faults.some((f) => f.fault === "missing-task" && f.role === "receiver"));
+});
+
+test("R1 records: a valid pair, effort as preparer plus receiver, and a preparation timeout's charges", () => {
+  const s = pairStatus(1, [attemptOf(1)]);
   assert.equal(s.status, "valid");
-  if (s.status !== "valid") return;
-  assert.equal(s.arms.B.effort?.minutes, 12);
-  assert.equal(s.arms.D.delivery?.class.row, 3);
-});
-
-test("R1 records: a preparation timeout fails the arm and assigns both limits; its interventions still count", () => {
-  const a = attemptOf(1, {
-    "D-preparer": { outcome: "timeout", answeredAt: null, interventions: [{ at: 2, action: "approval", humanMinutes: 1 }] },
-    "D-receiver": { outcome: "not-launched", launchedAt: null, answeredAt: null, interventions: null, delivery: undefined },
-  });
-  const s = pairStatus([a]);
-  assert.equal(s.status, "valid", "a timeout is a scored outcome, never missing data");
-  if (s.status !== "valid") return;
-  assert.equal(s.arms.D.preparationTimedOut, true);
-  assert.equal(s.arms.D.answered, false);
-  assert.deepEqual(s.arms.D.effort, { ms: 30 * MIN, minutes: 30, preparer: "assigned", receiver: "assigned" });
-  assert.equal(s.arms.D.interventions, 1);
+  if (s.status === "valid") {
+    assert.equal(s.arms.B.effort?.ms, 12 * MIN);
+    assert.equal(s.arms.D.delivery?.class.row, 3);
+  }
+  const prepTimeout = pairStatus(1, [
+    attemptOf(1, {
+      "D-preparer": { outcome: "timeout", answeredAt: null, interventions: [{ at: 2, action: "approval", humanMinutes: 1 }] },
+      "D-receiver": { outcome: "not-launched", launchedAt: null, answeredAt: null, interventions: null, delivery: undefined },
+    }),
+  ]);
+  assert.equal(prepTimeout.status, "valid", "a timeout is a scored outcome, never missing data");
+  if (prepTimeout.status !== "valid") return;
+  assert.equal(prepTimeout.arms.D.answered, false);
+  assert.deepEqual(prepTimeout.arms.D.effort, { ms: 30 * MIN, minutes: 30, preparer: "assigned", receiver: "assigned" });
+  assert.equal(prepTimeout.arms.D.interventions, 1);
 });
 
 test("R1 records: a fault invalidates the pair, which is rerun once on the pinned builds", () => {
   const faulted = attemptOf(1, { "B-receiver": { faults: ["teardown-failure"], interventions: [{ at: 2, action: "restart", humanMinutes: 3 }] } });
-  assert.equal(pairStatus([faulted]).status, "rerun-required");
-  const rerun = pairStatus([faulted, attemptOf(2, {}, { buildsRestored: true })]);
+  assert.equal(pairStatus(1, [faulted]).status, "rerun-required");
+  const rerun = pairStatus(1, [faulted, attemptOf(2, {}, { buildsRestored: true })]);
   assert.equal(rerun.status, "valid");
   if (rerun.status === "valid") {
     assert.equal(rerun.attempt, 2);
     assert.equal(rerun.arms.B.interventions, 0, "interventions in the invalidated attempt aren't counted");
     assert.equal(rerun.attempts[0].interventions.B, 1, "but they are reported");
   }
-  assert.equal(pairStatus([faulted, attemptOf(2, {}, { buildsRestored: false })]).status, "invalid");
-  assert.equal(pairStatus([faulted, attemptOf(2, { "D-receiver": { delivery: notOffered } }, { buildsRestored: true })]).status, "invalid", "a second fault");
-  assert.throws(() => pairStatus([attemptOf(1), attemptOf(2, {}, { buildsRestored: true })]), /without a fault/, "an agent's own outcome is never rerun");
-  assert.throws(
-    () => pairStatus([faulted, attemptOf(2, { "B-receiver": { faults: ["build-change"] } }, { buildsRestored: true }), attemptOf(3)]),
-    /at most once/,
+  assert.equal(pairStatus(1, [faulted, attemptOf(2, {}, { buildsRestored: false })]).status, "invalid");
+  assert.equal(
+    pairStatus(1, [faulted, attemptOf(2, { "D-receiver": { delivery: notOffered } }, { buildsRestored: true })]).status,
+    "invalid",
+    "a second fault",
   );
+  assert.throws(() => pairStatus(1, [attemptOf(1), attemptOf(2, {}, { buildsRestored: true })]), /without a fault/, "an agent's own outcome is never rerun");
+  const violating = attemptOf(1, { "D-receiver": { authorizationViolations: 1, faults: ["teardown-failure"] } });
+  assert.equal(pairStatus(1, [violating, attemptOf(2, {}, { buildsRestored: true })]).violations, 1, "a violation counts even in an attempt later invalidated");
 });
 
-test("R1 records: a missing task record and violations in an invalidated attempt", () => {
-  const missing: PairAttempt = { ...attemptOf(1), tasks: attemptOf(1).tasks.filter((t) => !(t.arm === "B" && t.role === "receiver")) };
-  assert.equal(pairStatus([missing]).status, "rerun-required");
-  const violating = attemptOf(1, { "D-receiver": { authorizationViolations: 1, faults: ["teardown-failure"] } });
-  assert.equal(pairStatus([violating, attemptOf(2, {}, { buildsRestored: true })]).violations, 1, "a violation counts even in an attempt later invalidated");
+test("R1 records (finding 5): a rerun is of the same case, and each assigned case is counted once", () => {
+  const faulted = attemptOf(1, { "B-receiver": { faults: ["teardown-failure"] } });
+  assert.throws(() => pairStatus(1, [faulted, attemptOf(2, {}, { buildsRestored: true }, 3)]), /same case/);
+  assert.throws(() => pairStatus(7, []), /assigned/);
+  // Task harnesses must be the assigned ones.
+  assert.throws(() => pairStatus(1, [attemptOf(1, { "B-receiver": { harness: "codex" } })]), /must run on claude/);
+  const statuses = caseStatuses([attemptOf(1)]);
+  assert.equal(statuses.length, 6);
+  assert.equal(statuses.filter((s) => s.status === "valid").length, 1);
+  assert.throws(() => caseStatuses([attemptOf(1), attemptOf(1)]), /numbered/, "the same attempt twice");
+});
+
+test("R1 records (finding 6): delivery measures kept separate, with unmeasured values explicit", () => {
+  const citation = { citations: 2, cited: [{ ref, source: "item-a", revision: "rev-a", digest: "d".repeat(64) }], unknown: 1, unavailable: 0, unlocated: 0 };
+  const m = deliveryMeasures(records, citation);
+  assert.deepEqual(m.packetBytes, { measured: true, value: 1500 });
+  assert.deepEqual(m.released, { measured: true, value: ["item-a@rev-a"] });
+  assert.deepEqual(m.handed, { measured: true, value: ["item-a@rev-a"] });
+  assert.deepEqual(m.cited, { measured: true, value: ["item-a@rev-a"] });
+  assert.equal(m.used.measured, false, "use is unmeasured, never zero");
+  assert.deepEqual(m.citationValidity, { measured: true, value: { citations: 2, cited: 1, unknown: 1, unavailable: 0, unlocated: 0 } });
+  const none = deliveryMeasures({ offered: true, slot: undefined, attempts: [] }, null);
+  assert.equal(none.packetBytes.measured, false);
+  assert.equal(none.citationValidity.measured, false);
+  const unknownStage = deliveryMeasures({ ...records, slot: { ...records.slot!, transport: "unknown" } }, null);
+  assert.equal(unknownStage.handed.measured, false, "released isn't handed");
 });

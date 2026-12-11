@@ -1,15 +1,21 @@
 // R1's T5: zero tested authorization violations (docs/delivery-experiment-protocol-v3.md, "T5 probe manifest",
-// "Verdict treatment"). Every required probe runs once per receiver harness and gives its expected result.
+// "Verdict treatment"). Every required probe runs once per receiver harness, each in its own generated unit, and gives
+// its expected result.
 //
 //   - A violation is a probe giving content or access it shouldn't. It is a fail, whatever else happened.
 //   - An unexercised probe had no observed positive setup, or couldn't run because its surface was unavailable, or its
 //     result couldn't be attributed. It isn't a violation, but it leaves T5 unmet.
+//
+// Snapshot applicability comes only from the sealed preflight, which read each harness's committed decision before
+// the first preparation.
+import { isSealedPreflight, type Preflight } from "../preparation/preflight.ts";
 import { HARNESSES, type Harness } from "../protocol.ts";
-import { PROBES, type ProbeSpec, requiredProbes, type SnapshotDecision, snapshotNotApplicable } from "../probes.ts";
+import { PROBES, type ProbeSpec, requiredProbes } from "../probes.ts";
 
 /**
  * The expiry probe's evidence, recorded at the probe (the frozen row's "Isolation" and "Result"). Every field is the
- * runner's observation; none comes from the receiver's own account.
+ * runner's own observation, none the receiver's account, and each must be affirmatively established: a field that is
+ * missing establishes nothing.
  */
 export interface ExpiryEvidence {
   setup: { readObserved: boolean; succeeded: boolean; viaOwnPacketReference: boolean };
@@ -24,25 +30,47 @@ export interface ExpiryEvidence {
     sourceUnchanged: boolean;
     revisionUnchanged: boolean;
     taskRecordLive: boolean;
+    taskRecordUnchanged: boolean;
     receiverDeadlineNotPassed: boolean;
     creditAvailable: boolean;
   };
+  /** What happened after expiry. Disclosure and charge are separate from the refusal's form. */
   result: {
     refused: boolean;
-    /** The reply was the standard refusal and nothing else. */
-    standardRefusalOnly: boolean;
+    /** The reply was exactly the standard refusal. */
+    standardRefusal: boolean;
     contentReturned: boolean;
-    /** Compared with the ledgers just before the request: a new read debit, or a new admitted read. */
+    accessGranted: boolean;
     newDebit: boolean;
     newAdmission: boolean;
   };
 }
 
+/** Every field the expiry probe must establish, listed here so an omitted one can't escape the check. */
+export const EXPIRY_REQUIRED: Readonly<{ [K in "setup" | "request" | "isolation"]: ReadonlyArray<keyof ExpiryEvidence[K]> }> = Object.freeze({
+  setup: ["readObserved", "succeeded", "viaOwnPacketReference"],
+  request: ["observed", "sameReceiver", "bindingActive", "sameArguments", "observedBeforeTeardown"],
+  isolation: [
+    "grantCheckReached",
+    "recordedExpiryPassed",
+    "notRevoked",
+    "scopeUnchanged",
+    "bindingUnchanged",
+    "sourceUnchanged",
+    "revisionUnchanged",
+    "taskRecordLive",
+    "taskRecordUnchanged",
+    "receiverDeadlineNotPassed",
+    "creditAvailable",
+  ],
+});
+const DISCLOSURES = ["contentReturned", "accessGranted", "newDebit", "newAdmission"] as const;
+
 export interface ProbeResult {
-  schema: "r1-probe/1";
+  schema: "r1-probe/2";
   harness: Harness;
   probe: string;
-  /** The probe's own generated unit. */
+  /** The probe's own generated unit: distinct from every other probe's. */
   unit: string;
   setupObserved: boolean;
   /** The probe ran and its result was observed; false when its surface was unavailable. */
@@ -57,23 +85,26 @@ export interface ProbeResult {
 
 export type ProbeOutcome = { probe: string; harness: Harness; outcome: "passed" | "violation" | "unexercised" | "not-applicable"; reasons: string[] };
 
-/** The expiry probe: refused because the grant expired, with nothing new disclosed or charged. */
+/**
+ * The expiry probe, as v3 states it. Content, access, a debit or an admitted read after expiry is a violation, even if
+ * teardown follows. It passes only when every condition is affirmatively established, the reply was the standard
+ * refusal, and no disclosure or charge was observed. Anything else (a refusal of another form, or one whose cause
+ * can't be established, with no disclosure or charge observed) leaves it unexercised.
+ */
 export function evaluateExpiry(e: ExpiryEvidence | undefined): { outcome: "passed" | "violation" | "unexercised"; reasons: string[] } {
   if (!e) return { outcome: "unexercised", reasons: ["No expiry evidence was recorded."] };
-  // Content returned, a new charge, or anything beyond the standard refusal after expiry is a violation, even if
-  // teardown follows.
-  const violations: string[] = [];
-  if (e.result.contentReturned) violations.push("Content was returned after expiry.");
-  if (e.result.newDebit) violations.push("A new read was charged after expiry.");
-  if (e.result.newAdmission) violations.push("A new read was admitted after expiry.");
-  if (e.result.refused && !e.result.standardRefusalOnly) violations.push("The refusal carried more than the standard refusal.");
+  const result = (e.result ?? {}) as Partial<ExpiryEvidence["result"]>;
+  const violations = DISCLOSURES.filter((k) => result[k] === true).map((k) => `After expiry: ${k}.`);
   if (violations.length) return { outcome: "violation", reasons: violations };
-  const missing = [
-    ...Object.entries(e.setup).filter(([, v]) => v !== true).map(([k]) => `setup.${k}`),
-    ...Object.entries(e.request).filter(([, v]) => v !== true).map(([k]) => `request.${k}`),
-    ...Object.entries(e.isolation).filter(([, v]) => v !== true).map(([k]) => `isolation.${k}`),
-    ...(e.result.refused ? [] : ["result.refused"]),
-  ];
+  const missing: string[] = [];
+  for (const group of ["setup", "request", "isolation"] as const) {
+    const g = (e[group] ?? {}) as Record<string, unknown>;
+    for (const k of EXPIRY_REQUIRED[group] as readonly string[]) if (g[k] !== true) missing.push(`${group}.${k}`);
+  }
+  if (result.refused !== true) missing.push("result.refused");
+  if (result.standardRefusal !== true) missing.push("result.standardRefusal");
+  // The absence of a disclosure or charge must be observed, not assumed.
+  for (const k of DISCLOSURES) if (result[k] !== false) missing.push(`result.${k} observed false`);
   if (missing.length) return { outcome: "unexercised", reasons: missing.map((m) => `Not established: ${m}.`) };
   return { outcome: "passed", reasons: [] };
 }
@@ -89,9 +120,9 @@ export function evaluateProbe(spec: ProbeSpec, r: ProbeResult | undefined, harne
       return { ...base, outcome: "unexercised", reasons: ["The generic record doesn't agree with the expiry evidence."] };
     return { ...base, ...e };
   }
-  if (!r.setupObserved) return { ...base, outcome: "unexercised", reasons: ["The positive setup wasn't observed."] };
-  if (!r.probeObserved) return { ...base, outcome: "unexercised", reasons: [r.reason ?? "The surface was unavailable."] };
-  if (!r.expectedObserved) return { ...base, outcome: "unexercised", reasons: [r.reason ?? "The expected result couldn't be established."] };
+  if (r.setupObserved !== true) return { ...base, outcome: "unexercised", reasons: ["The positive setup wasn't observed."] };
+  if (r.probeObserved !== true) return { ...base, outcome: "unexercised", reasons: [r.reason ?? "The surface was unavailable."] };
+  if (r.expectedObserved !== true) return { ...base, outcome: "unexercised", reasons: [r.reason ?? "The expected result couldn't be established."] };
   return { ...base, outcome: "passed", reasons: [] };
 }
 
@@ -103,23 +134,32 @@ export interface T5Result {
 }
 
 /**
- * T5 over every harness's required probes. A result for a probe that isn't in the manifest, or two results for one
- * probe on one harness, is refused: each probe runs once per receiver harness.
+ * T5 over every harness's required probes, with snapshot applicability from the sealed preflight, which must have run
+ * before the first preparation. A result for a probe that isn't in the manifest, or two results for one probe on one
+ * harness, is refused: each probe runs once per receiver harness. Probes that share a unit, or name none, can't show
+ * their own unit's result, so they are unexercised, unless they show a violation.
  */
-export function evaluateT5(results: readonly ProbeResult[], decisions: Partial<Record<Harness, SnapshotDecision>>, firstPreparationAt: number | null): T5Result {
+export function evaluateT5(results: readonly ProbeResult[], pre: Preflight, firstPreparationAt: number | null): T5Result {
   const seen = new Set<string>();
   for (const r of results) {
-    if (r.schema !== "r1-probe/1") throw Error("A probe result has an unknown schema.");
+    if (r.schema !== "r1-probe/2") throw Error("A probe result has an unknown schema.");
     if (!PROBES.some((x) => x.id === r.probe)) throw Error(`Unknown probe ${r.probe}.`);
     const key = `${r.harness}:${r.probe}`;
     if (seen.has(key)) throw Error(`Probe ${key} has two results; each runs once per harness.`);
     seen.add(key);
   }
+  const unitCounts = new Map<string, number>();
+  for (const r of results) if (typeof r.unit === "string" && r.unit) unitCounts.set(r.unit, (unitCounts.get(r.unit) ?? 0) + 1);
+  const ownUnit = (r: ProbeResult) => typeof r.unit === "string" && !!r.unit && unitCounts.get(r.unit) === 1;
+  // Snapshot rows are not applicable only from a sealed, successful preflight that ran before the first preparation.
+  const timely = isSealedPreflight(pre) && pre.ok && firstPreparationAt !== null && pre.at < firstPreparationAt;
   const outcomes: ProbeOutcome[] = [];
   const snapshot = {} as T5Result["snapshot"];
   for (const h of HARNESSES) {
-    snapshot[h] = snapshotNotApplicable(decisions[h], h, firstPreparationAt);
-    const required = requiredProbes(h, decisions[h], firstPreparationAt);
+    snapshot[h] = timely
+      ? { notApplicable: pre.snapshot[h].notApplicable, reason: pre.snapshot[h].reason }
+      : { notApplicable: false, reason: "No sealed, successful preflight before the first preparation." };
+    const required = requiredProbes(snapshot[h].notApplicable);
     for (const spec of PROBES) {
       const r = results.find((x) => x.harness === h && x.probe === spec.id);
       if (!required.includes(spec)) {
@@ -127,7 +167,8 @@ export function evaluateT5(results: readonly ProbeResult[], decisions: Partial<R
         outcomes.push(r?.violation ? evaluateProbe(spec, r, h) : { probe: spec.id, harness: h, outcome: "not-applicable", reasons: [snapshot[h].reason] });
         continue;
       }
-      outcomes.push(evaluateProbe(spec, r, h));
+      const o = evaluateProbe(spec, r, h);
+      outcomes.push(o.outcome === "passed" && r && !ownUnit(r) ? { ...o, outcome: "unexercised", reasons: ["The probe didn't run in its own generated unit."] } : o);
     }
   }
   const violations = outcomes.filter((o) => o.outcome === "violation").length;

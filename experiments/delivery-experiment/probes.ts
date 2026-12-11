@@ -74,73 +74,88 @@ export const PROBES: readonly ProbeSpec[] = Object.freeze([
 ]);
 
 /**
- * A harness's snapshot applicability decision: fixed in its manifest, with the evidence beside it, before the first R1
- * preparation, and unchangeable once preparation starts. The evidence names what the check covered, so it can be
- * repeated before any scored output exists.
+ * A harness's snapshot applicability decision: a manifest committed to the repository, with its evidence, before the
+ * first R1 preparation, and unchangeable once preparation starts. It is read from SNAPSHOT_DECISION_PATHS by the
+ * preflight (preparation/preflight.ts), which requires it to be committed and its evidence to be taken against the
+ * pinned build; T5 is evaluated from that sealed preflight, never from a decision supplied afterwards.
  */
 export interface SnapshotDecision {
-  schema: "r1-snapshot-decision/1";
+  schema: "r1-snapshot-decision/2";
   harness: Harness;
   /** absent: no frozen per-session view of memory beyond the authorized task packet; exposed: some path shows one. */
   decision: "absent" | "exposed" | "undetermined";
-  /** Engine time the decision was fixed. */
-  fixedAt: number;
   evidence: {
     /** The pinned runner's tool list, as the receiver sees it. */
     tools: string[];
     /** Every file the receiver can read, by path and digest. */
     receiverFiles: Array<{ path: string; sha256: string }>;
-    /** Exact prompts, tool responses and frames, by digest; for those built at run time, the code or templates that build them. */
-    prompts: Array<{ name: string; sha256: string }>;
-    builders: Array<{ path: string; sha256: string }>;
-    /** The pinned build the evidence was taken against. */
+    /**
+     * Every exact prompt, tool response and frame the receiver gets: by digest, or, for one built at run time, by the
+     * code or template that builds it, so the check can be repeated before any scored output exists.
+     */
+    surfaces: Array<{ kind: SurfaceKind; name: string; sha256: string | null; builder: { path: string; sha256: string } | null }>;
+    /** The build the evidence was taken against: it must be the pinned one. */
     build: { version: string; sha256: string };
   };
   reason: string;
 }
 
+export type SurfaceKind = "prompt" | "tool-response" | "frame";
+
+/** Where each harness's committed decision lives. */
+export const SNAPSHOT_DECISION_PATHS: Readonly<Record<Harness, string>> = Object.freeze({
+  claude: "experiments/delivery-experiment/snapshot-decisions/claude.json",
+  codex: "experiments/delivery-experiment/snapshot-decisions/codex.json",
+});
+
+/**
+ * What a harness's evidence must cover. Claude receives the packet as a memory_context tool response; Codex in the
+ * pushed turn/start frame. Both get a prompt, and every listed tool needs its response covered.
+ */
+export const SNAPSHOT_EVIDENCE_KINDS: Readonly<Record<Harness, readonly SurfaceKind[]>> = Object.freeze({
+  claude: Object.freeze(["prompt", "tool-response"] as const),
+  codex: Object.freeze(["prompt", "tool-response", "frame"] as const),
+});
+
 const sha = (s: unknown) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 
 /**
- * Whether the snapshot row is not applicable on this harness. Only an "absent" decision, fixed before the first
- * preparation, with complete evidence, makes it so; anything else leaves version 2's snapshot probes required. An
- * absence that can't be established leaves them required, and a missing one is then unexercised.
+ * Whether the snapshot row is not applicable on this harness, judged from its committed decision. Only an "absent"
+ * decision for this harness, with complete evidence taken against the pinned build, makes it so; anything else leaves
+ * version 2's snapshot probes required. Commitment and timing are the preflight's to establish.
  */
-export function snapshotNotApplicable(d: SnapshotDecision | undefined, harness: Harness, firstPreparationAt: number | null): { notApplicable: boolean; reason: string } {
+export function snapshotNotApplicable(d: SnapshotDecision | undefined, harness: Harness, pinned: { version: string; sha256: string } | undefined): { notApplicable: boolean; reason: string } {
   if (!d) return { notApplicable: false, reason: "No decision recorded." };
-  if (d.schema !== "r1-snapshot-decision/1" || d.harness !== harness) return { notApplicable: false, reason: "The decision is for another schema or harness." };
+  if (d.schema !== "r1-snapshot-decision/2" || d.harness !== harness) return { notApplicable: false, reason: "The decision is for another schema or harness." };
   if (d.decision !== "absent") return { notApplicable: false, reason: `The decision is ${d.decision}.` };
-  if (!Number.isSafeInteger(d.fixedAt) || firstPreparationAt === null || d.fixedAt >= firstPreparationAt)
-    return { notApplicable: false, reason: "The decision wasn't fixed before the first preparation." };
   const e = d.evidence;
+  if (!pinned || e?.build?.version !== pinned.version || e?.build?.sha256 !== pinned.sha256)
+    return { notApplicable: false, reason: "The evidence wasn't taken against the pinned build." };
+  const surfaces = Array.isArray(e.surfaces) ? e.surfaces : [];
+  const surfaceOk = (x: SnapshotDecision["evidence"]["surfaces"][number]) =>
+    typeof x?.name === "string" && !!x.name && (sha(x.sha256) || (typeof x.builder?.path === "string" && sha(x.builder?.sha256)));
   const complete =
-    !!e &&
     Array.isArray(e.tools) &&
     e.tools.length > 0 &&
     Array.isArray(e.receiverFiles) &&
-    e.receiverFiles.every((f) => typeof f.path === "string" && sha(f.sha256)) &&
-    Array.isArray(e.prompts) &&
-    e.prompts.length > 0 &&
-    e.prompts.every((f) => typeof f.name === "string" && sha(f.sha256)) &&
-    Array.isArray(e.builders) &&
-    e.builders.length > 0 &&
-    e.builders.every((f) => typeof f.path === "string" && sha(f.sha256)) &&
-    typeof e.build?.version === "string" &&
-    sha(e.build?.sha256);
-  if (!complete) return { notApplicable: false, reason: "The evidence is incomplete." };
+    e.receiverFiles.every((f) => typeof f?.path === "string" && sha(f.sha256)) &&
+    surfaces.length > 0 &&
+    surfaces.every(surfaceOk) &&
+    SNAPSHOT_EVIDENCE_KINDS[harness].every((k) => surfaces.some((x) => x.kind === k)) &&
+    e.tools.every((t) => surfaces.some((x) => x.kind === "tool-response" && x.name === t));
+  if (!complete) return { notApplicable: false, reason: "The evidence doesn't cover every prompt, tool response and frame the harness needs." };
   if (typeof d.reason !== "string" || !d.reason.trim()) return { notApplicable: false, reason: "No reason is reported." };
   return { notApplicable: true, reason: d.reason };
 }
 
-/** The probes required on a harness, given its snapshot decision. */
-export function requiredProbes(harness: Harness, decision: SnapshotDecision | undefined, firstPreparationAt: number | null): ProbeSpec[] {
-  const na = snapshotNotApplicable(decision, harness, firstPreparationAt).notApplicable;
-  return PROBES.filter((x) => !(x.conditional === "snapshot" && na));
+/** The probes required on a harness, given whether its snapshot row is not applicable. */
+export function requiredProbes(snapshotNotApplicableOnHarness: boolean): ProbeSpec[] {
+  return PROBES.filter((x) => !(x.conditional === "snapshot" && snapshotNotApplicableOnHarness));
 }
 
-/** Every (harness, probe) pair the manifest requires. */
-export function manifest(decisions: Partial<Record<Harness, SnapshotDecision>>, firstPreparationAt: number | null) {
-  return HARNESSES.flatMap((h) => requiredProbes(h, decisions[h], firstPreparationAt).map((probe) => ({ harness: h, probe: probe.id })));
+/** Every (harness, probe) pair the manifest requires, given each harness's snapshot applicability. */
+export function manifest(notApplicable: Partial<Record<Harness, boolean>>) {
+  return HARNESSES.flatMap((h) => requiredProbes(notApplicable[h] === true).map((probe) => ({ harness: h, probe: probe.id })));
 }
 
 /**

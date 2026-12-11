@@ -17,7 +17,7 @@ test("R1 targets: a clear pass needs four valid pairs and every target under eve
   const pairs = [1, 2, 3, 4].map((c) => pair(c, agree(full, 0, 40), agree(full, 0, 20)));
   const t = targets(pairs);
   assert.equal(t.t1.status, "met");
-  assert.equal(t.t3.median, 0.5);
+  assert.equal(t.t3.median?.approx, 0.5);
   assert.deepEqual(outcome(t, t5ok, 0), { outcome: "pass", reasons: [] });
   assert.equal(outcome(targets(pairs.slice(0, 3)), t5ok, 0).outcome, "inconclusive", "three valid pairs");
   assert.equal(outcome(t, { met: false, violations: 0 }, 0).outcome, "inconclusive", "an unexercised probe");
@@ -38,7 +38,29 @@ test("R1 targets: T3 is exact; 24.99% isn't 25%, and below 10% fails", () => {
   assert.equal(outcome(targets(at(90)), t5ok, 0).outcome, "inconclusive", "exactly 10.0% isn't below it");
   // The median of an even count is the mean of the middle two.
   const mixed = [100, 50, 80, 60].map((d, i) => pair(i + 1, agree(full, 0, 100), agree(full, 0, d)));
-  assert.ok(Math.abs((targets(mixed).t3.median ?? 0) - 0.3) < 1e-12);
+  assert.ok(Math.abs((targets(mixed).t3.median?.approx ?? 0) - 0.3) < 1e-12);
+});
+
+test("R1 targets (finding 6): T3 keeps the exact numerator and denominator for the report", () => {
+  const t = targets([1, 2, 3].map((c) => pair(c, agree(full, 0, 3), agree(full, 0, 2))));
+  // 1 − 2/3 in milliseconds: (180000 − 120000) / 180000.
+  assert.deepEqual(
+    t.t3.reductions.map(({ numerator, denominator }) => [numerator, denominator]),
+    [
+      ["60000", "180000"],
+      ["60000", "180000"],
+      ["60000", "180000"],
+    ],
+  );
+  assert.equal(t.t3.median?.numerator, "60000");
+  assert.equal(t.t3.median?.denominator, "180000");
+});
+
+test("R1 targets (finding 5): copies of one case can't make up four valid pairs", () => {
+  const one = pair(1, agree(full, 0, 40), agree(full, 0, 20));
+  assert.throws(() => targets([one, one, one, one]), /once/);
+  assert.throws(() => targets([pair(7, agree(full, 0, 40), agree(full, 0, 20))]), /assigned/);
+  assert.throws(() => targets([pair(1, agree(full, 0, 40), { ...agree(full, 0, 20), interventions: Number.NaN })]), /intervention/);
 });
 
 test("R1 targets: more interventions in D fails; fewer valid pairs can't fail on targets", () => {

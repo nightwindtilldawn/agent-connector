@@ -5,39 +5,55 @@ import { maskAnswer, scorerFile, shuffle } from "../experiments/delivery-experim
 const ref1 = "ctx-abcdefghijklmnopqrstuvwxyz.1";
 const ref2 = "ctx-abcdefghijklmnopqrstuvwxyz.2";
 const entries = [{ ref: ref1, source: "docs/a.md", revision: "rev-7", digest: "e".repeat(64) }];
-const seed = "0".repeat(63) + "1";
+const seed = `${"0".repeat(63)}1`;
 
-test("R1 masking: the three citation forms, and nothing else changes", () => {
+test("R1 masking: citations take one common form, and a quote stays word for word (reading 2)", () => {
   const input = [
     `The cap is 3 [${ref1} "cap is 3"].`,
     `It was raised in [docs/b.md@abc123].`,
-    `See [notes/2026-12-10.md] and [docs/c.md@?] and [docs/d.md@].`,
+    `See [docs/c.md@?] and [docs/d.md@] and [docs/e.md@r2 "a quoted line"].`,
     `Unknown packet entry [${ref2}].`,
-    `- [x] done; [ ] open; a [link](https://example.com); [plain words here].`,
   ].join("\n");
   const m = maskAnswer(input, entries);
   assert.equal(
     m.output,
     [
-      `The cap is 3 [docs/a.md@rev-7].`,
+      `The cap is 3 [docs/a.md@rev-7 "cap is 3"].`,
       `It was raised in [docs/b.md@abc123].`,
-      `See [notes/2026-12-10.md@?] and [docs/c.md@?] and [docs/d.md@?].`,
+      `See [docs/c.md@?] and [docs/d.md@?] and [docs/e.md@r2 "a quoted line"].`,
       `Unknown packet entry [${ref2}@?].`,
-      `- [x] done; [ ] open; a [link](https://example.com); [plain words here].`,
     ].join("\n"),
   );
   assert.equal(m.input, input, "the input is kept");
   assert.deepEqual(
     m.rewrites.map((r) => r.kind),
-    ["packet", "named", "other", "other", "other", "other"],
+    ["packet", "named", "other", "other", "named", "other"],
   );
-  // Outside the citations, every character is the receiver's, in order.
+  // Outside the citations' reference tokens, every character is the receiver's, in order.
   let rebuilt = m.output;
   for (const r of [...m.rewrites].reverse()) {
     const at = rebuilt.lastIndexOf(r.to);
     rebuilt = rebuilt.slice(0, at) + r.from + rebuilt.slice(at + r.to.length);
   }
   assert.equal(rebuilt, input);
+});
+
+test("R1 masking (finding 9): brackets that aren't citations are never changed", () => {
+  const text = [
+    "values[1.5] and arr[i@x] and x[1]@y and map[docs/a.md@r]",
+    "- [x] done; [ ] open; a [link@site](https://example.com); [plain words here]; [docs/a.md]; [notes/2026.md]",
+  ].join("\n");
+  const m = maskAnswer(text, entries);
+  assert.equal(m.output, text);
+  assert.deepEqual(m.rewrites, []);
+});
+
+test("R1 masking (finding 9): every packet citation the engine recognizes is masked, including long multi-line quotes", () => {
+  const quote = `${"word ".repeat(120)}\nand a second line`;
+  const text = `Before x[${ref1} "${quote}"] after.`;
+  const m = maskAnswer(text, entries);
+  assert.equal(m.output, `Before x[docs/a.md@rev-7 "${quote}"] after.`);
+  assert.equal(m.rewrites.length, 1);
 });
 
 test("R1 masking: a packet reference maps only through the delivery record, never inferred", () => {

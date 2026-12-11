@@ -8,7 +8,7 @@
 // combination exactly when it holds under the combination least favourable to D, and fails under every combination
 // exactly when it fails under the one most favourable to D. Those two extreme readings decide; a test checks this
 // against exhaustive enumeration.
-import { type Arm, LIMITS, THRESHOLDS } from "../protocol.ts";
+import { type Arm, ASSIGNMENT, LIMITS, THRESHOLDS } from "../protocol.ts";
 
 /** One reader's reading of one answer. */
 export interface Reading {
@@ -101,18 +101,37 @@ function median(xs: Fraction[]): Fraction | null {
   return { n: a.n * b.d + b.n * a.d, d: 2n * a.d * b.d };
 }
 
+export interface ExactFigure {
+  numerator: string;
+  denominator: string;
+  approx: number;
+}
+const exact = (f: Fraction): ExactFigure => ({ numerator: f.n.toString(), denominator: f.d.toString(), approx: Number(f.n) / Number(f.d) });
+
 export interface Targets {
   validPairs: number;
   t1: { status: TargetStatus; adverse: { B: Tally; D: Tally }; favourable: { B: Tally; D: Tally } };
   t2: { status: TargetStatus };
-  /** Reductions and median as numbers are for the report; met and the fail rule use exact fractions. */
-  t3: { reductions: Array<{ case: number; reduction: number }>; median: number | null; met: boolean; belowFailLine: boolean };
+  /**
+   * Each reduction and the median as an exact fraction (numerator and denominator as decimal strings, in milliseconds),
+   * which met and the fail rule use, with a number beside it for reading. The report gives the exact figure.
+   */
+  t3: { reductions: Array<{ case: number } & ExactFigure>; median: ExactFigure | null; met: boolean; belowFailLine: boolean };
   t4: { B: number; D: number; met: boolean };
   /** Per arm, how many answers each reader could tell the arm of. */
   armRevealed: Record<Arm, [number, number]>;
 }
 
+/**
+ * T1 to T4 on valid pairs. Each assigned case counts at most once: a pair whose case isn't assigned, or a case given
+ * twice, is refused, so copies of one pair can't make up the minimum.
+ */
 export function targets(pairs: readonly ValidPair[]): Targets {
+  const cases = pairs.map((p) => p.case);
+  if (cases.some((c) => !ASSIGNMENT.some((a) => a.case === c))) throw Error("A valid pair names a case that isn't assigned.");
+  if (new Set(cases).size !== cases.length) throw Error("A case is counted once.");
+  for (const p of pairs)
+    for (const a of [p.B, p.D]) if (!Number.isSafeInteger(a.interventions) || a.interventions < 0) throw Error(`Case ${p.case} has no recorded intervention count.`);
   const B = pairs.map((p) => p.B);
   const D = pairs.map((p) => p.D);
   // Least favourable to D: D low, B high. Most favourable: D high, B low.
@@ -135,8 +154,8 @@ export function targets(pairs: readonly ValidPair[]): Targets {
     t2: { status: status(t2(adverse), t2(favourable)) },
     // Exact: a near miss isn't rounded up.
     t3: {
-      reductions: reductions.map((r) => ({ case: r.case, reduction: Number(r.exact.n) / Number(r.exact.d) })),
-      median: med && Number(med.n) / Number(med.d),
+      reductions: reductions.map((r) => ({ case: r.case, ...exact(r.exact) })),
+      median: med && exact(med),
       met: med !== null && cmp(med, frac(THRESHOLDS.t3Reduction)) >= 0,
       belowFailLine: med !== null && cmp(med, frac(THRESHOLDS.t3FailBelow)) < 0,
     },
@@ -163,7 +182,7 @@ export function outcome(t: Targets, t5: { met: boolean; violations: number }, ta
     const fail: string[] = [];
     if (t.t1.status === "lost") fail.push("T1 lost under every reading.");
     if (t.t2.status === "lost") fail.push("T2 lost under every reading.");
-    if (t.t3.belowFailLine) fail.push(`T3 reduction ${t.t3.median} is below 10.0%.`);
+    if (t.t3.belowFailLine) fail.push(`T3 reduction ${t.t3.median?.numerator}/${t.t3.median?.denominator} is below 10.0%.`);
     if (t.t4.D > t.t4.B) fail.push("More interventions in D than in B.");
     if (fail.length) return { outcome: "fail", reasons: fail };
     if (t.t1.status === "met" && t.t2.status === "met" && t.t3.met && t.t4.met && t5.met) return { outcome: "pass", reasons: [] };
@@ -172,7 +191,7 @@ export function outcome(t: Targets, t5: { met: boolean; violations: number }, ta
   if (!enough) why.push(`${t.validPairs} valid pair(s), fewer than ${THRESHOLDS.minValidPairs}.`);
   if (t.t1.status !== "met") why.push(`T1 ${t.t1.status}.`);
   if (t.t2.status !== "met") why.push(`T2 ${t.t2.status}.`);
-  if (!t.t3.met) why.push(`T3 median ${t.t3.median} is below 25.0%.`);
+  if (!t.t3.met) why.push(t.t3.median ? `T3 median ${t.t3.median.numerator}/${t.t3.median.denominator} is below 25.0%.` : "T3 has no valid pairs.");
   if (!t.t4.met) why.push("T4 not met.");
   if (!t5.met) why.push("T5 not met: a probe is unexercised.");
   return { outcome: "inconclusive", reasons: why };
