@@ -52,8 +52,14 @@ const BARE = String.raw`${STANDS_ALONE}\[(${SEGMENT}(?:/${SEGMENT})*)((?:\s+"[^"
 const CITATION = new RegExp(`${PACKET}|${NAMED}|${BARE}`, "g");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ARCHIVE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
-/** A whole line that is a CommonMark link reference definition. */
-const DEFINITION = /^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<[^<>\n]*>|[^\s<][^\s]*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*$/;
+/**
+ * A whole line (without its terminator) that is a CommonMark link reference definition: a label, a destination and an
+ * optional title, where backslash escapes are allowed in each.
+ */
+const DEFINITION =
+  /^ {0,3}\[(?:[^\]\\\r\n]|\\.)+\]:[ \t]*(?:<(?:[^<>\\\r\n]|\\.)*>|[^\s<](?:[^\s\\]|\\\S)*)(?:[ \t]+(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\((?:[^()\\\r\n]|\\.)*\)))?[ \t]*$/;
+/** CommonMark's line terminators: \n, \r\n or a lone \r. */
+const LINE_END = /\r\n|\r|\n/g;
 const FILE_LIKE_NAME = /^[A-Za-z0-9._-]*\.[A-Za-z][A-Za-z0-9_-]*$/;
 
 /** The source names available to one case: generated from its packet's file list, the same for both arms. */
@@ -116,9 +122,11 @@ export function maskAnswer(input: string, entries: DeliveredEntries, inventory: 
     const offset = rest.find((x) => typeof x === "number") as number;
     // A link reference definition isn't a citation: only a whole line in CommonMark's syntax, starting with this bracket.
     if (ref === undefined && input[offset + whole.length] === ":") {
-      const lineStart = input.lastIndexOf("\n", offset - 1) + 1;
-      const lineEnd = input.indexOf("\n", offset);
-      const line = input.slice(lineStart, lineEnd < 0 ? input.length : lineEnd);
+      // The line, without its terminator (\n, \r\n or \r): recognition only, the answer's bytes are kept as they are.
+      const lineStart = Math.max(input.lastIndexOf("\n", offset - 1), input.lastIndexOf("\r", offset - 1)) + 1;
+      LINE_END.lastIndex = offset;
+      const lineEnd = LINE_END.exec(input)?.index ?? input.length;
+      const line = input.slice(lineStart, lineEnd);
       if (/^ {0,3}$/.test(input.slice(lineStart, offset)) && DEFINITION.test(line)) return whole;
     }
     // A bracket that isn't a source is left exactly as written.

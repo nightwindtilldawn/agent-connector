@@ -83,7 +83,7 @@ test("R1 masking (review 3, finding 1): UUIDs, case paths, extensionless names a
   assert.equal(maskAnswer("- [docs/a.md] says so", [], inv).output, "- [docs/a.md@?] says so");
   assert.equal(maskAnswer("- [x] done", [], sourceInventory(1, ["x"])).output, "- [x] done");
   // The shared instruction states the syntax; the grammar is version 4; the inventory is mechanical and validated.
-  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/6");
+  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/7");
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@revision\]/);
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@\?\]/);
   assert.throws(() => sourceInventory(1, ["../escape"]));
@@ -171,4 +171,17 @@ test("R1 masking: shuffling is deterministic by its recorded seed, and the reade
     f.coordinator.map((c) => c.id),
     f.readers.map((r) => r.id),
   );
+});
+
+test("R1 masking (review 6): definitions are recognized across line terminators and with escaped title quotes", () => {
+  // The verdict's CRLF reproduction: the definition stays a definition, and the answer's bytes are kept.
+  for (const eol of ["\r\n", "\r", "\n"]) {
+    const answer = `[Read it][docs/a.md]${eol}${eol}[docs/a.md]: /guide${eol}`;
+    assert.equal(maskAnswer(answer, [], inv).output, answer, JSON.stringify(eol));
+  }
+  // Prose after a CRLF is still masked, with the terminator kept.
+  assert.equal(maskAnswer("Intro\r\n[README]: it requires a restart.", [], inv).output, "Intro\r\n[README@?]: it requires a restart.");
+  // Escapes in the title, the destination and the label.
+  for (const line of ['[ref]: /x "say \\"hi\\""', "[ref]: /x 'it\\'s'", "[ref]: /x (a \\) b)", "[ref]: <a\\>b>", "[re\\]f]: /x"])
+    assert.equal(maskAnswer(line, [], inv).output, line, line);
 });

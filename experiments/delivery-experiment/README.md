@@ -97,7 +97,7 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
 
 ### Evaluation
 
-- **`mask.ts`** applies the citation grammar `r1-citations/6`, the same for every case. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
+- **`mask.ts`** applies the citation grammar `r1-citations/7`, the same for every case. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
   - It masks every packet citation the engine's own citation check recognizes, and `[source@revision]` citations that stand on their own.
   - A standalone source without a revision becomes `[source@?]`. The revision is never inferred. A source is one of:
     - a canonical UUID, the form of the engine's source and revision identities;
