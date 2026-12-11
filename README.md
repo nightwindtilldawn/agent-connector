@@ -131,6 +131,12 @@ from xAI's billing endpoint, with the sign-in the CLI keeps (only while that tok
 renews it when it runs). Grok Bot: the weekly quota the app caches. A failed read keeps the
 last numbers and says why. Readings are kept in `quotas.json`.
 
+## Grok Build in Workbench
+
+On Windows, open **Settings → Agents → Grok Build**. Enter the full path to an existing disposable workspace and select **Open Grok Build**. Workbench opens one managed conversation per engine run. Type in its composer to talk to Grok. For agent-to-agent messaging, enable messaging in Settings and use peers in the same Git project or an allowed project direction. Approve the first contact when prompted.
+
+This uses the pinned Grok Build 2.0.15 executable at `%LOCALAPPDATA%\AgentConnector\GrokQualification\bin\2.0.15\grok.exe` and its dedicated signed-in Premium profile. The composer shows the account's readiness. Workbench verifies the wallet by default. When opening the session, you can select **Skip wallet verification for this session** to use the weekly allowance check alone. Grok can draw from prepaid credit if your allowance runs out. An open Grok CLI terminal has its own session identity. See the [setup and live qualification record](experiments/grok-acp/README.md).
+
 ## Grok
 
 Grok CLI sessions are read from `~/.grok/sessions/…/updates.jsonl` (tokens per finished turn, the title

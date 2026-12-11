@@ -16,6 +16,7 @@ const MARKS: Record<string, { src: string; tint?: string }> = {
   codex: { src: chatgpt, tint: "#10a37f" },
   deepseek: { src: deepseek },
   grok: { src: grok, tint: "var(--text)" },
+  "grok-acp": { src: grok, tint: "var(--text)" },
   "grok-bot": { src: grokBot },
   antigravity: { src: antigravity },
 };

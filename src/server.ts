@@ -144,6 +144,7 @@ export interface ServerOptions {
   /** A prebuilt controller for isolated hosts with their own ledger. */
   claudeReadPilot?: ClaudeReadPilot;
   /** The persistent read store takes ownership of its grants only after this engine binds its port. */
+  openGrok?: (workspace: string, skipWalletCheck: boolean) => Promise<string>;
   startClaudeReads?: () => { claudeReadPilot: ClaudeReadPilot; memoryIntegration: NonNullable<AgentApiDeps["memoryIntegration"]> };
   db: Db;
   engine: Engine;
@@ -174,6 +175,7 @@ export function startServer({
   externalShutdown = false,
   claudeReadPilot,
   startClaudeReads,
+  openGrok,
   db,
   engine,
   requests,
@@ -572,6 +574,18 @@ export function startServer({
 
       // --- the user's actions ---
       if (method === "POST") {
+        if (path === "/api/v1/workbench/grok-session") {
+          if (!openGrok) return json(res, 409, { error: "Managed Grok Build requires a Windows engine." });
+          const { workspace, skipWalletCheck } = await readBody(req);
+          if (skipWalletCheck !== undefined && typeof skipWalletCheck !== "boolean")
+            return json(res, 400, { error: "Choose whether to verify the Grok wallet." });
+          if (typeof workspace !== "string" || !/^[a-z]:[\\/]/i.test(workspace)) return json(res, 400, { error: "Enter the full path to a local workspace." });
+          try {
+            return json(res, 200, { key: await openGrok(workspace, skipWalletCheck === true) });
+          } catch (error) {
+            return json(res, 409, { error: (error as Error).message });
+          }
+        }
         const decide = /^\/api\/requests\/([\w-]+)\/decision$/.exec(path);
         if (decide) {
           const body = await readBody(req);

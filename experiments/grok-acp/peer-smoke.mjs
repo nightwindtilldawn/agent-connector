@@ -28,9 +28,12 @@ import { Requests } from "../../src/requests.ts";
 
 const [, , mode, executable] = process.argv;
 assert.ok(
-  process.platform === "win32" && ["--premium", "--discovery", "--codex-route"].includes(mode) && executable,
-  "Pass --premium, --discovery or --codex-route and the qualified Windows executable.",
+  process.platform === "win32" && ["--premium", "--review", "--review-without-wallet-check", "--discovery", "--codex-route"].includes(mode) && executable,
+  "Pass --premium, --review, --review-without-wallet-check, --discovery or --codex-route and the qualified Windows executable.",
 );
+const skipWalletCheck = mode === "--review-without-wallet-check";
+const review = mode === "--review" || skipWalletCheck;
+const expectsReply = review || mode === "--premium";
 const realCodex = mode === "--codex-route";
 const thread = process.env.CODEX_THREAD_ID;
 if (realCodex) assert.ok(thread, "Run from the Codex chat checking its own route.");
@@ -127,14 +130,14 @@ requests.on("change", () =>
       } catch {}
       const input = args?.tool_input;
       const allowed =
-        mode === "--premium" &&
+        expectsReply &&
         typeof parentId === "string" &&
         card.toolName === "agent_connector__send_message" &&
         args?.variant === "MCPTool" &&
         args?.tool_name === card.toolName &&
         Object.keys(args).length === 3 &&
         input?.reply_to === parentId &&
-        input?.text === "PEER_OK" &&
+        (review ? ["APPROVE", "REQUEST_CHANGES"].includes(input?.text) : input?.text === "PEER_OK") &&
         Object.keys(input).length === 2;
       console.log("Native permission", allowed ? "allowed scoped reply" : "declined");
       requests.decide(card.id, { kind: allowed ? "allow" : "deny" });
@@ -145,13 +148,13 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port: server.address().port, pid: process.pid }));
-  host = startManagedGrok({ workspace, executable, dataDir, db, requests, integrations, changed: () => {} });
+  host = startManagedGrok({ workspace, executable, skipWalletCheck, dataDir, db, requests, integrations, changed: () => {} });
   await host.ready;
   const agent = integrations.get("grok-acp"),
     [session] = await agent.sessions.list();
   assert.equal(agent.workbench.list(1, session.sessionId)[0].state, "idle");
   const gate = await host.checkPremium();
-  console.log("Premium-only turn preflight", gate ?? "allowed");
+  console.log(skipWalletCheck ? "Weekly allowance preflight" : "Weekly allowance and wallet preflight", gate ?? "allowed");
   const discoveryDeadline = Date.now() + 12000;
   while (discoveries < 2 && Date.now() < discoveryDeadline) await wait(100);
   assert.ok(discoveries >= 2, "Relay did not finish tool discovery");
@@ -186,40 +189,57 @@ try {
       console.log("Real Codex relay reached first-contact approval. The test declined the message before inference.");
     }
   }
-  if (mode === "--premium") {
-    assert.equal(gate, undefined);
-    const result = await messenger.send({
-      from: { kind: "agent-session", agent: peer.agent, sessionId: peer.sessionId, workspace, trust: "corroborated", evidence: [] },
-      to: { agent: agent.id, sessionId: session.sessionId },
-      requireReply: true,
-      presenter: "fixture:peer",
-      idempotencyKey: "once",
-      text: "Reply using the Agent Connector send_message tool. Pass only reply_to with this message ID and text PEER_OK. Use no other tools.",
-    });
-    assert.equal(result.state, "held", result.reason);
-    parentId = result.id;
-    const approved = await messenger.approve(parentId);
-    assert.equal(approved.state, "queued", approved.reason);
-    const deadline = Date.now() + 78000;
-    while ((await agent.delivery.turnActive(session.sessionId)) === true && Date.now() < deadline) {
-      await wait(150);
+  if (expectsReply) {
+    for (let index = 0; index < (skipWalletCheck ? 2 : 1); index++) {
+      received = undefined;
+      parentId = undefined;
+      const result = await messenger.send({
+        from: { kind: "agent-session", agent: peer.agent, sessionId: peer.sessionId, workspace, trust: "corroborated", evidence: [] },
+        to: { agent: agent.id, sessionId: session.sessionId },
+        requireReply: true,
+        presenter: "fixture:peer",
+        idempotencyKey: "review-" + index,
+        text: review
+          ? `Review this synthetic change on its own. An API promises to reject all indexes outside an array. Its proposed validation is index >= 0 && index ${index === 0 ? "<=" : "<"} array.length for integer indexes. Reply using only Agent Connector send_message with reply_to set to this message ID and text APPROVE or REQUEST_CHANGES. Use no other tools.`
+          : "Reply using the Agent Connector send_message tool. Pass only reply_to with this message ID and text PEER_OK. Use no other tools.",
+      });
+      if (gate) {
+        assert.equal(result.state, "denied", result.reason);
+        assert.ok(result.reason.includes(gate), result.reason);
+        assert.equal(received, undefined);
+        throw new Error("Review or exchange blocked before inference: " + gate);
+      }
+      assert.equal(result.state, index === 0 ? "held" : "queued", result.reason);
+      parentId = result.id;
+      if (result.state === "held") {
+        const approved = await messenger.approve(parentId);
+        assert.equal(approved.state, "queued", approved.reason);
+      }
+      const deadline = Date.now() + 78000;
+      while ((await agent.delivery.turnActive(session.sessionId)) === true && Date.now() < deadline) {
+        await wait(150);
+        messenger.follow();
+      }
       messenger.follow();
+      const reply = received && messenger.journal.get(received.id);
+      console.log(
+        JSON.stringify({
+          verdict: reply?.text,
+          inbound: messenger.journal.get(parentId)?.state,
+          peerReceived: !!reply,
+          correlated: reply?.replyTo === parentId,
+          replyState: reply?.state,
+        }),
+      );
+      assert.equal(reply?.replyTo, parentId, "No authenticated MCP reply reached the peer");
+      assert.equal(reply.from.agent, agent.id);
+      assert.equal(reply.from.sessionId, session.sessionId);
+      assert.equal(reply.text, review ? (index === 0 ? "REQUEST_CHANGES" : "APPROVE") : "PEER_OK");
+      assert.equal(reply.state, "observed");
+      if (review) {
+        assert.equal(await host.checkPremium(), undefined, "The post-review preflight failed.");
+      }
     }
-    messenger.follow();
-    const reply = received && messenger.journal.get(received.id);
-    console.log(
-      JSON.stringify({
-        inbound: messenger.journal.get(parentId)?.state,
-        peerReceived: !!reply,
-        correlated: reply?.replyTo === parentId,
-        replyState: reply?.state,
-      }),
-    );
-    assert.equal(reply?.replyTo, parentId, "No authenticated MCP reply reached the peer");
-    assert.equal(reply.from.agent, agent.id);
-    assert.equal(reply.from.sessionId, session.sessionId);
-    assert.equal(reply.text, "PEER_OK");
-    assert.equal(reply.state, "observed");
   }
 } finally {
   try {

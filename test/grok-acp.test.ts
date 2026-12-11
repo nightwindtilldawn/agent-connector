@@ -10,7 +10,7 @@ import { Requests } from "../src/requests.ts";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { drainEngineTasks } from "../src/engine-shutdown.ts";
-import { premiumOnlyRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
+import { premiumTurnRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations, toolAllowed } from "../src/messaging/integration.ts";
@@ -21,7 +21,12 @@ import { planReports } from "../src/plan-reports.ts";
 
 const REMOTE = "vendor-session";
 
-async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promise<string | undefined>) {
+async function setup(
+  t: TestContext,
+  timeout?: number,
+  beforeTurn?: Parameters<typeof managedGrokSession>[0]["beforeTurn"],
+  wallet?: (method: string) => unknown,
+) {
   const workspace = mkdtempSync(join(tmpdir(), "acp-test-"));
   const db = openDb(":memory:");
   t.after(() => {
@@ -44,6 +49,11 @@ async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promis
     } else if (msg.method === "session/new") {
       assert.deepEqual(msg.params.mcpServers, []);
       send({ id: msg.id, result: { sessionId: REMOTE } });
+    } else if (wallet && ["_x.ai/billing", "_x.ai/auto-topup-rule"].includes(msg.method)) {
+      assert.deepEqual(msg.params, { sessionId: REMOTE });
+      const result = wallet(msg.method);
+      if (result === undefined) send({ id: msg.id, error: { code: -32601, message: "Method not found" } });
+      else send({ id: msg.id, result });
     } else if (msg.method === "session/prompt") {
       prompts.push(msg);
     } else {
@@ -131,6 +141,61 @@ test("managed ACP uses Messenger first-contact, owner hierarchy and delivery rec
   assert.equal(messenger.journal.get(held.id!)!.state, "observed");
   assert.equal(f.integration.delivery!.availability(to.sessionId).ok, true);
 });
+
+for (const mode of ["native", "pull", "revoked"] as const) {
+  test("Grok initiates a reply-required exchange from an active Workbench turn: " + mode, async (t) => {
+    const f = await setup(t);
+    const workspace = f.session.workspace!;
+    const grok = { ...f.session, kind: "agent-session" as const, trust: "corroborated" as const, evidence: [] };
+    const peer = { ...grok, agent: "peer", sessionId: "peer" };
+    const registry = new Integrations().register({ ...f.integration, tools: ["send_message", "get_replies"] }).register({
+      id: peer.agent,
+      tools: ["send_message"],
+      sessions: { eligibility: () => ({ ok: true, session: peer }) },
+      delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "observed" },
+    });
+    const projects = new Projects(f.db);
+    assert.ok(projects.register(workspace).ok);
+    let enabled = true;
+    const messenger = new Messenger(f.db, registry, { projects, access: new AgentAccess(f.db), policy: () => ({ ...DEFAULT_POLICY, enabled }) });
+    const ownerTurn = await f.integration.replies!.send(grok.sessionId, "Ask the peer.");
+    assert.ok("id" in ownerTurn);
+    const ask = await messenger.send({
+      from: grok,
+      to: peer,
+      presenter: grok.agent + ":" + grok.sessionId,
+      idempotencyKey: "ask",
+      text: "Request",
+      requireReply: true,
+      replyDelivery: mode === "pull" ? "pull" : undefined,
+    });
+    assert.equal(ask.state, "held", ask.reason);
+    assert.equal((await messenger.approve(ask.id!)).state, "queued");
+    const send = (id: string, replyTo?: string) => messenger.send({ from: peer, to: grok, presenter: "peer:peer", idempotencyKey: id, text: id, replyTo });
+    assert.equal((await send("unrelated")).state, "denied");
+    const answer = await send("correlated answer", ask.id!);
+    assert.equal(answer.state, "retrievable", answer.reason);
+    assert.equal((await send("correlated answer", ask.id!)).id, answer.id);
+    await messenger.followPulls();
+    assert.equal(f.prompts.length, 1);
+    const pulled = await messenger.getReplies({ caller: grok, messageId: ask.id });
+    if (mode === "pull") assert.match(pulled.replies[0]?.text ?? "", /correlated answer/);
+    else assert.equal(pulled.replies[0]?.text, undefined);
+    if (mode === "revoked") enabled = false;
+    f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
+    await setImmediate();
+    await messenger.followPulls();
+    await messenger.followPulls();
+    assert.equal(f.prompts.length, mode === "native" ? 2 : 1);
+    if (mode === "native") {
+      assert.match(f.prompts[1].params.prompt[0].text, /correlated answer/);
+      f.send({ id: f.prompts[1].id, result: { stopReason: "end_turn" } });
+      await setImmediate();
+      messenger.follow();
+    }
+    assert.equal(messenger.journal.get(answer.id!)?.state, mode === "native" ? "observed" : mode === "pull" ? "retrieved" : "denied");
+  });
+}
 
 test("managed ACP scopes plans to its turn and declines native host permissions", async (t) => {
   const f = await setup(t);
@@ -247,24 +312,81 @@ test("workbench messages, transcript, one-time approvals and stop belong to the 
   assert.equal(agent.workbench!.list!(1, id)[0].state, "idle");
 });
 
-test("Premium-only turns require an available weekly pool and an explicit block on additional usage", async (t) => {
-  const reading = { status: "ok", plan: "Premium", period: "weekly", partialFailure: null, usedPercent: 6.5, payAsYouGo: { mode: "disabled", usedCents: 0 } };
-  assert.equal(premiumOnlyRefusal(reading), undefined);
-  for (const delta of [
-    { plan: "Free" },
-    { period: "daily" },
-    { partialFailure: "unknown" },
-    { usedPercent: 100 },
-    { usedPercent: NaN },
-    { payAsYouGo: null },
-    { payAsYouGo: { mode: "unlimited", usedCents: 0 } },
-    { payAsYouGo: { mode: "capped", limitCents: 2000 } },
-  ]) {
-    assert.ok(premiumOnlyRefusal({ ...reading, ...delta }));
+const weekly = { status: "ok", plan: "Premium", period: "weekly", partialFailure: null, usedPercent: 6.5, payAsYouGo: { mode: "unlimited", usedCents: 0 } };
+const prepaid = { config: { isUnifiedBillingUser: true, prepaidBalance: { val: "0" } } };
+const off = { rule: { enabled: false } };
+
+test("included-only turns require positive evidence for all three conditions", async () => {
+  const premiumOnlyRefusal = (raw: unknown, wallet: { billing: unknown; topUp: unknown }) => premiumTurnRefusal(raw, async () => wallet);
+  const wallet = { billing: prepaid, topUp: off };
+  assert.equal(await premiumOnlyRefusal(weekly, wallet), undefined);
+  for (const delta of [{ plan: "Free" }, { period: "daily" }, { partialFailure: "unknown" }, { usedPercent: 100 }, { usedPercent: NaN }])
+    assert.ok(await premiumOnlyRefusal({ ...weekly, ...delta }, wallet));
+  for (const topUp of [undefined, {}, { rule: null }, { rule: {} }, { rule: { enabled: true } }, { rule: { enabled: "false" } }])
+    assert.ok(await premiumOnlyRefusal(weekly, { ...wallet, topUp }));
+  for (const val of [0, "0"])
+    assert.equal(await premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, prepaidBalance: { val } } } }), undefined);
+  for (const val of [undefined, null, 1, -1, "0.00", false])
+    assert.ok(await premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, prepaidBalance: { val } } } }));
+  assert.ok(await premiumOnlyRefusal(weekly, { ...wallet, billing: { config: { ...prepaid.config, isUnifiedBillingUser: false } } }));
+  for (const payAsYouGo of [{ mode: "disabled" }, { mode: "capped", limitCents: 0 }])
+    assert.ok(await premiumOnlyRefusal({ ...weekly, payAsYouGo }, { billing: undefined, topUp: undefined }));
+});
+
+test("an opted-in session checks the weekly allowance on every turn and skips wallet requests", async (t) => {
+  let reading = weekly;
+  let checks = 0;
+  let walletReads = 0;
+  const f = await setup(
+    t,
+    undefined,
+    (read) => {
+      checks++;
+      return premiumTurnRefusal(reading, read, true);
+    },
+    () => {
+      walletReads++;
+      return undefined;
+    },
+  );
+  const submit = () => f.integration.replies!.send(f.session.sessionId, "review the generated example");
+  for (let i = 0; i < 2; i++) {
+    assert.ok("id" in (await submit()));
+    f.send({ id: f.prompts[i].id, result: { stopReason: "end_turn" } });
+    await setImmediate();
   }
-  const f = await setup(t, undefined, async () => "Included usage unavailable.");
-  assert.deepEqual(await f.integration.replies!.send(f.session.sessionId, "decline before inference"), { error: "Included usage unavailable." });
-  assert.equal(f.prompts.length, 0);
+  reading = { ...weekly, usedPercent: 100 };
+  assert.deepEqual(await submit(), { error: "The Grok CLI could not confirm an available Premium weekly allowance." });
+  assert.equal(checks, 4);
+  assert.equal(walletReads, 0);
+  assert.equal(f.prompts.length, 2);
+});
+
+test("wallet requests use the managed session and repeat before each prompt", async (t) => {
+  const reads: string[] = [];
+  let rule: unknown = off;
+  const f = await setup(
+    t,
+    undefined,
+    (read) => premiumTurnRefusal(weekly, read),
+    (method) => {
+      reads.push(method);
+      return method === "_x.ai/billing" ? prepaid : rule;
+    },
+  );
+  const id = f.session.sessionId;
+  const submit = () => f.integration.replies!.send(id, "review the generated example");
+  assert.equal(f.integration.delivery!.availability(id).ok, true);
+  assert.ok("id" in (await submit()));
+  assert.equal(f.prompts.length, 1);
+  f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
+  await setImmediate();
+  rule = { rule: { enabled: true } };
+  assert.deepEqual(await submit(), { error: "Grok auto top-up is on." });
+  rule = undefined;
+  assert.match(String(((await submit()) as { error: string }).error), /could not verify/);
+  assert.equal(f.prompts.length, 1);
+  assert.deepEqual(reads, Array.from({ length: 4 }, () => ["_x.ai/billing", "_x.ai/auto-topup-rule"]).flat());
 });
 
 test("discovery and the composer show the Premium gate; stale status refreshes once and a turn always rechecks", async (t) => {
