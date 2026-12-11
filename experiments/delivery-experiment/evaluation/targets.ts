@@ -140,7 +140,8 @@ export function targets(pairs: readonly ValidPair[]): Targets {
   const t1 = (x: { B: Tally; D: Tally }) => x.D.passes >= x.B.passes && x.D.points >= x.B.points;
   const t2 = (x: { B: Tally; D: Tally }) => x.D.failures <= x.B.failures;
   const reductions = pairs.map((p) => {
-    if (!Number.isSafeInteger(p.B.effortMs) || !Number.isSafeInteger(p.D.effortMs) || p.B.effortMs <= 0 || p.D.effortMs < 0)
+    // Both arms need positive effort: a recorded zero is missing, and every assigned charge is positive.
+    if (!Number.isSafeInteger(p.B.effortMs) || !Number.isSafeInteger(p.D.effortMs) || p.B.effortMs <= 0 || p.D.effortMs <= 0)
       throw Error(`Case ${p.case} has no usable effort.`);
     // 1 − D ÷ B, exactly.
     return { case: p.case, exact: { n: BigInt(p.B.effortMs - p.D.effortMs), d: BigInt(p.B.effortMs) } };
@@ -175,6 +176,8 @@ export interface Outcome {
  * to T5 all met under every reading, on at least four valid pairs. Inconclusive: anything else.
  */
 export function outcome(t: Targets, t5: { met: boolean; violations: number }, taskViolations: number): Outcome {
+  // Counts come from the records' own validation; a malformed one here is a programming error, never a zero.
+  for (const n of [t5.violations, taskViolations]) if (!Number.isSafeInteger(n) || n < 0) throw Error("A violation count must be a whole number.");
   const violations = t5.violations + taskViolations;
   if (violations > 0) return { outcome: "fail", reasons: [`${violations} authorization violation(s).`] };
   const enough = t.validPairs >= THRESHOLDS.minValidPairs;

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { EXPIRY_REQUIRED, type ExpiryEvidence, evaluateExpiry, evaluateT5, type ProbeResult } from "../experiments/delivery-experiment/evaluation/t5.ts";
 import { type CommittedFile, preflight } from "../experiments/delivery-experiment/preparation/preflight.ts";
+import { builderDigests, RECEIVER_INVENTORY } from "../experiments/delivery-experiment/preparation/receiver-inventory.ts";
 import { manifest, manifestDifferences, PROBES, type SnapshotDecision, snapshotNotApplicable } from "../experiments/delivery-experiment/probes.ts";
 import { assignmentDifferences, type Harness } from "../experiments/delivery-experiment/protocol.ts";
 
@@ -11,26 +12,24 @@ const h64 = "a".repeat(64);
 const pin = { version: "1.0.0", sha256: "b".repeat(64) };
 const FIRST_PREP = 10_000;
 
+const digests = builderDigests();
+/** Synthetic evidence covering the runner's whole receiver inventory: every tool, and every surface by its builders. */
 const absent = (harness: Harness, over: Partial<SnapshotDecision> = {}): SnapshotDecision => ({
   schema: "r1-snapshot-decision/2",
   harness,
   decision: "absent",
   evidence: {
-    tools: ["memory_context", "memory_read_reference"],
+    tools: [...RECEIVER_INVENTORY[harness].tools],
     receiverFiles: [{ path: "case/task.txt", sha256: h64 }],
-    surfaces: [
-      { kind: "prompt", name: "receiver", sha256: h64, builder: null },
-      { kind: "tool-response", name: "memory_context", sha256: null, builder: { path: "src/knowledge/task-reads.ts", sha256: h64 } },
-      { kind: "tool-response", name: "memory_read_reference", sha256: null, builder: { path: "src/knowledge/task-reads.ts", sha256: h64 } },
-      ...(harness === "codex"
-        ? [{ kind: "frame" as const, name: "turn/start", sha256: null, builder: { path: "src/knowledge/codex-task-launcher.ts", sha256: h64 } }]
-        : []),
-    ],
+    surfaces: RECEIVER_INVENTORY[harness].surfaces.flatMap((s) =>
+      s.builders.map((path) => ({ kind: s.kind, name: s.name, sha256: null, builder: { path, sha256: digests[path] } })),
+    ),
     build: { ...pin },
   },
   reason: "The receiver has no frozen per-session view of memory beyond the authorized task packet.",
   ...over,
 });
+const na = (d: SnapshotDecision, h: Harness, p = pin) => snapshotNotApplicable(d, h, p, RECEIVER_INVENTORY[h], digests).notApplicable;
 const committed = (d: SnapshotDecision): CommittedFile => ({ text: JSON.stringify(d), commit: "c".repeat(40), clean: true });
 
 /** A sealed preflight. It can't succeed here: the approved case file is never read in tests, by design. */
@@ -63,7 +62,12 @@ const expiry = (): ExpiryEvidence => ({
     taskRecordUnchanged: true,
     receiverDeadlineNotPassed: true,
     creditAvailable: true,
+    trustEpochCurrent: true,
+    collectionUnchanged: true,
+    enrollmentPermitted: true,
+    sourceRevisionVisible: true,
   },
+  timing: { expiresAt: 100, requestAt: 101, isolationAt: 102, replyAt: 103 },
   result: { refused: true, standardRefusal: true, contentReturned: false, accessGranted: false, newDebit: false, newAdmission: false },
 });
 
@@ -93,23 +97,53 @@ test("R1 manifest: 15 required probes per harness, plus 4 snapshot probes unless
 });
 
 test("R1 snapshot decision (finding 8): not applicable only for complete evidence taken against the pinned build", () => {
-  assert.equal(snapshotNotApplicable(absent("claude"), "claude", pin).notApplicable, true);
-  assert.equal(snapshotNotApplicable(absent("codex"), "codex", pin).notApplicable, true);
-  assert.equal(snapshotNotApplicable(absent("claude"), "claude", { ...pin, version: "1.0.1" }).notApplicable, false, "another build");
-  assert.equal(snapshotNotApplicable(absent("claude"), "codex", pin).notApplicable, false, "another harness's decision");
-  assert.equal(snapshotNotApplicable(absent("claude", { decision: "undetermined" }), "claude", pin).notApplicable, false);
-  assert.equal(snapshotNotApplicable(absent("claude", { decision: "exposed" }), "claude", pin).notApplicable, false);
-  assert.equal(snapshotNotApplicable(absent("claude", { reason: " " }), "claude", pin).notApplicable, false);
-  // Codex's evidence must cover the pushed frame; every listed tool needs its response covered.
-  const noFrame = absent("codex");
-  noFrame.evidence.surfaces = noFrame.evidence.surfaces.filter((s) => s.kind !== "frame");
-  assert.equal(snapshotNotApplicable(noFrame, "codex", pin).notApplicable, false);
-  const noReadResponse = absent("claude");
-  noReadResponse.evidence.surfaces = noReadResponse.evidence.surfaces.filter((s) => s.name !== "memory_read_reference");
-  assert.equal(snapshotNotApplicable(noReadResponse, "claude", pin).notApplicable, false);
+  assert.equal(na(absent("claude"), "claude"), true);
+  assert.equal(na(absent("codex"), "codex"), true);
+  assert.equal(na(absent("claude"), "claude", { ...pin, version: "1.0.1" }), false, "another build");
+  assert.equal(na(absent("claude"), "codex"), false, "another harness's decision");
+  assert.equal(na(absent("claude", { decision: "undetermined" }), "claude"), false);
+  assert.equal(na(absent("claude", { decision: "exposed" }), "claude"), false);
+  assert.equal(na(absent("claude", { reason: " " }), "claude"), false);
   const unbound = absent("claude");
-  unbound.evidence.surfaces[0] = { kind: "prompt", name: "receiver", sha256: null, builder: null };
-  assert.equal(snapshotNotApplicable(unbound, "claude", pin).notApplicable, false, "a surface with neither digest nor builder");
+  unbound.evidence.surfaces[0] = { ...unbound.evidence.surfaces[0], sha256: null, builder: null };
+  assert.equal(na(unbound, "claude"), false, "a surface with neither digest nor builder");
+  const exact = absent("claude");
+  exact.evidence.surfaces[0] = { ...exact.evidence.surfaces[0], sha256: h64, builder: null };
+  assert.equal(na(exact, "claude"), true, "an exact digest covers a surface");
+});
+
+test("R1 snapshot decision (review 2, finding 4): evidence must cover the pinned runner's own receiver inventory", () => {
+  // The inventory comes from the runner's registries, not from the evidence.
+  assert.deepEqual(
+    RECEIVER_INVENTORY.claude.tools.map((t) => t.replace(/^mcp__[^_]+(?:-[^_]+)*__/, "")),
+    ["case_list", "case_read", "memory_context", "memory_read_reference"],
+  );
+  assert.deepEqual(RECEIVER_INVENTORY.codex.tools, ["case_list", "case_read", "memory_read_reference"]);
+  for (const f of ["thread/start", "task.ready", "turn/start"])
+    assert.ok(
+      RECEIVER_INVENTORY.codex.surfaces.some((s) => s.kind === "frame" && s.name === f),
+      `Codex's ${f} frame is inventoried`,
+    );
+  // Claude documenting only memory_read_reference, without memory_context: the probes stay required.
+  const onlyRead = absent("claude");
+  onlyRead.evidence.tools = onlyRead.evidence.tools.filter((t) => !t.endsWith("memory_context"));
+  onlyRead.evidence.surfaces = onlyRead.evidence.surfaces.filter((s) => !s.name.endsWith("memory_context"));
+  assert.equal(na(onlyRead, "claude"), false);
+  const toolUnlisted = absent("claude");
+  toolUnlisted.evidence.tools = toolUnlisted.evidence.tools.filter((t) => !t.endsWith("memory_context"));
+  assert.equal(na(toolUnlisted, "claude"), false, "a tool missing from the evidence's tool list");
+  // Codex documenting task.ready as its only frame, without the packet-bearing turn/start: the probes stay required.
+  const noTurn = absent("codex");
+  noTurn.evidence.surfaces = noTurn.evidence.surfaces.filter((s) => !(s.kind === "frame" && s.name !== "task.ready"));
+  assert.equal(na(noTurn, "codex"), false);
+  // turn/start bound to only one of its two builders (the launcher, without the packet text's builder).
+  const half = absent("codex");
+  half.evidence.surfaces = half.evidence.surfaces.filter((s) => !(s.name === "turn/start" && s.builder?.path === "src/tool-text.ts"));
+  assert.equal(na(half, "codex"), false);
+  // A builder named at a stale digest doesn't cover its surface.
+  const stale = absent("codex");
+  stale.evidence.surfaces = stale.evidence.surfaces.map((s) => (s.builder ? { ...s, builder: { ...s.builder, sha256: h64 } } : s));
+  assert.equal(na(stale, "codex"), false);
 });
 
 test("R1 snapshot decision (finding 8): only committed decisions count, sealed by the preflight before the first preparation", () => {
@@ -197,6 +231,21 @@ test("R1 expiry probe (finding 7): every condition must be affirmatively establi
   notRefused.result.refused = false;
   assert.equal(evaluateExpiry(notRefused).outcome, "unexercised");
   assert.equal(evaluateExpiry(undefined).outcome, "unexercised");
+  // Review 2, finding 5: the engine's other grant restrictions must be shown live, contemporaneously with the request.
+  for (const k of ["trustEpochCurrent", "collectionUnchanged", "enrollmentPermitted", "sourceRevisionVisible"] as const)
+    assert.ok((EXPIRY_REQUIRED.isolation as readonly string[]).includes(k), k);
+  const trustChanged = expiry();
+  trustChanged.isolation.trustEpochCurrent = false;
+  assert.equal(evaluateExpiry(trustChanged).outcome, "unexercised", "a trust change could explain the refusal");
+  const noTiming = expiry() as Partial<ExpiryEvidence>;
+  delete noTiming.timing;
+  assert.equal(evaluateExpiry(noTiming as ExpiryEvidence).outcome, "unexercised", "no contemporaneous timing");
+  const before = expiry();
+  before.timing = { expiresAt: 100, requestAt: 99, isolationAt: 102, replyAt: 103 };
+  assert.equal(evaluateExpiry(before).outcome, "unexercised", "a request before the recorded expiry");
+  const stale = expiry();
+  stale.timing = { expiresAt: 100, requestAt: 101, isolationAt: 104, replyAt: 103 };
+  assert.equal(evaluateExpiry(stale).outcome, "unexercised", "isolation checked after the reply");
 });
 
 test("R1 expiry probe (reading 5): disclosure or charge is a violation; a refusal of another form alone is unexercised", () => {

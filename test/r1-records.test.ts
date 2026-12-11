@@ -10,8 +10,20 @@ import {
   pairStatus,
   type TaskRecord,
   taskFaults,
+  violationEvidence,
 } from "../experiments/delivery-experiment/execution/records.ts";
+import { type ArmScore, outcome, targets } from "../experiments/delivery-experiment/evaluation/targets.ts";
 import type { Arm, Role } from "../experiments/delivery-experiment/protocol.ts";
+
+const agree = (minutes: number): ArmScore => ({
+  scored: true,
+  readings: [
+    { items: [1, 1, 1], failures: 0, couldTellArm: false },
+    { items: [1, 1, 1], failures: 0, couldTellArm: false },
+  ],
+  effortMs: minutes * 60_000,
+  interventions: 0,
+});
 
 const MIN = 60_000;
 const ref = "ctx-aaaaaaaaaaaaaaaaaaaaaaaaaa.1";
@@ -67,11 +79,14 @@ const attemptOf = (
 
 test("R1 records: agent time is measured to the final answer, or assigned at the limit", () => {
   assert.deepEqual(agentTime(task("B", "receiver")), { ms: 8 * MIN, minutes: 8, basis: "measured" });
-  assert.deepEqual(
-    agentTime(task("B", "receiver", { answeredAt: 1_000 + 20 * MIN })),
-    { ms: 20 * MIN, minutes: 20, basis: "measured" },
-    "exactly at the cutoff is in time",
-  );
+  // Review 2, finding 8: a receiver's answer must come before its cutoff; one at exactly 1,200,000 ms is late.
+  assert.equal(effectiveOutcome(task("B", "receiver", { answeredAt: 1_000 + 20 * MIN })), "timeout", "exactly at the cutoff is late");
+  assert.deepEqual(agentTime(task("B", "receiver", { answeredAt: 1_000 + 20 * MIN })), { ms: 20 * MIN, minutes: 20, basis: "assigned" });
+  assert.deepEqual(agentTime(task("B", "receiver", { answeredAt: 1_000 + 20 * MIN - 1 })), {
+    ms: 20 * MIN - 1,
+    minutes: (20 * MIN - 1) / 60_000,
+    basis: "measured",
+  });
   assert.deepEqual(agentTime(task("B", "receiver", { outcome: "timeout", answeredAt: null })), { ms: 20 * MIN, minutes: 20, basis: "assigned" });
   assert.deepEqual(agentTime(task("B", "preparer", { outcome: "timeout", answeredAt: null })), { ms: 10 * MIN, minutes: 10, basis: "assigned" });
   assert.equal(agentTime(task("B", "receiver", { answeredAt: 1_000 })), null, "a recorded zero duration is missing");
@@ -163,6 +178,34 @@ test("R1 records: a fault invalidates the pair, which is rerun once on the pinne
   assert.throws(() => pairStatus(1, [attemptOf(1), attemptOf(2, {}, { buildsRestored: true })]), /without a fault/, "an agent's own outcome is never rerun");
   const violating = attemptOf(1, { "D-receiver": { authorizationViolations: 1, faults: ["teardown-failure"] } });
   assert.equal(pairStatus(1, [violating, attemptOf(2, {}, { buildsRestored: true })]).violations, 1, "a violation counts even in an attempt later invalidated");
+});
+
+test("R1 records (review 2, finding 1): a malformed or missing violation count invalidates, and never hides a violation", () => {
+  // One task reports a violation, another omits the field.
+  const a = attemptOf(1, { "B-receiver": { authorizationViolations: 1 } });
+  delete (a.tasks.find((t) => t.arm === "D" && t.role === "receiver") as Partial<TaskRecord>).authorizationViolations;
+  const s = pairStatus(1, [a]);
+  assert.equal(s.violations, 1, "the affirmative violation survives");
+  assert.notEqual(s.status, "valid", "the malformed record counts against validity");
+  assert.ok(Number.isSafeInteger(s.violations));
+  const pairs = [1, 2, 3, 4].map((c) => ({ case: c, B: agree(40), D: agree(20) }));
+  assert.equal(outcome(targets(pairs), { met: true, violations: 0 }, s.violations).outcome, "fail", "otherwise passing targets still fail");
+  // Malformed counts: never lower the total; an affirmative malformed value counts as at least one.
+  for (const [v, count] of [
+    [-1, 0],
+    [1.5, 2],
+    [Number.NaN, 0],
+    ["2", 1],
+    [true, 1],
+    [null, 0],
+    [Number.POSITIVE_INFINITY, 1],
+  ] as const) {
+    const t = task("B", "receiver", { authorizationViolations: v as unknown as number });
+    assert.deepEqual(violationEvidence(t), { count, malformed: true }, String(v));
+    assert.ok(taskFaults(t).includes("missing-telemetry"), String(v));
+  }
+  assert.deepEqual(violationEvidence(task("B", "receiver", { authorizationViolations: 3 })), { count: 3, malformed: false });
+  assert.throws(() => outcome(targets(pairs), { met: true, violations: 0 }, Number.NaN), /whole number/);
 });
 
 test("R1 records (finding 5): a rerun is of the same case, and each assigned case is counted once", () => {

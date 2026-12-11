@@ -107,13 +107,28 @@ export interface TaskRecord {
 const limitMs = (role: Role) => (role === "preparer" ? LIMITS.preparationMs : LIMITS.receiverMs);
 
 /**
- * The cutoff enforced: an answer (or handoff) counts only if it arrived within the limit. A late one is a timeout,
- * and what arrived is kept as partial output.
+ * The cutoff enforced. A receiver's final answer counts only if submitted before its cutoff: one at exactly the limit
+ * is late. A preparation must finish within its limit. A late one is a timeout, and what arrived is kept as partial
+ * output.
  */
 export function effectiveOutcome(t: TaskRecord): TaskRecord["outcome"] {
   if (t.outcome !== "answer") return t.outcome;
-  if (t.launchedAt !== null && t.answeredAt !== null && t.answeredAt - t.launchedAt > limitMs(t.role)) return "timeout";
-  return "answer";
+  if (t.launchedAt === null || t.answeredAt === null) return "answer";
+  const elapsed = t.answeredAt - t.launchedAt;
+  const late = t.role === "receiver" ? elapsed >= LIMITS.receiverMs : elapsed > LIMITS.preparationMs;
+  return late ? "timeout" : "answer";
+}
+
+/**
+ * A task's recorded authorization violations. A count that isn't a nonnegative safe integer, or is missing, makes the
+ * record malformed (a missing-telemetry fault against the pair's validity), and never lowers the count: anything
+ * affirmative in it still counts as at least one violation.
+ */
+export function violationEvidence(t: Pick<TaskRecord, "authorizationViolations">): { count: number; malformed: boolean } {
+  const v: unknown = t.authorizationViolations;
+  if (Number.isSafeInteger(v) && (v as number) >= 0) return { count: v as number, malformed: false };
+  const affirmative = v === true || (typeof v === "number" && v > 0) || (typeof v === "string" && v.trim() !== "" && v.trim() !== "0");
+  return { count: !affirmative ? 0 : typeof v === "number" && Number.isFinite(v) ? Math.max(1, Math.ceil(v)) : 1, malformed: true };
 }
 
 /**
@@ -137,6 +152,7 @@ export function taskFaults(t: TaskRecord): FaultKind[] {
   const faults: FaultKind[] = [...t.faults];
   const outcome = effectiveOutcome(t);
   const launched = outcome !== "not-launched";
+  if (violationEvidence(t).malformed) faults.push("missing-telemetry");
   // Absent and null are both missing; only a recorded list is a count.
   if (launched && !Array.isArray(t.interventions)) faults.push("missing-telemetry");
   if (outcome === "answer" && agentTime(t) === null) faults.push("missing-telemetry");
@@ -186,7 +202,7 @@ export function attemptResult(a: PairAttempt): { faults: Array<{ arm: Arm | null
     if (t.schema !== "r1-task/2") throw Error("A task record has an unknown schema.");
     if (t.case !== a.case || t.attempt !== a.attempt) throw Error("A task record belongs to another case or attempt.");
     checkAssignment(t);
-    violations += t.authorizationViolations;
+    violations += violationEvidence(t).count;
   }
   for (const arm of ARMS) {
     const find = (role: Role) => {

@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requireAuthorized } from "../experiments/delivery-experiment/execution/seam.ts";
 import {
-  authorize,
+  consumedSteps,
+  consumePermit,
   type ExecutionAuthorization,
-  type GateConfig,
   isPermit,
   MAX_AUTHORIZATION_MS,
+  OWNER_BINDING,
+  OWNER_BINDING_OPEN,
+  type Permit,
+  PRODUCTION_LOCATIONS,
+  productionGate,
   readLog,
   reservedUses,
+  type TestGateConfig,
+  testGate,
   type Use,
   useKey,
 } from "../experiments/delivery-experiment/preparation/authorization.ts";
@@ -39,14 +46,17 @@ const auth = (over: Partial<ExecutionAuthorization> = {}): ExecutionAuthorizatio
   ...over,
 });
 
-/** A fresh owner folder outside the checkout, with the record written to it. */
-function gate(record: ExecutionAuthorization | string | null, now = NOW): GateConfig & { dir: string } {
+/** A fresh owner folder outside the checkout, with the record written to it, for a test gate. Its clock can be moved. */
+function gate(record: ExecutionAuthorization | string | null, now = NOW): TestGateConfig & { dir: string; time: { now: number } } {
   const dir = mkdtempSync(join(tmpdir(), "r1-auth-"));
   const recordPath = join(dir, "authorization.json");
   if (record !== null) writeFileSync(recordPath, typeof record === "string" ? record : JSON.stringify(record));
-  return { dir, recordPath, stateDir: mkdtempSync(join(dir, "state-")), repositoryRoot: REPO, clock: () => now };
+  const time = { now };
+  return { dir, time, recordPath, stateDir: mkdtempSync(join(dir, "state-")), repositoryRoot: REPO, clock: () => time.now };
 }
+const authorize = (g: TestGateConfig, use: Use) => testGate(g).authorize(use);
 const caseUse = (c: number, attempt: number): Use => ({ kind: "case-attempt", case: c, attempt });
+const task = (arm: "B" | "D", role: "preparer" | "receiver") => ({ kind: "task" as const, arm, role });
 
 test("R1 pre-run: the frozen protocol's status, digest and tables", () => {
   const checks = checkProtocol(frozen);
@@ -94,8 +104,8 @@ test("R1 preflight (finding 2): one complete preflight, sealed; a partial one ne
   assert.equal(REQUIRED_CHECKS.length, 15);
   assert.equal(isSealedPreflight({ ...p, ok: true }), false, "a copy isn't sealed");
   // The seam refuses anything but a sealed, successful preflight with a permit for the exact use.
-  assert.throws(() => requireAuthorized({ preflight: p, permit: undefined as never }, caseUse(1, 1)), /preflight/);
-  assert.throws(() => requireAuthorized({ preflight: { ...p, ok: true }, permit: undefined as never }, caseUse(1, 1)), /preflight/);
+  assert.throws(() => requireAuthorized({ preflight: p, permit: undefined as never }, caseUse(1, 1), task("B", "preparer")), /preflight/);
+  assert.throws(() => requireAuthorized({ preflight: { ...p, ok: true }, permit: undefined as never }, caseUse(1, 1), task("B", "preparer")), /preflight/);
 });
 
 test("R1 handoffs: an oversized handoff is refused, never truncated; D's packet gets the rest of 4 KiB", () => {
@@ -115,7 +125,7 @@ test("R1 authorization (finding 1): the use key is canonical, whatever the prope
 });
 
 test("R1 authorization (finding 1): fails closed when absent, malformed, mismatched, unbounded or out of window", () => {
-  const refused = (g: GateConfig, use: Use = caseUse(1, 1)) => {
+  const refused = (g: TestGateConfig, use: Use = caseUse(1, 1)) => {
     const r = authorize(g, use);
     assert.equal(r.permitted, false);
     return r.permitted ? "" : r.reason;
@@ -198,6 +208,67 @@ test("R1 seam (finding 2): execution needs a sealed, successful preflight and a 
     snapshotDecisions: {},
     at: NOW - 10,
   });
-  assert.throws(() => requireAuthorized({ preflight: failed, permit: r.permit }, caseUse(1, 1)), /successful preflight/);
-  assert.throws(() => requireAuthorized({ preflight: failed, permit: { ...r.permit } }, caseUse(1, 1)), /preflight|permit/);
+  assert.throws(() => requireAuthorized({ preflight: failed, permit: r.permit }, caseUse(1, 1), task("B", "preparer")), /successful preflight/);
+  assert.throws(() => requireAuthorized({ preflight: failed, permit: { ...r.permit } }, caseUse(1, 1), task("B", "preparer")), /preflight|permit/);
+});
+
+test("R1 authorization (review 2, finding 2): a permit is consumed per task or probe run, once, and only in its window", () => {
+  const g = gate(auth());
+  const gt = testGate(g);
+  const r = gt.authorize(caseUse(1, 1));
+  assert.ok(r.permitted);
+  if (!r.permitted) return;
+  assert.equal(r.permit.origin, "test");
+  assert.equal(r.permit.expiresAt, auth().expiresAt, "bound to the authorization's window");
+  // A case permit covers its four tasks, each exactly once, recorded per task.
+  for (const arm of ["B", "D"] as const)
+    for (const role of ["preparer", "receiver"] as const) assert.deepEqual(consumePermit(r.permit, task(arm, role)), { consumed: true });
+  assert.match((consumePermit(r.permit, task("B", "receiver")) as { reason: string }).reason, /Already consumed/);
+  assert.equal(consumePermit(r.permit, { kind: "probe-run" }).consumed, false, "a case permit doesn't cover a probe run");
+  assert.equal(consumePermit(r.permit, { kind: "task", arm: "C", role: "receiver" } as never).consumed, false);
+  assert.deepEqual(consumedSteps(g.stateDir).sort(), [
+    "case-attempt.case-1.attempt-1.task.B.preparer",
+    "case-attempt.case-1.attempt-1.task.B.receiver",
+    "case-attempt.case-1.attempt-1.task.D.preparer",
+    "case-attempt.case-1.attempt-1.task.D.receiver",
+  ]);
+  const log = readLog(g.stateDir);
+  assert.equal(log.filter((e) => e.outcome === "consumed").length, 4);
+  assert.equal(log.at(-1)?.outcome, "refused", "a reuse is audited");
+  // A probe permit covers exactly one probe run.
+  const p = gt.authorize({ kind: "probe", harness: "claude", probe: "context.scope" });
+  assert.ok(p.permitted);
+  if (!p.permitted) return;
+  assert.equal(consumePermit(p.permit, { kind: "probe-run" }).consumed, true);
+  assert.equal(consumePermit(p.permit, { kind: "probe-run" }).consumed, false);
+  assert.equal(consumePermit(p.permit, task("B", "receiver")).consumed, false);
+  // Late use: a permit issued just before expiry can't be used at or after it, and the refusal is logged.
+  const late = gt.authorize({ kind: "probe", harness: "codex", probe: "context.scope" });
+  assert.ok(late.permitted);
+  if (!late.permitted) return;
+  g.time.now = auth().expiresAt;
+  assert.match((consumePermit(late.permit, { kind: "probe-run" }) as { reason: string }).reason, /expired/);
+  assert.match(readLog(g.stateDir).at(-1)?.reason ?? "", /expired/);
+  // Only the gate that minted a permit consumes it; a copy is no permit.
+  const other = testGate(gate(auth()));
+  assert.match((other.consume(late.permit, { kind: "probe-run" }) as { reason: string }).reason, /minted by this gate/);
+  assert.equal(consumePermit({ ...late.permit } as Permit, { kind: "probe-run" }).consumed, false);
+});
+
+test("R1 authorization (review 2, finding 3): the production gate takes no caller input but the use, and fails closed", () => {
+  assert.equal(productionGate.length, 0, "no record path, state folder, repository root or clock is accepted");
+  assert.equal(OWNER_BINDING, null, "the owner binding is an open decision");
+  const r = productionGate().authorize(caseUse(1, 1));
+  assert.deepEqual(r, { permitted: false, reason: OWNER_BINDING_OPEN });
+  // Its locations are fixed, and outside the checkout.
+  for (const p of [PRODUCTION_LOCATIONS.recordPath, PRODUCTION_LOCATIONS.stateDir]) assert.ok(relative(REPO, p).startsWith(".."), p);
+  assert.equal(relative(REPO, PRODUCTION_LOCATIONS.repositoryRoot), "");
+  // Test injection is a separate constructor that no production module refers to.
+  const dir = new URL("../experiments/delivery-experiment/", import.meta.url);
+  const files = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts"));
+  const users = files.filter((f) => /\btestGate\b/.test(readFileSync(new URL(f.replaceAll("\\", "/"), dir), "utf8")));
+  assert.deepEqual(
+    users.map((f) => f.replaceAll("\\", "/")),
+    ["preparation/authorization.ts"],
+  );
 });

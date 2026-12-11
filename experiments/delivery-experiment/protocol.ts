@@ -30,6 +30,15 @@ export type Arm = (typeof ARMS)[number];
 export const ROLES = ["preparer", "receiver"] as const;
 export type Role = (typeof ROLES)[number];
 
+/**
+ * The citation syntax, frozen before execution and shared word for word by both arms' receiver prompts, on both
+ * harnesses. The masker (evaluation/mask.ts) recognizes exactly this grammar. A source is a file path (a "/" or a file
+ * extension, such as docs/decisions.md) or a record identifier (letters, then a hyphen and digits, such as REC-12).
+ */
+export const CITATION_GRAMMAR = "r1-citations/3";
+export const RECEIVER_CITATION_INSTRUCTION =
+  "Cite the source of every statement in square brackets, as [source@revision]. A source is a file path, such as docs/decisions.md, or a record identifier, such as REC-12. If you don't know the revision, write [source@?]. You may add a short quote inside the brackets, after the source, in double quotes.";
+
 /** Section "Arms" and "Scoring". */
 export const LIMITS = Object.freeze({
   /** Context in front of the receiver, in UTF-8 bytes, in both arms. */

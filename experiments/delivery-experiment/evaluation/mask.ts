@@ -8,23 +8,38 @@
 // Then answers are shuffled across arms and cases, by a seed that is recorded.
 import { createHash } from "node:crypto";
 import type { ReleasedEntry } from "../../../src/knowledge/task-reads.ts";
+import { CITATION_GRAMMAR } from "../protocol.ts";
+
+export { CITATION_GRAMMAR };
 
 /**
- * The citation grammar, version 2. It must be fixed together with the receivers' prompts, which tell receivers to cite
- * as [source@revision], before execution. Only these are citations; every other bracket is left exactly as written.
+ * The citation grammar, version 3, frozen with the receivers' shared citation instruction (protocol.ts
+ * RECEIVER_CITATION_INSTRUCTION), before execution. Only these are citations; every other bracket is left exactly as
+ * written.
  *   - A packet entry reference exactly as the engine's own citation check recognizes it (src/knowledge/task-reads.ts
  *     CITATION): [ctx-<unit>.<n>], optionally followed inside the brackets by whitespace and a "quote", which may be
  *     long or span lines.
  *   - A source and revision, [source@revision] or [source@] or [source@?], each one token without whitespace, optionally
- *     with a "quote", standing on its own: not directly after a word character or a closing bracket (so values[a@b] or
- *     x[1]@y aren't citations), and not a Markdown link.
- * A bracket without "@", such as [docs/a.md] or values[1.5], isn't a citation and isn't changed.
+ *     with a "quote".
+ *   - A source alone, [source], optionally with a "quote", where the source has the instruction's syntax: a file path
+ *     (segments of letters, digits, ".", "_" or "-", joined by "/", with a "/" or ending in an extension that starts
+ *     with a letter, such as docs/a.md) or a record identifier (letters, then "-" and digits, such as REC-12). It
+ *     becomes [source@?].
+ * Every citation stands on its own: not directly after a word character or a closing bracket (so values[a@b],
+ * values[docs/a.md] or x[1]@y aren't citations), and not a Markdown link, reference link or link definition
+ * ([text](url), [text][ref], [ref]: url). Ordinary bracketed prose, checkboxes ([x], [ ]) and numbers ([1.5]) aren't
+ * sources, so they aren't changed.
  */
-export const CITATION_GRAMMAR = "r1-citations/2";
 // Kept identical to the engine's CITATION pattern, so the masker and the engine see the same packet citations.
 const PACKET = String.raw`\[(ctx-[a-z2-7]{26}\.[1-9][0-9]?)((?:\s+"[^"]*")?)\]`;
-const NAMED = String.raw`(?<![\w\])])\[([^\s\[\]"@]+)@([^\s\[\]"@]*)((?:\s+"[^"]*")?)\](?!\()`;
-const CITATION = new RegExp(`${PACKET}|${NAMED}`, "g");
+const STANDS_ALONE = String.raw`(?<![\w\])])`;
+const NOT_A_LINK = String.raw`(?![(\[:])`;
+const NAMED = String.raw`${STANDS_ALONE}\[([^\s\[\]"@]+)@([^\s\[\]"@]*)((?:\s+"[^"]*")?)\]${NOT_A_LINK}`;
+const SEGMENT = String.raw`[A-Za-z0-9_.-]+`;
+const PATH = String.raw`(?=[^\s\]"]*[A-Za-z])(?:${SEGMENT}(?:/${SEGMENT})+|${SEGMENT}\.[A-Za-z][A-Za-z0-9]{0,9})`;
+const RECORD = String.raw`[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*-[0-9]+`;
+const BARE = String.raw`${STANDS_ALONE}\[(${PATH}|${RECORD})((?:\s+"[^"]*")?)\]${NOT_A_LINK}`;
+const CITATION = new RegExp(`${PACKET}|${NAMED}|${BARE}`, "g");
 
 export interface MaskRewrite {
   /** Code-unit offset in the input. */
@@ -35,7 +50,7 @@ export interface MaskRewrite {
 }
 
 export interface MaskedAnswer {
-  schema: "r1-masked-answer/2";
+  schema: "r1-masked-answer/3";
   grammar: typeof CITATION_GRAMMAR;
   input: string;
   output: string;
@@ -51,7 +66,7 @@ export type DeliveredEntries = readonly ReleasedEntry[];
  */
 export function maskAnswer(input: string, entries: DeliveredEntries): MaskedAnswer {
   const rewrites: MaskRewrite[] = [];
-  const output = input.replace(CITATION, (whole: string, ref?: string, refQuote?: string, source?: string, revision?: string, quote?: string, ...rest: unknown[]) => {
+  const output = input.replace(CITATION, (whole: string, ref?: string, refQuote?: string, source?: string, revision?: string, quote?: string, bare?: string, bareQuote?: string, ...rest: unknown[]) => {
     const offset = rest.find((x) => typeof x === "number") as number;
     let token: string;
     let kind: MaskRewrite["kind"];
@@ -61,6 +76,10 @@ export function maskAnswer(input: string, entries: DeliveredEntries): MaskedAnsw
       token = entry ? `${entry.source}@${entry.revision}` : `${ref}@?`;
       kind = entry ? "packet" : "other";
       tail = refQuote ?? "";
+    } else if (bare !== undefined) {
+      token = `${bare}@?`;
+      kind = "other";
+      tail = bareQuote ?? "";
     } else {
       const named = revision !== undefined && revision !== "" && revision !== "?";
       token = named ? `${source}@${revision}` : `${source}@?`;
@@ -71,7 +90,7 @@ export function maskAnswer(input: string, entries: DeliveredEntries): MaskedAnsw
     rewrites.push({ at: offset, from: whole, to, kind });
     return to;
   });
-  return { schema: "r1-masked-answer/2", grammar: CITATION_GRAMMAR, input, output, rewrites };
+  return { schema: "r1-masked-answer/3", grammar: CITATION_GRAMMAR, input, output, rewrites };
 }
 
 /** A deterministic stream of integers in [0, n) from a recorded seed: SHA-256 in counter mode, rejection-sampled. */

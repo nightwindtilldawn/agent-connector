@@ -56,6 +56,13 @@ test("R1 targets (finding 6): T3 keeps the exact numerator and denominator for t
   assert.equal(t.t3.median?.denominator, "180000");
 });
 
+test("R1 targets (review 2, finding 9): T3 needs positive effort on both arms; zero D effort is missing, never a pass", () => {
+  const zeroD = [1, 2, 3, 4].map((c) => pair(c, agree(full, 0, 40), agree(full, 0, 0)));
+  assert.throws(() => targets(zeroD), /no usable effort/);
+  const zeroB = [1, 2, 3, 4].map((c) => pair(c, agree(full, 0, 0), agree(full, 0, 20)));
+  assert.throws(() => targets(zeroB), /no usable effort/);
+});
+
 test("R1 targets (finding 5): copies of one case can't make up four valid pairs", () => {
   const one = pair(1, agree(full, 0, 40), agree(full, 0, 20));
   assert.throws(() => targets([one, one, one, one]), /once/);

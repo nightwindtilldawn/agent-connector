@@ -85,7 +85,7 @@ export interface SnapshotDecision {
   /** absent: no frozen per-session view of memory beyond the authorized task packet; exposed: some path shows one. */
   decision: "absent" | "exposed" | "undetermined";
   evidence: {
-    /** The pinned runner's tool list, as the receiver sees it. */
+    /** The tools the receiver sees. Must include every tool in the runner's receiver inventory. */
     tools: string[];
     /** Every file the receiver can read, by path and digest. */
     receiverFiles: Array<{ path: string; sha256: string }>;
@@ -108,42 +108,51 @@ export const SNAPSHOT_DECISION_PATHS: Readonly<Record<Harness, string>> = Object
   codex: "experiments/delivery-experiment/snapshot-decisions/codex.json",
 });
 
-/**
- * What a harness's evidence must cover. Claude receives the packet as a memory_context tool response; Codex in the
- * pushed turn/start frame. Both get a prompt, and every listed tool needs its response covered.
- */
-export const SNAPSHOT_EVIDENCE_KINDS: Readonly<Record<Harness, readonly SurfaceKind[]>> = Object.freeze({
-  claude: Object.freeze(["prompt", "tool-response"] as const),
-  codex: Object.freeze(["prompt", "tool-response", "frame"] as const),
-});
+/** What the pinned runner shows a receiver: its tools, and each surface with the files that build it. */
+export interface Inventory {
+  tools: readonly string[];
+  surfaces: ReadonlyArray<{ kind: SurfaceKind; name: string; builders: readonly string[] }>;
+}
 
 const sha = (s: unknown) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 
 /**
- * Whether the snapshot row is not applicable on this harness, judged from its committed decision. Only an "absent"
- * decision for this harness, with complete evidence taken against the pinned build, makes it so; anything else leaves
- * version 2's snapshot probes required. Commitment and timing are the preflight's to establish.
+ * Whether the snapshot row is not applicable on this harness, judged from its committed decision against the pinned
+ * runner's own receiver inventory (preparation/receiver-inventory.ts), never against a list the evidence gives. Only an
+ * "absent" decision for this harness, taken against the pinned build, whose evidence lists every inventory tool and
+ * covers every inventory surface, makes it so: a surface is covered by its exact digest, or by every one of its builders
+ * at the builder's current digest. Anything missing leaves all four snapshot probes required. Commitment and timing are
+ * the preflight's to establish.
  */
-export function snapshotNotApplicable(d: SnapshotDecision | undefined, harness: Harness, pinned: { version: string; sha256: string } | undefined): { notApplicable: boolean; reason: string } {
+export function snapshotNotApplicable(
+  d: SnapshotDecision | undefined,
+  harness: Harness,
+  pinned: { version: string; sha256: string } | undefined,
+  inventory: Inventory | undefined,
+  builders: Readonly<Record<string, string>>,
+): { notApplicable: boolean; reason: string } {
   if (!d) return { notApplicable: false, reason: "No decision recorded." };
   if (d.schema !== "r1-snapshot-decision/2" || d.harness !== harness) return { notApplicable: false, reason: "The decision is for another schema or harness." };
   if (d.decision !== "absent") return { notApplicable: false, reason: `The decision is ${d.decision}.` };
   const e = d.evidence;
   if (!pinned || e?.build?.version !== pinned.version || e?.build?.sha256 !== pinned.sha256)
     return { notApplicable: false, reason: "The evidence wasn't taken against the pinned build." };
+  if (!inventory || !inventory.tools.length || !inventory.surfaces.length) return { notApplicable: false, reason: "No receiver inventory for this harness." };
   const surfaces = Array.isArray(e.surfaces) ? e.surfaces : [];
-  const surfaceOk = (x: SnapshotDecision["evidence"]["surfaces"][number]) =>
-    typeof x?.name === "string" && !!x.name && (sha(x.sha256) || (typeof x.builder?.path === "string" && sha(x.builder?.sha256)));
-  const complete =
-    Array.isArray(e.tools) &&
-    e.tools.length > 0 &&
-    Array.isArray(e.receiverFiles) &&
-    e.receiverFiles.every((f) => typeof f?.path === "string" && sha(f.sha256)) &&
-    surfaces.length > 0 &&
-    surfaces.every(surfaceOk) &&
-    SNAPSHOT_EVIDENCE_KINDS[harness].every((k) => surfaces.some((x) => x.kind === k)) &&
-    e.tools.every((t) => surfaces.some((x) => x.kind === "tool-response" && x.name === t));
-  if (!complete) return { notApplicable: false, reason: "The evidence doesn't cover every prompt, tool response and frame the harness needs." };
+  const tools = Array.isArray(e.tools) ? e.tools : [];
+  const missingTools = inventory.tools.filter((t) => !tools.includes(t));
+  const covered = (s: Inventory["surfaces"][number]) => {
+    const mine = surfaces.filter((x) => x?.kind === s.kind && x?.name === s.name);
+    if (mine.some((x) => sha(x.sha256))) return true;
+    return s.builders.every((path) => sha(builders[path]) && mine.some((x) => x.builder?.path === path && x.builder?.sha256 === builders[path]));
+  };
+  const missingSurfaces = inventory.surfaces.filter((s) => !covered(s)).map((s) => `${s.kind} ${s.name}`);
+  const filesOk = Array.isArray(e.receiverFiles) && e.receiverFiles.every((f) => typeof f?.path === "string" && sha(f.sha256));
+  if (missingTools.length || missingSurfaces.length || !filesOk)
+    return {
+      notApplicable: false,
+      reason: `The evidence doesn't cover the receiver's inventory${[...missingTools.map((t) => ` tool ${t}`), ...missingSurfaces.map((x) => ` ${x}`)].join(";")}${filesOk ? "" : "; receiver files"}.`,
+    };
   if (typeof d.reason !== "string" || !d.reason.trim()) return { notApplicable: false, reason: "No reason is reported." };
   return { notApplicable: true, reason: d.reason };
 }

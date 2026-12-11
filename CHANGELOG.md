@@ -19,8 +19,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - task records with the missing-data, fault and rerun-once rules;
   - targets T1 to T5 and the declared outcome rules, with the thresholds fixed from the frozen text;
   - the T5 probe manifest, including the grant-expiry probe's isolation evidence and the per-harness snapshot decision;
-  - one complete, sealed preflight, and an owner execution-authorization gate that reserves each use atomically and
-    fails closed.
+  - the receiver inventory, taken from the runner's own registries, that a snapshot decision's evidence must cover;
+  - one complete, sealed preflight, and an owner execution-authorization gate. The gate reserves each use atomically,
+    and consumes each task or probe run once, inside the authorization's window. The production gate takes its
+    locations and clock from fixed sources, and it refuses everything until the owner decides how an authorization is
+    bound to the owner.
 
   Live orchestration isn't built, and nothing launches a session. Independent review is pending.
   [R1 measurement](experiments/delivery-experiment/README.md)

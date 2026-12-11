@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { HARNESSES, type Harness, LIMITS, PROTOCOL } from "../protocol.ts";
 import { SNAPSHOT_DECISION_PATHS, type SnapshotDecision, snapshotNotApplicable } from "../probes.ts";
+import { builderDigests, RECEIVER_INVENTORY } from "./receiver-inventory.ts";
 import { type Build, type Check, checkBuilds, checkCaseFile, checkCasePackets, checkProtocol, type RegistryEntry } from "./prerun.ts";
 
 /** Every check a successful preflight must contain, each passing. */
@@ -74,7 +75,7 @@ function deepFreeze<T>(x: T): T {
   return x;
 }
 
-function snapshotCheck(h: Harness, file: CommittedFile | null | undefined, pinned: Build | undefined): { check: Check; seal: SnapshotSeal } {
+function snapshotCheck(h: Harness, file: CommittedFile | null | undefined, pinned: Build | undefined, builders: Record<string, string>): { check: Check; seal: SnapshotSeal } {
   const path = SNAPSHOT_DECISION_PATHS[h];
   const fail = (detail: string, extra: Partial<SnapshotSeal> = {}) => ({
     check: { check: `snapshot-decision-${h}`, ok: false, detail },
@@ -90,7 +91,8 @@ function snapshotCheck(h: Harness, file: CommittedFile | null | undefined, pinne
   }
   if (d?.schema !== "r1-snapshot-decision/2" || d.harness !== h || !["absent", "exposed", "undetermined"].includes(d.decision))
     return fail(`The decision at ${path} has the wrong schema, harness or decision.`);
-  const na = snapshotNotApplicable(d, h, pinned);
+  // The inventory is the runner's own, and its builders' digests are read here from this checkout.
+  const na = snapshotNotApplicable(d, h, pinned, RECEIVER_INVENTORY[h], builders);
   return {
     check: { check: `snapshot-decision-${h}`, ok: true, detail: `${d.decision}, committed at ${file.commit}; ${na.notApplicable ? "not applicable" : "snapshot probes required"}.` },
     seal: { decision: d.decision, path, sha256: sha256(file.text), commit: file.commit, notApplicable: na.notApplicable, reason: na.reason },
@@ -106,8 +108,9 @@ export function preflight(input: PreflightInputs): Preflight {
     ...checkBuilds(input.builds.pinned, input.builds.installed, input.builds.registries),
   ];
   const snapshot = {} as Record<Harness, SnapshotSeal>;
+  const builders = builderDigests();
   for (const h of HARNESSES) {
-    const s = snapshotCheck(h, input.snapshotDecisions[h], input.builds.pinned[h]);
+    const s = snapshotCheck(h, input.snapshotDecisions[h], input.builds.pinned[h], builders);
     checks.push(s.check);
     snapshot[h] = s.seal;
   }

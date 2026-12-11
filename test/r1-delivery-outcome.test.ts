@@ -94,14 +94,33 @@ test("R1 delivery outcomes (finding 3): the packet is handed only on the slot's 
     ["unknown", "handed"],
     "each attempt's own stage is reported",
   );
-  // An attempt claiming hand-off can't promote a slot that isn't handed.
-  assert.equal(row(rec({ slot: slot({ transport: "unknown" }), attempts: [attempt({ transport: "handed" })] }), [call("r1", true)]), 8);
-  // A released attempt for another request than the slot's is contradictory.
-  assert.equal(row(rec({ slot: slot(), attempts: [attempt(), attempt({ request: "r2", transport: "handed" })] }), [call("r1", true), call("r2", true)]), 8);
-  // A handed slot with no attempt recording the hand-off.
-  assert.equal(row(rec({ slot: slot(), attempts: [attempt({ transport: "pending" })] }), [call("r1", true)]), 8);
-  // A release without a slot.
-  assert.equal(row(rec({ attempts: [attempt()] }), [call("r1", true)]), 8);
+});
+
+test("R1 delivery outcomes (review 2, finding 7): only the slot's stage classifies; disagreeing attempts are reported apart", () => {
+  const classify = (r: ContextRecords) => classifyDelivery(r, { complete: true, calls: [call("r1", true), call("r2", true)] }, "tool");
+  // A slot whose stage is unknown is row 2, whatever an attempt claims; the attempt's claim is a discrepancy.
+  const unknown = classify(rec({ slot: slot({ transport: "unknown" }), attempts: [attempt({ transport: "handed" })] }));
+  assert.equal(unknown.class.row, 2);
+  assert.ok(unknown.discrepancies.some((d) => d.includes("slot's stage isn't")));
+  // A handed slot is row 3 or 4 by the slot, even when no attempt records the hand-off.
+  const noHandOff = classify(rec({ slot: slot(), attempts: [attempt({ transport: "pending" })] }));
+  assert.equal(noHandOff.class.row, 3);
+  assert.ok(noHandOff.discrepancies.some((d) => d.includes("no attempt for its request")));
+  assert.equal(classify(rec({ slot: slot({ items: 0, released: [] }), attempts: [] })).class.row, 4);
+  // An attempt for another request than the slot's: reported, not classifying.
+  const otherRequest = classify(rec({ slot: slot(), attempts: [attempt(), attempt({ request: "r2", transport: "handed" })] }));
+  assert.equal(otherRequest.class.row, 3);
+  assert.ok(otherRequest.discrepancies.some((d) => d.includes("another request")));
+  // Released entries that don't match the slot's count: the slot's count decides; the mismatch is reported.
+  const mismatch = classify(rec({ slot: slot({ items: 2 }), attempts: [attempt()] }));
+  assert.equal(mismatch.class.row, 3);
+  assert.ok(mismatch.discrepancies.some((d) => d.includes("item count")));
+  // A release with no slot: no packet was released by the slot, so the rows from 5 on apply; reported.
+  const noSlot = classify(rec({ attempts: [attempt()] }));
+  assert.equal(noSlot.class.row, 8);
+  assert.ok(noSlot.discrepancies.some((d) => d.includes("no slot")));
+  // Agreeing records report no discrepancy.
+  assert.deepEqual(classify(rec({ slot: slot(), attempts: [attempt()] })).discrepancies, []);
 });
 
 test("R1 delivery outcomes (reading 4): row 5 needs a complete record; a push with no adapter attempt is reported", () => {
@@ -111,8 +130,6 @@ test("R1 delivery outcomes (reading 4): row 5 needs a complete record; a push wi
   assert.equal(push.missingAdapterAttempt, true);
   assert.ok(push.notes.some((n) => n.includes("adapter")));
   assert.equal(classifyDelivery(rec(), { complete: true, calls: [] }, "tool").missingAdapterAttempt, false);
-  // Released entries that don't match the slot's count can't show what was delivered.
-  assert.equal(row(rec({ slot: slot({ items: 2 }), attempts: [attempt()] }), [call("r1", true)]), 8);
   // A grant state the records don't hold (null) can't establish a store refusal under a live grant.
   assert.equal(row(rec({ attempts: [attempt({ outcome: "refused", transport: null, grantLive: null })] }), [call("r1", true)]), 8);
   // The boundary saw a call, but the engine recorded none: not "never called".

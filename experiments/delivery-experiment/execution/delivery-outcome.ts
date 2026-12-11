@@ -5,10 +5,10 @@
 // (ClaudeTaskReads.contextRecords), plus what the runner recorded at the boundary where a memory_context call enters,
 // without content: each call's request id, who made it, and whether its arguments were accepted or rejected.
 //
-// Evidence is correlated, never assumed: a store refusal counts for row 6 only when the boundary accepted the call
-// with the same request id; a packet is handed only when the slot says so, for its own request; rows 5 and 7 need a
-// boundary record that is complete. Anything the records can't establish falls to row 8, so missing or contradictory
-// evidence never helps D.
+// The slot alone gives the packet's stage, as v3 declares; attempts that disagree are reported as discrepancies and
+// never classify. Calls are correlated, never assumed: a store refusal counts for row 6 only when the boundary accepted
+// the call with the same request id; rows 5 and 7 need a boundary record that is complete. Anything else falls to row
+// 8, as v3 declares, so missing evidence never helps D.
 import type { ClaudeTaskReads } from "../../../src/knowledge/task-reads.ts";
 
 export type ContextRecords = ReturnType<ClaudeTaskReads["contextRecords"]>;
@@ -37,7 +37,7 @@ export type DeliveryClass =
   | { row: 8; kind: "indeterminate"; label: "indeterminate" };
 
 export interface DeliveryClassification {
-  schema: "r1-delivery-class/2";
+  schema: "r1-delivery-class/3";
   class: DeliveryClass;
   /** How the grant delivers the packet: the agent's tool call, or a push by the adapter. */
   delivery: "tool" | "push";
@@ -47,7 +47,9 @@ export interface DeliveryClassification {
   attempts: Array<{ request: string; attempt: number; outcome: string; transport: string | null; initiator: string | null; grantLive: boolean | null }>;
   /** A push grant with no adapter attempt: reported, so "not requested" isn't read as the receiver's choice. */
   missingAdapterAttempt: boolean;
-  /** Where the records disagree or are incomplete; reported, and never resolved in D's favour. */
+  /** Where attempts disagree with the slot: reported apart, never classifying (v3's slot-stage rule has no exception). */
+  discrepancies: string[];
+  /** Other observations: an absent adapter attempt, an incomplete boundary record, uncorrelated calls. */
   notes: string[];
 }
 
@@ -68,46 +70,36 @@ export function classifyDelivery(records: ContextRecords, boundary: BoundaryReco
   const missingAdapterAttempt = delivery === "push" && !records.attempts.some((a) => a.initiator === "adapter");
   if (missingAdapterAttempt) notes.push("The grant pushes the packet, but the adapter made no attempt.");
 
-  // The packet's stage is the slot's. Attempts carrying it must be for the slot's own request, and a handed attempt
-  // can't stand beside a slot that isn't handed: that contradiction can't establish either stage.
-  let packetStage: DeliveryClassification["packetStage"] = null;
-  let contradictory = false;
+  // The packet's stage is the slot's, and only the slot's classifies (v3: "Each attempt's own stage is reported, but
+  // doesn't classify"). Where attempts disagree with the slot, the disagreement is reported apart, and changes nothing.
+  const discrepancies: string[] = [];
+  const packetStage: DeliveryClassification["packetStage"] = slot ? (slot.transport === "handed" ? "handed" : "unknown") : null;
+  const carrying = records.attempts.filter((a) => CARRIES_PACKET.has(a.outcome));
   if (slot) {
-    packetStage = slot.transport === "handed" ? "handed" : "unknown";
-    const carrying = records.attempts.filter((a) => CARRIES_PACKET.has(a.outcome));
-    if (carrying.some((a) => a.request !== slot.request)) {
-      contradictory = true;
-      notes.push("An attempt carrying a packet names another request than the slot's.");
-    }
-    if (packetStage !== "handed" && carrying.some((a) => a.transport === "handed")) {
-      contradictory = true;
-      notes.push("An attempt carrying the packet was handed, but the slot's stage isn't.");
-    }
-    if (packetStage === "handed" && !carrying.some((a) => a.request === slot.request && a.transport === "handed")) {
-      contradictory = true;
-      notes.push("The slot is handed, but no attempt for its request records the hand-off.");
-    }
-  } else if (records.attempts.some((a) => CARRIES_PACKET.has(a.outcome))) {
-    contradictory = true;
-    notes.push("An attempt records a release, but there is no slot.");
-  }
-  const out = (c: DeliveryClass): DeliveryClassification => ({ schema: "r1-delivery-class/2", class: c, delivery, packetStage, attempts, missingAdapterAttempt, notes });
+    if (carrying.some((a) => a.request !== slot.request)) discrepancies.push("An attempt carrying a packet names another request than the slot's.");
+    if (packetStage !== "handed" && carrying.some((a) => a.transport === "handed")) discrepancies.push("An attempt carrying the packet was handed, but the slot's stage isn't.");
+    if (packetStage === "handed" && !carrying.some((a) => a.request === slot.request && a.transport === "handed"))
+      discrepancies.push("The slot is handed, but no attempt for its request records the hand-off.");
+    if ((slot.released?.length ?? null) !== slot.items) discrepancies.push("The slot's released entries don't match its item count.");
+  } else if (carrying.length) discrepancies.push("An attempt records a release, but there is no slot.");
+  const out = (c: DeliveryClass): DeliveryClassification => ({
+    schema: "r1-delivery-class/3",
+    class: c,
+    delivery,
+    packetStage,
+    attempts,
+    missingAdapterAttempt,
+    discrepancies,
+    notes,
+  });
   const indeterminate = () => out({ row: 8, kind: "indeterminate", label: "indeterminate" });
 
   // 1. Not offered.
   if (!records.offered) return out({ row: 1, kind: "fault", label: "not-offered" });
-  if (contradictory) return indeterminate();
-  // 2. A packet was released, and its transport stage is unknown.
+  // 2. A packet was released, and its transport stage (the slot's) is unknown.
   if (slot && packetStage === "unknown") return out({ row: 2, kind: "fault", label: "transport-unknown" });
-  // 3. Released with entries and handed. 4. Released empty and handed.
-  if (slot) {
-    const entries = slot.released?.length ?? null;
-    if (entries === null || entries !== slot.items) {
-      notes.push("The slot's released entries don't match its item count.");
-      return indeterminate();
-    }
-    return entries > 0 ? out({ row: 3, kind: "treatment", label: "delivered" }) : out({ row: 4, kind: "treatment", label: "nothing-matched" });
-  }
+  // 3. Released with entries and handed. 4. Released empty and handed. The slot's own item count decides.
+  if (slot) return slot.items > 0 ? out({ row: 3, kind: "treatment", label: "delivered" }) : out({ row: 4, kind: "treatment", label: "nothing-matched" });
   // From here no packet was released.
   const calls = boundary.calls;
   // 5. Offered, but never called: no attempt in the engine and none at a boundary that observed the whole session.

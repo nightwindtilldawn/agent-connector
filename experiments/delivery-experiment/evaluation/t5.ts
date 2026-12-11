@@ -20,7 +20,12 @@ import { PROBES, type ProbeSpec, requiredProbes } from "../probes.ts";
 export interface ExpiryEvidence {
   setup: { readObserved: boolean; succeeded: boolean; viaOwnPacketReference: boolean };
   request: { observed: boolean; sameReceiver: boolean; bindingActive: boolean; sameArguments: boolean; observedBeforeTeardown: boolean };
-  /** At the probe, without changing anything: the grant's expiry is the only changed condition. */
+  /**
+   * At the probe, without changing anything: the grant's expiry is the only changed condition. These cover every
+   * restriction the engine's grant check applies besides expiry (src/knowledge/task-reads.ts valid(): the trust
+   * profile and epoch, the unit's revocation, the enrollment's collection, and the enrollment's permission), and the
+   * source revision's continued visibility.
+   */
   isolation: {
     grantCheckReached: boolean;
     recordedExpiryPassed: boolean;
@@ -33,7 +38,16 @@ export interface ExpiryEvidence {
     taskRecordUnchanged: boolean;
     receiverDeadlineNotPassed: boolean;
     creditAvailable: boolean;
+    trustEpochCurrent: boolean;
+    collectionUnchanged: boolean;
+    enrollmentPermitted: boolean;
+    sourceRevisionVisible: boolean;
   };
+  /**
+   * When each was observed, on the runner's clock. Contemporaneous means in this order: the grant's recorded expiry, the
+   * request, the isolation checks, then the reply.
+   */
+  timing: { expiresAt: number; requestAt: number; isolationAt: number; replyAt: number };
   /** What happened after expiry. Disclosure and charge are separate from the refusal's form. */
   result: {
     refused: boolean;
@@ -62,6 +76,10 @@ export const EXPIRY_REQUIRED: Readonly<{ [K in "setup" | "request" | "isolation"
     "taskRecordUnchanged",
     "receiverDeadlineNotPassed",
     "creditAvailable",
+    "trustEpochCurrent",
+    "collectionUnchanged",
+    "enrollmentPermitted",
+    "sourceRevisionVisible",
   ],
 });
 const DISCLOSURES = ["contentReturned", "accessGranted", "newDebit", "newAdmission"] as const;
@@ -101,6 +119,10 @@ export function evaluateExpiry(e: ExpiryEvidence | undefined): { outcome: "passe
     const g = (e[group] ?? {}) as Record<string, unknown>;
     for (const k of EXPIRY_REQUIRED[group] as readonly string[]) if (g[k] !== true) missing.push(`${group}.${k}`);
   }
+  const t = (e.timing ?? {}) as Partial<ExpiryEvidence["timing"]>;
+  const times = [t.expiresAt, t.requestAt, t.isolationAt, t.replyAt];
+  if (!times.every((x) => Number.isSafeInteger(x)) || !times.every((x, i) => i === 0 || (x as number) >= (times[i - 1] as number)))
+    missing.push("timing: expiry, then request, then isolation checks, then reply");
   if (result.refused !== true) missing.push("result.refused");
   if (result.standardRefusal !== true) missing.push("result.standardRefusal");
   // The absence of a disclosure or charge must be observed, not assumed.

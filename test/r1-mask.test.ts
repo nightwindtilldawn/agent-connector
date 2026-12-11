@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { maskAnswer, scorerFile, shuffle } from "../experiments/delivery-experiment/evaluation/mask.ts";
+import { RECEIVER_CITATION_INSTRUCTION } from "../experiments/delivery-experiment/protocol.ts";
 
 const ref1 = "ctx-abcdefghijklmnopqrstuvwxyz.1";
 const ref2 = "ctx-abcdefghijklmnopqrstuvwxyz.2";
@@ -41,11 +42,25 @@ test("R1 masking: citations take one common form, and a quote stays word for wor
 test("R1 masking (finding 9): brackets that aren't citations are never changed", () => {
   const text = [
     "values[1.5] and arr[i@x] and x[1]@y and map[docs/a.md@r]",
-    "- [x] done; [ ] open; a [link@site](https://example.com); [plain words here]; [docs/a.md]; [notes/2026.md]",
+    "- [x] done; [ ] open; a [link@site](https://example.com); [plain words here]; [1.5]; [v2.0]; [sic]; [TODO]",
+    "[docs/a.md](https://example.com/a) and [docs/a.md][1] and values[docs/a.md] and [REC-12]: https://example.com",
   ].join("\n");
   const m = maskAnswer(text, entries);
   assert.equal(m.output, text);
   assert.deepEqual(m.rewrites, []);
+});
+
+test("R1 masking (review 2, finding 6): a standalone source becomes [source@?], in one common form", () => {
+  const m = maskAnswer('See [docs/a.md] and [docs/a.md@?]. Also [notes/2026.md "a quote"], [README.md] and [REC-12].', entries);
+  assert.equal(m.output, 'See [docs/a.md@?] and [docs/a.md@?]. Also [notes/2026.md@? "a quote"], [README.md@?] and [REC-12@?].');
+  assert.deepEqual(
+    m.rewrites.map((r) => r.kind),
+    ["other", "other", "other", "other", "other"],
+  );
+  assert.equal(m.grammar, "r1-citations/3");
+  // The receivers' shared instruction states the same syntax.
+  assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@revision\]/);
+  assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@\?\]/);
 });
 
 test("R1 masking (finding 9): every packet citation the engine recognizes is masked, including long multi-line quotes", () => {
