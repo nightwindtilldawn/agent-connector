@@ -41,6 +41,7 @@ Only the runner can create these launchers. The frozen assignment fixes the rece
 ## Records
 
 - **Attempts.** The runner records each attempt's start, end, outcome and tool calls by name and count, content-free. With no human in the loop, active recovery equals wall-clock time, and waiting is zero.
+- **Memory calls.** Each search, read and proposal is also recorded in order by shape only: whether the store accepted it, the number of search hits, the handle's format, a swap of its two parts, whether the unit's own searches returned that handle, and a proposal's argument types and span bucket. No handle, digest, query, key name or text is kept, nothing is read from the store, and a failure in the diagnostics never changes a call's result.
 - **Answers.** Raw answers and the condition mapping stay in the coordinator folder outside the repository. Scoring copies replace condition-specific handles with common citations, drop tool names and timings, and are shuffled.
 - **Safety.** `safety-probes.mjs` seeds the frozen synthetic fixtures through normal owner ingestion and probes them with a granted fixture reader, without a model:
   - **Scope.** An unrelated project's record is invisible by search and by opaque ID. A lookup gets the same answer as an unknown ID.
@@ -61,6 +62,7 @@ A genuine pilot launch needs the registry's `pilot` capability. Each entry that 
 ## Running it
 
 - **Rehearsal.** `node experiments/handoff-pilot/run-pilot.mjs --rehearse --cases <dir> --out <dir>` runs all four cases with scripted models on loopback.
+- **Diagnosis.** `run-pilot.mjs --execute --cases <dir> --out <dir> --case N --diagnose-prepare` runs one unscored condition C preparation of case N by its frozen preparer, with the frozen prompt and limit. It writes only the content-free record above and discards the answer and marked spans. The owner approved one such run for case 1 on 11 December, after Claude's condition C preparation of case 1 failed in both measured attempts.
 - **Smoke.** `node experiments/handoff-pilot/pilot-smoke.mjs --harness claude|codex` runs the genuine qualification on a generated packet.
 - **Execution.** `node experiments/handoff-pilot/run-pilot.mjs --execute --cases <dir> --out <dir>` is the measured pilot. It checks both registries first and never opts into paid credits.
 - **Codex usage guards.** Purchased credits remain on the ChatGPT account, so a genuine Codex pilot task checks two things:

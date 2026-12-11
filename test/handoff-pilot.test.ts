@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
-import { enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence } from "../experiments/handoff-pilot/pilot-tasks.mjs";
+import { diagnosePrepare, endsRun, enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence } from "../experiments/handoff-pilot/pilot-tasks.mjs";
 import { attemptErrors, CASES, maskAnswer, NO_ANSWER, scorerExport } from "../experiments/handoff-pilot/pilot-validate.mjs";
 import { CasePacket } from "../src/knowledge/case-packet.ts";
 import { ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
@@ -253,34 +253,137 @@ test("pilot engine: a case-only unit is refused memory, and teardown failure at 
   }
 });
 
-test("proposal diagnostics are shape-only and never change the store's result", async () => {
-  const { proposalShape, recordProposals } = await import("../experiments/handoff-pilot/pilot-engine.mjs" as string);
-  const receipt = { id: "c1" };
-  const store = { propose: (..._args: unknown[]) => receipt };
-  // A failing diagnostic leaves an accepted proposal accepted.
+test("memory call diagnostics are shape-only and never change the store's results", async () => {
+  const { recordMemoryCalls } = await import("../experiments/handoff-pilot/pilot-engine.mjs" as string);
+  const revision = randomUUID();
+  const digest = "e".repeat(64);
+  const stub = () => {
+    const receipt = { id: "c1" };
+    const source = { quote: "secret text" };
+    return {
+      receipt,
+      source,
+      search: (_caller: unknown, query: string, ..._rest: unknown[]) => (query === "none" ? null : { matches: [{ revision, digest }] }),
+      read: (_caller: unknown, r: string, d: string, ..._rest: unknown[]) => (r === revision && d === digest ? source : null),
+      propose: (..._args: unknown[]) => receipt,
+    };
+  };
+  // A failing diagnostic leaves every result as the store returned it.
+  const failing = stub();
   const broken = new Map();
   broken.set = () => {
     throw Error("diagnostic failure");
   };
-  recordProposals(store, broken);
-  assert.equal(
-    store.propose({ unit: "u" }, { revision: "r", digest: "d", start: 0, end: 4 }, "q", () => true),
-    receipt,
+  recordMemoryCalls(failing, broken);
+  const caller = { unit: "u" };
+  assert.deepEqual(
+    failing.search(caller, "query", "q", () => true),
+    { matches: [{ revision, digest }] },
   );
-  // An out-of-scope revision, denied: only argument shape and buckets, nothing named or read from the store.
-  const outside = { revision: "revision-outside-the-grant", digest: "f".repeat(64), start: 10, end: 400, note: "extra-key-name" };
-  const shape = proposalShape(outside, null);
-  assert.deepEqual(shape, {
-    accepted: false,
-    present: { revision: true, digest: true, start: true, end: true },
-    otherKeys: 1,
-    revisionString: true,
-    digestHex64: true,
-    types: { start: "integer", end: "integer" },
-    span: "over-256",
-  });
-  const text = JSON.stringify(shape);
-  for (const leaked of [outside.revision, outside.digest, "extra-key-name"]) assert.ok(!text.includes(leaked));
-  assert.equal(proposalShape({ start: "1", end: 3 }, null).types.start, "string");
-  assert.equal(proposalShape(null, null).span, "none");
+  assert.equal(
+    failing.read(caller, revision, digest, "q", () => true),
+    failing.source,
+  );
+  assert.equal(
+    failing.propose(caller, { revision, digest, start: 0, end: 4 }, "q", () => true),
+    failing.receipt,
+  );
+
+  const store = stub();
+  const calls = new Map();
+  recordMemoryCalls(store, calls);
+  store.search(caller, "none", "q1", () => true);
+  store.search(caller, "query", "q2", () => true);
+  store.read(caller, revision, digest, "q3", () => true);
+  store.read(caller, digest, revision, "q4", () => true);
+  const outside = randomUUID();
+  store.read(caller, outside, digest, "q5", () => true);
+  store.propose(caller, { revision: outside, digest: "f".repeat(64), start: 10, end: 400, note: "extra-key-name" }, "q6", () => true);
+  const recorded = calls.get("u");
+  assert.deepEqual(
+    recorded.map((c: Record<string, unknown>) => [c.op, c.ok ?? c.accepted, "hits" in c ? c.hits : c.pairIssued]),
+    [
+      ["search", false, null],
+      ["search", true, 1],
+      ["read", true, true],
+      ["read", false, false],
+      ["read", false, false],
+      ["propose", true, false],
+    ],
+  );
+  assert.equal(recorded[3].swapped, true);
+  assert.equal(recorded[4].revisionUuid, true);
+  assert.equal(recorded[4].revisionIssued, false);
+  assert.deepEqual(recorded[5].present, { revision: true, digest: true, start: true, end: true });
+  assert.equal(recorded[5].otherKeys, 1);
+  assert.equal(recorded[5].span, "over-256");
+  // Nothing named: no handle, digest, query, key name or source text.
+  const text = JSON.stringify(recorded);
+  for (const leaked of [revision, outside, digest, "f".repeat(64), "query", "extra-key-name", "secret text"]) assert.ok(!text.includes(leaked), leaked);
+});
+
+test("an unscored preparation diagnosis keeps only content-free facts and stops on the same fatal conditions", async () => {
+  const diagnose = async (result: Entry, failingWrite = false) => {
+    const written: Entry[] = [];
+    const started: string[] = [];
+    const runTask = async (_engine: unknown, harness: string, role: string, _packet: unknown, prompt: string, limit: number) => {
+      started.push(`${harness} ${role} ${prompt} ${limit}`);
+      return {
+        answer: "secret answer",
+        outcome: "answer",
+        activeMs: 5,
+        toolCalls: {},
+        memoryOutcomes: {},
+        revision: "r1",
+        builds: BUILDS,
+        ...result,
+      };
+    };
+    let error: unknown;
+    try {
+      await diagnosePrepare({
+        engine: {},
+        packet: {},
+        frozen: CASES[1],
+        setup: { enrollment: "e", records: 3 },
+        runTask,
+        prompts: { prepareC: "frozen-prepare-c" },
+        limits: { prepare: 600000 },
+        n: 1,
+        write: (r: Entry) => {
+          if (failingWrite) throw Object.assign(Error("no space"), { code: "ENOSPC" });
+          written.push(r);
+        },
+        spans: () => ({ candidates: 0, derivedContextBytes: 0 }),
+      });
+    } catch (e) {
+      error = e;
+    }
+    return { written, started, error };
+  };
+  // Case 1 is prepared by Claude, with the frozen prompt and limit; the answer is never written.
+  const timeout = await diagnose({ outcome: "timeout", answer: undefined });
+  assert.equal(timeout.error, undefined);
+  assert.deepEqual(timeout.started, ["claude prepare-C frozen-prepare-c 600000"]);
+  assert.equal(timeout.written[0].outcome, "timeout");
+  assert.equal(timeout.written[0].scored, false);
+  assert.ok(!JSON.stringify((await diagnose({})).written).includes("secret answer"));
+  for (const [fatal, flag] of [
+    [{ outcome: "teardown-failure" }, "outcome"],
+    [{ buildChanged: true }, "buildChanged"],
+    [{ creditsStop: true, credits: { used: "unverified" } }, "creditsStop"],
+  ] as const) {
+    const r = await diagnose(fatal);
+    assert.ok(r.error instanceof PilotStopped, flag);
+    assert.equal(r.written.length, 1);
+    assert.equal(r.written[0][flag], fatal[flag as keyof typeof fatal]);
+    // A fatal condition still stops the run when the record can't be saved.
+    assert.ok((await diagnose(fatal, true)).error instanceof PilotStopped, flag);
+  }
+  // A failed save of an ordinary diagnosis fails the command too.
+  const unsaved = await diagnose({ outcome: "timeout" }, true);
+  assert.equal((unsaved.error as { code?: string })?.code, "ENOSPC");
+  assert.equal(endsRun(unsaved.error, { diagnose: true }), true);
+  assert.equal(endsRun(unsaved.error), false);
+  assert.equal(endsRun(new PilotStopped("stop")), true);
 });

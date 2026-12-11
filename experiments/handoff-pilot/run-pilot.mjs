@@ -2,7 +2,11 @@
 //
 //   node experiments/handoff-pilot/run-pilot.mjs --rehearse --cases <dir> --out <dir> [--case N]
 //   node experiments/handoff-pilot/run-pilot.mjs --execute  --cases <dir> --out <dir> [--case N] [--codex-credits]
+//   node experiments/handoff-pilot/run-pilot.mjs --execute  --cases <dir> --out <dir> --case N --diagnose-prepare
 //
+// `--diagnose-prepare` runs one unscored condition C preparation of case N by its frozen preparer, with the frozen
+// prompt and limit, and writes only content-free call shapes and counts. Its answer and marked spans are discarded,
+// it adds no entry to any run log, and it never contributes to the scorer's file.
 // `--cases` is the folder holding the frozen case-N.zip archives. Each is verified against its frozen digest.
 // `--rehearse` uses scripted models on 127.0.0.1. `--execute` uses the owner's dedicated Claude subscription and
 // ChatGPT sign-in on included usage; `--codex-credits` lets Codex draw on purchased credits and needs the owner's
@@ -13,7 +17,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPilotEngine } from "./pilot-engine.mjs";
-import { enrollSources, harnessBuilds, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
+import { diagnosePrepare, endsRun, enrollSources, harnessBuilds, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
 import { CASES, outsideCheckout, scorerExport } from "./pilot-validate.mjs";
 import { PILOT_PROMPTS } from "./prompts.mjs";
 import { startClaudeScripted, startCodexScripted } from "./scripted-agents.mjs";
@@ -32,7 +36,9 @@ async function run() {
   const mode = args.includes("--execute") ? "execute" : args.includes("--rehearse") ? "rehearse" : undefined;
   const casesDir = flag("--cases");
   const only = flag("--case");
-  if (process.platform !== "win32" || !mode || !casesDir || !flag("--out") || (only && !CASES[only])) throw Error("Usage: see the header of run-pilot.mjs.");
+  const diagnose = args.includes("--diagnose-prepare");
+  if (process.platform !== "win32" || !mode || !casesDir || !flag("--out") || (only && !CASES[only]) || (diagnose && !only))
+    throw Error("Usage: see the header of run-pilot.mjs.");
   const outDir = outsideCheckout(flag("--out"));
   const genuine = mode === "execute";
   // Purchased Codex credits only with the owner's explicit approval, named on the command line.
@@ -45,8 +51,10 @@ async function run() {
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const runLog = join(outDir, `${mode}-${stamp}-runs.jsonl`);
-  // The prompts are fixed before any run, and their digests are recorded with every attempt.
-  writeFileSync(
+  // The prompts are fixed before any run, and their digests are recorded with every attempt. A diagnosis writes only
+  // its own content-free record.
+  if (!diagnose)
+    writeFileSync(
     join(outDir, `${mode}-${stamp}-prompts.json`),
     JSON.stringify(Object.fromEntries(Object.entries(PILOT_PROMPTS).map(([k, v]) => [k, { sha256: sha(v), text: v }])), null, 2),
   );
@@ -75,12 +83,21 @@ async function run() {
       };
       try {
         const setup = await enrollSources(engine, packet);
+        if (diagnose) {
+          const file = join(outDir, `${mode}-${stamp}-diagnose-case-${n}.json`);
+          const write = (record) => writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+          const record = await diagnosePrepare({ engine, packet, frozen, setup, runTask, prompts: PILOT_PROMPTS, limits: LIMITS, n, write });
+          console.log(JSON.stringify({ ...record, memoryCalls: record.memoryCalls.length }, null, 2));
+          summary.push({ case: Number(n), outcome: "diagnosed" });
+          continue;
+        }
         await runCaseSequence({ engine, packet, frozen, setup, runTask, log, prompts: PILOT_PROMPTS, limits: LIMITS, n });
         summary.push({ case: Number(n), records: setup.records, outcome: "complete" });
       } catch (error) {
         summary.push({ case: Number(n), outcome: "aborted", reason: error.message });
         // A teardown failure or unverified credits stop everything; any other abort leaves later cases to run.
-        if (error instanceof PilotStopped) throw error;
+        // A diagnosis has only its one record, so any error in it fails the command.
+        if (endsRun(error, { diagnose })) throw error;
         console.error(error.message);
       } finally {
         await removeEngine(engine);
@@ -91,6 +108,7 @@ async function run() {
     await models.codex?.close();
     console.log(JSON.stringify({ mode, stamp, summary }, null, 2));
   }
+  if (diagnose) return;
   if (only) return console.log("One case only: build the scorer's file with mask-answers.mjs once every case has one valid attempt.");
   const result = scorerExport([{ log: runLog, runs }], { mode });
   if (!result.ok) {
@@ -101,4 +119,3 @@ async function run() {
   writeFileSync(join(outDir, `${mode}-${stamp}-masked-answers.json`), JSON.stringify(result.scorer, null, 2));
   writeFileSync(join(outDir, `${mode}-${stamp}-coordinator-mapping.json`), JSON.stringify(result.mapping, null, 2));
 }
-

@@ -42,10 +42,10 @@ export async function startPilotEngine() {
   const packets = new Map();
   // Content-free: how many case calls each unit made, by tool.
   const caseCalls = new Map();
-  // Content-free diagnostics for each proposal: argument shape only. They read nothing from the store, and a failure
-  // in them never changes the proposal's result.
-  const proposals = new Map();
-  recordProposals(store, proposals);
+  // Content-free diagnostics for each memory call, in order: argument shape only. They read nothing from the store,
+  // and a failure in them never changes a call's result.
+  const memoryCalls = new Map();
+  recordMemoryCalls(store, memoryCalls);
   registerClaudeMemoryReads(tools, admission, store, { proposals: true });
   registerCaseTools(tools, admission, (unit, _profile, tool) => {
     const packet = packets.get(unit);
@@ -92,7 +92,7 @@ export async function startPilotEngine() {
     admission,
     packets,
     caseCalls,
-    proposals,
+    memoryCalls,
     owner,
     async close() {
       if (server.listening) await new Promise((resolve) => (server.close(resolve), server.closeAllConnections()));
@@ -101,15 +101,55 @@ export async function startPilotEngine() {
   };
 }
 
-/** Wraps the store's propose with best-effort diagnostics that never change its result. */
-export function recordProposals(store, proposals) {
-  const propose = store.propose.bind(store);
-  store.propose = (caller, input, requestId, current) => {
-    const result = propose(caller, input, requestId, current);
+/**
+ * Wraps the store's search, read and propose with best-effort diagnostics that never change their results. Each unit
+ * gets an ordered list of call shapes. Whether a read or proposal used a handle that this unit's own searches returned
+ * is checked against those results, kept in memory only and never recorded.
+ */
+export function recordMemoryCalls(store, calls) {
+  const issued = new Map();
+  const note = (caller, shape) => {
     try {
-      if (caller?.unit) proposals.set(caller.unit, [...(proposals.get(caller.unit) ?? []), proposalShape(input, result)]);
+      if (caller?.unit) calls.set(caller.unit, [...(calls.get(caller.unit) ?? []), shape()]);
     } catch {}
-    return result;
+  };
+  const handles = (unit) => issued.get(unit) ?? { revisions: new Set(), pairs: new Set() };
+  const wrap = (name, record) => {
+    const original = store[name].bind(store);
+    store[name] = (caller, ...args) => {
+      const result = original(caller, ...args);
+      note(caller, () => record(caller.unit, result, ...args));
+      return result;
+    };
+  };
+  wrap("search", (unit, result) => {
+    const h = handles(unit);
+    for (const m of result?.matches ?? []) {
+      h.revisions.add(m.revision);
+      h.pairs.add(`${m.revision} ${m.digest}`);
+    }
+    issued.set(unit, h);
+    return { op: "search", ok: !!result, hits: result?.matches?.length ?? null };
+  });
+  wrap("read", (unit, result, revision, digest) => ({ op: "read", ok: !!result, ...handleShape(handles(unit), revision, digest) }));
+  wrap("propose", (unit, result, input) => {
+    const f = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+    return { op: "propose", ...proposalShape(input, result), ...handleShape(handles(unit), f.revision, f.digest) };
+  });
+}
+
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const HEX64 = /^[a-f0-9]{64}$/;
+
+/** Booleans only: the handle's format, a swap of its two parts, and whether this unit's searches returned it. */
+export function handleShape(issued, revision, digest) {
+  const str = (v) => typeof v === "string";
+  return {
+    revisionUuid: str(revision) && UUID.test(revision),
+    digestHex64: str(digest) && HEX64.test(digest),
+    swapped: str(revision) && str(digest) && HEX64.test(revision) && UUID.test(digest),
+    revisionIssued: str(revision) && issued.revisions.has(revision),
+    pairIssued: str(revision) && str(digest) && issued.pairs.has(`${revision} ${digest}`),
   };
 }
 
@@ -128,7 +168,6 @@ export function proposalShape(input, result) {
     present: Object.fromEntries(PROPOSAL_KEYS.map((k) => [k, Object.hasOwn(f, k)])),
     otherKeys: Object.keys(f).filter((k) => !PROPOSAL_KEYS.includes(k)).length,
     revisionString: typeof f.revision === "string",
-    digestHex64: typeof f.digest === "string" && /^[0-9a-f]{64}$/.test(f.digest),
     types: { start: integer(f.start), end: integer(f.end) },
     span: span === null ? "none" : span <= 0 ? "empty" : span <= 256 ? "1-256" : "over-256",
   };
