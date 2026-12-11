@@ -529,3 +529,21 @@ test("the relay retries under the same key when the connection is lost after hea
   assert.equal(keys.length, 2);
   assert.equal(keys[0], keys[1], "one logical call: the retry keeps the key");
 });
+
+test("a transport receipt updates the attempt and its slot together, or neither", (t) => {
+  const f = setup(t);
+  const id = f.submit("Generated rollout checklist.");
+  const g = f.authorize();
+  const key = randomUUID();
+  assert.ok(f.store.context(g, key, live));
+  const attempt = f.store.contextAttempt(g.unit, key);
+  // The second write fails, as an interruption between the two would.
+  f.db.exec("CREATE TRIGGER fail_slot BEFORE UPDATE ON knowledge_context_slots BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END");
+  assert.throws(() => f.store.contextTransport(g.unit, key, attempt, "handed", [id]), /synthetic failure/);
+  const failed = f.store.contextRecords(g.unit);
+  assert.deepEqual([failed.attempts[0].transport, failed.slot?.transport], ["pending", "pending"], "nothing committed");
+  f.db.exec("DROP TRIGGER fail_slot");
+  f.store.contextTransport(g.unit, key, attempt, "handed", [id]);
+  const done = f.store.contextRecords(g.unit);
+  assert.deepEqual([done.attempts[0].transport, done.slot?.transport, done.slot?.entries], ["handed", "handed", [id]]);
+});

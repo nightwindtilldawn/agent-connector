@@ -441,17 +441,20 @@ export class ClaudeTaskReads {
    * transport took records the delivered entries; otherwise delivery stays unknown. A debit alone proves nothing.
    */
   contextTransport(unit: string, requestId: string, attempt: number | null, outcome: "handed" | "unknown", entries: readonly string[]) {
-    // The attempt's own stage is final once set; the slot summarizes the packet across its attempts.
-    if (attempt !== null)
+    // The attempt's own stage is final once set; the slot summarizes the packet across its attempts. Both commit
+    // together, so an interruption can't leave the attempt and its slot disagreeing.
+    this.transaction(() => {
+      if (attempt !== null)
+        this.db
+          .prepare("UPDATE knowledge_context_attempts SET transport=? WHERE unit=? AND request=? AND attempt=? AND transport='pending'")
+          .run(outcome, unit, requestId, attempt);
       this.db
-        .prepare("UPDATE knowledge_context_attempts SET transport=? WHERE unit=? AND request=? AND attempt=? AND transport='pending'")
-        .run(outcome, unit, requestId, attempt);
-    this.db
-      .prepare(
-        // A receipt is final. A same-key retry the transport took after a lost response replaces "unknown".
-        `UPDATE knowledge_context_slots SET transport=?, entries=? WHERE unit=? AND request=? AND transport IN (${outcome === "handed" ? "'pending','unknown'" : "'pending'"})`,
-      )
-      .run(outcome, outcome === "handed" ? JSON.stringify(entries) : null, unit, requestId);
+        .prepare(
+          // A receipt is final. A same-key retry the transport took after a lost response replaces "unknown".
+          `UPDATE knowledge_context_slots SET transport=?, entries=? WHERE unit=? AND request=? AND transport IN (${outcome === "handed" ? "'pending','unknown'" : "'pending'"})`,
+        )
+        .run(outcome, outcome === "handed" ? JSON.stringify(entries) : null, unit, requestId);
+    });
   }
 
   /**
