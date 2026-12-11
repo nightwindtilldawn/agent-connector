@@ -267,6 +267,36 @@ test("Premium-only turns require an available weekly pool and an explicit block 
   assert.equal(f.prompts.length, 0);
 });
 
+test("discovery and the composer show the Premium gate; stale status refreshes once and a turn always rechecks", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const blocked = "Included usage unavailable.";
+  let reason: string | undefined = blocked;
+  let calls = 0;
+  const f = await setup(t, undefined, async () => {
+    calls++;
+    return reason;
+  });
+  const id = f.session.sessionId;
+  const available = () => f.integration.delivery!.availability(id);
+  const footer = () => f.integration.workbench!.footer!(f.integration.workbench!.list!(1, id)[0]);
+  assert.deepEqual(available(), { ok: false, reason: blocked });
+  assert.deepEqual(footer(), { kind: "readonly", title: blocked });
+  assert.equal(calls, 1);
+  reason = undefined;
+  t.mock.timers.tick(60_001);
+  assert.equal(available().ok, false);
+  assert.equal(available().ok, false);
+  await setImmediate();
+  assert.equal(calls, 2);
+  assert.equal(available().ok, true);
+  assert.deepEqual(footer(), { kind: "composer" });
+  reason = blocked;
+  assert.deepEqual(await f.integration.replies!.send(id, "status changed since discovery"), { error: blocked });
+  assert.equal(calls, 3);
+  assert.equal(f.prompts.length, 0);
+  assert.deepEqual(available(), { ok: false, reason: blocked });
+});
+
 test("an already-exited Grok child does not cut short another native integration's shutdown", async () => {
   const child = spawn(process.execPath, ["-e", ""], { windowsHide: true });
   const closed = once(child, "close").then(() => {});

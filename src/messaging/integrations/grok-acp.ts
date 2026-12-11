@@ -286,19 +286,47 @@ export async function managedGrokSession(options: {
   };
 
   const matches = (id: string) => live() && id === info.sessionId;
-  const availability: Delivery["availability"] = (id) =>
-    !matches(id) ? { ok: false, reason: CLOSED } : active !== undefined ? { ok: false, reason: BUSY } : { ok: true, needsWake: false };
+  // Discovery is synchronous. Refresh its status on demand, and always run a fresh check for dispatch.
+  const checking = "Checking Grok Premium availability.";
+  let premiumReason: string | undefined;
+  let statusUntil = 0;
+  let latestCheck: Promise<string | undefined> | undefined;
+  async function checkPremium() {
+    const pending = Promise.resolve()
+      .then(() => options.beforeTurn?.())
+      .catch(() => "Grok Premium usage could not be checked.");
+    latestCheck = pending;
+    const reason = await pending;
+    if (latestCheck === pending) {
+      latestCheck = undefined;
+      premiumReason = reason;
+      statusUntil = Date.now() + 60_000;
+      if (live()) options.changed?.();
+    }
+    return reason;
+  }
+  function readiness() {
+    if (!options.beforeTurn) return undefined;
+    if (Date.now() < statusUntil) return premiumReason;
+    if (!latestCheck) void checkPremium();
+    return checking;
+  }
+  const availability: Delivery["availability"] = (id) => {
+    const reason = !matches(id) ? CLOSED : active ? BUSY : readiness();
+    return reason ? { ok: false, reason } : { ok: true, needsWake: false };
+  };
 
   const delivery: Delivery = {
     availability,
     async dispatch(id, message) {
-      const available = availability(id);
-      if (!available.ok) return { state: "refused", reason: available.reason };
+      if (!matches(id)) return { state: "refused", reason: CLOSED };
+      if (active) return { state: "refused", reason: BUSY };
       active = { messageId: message.id, promptId: randomUUID() };
       if (options.beforeTurn) {
-        const reason = await options.beforeTurn().catch(() => "Grok Premium usage could not be checked.");
+        const reason = await checkPremium();
         if (reason || !live()) {
           active = undefined;
+          options.changed?.();
           return { state: "refused", reason: reason ?? CLOSED };
         }
       }
@@ -372,7 +400,11 @@ export async function managedGrokSession(options: {
               },
             ],
       conversation: (id, limit) => (id === info.sessionId ? transcript.slice(-Math.max(1, Math.min(100, limit))).map((i) => ({ ...i })) : null),
-      footer: (s) => (s.reachable ? { kind: "composer" } : { kind: "offline", title: CLOSED }),
+      footer: (s) => {
+        if (!s.reachable || !live()) return { kind: "offline", title: CLOSED };
+        const reason = active ? undefined : readiness();
+        return reason ? { kind: "readonly", title: reason } : { kind: "composer" };
+      },
     },
     replies: {
       async send(id, text) {
@@ -428,6 +460,7 @@ export async function managedGrokSession(options: {
           : undefined);
       if (model !== options.expectedModel) throw new Error("The managed session did not confirm the requested model.");
     }
+    if (options.beforeTurn) await checkPremium();
     remoteId = opened.sessionId;
   } catch (error) {
     pipe.close();
