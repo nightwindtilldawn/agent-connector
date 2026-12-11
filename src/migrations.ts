@@ -333,6 +333,26 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 16,
+    description: "Post-admission context packets: one slot per task unit and its delivery stages (src/knowledge/task-reads.ts)",
+    up(db) {
+      // Content-free. `entries` (revision ids) is set only once the response was handed to the transport.
+      db.exec(`
+        CREATE TABLE knowledge_context_slots (
+          unit TEXT PRIMARY KEY, request TEXT NOT NULL, fingerprint TEXT NOT NULL, at INTEGER NOT NULL,
+          prior_calls INTEGER NOT NULL, items INTEGER NOT NULL, bytes INTEGER NOT NULL,
+          transport TEXT NOT NULL CHECK (transport IN ('pending', 'handed', 'unknown')), entries TEXT
+        );
+        CREATE TABLE knowledge_context_requests (
+          unit TEXT NOT NULL, request TEXT NOT NULL, at INTEGER NOT NULL, prior_calls INTEGER NOT NULL, outcome TEXT NOT NULL,
+          PRIMARY KEY(unit, request)
+        );
+        CREATE INDEX knowledge_context_slot_time ON knowledge_context_slots(at);
+        CREATE INDEX knowledge_context_request_time ON knowledge_context_requests(at);
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

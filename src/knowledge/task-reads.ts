@@ -6,8 +6,8 @@ import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { projectEvidence } from "./pinned-source.ts";
 import { createReadMeter, DEFAULT_READ_LIMITS, type ReadLimits, TASK_LIFETIME_MS } from "./read-budget.ts";
 
-type Operation = "search" | "read" | "propose";
-const operationNames: readonly Operation[] = ["search", "read", "propose"];
+type Operation = "search" | "read" | "propose" | "context";
+const operationNames: readonly Operation[] = ["search", "read", "propose", "context"];
 export interface ReadObservation {
   unit: string;
   audience: string;
@@ -20,6 +20,33 @@ export interface ReadUnitGrant extends ReadObservation {
   launchedAt: number;
   expiresAt: number;
   operations: readonly Operation[];
+  /**
+   * Post-admission delivery (docs/post-admission-delivery.md): the selection query the owner fixed at launch and the
+   * packet's byte budget. Present exactly when `operations` includes "context". The agent never chooses either.
+   */
+  context?: { query: string; budget: number };
+}
+
+/** One entry of a context packet: the exact handles `memory_get_source` accepts, and the quote cut to fit. */
+export interface ContextEntry {
+  source: string;
+  revision: string;
+  digest: string;
+  observedAt: number;
+  provenance: "owner-submission";
+  quote: string;
+  truncated: boolean;
+}
+export const CONTEXT_LIMITS = Object.freeze({ query: 2000, minBudget: 256, maxBudget: 4096, entries: 10, terms: 20, scan: 2000, minQuote: 80 });
+const STOP_WORDS = new Set(
+  "the and for are but not you all any can had her was one our out has his how its may new now see two who did get him let say she too use with that this from they will what when your have been into than then them were which their there these those about after before should could would".split(
+    " ",
+  ),
+);
+/** The selection terms of a query: lower-cased words of three or more letters or digits, without common words. */
+export function contextTerms(query: string): string[] {
+  const words = query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+  return [...new Set(words.filter((w) => !STOP_WORDS.has(w)))].slice(0, CONTEXT_LIMITS.terms);
 }
 export interface CollectionSettings {
   name: string;
@@ -223,10 +250,24 @@ export class ClaudeTaskReads {
       // An empty list is a frozen-pilot case-only unit: granted for its task, with no memory operation.
       !Array.isArray(input.operations) ||
       input.operations.length > operationNames.length ||
-      !input.operations.every((op) => operationNames.includes(op))
+      !input.operations.every((op) => operationNames.includes(op)) ||
+      input.operations.includes("context") !== (input.context !== undefined) ||
+      (input.context !== undefined &&
+        (typeof input.context.query !== "string" ||
+          !input.context.query.trim() ||
+          input.context.query.length > CONTEXT_LIMITS.query ||
+          contextTerms(input.context.query).length === 0 ||
+          !Number.isSafeInteger(input.context.budget) ||
+          input.context.budget < CONTEXT_LIMITS.minBudget ||
+          input.context.budget > CONTEXT_LIMITS.maxBudget))
     )
       throw unavailable();
-    const grant = { ...input, operations: [...new Set(input.operations)], expiresAt: Math.min(input.expiresAt, input.launchedAt + TASK_LIFETIME_MS) };
+    const grant = {
+      ...input,
+      ...(input.context && { context: Object.freeze({ query: input.context.query, budget: input.context.budget }) }),
+      operations: [...new Set(input.operations)],
+      expiresAt: Math.min(input.expiresAt, input.launchedAt + TASK_LIFETIME_MS),
+    };
     this.transaction(() => {
       const trust = this.trust();
       const c = this.collection(grant.enrollment);
@@ -273,7 +314,7 @@ export class ClaudeTaskReads {
 
   private disclose<T extends object | null>(
     caller: ReadObservation | null,
-    operation: "search" | "read",
+    operation: "search" | "read" | "context",
     request: string,
     args: string[],
     select: (g: ReadUnitGrant) => T,
@@ -345,6 +386,104 @@ export class ClaudeTaskReads {
       current,
     );
   }
+  /**
+   * The unit's one context packet (docs/post-admission-delivery.md), selected from the query fixed in its grant and
+   * released through the same checks as every read. Assembly happens here; inside the meter's transaction the packet
+   * is recomputed and must be identical, or nothing is released or debited. The meter's slot admits one packet per
+   * unit: the same request may replay it, and any other request is refused.
+   */
+  context(caller: ReadObservation | null, requestId: string, current = () => false) {
+    const g = caller && this.units.get(caller.unit);
+    const prior = g ? this.priorCalls(g.unit) : 0;
+    const result = g?.context
+      ? this.disclose(caller, "context", requestId, [g.context.query, String(g.context.budget)], (grant) => this.selectContext(grant), current)
+      : (this.deny("context", caller), null);
+    if (caller && uuid(caller.unit) && uuid(requestId))
+      this.db
+        .prepare("INSERT OR IGNORE INTO knowledge_context_requests(unit,request,at,prior_calls,outcome) VALUES(?,?,?,?,?)")
+        .run(caller.unit, requestId, this.clock(), prior, result === null ? "refused" : result.entries.length ? "released" : "released-empty");
+    return result;
+  }
+
+  /**
+   * After the response carrying a released packet was written (or its connection closed first). Only a response the
+   * transport took records the delivered entries; otherwise delivery stays unknown. A debit alone proves nothing.
+   */
+  contextTransport(unit: string, requestId: string, outcome: "handed" | "unknown", entries: readonly string[]) {
+    this.db
+      .prepare(
+        // A receipt is final. A same-key retry the transport took after a lost response replaces "unknown".
+        `UPDATE knowledge_context_slots SET transport=?, entries=? WHERE unit=? AND request=? AND transport IN (${outcome === "handed" ? "'pending','unknown'" : "'pending'"})`,
+      )
+      .run(outcome, outcome === "handed" ? JSON.stringify(entries) : null, unit, requestId);
+  }
+
+  /** Content-free delivery records for one unit: its slot and every request, in order. */
+  contextRecords(unit: string) {
+    const slot = this.db
+      .prepare("SELECT request,at,prior_calls AS priorCalls,items,bytes,transport,entries FROM knowledge_context_slots WHERE unit=?")
+      .get(unit) as { request: string; at: number; priorCalls: number; items: number; bytes: number; transport: string; entries: string | null } | undefined;
+    const requests = this.db
+      .prepare("SELECT request,at,prior_calls AS priorCalls,outcome FROM knowledge_context_requests WHERE unit=? ORDER BY at, rowid")
+      .all(unit) as Array<{ request: string; at: number; priorCalls: number; outcome: string }>;
+    return { slot: slot && { ...slot, entries: slot.entries === null ? null : (JSON.parse(slot.entries) as string[]) }, requests };
+  }
+
+  private priorCalls(unit: string) {
+    return Number((this.db.prepare("SELECT count(*) AS n FROM knowledge_read_debits WHERE unit=?").get(unit) as { n: number }).n);
+  }
+
+  /**
+   * Deterministic selection, version 1: visible revisions ranked by how many distinct query terms they contain
+   * (exact substring, case-insensitive), then newest first, packed until the whole serialized packet reaches the
+   * budget. A quote that doesn't fit whole is cut, if enough of it fits, and marked truncated.
+   */
+  private selectContext(g: ReadUnitGrant): { authorizedEnrollment: string; entries: ContextEntry[] } {
+    const { query, budget } = g.context!;
+    const terms = contextTerms(query);
+    const rows = this.db
+      .prepare(`SELECT r.item AS source,r.id AS revision,r.digest,r.body,r.observed_at AS observedAt ${this.visible} ORDER BY r.rowid DESC LIMIT ?`)
+      .all(g.enrollment, CONTEXT_LIMITS.scan) as Array<{ source: string; revision: string; digest: string; body: string; observedAt: number }>;
+    const ranked = rows
+      .map((row, recency) => {
+        const body = row.body.toLowerCase();
+        return { row, recency, score: terms.filter((t) => body.includes(t)).length };
+      })
+      .filter((r) => r.score > 0)
+      .sort((a, b) => b.score - a.score || a.recency - b.recency);
+    const packet = { authorizedEnrollment: g.enrollment, entries: [] as ContextEntry[] };
+    const size = () => Buffer.byteLength(JSON.stringify(packet), "utf8");
+    for (const { row } of ranked) {
+      if (packet.entries.length >= CONTEXT_LIMITS.entries) break;
+      const entry: ContextEntry = {
+        source: String(row.source),
+        revision: String(row.revision),
+        digest: String(row.digest),
+        observedAt: Number(row.observedAt),
+        provenance: "owner-submission",
+        quote: row.body,
+        truncated: false,
+      };
+      packet.entries.push(entry);
+      if (size() <= budget) continue;
+      // Cut on code points, keeping the longest prefix that fits.
+      const points = [...row.body];
+      let low = 0,
+        high = points.length;
+      entry.truncated = true;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        entry.quote = points.slice(0, mid).join("");
+        if (size() <= budget) low = mid;
+        else high = mid - 1;
+      }
+      entry.quote = points.slice(0, low).join("");
+      if (low < Math.min(CONTEXT_LIMITS.minQuote, points.length)) packet.entries.pop();
+      break;
+    }
+    return packet;
+  }
+
   read(caller: ReadObservation | null, revision: string, hash: string, requestId: string, current = () => false) {
     if (!uuid(revision) || !digest(hash)) {
       this.deny("read", caller);

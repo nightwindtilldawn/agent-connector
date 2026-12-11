@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Context delivery after authorization, on generated data.** A task unit can receive one context packet through the new `memory_context` tool, only after its grant is live. The packet is selected from a query fixed at launch, with exact source handles, within a byte budget. It is released through the existing read checks, rechecked in the same transaction as its one debit, and recorded by delivery stage without content. It is offered only in private engines on generated data, never on a real-data profile. [Post-admission delivery](docs/post-admission-delivery.md)
+
 - **Planning board.** The first piece of Shared Working State: task records the owner keeps, with objective, acceptance criteria, assignee, dependencies, status and completion evidence, and a read-only board in the workbench. Tasks are imported from a `tasks/1` file. A task record describes work and never authorizes it, and no agent reads or changes records yet. [Shared Working State](docs/working-state.md)
 
 - The owner approved a revised direction after the Stage 8A pilot. Relevant memory will be delivered automatically after authorization, using deterministic retrieval and reliable citations. Stage 9's Shared Working State, starting with task records and a read-only planning board, will come forward and won't depend on any memory experiment. [Memory delivery](docs/memory-delivery-recommendation.md)

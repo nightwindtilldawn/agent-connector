@@ -9,6 +9,8 @@ import { observePeer, samePeerLifetime, type ClaudeSocket, type RelayLaunchRefer
 export const CLAUDE_MEMORY = "claude-memory";
 const readTools = Object.freeze(["memory_search", "memory_get_source"]);
 const observeTools = Object.freeze([...readTools, "memory_propose"]);
+/** Generated data only, in a private engine: the post-admission context packet and the read tools. */
+const deliverTools = Object.freeze(["memory_context", ...readTools]);
 /** The pilot runner's private engine only: memory tools and the case-file tools. Each role disallows what it lacks. */
 const pilotTools = Object.freeze(["case_list", "case_read", ...observeTools]);
 const maxTaskMs = 8 * 60 * 60 * 1000;
@@ -67,10 +69,13 @@ export class ClaudeMemoryAdmission {
   /** `proposals` is fixed for the engine's lifetime: tool discovery happens before any unit is bound. */
   constructor(
     access: Pick<AgentAccess, "check" | "epoch">,
-    options: { observePeer?: typeof observePeer; now?: () => number; proposals?: boolean; cases?: boolean } = {},
+    options: { observePeer?: typeof observePeer; now?: () => number; proposals?: boolean; cases?: boolean; context?: boolean } = {},
   ) {
     this.access = access;
-    this.tools = options.cases === true ? pilotTools : options.proposals === true ? observeTools : readTools;
+    // `context` (generated data, private engines only) adds the post-admission context packet.
+    if (options.context === true && options.proposals === true) throw Error("Context delivery and observations are separate profiles.");
+    const base = options.cases === true ? pilotTools : options.proposals === true ? observeTools : readTools;
+    this.tools = options.context === true ? (options.cases === true ? Object.freeze([...pilotTools, "memory_context"]) : deliverTools) : base;
     this.peer = options.observePeer ?? observePeer;
     this.clock = options.now ?? Date.now;
     this.startedAt = this.clock();

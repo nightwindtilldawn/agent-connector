@@ -1,6 +1,6 @@
 # Post-admission context delivery: implementation design
 
-**Status: implementation design within approved scope, agreed with Codex on 11 December 2026.** This is step 1 of [Memory delivery](memory-delivery-recommendation.md). It runs on generated data only. Delivering to the real-data Claude profiles, and Codex real-data access, each need separate owner approval.
+**Status: agreed with Codex on 11 December 2026; the Claude path and its store are implemented.** This is step 1 of [Memory delivery](memory-delivery-recommendation.md). It runs on generated data only. Delivering to the real-data Claude profiles, and Codex real-data access, each need separate owner approval.
 
 ## The constraint
 
@@ -42,7 +42,7 @@ Release goes through the existing `disclose` path, never around it.
   - **A different key after admission,** or a changed packet or scope, gets no content.
   - **A failed authorization** commits neither the slot nor the debit.
   - **An empty packet** that was delivered successfully counts as the unit's one packet. It is recorded as empty, which is distinct from denied.
-  - **Transport retries.** The relay keeps a call's request id only for its own bind-then-retry (`RelayClient.call`). It doesn't retry a lost response, and a new call from the model gets a new id. So if a response is lost after the slot commits, the model's retry is refused: that unit gets no packet, and the transport stage is recorded as unknown. A same-key replay is still handled correctly in the store, for any future transport that preserves the id.
+  - **Transport retries.** `RelayClient.call` gives each call one request id. Its `request` re-sends the same body once after a connection error (`src/relay/relay.ts`), so a response lost in transit is retried once under the same id. The slot replays the same packet, without a second debit, if the grant is still live and the packet unchanged. A later call from the model gets a new id and is refused. The lost response's stage stays unknown; the retried one is recorded as handed if the transport takes it.
 - **Limits.** Every returned entry counts against the item limit. The complete serialized UTF-8 packet, metadata and escaping included, counts against the byte limit.
   - Qualification default: 2,048 bytes.
   - In the experiment, the handoff and the packet together stay within 4 KiB.

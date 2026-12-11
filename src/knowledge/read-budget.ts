@@ -51,7 +51,7 @@ export function createReadMeter(
     // The caller already resolved the live scope and recomputed the authorized result. Never replay cached data.
     admit(
       scope: ReadScope,
-      operation: "read" | "search",
+      operation: "read" | "search" | "context",
       requestId: string,
       args: readonly string[],
       result: object | null,
@@ -60,14 +60,21 @@ export function createReadMeter(
       if (
         ![scope.unit, scope.enrollment, scope.collection, scope.audience, requestId].every(uuid) ||
         !scope.project ||
-        (operation !== "read" && operation !== "search")
+        (operation !== "read" && operation !== "search" && operation !== "context") ||
+        (operation === "context" && table !== "knowledge_read_debits")
       )
         return false;
       const payload = JSON.stringify(result);
       const bytes = Buffer.byteLength(payload, "utf8");
-      // The public envelope includes its authorized enrollment in bytes. Count the actual hits as items.
-      const hits = result && "matches" in result ? result.matches : result;
-      if ((operation === "search") !== Array.isArray(hits)) return false;
+      // The public envelope includes its authorized enrollment in bytes. Count the actual hits, or packet entries, as items.
+      // Own properties only: an array result has an inherited `entries` method.
+      const hits =
+        result && Object.hasOwn(result, "matches")
+          ? (result as { matches: unknown }).matches
+          : result && Object.hasOwn(result, "entries")
+            ? (result as { entries: unknown }).entries
+            : result;
+      if ((operation !== "read") !== Array.isArray(hits)) return false;
       const items = Array.isArray(hits) ? hits.length : result === null ? 0 : 1;
       const project = opaque(JSON.stringify(["project", scope.project]));
       const fingerprint = opaque(JSON.stringify(["request", project, scope.enrollment, scope.collection, scope.audience, operation, args, payload]));
@@ -76,9 +83,19 @@ export function createReadMeter(
         const now = clock();
         const cutoff = Math.max(Number.MIN_SAFE_INTEGER, now - lifetimeMs);
         if (table === "knowledge_read_debits") db.prepare(`DELETE FROM ${table} WHERE at<=?`).run(cutoff);
-        const prior = db.prepare(`SELECT fingerprint FROM ${table} WHERE unit=? AND request=?`).get(scope.unit, requestId);
+        if (operation === "context") db.prepare("DELETE FROM knowledge_context_slots WHERE at<=?").run(cutoff);
+        // One context packet per unit: the slot, keyed by unit, holds the first admitted request and its packet.
+        const slot =
+          operation === "context"
+            ? (db.prepare("SELECT request, fingerprint FROM knowledge_context_slots WHERE unit=?").get(scope.unit) as
+                | { request: string; fingerprint: string }
+                | undefined)
+            : undefined;
+        const prior = slot ?? db.prepare(`SELECT fingerprint FROM ${table} WHERE unit=? AND request=?`).get(scope.unit, requestId);
         let outcome: "admitted" | "replayed" | "conflict" | "limited";
-        if (prior) {
+        if (slot) {
+          outcome = slot.request === requestId && slot.fingerprint === fingerprint ? "replayed" : "conflict";
+        } else if (prior) {
           outcome = prior.fingerprint === fingerprint ? "replayed" : "conflict";
         } else {
           const fits = (used: Record<string, unknown>, cap: Capacity) =>
@@ -94,6 +111,14 @@ export function createReadMeter(
               items,
               bytes,
             );
+            if (operation === "context") {
+              const priorCalls = Number(
+                (db.prepare(`SELECT count(*) AS n FROM ${table} WHERE unit=? AND request<>?`).get(scope.unit, requestId) as { n: number }).n,
+              );
+              db.prepare(
+                "INSERT INTO knowledge_context_slots(unit,request,fingerprint,at,prior_calls,items,bytes,transport) VALUES(?,?,?,?,?,?,?,'pending')",
+              ).run(scope.unit, requestId, fingerprint, now, priorCalls, items, bytes);
+            }
             outcome = "admitted";
           } else outcome = "limited";
         }

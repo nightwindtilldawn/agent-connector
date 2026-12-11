@@ -7,8 +7,8 @@ import type { ClaudeTaskReads, ReadObservation } from "./task-reads.ts";
  * by the store, with a content-free audit entry.
  */
 export interface MemoryOperation {
-  name: "memory_search" | "memory_get_source" | "memory_propose";
-  operation: "search" | "read" | "propose";
+  name: "memory_search" | "memory_get_source" | "memory_propose" | "memory_context";
+  operation: "search" | "read" | "propose" | "context";
   description: string;
   inputSchema: Record<string, unknown>;
   /** Exact argument shape. Anything else is denied before the store sees it. */
@@ -70,5 +70,19 @@ export const memoryPropose: MemoryOperation = Object.freeze<MemoryOperation>({
   run: (store, caller, args, requestId, current) => store.propose(caller, args, requestId, current),
 });
 
+/** Post-admission delivery (docs/post-admission-delivery.md): no arguments, so the agent can't steer the selection. */
+export const memoryContext: MemoryOperation = Object.freeze<MemoryOperation>({
+  name: "memory_context",
+  operation: "context",
+  description:
+    "Call this first. Returns the context Agent Connector selected for this task: evidence entries with the exact revision " +
+    "and digest handles memory_get_source accepts. One packet per task.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  accepts: (args) => exactly(args, []),
+  run: (store, caller, _args, requestId, current) => store.context(caller, requestId, current),
+});
+
 export const MEMORY_READ_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memorySearch, memoryGetSource]);
 export const MEMORY_OBSERVE_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memorySearch, memoryGetSource, memoryPropose]);
+/** Generated data only, in a private engine: the context packet first, then the read tools. */
+export const MEMORY_DELIVER_OPERATIONS: readonly MemoryOperation[] = Object.freeze([memoryContext, memorySearch, memoryGetSource]);
