@@ -1,6 +1,6 @@
 # Post-admission context delivery: implementation design
 
-**Status: implementation design within approved scope, 11 December 2026.** This is step 1 of [Memory delivery](memory-delivery-recommendation.md). It runs on generated data only. Delivering to the real-data Claude profiles, and Codex real-data access, each need separate owner approval.
+**Status: implementation design within approved scope, agreed with Codex on 11 December 2026.** This is step 1 of [Memory delivery](memory-delivery-recommendation.md). It runs on generated data only. Delivering to the real-data Claude profiles, and Codex real-data access, each need separate owner approval.
 
 ## The constraint
 
@@ -16,39 +16,54 @@ The difference is recorded. For Claude, the packet is released only when the age
 ## Claude: `memory_context`
 
 - **The tool.** A new read operation, `memory_context`, takes no arguments: the agent can't choose what is selected. It is offered only on a new generated-loopback **deliver** tool list, `memory_context` plus the existing read tools. It is pinned by its own profile digest, as the observe tools are. No real-data profile includes it.
-- **The prompt.** Tasks on that list are told to call `memory_context` first. Whether the agent did, and before which other calls, is recorded by shape only.
+- **The prompt.** Tasks on that list are told to call `memory_context` first. The prompt carries no selected memory and no privileged selection text. It keeps the qualified one-turn protocol, with no second user turn.
 - **The selection.** It's fixed by the owner at launch from the task: the objective and acceptance criteria, or a Shared Working State task record, become the selection query. It isn't re-chosen by the agent. Version 1 is deterministic:
   - terms are taken from the query;
   - each visible revision is matched by exact substring per term;
   - revisions are ranked by the number of distinct terms matched, then by recency;
   - entries are packed into the byte budget, default 2,048 UTF-8 bytes.
 
-  Step 3 replaces this selector with FTS5 and its scope-local ranking tests. The packet format doesn't change.
+  The query is kept engine-side and frozen for the unit. In step 3, FTS5 is measured against this cheap baseline as a candidate, with scope-local ranking tests. The packet format doesn't change.
 - **An entry** carries its source, revision, digest, observed time and status, with the quote cut to fit. The revision and digest are the exact values `memory_get_source` accepts, so follow-up reads need no invented handles.
 
 ## Release checks
 
 Release goes through the existing `disclose` path, never around it.
 
-- **Immediately before release, recheck:**
-  - the live grant and its recipient;
-  - the project still current;
-  - each selected revision still visible;
-  - the meter.
+- **Selection may be assembled outside the write transaction.** Inside the meter's existing `BEGIN IMMEDIATE` transaction, before commit, these are revalidated:
+  - the live binding and recipient;
+  - the grant;
+  - the project;
+  - the full ordered packet, recomputed against current visibility and the frozen selection.
 
-  A revision deleted or erased during assembly is dropped. A revoked grant releases nothing.
-- **One debit.** Each unit gets one packet, debited once and idempotent by request key. A replay with the same key returns the same release decision under the live grant. A second packet under a new key is refused, so both experiment arms keep equal budgets.
+  If anything differs, the attempt is refused and rolled back, with no slot and no debit. A retry recomputes under a grant that must still be live. A measured packet is never edited afterwards, and cached bytes are never replayed. No provider I/O happens while the SQLite lock is held.
+- **One packet per unit, enforced atomically.** The slot is keyed by unit and operation. It records the first admitted request id and the packet's fingerprint, and it commits together with the debit.
+  - **The same key** with the same authorized packet replays without a second debit.
+  - **A different key after admission,** or a changed packet or scope, gets no content.
+  - **A failed authorization** commits neither the slot nor the debit.
+  - **An empty packet** that was delivered successfully counts as the unit's one packet. It is recorded as empty, which is distinct from denied.
+  - **Transport retries.** The relay's retry of one MCP call keeps its request id, so a lost response can be retried under that key.
+- **Limits.** Every returned entry counts against the item limit. The complete serialized UTF-8 packet, metadata and escaping included, counts against the byte limit.
+  - Qualification default: 2,048 bytes.
+  - In the experiment, the handoff and the packet together stay within 4 KiB.
 
 ## Records
 
-Content-free records are kept separately:
-- **Delivered:** entry revisions and bytes;
+Content-free records are kept separately, at each stage:
+- **Offered:** the tool was on the unit's list;
+- **Requested:** the agent called it. Omitted and late calls are recorded as such, with the call's position among the unit's calls;
+- **Authorized for release:** the slot and debit committed;
+- **Handed to the transport:** succeeded, failed or unknown. A debit alone isn't evidence that the model received the packet;
+- **Delivered entries:** revisions and bytes;
 - **Cited:** from the answer's citations, in step 4;
 - **Used:** scored blind, in the experiment.
 
 ## Tests
 
 - No delivery before registration.
+- Concurrent calls under distinct keys: exactly one is admitted.
+- A lost response, then a same-key retry after withdrawal: no content.
+- A ranking change between assembly and release: refused and rolled back.
 - Revocation, project change, and deletion of a selected revision, each injected between selection and release.
 - The budget is never exceeded.
 - One debit across replays; a second key is refused.
