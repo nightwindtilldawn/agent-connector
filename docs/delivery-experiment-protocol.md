@@ -53,8 +53,13 @@ Both arms use the same case, packet, harnesses, preparation limit, receiver limi
   | The packet was released with entries and handed to the transport | Treatment delivered |
   | An empty packet was released and handed | Treatment outcome: nothing matched. It is scored in D as it stands. |
   | Offered, but the receiver never called the tool | Treatment outcome: not requested. It is scored in D as it stands. |
-  | Called, but every attempt was refused while the unit's grant was live, or the final transport stage is unknown | Infrastructure fault: the pair is rerun under the fault rules |
+  | Called, but every call was rejected at the tool boundary for its argument shape (the tool takes none) | The agent's own outcome: invalid request. It is scored in D as it stands. |
+  | Called validly, but every attempt was refused by the store while the unit's grant was live and unrevoked | Infrastructure fault: the pair is rerun under the fault rules |
+  | A packet was released, but its final transport stage is unknown | Infrastructure fault |
   | Not offered | Infrastructure fault |
+  | Refused, and the records can't tell an invalid call from a store refusal | Indeterminate. It is scored as the agent's own outcome and reported as indeterminate, so missing evidence never helps D. |
+
+  For this table, the runner records at the tool boundary, without content, whether each `memory_context` call's arguments were accepted or rejected.
 
   The classification is recorded in the run log before scoring, and reported per case.
 
@@ -112,7 +117,10 @@ Each task records, without content:
 
 **Missing data.**
 - A pair is **valid** when each arm reached a scored outcome without an infrastructure fault. That is either a final answer or a timeout.
-- For every task that ran to a final answer, the pair also needs recorded agent minutes and an intervention record. A recorded duration of zero counts as missing. A task that wasn't launched because its preparation timed out needs neither.
+- **Every launched task**, whether it answered or timed out, has an intervention record: an explicit count, which may be zero. A recorded zero is zero.
+- **Every task that ran to a final answer** also has recorded agent minutes. A recorded duration of zero counts as missing.
+- **A task that wasn't launched,** because its preparation timed out, needs neither.
+- **Missing telemetry is a fault.** A launched task missing its intervention record, or a required duration, is an infrastructure fault under the fault rules. Recording is the runner's job, not the agent's, so missing telemetry never silently drops a pair.
 - Anything not recorded is reported as unmeasured, never as zero.
 - An invalid pair is excluded from T1–T4, and its reason reported.
 
@@ -122,7 +130,8 @@ Each task records, without content:
   - a teardown failure;
   - a build change;
   - unverified credits;
-  - a D delivery record classified as a fault under the delivery-outcomes table above.
+  - a D delivery record classified as a fault under the delivery-outcomes table above;
+  - missing telemetry for a launched task, as defined under Missing data.
 - **What happens.**
   - The run stops, and the case's pair is invalidated for both arms.
   - It is rerun whole, once, on the originally pinned builds. If those builds can't be restored, the pair stays invalid.
