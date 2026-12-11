@@ -17,7 +17,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPilotEngine } from "./pilot-engine.mjs";
-import { diagnosePrepare, enrollSources, harnessBuilds, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
+import { diagnosePrepare, endsRun, enrollSources, harnessBuilds, PilotStopped, pilotTasks, removeEngine, runCaseSequence, sha } from "./pilot-tasks.mjs";
 import { CASES, outsideCheckout, scorerExport } from "./pilot-validate.mjs";
 import { PILOT_PROMPTS } from "./prompts.mjs";
 import { startClaudeScripted, startCodexScripted } from "./scripted-agents.mjs";
@@ -96,7 +96,8 @@ async function run() {
       } catch (error) {
         summary.push({ case: Number(n), outcome: "aborted", reason: error.message });
         // A teardown failure or unverified credits stop everything; any other abort leaves later cases to run.
-        if (error instanceof PilotStopped) throw error;
+        // A diagnosis has only its one record, so any error in it fails the command.
+        if (endsRun(error, { diagnose })) throw error;
         console.error(error.message);
       } finally {
         await removeEngine(engine);

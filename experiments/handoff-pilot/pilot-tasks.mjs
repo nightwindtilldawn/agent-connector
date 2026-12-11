@@ -158,6 +158,9 @@ const numeric = (v) => typeof v === "string" && v.trim() !== "" && Number.isFini
 /** Raised after logging a task that must stop the whole run. The coordinator reports it to the owner. */
 export class PilotStopped extends Error {}
 
+/** Whether a case's error ends the command unsuccessfully: any error in a diagnosis, or a stop in any run. */
+export const endsRun = (error, { diagnose = false } = {}) => diagnose || error instanceof PilotStopped;
+
 /** A task that must stop the whole run: an unconfirmed process stop, unverified credits or a changed build. */
 function stopIfFatal(entry) {
   if (entry.outcome === "teardown-failure") throw new PilotStopped(`The ${entry.role} task's process could not be confirmed stopped. The run stopped.`);
@@ -195,8 +198,12 @@ export async function diagnosePrepare({ engine, packet, frozen, setup, runTask, 
     ...(r.creditsStop && { creditsStop: true }),
     ...(r.buildChanged && { buildChanged: true }),
   };
-  write(record);
-  stopIfFatal(record);
+  // A fatal condition stops the run even if the record can't be saved; otherwise a failed save fails the diagnosis.
+  try {
+    write(record);
+  } finally {
+    stopIfFatal(record);
+  }
   return record;
 }
 

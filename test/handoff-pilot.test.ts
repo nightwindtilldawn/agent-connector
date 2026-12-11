@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
-import { diagnosePrepare, enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence } from "../experiments/handoff-pilot/pilot-tasks.mjs";
+import { diagnosePrepare, endsRun, enrollSources, PilotStopped, pilotTasks, removeEngine, runCaseSequence } from "../experiments/handoff-pilot/pilot-tasks.mjs";
 import { attemptErrors, CASES, maskAnswer, NO_ANSWER, scorerExport } from "../experiments/handoff-pilot/pilot-validate.mjs";
 import { CasePacket } from "../src/knowledge/case-packet.ts";
 import { ClaudeTaskTeardownError } from "../src/knowledge/claude-read-pilot.ts";
@@ -323,7 +323,7 @@ test("memory call diagnostics are shape-only and never change the store's result
 });
 
 test("an unscored preparation diagnosis keeps only content-free facts and stops on the same fatal conditions", async () => {
-  const diagnose = async (result: Entry) => {
+  const diagnose = async (result: Entry, failingWrite = false) => {
     const written: Entry[] = [];
     const started: string[] = [];
     const runTask = async (_engine: unknown, harness: string, role: string, _packet: unknown, prompt: string, limit: number) => {
@@ -350,7 +350,10 @@ test("an unscored preparation diagnosis keeps only content-free facts and stops 
         prompts: { prepareC: "frozen-prepare-c" },
         limits: { prepare: 600000 },
         n: 1,
-        write: (r: Entry) => written.push(r),
+        write: (r: Entry) => {
+          if (failingWrite) throw Object.assign(Error("no space"), { code: "ENOSPC" });
+          written.push(r);
+        },
         spans: () => ({ candidates: 0, derivedContextBytes: 0 }),
       });
     } catch (e) {
@@ -374,5 +377,13 @@ test("an unscored preparation diagnosis keeps only content-free facts and stops 
     assert.ok(r.error instanceof PilotStopped, flag);
     assert.equal(r.written.length, 1);
     assert.equal(r.written[0][flag], fatal[flag as keyof typeof fatal]);
+    // A fatal condition still stops the run when the record can't be saved.
+    assert.ok((await diagnose(fatal, true)).error instanceof PilotStopped, flag);
   }
+  // A failed save of an ordinary diagnosis fails the command too.
+  const unsaved = await diagnose({ outcome: "timeout" }, true);
+  assert.equal((unsaved.error as { code?: string })?.code, "ENOSPC");
+  assert.equal(endsRun(unsaved.error, { diagnose: true }), true);
+  assert.equal(endsRun(unsaved.error), false);
+  assert.equal(endsRun(new PilotStopped("stop")), true);
 });
