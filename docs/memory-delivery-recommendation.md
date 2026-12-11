@@ -9,7 +9,7 @@ The Stage 8A acceptance pilot was implemented and evaluated, and it did not pass
 - **Receivers didn't use pull-based memory.** Across the four condition C receivers there was one memory search and no reads. The marked spans existed but were almost never seen.
 - **Exact-substring search found little.** In the case 1 diagnosis, 24 of 29 searches matched nothing.
 - **Agents invented handles.** All seven refused reads used revision handles the preparer had made up, never ones its own searches had returned.
-- **Pushed context worked.** The one-page handoff (B), placed in front of the receiver, matched memory's accuracy at about a fifth of the preparation effort.
+- **Pushed context worked.** The one-page handoff (B), placed in front of the receiver, was at least as accurate as memory in aggregate, and faster. Recovery plus preparation came to 3.59 resource-minutes for the paired comparators, against 21.59 to 41.22 for memory.
 
 **Conclusion.** Memory is a sound place to keep evidence: provenance, authorization, verification and revocation all held, and the safety probes passed. It is a weak way to deliver context while the agent has to know to ask, phrase an exact query, and copy opaque handles. The delivery mechanism should change. The memory architecture should not.
 
