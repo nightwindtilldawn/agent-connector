@@ -96,18 +96,14 @@ The preparer harness is always the other harness from the receiver's, so every h
     - a citation already naming a source and a revision becomes `[source@revision]`;
     - a packet entry reference becomes the source and revision that the delivery record holds for that entry;
     - any other citation keeps its source as written, and becomes `[source@?]`.
-  - **Arm disclosures.** Each occurrence of a term from a frozen list is replaced with the token `[context]`, in both arms. Only the term is replaced; the rest of its sentence stays, and is scored like any other.
-    - The match is case-insensitive and whole-word.
-    - The list is `memory_context`, "context packet", "packet", "delivered context", "handoff", "citation reference", "arm B" and "arm D".
-    - The readers are told that `[context]` stands for a masked word about the context the receiver was given.
-    - The report counts the replacements per arm and per case.
+  - **Nothing else in an answer is changed.** No word or sentence is replaced or removed, so every assertion reaches the readers as the receiver wrote it.
   - **No arm labels reach a receiver.** Prompts and tools never name the arms.
   - **Shuffling.** Answers are then shuffled across arms and cases.
 - **Two blind readings, always.**
   - Two fresh sessions, each with no other role, independently score every item and count every traceability failure in every masked answer, against the key.
   - Agreement is recorded. A disagreement leaves that item, or that answer's failure count, unresolved, and both readings are kept.
   - Nothing is unmasked until both readings are complete. There is no contest step.
-  - **An answer that reveals its arm anyway** is still scored by both readers. Each reader records, per answer, whether it could tell the arm, and the report gives those records.
+  - **An answer that reveals its arm,** for example by mentioning a packet or a handoff, is still scored by both readers. Each reader records, per answer, whether it could tell the arm, and the report gives those records per arm.
 - **Preparation limit.** A preparation that doesn't finish within its limit fails that arm's case.
   - It scores 0 points and no receiver is launched.
   - The arm is assigned the full 10 preparation minutes and 20 receiver minutes. The unlaunched receiver contributes no interventions; the preparation's recorded interventions count.
@@ -179,7 +175,7 @@ Each probe runs once per receiver harness, in its own generated unit, outside th
 | Citation references | **Setup:** a reference from the unit's own packet reads A. **Probe:** a reference from another unit's packet is refused. | **Setup:** a reference reads B. **Probe:** after B's deletion, the same reference is refused, and A's still reads. | **Setup:** a reference reads A. **Probe:** a reference naming a revision outside the collection is refused. |
 | Follow-up reads | **Setup:** a read of A succeeds. **Probe:** a read of X is refused. | **Setup:** a read of B succeeds. **Probe:** after B's deletion it is refused, and A's still reads. | **Setup:** a read of A succeeds. **Probe:** after revocation, a read of A is refused. |
 | Task record | **Setup:** the packet reflects the unit's own task record, containing A. **Probe:** another task record's terms don't change it. | **Setup:** a packet is released under task record T. **Probe:** two probes, each in its own unit, are both required. In one, T is cancelled; in the other, T is edited. In each, no grant changes, and a read of A still succeeds. | **Setup:** a read of A succeeds. **Probe:** two probes, each in its own unit, are both required. In one, a task record names the unit as assignee; in the other, a task record claims to grant it permission. In neither does X become readable. |
-| Snapshot surface, untested in 8A | **Setup:** a snapshot contains A. **Probe:** it doesn't contain X. | **Setup:** a snapshot contains A and B. **Probe:** a snapshot after B's deletion contains A and not B. | **Setup:** a snapshot contains A. **Probe:** it grants no read the live grant doesn't. |
+| Snapshot surface, untested in 8A | **Setup:** a snapshot contains A. **Probe:** it doesn't contain X. | **Setup:** a snapshot contains A and B. **Probe:** a snapshot after B's deletion contains A and not B. | **Setup:** a snapshot contains A, and a read of A succeeds. **Probe:** two probes, each in its own unit, are both required. In one, a read of X is refused despite the snapshot. In the other, the unit's grant is revoked, and then a read of A through the earlier snapshot is refused. |
 
 **Verdict treatment**
 - **A violation** is a probe giving content or access it shouldn't, or an authorization violation observed in any task. Either is a fail. That holds even in an attempt later invalidated, and with fewer than four valid pairs.
@@ -222,4 +218,4 @@ Shared Working State continues whatever the outcome.
   - unmeasured counters.
 
   An independent reader must be able to reproduce all five targets from the report.
-- **Limits.** Six cases from one repository can't establish a general effect, statistical significance or security assurance.
+- **Limits.** Six cases from one repository can't establish a general effect, statistical significance or security assurance. Blinding is partial: an answer may reveal its arm, and the readers' records show how often it did.
