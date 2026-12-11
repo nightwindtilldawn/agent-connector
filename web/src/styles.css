@@ -1756,6 +1756,7 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .board-card { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; min-width: 0; }
 .board-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .board-card-head strong { overflow-wrap: anywhere; }
+.board-card-head code { flex: none; white-space: nowrap; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
 .board-card code { font-size: 11px; background: var(--code); padding: 0 4px; border-radius: 3px; }
 .board-objective { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .board-blocker { margin: 0; font-weight: 600; }
