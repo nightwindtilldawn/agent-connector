@@ -1,6 +1,24 @@
 # Revised memory delivery: roadmap recommendation
 
-**Status: proposed, 11 December 2026. Not approved.** Claude Code drafted this and Codex reviewed it, at the owner's request, and it is their one consolidated recommendation. Neither has a material disagreement outstanding. It changes no approved scope until the owner decides.
+**Status: approved by the owner, 11 December 2026.** Claude Code drafted this and Codex reviewed it, as their one consolidated recommendation. The owner's decisions below take precedence over anything else in this document.
+
+## Owner decisions, 11 December 2026
+
+- **Shared Memory.** Shared Memory and its existing architecture stay. The priority is to deliver relevant context automatically once a task is authorized, rather than expecting agents to find every useful record themselves.
+- **Shared Working State.** It comes forward, ahead of the advanced memory lifecycle.
+  - It starts with minimal task records and a read-only planning board.
+  - It then works toward authorized task claiming, progress updates and autonomous coordination.
+  - The board must stay useful on its own, and Shared Working State doesn't depend on any memory experiment passing.
+- **Handoffs.** They stay temporary in the first experiment. A persistent governed handoff record type waits until it has shown value.
+- **Retrieval.** Approved: deterministic retrieval improvements, scoped ranking, reliable citation references and integrated measurement. Deferred: embeddings and model-assisted retrieval.
+- **The new experiment.**
+  - 4–6 cases with equal 4 KiB context budgets.
+  - Realistic tasks involving session restarts, dependency handoffs and important knowledge that isn't already obvious from the repository.
+  - Proposed targets: no loss of accuracy or traceability; about 25% lower median paired total agent effort; no increase in human interventions; and zero tested authorization violations.
+  - Failure and inconclusive outcomes are defined before execution.
+  - The case material and the finalized scoring protocol go back to the owner for approval.
+- **The original pilot results** stay unchanged.
+- **Development** continues autonomously, with independent review, under the delegated merge policy.
 
 ## Why
 
@@ -115,9 +133,7 @@ Failed preparations and missing telemetry are counted explicitly, never as zero.
 
 **Deferred until then:** 8C Dreaming, model-assisted retrieval and 8B's tiers. The Obsidian viewer trial stays an optional owner trial.
 
-## Owner decisions this needs
+## Owner decisions still needed
 
-- Approval of this direction, including moving the Shared Working State foundation ahead of 8B.
-- Whether a governed prose handoff becomes a new kind of derived write. Until then, the experiment uses an ephemeral handoff.
-- The case material for the new experiment, and its predeclared targets once drafted.
+- The new experiment's case material and finalized scoring protocol.
 - Any new real-data delivery, and Codex real-data access, each of which remains a separate approval.

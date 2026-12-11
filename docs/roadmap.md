@@ -21,7 +21,7 @@ aren't stages.
 | 6 | Statistics: token usage by period, agent, model, project and session | 1 | done (0.4.1) |
 | **7** | **Agent messaging**, on a foundation for Stages 8 and 9 | 1–6 | **Complete.** Milestones 1–2 shipped in 0.4.2 and milestones 3–7 in 0.5.0. [Stage 7 acceptance](stage-7-acceptance.md) |
 | 8 | Shared memory and Dreaming | 7 | The owner workbench has shipped. Qualify Claude reads first, structured proposals second and Codex per thread independently. Real data requires separate owner approval. [Trusted Local Agent profile](adr/0003-trusted-local-agent-profile.md) · [Acceptance gates](stage-8-design.md#6-acceptance-evidence) |
-| 9 | AI Coop | 7, 8 | planned |
+| 9 | AI Coop | 7, 8 | Shared Working State foundation brought forward on 11 December: task records and a read-only planning board, then claiming, progress and coordination. [Memory delivery](memory-delivery-recommendation.md) |
 | later | Team Reflection | 9 | possible |
 
 Details of Stages 1–6 are in the CHANGELOG versions that shipped them.
@@ -117,6 +117,12 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 - The owner approved purchased Codex credits for that run, because included usage was exhausted.
 - Real-data Codex access remains unapproved.
 
+**Direction after the pilot, 11 December.** The owner approved the revised direction in [Memory delivery](memory-delivery-recommendation.md).
+- Shared Memory and its architecture stay. Relevant context is delivered automatically after authorization.
+- Shared Working State comes forward, ahead of 8B's lifecycle, and doesn't depend on any memory experiment.
+- Approved: deterministic retrieval, scoped ranking, reliable citation references and measurement. Deferred: embeddings and model-assisted retrieval.
+- A new 4–6 case experiment with equal 4 KiB budgets and temporary handoffs comes back for approval before it runs.
+
 **Frozen acceptance pilot, 10 December.** The owner chose to run it through Agent Connector and approved autonomous implementation, review, rehearsal, execution and reporting. That approval comes with fixed terms:
 - the cases, questions, scoring criteria and thresholds stay unchanged;
 - the scorer stays independent and conditions stay masked;
@@ -135,6 +141,13 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 ## Stage 9: AI Coop
 
 The same opt-in personal profile applies through Stage 9. OS containment, separate Windows principals and hostile-process qualification are deferred for this deployment. Revisit D1 before supporting a deployment that requires those guarantees. Trusting a local installation confers no remote-agent or team membership.
+
+**Brought forward, 11 December.** The Shared Working State foundation starts now, independent of Stage 8's memory experiments:
+- minimal task records: objective, assignment, acceptance criteria, dependencies and completion evidence;
+- a read-only planning board;
+- then authorized task claiming, progress updates and autonomous coordination.
+
+Task records describe work and never authorize it. [Memory delivery](memory-delivery-recommendation.md)
 
 Several agent sessions collaborate on structured tasks rather than unrestricted messaging alone. Leader-led
 collaboration first; room kept for peer-to-peer, sequential workflows and independent parallel review.
