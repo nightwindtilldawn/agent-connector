@@ -170,3 +170,52 @@ export type Decision =
   | { kind: "approve_plan"; acceptEdits?: boolean }
   | { kind: "keep_planning"; message?: string }
   | { kind: "answer"; answers: Record<string, { selected?: string[]; custom?: string }> };
+
+// Shared Working State (src/working-state.ts): task records and the read-only planning board.
+export const TASK_SCHEMA = "task/1";
+export const TASK_STATUSES = ["open", "in_progress", "blocked", "done", "cancelled"] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export interface TaskEvidence {
+  label: string;
+  ref: string;
+}
+
+/** What the owner writes for a task. */
+export interface TaskInput {
+  id: string;
+  title: string;
+  objective: string;
+  acceptance: string[];
+  assignee: string | null;
+  dependencies: string[];
+  status: TaskStatus;
+  blocker: string | null;
+  evidence: TaskEvidence[];
+}
+
+export interface TaskRecord extends TaskInput {
+  schema: typeof TASK_SCHEMA;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type BoardColumn = "ready" | "waiting" | "in_progress" | "blocked" | "done" | "cancelled";
+export const BOARD_COLUMNS: BoardColumn[] = ["ready", "waiting", "in_progress", "blocked", "done", "cancelled"];
+
+export interface BoardTask extends TaskRecord {
+  column: BoardColumn;
+  /** Dependencies not yet done, in the record's order. A cancelled dependency stays unmet. */
+  waitingOn: string[];
+  /** Tasks that list this one as a dependency. */
+  dependents: string[];
+}
+
+export interface Board {
+  schema: "board/1";
+  /** When the projection was made. */
+  at: number;
+  tasks: BoardTask[];
+  counts: Record<BoardColumn, number>;
+}

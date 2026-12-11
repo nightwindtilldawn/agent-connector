@@ -40,6 +40,7 @@ import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.
 import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
+import { TaskError, WorkingState } from "./working-state.ts";
 import type { ClaudeReadPilot } from "./knowledge/claude-read-pilot.ts";
 import type { AccessSubject } from "./messaging/access.ts";
 
@@ -189,6 +190,7 @@ export function startServer({
   const messaging = messagingOptions && { ...messagingOptions, integrations };
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
+  const workingState = new WorkingState(db);
   const replyTarget = (key: string) => {
     const at = key.indexOf(":");
     if (at <= 0) return undefined;
@@ -408,6 +410,27 @@ export function startServer({
               }
             } catch (error) {
               if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          // Shared Working State: task records only the owner writes, and their read-only board. A record authorizes nothing.
+          if (path === "/api/v1/working-state/board" && method === "GET") return json(res, 200, workingState.board());
+          if (path === "/api/v1/working-state/tasks" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              if (body?.action === "import") {
+                const added = workingState.importFile(body.file);
+                notify();
+                return json(res, 200, { ok: true, added: added.map((t) => t.id) });
+              }
+              if (body?.action === "update") {
+                const task = workingState.update(body.task, body.expectedRevision);
+                notify();
+                return json(res, 200, { ok: true, task });
+              }
+              return json(res, 400, { error: "Unsupported task action." });
+            } catch (error) {
+              if (error instanceof TaskError) return json(res, 409, { error: error.message });
               throw error;
             }
           }

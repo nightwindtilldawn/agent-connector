@@ -264,6 +264,10 @@ export const api = {
     body?: string;
     grounds?: string;
   }) => post<{ ok: true }>("/api/v1/knowledge/records", data),
+  /** The read-only planning board (Shared Working State). */
+  board: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board", signal),
+  /** Adds the tasks of an owner-curated `tasks/1` file, all or none. */
+  importTasks: (file: unknown) => post<{ ok: true; added: string[] }>("/api/v1/working-state/tasks", { action: "import", file }),
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
