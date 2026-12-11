@@ -9,6 +9,8 @@ import { observePeer, samePeerLifetime, type ClaudeSocket, type RelayLaunchRefer
 export const CLAUDE_MEMORY = "claude-memory";
 const readTools = Object.freeze(["memory_search", "memory_get_source"]);
 const observeTools = Object.freeze([...readTools, "memory_propose"]);
+/** Generated data only, in a private engine: the post-admission context packet and the read tools. */
+const deliverTools = Object.freeze(["memory_context", ...readTools]);
 /** The pilot runner's private engine only: memory tools and the case-file tools. Each role disallows what it lacks. */
 const pilotTools = Object.freeze(["case_list", "case_read", ...observeTools]);
 const maxTaskMs = 8 * 60 * 60 * 1000;
@@ -39,6 +41,8 @@ interface MemoryObservation {
   profile: string;
   audience: string;
   stillCurrent(): boolean;
+  /** How many distinct tool calls of this unit came before this one, case and memory tools alike. A retry keeps its key. */
+  position: number;
 }
 
 function socketOf(context: CallContext): ClaudeSocket | undefined {
@@ -60,6 +64,8 @@ export class ClaudeMemoryAdmission {
   private readonly startedAt: number;
   private readonly sessions = new Map<string, Binding>();
   private readonly usedUnits = new Set<string>();
+  /** Per bound unit: each distinct call key, in the order the authenticated boundary first saw it. Content-free. */
+  private readonly callOrder = new Map<string, Map<string, number>>();
   private readonly usedSessions = new Set<string>();
   private readonly usedHarnesses = new Set<string>();
   private readonly tools: readonly string[];
@@ -67,10 +73,13 @@ export class ClaudeMemoryAdmission {
   /** `proposals` is fixed for the engine's lifetime: tool discovery happens before any unit is bound. */
   constructor(
     access: Pick<AgentAccess, "check" | "epoch">,
-    options: { observePeer?: typeof observePeer; now?: () => number; proposals?: boolean; cases?: boolean } = {},
+    options: { observePeer?: typeof observePeer; now?: () => number; proposals?: boolean; cases?: boolean; context?: boolean } = {},
   ) {
     this.access = access;
-    this.tools = options.cases === true ? pilotTools : options.proposals === true ? observeTools : readTools;
+    // `context` (generated data, private engines only) adds the post-admission context packet.
+    if (options.context === true && options.proposals === true) throw Error("Context delivery and observations are separate profiles.");
+    const base = options.cases === true ? pilotTools : options.proposals === true ? observeTools : readTools;
+    this.tools = options.context === true ? (options.cases === true ? Object.freeze([...pilotTools, "memory_context"]) : deliverTools) : base;
     this.peer = options.observePeer ?? observePeer;
     this.clock = options.now ?? Date.now;
     this.startedAt = this.clock();
@@ -137,6 +146,7 @@ export class ClaudeMemoryAdmission {
 
   end(unit: string): void {
     for (const [id, b] of this.sessions) if (b.unit === unit) this.sessions.delete(id);
+    this.callOrder.delete(unit);
   }
 
   reset(): void {
@@ -226,10 +236,15 @@ export class ClaudeMemoryAdmission {
       return denied();
     const b = await this.identify(socket);
     if (!b || b.reference.sessionId !== call.principal.sessionId) return denied();
+    // Every call the bound unit makes counts, allowed or not; the relay's same-key retry is one logical call.
+    let order = this.callOrder.get(b.unit);
+    if (!order) this.callOrder.set(b.unit, (order = new Map()));
+    let position = order.get(call.idempotencyKey);
+    if (position === undefined) order.set(call.idempotencyKey, (position = order.size));
     let active = true;
     const stillCurrent = () => active && !socket.destroyed && this.clock() < call.grantExpiresAt && !!call.transportCurrent?.() && this.current(b);
     try {
-      return stillCurrent() ? effect({ unit: b.unit, profile: b.profile, audience: b.audience, stillCurrent }) : denied();
+      return stillCurrent() ? effect({ unit: b.unit, profile: b.profile, audience: b.audience, position, stillCurrent }) : denied();
     } finally {
       active = false;
     }

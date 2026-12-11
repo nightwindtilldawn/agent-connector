@@ -333,6 +333,33 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 16,
+    description: "Post-admission context packets: one slot per task unit and its delivery stages (src/knowledge/task-reads.ts)",
+    up(db) {
+      // Content-free. `position` counts the unit's earlier distinct tool calls at the authenticated boundary (null when
+      // not observed there). `entries` (revision ids) is set only once the response was handed to the transport. Each
+      // released attempt has its own transport stage; the slot's is the packet's (handed if any attempt was).
+      // A unit's records are kept and pruned together.
+      db.exec(`
+        CREATE TABLE knowledge_context_offers (unit TEXT PRIMARY KEY, at INTEGER NOT NULL);
+        CREATE TABLE knowledge_context_slots (
+          unit TEXT PRIMARY KEY, request TEXT NOT NULL, fingerprint TEXT NOT NULL, at INTEGER NOT NULL, position INTEGER,
+          items INTEGER NOT NULL, bytes INTEGER NOT NULL,
+          transport TEXT NOT NULL CHECK (transport IN ('pending', 'handed', 'unknown')), entries TEXT
+        );
+        CREATE TABLE knowledge_context_attempts (
+          unit TEXT NOT NULL, request TEXT NOT NULL, attempt INTEGER NOT NULL, at INTEGER NOT NULL, position INTEGER,
+          outcome TEXT NOT NULL CHECK (outcome IN ('released', 'released-empty', 'refused', 'rejected-arguments')),
+          transport TEXT CHECK (transport IS NULL OR transport IN ('pending', 'handed', 'unknown')),
+          PRIMARY KEY(unit, request, attempt)
+        );
+        CREATE INDEX knowledge_context_offer_time ON knowledge_context_offers(at);
+        CREATE INDEX knowledge_context_slot_time ON knowledge_context_slots(at);
+        CREATE INDEX knowledge_context_attempt_time ON knowledge_context_attempts(at);
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

@@ -303,6 +303,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       }
       const idempotencyKey = typeof body.idempotencyKey === "string" && /^[\w-]{1,80}$/.test(body.idempotencyKey) ? body.idempotencyKey : randomUUID();
       const args = body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments) ? body.arguments : {};
+      const afterResponse: Array<(outcome: "handed" | "unknown") => void> = [];
       // In flight: the grant isn't evicted or swept until the tool returns.
       const result = await grants.track(grant, () =>
         tool.run({
@@ -320,8 +321,25 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
           idempotencyKey,
           meta: context.meta,
           grantExpiresAt: grants.expiresAt(grant),
+          afterResponse: (listener) => afterResponse.push(listener),
         }),
       );
+      if (afterResponse.length) {
+        let reported = false;
+        const report = (outcome: "handed" | "unknown") => {
+          if (reported) return;
+          reported = true;
+          for (const listener of afterResponse) {
+            try {
+              listener(outcome);
+            } catch {}
+          }
+        };
+        // A connection that closed while the tool ran won't emit again: its outcome is already unknown.
+        if (res.destroyed || req.socket.destroyed) report("unknown");
+        res.once("finish", () => report("handed"));
+        res.once("close", () => report("unknown"));
+      }
       json(res, 200, { result });
       return true;
     }

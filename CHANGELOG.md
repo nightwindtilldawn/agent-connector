@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Context delivery after authorization, on generated data.** A task unit can receive one context packet through the new `memory_context` tool, only after its grant is live. The packet is selected from a query fixed at launch, with exact source handles, within a byte budget. It is released through the existing read checks, rechecked in the same transaction as its one debit, and recorded by delivery stage without content. It is offered only in private engines on generated data, never on a real-data profile. [Post-admission delivery](docs/post-admission-delivery.md)
+
 - Experiment R1, the memory-delivery experiment, has a protocol, version 2, approved by the owner and frozen. It closes decision rules an independent review found open in the owner-approved version 1, before anything ran. Its six approved cases and their answer key stay sealed outside the repository, identified by digest. It runs only after the delivery, retrieval, citation and measurement work is reviewed. [R1 protocol](docs/delivery-experiment-protocol.md)
 
 - **Planning board.** The first piece of Shared Working State: task records the owner keeps, with objective, acceptance criteria, assignee, dependencies, status and completion evidence, and a read-only board in the workbench. Tasks are imported from a `tasks/1` file. A task record describes work and never authorizes it, and no agent reads or changes records yet. [Shared Working State](docs/working-state.md)
