@@ -566,17 +566,14 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
         let handed = false;
         try {
           host.checkpoint?.("released");
-          // Released is not sent: if the task lapsed, or the store's grant was revoked or ended meanwhile, nothing is
-          // written and the delivery stays unknown.
-          if (!(bound && live() && host.store.unitLive(caller.unit))) throw new CodexTaskProtocolRefusal("push", "lapsed");
+          const input = [{ type: "text", text: contextText(packet, "push"), text_elements: [] }, prompt];
+          // Released is not sent: if the store's grant was revoked or ended, or the task lapsed meanwhile, nothing is
+          // written and the delivery stays unknown. The store's checks can block, so the task's own deadline is sampled
+          // last, with nothing but the synchronous write after it.
+          if (!(bound && host.store.unitLive(caller.unit) && live())) throw new CodexTaskProtocolRefusal("push", "lapsed");
           // One user turn: the framed packet, exactly as measured, then the owner's prompt as its own item. Handed
           // only once the correlated reply is accepted; a lost or malformed reply leaves it unknown. Never retried.
-          thread.turnStarted(
-            await request("turn/start", {
-              threadId,
-              input: [{ type: "text", text: contextText(packet, "push"), text_elements: [] }, prompt],
-            }),
-          );
+          thread.turnStarted(await request("turn/start", { threadId, input }));
           handed = true;
         } finally {
           host.store.contextTransport(caller.unit, key, attempt, handed ? "handed" : "unknown", handed ? revisions : []);
