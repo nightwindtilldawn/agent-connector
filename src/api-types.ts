@@ -365,12 +365,51 @@ export interface ClaimRequestView {
   expiresAt: number;
 }
 
+/**
+ * A structured report (docs/working-state-teams.md §6, src/working-reports.ts): what an agent may attach to a progress
+ * note or a completion proposal. It is the agent's own account. Nothing in it is verified, and nothing reads it to
+ * make a decision. It names the task revision it was written against, and a criterion by its position, counted from
+ * 0, in that revision's acceptance list: never by its text, since two criteria may read the same.
+ */
+export const REPORT_SCHEMA = "report/1";
+export const PROGRESS_CRITERION_STATUSES = ["in-progress", "met"] as const;
+export const COMPLETION_CRITERION_STATUSES = ["met", "not-applicable"] as const;
+export const VERIFICATION_RESULTS = ["passed", "failed", "not-run"] as const;
+
+/** The report on a progress note. */
+export interface ProgressReport {
+  schema: typeof REPORT_SCHEMA;
+  revision: number;
+  summary: string;
+  /** The criteria the agent says it touched, each at most once. */
+  criteria?: Array<{ index: number; status: (typeof PROGRESS_CRITERION_STATUSES)[number] }>;
+  next?: string;
+}
+
+/** One criterion of a completion report. `evidence` holds positions, counted from 0, in its proposal's evidence links. */
+export type CompletionCriterion =
+  | { index: number; status: "met"; evidence: number[]; note?: string }
+  | { index: number; status: "not-applicable"; reason: string; note?: string };
+
+/** The report on a completion proposal: every criterion of its revision exactly once. There is no unmet value. */
+export interface CompletionReport {
+  schema: typeof REPORT_SCHEMA;
+  revision: number;
+  criteria: CompletionCriterion[];
+  /** What the agent says it ran. Agent Connector ran none of it. */
+  verification?: Array<{ what: string; result: (typeof VERIFICATION_RESULTS)[number] }>;
+  limitations?: string;
+  summary?: string;
+}
+
 export interface NoteView {
   seq: number;
   at: number;
   /** Agent-reported. */
   text: string | null;
   progress: "in_progress" | "blocked" | null;
+  /** The agent's progress report with this note, if it sent one. Agent-reported. */
+  report: ProgressReport | null;
 }
 
 export interface ProposalView {
@@ -381,6 +420,8 @@ export interface ProposalView {
   at: number;
   /** Agent-reported links: shown as inert text. */
   evidence: TaskEvidence[];
+  /** The agent's completion report with this proposal, if it sent one. Agent-reported. */
+  report: CompletionReport | null;
 }
 
 // Designations (src/working-roles.ts, docs/working-state-teams.md §2): the owner's grant, to one session in one

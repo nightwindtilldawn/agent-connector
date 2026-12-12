@@ -10,6 +10,7 @@ import { BoardGuidelinesList } from "./BoardGuidelines.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OperationApprovals } from "./OperationApprovals.tsx";
+import { ReportView } from "./ReportView.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
 const COLUMNS: Array<{ id: BoardColumn; label: string; help: string }> = [
@@ -210,6 +211,7 @@ function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, Boar
                   <li key={n.seq}>
                     <span className="muted">{timeAgo(n.at)}</span> {n.progress && `[${n.progress.replace("_", " ")}] `}
                     {n.text}
+                    {n.report && <ReportView task={task} progress={n.report} />}
                   </li>
                 ))}
               </ul>
@@ -225,6 +227,7 @@ function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, Boar
                   </li>
                 ))}
               </ul>
+              {proposal.report && <ReportView task={task} completion={proposal.report} evidence={proposal.evidence} />}
               <div className="board-actions">
                 <button type="button" className="set-button" onClick={() => act(() => api.decideProposal(proposal.id, "confirm"))}>
                   Confirm done
@@ -296,6 +299,7 @@ function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, Boar
                       <li key={n.seq}>
                         <span className="muted">{timeAgo(n.at)}</span> {n.progress && `[${n.progress.replace("_", " ")}] `}
                         {n.text}
+                        {n.report && <ReportView task={task} progress={n.report} />}
                       </li>
                     ))}
                   </ul>

@@ -592,6 +592,63 @@ test("the tools pass the engine's verified caller through and return refusals as
   }
 });
 
+test("report_progress with no report records the digest it recorded before reports existed (increment 3)", async () => {
+  const s = setup();
+  try {
+    const { workingStateTools } = await import("../src/working-claims-tools.ts");
+    const tool = workingStateTools(s.claims).find((t) => t.name === "report_progress")!;
+    s.ws.create([task("a")]);
+    s.claims.setSettings(P, { mode: "allow" });
+    // A claim with a fixed id, so the digests below are constants. They were recorded by running the code as it was
+    // before reports (38b1958) on these same calls: a call that carries no report must still digest to them.
+    const principal = s.caller("one").principal;
+    s.db
+      .prepare(
+        `INSERT INTO work_claims(id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
+         VALUES ('claim-before-reports', 'a', ?, 'claude:one', 'claude', ?, 'corroborated', 'allow-corroborated', 'active', 'in_progress', ?, ?)`,
+      )
+      .run(P, JSON.stringify(principal), s.now(), s.now());
+    const recorded: Array<[string, Record<string, unknown>, string]> = [
+      ["old-note", { claim: "claim-before-reports", note: "first" }, "eee8c5626b1374a86fb5598fb37c83874193fa3b882fd20f96b191f2095bee4b"],
+      [
+        "old-blocked",
+        { claim: "claim-before-reports", note: "stuck", progress: "blocked", blocker: "Needs a decision." },
+        "29a137a9db8aeb9413709429195d8d84e1b5e9c7acc25deb354d9872c04050e5",
+      ],
+      [
+        "old-proposal",
+        { claim: "claim-before-reports", proposal: { revision: 1, evidence: [{ label: "PR", ref: "#1" }] } },
+        "6e60c88b33df80e20faddc7f2893d1dd1529d8218480415cbf60295aecc6dd5d",
+      ],
+    ];
+    const call = (args: Record<string, unknown>, idempotencyKey: string) =>
+      ({ principal, integration: "claude", args, idempotencyKey, meta: undefined, grantExpiresAt: 0 }) as Parameters<typeof tool.run>[0];
+    const digestOf = (request: string) => (s.db.prepare("SELECT digest FROM work_agent_requests WHERE request = ?").get(request) as { digest: string }).digest;
+    for (const [key, args, digest] of recorded) {
+      assert.equal(((await tool.run(call(args, key))) as { ok: boolean }).ok, true, key);
+      assert.equal(digestOf(key), digest, key);
+    }
+    // The direct path digests the same payload as the tool's.
+    s.claims.report(s.caller("one", { request: "old-direct" }), { claim: "claim-before-reports", note: "first" });
+    assert.equal(digestOf("old-direct"), recorded[0][2]);
+    // A record the earlier code wrote for a request this engine has never seen: the same call replays its stored outcome.
+    const outcome = { ok: true, claim: "claim-before-reports", note: 9, lapsesAt: "2026-12-12T00:00:00.000Z" };
+    s.db
+      .prepare(
+        "INSERT INTO work_agent_requests(session, request, operation, digest, task, outcome, at) VALUES ('claude:one', 'written-before', 'report', ?, 'a', ?, 0)",
+      )
+      .run(recorded[0][2], JSON.stringify(outcome));
+    const before = [s.count("SELECT count(*) AS n FROM work_claim_notes"), s.count("SELECT count(*) AS n FROM work_agent_writes")];
+    assert.deepEqual(await tool.run(call({ claim: "claim-before-reports", note: "first" }, "written-before")), outcome);
+    assert.deepEqual([s.count("SELECT count(*) AS n FROM work_claim_notes"), s.count("SELECT count(*) AS n FROM work_agent_writes")], before);
+    // The same call with a report is a different request.
+    const withReport = await tool.run(call({ claim: "claim-before-reports", note: "first", report: { revision: 1, summary: "Half done." } }, "written-before"));
+    assert.equal((withReport as { code: string }).code, "request-reused");
+  } finally {
+    s.done();
+  }
+});
+
 // ---- review findings on #127 ----
 
 const stateOf = (s: ReturnType<typeof setup>, id: string) => (s.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(id) as { state: string }).state;
