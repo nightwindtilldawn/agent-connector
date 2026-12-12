@@ -1,6 +1,6 @@
 # Provider billing and compatibility qualification
 
-December 12, 2026 · local integration of the billing work at `5689cd4` and PR #133 on the working-state baseline with Provider Managed. **Hold deployment and merge.** The implementation below does not authorize a paid provider trial, change an account setting or grant any experiment permission.
+December 12, 2026 · four-mode billing candidate on merged PR #133 (`ca8de81`). See the [upgrade and owner decisions](subscription-only.md) superseding #130. **Hold deployment and merge.** The implementation below does not authorize a paid provider trial, change an account setting or grant any experiment permission.
 
 Billing migration 23 follows designations, guidelines and reports. The earlier private billing prototype used schema number 20 for a different table set. Keep its disposable ledgers separate from working-state ledgers. No production migration was run.
 
@@ -54,7 +54,7 @@ Codex and Claude adapters pass only a dated account signal to the billing page, 
 | Workbench Claude memory task | Starts bootstrap and owner inference. Remains disabled before either turn. Setup, inspection and withdrawal of trust remain available. Codex qualification launchers stay outside the workbench. |
 | Managed Grok | Hosted delivery and replies disabled. The former supervised prepaid workflow stays unavailable. |
 
-**Owner decision before any rollout.** Keep the current production build until the owner accepts the remaining losses and the replacement connections have passed runtime acceptance. If communication is needed without inference, a possible separate opt-in is owner-enabled, project-scoped, manual pickup of new messages. It would require explicit consent, existing access and retention checks, and no wake, retry into native delivery or automatic submission. This candidate adds no such channel. Turning billing controls off cannot grant this permission.
+**Owner decision before any rollout.** Keep the current production build until the owner accepts the remaining losses and the replacement connections have passed runtime acceptance. The desktop preflight offers deferral before any billing migration. No new manual delivery channel is introduced.
 
 ## Reproduce without spending
 

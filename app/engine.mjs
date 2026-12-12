@@ -155,7 +155,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
  * "shutdown". Resolves once it's ready: { child, info }. Rejects with the
  * engine's own words if it exits first, or after `timeoutMs`.
  */
-export async function startEngine({ projectDir, node, env = process.env, timeoutMs = 30_000 }) {
+export async function startEngine({ projectDir, node, env = process.env, timeoutMs = 30_000, confirmBillingUpgrade = () => false }) {
   const dataDir = dataDirOf(env);
   const child = spawn(node, [join(projectDir, "src", "main.ts")], {
     cwd: projectDir,
@@ -179,7 +179,20 @@ export async function startEngine({ projectDir, node, env = process.env, timeout
     }),
   );
   child.on("error", (error) => lines.push(String(error.message)));
-  const end = Date.now() + timeoutMs;
+  let end = Date.now() + timeoutMs;
+  child.once("message", (message) => {
+    if (message !== "billing-upgrade") return;
+    let accepted = false;
+    try {
+      accepted = confirmBillingUpgrade() === true;
+    } catch (error) {
+      lines.push(String(error));
+    } finally {
+      // Exclude time spent in the native dialog from the engine start deadline.
+      end = Date.now() + timeoutMs;
+      if (child.connected) child.send(accepted ? "install-subscription-only" : "defer");
+    }
+  });
   while (exited === null) {
     const info = readServerFile(dataDir);
     if (info?.pid === child.pid && (await answers(info))) return { child, info, exit, output: () => lines.slice() };

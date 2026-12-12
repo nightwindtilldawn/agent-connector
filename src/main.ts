@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
-import { openDb, tidyLedger } from "./db.ts";
+import { needsBillingUpgrade, openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
 import { GROK_LAUNCH, grokLaunchExecutable, startManagedGrok } from "./grok-managed.ts";
 import { LimitStore } from "./session-limits.ts";
@@ -87,8 +87,24 @@ if (published && Number.isSafeInteger(published.pid) && published.pid > 0 && pub
   console.error(`This data directory names a live process (pid ${published.pid}). Check the existing engine before starting another.`);
   process.exit(1);
 }
+const ledger = join(config.dataDir, "ledger.db");
+if (needsBillingUpgrade(ledger)) {
+  // Acknowledging the change only installs Subscription Only. No IPC response can grant paid execution.
+  const deferred = () => {
+    console.error(
+      "Billing upgrade deferred. Open the desktop app to review which messages, replies, answers and memory tasks will be blocked before upgrading.",
+    );
+    process.exit(1);
+  };
+  if (!process.send) deferred();
+  process.once("disconnect", deferred);
+  const answer = once(process, "message");
+  process.send!("billing-upgrade");
+  if ((await answer)[0] !== "install-subscription-only") deferred();
+  process.off("disconnect", deferred);
+}
 logToFile(config.dataDir);
-const db = openDb(join(config.dataDir, "ledger.db"));
+const db = openDb(ledger);
 const engine = new Engine(db, TRANSCRIPT_AGENTS);
 const webDir = resolve(import.meta.dirname, "..", "dist", "web");
 const requests = new Requests();

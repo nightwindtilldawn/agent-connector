@@ -262,6 +262,11 @@ export function BillingSettings() {
   return (
     <div className="ms-page billing-page" aria-busy={busy}>
       {!view.editable && <p className="ms-notice">Read only. Use the desktop app to change billing settings.</p>}
+      <p className="ms-notice tone-warn">
+        Native messages, replies and queued Codex answers currently require Provider Managed for each eligible recipient. To enable a queue, expand its
+        provider, turn off Use global defaults and Subscription Only, then select Provider Managed, acknowledge the risk and save. DeepSeek and Antigravity
+        sends, Claude memory tasks and hosted Grok remain blocked in every mode. Reading sessions and collecting pull replies stay available.
+      </p>
       <Group
         id="billing-default"
         title="Global defaults"

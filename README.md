@@ -125,6 +125,8 @@ Claude Code's successful `TodoWrite`, `TaskCreate` and `TaskUpdate` records are 
 
 ## Usage & Billing
 
+**Before upgrading**, read the [rollout and owner configuration steps](docs/subscription-only.md). Migration 23 pauses native delivery by default. The desktop app offers **Defer** before migration. DeepSeek and Antigravity sends and Claude memory tasks remain unavailable even after configuration.
+
 See the [provider qualification and compatibility report](docs/billing-qualification.md) for tested client capabilities, remaining gaps and the rollout decision.
 
 Only the desktop owner can save changes in **Settings → Usage & Billing**. A paired browser can inspect them. A provider inherits the global defaults or uses its own complete override. Each provider gets a separate monthly allowance shared across the payment sources the owner selects. The engine never buys credits.

@@ -13,7 +13,8 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { appBearer, findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
-import { openDb } from "../src/db.ts";
+import { DatabaseSync } from "node:sqlite";
+import { needsBillingUpgrade, openDb } from "../src/db.ts";
 import { CLAUDE_READ_MARKER } from "../src/knowledge/claude-read-deployment.ts";
 import { PILOT_AUDIENCE } from "../src/knowledge/claude-read-pilot.ts";
 import { WORKBENCH_CLAUDE_READ_PROFILE } from "../src/knowledge/claude-task-launcher.ts";
@@ -113,6 +114,67 @@ test("desktop starts the ordinary engine with a scoped deployment and leaves tru
   } finally {
     assert.equal(await stopEngine({ child: engine.child, dataDir, exit: engine.exit }), "clean");
   }
+});
+
+test("billing upgrade can be deferred before migration, then installs only Subscription Only once", async () => {
+  const dataDir = join(root, "upgrade");
+  const file = join(dataDir, "ledger.db");
+  const db = openDb(file);
+  db.exec("DROP TABLE billing_tasks; DROP TABLE billing_policy; PRAGMA user_version=22");
+  assert.ok(new Projects(db).register(root).ok);
+  db.close();
+  const before = readFileSync(file);
+  const env = {
+    ...envFor(dataDir, await freePort()),
+    AGENT_CONNECTOR_RELAY_PORT: String(await freePort()),
+    AGENT_CONNECTOR_NO_CODEX_TRUST: "1",
+    HOME: homes,
+    USERPROFILE: homes,
+    APPDATA: homes,
+    LOCALAPPDATA: homes,
+    ANTIGRAVITY_HOME: homes,
+  };
+  const options = { projectDir, node, env };
+  assert.equal(needsBillingUpgrade(file), true);
+  const headless = spawnSync(node, ["src/main.ts"], { cwd: projectDir, env, encoding: "utf8", timeout: 15000, windowsHide: true });
+  assert.equal(headless.status, 1);
+  assert.match(headless.stderr, /Billing upgrade deferred/);
+  await assert.rejects(startEngine(options), /Billing upgrade deferred/);
+  assert.deepEqual(readFileSync(file), before);
+  assert.equal(readServerFile(dataDir), null);
+  let prompts = 0;
+  for (let i = 0; i < 2; i++) {
+    const engine = await startEngine({
+      ...options,
+      confirmBillingUpgrade: () => {
+        prompts++;
+        return true;
+      },
+    });
+    started.push(engine);
+    assert.equal(await stopEngine({ child: engine.child, dataDir, exit: engine.exit }), "clean");
+    assert.equal(prompts, 1);
+    assert.equal(needsBillingUpgrade(file), false);
+  }
+  const upgraded = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.equal(upgraded.prepare("PRAGMA user_version").get()?.user_version, 23);
+    assert.equal(upgraded.prepare("SELECT count(*) AS n FROM agent_project_folders").get()?.n, 1);
+    const rows = upgraded.prepare("SELECT * FROM billing_policy").all();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].provider, "");
+    assert.equal(JSON.parse(String(rows[0].settings)).mode, "subscription");
+  } finally {
+    upgraded.close();
+  }
+});
+
+test("a private billing prototype never migrates as a working-state ledger", () => {
+  const file = join(root, "prototype.db");
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE billing_policy (provider TEXT); PRAGMA user_version=20");
+  db.close();
+  assert.throws(() => needsBillingUpgrade(file), /Incompatible experimental/);
 });
 
 test("Node is found on PATH, and an old or missing one is a message to act on", () => {
