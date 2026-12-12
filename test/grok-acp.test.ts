@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { linkSync, unlinkSync, realpathSync, mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
+import { linkSync, renameSync, unlinkSync, realpathSync, mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -151,16 +151,28 @@ test("managed ACP uses Messenger first-contact, owner hierarchy and delivery rec
   assert.equal(f.integration.delivery!.availability(to.sessionId).ok, true);
 });
 
-for (const mode of ["native", "pull", "revoked"] as const) {
+for (const mode of ["native", "pull", "revoked", "fallback race", "usage blocked"] as const) {
   test("Grok initiates a reply-required exchange from an active Workbench turn: " + mode, async (t) => {
-    const f = await setup(t);
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    let refusal: string | undefined;
+    let checking: Promise<void> | undefined;
+    const f = await setup(t, 600_000, async () => {
+      await checking;
+      return refusal;
+    });
     const workspace = f.session.workspace!;
     const grok = { ...f.session, kind: "agent-session" as const, trust: "corroborated" as const, evidence: [] };
     const peer = { ...grok, agent: "peer", sessionId: "peer" };
+    let duringGather: (() => void) | undefined;
     const registry = new Integrations().register({ ...f.integration, tools: ["send_message", "get_replies"] }).register({
       id: peer.agent,
       tools: ["send_message"],
-      sessions: { eligibility: () => ({ ok: true, session: peer }) },
+      sessions: {
+        eligibility: () => {
+          duringGather?.();
+          return { ok: true, session: peer };
+        },
+      },
       delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "observed" },
     });
     const projects = new Projects(f.db);
@@ -169,6 +181,8 @@ for (const mode of ["native", "pull", "revoked"] as const) {
     const messenger = new Messenger(f.db, registry, { projects, access: new AgentAccess(f.db), policy: () => ({ ...DEFAULT_POLICY, enabled }) });
     const ownerTurn = await f.integration.replies!.send(grok.sessionId, "Ask the peer.");
     assert.ok("id" in ownerTurn);
+    t.mock.timers.tick(61_000);
+    assert.equal(f.integration.delivery!.deferReply!(grok.sessionId), true);
     const ask = await messenger.send({
       from: grok,
       to: peer,
@@ -182,6 +196,7 @@ for (const mode of ["native", "pull", "revoked"] as const) {
     assert.equal((await messenger.approve(ask.id!)).state, "queued");
     const send = (id: string, replyTo?: string) => messenger.send({ from: peer, to: grok, presenter: "peer:peer", idempotencyKey: id, text: id, replyTo });
     assert.equal((await send("unrelated")).state, "denied");
+    t.mock.timers.tick(61_000);
     const answer = await send("correlated answer", ask.id!);
     assert.equal(answer.state, "retrievable", answer.reason);
     assert.equal((await send("correlated answer", ask.id!)).id, answer.id);
@@ -193,16 +208,43 @@ for (const mode of ["native", "pull", "revoked"] as const) {
     if (mode === "revoked") enabled = false;
     f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
     await setImmediate();
-    await messenger.followPulls();
-    await messenger.followPulls();
-    assert.equal(f.prompts.length, mode === "native" ? 2 : 1);
-    if (mode === "native") {
-      assert.match(f.prompts[1].params.prompt[0].text, /correlated answer/);
+    if (mode === "fallback race") {
+      // A new prompt starts during Messenger.gather, after turnOf saw idle.
+      // Its usage check is still pending when fallBack tries to claim the reply.
+      const gate = Promise.withResolvers<void>();
+      checking = gate.promise;
+      let next: ReturnType<NonNullable<typeof f.integration.replies>["send"]> | undefined;
+      duringGather = () => {
+        duringGather = undefined;
+        next = f.integration.replies!.send(grok.sessionId, "Intervening prompt");
+      };
+      await messenger.followPulls();
+      assert.ok(next);
+      const waiting = messenger.journal.get(answer.id!);
+      assert.equal(waiting?.state, "retrievable");
+      assert.equal(waiting?.text, "correlated answer");
+      gate.resolve();
+      assert.ok("id" in (await next));
       f.send({ id: f.prompts[1].id, result: { stopReason: "end_turn" } });
+      await setImmediate();
+    }
+    if (mode === "usage blocked") refusal = PREPAID_REASON;
+    await messenger.followPulls();
+    await messenger.followPulls();
+    const native = mode === "native" || mode === "fallback race";
+    assert.equal(f.prompts.length, mode === "fallback race" ? 3 : native ? 2 : 1);
+    if (native) {
+      const last = f.prompts.at(-1)!;
+      assert.match(last.params.prompt[0].text, /correlated answer/);
+      f.send({ id: last.id, result: { stopReason: "end_turn" } });
       await setImmediate();
       messenger.follow();
     }
-    assert.equal(messenger.journal.get(answer.id!)?.state, mode === "native" ? "observed" : mode === "pull" ? "retrieved" : "denied");
+    const outcome = messenger.journal.get(answer.id!)!;
+    if (mode === "usage blocked") {
+      assert.ok(["denied", "failed"].includes(outcome.state), outcome.state);
+      assert.match(outcome.reason ?? "", /additional spending/);
+    } else assert.equal(outcome.state, native ? "observed" : mode === "pull" ? "retrieved" : "denied");
   });
 }
 
@@ -457,8 +499,8 @@ test("discovery and the composer show the Premium gate; stale status refreshes o
   assert.equal(available().ok, true);
   assert.deepEqual(footer(), { kind: "composer" });
   t.mock.timers.tick(60_001);
-  assert.equal(available().ok, false);
-  assert.equal(available().ok, false);
+  assert.equal(available().ok, true);
+  assert.equal(available().ok, true);
   await setImmediate();
   assert.equal(calls, 3);
   reason = blocked;
@@ -612,7 +654,17 @@ test("an exact native read grant lasts for this session only, rechecks file iden
     permissionFor(f, 21, file);
     const [card] = f.requests.list();
     assert.ok(card.sessionRead);
-    assert.equal(f.requests.decide(card.id, { kind: "always" }), undefined);
+    // Replacing the file while the card is open cannot grant the replacement.
+    renameSync(file, other);
+    writeFileSync(file, "replacement");
+    assert.ok(f.requests.decide(card.id, { kind: "always" }));
+    f.requests.settle(card.id);
+    unlinkSync(file);
+    renameSync(other, file);
+    permissionFor(f, 25, file);
+    const fresh = f.requests.list()[0];
+    assert.equal(f.requests.decide(fresh.id, { kind: "always" }), undefined);
+    assert.ok(f.requests.decide(fresh.id, { kind: "always" }));
     f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
     await setImmediate();
     await f.integration.replies!.send(f.session.sessionId, "again");
@@ -637,6 +689,28 @@ test("an exact native read grant lasts for this session only, rechecks file iden
       unlinkSync(other);
     } catch {}
     unlinkSync(file);
+  }
+});
+
+test("a second approval pauses only the remaining working time and cannot extend the wall deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  for (const clock of ["working", "overall"]) {
+    const f = await setup(t, 100, undefined, 200, clock === "working" ? 500 : 210);
+    const tick = (ms: number) => t.mock.timers.tick(ms);
+    await f.integration.replies!.send(f.session.sessionId, "review");
+    for (const id of [51, 52]) {
+      tick(40);
+      permissionFor(f, id, "manual");
+      tick(60);
+      assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "allow" }), undefined);
+    }
+    tick(clock === "working" ? 19 : 9);
+    assert.equal(f.integration.workbench!.list!(1)[0].state, "running");
+    tick(1);
+    assert.equal(f.integration.workbench!.list!(1)[0].state, "closed");
+    assert.equal((f.hostAnswers.at(-1) as { method: string }).method, "session/cancel");
+    assert.equal(f.requests.list().length, 0);
+    await setImmediate();
   }
 });
 

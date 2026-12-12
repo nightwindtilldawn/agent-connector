@@ -106,6 +106,7 @@ const server = createServer(async (req, res) => {
   }
 });
 let host, received, parentId;
+let permissionCount = 0;
 const peer = { agent: "fixture", sessionId: "peer", title: "Generated test peer", workspace };
 if (!realCodex)
   integrations.register({
@@ -125,6 +126,7 @@ const requests = new Requests();
 requests.on("change", () =>
   queueMicrotask(() => {
     for (const card of requests.list()) {
+      permissionCount++;
       let args;
       try {
         args = JSON.parse(card.detail);
@@ -244,18 +246,72 @@ try {
       assert.equal(summary.tokens.calls, 2);
       assert.equal(summary.tokens.total, 18);
       console.log("Verified two reported model calls and 18 fixture tokens");
-      assert.ok("id" in (await agent.replies.send(session.sessionId, "Read only the test file.")));
+      const prompt = async (name) => {
+        host.scenario(name);
+        assert.ok("id" in (await agent.replies.send(session.sessionId, "Generated " + name + " test.")));
+      };
+      const idle = async () => {
+        const until = Date.now() + 12000;
+        while (agent.workbench.list(1)[0].state !== "idle" && Date.now() < until) await wait(25);
+        assert.equal(agent.workbench.list(1)[0].state, "idle");
+      };
+      await prompt("interrupt");
+      await Promise.race([
+        host.stalled,
+        wait(10000, null, { ref: false }).then(() => {
+          throw Error("Local model did not receive the cancellation probe");
+        }),
+      ]);
+      const stop = await agent.interrupt.request(session.sessionId);
+      assert.ok("id" in stop);
+      await idle();
+      assert.equal(agent.interrupt.status(session.sessionId, stop.id)?.state, "stopped");
+      console.log("Native Stop confirmed and same session idle");
+      const before = permissionCount;
+      await prompt("sibling");
+      await idle();
+      // A provider update that mediates or blocks this read is a change to requalify.
+      assert.equal(host.readResult(), true, "Check whether native read behavior changed");
+      assert.equal(permissionCount, before);
+      console.log("Generated sibling read without an ACP permission card");
+      await prompt("threshold");
       const until = Date.now() + 15000;
       while (agent.workbench.list(1)[0].reachable && Date.now() < until) await wait(25);
       const ended = agent.workbench.list(1)[0];
       assert.equal(ended.state, "closed");
       assert.match(agent.workbench.footer(ended).title, /model turn limit/);
       console.log("Follow-up cancelled at second intermediate response");
+      await host.stop();
+      host = undefined;
+      assert.equal(integrations.get(agent.id), undefined);
+      const timed = join(scratch, "deadline");
+      mkdirSync(timed);
+      // A fresh client with a short fixture-only deadline and a stalled local response.
+      host = await localHost(launch, timed, () => parentId, 3000);
+      await host.ready;
+      const reopened = integrations.get(agent.id);
+      const [again] = await reopened.sessions.list();
+      assert.notEqual(again.sessionId, session.sessionId);
+      assert.equal(reopened.delivery.availability(session.sessionId).ok, false);
+      host.scenario("interrupt");
+      assert.ok("id" in (await reopened.replies.send(again.sessionId, "Generated deadline check.")));
+      await Promise.race([
+        host.stalled,
+        wait(6000, null, { ref: false }).then(() => {
+          throw Error("Deadline probe did not reach the local model");
+        }),
+      ]);
+      const deadlineEnd = Date.now() + 6000;
+      while (reopened.workbench.list(1)[0].reachable && Date.now() < deadlineEnd) await wait(25);
+      assert.match(reopened.workbench.footer(reopened.workbench.list(1)[0]).title, /overall time limit/);
+      assert.equal(requests.list().length, 0);
+      console.log("Fresh session rejected the old ID and timed out a stalled local prompt");
     }
   }
 } finally {
   try {
     await host?.stop();
+    if (loopback) assert.equal(integrations.get("grok-acp"), undefined);
   } finally {
     server.closeAllConnections();
     if (server.listening) await new Promise((r) => server.close(r));

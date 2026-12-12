@@ -363,6 +363,43 @@ test("bounded slow process checks serve twelve independent Grok sessions and ret
   );
 });
 
+test("Grok CLI windows behind one service stay distinct and a worker without a registry entry has no route", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "grok-daemon-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const exe = join(home, "grok.exe");
+  writeFileSync(exe, "");
+  const rows = ["first", "second"].map((name, i) => {
+    const cwd = join(home, name);
+    mkdirSync(cwd);
+    return { pid: 101 + i, session_id: "aaaaaaaa-0000-4000-8000-00000000000" + i, cwd, opened_at: new Date(1000).toISOString() };
+  });
+  const file = join(home, "active_sessions.json");
+  writeFileSync(file, JSON.stringify(rows));
+  const evidence = new ProcessEvidence({
+    isAlive: () => true,
+    lookUp: async (pids) => new Map(pids.map((pid) => [pid, { start: "116444736005000000", path: exe }])),
+  });
+  const worker = "aaaaaaaa-0000-4000-8000-000000000009";
+  const identity = grokIntegration(
+    (id) => rows.find((r) => r.session_id === id)?.cwd ?? home,
+    home,
+    evidence,
+    () => exe,
+  ).identity!;
+  const context = (id: string) => ({ integration: "grok", meta: { grokSessionId: id } });
+  const [a, b] = rows.map((r) => context(r.session_id));
+  const one = await identity.resolve(a),
+    two = await identity.resolve(b);
+  assert.ok(one.ok && two.ok);
+  assert.equal(one.principal.trust, "routing");
+  assert.notEqual(one.principal.workspace, two.principal.workspace);
+  assert.equal(await identity.stillMatches(one.principal, one.anchor, b), false);
+  assert.equal((await identity.resolve(context(worker))).ok, false);
+  writeFileSync(file, JSON.stringify([rows[1]]));
+  assert.notEqual(await identity.stillMatches(one.principal, one.anchor, a), true);
+  assert.equal(await identity.stillMatches(two.principal, two.anchor, b), true);
+});
+
 test("Windows process evidence checks the running image against the configured executable", { skip: process.platform !== "win32" }, async (t) => {
   const original = process.env.AGENT_CONNECTOR_GROK_EXE;
   t.after(() => {

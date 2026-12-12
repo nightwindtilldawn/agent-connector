@@ -11,15 +11,24 @@ import { GROK_BUILD, stopManagedGrokChild } from "../../src/grok-managed.ts";
 import { managedGrokSession } from "../../src/messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 
-export async function localHost({ workspace, executable, dataDir, db, requests, integrations }, root, parent) {
+export async function localHost({ workspace, executable, dataDir, db, requests, integrations }, root, parent, windowMs = 30000) {
   assert.equal(await fileSha256(executable), GROK_BUILD.sha256);
   const home = join(root, ".grok");
   mkdirSync(home);
   writeFileSync(join(workspace, "review.txt"), "generated fixture only");
+  // Both canaries are generated in this disposable fixture. A read outside
+  // the project must never refer to any real account or repository file.
+  const canary = randomUUID();
+  const sibling = join(root, "sibling.txt");
+  writeFileSync(sibling, canary);
   const token = randomUUID(),
     model = "connector-local";
   let n = 0,
     calls = 0;
+  let phase = "exchange",
+    step = 0,
+    readResult = false;
+  const stalled = Promise.withResolvers();
   const server = createServer(async (req, res) => {
     let b = "";
     for await (const c of req) b += c;
@@ -27,14 +36,26 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
       return res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify({ object: "list", data: [{ id: model, object: "model", owned_by: "test" }] }));
-    if (req.url != "/v1/chat/completions" || req.headers.authorization !== "Bearer " + token || ++n > 10) return res.writeHead(404).end();
+    if (req.url != "/v1/chat/completions" || req.headers.authorization !== "Bearer " + token || ++n > 20) return res.writeHead(404).end();
     const data = JSON.parse(b);
-    const review = calls >= 2;
-    const tool = data.tools?.find((t) => t.function?.name === (review ? "Read" : "CallMcpTool"));
-    const call = tool && ++calls !== 2 && calls <= 6 && parent();
-    const args = review
-      ? { path: join(workspace, "review.txt") }
-      : { server: "agent_connector", toolName: "send_message", arguments: { reply_to: parent(), text: "PEER_OK" } };
+    const tool = data.tools?.find((t) => t.function?.name === (phase === "exchange" ? "CallMcpTool" : "Read"));
+    if (tool) {
+      calls++;
+      step++;
+      if (phase === "interrupt") {
+        stalled.resolve();
+        return; // Keep this local request pending until the real ACP client cancels it.
+      }
+      if (phase === "sibling" && step === 2) {
+        const result = data.messages.at(-1);
+        readResult = result?.role === "tool" && JSON.stringify(result.content).includes(canary);
+      }
+    }
+    const call = tool && (step === 1 || phase === "threshold");
+    const args =
+      phase !== "exchange"
+        ? { path: phase === "sibling" ? sibling : join(workspace, "review.txt") }
+        : { server: "agent_connector", toolName: "send_message", arguments: { reply_to: parent(), text: "PEER_OK" } };
     res.writeHead(200, { "content-type": "text/event-stream" });
     const delta = call
       ? {
@@ -127,13 +148,19 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
         workspace,
         expectedModel: model,
         modelTurns: 2,
-        windowMs: 30000,
+        windowMs,
         register: (i) => {
           release = integrations.enroll(i);
         },
         relay: { child, dataDir },
       });
     })(),
+    scenario(name) {
+      phase = name;
+      step = 0;
+    },
+    stalled: stalled.promise,
+    readResult: () => readResult,
     checkPremium: async () => undefined,
     async stop() {
       managed?.close();
@@ -141,7 +168,7 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
       server.close();
       await stopManagedGrokChild(child, closed);
       release?.();
-      console.log("Scripted agent calls", calls);
+      console.log("Scripted agent calls", calls, "Total local requests including auxiliary calls", n);
     },
   };
 }

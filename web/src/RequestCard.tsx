@@ -91,7 +91,11 @@ function Permission({ request, busy, send }: Props) {
             <button
               disabled={busy}
               onClick={() => send({ kind: "always" })}
-              title={request.sessionRead ? "Desktop only. Expires when this session closes." : `Adds the rule ${request.alwaysRule}`}
+              title={
+                request.sessionRead
+                  ? "Desktop only. Covers later requests from any sender in this session. Expires on close."
+                  : `Adds the rule ${request.alwaysRule}`
+              }
             >
               {request.sessionRead ? "Allow" : "Always allow"} <code>{request.alwaysRule}</code>
             </button>

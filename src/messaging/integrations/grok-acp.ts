@@ -480,7 +480,9 @@ export async function managedGrokSession(options: {
     if (!options.beforeTurn) return undefined;
     if (Date.now() < statusUntil) return refusal(premiumReason, request);
     if (!latestCheck) void checkPremium();
-    return refusal(premiumReason, request) ?? checking;
+    // This is a routing hint only. A stale positive may keep a route
+    // discoverable, but never skips the fresh preflight inside dispatch.
+    return statusUntil === 0 ? checking : refusal(premiumReason, request);
   }
   const availability: Delivery["availability"] = (id, request) => {
     const reason = !matches(id) ? CLOSED : active ? BUSY : readiness(request);
@@ -489,7 +491,9 @@ export async function managedGrokSession(options: {
 
   const delivery: Delivery = {
     availability,
-    deferReply: (id) => matches(id) && !!active && !readiness(),
+    // Retaining a correlated reply starts no model work. Do not race a
+    // refresh against that decision, or drop it while another turn starts.
+    deferReply: (id) => matches(id) && !!active && !refusal(premiumReason),
     async dispatch(id, message) {
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       if (active) return { state: "refused", reason: BUSY };

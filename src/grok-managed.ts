@@ -55,7 +55,7 @@ export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams
 export const GROK_LAUNCH = {
   id: "grok-acp",
   name: "Grok Build",
-  help: `Opens one managed Grok Build session that exchanges messages with agents in the same project. It runs the pinned Grok Build ${GROK_BUILD.version} with its dedicated signed-in profile, and takes a turn only while Grok reports included usage with additional spending disabled.`,
+  help: `Opens one managed Grok Build session that exchanges messages with agents in the same project. Before each Grok Build ${GROK_BUILD.version} prompt, Connector checks the dedicated profile for included Premium usage and disabled additional spending. Grok can read outside the workspace without an approval card. Use an isolated account with restricted file access.`,
 };
 export const grokLaunchExecutable = () =>
   process.env.AGENT_CONNECTOR_GROK_ACP_EXE ??

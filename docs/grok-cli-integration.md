@@ -34,7 +34,7 @@ The user's Grok configuration was restored from the installer's backup afterward
 - *Engine restart:* after the engine was stopped and started again, the same session's next `whoami` bound a
   new grant and returned the same session ID, workspace and routing trust.
 - *Process model:* each window was a single `grok.exe` with no child processes, i.e. the shell route (E11).
-  The daemon route and Grok workers remain unqualified.
+  At that point the daemon and worker routes were unqualified. See the December 12 follow-up in §7.
 - *Configuration rewrite:* switching mode made Grok rewrite `config.toml`. The rewrite kept our server but
   dropped the installer's markers (E15), so `remove` left the entry behind. The installer now recognizes such
   an entry when its installation record vouches for it (§6).
@@ -133,7 +133,7 @@ documentation (`~/.grok/docs/user-guide/`); **P** = proposed, unimplemented; **F
 | E8 | The pre-integration Grok open-session check accepted a registry entry whose pid now belongs to an unrelated live process | I (§3) |
 | E9 | `headers_helper` runs a command at each connect (and reconnect) to produce request headers, so a credential needn't be written into Grok's config; managed MCP restrictions, and Linux network-restricted sandboxes, stop helpers from running (the server then gets static headers only) | D (`07-mcp-servers.md` "Headers from a command") |
 | E10 | A client may choose its own session id (`-s`); generated ids are UUIDv7 | D (`17-sessions.md`) |
-| E11 | Grok has two process models: the shell route (a process per window) and the daemon route (a shared background service). Sessions opened from a terminal on this machine used the shell route: one `grok.exe` per window, no child processes | D; shell route **L**; daemon route **U** |
+| E11 | Grok has two process models: the shell route (a process per window) and the daemon route (a shared background service). Sessions opened from a terminal on this machine used the shell route: one `grok.exe` per window, no child processes | D; shell route **L**, two local leader windows **L** (§7), cloud worker **U** |
 | E12 | Grok also loads MCP servers from Claude's and Cursor's configuration by default | D (`07-mcp-servers.md`, "Compatibility") |
 | E13 | Agent Connector's relay connections are attributed to their process with the TCP table (used for Claude Code) | I (`src/messaging/process-tree.ts`) |
 | E14 | A TUI session starts in Auto-review mode unless a flag or setting says otherwise. Its classifier ran `whoami` without a prompt; Normal (ask) mode prompted before the call. Whether Auto-review also passes `send_message` wasn't tested. Agent Connector's own policy (first contact, budgets, revocation) applies either way | D (`22-permissions-and-safety.md`); **L** |
@@ -141,7 +141,7 @@ documentation (`~/.grok/docs/user-guide/`); **P** = proposed, unimplemented; **F
 
 The probe results establish outgoing HTTP MCP transport. The subsequent connector test in §3 confirms
 routing-level binding for two concurrent ordinary TUIs. The session header is client-asserted. Live
-authorization of agent-to-agent sends and qualification of the daemon process model remain open.
+authorization of agent-to-agent sends and qualification of private cloud workers remain open. See §7 for the local leader check.
 
 ## 5. Design
 
@@ -199,8 +199,9 @@ interface already allows that (§3).
   5. the user hasn't revoked this session's or Grok's access (§5.3).
   A confirmed identity mismatch invalidates the grant. Missing evidence denies the current call and permits
   a retry with the existing grant. The adapter shares in-flight reads. See §11 for the shared provider dependency.
-- **Not eligible by design, for now:** ACP-hosted sessions, which don't appear in the registry (E5); the daemon
-  route until it's qualified (E11); remote sessions.
+- The two tested local leader windows had separate registry rows and passed these checks. The shared service
+  itself has no session grant. ACP and remote or private worker sessions without a matching local row have no
+  eligible CLI route. A worker that presents another window's identity remains outside this qualification.
 - View-only presence uses the registry and PID liveness, then drops a row once the shared process evidence
   shows the pid now belongs to a newer process or another executable, or Windows won't report it (G0). The image
   is Grok's when it is named `grok(.exe)` or is the configured executable. A dropped row stays hidden while its
@@ -298,9 +299,26 @@ The presence check saw the running TUI and excluded two separate fixture rows wi
 one with an earlier timestamp and one pointing to an unrelated Node process. Actual OS PID recycling was not forced.
 The terminal exited cleanly. Its temporary profile, bearer and key were removed.
 
-**Open release checks.** A default first-contact send from the CLI to a live recipient,
-the daemon route and workers (E11), and the real Auto-review decision for `send_message` (E14) still need acceptance.
-The managed ACP loopback test exercises a separate integration. Keep these CLI routes unqualified.
+**Foreground first contact.** Grok CLI 1.0.106 sent a generated one-way message through the real TLS relay to a
+separate, pinned Grok Build 2.0.15 process. Each process used a scripted model on localhost. The CLI asked for
+native permission. After a one-time grant, Connector held the message under default first-contact policy. The
+fixture approved that exact message, which reached queued and then observed. Neither client used hosted inference.
+
+**Shared service (E11, Windows, CLI 1.0.106).** Two terminal windows used `--leader`, the same private
+`--leader-socket`, a disposable profile, separate project folders, a process-scoped test CA and a scripted
+localhost model. The leader log recorded prompt handling for both session IDs. Both native `whoami` calls through the
+HTTPS relay required a one-time choice. Each returned the matching registry ID, ledger workspace and project.
+The two identities had routing trust. Rechecking a grant against the other window's header failed, as did
+a workspace mismatch. Closing the second window left just the first eligible. Closing the first invalidated
+both, and the shared process exited. The check qualifies routing for these local windows only. The header
+remains a client assertion. It provides no evidence that a particular worker originated a request.
+
+**Still open.** The isolated `worker status` reported no worker. On this build `worker start` registers the
+machine with Cursor Cloud Agents and can offer a repository for remote work. No machine was registered, no
+repository was offered and no job was claimed. A fixture rejects a missing worker ID even when a workspace
+is indexed. Require separate approval and a disposable worker environment before testing a real claim.
+A hosted Auto-review decision on `send_message` (E14) is also outstanding. One-time choices and local model
+responses cannot establish what the hosted classifier would decide.
 
 ## 8. Dependencies and coordination with Stage 7
 
