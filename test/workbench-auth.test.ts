@@ -211,6 +211,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/knowledge/candidates",
       "/api/v1/working-state/board",
       "/api/v1/working-state/events?task=t1",
+      "/api/v1/working-state/designations/candidates?project=C%3A%5Cx",
       "/api/v1/sessions/claude%3As1/stop/abc",
       "/api/v1/workbench/session",
       "/api/v1/messaging/policy",
@@ -229,6 +230,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/working-state/claims",
       "/api/v1/working-state/proposals",
       "/api/v1/working-state/projects",
+      "/api/v1/working-state/designations",
       "/api/requests/r1/decision",
       "/api/v1/knowledge/records",
       "/api/v1/knowledge/enrollment",
@@ -281,11 +283,13 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       const task = JSON.stringify({ action: "import", file: { schema: "tasks/1", tasks: [{ id: "t1", title: "x", objective: "x", acceptance: ["x"] }] } });
       assert.equal((await raw(port, "POST", "/api/v1/working-state/tasks", { ...headers, ...origin }, task)).status, 401);
       assert.equal((await raw(port, "GET", "/api/v1/working-state/board", headers)).status, 401);
+      assert.equal((await raw(port, "GET", "/api/v1/working-state/designations/candidates?project=C%3A%5Cx", headers)).status, 401);
       // Nor approve its own claim request, confirm its own completion, or turn on claiming for a project.
       for (const [route, body] of [
         ["requests", { action: "approve", request: "r1" }],
         ["proposals", { action: "confirm", proposal: "p1" }],
         ["projects", { project: "C:\\x", mode: "allow" }],
+        ["designations", { action: "designate", project: "C:\\x", session: "claude:s1", role: "any" }],
       ] as const)
         assert.equal((await raw(port, "POST", `/api/v1/working-state/${route}`, { ...headers, ...origin }, JSON.stringify(body))).status, 401, route);
       // Nor approve its own held message.

@@ -13,6 +13,37 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Designations: the owner gives a session a role in a project** (Shared Working State, increment 3, milestone 1 of
+  [the approved design](docs/working-state-teams.md); implemented; independent review and runtime acceptance are pending and
+  will be reported apart). On the planning board the owner designates one session in one project as **Leader** or
+  **Reviewer**, and removes a designation. Nothing uses a designation yet: offers and reviews are later milestones.
+  - A designation is a stored set of working-state actions for that one session. It grants no access to files,
+    memory, messaging, tools or other agents, and claiming, reporting and releasing work the same with or without one.
+  - It never passes to another session: not to a new session of the same agent, and not to one that session starts.
+  - A project has at most one leader. Designating another ends the first in the same step. The rule is about the
+    authority, not the name: whatever a role is called, a project has one holder of an action a role holds
+    exclusively.
+  - Ended is final. Removing it, revoking the session's or its integration's access, or setting the project to Off
+    ends it, and restoring access or turning the project back on revives nothing: the owner designates again.
+  - Each action needs a level of identity trust, not a named agent: offering needs an identity the engine confirmed
+    itself; reviewing doesn't. The board says when a designated session can't act yet and what it needs.
+  - `list_tasks` shows a session its own designations in its current project, each with its id and whether its
+    actions are usable now, and records, to the minute, when the session last listed its tasks.
+  - The session picker offers the sessions the engine itself places in the project now, so a session in a linked
+    worktree is offered and one in a nested project is not. The owner can also pick any other session the
+    workbench knows, or type a session key: Agent Connector checks the session when the role is given, and nothing
+    changes if the check fails.
+  - Roles and actions are registries (`src/working-roles.ts`). Each role is recorded once in storage and can't be
+    redefined: a changed role needs a new id, and the engine won't start on a mismatch. Storage refuses, whatever
+    code runs: a designation that grants anything but what its recorded role does, a second live holder of an
+    exclusive action under any role, a changed or revived designation, and a reused id, even after the designation
+    is deleted. A revocation, or a project becoming Off, ends the designations it covers inside its own statement,
+    however it is written. A revocation records what was already due first, then the claims and requests it ends,
+    then the designations, in one trigger (migration 20).
+  - The Off setting's explanation on the board says that Off also ends the project's roles for good.
+  - If the page is newer than the running Agent Connector, the roles panel stays out, with a line saying to restart;
+    the rest of the board works as before.
+
 - **R1 measurement components, not yet run.** The pure parts of the R1 runner, in `experiments/delivery-experiment/`:
   - the delivery-outcome classifier, which classifies a receiver from content-free delivery records alone;
   - the citation masker, with seeded shuffling. It parses each answer as Markdown to tell prose from code and links,

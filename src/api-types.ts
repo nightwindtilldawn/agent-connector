@@ -323,6 +323,61 @@ export interface ProposalView {
   evidence: TaskEvidence[];
 }
 
+// Designations (src/working-roles.ts, docs/working-state-teams.md §2): the owner's grant, to one session in one
+// project, of a fixed set of working-state actions. A role is the template a designation is made from.
+export const ROLE_SCHEMA = "role/1";
+
+/** A role template. Its id is only a label: the engine decides from the actions a designation stored. */
+export interface RoleTemplate {
+  schema: typeof ROLE_SCHEMA;
+  id: string;
+  label: string;
+  summary: string;
+  /** The working-state actions a designation made from it grants. */
+  actions: string[];
+  /** At most one session per project holds it; designating another ends the earlier one. */
+  exclusive: boolean;
+}
+
+export type DesignationState = "live" | "ended";
+/** Why a designation ended. `replaced`: the owner designated another session with the same exclusive role. */
+export type DesignationEndReason = "removed" | "replaced" | "revoked" | "project-off";
+
+/** A session the owner could designate in a project now, as the picker shows it. */
+export interface DesignationCandidate {
+  /** "<agent>:<session id>": what designating takes. */
+  session: string;
+  agent: string;
+  title: string | null;
+}
+
+export interface DesignationActionView {
+  action: string;
+  /** The identity trust a call using it needs; null when the engine no longer defines the action. */
+  requires: string | null;
+  /** Whether the session could use it at the trust last observed. Null while live and not yet seen; false once ended. */
+  usable: boolean | null;
+}
+
+export interface DesignationView {
+  id: string;
+  project: string;
+  /** The designated session, as "<agent>:<session id>". It never passes to another session. */
+  session: string;
+  /** The role template it was made from, and that template's label then. Labels only. */
+  role: string;
+  label: string;
+  /** The actions granted, fixed when it was made. */
+  actions: DesignationActionView[];
+  state: DesignationState;
+  reason: DesignationEndReason | null;
+  createdAt: number;
+  endedAt: number | null;
+  /** When the session last called list_tasks while placed in the project, to the minute, and the identity trust observed then. */
+  lastSeenAt: number | null;
+  lastTrust: string | null;
+}
+
 export interface Board {
   schema: "board/1";
   /** When the projection was made. */
@@ -331,6 +386,10 @@ export interface Board {
   counts: Record<BoardColumn, number>;
   /** Projects whose agent setting the owner has set. Every other project is Off. */
   projects: ProjectWorkSettings[];
+  /** The role templates the owner can designate a session with. */
+  roles: RoleTemplate[];
+  /** Every live designation, and each project's most recently ended few. */
+  designations: DesignationView[];
 }
 
 /** An operation's request for the owner's authorization (docs/operation-authorization.md). */

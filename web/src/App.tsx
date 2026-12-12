@@ -348,7 +348,7 @@ export function App() {
             {view === "stats" ? (
               <StatsPage changes={changes} onOpen={(key) => select(key)} />
             ) : view === "board" ? (
-              <BoardPage changes={changes} />
+              <BoardPage changes={changes} sessions={sessions} />
             ) : current ? (
               <>
                 {excerpt && (
