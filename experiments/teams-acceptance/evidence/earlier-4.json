@@ -1,0 +1,84 @@
+{
+  "schema": "teams-acceptance/1",
+  "revision": "659b0e46cb2fa14f558db8e8c9326e3759dc42a0",
+  "at": "2026-12-12T10:39:45.193Z",
+  "checks": [
+    {
+      "name": "Codex's included allowance is available before it runs",
+      "pass": true,
+      "detail": {
+        "ordinaryUsageAllowed": true,
+        "usedPercent": 10
+      }
+    },
+    {
+      "name": "sessions are identified as themselves, on subscription sign-in",
+      "pass": true,
+      "detail": {
+        "A": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "B": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "X": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        }
+      }
+    },
+    {
+      "name": "M1: a session can't be designated while the project is Off",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "error": "Agents are Off in this project. Set it to Ask or Allow before you designate a session."
+      }
+    },
+    {
+      "name": "M1: the picker offers the project's sessions, by the engine's own placement, and not one outside it",
+      "pass": true,
+      "detail": {
+        "offered": 2
+      }
+    },
+    {
+      "name": "M1: a session with no designation sees none, in its own view of the project",
+      "pass": true,
+      "detail": {
+        "placed": true,
+        "designations": []
+      }
+    }
+  ],
+  "build": "2.1.346 (Claude Code)",
+  "codexBuild": "codex-cli 0.177.1",
+  "codexAllowance": {
+    "ordinaryUsageAllowed": true,
+    "usedPercent": 10
+  },
+  "sessions": {
+    "A": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "B": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "X": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    }
+  },
+  "error": "Maximum call stack size exceeded",
+  "passed": false
+}
