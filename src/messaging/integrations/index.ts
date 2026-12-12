@@ -9,13 +9,22 @@ import { claudeIntegration } from "./claude.ts";
 import { codexIntegration } from "./codex.ts";
 import { deepseekIntegration } from "./deepseek.ts";
 import { grokIntegration } from "./grok.ts";
+import { grokInstalledAt } from "../../grok-install.ts";
 
 export function workbenchIntegrations(db: Db, channels: { claude?: ClaudeChannel; deepseek?: ClaudeChannel; antigravity?: ClaudeChannel } = {}): Integrations {
   const workspace = db.prepare("SELECT cwd FROM sessions WHERE key = ? AND agent = 'grok' AND updated_at IS NOT NULL");
   // The engine's agents: for those whose logs say whether each session is subordinate, a session isn't
   // classified until that's been read.
   return new Integrations({ ownerOf: ledgerOwners(db, TRANSCRIPT_AGENTS) })
-    .register(grokIntegration((id) => (workspace.get("grok:" + id) as { cwd?: string } | undefined)?.cwd))
+    .register(
+      grokIntegration(
+        (id) => (workspace.get("grok:" + id) as { cwd?: string } | undefined)?.cwd,
+        undefined,
+        undefined,
+        undefined,
+        () => grokInstalledAt(),
+      ),
+    )
     .register(claudeIntegration(channels.claude))
     .register(codexIntegration(db))
     .register(deepseekIntegration(channels.deepseek))

@@ -142,6 +142,29 @@ test("open sessions come from active_sessions.json, the turn from the updates", 
   assert.equal(grokTurnOpen(updates), true);
 });
 
+test("the workbench tells an open session from before the installation to open a new one", async () => {
+  const { fileIdentity, installationFile } = await import("../src/grok-install.ts");
+  const dataDir = join(root, "data");
+  mkdirSync(dataDir, { recursive: true });
+  const registry = join(root, "grok", "active_sessions.json");
+  const opened = Date.parse("2026-12-10T08:00:00Z");
+  writeFileSync(registry, JSON.stringify([{ session_id: ID, pid: process.pid, cwd: CWD, opened_at: new Date(opened).toISOString() }]));
+  const footer = (installedAt?: number) => {
+    const entry = { config: fileIdentity(join(root, "grok", "config.toml")), url: "https://127.0.0.1:4322/mcp/grok", ...(installedAt && { installedAt }) };
+    writeFileSync(installationFile(dataDir), JSON.stringify({ schema: "grok-installation/1", installations: [entry] }));
+    // The engine's own registry, new each time: what it read of the record is kept for a second.
+    const ask = workbenchIntegrations(openDb(":memory:")).get("grok")!.workbench!.footer!;
+    return ask({ sessionId: ID, state: "idle" } as Parameters<typeof ask>[0]);
+  };
+  const told = footer(opened + 60_000);
+  assert.equal(told?.kind, "readonly");
+  assert.match(told!.title, /^Open a new session to use Agent Connector/);
+  assert.equal(footer(opened - 60_000), undefined, "opened after the installation: nothing to say");
+  assert.equal(footer(), undefined, "an installation whose time isn't known");
+  rmSync(installationFile(dataDir));
+  writeFileSync(registry, JSON.stringify([{ session_id: ID, pid: process.pid }]));
+});
+
 test("Grok CLI's credits: its own sign-in, the billing period and on-demand use", async () => {
   const { grokQuota, grokSignIns, grokCreditWindows, GROK_BILLING, GROK_SETTINGS } = await import("../src/agents/grok-quota.ts");
   const jwt = (hours: number) => `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + hours * 3600 })).toString("base64url")}.s`;
