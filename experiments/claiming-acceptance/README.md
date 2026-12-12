@@ -14,7 +14,7 @@ The check runs a private engine from a clean checkout, with real Claude Code and
 
 ## What it doesn't show
 
-- The two sessions' calls reached the engine a few milliseconds to tens of milliseconds apart. The engine takes one at a time, so this isn't a test of two writers on the database. The unit tests check contention in sequence. Storage refuses a second live claim on a task, whatever the timing.
+- The two sessions' claims on a task were decided about a quarter of a second apart in this run, and 6 to 29 milliseconds apart in runs 6 and 8. The engine takes one at a time, so this isn't a test of two writers on the database. The unit tests check contention in sequence. Storage refuses a second live claim on a task, whatever the timing.
 - Most calls were scripted: a small model was told which tool to call. In one turn it chose the tools by itself.
 - The inactivity check used a one-minute limit, not the default day.
 - The paid-overage check covers the Claude Code sessions, which report it. For Codex, the run starts only if its plan's included allowance is available and under 70% used.
