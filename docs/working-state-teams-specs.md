@@ -43,7 +43,7 @@
   - when a designation ends, the open offers made under it end in that statement (a trigger on the designation);
   - when a `pending` offer ends in any state but `accepted`, every pending card bound to it closes as stale with the reason `offer-ended` in that statement.
 - **Links.** `work_claim_requests.offer` (the offer a card is bound to), `work_claims.offer` (the offer a claim accepted), `work_events.offer`.
-- **Settings.** `work_project_settings` gains `offers`, `owner` (the default) or `leader`. The limits gain `offerExpiresAfterMs` (24 hours), `pendingOffersPerLeader` (10, the design's limit) and `heldOffersPerLeader` (3, the same bound as a session's waiting claim requests, so a leader can't fill the owner's board).
+- **Settings.** `work_project_settings` gains `offers`, `owner` (the default) or `leader`. The limits gain `offerExpiresAfterMs` (24 hours) and `pendingOffersPerLeader` (10, the design's limit). Held offers have no limit of their own: the design sets none. They are bounded by the write rate, by one open offer per leader, task and session, and by their expiry (see the open question at the end).
 - **Policy history.** `work_policy_decisions` gains `changes`: every setting the decision changed, with its old and new value. `old_mode` and `new_mode` stay. M5 needs this column too: whichever of M4 and M5 is integrated first adds it.
 
 ### The reservation
@@ -75,23 +75,22 @@ The design: a reservation holds only while the offered session could still claim
 1. the checks every agent write makes (identity, request id, rate);
 2. `useDesignation(caller, project, designation, "offer")`;
 3. the project's `offers` setting is `leader`, else refused as `owner-only`;
-4. the task is in the caller's view, Ready, at `revision` (else `stale-revision`), with no pending offer (else `reserved`);
-5. **contact**: the checks a message from the leader to that session would pass now, below;
-6. room: for an offer that will be `pending`, fewer than `pendingOffersPerLeader` pending offers under that designation; for one that will be `held`, fewer than `heldOffersPerLeader` held ones. A pending offer is counted when it becomes pending, whichever way it gets there;
-7. the offer is recorded: `pending`, or `held` when contact says the owner is asked first.
-
-The same leader offering the same task to the same session again, while its earlier offer is open, gets that offer back and no second one.
+4. **an open offer of this task to this session under this designation already exists:** the call returns that offer, marked as existing, and stops here. This comes before the checks below, so a repeated call isn't refused as `reserved` by its own earlier offer;
+5. the task is in the caller's view, Ready, at `revision` (else `stale-revision`), with no pending offer (else `reserved`);
+6. **contact**: the checks a message from the leader to that session would pass now, below;
+7. room, only for an offer that will be `pending`: fewer than `pendingOffersPerLeader` pending offers under that designation. A pending offer is counted when it becomes pending, whichever way it gets there. A held offer takes no room;
+8. the offer is recorded: `pending`, or `held` when contact says the owner is asked first.
 
 ### Contact: messaging's own rules, read from records
 
 - **The same guard objects.** A small function in the messaging layer runs messaging's existing guards for identity, messaging being enabled, not addressing oneself, the recipient being visible and not revoked, project authorization, and pair approval, in messaging's order, against the same records. The guards that concern a message's text, delivery, reply or exchange are not run: an offer has none of those. `src/messaging/guards.ts` is not edited.
-- **The last word is inside the transaction.** Messaging reads both participants' place in the session hierarchy again, synchronously, in the transaction that writes its decision (`placeNow` in `src/messaging/messenger.ts`), because a session can become subordinate while eligibility is being read. An offer does the same, in the transaction that records it and in the one that releases a held offer: neither session may be subordinate, and if either can't be classified now the call is refused for now and nothing is written. The leader's own eligibility is the one its call was admitted with, and its placement is read uncached, as for every agent write.
+- **The last word is inside the transaction.** Messaging reads both participants' place in the session hierarchy again, synchronously, in the transaction that writes its decision (`placeNow` in `src/messaging/messenger.ts`), because a session can become subordinate while eligibility is being read. An offer does the same, in the transaction that records it and in the one that releases a held offer: neither session may be subordinate, and if either can't be classified now the call is refused for now: no offer is created or changed. The refusal of an identified caller is still recorded, charged and replayed for its request id, as every agent write's is. The leader's own eligibility is the one its call was admitted with, and its placement is read uncached, as for every agent write.
 - **It reads `pairApproved` and never calls `approvePair`.** Releasing a held message approves the pair (`src/messaging/messenger.ts`); letting an offer through does not.
 - **Three outcomes.**
   - *Allow*: the offer is `pending`.
   - *Hold* (only pair approval can hold): the offer is `held`. The leader is told it waits for the owner.
   - *Deny*, for any reason: one identical refusal, `no-such-session`. It is the same for an unknown session, a hidden one, a revoked one, one in another project, the leader itself, and messaging being turned off.
-- **Also required, whatever messaging allows:** the offered session is placed in the task's project. Same refusal. A direction the owner allowed for messages between two projects never allows an offer across them.
+- **Also required, whatever messaging allows:** the offered session is placed in the task's project, read **uncached** for both sessions as every working-state decision reads placement (`placeUncached`, `src/main.ts`). Messaging's project guard reads the cached placement, so it is not relied on for this. Same refusal. A direction the owner allowed for messages between two projects never allows an offer across them.
 - **With first-contact approval turned off** in the owner's messaging policy, no offer is held, as no message would be.
 - **No message, turn, model call or billing read** happens on any path. Tests assert that the messenger's dispatch and every delivery are never called.
 
@@ -140,7 +139,7 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
 - Every end releases: acceptance, decline, withdrawal, expiry, revocation, loss of eligibility, owner edit, Off, `offers` to `owner`, designation ended or replaced.
 - Loss of eligibility with each of the three answers, and a replacement offer made between the reading and the transaction.
 - Contact: messaging off; an offer to oneself; first-contact approval on and off; a pair already approved; a hidden, unknown, revoked and other-project session, all with the identical refusal; no dispatch on any path; `approvePair` never called.
-- A held offer: reserves nothing; is absent from the offered session's `list_tasks` and can't be accepted or declined by it; approval makes the checks again; never approves the pair; expires. Limits: the tenth pending offer by approval of a held one succeeds and the eleventh is refused; the held limit.
+- A held offer: reserves nothing; is absent from the offered session's `list_tasks` and can't be accepted or declined by it; approval makes the checks again; never approves the pair; expires. Limits: the tenth pending offer by approval of a held one succeeds and the eleventh is refused; a held offer takes no room. A repeated offer of the same task to the same session returns the earlier one, held or pending, and is not refused as reserved.
 - Competing offers: the owner offers a task that has a held offer; a held offer approved while another is pending; every open offer on a task ending when a claim is created.
 - Contact inside the transaction: a session that becomes subordinate between the eligibility reading and the write, on creation and on a held offer's approval; a hierarchy that can't be read; a cross-project messaging direction the owner allowed, which must still refuse the offer.
 - Settlement survives refusal: an ineligible offer stays ended when the competing claim is then refused by its session cap.
@@ -155,7 +154,7 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
 
 ### Storage
 
-- **`work_reviews`.** One row per review: its id; proposal, claim, task, project and revision; the reviewer's session, integration and principal as stored for claims; the **designation id** it was taken under; its kind, fixed when taken (below); state; the verdict's findings (`review/1`); the identity trust observed when the verdict was given; taken time, lapse time, verdict time.
+- **`work_reviews`.** One row per review: its id; proposal, claim, task, project and revision; the reviewer's session, integration and principal as stored for claims; the **designation id** it was taken under; state; the verdict's findings (`review/1`); the identity trust observed when the verdict was given; taken time, lapse time, verdict time.
 - **States.** `active`, and five final ones: `approved`, `changes-requested`, `lapsed`, `stale`, `ended`.
 - **Enforced in storage:**
   - an id is never reused, identity columns never change, a final state never changes, and a verdict's findings and trust never change;
@@ -165,7 +164,7 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
   - when a designation ends, the active reviews taken under it end in that statement;
   - when a proposal leaves `pending`, its active reviews become `stale` in that statement.
 - **Links.** `work_events.review`.
-- **Settings.** `work_project_settings` is rebuilt, since the acceptance policy's stored constraint admits only `owner`. It then admits `owner-after-review`, and gains `review_separation` (`session`, the default, or `integration`) and `review_trust` (`corroborated`, the default, or `routing`). The limits gain `reviewLapsesAfterMs` (24 hours) and `reviewsPerKind` (3). Recording these changes needs the `changes` column of the policy history (see M4's storage): M5 adds it if M4 hasn't.
+- **Settings.** `work_project_settings` is rebuilt, since the acceptance policy's stored constraint admits only `owner`. It then admits `owner-after-review`, and gains `review_separation` (`session`, the default, or `integration`) and `review_trust` (`corroborated`, the default, or `routing`). The limits gain `reviewLapsesAfterMs` (24 hours) and `verdictsPerClass` (3). Recording these changes needs the `changes` column of the policy history (see M4's storage): M5 adds it if M4 hasn't.
 
 ### `review/1`
 
@@ -196,12 +195,12 @@ The session that offered the task may review it, under the same four conditions.
 - the proposal is `pending`, in the caller's view, its claim active, and its task at the proposal's revision; else `no-proposal`, the same for an unknown or hidden one;
 - the four conditions above;
 - no `active` review on the proposal, after settling lapses; else `under-review`;
-- **room for its kind.** A review's kind is fixed when it is taken and never recomputed: *counting* if the caller's trust at that call meets the project's `review_trust` at that moment, else *advisory*. The proposal has fewer than `reviewsPerKind` reviews of that kind that ended with a verdict or are active; else `review-limit`. A review that lapsed, went stale or was ended without a verdict takes no room.
-- The review is created `active`, bound to the designation id, with its kind and its lapse time.
+- **an early check of room,** so a reviewer isn't set to work that can't be recorded: the class the caller's trust falls in now (below) has fewer than `verdictsPerClass` verdicts; else `review-limit`. The binding check is made when the verdict is given.
+- The review is created `active`, bound to the designation id, with its lapse time.
 
 ### Giving a verdict
 
-`review_task` with `{ review, verdict, findings, summary }`. One agent write, checking again: the review is `active`, the caller's, and not past its lapse; the proposal still `pending`; its claim active; the revision unchanged; the review's own designation live; the four conditions. Then the verdict, its findings and the trust observed at this call are recorded, and are final. No room is checked here: the room was taken with the review.
+`review_task` with `{ review, verdict, findings, summary }`. One agent write, checking again: the review is `active`, the caller's, and not past its lapse; the proposal still `pending`; its claim active; the revision unchanged; the review's own designation live; the four conditions. Then room is checked for the class this verdict falls in (below), and the verdict, its findings and the trust observed at this call are recorded, and are final.
 
 ### What a verdict does, and doesn't
 
@@ -210,14 +209,17 @@ The session that offered the task may review it, under the same four conditions.
 - A reviewer with a usable `review` designation sees, for each task it could review: the proposal's id and revision, its report and evidence links, and its own active review. It never sees who holds the task.
 - **Two in a row.** When two successive proposals on one claim each ended with their latest verdict `changes-requested`, the board flags the card. It is worked out when the board is read, and nothing is stored.
 
-### Room and counting are two different things
+### Classes, room and counting
 
-- **Room** bounds how many reviews a proposal takes: at most `reviewsPerKind` of each kind, so at most six verdicts. It uses the kind fixed when the review was taken. Advisory reviews can never use up the room for counting ones. Nothing that happens later changes a review's kind, so there is nothing to recompute when a reviewer's identity or the owner's setting changes.
-- **Counting** decides whether a verdict can satisfy a required review. It uses the trust recorded **with the verdict** against the project's `review_trust` **when the owner confirms**. A verdict keeps its recorded trust for good.
-  - A reviewer who took an advisory review and gives its verdict with corroborated identity has given a verdict that counts. That is legitimate: an eligible, designated reviewer, corroborated when it spoke. The proposal may then hold more than three counting verdicts, and never more than six verdicts.
-  - A reviewer who took a counting review and gives its verdict at routing level has given one that doesn't count, unless the owner's setting accepts routing.
-  - If an integration's identity is later qualified at a higher level, that affects verdicts given afterwards only.
-  - If the owner changes `review_trust`, which verdicts count changes at once, from their recorded trust. None is discarded.
+- **A verdict's class.** *Counting* if the trust recorded with the verdict meets the project's `review_trust` as it is **now**; else *advisory*. A verdict keeps its recorded trust for good, and its class is worked out from it whenever it is asked.
+- **Room is enforced when the verdict is given,** in that transaction, from the caller's trust at that call and the project's setting then: the class this verdict would fall in must hold fewer than `verdictsPerClass` verdicts. So:
+  - three reviews taken with corroborated identity but decided at routing level are three advisory verdicts, and leave all the counting room;
+  - three counting verdicts, then a review taken at routing level and decided with corroborated identity: that fourth counting verdict is refused.
+- **A verdict refused for room ends its review.** Before the call's own operation begins, with what is due, the engine settles the caller's active review: if the class its verdict would fall in now is full, the review ends as `ended` with the reason `review-limit`. The call is then refused with that reason. Ending it there, and not inside the refused operation, means it stays ended and the proposal is free for another reviewer. Lapsed, stale and ended reviews are in no class.
+- **Advisory verdicts can't use up counting room,** since each class has its own.
+- **When the owner changes `review_trust`,** every verdict's class follows at once from its recorded trust. A class may then hold more than `verdictsPerClass`. None is discarded, and no further verdict is recorded in a class that is full. A review that is active at that moment is judged by the rule above when its verdict is given.
+- **When an integration's identity is later qualified at a higher level,** that affects verdicts given afterwards only.
+- **Counting for the owner's confirmation** uses the same class, worked out when the owner confirms.
 - **Separation is checked at confirmation as it is then.**
 
 ### The owner's decision on a proposal
@@ -238,7 +240,7 @@ The session that offered the task may review it, under the same four conditions.
 
 - Eligibility: a past holder in every claim state; a session related by hierarchy; hierarchy unavailable; the integration setting; the offering leader as reviewer.
 - Taking and deciding: two reviewers racing for one proposal; a verdict after the lapse; after the proposal was superseded, declined, confirmed or made stale by an owner edit; after the claim ended; after the designation ended or was replaced; under a stale designation id.
-- Lapse frees the proposal and takes no room. Room by kind: three advisory verdicts leave room for a counting review; the fourth of a kind is refused. A review taken as advisory whose verdict is given with corroborated identity, and the reverse. `review_trust` changed in each direction while a review is active and after verdicts exist: kinds unchanged, counting recomputed, earlier verdicts keeping their recorded trust after a later identity qualification.
+- Lapse frees the proposal and is in no class. Room by class at verdict time: three reviews taken with corroborated identity and decided at routing level leave the counting room whole; three counting verdicts then a review taken at routing level and decided with corroborated identity is refused, its review ended and staying ended, and the proposal free for another reviewer; three advisory verdicts leave room for a counting one. `review_trust` changed in each direction while a review is active and after verdicts exist: classes follow the recorded trust, nothing is discarded, a full class takes no more. Earlier verdicts keep their recorded trust after a later identity qualification.
 - `review/1`: every bound; a criterion position that doesn't exist; `approved` with a blocking finding.
 - The owner's decision: decline with no review under both policies; confirm under `owner-after-review` with no report, no verdict, a latest `changes-requested`, an approving verdict that doesn't count, a later non-counting `changes-requested` after a counting `approved`, a revoked reviewer, a separation setting tightened after the verdict; direct `done`. A successful confirmation under each policy, and every rule 11 failure unchanged under each. Confirmation after the reviewer's designation was removed.
 - A routing-level reviewer advises and doesn't count by default, and counts only after the owner's project setting, recorded as a policy decision.
@@ -254,3 +256,7 @@ Three small ones, found while specifying and by the last design review. None cha
 | §6, the progress report's fields | Listed "the blocking task, if any" | Removed. The blocking task is §5's own argument to `report_progress`, delivered by M4, so it isn't stored twice |
 | §7, what a routing-level verdict means | Said later qualification lets verdicts count | Says it applies to verdicts given after the qualification. Earlier ones keep their recorded trust |
 | Milestones, M5's dependencies | "M1 and M3; M4 too if D5 is answered no" | "M1 and M3". D5 was answered yes |
+
+## One question left for the owner
+
+- **Should held offers have a limit of their own?** The design limits a leader to ten pending offers and says nothing of held ones, which exist only where first-contact approval is on and the owner hasn't approved the pair. As specified they have no limit beyond the write rate, one open offer per leader, task and session, and their expiry. A limit of three, the same as a session's waiting claim requests, would keep a leader from filling the board. It is not specified here because it would be a new restriction. M4 can be built either way.
