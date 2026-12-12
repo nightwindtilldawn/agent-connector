@@ -563,6 +563,62 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 19,
+    description: "The owner's authorization of operations: requests and the steps recorded under them (src/operations.ts)",
+    up(db) {
+      // Storage enforces what no code path may skip (docs/operation-authorization.md): a request starts undecided; only
+      // the listed changes of state exist and a closed request stays closed; what was asked for, and an approval's end,
+      // never change; one request per operation is open; a step is added only under a live approval that names its use;
+      // each step exists once, ever, and a use belongs to the request that began it; nothing is deleted.
+      db.exec(`
+        CREATE TABLE operation_requests (
+          id TEXT PRIMARY KEY, operation TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL, secret_hash TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'declined', 'withdrawn', 'ended', 'revoked', 'expired')),
+          created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, decided_at INTEGER, valid_until INTEGER, ended_at INTEGER,
+          CHECK (state <> 'approved' OR (valid_until > decided_at AND valid_until <= decided_at + 14400000))
+        );
+        CREATE UNIQUE INDEX operation_requests_one_open ON operation_requests(operation) WHERE state IN ('pending', 'approved');
+        CREATE INDEX operation_requests_recent ON operation_requests(created_at);
+        CREATE TABLE operation_steps (
+          operation TEXT NOT NULL, use TEXT NOT NULL, step TEXT NOT NULL, request TEXT NOT NULL, at INTEGER NOT NULL,
+          UNIQUE (operation, use, step)
+        );
+        CREATE INDEX operation_steps_request ON operation_steps(request);
+
+        CREATE TRIGGER operation_requests_new BEFORE INSERT ON operation_requests
+          WHEN NEW.state <> 'pending' OR NEW.decided_at IS NOT NULL OR NEW.valid_until IS NOT NULL OR NEW.ended_at IS NOT NULL
+            OR EXISTS (SELECT 1 FROM operation_requests WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A new operation request is undecided.'); END;
+        CREATE TRIGGER operation_requests_moves BEFORE UPDATE ON operation_requests
+          WHEN NOT ((OLD.state = 'pending' AND NEW.state IN ('approved', 'declined', 'withdrawn', 'expired'))
+            OR (OLD.state = 'approved' AND NEW.state IN ('ended', 'revoked', 'expired')))
+          BEGIN SELECT RAISE(ABORT, 'A closed operation request stays closed.'); END;
+        CREATE TRIGGER operation_requests_fixed BEFORE UPDATE ON operation_requests
+          WHEN NEW.id <> OLD.id OR NEW.operation <> OLD.operation OR NEW.scope <> OLD.scope OR NEW.digest <> OLD.digest
+            OR NEW.secret_hash <> OLD.secret_hash OR NEW.created_at <> OLD.created_at OR NEW.expires_at <> OLD.expires_at
+            OR (OLD.state = 'approved' AND (NEW.valid_until IS NOT OLD.valid_until OR NEW.decided_at IS NOT OLD.decided_at))
+            OR (NEW.state <> 'approved' AND OLD.state = 'pending' AND NEW.valid_until IS NOT NULL)
+          BEGIN SELECT RAISE(ABORT, 'What an operation request asked for never changes.'); END;
+        CREATE TRIGGER operation_requests_kept BEFORE DELETE ON operation_requests
+          BEGIN SELECT RAISE(ABORT, 'Operation requests are kept.'); END;
+        CREATE TRIGGER operation_steps_live BEFORE INSERT ON operation_steps
+          WHEN NOT EXISTS (
+            SELECT 1 FROM operation_requests r WHERE r.id = NEW.request AND r.operation = NEW.operation AND r.state = 'approved'
+              AND NEW.at >= r.decided_at AND NEW.at < r.valid_until
+              AND EXISTS (SELECT 1 FROM json_each(r.scope, '$.uses') WHERE value = NEW.use))
+          BEGIN SELECT RAISE(ABORT, 'A step needs a live approval that names its use.'); END;
+        CREATE TRIGGER operation_steps_once BEFORE INSERT ON operation_steps
+          WHEN EXISTS (SELECT 1 FROM operation_steps WHERE rowid = NEW.rowid
+            OR (operation = NEW.operation AND use = NEW.use AND (step = NEW.step OR request <> NEW.request)))
+          BEGIN SELECT RAISE(ABORT, 'A step is recorded once, and a use belongs to the request that began it.'); END;
+        CREATE TRIGGER operation_steps_fixed BEFORE UPDATE ON operation_steps
+          BEGIN SELECT RAISE(ABORT, 'A recorded step never changes.'); END;
+        CREATE TRIGGER operation_steps_kept BEFORE DELETE ON operation_steps
+          BEGIN SELECT RAISE(ABORT, 'Recorded steps are kept.'); END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

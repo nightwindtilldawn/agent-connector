@@ -1,7 +1,9 @@
 # Owner authorization of operations
 
-**Status:** design for review. The owner approved the direction on 12 December 2026: the planning board is where
-the owner authorizes an operation, and the engine's ledger holds the record and enforces it.
+**Status:** the engine, routes and board are built (`src/operations.ts`, `src/operation-registry.ts`, migration 19).
+Independent review of the code is pending, and no runner uses it yet. The owner approved the direction on 12 December
+2026: the planning board is where the owner authorizes an operation, and the engine's ledger holds the record and
+enforces it.
 
 Some work may start only when the owner says so, for exactly what they were shown. The first case is Experiment
 R1, which runs genuine agents. This replaces R1's signed-file mechanism, so there is one place to approve, one record

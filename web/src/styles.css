@@ -1764,6 +1764,12 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .board-unmet { text-decoration: underline dotted; }
 .board-card details summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .board-card ul { margin: 4px 0 0; padding-left: 18px; }
+.board-operations { display: flex; flex-direction: column; gap: 8px; max-width: 640px; }
+.board-operations h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.board-operations > details summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.board-scope { margin: 4px 0 0; display: grid; gap: 4px; }
+.board-scope dt { font-size: 11px; color: var(--muted); }
+.board-scope dd { margin: 0; overflow-wrap: anywhere; }
 .board-cancelled summary { cursor: pointer; font-size: 13px; }
 .board-cancelled .board-card { margin-top: 8px; max-width: 360px; }
 

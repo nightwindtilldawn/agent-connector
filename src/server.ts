@@ -42,6 +42,7 @@ import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts"
 import { OwnerCuration } from "./knowledge/curation.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import { ClaimError, WorkClaims } from "./working-claims.ts";
+import { OperationError, Operations } from "./operations.ts";
 import type { ClaudeReadPilot } from "./knowledge/claude-read-pilot.ts";
 import type { AccessSubject } from "./messaging/access.ts";
 
@@ -196,6 +197,7 @@ export function startServer({
   const messaging = messagingOptions && { ...messagingOptions, integrations };
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
+  const operations = new Operations(db);
   // A task's project is a project's id, as the engine places sessions: the owner may name any folder inside it.
   const canonicalProject = (folder: string) => (folder.trim() && messaging?.projects.place(folder.trim())?.project?.id) || folder;
   const withCanonicalProject = (task: unknown) =>
@@ -316,6 +318,27 @@ export function startServer({
         if (audience === "hook" && !keyMatches(req.headers["x-hook-key"] as string | undefined, hookKey)) {
           return json(res, 403, { error: "missing or wrong hook key" });
         }
+        // Asking the owner to authorize an operation, and recording its steps. These routes can't decide anything.
+        if (audience === "hook" && path.startsWith("/api/v1/operations/requests")) {
+          const [, , , , , id, action] = path.split("/");
+          const secret = req.headers["x-operation-secret"];
+          const body = (await readBody(req)) ?? {};
+          try {
+            const result =
+              id === undefined
+                ? operations.request(body.operation, body.scope, body.secretHash)
+                : action === "view"
+                  ? operations.own(id, secret)
+                  : action === "step"
+                    ? operations.step(id, secret, body.use, body.step)
+                    : operations.end(id, secret);
+            if (action !== "view") notify();
+            return json(res, 200, result);
+          } catch (error) {
+            if (error instanceof OperationError) return json(res, 409, { error: error.message, code: error.code });
+            throw error;
+          }
+        }
         if (audience === "public") {
           // Which engine answers here (the app checks it's the one server.json names). Nothing secret.
           if (path === "/api/v1/engine") return json(res, 200, { name: "agent-connector", pid: process.pid, instance });
@@ -421,6 +444,26 @@ export function startServer({
               }
             } catch (error) {
               if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          // The owner's authorization of operations (docs/operation-authorization.md). A browser's sign-in comes from a
+          // command an agent could run, so only the desktop app may approve. Declining and revoking only ever take away.
+          if (path === "/api/v1/operations" && method === "GET") return json(res, 200, operations.board(checked.via === "app"));
+          if (path === "/api/v1/operations/decisions" && method === "POST") {
+            const body = (await readBody(req)) ?? {};
+            if (!["approve", "decline", "revoke"].includes(String(body.action))) return json(res, 400, { error: "Unsupported action." });
+            if (body.action === "approve" && checked.via !== "app")
+              return json(res, 403, { error: "Approve this in the Agent Connector app. A browser can only decline or revoke." });
+            try {
+              const result =
+                body.action === "revoke"
+                  ? operations.revoke(body.request)
+                  : operations.decideRequest({ request: body.request, operation: body.operation, digest: body.digest }, body.action === "approve");
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof OperationError) return json(res, 409, { error: error.message, code: error.code });
               throw error;
             }
           }
