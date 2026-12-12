@@ -523,12 +523,11 @@ test("discovery and the composer show the Premium gate; stale status refreshes o
   assert.deepEqual(available(), { ok: false, reason: blocked });
 });
 
-test("an already-exited Grok child does not cut short another native integration's shutdown", async () => {
+test("an untracked child exit cannot prove job shutdown or cut short another native integration's shutdown", async () => {
   const child = spawn(process.execPath, ["-e", ""], { windowsHide: true });
-  const closed = once(child, "close").then(() => {});
-  await closed;
-  const grokStop = stopManagedGrokChild(child, closed);
-  await assert.rejects(grokStop, /exited before/);
+  await once(child, "close");
+  const grokStop = stopManagedGrokChild(child);
+  await assert.rejects(grokStop, /outside the managed Grok job/);
   let finishOther!: () => void;
   const other = new Promise<void>((resolve) => {
     finishOther = resolve;

@@ -85,7 +85,6 @@ export function startManagedGrok(options: {
   let usageCheck: (() => Promise<PremiumCheck>) | undefined;
   let closing = false,
     child: ChildProcessWithoutNullStreams | undefined,
-    closed: Promise<void> | undefined,
     scratch: string | undefined;
   let managed: Awaited<ReturnType<typeof managedGrokSession>> | undefined, stopping: Promise<void> | undefined;
   let preparing: Promise<string> | undefined;
@@ -98,8 +97,8 @@ export function startManagedGrok(options: {
       .then(async () => {
         managed?.close();
         await preparing?.catch(() => {});
-        if (child && closed) {
-          await stopManagedGrokChild(child, closed);
+        if (child) {
+          await stopManagedGrokChild(child);
           child = undefined;
         }
         if (scratch) {
@@ -202,7 +201,6 @@ export function startManagedGrok(options: {
       ],
       { cwd: temp, env },
     );
-    closed = new Promise((resolve) => child!.once("close", () => resolve()));
     child.on("error", (error) => {
       launchError ??= error;
     });

@@ -1,15 +1,11 @@
-// A dead parent PID cannot identify surviving grandchildren. Join a private Windows job
-// before the client can spawn anything. The relay still has to descend from this child.
-// Only the wrapper can report that the job contained just itself before its exit.
+// This launcher alone owns a kill-on-close Windows job. A raw PID or an
+// arbitrary child exit cannot establish that its descendants have stopped.
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { stopTree, taskkillTree } from "./knowledge/process-tree.ts";
 
-const DRAINED = 73;
-const NOT_STARTED = 74;
 // Compile the checked-in helper in the private launch directory, never in the
 // project or profile. No shell handles protocol input or model arguments.
 export async function prepareGrokJob(dir: string) {
@@ -24,51 +20,27 @@ export async function prepareGrokJob(dir: string) {
   return helper;
 }
 
-interface Job {
-  draining: boolean;
-  killed?: boolean;
-}
-
-const jobs = new WeakMap<ChildProcessWithoutNullStreams, Job>();
+const jobs = new WeakMap<ChildProcessWithoutNullStreams, Promise<void>>();
 export function spawnGrokClient(helper: string, program: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
   // These are fixed switches, IDs and a socket filename. Never interpolate a path in shell code.
   if (args.some((arg) => /["\r\n]|\\$/.test(arg))) throw Error("Invalid Grok argument.");
   const child = spawn(helper, [program, args.map((a) => '"' + a + '"').join(" ")], { ...options, windowsHide: true });
-  const state: Job = { draining: false };
-  jobs.set(child, state);
-  // This signal can only withdraw availability. Never accept pipe data as proof of exit.
-  child.stderr.on("data", (chunk) => {
-    if (chunk.includes("AC_GROK_DRAINING")) {
-      state.draining = true;
-      child.stdout.destroy();
-    }
-  });
+  jobs.set(child, new Promise<void>((resolve) => child.once("close", () => resolve())));
+  child.stderr.resume();
   return child;
 }
 
-export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams, closed: Promise<unknown>) {
-  const job = jobs.get(child);
-  const exited = () => child.exitCode !== null || child.signalCode !== null;
-  const deadline = Date.now() + 3500;
-  if (child.pid && !exited() && !job?.draining && !job?.killed) {
-    const stopped = await stopTree(child.pid, closed, {
-      deadlineMs: 3500,
-      async kill(pid) {
-        const result = await taskkillTree(pid);
-        // A slow close can outlast this attempt. Keep successful tree evidence
-        // so a retry can finish waiting without targeting an exited PID.
-        if (result === 0 && job) job.killed = true;
-        return result;
-      },
-    });
-    if (stopped) return;
+/** Only grok-job.exe owns the non-inheritable job handle, and membership precedes
+ * launch. Its exit closes the job even on a crash. Wait for close (exit and stdio),
+ * never the return value of kill or a snapshot of rapidly changing child PIDs. */
+export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams) {
+  const closed = jobs.get(child);
+  if (!closed) throw Error("Cannot confirm shutdown of a process outside the managed Grok job.");
+  if (child.pid && child.exitCode === null && child.signalCode === null) {
+    // Use the original process handle. An exit racing the signal is also safe.
+    child.kill();
   }
-  if (
-    job &&
-    (await Promise.race([closed.then(() => true), delay(Math.max(0, deadline - Date.now()), false, { ref: false })])) &&
-    (job.killed || child.exitCode === DRAINED || child.exitCode === NOT_STARTED || !child.pid)
-  )
-    return;
-  if (!job && exited()) throw Error("Managed Grok exited before its process tree could be confirmed. Its temporary directory was retained.");
-  throw Error("Could not confirm managed Grok process-tree shutdown. Its temporary directory was retained.");
+  if (!(await Promise.race([closed.then(() => true), delay(3500, false, { ref: false })]))) {
+    throw Error("Could not confirm managed Grok process-tree shutdown. Its temporary directory was retained.");
+  }
 }

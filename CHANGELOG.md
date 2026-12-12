@@ -152,6 +152,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Fixed
 
 - **The Plan panel no longer shows "No plan for this run yet" through ordinary work.** Checked against the owner's real sessions ([findings](docs/run-plan.md#why-it-showed-no-plan-for-this-run-yet)). The panel now reads Codex Desktop's running summary (`update_running_summary`), which Codex reports in most turns from inside batched `exec` calls. When the latest run hasn't reported a plan, the most recent earlier one is shown under a **From an earlier run** banner and never drawn as live. A finished Claude Code background task continues its run instead of starting a new one. Ended and interrupted runs say so, and their statuses read "when last reported". Batched TaskCreate results keep their tasks. Merged in PR #103, 2026-12-10.
+- Managed Grok can reopen after an unexpected exit or a close during a build. The launcher retries unconfirmed
+  shutdown and keeps the startup error separate from cleanup diagnostics. Windows needs the .NET Framework
+  4.x compiler and permission to run a locally built, unsigned helper from the private launch folder.
+  Application control or antivirus rules may prevent startup. [Launch requirements](experiments/grok-acp/README.md#lifecycle-busy-turns-and-approvals-12-december-fixtures-and-an-isolated-engine)
 - Messages to Codex stopped arriving after the Codex app updated itself, until the engine was restarted. The engine
   found Codex's program once per run, and the update removes the folder it was in, so every later handoff failed at
   once and was journaled as "uncertain: Codex didn't answer". Replies Codex collected with `get_replies` were not

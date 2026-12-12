@@ -3,16 +3,14 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Threading;
 
 static class GrokJob {
     [DllImport("kernel32.dll")] static extern IntPtr CreateJobObject(IntPtr attributes, IntPtr name);
     [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr job, int kind, byte[] data, int size);
-    [DllImport("kernel32.dll")] static extern bool QueryInformationJobObject(IntPtr job, int kind, [Out] byte[] data, int size, IntPtr length);
 
     static int Main(string[] args) {
-        const int Drained = 73, NotStarted = 74; // src/grok-process.ts
+        const int NotStarted = 74;
         IntPtr job = CreateJobObject(IntPtr.Zero, IntPtr.Zero);
         // JOBOBJECT_EXTENDED_LIMIT_INFORMATION on Win64. Kill on last handle close, no breakaway.
         byte[] limits = new byte[144];
@@ -24,7 +22,7 @@ static class GrokJob {
         Process client;
         try {
             // Redirect stderr so .NET explicitly passes our stdin/stdout handles even without
-            // a console. Only this wrapper writes lifecycle notices on the outer stderr.
+            // a console. Client diagnostics never enter the ACP stream.
             client = Process.Start(new ProcessStartInfo(args[0], args[1]) {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
             });
@@ -33,13 +31,8 @@ static class GrokJob {
         }
         client.StandardError.BaseStream.CopyToAsync(System.IO.Stream.Null);
         client.WaitForExit();
-        // ActiveProcesses in JOBOBJECT_BASIC_ACCOUNTING_INFORMATION includes this process.
-        // Intermediate parents can already be gone. A failed query never proves the job drained.
-        byte[] counts = new byte[48];
-        while (!QueryInformationJobObject(job, 1, counts, counts.Length, IntPtr.Zero) || BitConverter.ToUInt32(counts, 40) != 1) {
-            Console.Error.WriteLine("AC_GROK_DRAINING");
-            Thread.Sleep(150);
-        }
-        return Drained;
+        // Exit closes the sole job handle, including when the client has left
+        // a longer-lived descendant. Never wait on that descendant's lifetime.
+        return 0;
     }
 }

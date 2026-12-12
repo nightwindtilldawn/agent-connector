@@ -896,7 +896,7 @@ function Launchers({ changes, onOpenSession }: { changes: EventTarget; onOpenSes
       const result = await api.launchers();
       if (request.current === version) setLaunchers(result.launchers);
     } catch {
-      if (request.current === version) setLaunchers([]);
+      // A transient refresh failure must not unmount a card or discard its draft.
     }
   }, []);
   useEffect(() => {

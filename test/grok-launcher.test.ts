@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { channel } from "node:diagnostics_channel";
+import { execFileSync, type ChildProcess } from "node:child_process";
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -22,11 +23,17 @@ class Client {
   static string Flag(string file) { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, file); }
   static void Main(string[] args) {
     if (Array.IndexOf(args, "usage") >= 0) { Console.WriteLine("{}"); return; }
+    if (args[0] == "brief") {
+      try { using (File.Create(Flag("brief"))) {} } catch (IOException) {}
+      Thread.Sleep(60); return;
+    }
     if (args[0] == "survivor") {
-      File.WriteAllText(Flag("alive"), "yes");
+      File.WriteAllText(Flag("alive.tmp"), Process.GetCurrentProcess().Id.ToString());
+      File.Move(Flag("alive.tmp"), Flag("alive"));
       for (int i=0; i<600 && !File.Exists(Flag("finish")); i++) Thread.Sleep(50);
       return;
     }
+    File.WriteAllText(Flag("client.pid"),Process.GetCurrentProcess().Id.ToString());
     var mode = File.ReadAllText(Flag("mode"));
     if (mode == "fail") Environment.Exit(3);
     Console.ReadLine();
@@ -34,11 +41,23 @@ class Client {
     Console.ReadLine();
     if (mode == "orphan") {
       Process.Start(new ProcessStartInfo(Flag("client.exe"), "survivor") { UseShellExecute = false, CreateNoWindow = true });
+    }
+    if (mode == "bad" || mode=="bad-wait") {
+      Console.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
+      if(mode=="bad-wait") Thread.Sleep(30000);
       return;
     }
-    if (mode == "bad") {
-      Console.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
-      return;
+    if(mode=="churn"){
+      for(int i=0;i<2;i++){
+        var worker=new Thread(()=>{
+          for(int j=0;j<300;j++){
+            using(Process.Start(new ProcessStartInfo(Flag("client.exe"),"brief") { UseShellExecute=false, CreateNoWindow=true })) {}
+            Thread.Sleep(20);
+          }
+        });
+        worker.IsBackground=true;
+        worker.Start();
+      }
     }
     Console.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"local\",\"models\":{\"currentModelId\":\"grok-4.7\"}}}");
     for (int i=0; i<600 && !File.Exists(Flag("exit")); i++) Thread.Sleep(50);
@@ -55,7 +74,25 @@ test("managed launcher recovers real Windows children", { skip: process.platform
 
   const db = openDb(":memory:"),
     integrations = new Integrations();
-  let starts = 0;
+  let starts = 0,
+    blockStop = false;
+  let wrapper: ChildProcess | undefined;
+  // Observe only this test's real wrapper. Simulate an unavailable stop without
+  // terminating the process, then restore the original handle for the retry.
+  const children = channel("child_process");
+  const capture = (event: unknown) => {
+    const child = (event as { process: ChildProcess }).process;
+    child.once("spawn", () => {
+      if (!child.spawnfile.startsWith(scratch) || !child.spawnfile.endsWith("grok-job.exe")) return;
+      wrapper = child;
+      const kill = child.kill.bind(child);
+      child.kill = (signal) => (blockStop ? false : kill(signal));
+    });
+  };
+  children.subscribe(capture);
+  t.after(() => {
+    children.unsubscribe(capture);
+  });
   const launcher = new SessionLauncher(GROK_LAUNCH, (workspace, limits) => {
     starts++;
     return startManagedGrok({ workspace, limits, executable, dataDir: root, db, integrations, requests: new Requests(), changed() {} });
@@ -106,15 +143,13 @@ test("managed launcher recovers real Windows children", { skip: process.platform
   await t.test("a failed tree stop while the client is alive can be retried", async () => {
     save("mode", "stay");
     await launcher.open(root);
-    const system = process.env.SystemRoot!;
+    blockStop = true;
     try {
-      // Make taskkill unavailable for this attempt only in this test process.
-      process.env.SystemRoot = root;
       await assert.rejects(launcher.close(), /process-tree shutdown/);
       assert.ok(integrations.get(GROK_LAUNCH.id));
       assert.equal(launcher.view().session?.state, "closed");
     } finally {
-      process.env.SystemRoot = system;
+      blockStop = false;
     }
     await launcher.close();
     clean();
@@ -123,8 +158,7 @@ test("managed launcher recovers real Windows children", { skip: process.platform
     save("mode", "stay");
     const first = await launcher.open(root);
     save("exit");
-    for (let i = 0; i < 200 && launcher.view().session?.state !== "closed"; i++) await delay(50);
-    assert.equal(launcher.view().session?.state, "closed");
+    await waitUntil(() => launcher.view().session?.state === "closed");
     rmSync(join(root, "exit"));
     assert.notEqual(await launcher.open(root), first);
     await launcher.close();
@@ -142,28 +176,73 @@ test("managed launcher recovers real Windows children", { skip: process.platform
     await launcher.close();
     clean();
   });
-  await t.test("failed startup preserves its error while a surviving descendant blocks release, then cleanup retries", async (t) => {
+  await t.test("failed startup keeps the original error and ownership until the wrapper can be stopped", async (t) => {
     const errors: unknown[][] = [];
     t.mock.method(console, "error", (...args: unknown[]) => errors.push(args));
-    save("mode", "orphan");
     const count = starts;
-    // The client exits after registration. Its descendant keeps the inherited ACP handles.
-    await assert.rejects(launcher.open(root), /ACP pipe closed/);
-    assert.ok(errors.some((args) => args.some((a) => String(a).includes("process-tree shutdown"))));
-    assert.equal(launcher.view().session?.state, "closed");
-    assert.ok(integrations.get(GROK_LAUNCH.id));
-    assert.ok(readdirSync(root).includes("alive"));
-    assert.ok(readdirSync(scratch).some((s) => s.startsWith("ac-grok-")));
-    const attempt = launcher.open(root);
-    await Promise.all([assert.rejects(attempt, /process-tree shutdown/), assert.rejects(launcher.close(), /process-tree shutdown/)]);
-    assert.equal(starts, count + 1);
-    assert.ok(integrations.get(GROK_LAUNCH.id));
-    save("finish");
+    save("mode", "bad-wait");
+    blockStop = true;
+    try {
+      await assert.rejects(launcher.open(root), /valid session ID/);
+      assert.ok(errors.some((args) => args.some((a) => String(a).includes("process-tree shutdown"))));
+      assert.equal(launcher.view().session?.state, "closed");
+      assert.ok(integrations.get(GROK_LAUNCH.id));
+      assert.ok(readdirSync(scratch).some((s) => s.startsWith("ac-grok-")));
+      await assert.rejects(launcher.open(root), /process-tree shutdown/);
+      assert.equal(starts, count + 1);
+    } finally {
+      blockStop = false;
+    }
     await launcher.close();
     clean();
+  });
+  async function waitUntil(check: () => boolean) {
+    for (let i = 0; i < 200 && !check(); i++) await delay(50);
+    assert.ok(check());
+  }
+  function gone(pid: number) {
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  }
+  await t.test("an externally terminated wrapper releases its client and allows reopen", async () => {
     save("mode", "stay");
-    await launcher.open(root);
+    const key = await launcher.open(root);
+    const pid = Number(readFileSync(join(root, "client.pid"), "utf8"));
+    assert.ok(!gone(pid));
+    assert.ok(wrapper!.kill());
+    await waitUntil(() => launcher.view().session?.state === "closed");
+    await waitUntil(() => gone(pid));
+    assert.notEqual(await launcher.open(root), key);
     await launcher.close();
     clean();
+  });
+  await t.test("client exit ends a long-lived descendant without waiting for it to quit", async () => {
+    save("mode", "orphan");
+    await launcher.open(root);
+    await waitUntil(() => existsSync(join(root, "alive")));
+    const pid = Number(readFileSync(join(root, "alive"), "utf8"));
+    assert.ok(!gone(pid));
+    save("exit");
+    await waitUntil(() => launcher.view().session?.state === "closed");
+    await launcher.close();
+    await waitUntil(() => gone(pid));
+    rmSync(join(root, "exit"));
+    clean();
+  });
+  await t.test("close repeatedly during short-lived child churn without relying on a process snapshot", async () => {
+    save("mode", "churn");
+    for (let i = 0; i < 12; i++) {
+      await launcher.open(root);
+      await waitUntil(() => existsSync(join(root, "brief")));
+      await delay(80 + i * 7);
+      await launcher.close();
+      clean();
+      rmSync(join(root, "brief"));
+    }
   });
 });

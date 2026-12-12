@@ -136,8 +136,6 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
     ],
     { cwd: workspace, env },
   );
-  const closed = once(child, "close");
-  child.stderr.resume();
   let managed, release;
   return {
     ready: (async () => {
@@ -167,7 +165,7 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
       managed?.close();
       server.closeAllConnections();
       server.close();
-      await stopManagedGrokChild(child, closed);
+      await stopManagedGrokChild(child);
       release?.();
       console.log("Scripted agent calls", calls, "Total local requests including auxiliary calls", n);
     },
