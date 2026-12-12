@@ -1,6 +1,6 @@
 # Subscription Only: which turns Agent Connector may start
 
-**Status, 12 December 2026:** proposal, under review with Codex. Nothing here is built on main. The owner decides the two points at the end. Codex's branch `codex/usage-billing` (`3542a2b`) has a first implementation, which this design keeps in part.
+**Status, 12 December 2026:** proposal, agreed with Codex (`8d9f093`). Nothing here is built on main. The owner decides the two points at the end. Codex's branch `codex/usage-billing` (`3542a2b`) has a first implementation, which this design keeps in part.
 
 ## What the setting answers
 
@@ -60,7 +60,7 @@ From Codex's branch, this keeps the check around each connection, the grouping b
 ## How it will be tested
 
 - Both settings, following the global one, each provider's own choice, stale changes, each credential, a setting that can't be read, and a record that can't be written.
-- Every path in the table, including a setting changed while a message is held or a check is under way. A refusal makes no call to the provider.
+- Every path in the table, including a setting changed while a message is held or a check is under way. A refusal starts no turn at the provider; a read-only check may still have run.
 - Managed launches are refused without their own evidence, under On and under Off.
 - **R1 stays independent.** Its billing checks get the same evidence with the setting On, Off and absent, and must decide the same each time, with purchased credits refused. A test also fails if R1's code ever reads the setting. These tests wait for the R1 runner, which isn't independently approved or merged.
 
