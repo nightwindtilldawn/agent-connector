@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AgentWriteMode, Board, BoardColumn, BoardTask } from "../../src/api-types.ts";
 import { api, ApiReadError, type Session, timeAgo } from "./api.ts";
 import { BoardRoles } from "./BoardRoles.tsx";
+import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OperationApprovals } from "./OperationApprovals.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
@@ -114,10 +115,13 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
           ))}
         </div>
       )}
+      {/* A running engine older than this page has no roles to show: the rest of the board works as it did. */}
       {board &&
+        rolesSupported(board) &&
         projects.map((project) => (
           <BoardRoles key={project} project={project} mode={modeOf(project)} board={board} sessions={sessions} changes={changes} act={act} />
         ))}
+      {board && !rolesSupported(board) && projects.length > 0 && <p className="muted">{ROLES_NEED_RESTART}</p>}
       {board && board.tasks.length === 0 && (
         <p className="muted">
           No tasks yet. Import a <code>tasks/1</code> file to start the board.

@@ -88,8 +88,9 @@ export function BoardRoles({
   }, [changes, project, offering]);
   const placed = new Set((candidates ?? []).map((c) => c.session));
   // Every other session the workbench knows that could be named: the engine decides when one is designated. A session
-  // working for another session is left out, because the engine never lets one take part; its key can still be entered.
-  const others = sessions.filter((s) => !placed.has(s.key) && !s.parentKey && SESSION_KEY.test(s.key));
+  // working for another session is left out, known owner or not (a null parent is one whose owner is unknown), because
+  // the engine never lets one take part; its key can still be entered.
+  const others = sessions.filter((s) => !placed.has(s.key) && s.parentKey === undefined && SESSION_KEY.test(s.key));
   const offered = new Set([...placed, ...others.map((s) => s.key)]);
   // A session picked earlier that is no longer in the list is not designated: the choice is dropped.
   const stillOffered = offering && offered.has(picked);
