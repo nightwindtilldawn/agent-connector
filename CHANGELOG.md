@@ -27,8 +27,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     itself; reviewing doesn't. The board says when a designated session can't act yet and what it needs.
   - `list_tasks` shows a session its own designations in its current project, each with its id and whether its
     actions are usable now, and records when the session last listed its tasks.
-  - Roles and actions are registries (`src/working-roles.ts`). Storage refuses, whatever code runs: a second live
-    leader, a changed or revived designation, and a reused id (migration 20).
+  - The session picker offers the sessions the engine itself places in the project now, so a session in a linked
+    worktree is offered and one in a nested project is not.
+  - Roles and actions are registries (`src/working-roles.ts`). Each role is recorded once in storage and can't be
+    redefined: a changed role needs a new id, and the engine won't start on a mismatch. Storage refuses, whatever
+    code runs: a designation that grants anything but what its recorded role does, a second live leader, a changed
+    or revived designation, and a reused id, even after the designation is deleted. A revocation, or a project
+    becoming Off, ends the designations it covers inside its own statement, however it is written (migration 20).
 
 - **R1 measurement components, not yet run.** The pure parts of the R1 runner, in `experiments/delivery-experiment/`:
   - the delivery-outcome classifier, which classifies a receiver from content-free delivery records alone;
