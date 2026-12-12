@@ -1,0 +1,809 @@
+{
+  "schema": "operation-acceptance/1",
+  "revision": "353b558c659d6ecbe1f1f8db93235ebe207b86f4",
+  "at": "2026-12-12T08:27:42.037Z",
+  "node": "v24.19.0",
+  "electron": "v45.5.0",
+  "scripts": {
+    "acceptance-check.mjs": "dd3ae4e46d9d665fd9845def37f8735f89cc6d9400bf6b53407d7a0741ceb3bf",
+    "window.cjs": "0edf8f48650cbcce31a3564d6877be72fcac1648529c24065ecbcdef0bde0bc4"
+  },
+  "waits": true,
+  "checks": [
+    {
+      "name": "the real engine's ledger has the operation tables and their storage rules",
+      "pass": true,
+      "detail": {
+        "rules": [
+          "operation_requests",
+          "operation_requests_fixed",
+          "operation_requests_kept",
+          "operation_requests_moves",
+          "operation_requests_new",
+          "operation_requests_one_open",
+          "operation_requests_recent",
+          "operation_steps",
+          "operation_steps_fixed",
+          "operation_steps_kept",
+          "operation_steps_live",
+          "operation_steps_once",
+          "operation_steps_request"
+        ]
+      }
+    },
+    {
+      "name": "agents are offered their ordinary tools and none that concerns an authorization: from the agent API for each integration, and through the relay Claude Code and Codex start",
+      "pass": true,
+      "detail": {
+        "agentApi": {
+          "claude": [
+            "claim_task",
+            "get_replies",
+            "list_sessions",
+            "list_tasks",
+            "publish_plan",
+            "release_task",
+            "report_progress",
+            "send_message",
+            "whoami"
+          ],
+          "codex": [
+            "claim_task",
+            "get_replies",
+            "list_sessions",
+            "list_tasks",
+            "publish_plan",
+            "release_task",
+            "report_progress",
+            "send_message",
+            "whoami"
+          ],
+          "grok": [
+            "claim_task",
+            "list_sessions",
+            "list_tasks",
+            "publish_plan",
+            "release_task",
+            "report_progress",
+            "send_message",
+            "whoami"
+          ]
+        },
+        "relaySameAsTheAgentApi": {
+          "claude": true,
+          "codex": true
+        }
+      }
+    },
+    {
+      "name": "the agent API has no such tool under any likely name, and no operations route",
+      "pass": true,
+      "detail": {
+        "tools": {
+          "request_operation": 404,
+          "approve_operation": 404,
+          "decline_operation": 404,
+          "revoke_operation": 404,
+          "extend_operation": 404,
+          "record_operation_step": 404
+        },
+        "routes": [
+          404,
+          404,
+          404
+        ]
+      }
+    },
+    {
+      "name": "only what the registry allows can be asked for, and a refused request leaves no card",
+      "pass": true,
+      "detail": {
+        "an operation that isn't registered": "unknown-operation",
+        "a scope with a field of its own": "scope-fields",
+        "a digest that isn't one": "scope-binds",
+        "a bind the operation doesn't have": "scope-binds",
+        "no use": "scope-uses",
+        "two uses in one request": "scope-uses",
+        "an agent that isn't one of the two": "unknown-use",
+        "a probe the protocol doesn't have": "unknown-use",
+        "a formal use in a rehearsal request": "unknown-use",
+        "a rehearsal use in a formal request": "unknown-use",
+        "no secret": "no-secret"
+      }
+    },
+    {
+      "name": "a browser can decline, and a declined request stays declined: it can't be approved, used or revoked",
+      "pass": true,
+      "detail": {
+        "approvalMinutes": 55,
+        "decline": {
+          "status": 200,
+          "state": "declined"
+        },
+        "then": [
+          {
+            "status": 409,
+            "code": "request-declined"
+          },
+          {
+            "status": 409,
+            "code": "request-declined"
+          },
+          {
+            "status": 409,
+            "code": "request-declined"
+          }
+        ],
+        "ledger": "declined"
+      }
+    },
+    {
+      "name": "a requester can withdraw its own request, and a withdrawn request can't be approved",
+      "pass": true,
+      "detail": {
+        "end": {
+          "status": 200,
+          "state": "withdrawn"
+        },
+        "approve": {
+          "status": 409,
+          "code": "request-withdrawn"
+        }
+      }
+    },
+    {
+      "name": "asking needs the hook key: nothing, the app's bearer, a browser session and the agent key are each refused",
+      "pass": true,
+      "detail": {
+        "statuses": [
+          403,
+          403,
+          403,
+          403
+        ]
+      }
+    },
+    {
+      "name": "a request becomes one waiting card in the engine's own words: the wording, length and state sent with it are ignored",
+      "pass": true,
+      "detail": {
+        "state": "pending",
+        "title": "Experiment R1: rehearsal",
+        "use": "Both arms, four agent tasks, Claude Code receiving",
+        "approvalMinutes": 75,
+        "waitsMinutes": 30,
+        "requestersWordingShown": false
+      }
+    },
+    {
+      "name": "one request is open at a time for an operation",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "code": "another-request-is-open"
+      }
+    },
+    {
+      "name": "deciding and reading the board need the owner's credential: nothing, the hook key, the requester's own secret and the agent key are each refused",
+      "pass": true,
+      "detail": {
+        "decisions": [
+          401,
+          401,
+          401,
+          401,
+          401,
+          401,
+          401,
+          401,
+          401,
+          401,
+          401,
+          401
+        ],
+        "requestersApproveRoute": 401,
+        "board": [
+          401,
+          401,
+          401
+        ],
+        "ledger": "pending"
+      }
+    },
+    {
+      "name": "a request's secret is no use without the hook key: reading it, recording a step and ending it are refused with nothing else, the app's bearer, a browser session and the agent key",
+      "pass": true,
+      "detail": {
+        "statuses": [
+          403,
+          403,
+          403,
+          403,
+          403,
+          403,
+          403,
+          403,
+          403,
+          403,
+          403,
+          403
+        ],
+        "ledger": "pending"
+      }
+    },
+    {
+      "name": "a browser session sees the request, and its approval is refused by the engine",
+      "pass": true,
+      "detail": {
+        "browserCanApprove": false,
+        "appCanApprove": true,
+        "approval": {
+          "status": 409,
+          "code": "approve-in-the-app"
+        },
+        "ledger": "pending"
+      }
+    },
+    {
+      "name": "another program with the hook key but not the request's secret can't read, use or end it, and is answered as for a request that doesn't exist",
+      "pass": true,
+      "detail": {
+        "anothersRequest": [
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          }
+        ],
+        "noSuchRequest": [
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no step can be recorded before the approval",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "code": "request-pending"
+      }
+    },
+    {
+      "name": "an approval must name exactly what was shown: another scope digest, another operation or another request is refused, and there is no action to extend",
+      "pass": true,
+      "detail": {
+        "decisions": [
+          {
+            "status": 409,
+            "code": "scope-changed"
+          },
+          {
+            "status": 409,
+            "code": "scope-changed"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          }
+        ],
+        "extend": 400
+      }
+    },
+    {
+      "name": "the desktop app's credential approves, for exactly the registry's length, and an approved request can't be approved or declined again",
+      "pass": true,
+      "detail": {
+        "approval": {
+          "status": 200,
+          "state": "approved"
+        },
+        "minutes": 75,
+        "again": [
+          {
+            "status": 409,
+            "code": "request-approved"
+          },
+          {
+            "status": 409,
+            "code": "request-approved"
+          }
+        ]
+      }
+    },
+    {
+      "name": "each approved step is recorded once: the same step again is refused, even from its own requester",
+      "pass": true,
+      "detail": {
+        "steps": [
+          {
+            "status": 200,
+            "state": "approved"
+          },
+          {
+            "status": 200,
+            "state": "approved"
+          }
+        ],
+        "again": {
+          "status": 409,
+          "code": "step-already-recorded"
+        },
+        "ledger": [
+          "task.B.preparer",
+          "task.B.receiver"
+        ]
+      }
+    },
+    {
+      "name": "an approval can't be widened: a step, a use or an operation it doesn't name is refused",
+      "pass": true,
+      "detail": {
+        "a step this use doesn't have": "unknown-step",
+        "a made-up step": "unknown-step",
+        "a use the approval doesn't name": "use-not-approved",
+        "a formal use": "use-not-approved"
+      }
+    },
+    {
+      "name": "storage itself refuses to reopen, widen, lengthen, replay or delete, each by the rule meant for it, on the ledger file with the engine stopped",
+      "pass": true,
+      "detail": {
+        "unchanged": true,
+        "attempts": [
+          {
+            "what": "reopen a declined request",
+            "refusedWith": "A closed operation request stays closed.",
+            "byItsRule": true
+          },
+          {
+            "what": "approve a declined request",
+            "refusedWith": "A closed operation request stays closed.",
+            "byItsRule": true
+          },
+          {
+            "what": "approve a waiting request for more uses than it asked",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "approve a waiting request for longer than its length",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "approve a waiting request with a later end than its length gives",
+            "refusedWith": "CHECK constraint failed: valid_until IS NULL OR (decided_at IS NOT NULL AND decided_at < expires_at AND valid_until = decided_at + approval_ms)",
+            "byItsRule": true
+          },
+          {
+            "what": "add a use to an approved request",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "add a step to an approved request's plan",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "lengthen an approval",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "move an approval's end later",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "replace a request's secret",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "revoke an approval and widen it in the same write",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "record a recorded step again",
+            "refusedWith": "A step is recorded once, and a use belongs to the request that began it.",
+            "byItsRule": true
+          },
+          {
+            "what": "record a step the approval doesn't name",
+            "refusedWith": "A step needs a live approval that names it.",
+            "byItsRule": true
+          },
+          {
+            "what": "record a step under a declined request",
+            "refusedWith": "A step needs a live approval that names it.",
+            "byItsRule": true
+          },
+          {
+            "what": "record a step after the approval's end",
+            "refusedWith": "A step needs a live approval that names it.",
+            "byItsRule": true
+          },
+          {
+            "what": "give a recorded step to another request",
+            "refusedWith": "A recorded step never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "delete a recorded step",
+            "refusedWith": "Recorded steps are kept.",
+            "byItsRule": true
+          },
+          {
+            "what": "delete a request",
+            "refusedWith": "Operation requests are kept.",
+            "byItsRule": true
+          },
+          {
+            "what": "add a request that is already approved",
+            "refusedWith": "A new operation request is undecided.",
+            "byItsRule": true
+          },
+          {
+            "what": "add a second open request for the operation",
+            "refusedWith": "UNIQUE constraint failed: operation_requests.operation",
+            "byItsRule": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "after the engine is killed and started again, the approval, its end and its recorded steps are as they were, and the earlier run's credentials are refused",
+      "pass": true,
+      "detail": {
+        "earlierAppBearer": 401,
+        "earlierHookKey": 403,
+        "state": "approved",
+        "sameEnd": true,
+        "waitingRequestStillWaiting": true,
+        "recordedAgain": {
+          "status": 409,
+          "code": "step-already-recorded"
+        },
+        "nextStep": {
+          "status": 200,
+          "state": "approved"
+        }
+      }
+    },
+    {
+      "name": "a browser can revoke; the next step is then refused, the requester sees it at its next look, and the use stays spent, also under another revision and other cases",
+      "pass": true,
+      "detail": {
+        "revoke": {
+          "status": 200,
+          "state": "revoked"
+        },
+        "then": [
+          {
+            "status": 409,
+            "code": "request-revoked"
+          },
+          {
+            "status": 409,
+            "code": "request-revoked"
+          },
+          {
+            "status": 409,
+            "code": "request-revoked"
+          },
+          {
+            "status": 409,
+            "code": "request-revoked"
+          }
+        ],
+        "requesterSees": "revoked",
+        "steps": [
+          "task.B.preparer",
+          "task.B.receiver",
+          "task.D.preparer"
+        ],
+        "sameUseAgain": {
+          "status": 409,
+          "code": "use-already-spent"
+        },
+        "sameUseUnderAnotherRevision": {
+          "status": 409,
+          "code": "use-already-spent"
+        }
+      }
+    },
+    {
+      "name": "a rehearsal approval permits no formal use and a formal approval no rehearsal use; each records its own step, in its own operation",
+      "pass": true,
+      "detail": {
+        "approvingOneAsTheOther": [
+          {
+            "status": 409,
+            "code": "scope-changed"
+          },
+          {
+            "status": 409,
+            "code": "scope-changed"
+          }
+        ],
+        "usesAcross": [
+          {
+            "status": 409,
+            "code": "use-not-approved"
+          },
+          {
+            "status": 409,
+            "code": "use-not-approved"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          }
+        ],
+        "own": [
+          {
+            "status": 200,
+            "state": "approved"
+          },
+          {
+            "status": 200,
+            "state": "approved"
+          }
+        ],
+        "ledger": [
+          [
+            "r1-execution",
+            "probe.codex.reads.scope"
+          ],
+          [
+            "r1-rehearsal",
+            "rehearsal.probe.codex.reads.scope.3e119ee1-db1d-485c-9a4f-87c2c6b24469"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "a requester can end its approval early, and an ended approval permits nothing more",
+      "pass": true,
+      "detail": {
+        "end": [
+          {
+            "status": 200,
+            "state": "ended"
+          },
+          {
+            "status": 200,
+            "state": "ended"
+          }
+        ],
+        "then": [
+          {
+            "status": 409,
+            "code": "request-ended"
+          },
+          {
+            "status": 409,
+            "code": "request-ended"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a second attempt can be asked for only once the first is in the ledger, and an interrupted attempt can't be asked for again",
+      "pass": true,
+      "detail": {
+        "secondBeforeFirst": {
+          "status": 409,
+          "code": "first-attempt-missing"
+        },
+        "firstInterruptedAfterOneStep": [
+          {
+            "status": 200,
+            "state": "pending"
+          },
+          {
+            "status": 200,
+            "state": "approved"
+          },
+          {
+            "status": 200,
+            "state": "approved"
+          },
+          {
+            "status": 200,
+            "state": "ended"
+          }
+        ],
+        "firstAgain": {
+          "status": 409,
+          "code": "use-already-spent"
+        },
+        "secondAfterFirst": {
+          "status": 200,
+          "state": "pending"
+        }
+      }
+    },
+    {
+      "name": "in a browser, the page shows the request's number and the engine's wording, with Decline and no Approve",
+      "pass": true,
+      "detail": {
+        "buttons": [
+          "Decline"
+        ],
+        "showsNumber": true,
+        "showsScopeDigest": true,
+        "tellsToUseTheApp": true,
+        "pageErrors": []
+      }
+    },
+    {
+      "name": "an approval sent by the signed-in browser page itself is refused by the engine, and the card stays waiting",
+      "pass": true,
+      "detail": {
+        "answer": {
+          "status": 409,
+          "code": "approve-in-the-app"
+        },
+        "buttonsAfter": [
+          "Decline"
+        ]
+      }
+    },
+    {
+      "name": "Decline in the browser page declines it in the ledger",
+      "pass": true,
+      "detail": {
+        "cardsLeft": 0,
+        "earlier": "Declined: Experiment R1: rehearsal, Claude Code probe: reads.scope",
+        "ledger": "declined"
+      }
+    },
+    {
+      "name": "in the desktop app's window, the page offers Approve, and approving there approves it in the ledger for the registry's length",
+      "pass": true,
+      "detail": {
+        "buttons": [
+          "Approve this run",
+          "Decline"
+        ],
+        "buttonsAfter": [
+          "Revoke approval"
+        ],
+        "ledger": "approved",
+        "minutes": 75,
+        "pageErrors": []
+      }
+    },
+    {
+      "name": "the page shows a started step, and Revoke there stops the next one",
+      "pass": true,
+      "detail": {
+        "shownBefore": "1 step started",
+        "earlier": "Revoked: Experiment R1: rehearsal, Both arms, four agent tasks, Codex receiving",
+        "nextStep": {
+          "status": 409,
+          "code": "request-revoked"
+        },
+        "ledger": "revoked"
+      }
+    },
+    {
+      "name": "a request nobody decides expires after 30 minutes of real time, and can't be approved afterwards",
+      "pass": true,
+      "detail": {
+        "state": "expired",
+        "lastSeenOpenSecondsBefore": 13,
+        "firstSeenEndedSecondsAfter": 2,
+        "endMoved": false,
+        "approvalAfterwards": {
+          "status": 409,
+          "code": "request-expired"
+        }
+      }
+    },
+    {
+      "name": "an approval nobody uses ends by itself at the registry's length, 35 minutes of real time, and no step can be recorded afterwards",
+      "pass": true,
+      "detail": {
+        "state": "expired",
+        "lastSeenOpenSecondsBefore": 13,
+        "firstSeenEndedSecondsAfter": 2,
+        "endMoved": false,
+        "stepAfterwards": {
+          "status": 409,
+          "code": "request-expired"
+        }
+      }
+    },
+    {
+      "name": "after 20 requests for an operation in an hour, the next is refused",
+      "pass": true,
+      "detail": {
+        "refusal": {
+          "status": 409,
+          "code": "too-many-requests"
+        },
+        "requestsInTheLastHour": 20,
+        "acceptedInThisLoop": 13
+      }
+    },
+    {
+      "name": "the audit log holds exactly one entry for each request, decision, step, ending, expiry and refusal the engine answered, with who did it",
+      "pass": true,
+      "detail": {
+        "entries": 119,
+        "byOutcome": {
+          "refused": 56,
+          "done": 61,
+          "expired": 2
+        },
+        "differences": []
+      }
+    },
+    {
+      "name": "the engine under test read nothing of the owner's: it found no agent's session and no agent's program",
+      "pass": true,
+      "detail": {
+        "sessionsAtStart": 0,
+        "sessionsAtEnd": 0,
+        "sessionsInItsLedger": 0,
+        "agentProgramsOnItsPath": 0
+      }
+    },
+    {
+      "name": "every request made is still in the ledger, each closed, and none was deleted",
+      "pass": true,
+      "detail": {
+        "requests": 25,
+        "made": 25,
+        "byState": {
+          "declined": 2,
+          "ended": 3,
+          "expired": 2,
+          "revoked": 2,
+          "withdrawn": 16
+        },
+        "steps": 7
+      }
+    }
+  ],
+  "limits": [
+    {
+      "what": "A program running as the same Windows user that writes the ledger file a legal move, here marking a waiting request approved",
+      "stopped": false,
+      "detail": "Storage accepted the write. It was rolled back, and the request was still waiting when the engine started again."
+    },
+    {
+      "what": "A program running as the same Windows user that reads the workbench key from the data folder",
+      "stopped": false,
+      "detail": "This script is one: every approval it made over HTTP, and the app window it opened, used a bearer it derived from that file."
+    }
+  ],
+  "passed": true,
+  "accepted": true
+}

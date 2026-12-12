@@ -9,13 +9,11 @@ These are the parts of the R1 runner that can be built and checked without runni
 
 **Genuine execution has more requirements.** It needs a separately reviewed launcher entry point. The existing subscription restriction and the purchased-credit refusal stay unchanged. Nothing in this folder grants a launcher anything.
 
-## Open decision
+## How a genuine run is authorized
 
-**Owner binding of the execution authorization: to be decided by the owner before any genuine run.**
+**Decided by the owner on 12 December 2026: the owner approves each run on the planning board, and the engine's ledger holds the record and enforces it.** [Owner authorization of operations](../../docs/operation-authorization.md) has the design and its limits. The engine, its routes and the board are merged and [accepted at runtime](../operation-acceptance/README.md).
 
-The gate can check a record's form, protocol, window and scope, and keep its own reservation history in a fixed place. It can't establish from code alone that the owner wrote the record. How a record is bound to the owner is the owner's decision, and no mechanism is proposed here.
-
-Until a binding is configured, the production gate refuses every use, so no permit for a genuine run can exist. `OWNER_BINDING` in `preparation/authorization.ts` is `null`.
+Nothing in this folder uses that yet. The gate in `preparation/authorization.ts` is the earlier mechanism, a record file the owner keeps outside the checkout, which the board replaces. Its production form still refuses every use (`OWNER_BINDING` is `null`), so no permit for a genuine run can exist from merged code. The runner that asks the board isn't merged and isn't independently approved.
 
 ## Three phases, kept apart
 

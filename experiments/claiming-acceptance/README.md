@@ -18,6 +18,7 @@ The check runs a private engine from a clean checkout, with real Claude Code and
 - Most calls were scripted: a small model was told which tool to call. In one turn it chose the tools by itself.
 - The inactivity check used a one-minute limit, not the default day.
 - The paid-overage check covers the Claude Code sessions, which report it. For Codex, the run starts only if its plan's included allowance is available and under 70% used.
+- The engine in these runs wasn't fully cut off from the owner's other agents. Antigravity's and Grok Bot's folders weren't pointed at empty ones, so it could list the owner's sessions from them in its own scratch ledger. No evidence file here holds any of them. The script now redirects both, and hasn't been run since.
 
 ## Earlier runs
 
