@@ -11,12 +11,14 @@ const NOT_STARTED = 74;
 const script = `
 $ErrorActionPreference = 'Stop'
 try {
+  [Console]::Error.WriteLine('AC_GROK_JOB_START')
   Add-Type -Namespace Connector -Name Job -MemberDefinition @"
 [DllImport("kernel32.dll")] public static extern IntPtr CreateJobObject(IntPtr attributes, IntPtr name);
 [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
 [DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr job, int kind, byte[] data, int size);
 [DllImport("kernel32.dll")] public static extern bool QueryInformationJobObject(IntPtr job, int kind, [Out] byte[] data, int size, IntPtr length);
 "@
+  [Console]::Error.WriteLine('AC_GROK_JOB_LOADED')
   $job = [Connector.Job]::CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero)
   # JOBOBJECT_EXTENDED_LIMIT_INFORMATION on Win64, KILL_ON_JOB_CLOSE. No breakaway.
   $limits = New-Object byte[] 144
@@ -30,6 +32,7 @@ try {
   $env:AC_GROK_PROGRAM = $env:AC_GROK_ARGUMENTS = $null
 } catch { exit ${NOT_STARTED} }
 try { $client = [Diagnostics.Process]::Start($info) } catch [System.ComponentModel.Win32Exception] { exit ${NOT_STARTED} }
+[Console]::Error.WriteLine('AC_GROK_JOB_RUNNING')
 $client.WaitForExit()
 # ActiveProcesses in JOBOBJECT_BASIC_ACCOUNTING_INFORMATION. Wait for any orphaned
 # helpers as well, even if their immediate parent disappeared before the client.
@@ -45,6 +48,7 @@ while ($true) {
 interface Job {
   draining: boolean;
   killed?: boolean;
+  phase: string;
 }
 
 const jobs = new WeakMap<ChildProcessWithoutNullStreams, Job>();
@@ -52,21 +56,43 @@ export function spawnGrokClient(program: string, args: string[], options: { cwd:
   // These are fixed switches, IDs and a socket filename. Never interpolate a path in shell code.
   if (args.some((arg) => /["\r\n]|\\$/.test(arg))) throw Error("Invalid Grok argument.");
   const shell = join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const child = spawn(shell, ["-NoProfile", "-NonInteractive", "-Command", script], {
-    cwd: options.cwd,
-    windowsHide: true,
-    env: { ...options.env, AC_GROK_PROGRAM: program, AC_GROK_ARGUMENTS: args.map((a) => '"' + a + '"').join(" ") },
-  });
-  const state: Job = { draining: false };
+  // The shell must never consume the ACP input, including on a console-less host.
+  const child = spawn(
+    shell,
+    [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-InputFormat",
+      "None",
+      "-OutputFormat",
+      "Text",
+      "-EncodedCommand",
+      Buffer.from(script, "utf16le").toString("base64"),
+    ],
+    {
+      cwd: options.cwd,
+      windowsHide: true,
+      env: { ...options.env, AC_GROK_PROGRAM: program, AC_GROK_ARGUMENTS: args.map((a) => '"' + a + '"').join(" ") },
+    },
+  );
+  const state: Job = { draining: false, phase: "starting Windows PowerShell" };
   jobs.set(child, state);
   // This signal can only withdraw availability. Never accept pipe data as proof of exit.
   child.stderr.on("data", (chunk) => {
+    if (chunk.includes("AC_GROK_JOB_START")) state.phase = "loading job APIs";
+    if (chunk.includes("AC_GROK_JOB_LOADED")) state.phase = "assigning the Windows job";
+    if (chunk.includes("AC_GROK_JOB_RUNNING")) state.phase = "waiting for the ACP client";
     if (chunk.includes("AC_GROK_DRAINING")) {
       state.draining = true;
       child.stdout.destroy();
     }
   });
   return child;
+}
+
+export function grokStartPhase(child: ChildProcessWithoutNullStreams) {
+  return jobs.get(child)?.phase;
 }
 
 export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams, closed: Promise<unknown>) {

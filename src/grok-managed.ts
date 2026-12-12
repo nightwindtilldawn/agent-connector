@@ -10,7 +10,7 @@ import type { AgentIntegration, Integrations } from "./messaging/integration.ts"
 import { managedGrokSession } from "./messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import { claimPrepaidConfirmation, PREPAID_REASON, type PremiumCheck } from "./grok-prepaid.ts";
-import { spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
+import { grokStartPhase, spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 export { stopManagedGrokChild } from "./grok-process.ts";
 
 export const GROK_BUILD = {
@@ -227,6 +227,7 @@ export function startManagedGrok(options: {
   }
   const ready = start().catch(async (error) => {
     const primary = launchError ?? error;
+    if (child) console.error("[managed Grok] Launch failed while", grokStartPhase(child));
     try {
       await stop();
       release();
