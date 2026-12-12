@@ -60,7 +60,8 @@ export async function codexEnqueue(
   opts: { messageId?: string; mayWake?: boolean } = {},
 ): Promise<{ messageId: string; woke: boolean } | { error: string }> {
   if (!UUID.test(thread)) return { error: "Not a Codex thread." };
-  const exe = command ?? (codexExecutable() ? [codexExecutable()!] : null);
+  const discovered = command ? null : codexExecutable();
+  const exe = command ?? (discovered ? [discovered] : null);
   if (!exe) return { error: "Codex isn't installed where Agent Connector can find it." };
   const messageId = opts.messageId ?? `agent-connector:${randomUUID()}`;
   const server = startJsonProcess(exe, ["app-server"], { env: { CODEX_HOME: config.codexHome } });

@@ -16,7 +16,26 @@ export function grokIntegration(
   home = config.grokHome,
   evidence = processEvidence,
   executable = grokExecutable,
+  /** When Agent Connector's server was first written into this home's Grok config, if known (src/grok-install.ts). */
+  installedAt: () => number | undefined = () => undefined,
 ): AgentIntegration {
+  // Read at most once a second: the footer is asked for every open session on every listing.
+  let lifecycle = { at: 0, since: undefined as number | undefined, opened: new Map<string, number>() };
+  /** Whether this open session predates the installation, so it never loaded the server (grok-cli-integration §5.4). */
+  function predatesInstallation(id: string) {
+    if (Date.now() - lifecycle.at > 1000) {
+      const since = installedAt();
+      const opened = new Map<string, number>();
+      if (since !== undefined) {
+        try {
+          for (const [session, row] of grokRows(home)) opened.set(session, row.opened);
+        } catch {} // no registry now: nothing is said
+      }
+      lifecycle = { at: Date.now(), since, opened };
+    }
+    const opened = lifecycle.opened.get(id);
+    return lifecycle.since !== undefined && opened !== undefined && opened < lifecycle.since;
+  }
   async function qualify(id: unknown) {
     if (typeof id !== "string" || !grokSessionId.test(id)) return mismatch;
     try {
@@ -56,7 +75,19 @@ export function grokIntegration(
         if (!openGrokSessions().has(id)) return "closed";
         return file && grokTurnOpen(file) ? "running" : "idle";
       },
-      footer: (s) => (s.state === "closed" ? { kind: "ended", title: "Session ended · Grok CLI", resumeCli: "grok" } : undefined),
+      footer: (s) =>
+        s.state === "closed"
+          ? { kind: "ended", title: "Session ended · Grok CLI", resumeCli: "grok" }
+          : predatesInstallation(s.sessionId)
+            ? {
+                kind: "readonly",
+                title: "Open a new session to use Agent Connector · Grok CLI",
+                help: [
+                  "This session was opened before Agent Connector was installed in Grok. Grok loads its tool servers only when a session starts, so this one stays view-only. Open a new Grok session in this folder: ",
+                  { code: "grok" },
+                ],
+              }
+            : undefined,
     },
     sessions: { eligibility: qualify },
     identity: {

@@ -4,7 +4,7 @@
 // across restarts in quotas.json.
 import { EventEmitter } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BalanceBook } from "./balances.ts";
 
@@ -160,13 +160,14 @@ export class Quotas extends EventEmitter {
 
 // --- helpers the readers share ---
 
-const found = new Map<string, string | null>();
+const found = new Map<string, { path: string | null; retryAfter: number }>();
 
 /** The full path of a command on PATH (an .exe first), or null. */
 export function findExecutable(name: string): string | null {
-  if (found.has(name)) return found.get(name)!;
+  const hit = found.get(name);
+  if (hit && (hit.path ? existsSync(hit.path) : Date.now() < hit.retryAfter)) return hit.path;
   let path: string | null = null;
-  const run = spawnSync(process.platform === "win32" ? "where.exe" : "which", [name], { encoding: "utf8" });
+  const run = spawnSync(process.platform === "win32" ? "where.exe" : "which", [process.platform === "win32" ? "$PATH:" + name : name], { encoding: "utf8" });
   if (run.status === 0) {
     const all = run.stdout
       .split(/\r?\n/)
@@ -174,7 +175,7 @@ export function findExecutable(name: string): string | null {
       .filter(Boolean);
     path = all.find((p) => /\.exe$/i.test(p)) ?? all.find((p) => /\.(cmd|bat)$/i.test(p)) ?? all[0] ?? null;
   }
-  found.set(name, path);
+  found.set(name, { path, retryAfter: Date.now() + 15_000 });
   return path;
 }
 

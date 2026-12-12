@@ -21,7 +21,7 @@ export interface MessagingPolicy {
 export type MessageState =
   | "held"
   | "accepted"
-  /** A pull reply waiting for the requester's get_replies (docs/pull-replies-design.md). */
+  /** A reply waiting for native delivery after a turn, or for pickup when the parent requested pull delivery. */
   | "retrievable"
   /** Handed to the requester's relay by get_replies: not proof the model read it. */
   | "retrieved"

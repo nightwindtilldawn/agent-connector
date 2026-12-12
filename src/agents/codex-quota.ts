@@ -12,7 +12,8 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { config } from "../config.ts";
 import { findFiles } from "../files.ts";
-import { clampPercent, findExecutable, startJsonProcess, type QuotaReader, type QuotaReading, type QuotaWindow } from "../quotas.ts";
+import { codexExecutable } from "./codex-hook-review.ts";
+import { clampPercent, startJsonProcess, type QuotaReader, type QuotaReading, type QuotaWindow } from "../quotas.ts";
 
 function period(minutes: unknown): { short: string; name: string } | null {
   const m = Number(minutes);
@@ -173,7 +174,8 @@ export const codexQuota = (command?: string[]): QuotaReader => ({
   agent: "codex",
   everyMs: 4 * 60_000,
   async read() {
-    const exe = command ?? (findExecutable("codex") ? [findExecutable("codex")!] : null);
+    const discovered = command ? null : codexExecutable();
+    const exe = command ?? (discovered ? [discovered] : null);
     if (!exe) return codexFromSessions(); // null when Codex has never run here
     try {
       return await codexFromAppServer(exe);

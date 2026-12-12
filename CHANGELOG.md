@@ -114,6 +114,31 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   surface is absent. Version 2 and every threshold and outcome rule are unchanged.
   [Protocol, version 3](docs/delivery-experiment-protocol-v3.md)
 
+- **Managed Grok Build: session management and offline qualification.** Opt-in, Windows
+  only. It runs the pinned Grok Build 2.0.15 over native ACP with a dedicated signed-in profile, and uses the same
+  integration registry, first-contact approval, journal, plans and Stop as every other agent. PRs #113, #115 and #116 originally shipped on the development
+  branch with a supervised workflow. This revision disables hosted prompts and replies, including the supervised
+  file and switch. The pinned client's usage fields cannot establish subscription-only execution. Discovery,
+  session management and offline scripted testing remain available. [Managed Grok Build](experiments/grok-acp/README.md)
+- **Open, reuse and close a managed session from Settings → Agents.** The engine lists the kinds of session it can
+  start (today: Grok Build). The owner enters a workspace and opens one. Opening it again returns the same session.
+  A session that ended (its process exited, its turn failed) is cleared away by the next open, so no engine restart
+  is needed, and **Close session** ends it and its process tree. A launcher is something an integration registers
+  (`src/session-launcher.ts`); the server route and the Settings card name no agent. Opening from Settings and
+  the next item come from PR #118, carried onto current `main`.
+  [Grok Build in Workbench](README.md#grok-build-in-workbench)
+- **Review limits in Settings → Agents.** Desktop owners can set model turns, working time, approval waits and total time for managed Grok. The session can remember a specific file read when Grok requests approval. The workbench shows reported token and model call totals. [Qualification and limits](experiments/grok-acp/README.md#review-limits-and-qualification-on-december-12)
+- **A reply waits for a managed session that is in a turn.** A managed Grok session takes one prompt at a time. It
+  can now ask another agent for a reply from inside its turn, and the answer waits in the journal and is delivered
+  when the turn ends, with current permissions checked again. A message that isn't a reply to it is still refused
+  while it is busy, with the reason. An integration declares this with `Delivery.deferReply`.
+- **Grok CLI: a session opened before the installation is told to open a new one.** Grok loads its tool servers
+  when a session starts, so a session that was already open when Agent Connector was installed can't reach the
+  tools. The installer records when it first wrote its entry, the workbench shows "Open a new session to use Agent
+  Connector" under such a session, and `install` prints the same. This was the unmet release criterion of the
+  sender phase. Installations made before this have no recorded time and show nothing.
+  [Grok CLI integration](docs/grok-cli-integration.md#7-acceptance-criteria)
+
 - **Operations only the owner can start.** A program can ask the engine to authorize an operation, and the request waits
   on the planning board. The engine decides what can be asked, shows it in its own words, and keeps every request and
   step in the ledger. An approval covers exactly what was shown, ends by itself, can be revoked, and lets each step run
@@ -210,6 +235,20 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   Antigravity's usage figures into its scratch ledger. No evidence file holds any of them. The script hasn't been run
   since this change.
 - **The Plan panel no longer shows "No plan for this run yet" through ordinary work.** Checked against the owner's real sessions ([findings](docs/run-plan.md#why-it-showed-no-plan-for-this-run-yet)). The panel now reads Codex Desktop's running summary (`update_running_summary`), which Codex reports in most turns from inside batched `exec` calls. When the latest run hasn't reported a plan, the most recent earlier one is shown under a **From an earlier run** banner and never drawn as live. A finished Claude Code background task continues its run instead of starting a new one. Ended and interrupted runs say so, and their statuses read "when last reported". Batched TaskCreate results keep their tasks. Merged in PR #103, 2026-12-10.
+- Managed Grok can reopen after an unexpected exit or a close during a build. The launcher retries unconfirmed
+  shutdown and keeps the startup error separate from cleanup diagnostics. Windows needs the .NET Framework
+  4.x compiler and permission to run a locally built, unsigned helper from the private launch folder.
+  Application control or antivirus rules may prevent startup. [Launch requirements](experiments/grok-acp/README.md#lifecycle-busy-turns-and-approvals-12-december-fixtures-and-an-isolated-engine)
+- Messages to Codex stopped arriving after the Codex app updated itself, until the engine was restarted. The engine
+  found Codex's program once per run, and the update removes the folder it was in, so every later handoff failed at
+  once and was journaled as "uncertain: Codex didn't answer". Replies Codex collected with `get_replies` were not
+  affected. The program is now found again when the copy the engine knew is gone.
+- A managed Grok tool approval that waited for the owner longer than the turn's time limit (two minutes) closed the
+  session for good. The limit now stops while a card waits and the rest of it resumes with the answer. A card nobody
+  answers within ten minutes is withdrawn and Grok is told it was declined, so the session stays usable.
+- A managed Grok launch that failed during its handshake left its registration behind, so another launch was
+  refused as "registered twice". The failed launch now removes its own registration (from PR #118).
+
 - The Electron knowledge check's Claude pilot mode no longer times out after sharing a record. It reselects the record until the list has refreshed (merged in PR #101, 2026-12-10).
 - A Grok CLI session left in Grok's registry after a crash no longer shows as open once Windows reuses its process
   id for another program. Presence drops the row when the process started after the session opened or is neither

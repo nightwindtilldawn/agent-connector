@@ -12,6 +12,8 @@ import type { AgentIntegration, Delivery, Eligibility, SessionInfo } from "../in
 import { canonicalPath } from "../projects.ts";
 import { addPlanReport, PLAN_LIMITS, planArguments } from "../../plan-reports.ts";
 
+import { readPath, readIdentity } from "./grok-read.ts";
+import { AuditLog } from "../audit.ts";
 import { Journal } from "../journal.ts";
 import type { Principal } from "../principal.ts";
 import { type PremiumCheck, PREPAID_REASON } from "../../grok-prepaid.ts";
@@ -21,6 +23,8 @@ const FRAME_LIMIT = 256 * 1024;
 const RECENT_RECEIPTS = 128;
 const CLOSED = "The managed Grok session is closed.";
 const BUSY = "The managed Grok session is in a turn.";
+/** How long an approval card may wait for the owner before the agent is told it was declined. */
+const OWNER_DECISION_MS = 10 * 60_000;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -42,6 +46,7 @@ class AcpPipe {
   private closed = false;
   onNotice?: (method: string, params: unknown) => void;
   onPermission?: (params: unknown, answer: (result: object) => void) => boolean;
+  onTimeout?: () => void;
   onClosed?: () => void;
   private readonly input: Writable;
 
@@ -83,11 +88,16 @@ class AcpPipe {
     return this.pending !== undefined;
   }
 
+  private expire = () => {
+    this.onTimeout?.();
+    this.close();
+  };
+
   call(method: string, params: object, timeoutMs: number): Promise<unknown> {
     if (this.closed || this.pending) return Promise.reject(new Error("The ACP pipe is unavailable."));
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
-      const timer = setTimeout(() => this.close(), timeoutMs);
+      const timer = setTimeout(this.expire, timeoutMs);
       this.pending = { id, timer, deadline: Date.now() + timeoutMs, resolve, reject };
       this.write({ id, method, params });
     });
@@ -101,12 +111,13 @@ class AcpPipe {
     const remaining = pending.deadline - now;
     if (remaining <= 0 || until <= now) return;
     clearTimeout(pending.timer);
-    pending.timer = setTimeout(() => this.close(), until - now);
+    pending.deadline = until;
+    pending.timer = setTimeout(this.expire, until - now);
     return () => {
       if (this.pending !== pending) return;
       clearTimeout(pending.timer);
       pending.deadline = Date.now() + remaining;
-      pending.timer = setTimeout(() => this.close(), remaining);
+      pending.timer = setTimeout(this.expire, remaining);
     };
   }
 
@@ -140,8 +151,9 @@ class AcpPipe {
   }
 
   private receive(value: unknown) {
+    if (this.pending && Date.now() >= this.pending.deadline) return this.expire();
     const message = object(value);
-    if (!message || message.jsonrpc !== "2.0") return this.close();
+    if (message?.jsonrpc !== "2.0") return this.close();
     const { id, method, params, result } = message;
     if (typeof method === "string") {
       if (id === undefined) {
@@ -172,6 +184,9 @@ export async function managedGrokSession(options: {
   workspace: string;
   db: Db;
   turnTimeoutMs?: number;
+  ownerDecisionMs?: number;
+  windowMs?: number;
+  modelTurns?: number;
   requests?: Requests;
   relay?: { child: ChildProcessWithoutNullStreams; dataDir: string };
   register?: (integration: AgentIntegration) => void;
@@ -192,7 +207,29 @@ export async function managedGrokSession(options: {
   const live = () => pipe.open && remoteId !== undefined;
   const relay = options.relay && managedRelay(options.relay.child, options.relay.dataDir, info, live);
   const receipts = new Set<string>();
-  let active: { messageId: string; promptId: string; ownerWaitUntil?: number } | undefined;
+  let active: { messageId: string; promptId: string; ownerWaitUntil?: number; until: number; responses: number } | undefined;
+  let windowTimer: ReturnType<typeof setTimeout> | undefined;
+  let abortCheck: (() => void) | undefined;
+  const cancel = () => {
+    if (active && remoteId) pipe.cancel(remoteId);
+  };
+  let closedReason = CLOSED;
+  pipe.onTimeout = () => {
+    closedReason = "Managed Grok reached its time limit.";
+    cancel();
+  };
+  function expire(reason = "Managed Grok reached its overall time limit.") {
+    closedReason = reason;
+    cancel();
+    pipe.close();
+  }
+  function armWindow(until: number) {
+    clearTimeout(windowTimer);
+    windowTimer = setTimeout(() => expire(), Math.max(0, until - Date.now()));
+  }
+  const expired = () => active !== undefined && Date.now() >= active.until;
+  const totals = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0, calls: 0 };
+  let countedPrompt: string | undefined;
   let plans = 0;
   const started = Date.now();
   let updated = started;
@@ -216,12 +253,55 @@ export async function managedGrokSession(options: {
   pipe.onNotice = (method, raw) => {
     const params = object(raw);
     if (!active || !pipe.waiting || !params || params.sessionId !== remoteId) return;
+    if (expired()) return expire();
+    // Build 2.0.15 emits these for intermediate responses without a prompt id.
+    // Exactly one prompt may run on this private session at a time.
+    if (method === "_x.ai/session_notification" && object(params.update)?.sessionUpdate === "response_completed") {
+      active.responses++;
+      if (options.modelTurns && active.responses >= options.modelTurns) return expire("Managed Grok reached its model turn limit.");
+      return;
+    }
+    // Only the completed turn reports aggregate counts. Never treat a token
+    // total as a charge, or add it again on a duplicate notification.
+    if (method === "_x.ai/session_notification") {
+      const u = object(params.update);
+      if (u?.sessionUpdate !== "turn_completed" || u.prompt_id !== active.promptId || countedPrompt === active.promptId) return;
+      const usage = object(u.usage);
+      if (!usage) return;
+      const counts = [
+        usage.inputTokens,
+        usage.outputTokens,
+        usage.reasoningTokens ?? 0,
+        usage.cachedReadTokens ?? 0,
+        usage.cacheCreationTokens ?? 0,
+        usage.modelCalls,
+      ];
+      if (!counts.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) return;
+      const [input, output, reasoning, read, write, calls] = counts as number[];
+      if (read + write > input || reasoning > output || !Number.isSafeInteger(totals.total + input + output) || !Number.isSafeInteger(totals.calls + calls))
+        return;
+      countedPrompt = active.promptId;
+      totals.input += input - read - write;
+      totals.output += output;
+      totals.reasoning += reasoning;
+      totals.cacheRead += read;
+      totals.cacheWrite += write;
+      totals.total += input + output;
+      totals.calls += calls;
+      changed();
+      return;
+    }
     if (method === "_x.ai/queue/changed" && params.runningKind === "prompt" && params.runningPromptId === active.promptId) {
       remember(active.messageId);
       return;
     }
     if (method !== "session/update" || object(params._meta)?.promptId !== active.promptId) return;
     const update = object(params.update);
+    if (update?.sessionUpdate === "tool_call" && typeof update.toolCallId === "string") {
+      const file = readPath(update);
+      reads.delete(update.toolCallId);
+      if (file && reads.size < 128) reads.set(update.toolCallId, file);
+    }
     if (update?.sessionUpdate === "agent_message_chunk") {
       const content = object(update.content);
       if (content?.type !== "text" || typeof content.text !== "string") return;
@@ -244,9 +324,15 @@ export async function managedGrokSession(options: {
     if (plan.ok && addPlanReport(options.db, AGENT + ":" + info.sessionId, "acp:" + ++plans, plan.steps).ok) changed();
   };
 
+  const grants = new Set<string>();
+  const reads = new Map<string, string>();
+  const audit = new AuditLog(options.db);
   let permission: string | undefined;
   let resumeExecution: (() => void) | undefined;
+  let decisionTimer: ReturnType<typeof setTimeout> | undefined;
   const resume = () => {
+    clearTimeout(decisionTimer);
+    decisionTimer = undefined;
     resumeExecution?.();
     resumeExecution = undefined;
   };
@@ -256,6 +342,10 @@ export async function managedGrokSession(options: {
     permission = undefined;
   };
   pipe.onClosed = () => {
+    clearTimeout(windowTimer);
+    grants.clear();
+    reads.clear();
+    abortCheck?.();
     withdraw();
     if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: CLOSED };
     changed();
@@ -266,6 +356,8 @@ export async function managedGrokSession(options: {
     const call = object(params?.toolCall);
     if (
       !active ||
+      expired() ||
+      stop?.status.state === "waiting" ||
       !pipe.waiting ||
       !options.requests ||
       permission ||
@@ -281,13 +373,30 @@ export async function managedGrokSession(options: {
     const once = choices.filter((v) => v?.kind === "allow_once");
     if (once.length !== 1 || typeof once[0]?.optionId !== "string" || choices.filter((v) => v?.optionId === once[0]?.optionId).length !== 1) return false;
     const optionId = once[0].optionId;
+    if (!optionId.trim()) return false;
     const promptId = active.promptId;
     if (call.rawInput === undefined && call.content === undefined) return false;
     const detail = JSON.stringify(call.rawInput ?? call.content ?? {});
     if (detail.length > 8000 || call.title.length > 256) return false;
-    const ownerWaitUntil = active.ownerWaitUntil;
-    if (ownerWaitUntil !== undefined) resumeExecution = pipe.waitForOwner(ownerWaitUntil);
-    permission = options.requests.add(
+    const file = readPath(call, remoteId);
+    const toolId = typeof call.toolCallId === "string" ? call.toolCallId : "";
+    const grant = !active.ownerWaitUntil && file && reads.get(toolId) === file ? readIdentity(workspace, file) : undefined;
+    reads.delete(toolId);
+    const selected = { outcome: { outcome: "selected", optionId } };
+    if (grant && grants.has(grant) && !expired()) {
+      audit.record({ kind: "system", component: "grok-acp" }, "session-read", info.sessionId, "allowed-once");
+      answer(selected);
+      return true;
+    }
+    // The turn's time limit bounds the agent's work, not the owner's decision. It stops while a card waits and the
+    // rest of it resumes with the answer. A card nobody answers is withdrawn and the agent is told it was declined,
+    // so the session stays usable. A supervised confirmation keeps its own, earlier deadline.
+    const decisionMs = options.ownerDecisionMs ?? OWNER_DECISION_MS;
+    const decisionUntil = Math.min(active.until, Date.now() + decisionMs);
+    resumeExecution = pipe.waitForOwner(Math.min(active.until, decisionUntil + 5000));
+    if (!resumeExecution) return false;
+    const requests = options.requests;
+    const card = requests.add(
       AGENT,
       {
         kind: "permission",
@@ -295,6 +404,7 @@ export async function managedGrokSession(options: {
         cwd: workspace,
         toolName: call.title,
         summary: call.title,
+        ...(grant ? { alwaysRule: "read this file for this session", sessionRead: true } : {}),
         detail,
         input: {},
         suggestions: [],
@@ -303,19 +413,31 @@ export async function managedGrokSession(options: {
       (response) => {
         permission = undefined;
         resume();
-        if (ownerWaitUntil !== undefined && Date.now() >= ownerWaitUntil) {
-          pipe.close();
+        if (expired()) {
+          expire();
           return;
         }
         if (!pipe.waiting || active?.promptId !== promptId) return;
-        answer(response ?? { outcome: { outcome: "cancelled" } });
+        answer(response && Date.now() < decisionUntil ? response : { outcome: { outcome: "cancelled" } });
       },
-      (_request, decision) =>
-        decision.kind === "allow"
-          ? { outcome: { outcome: "selected", optionId } }
-          : decision.kind === "deny"
-            ? { outcome: { outcome: "cancelled" } }
-            : undefined,
+      (_request, decision) => {
+        if (decision.kind === "deny") return { outcome: { outcome: "cancelled" } };
+        if (expired() || Date.now() >= decisionUntil || stop?.status.state === "waiting") return;
+        if (decision.kind === "allow") return selected;
+        if (decision.kind === "always" && grant && grant === readIdentity(workspace, file)) {
+          audit.record({ kind: "user" }, "session-read", info.sessionId, "granted");
+          grants.add(grant);
+          return selected;
+        }
+        return;
+      },
+    );
+    permission = card;
+    decisionTimer = setTimeout(
+      () => {
+        if (permission === card) requests.settle(card);
+      },
+      Math.max(0, decisionUntil - Date.now()),
     );
     return true;
   };
@@ -358,6 +480,8 @@ export async function managedGrokSession(options: {
     if (!options.beforeTurn) return undefined;
     if (Date.now() < statusUntil) return refusal(premiumReason, request);
     if (!latestCheck) void checkPremium();
+    // This is a routing hint only. A stale positive may keep a route
+    // discoverable, but never skips the fresh preflight inside dispatch.
     return statusUntil === 0 ? checking : refusal(premiumReason, request);
   }
   const availability: Delivery["availability"] = (id, request) => {
@@ -367,12 +491,29 @@ export async function managedGrokSession(options: {
 
   const delivery: Delivery = {
     availability,
+    // Retaining a correlated reply starts no model work. Do not race a
+    // refresh against that decision, or drop it while another turn starts.
+    deferReply: (id) => {
+      if (!matches(id) || !active || active.ownerWaitUntil !== undefined) return false;
+      // A prior refusal is inconclusive while a new dispatch is checking.
+      // Retain the reply until the check settles. One-shot grants never qualify.
+      return premiumReason === undefined || (typeof premiumReason === "string" && latestCheck !== undefined);
+    },
     async dispatch(id, message) {
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       if (active) return { state: "refused", reason: BUSY };
-      active = { messageId: message.id, promptId: randomUUID() };
+      active = { messageId: message.id, promptId: randomUUID(), responses: 0, until: Date.now() + (options.windowMs ?? 30 * 60_000) };
+      reads.clear();
+      armWindow(active.until);
       if (options.beforeTurn) {
-        const check = await checkPremium();
+        const check = await Promise.race([
+          checkPremium(),
+          new Promise<string>((resolve) => {
+            abortCheck = () => resolve(CLOSED);
+          }),
+        ]);
+        abortCheck = undefined;
+        if (expired()) expire();
         let reason: string | undefined;
         if (typeof check === "object") {
           const accepted = journal.get(message.id);
@@ -388,9 +529,12 @@ export async function managedGrokSession(options: {
           if (!reason && live()) {
             usedConfirmation = true;
             active.ownerWaitUntil = check.expiresAt;
+            active.until = Math.min(active.until, check.expiresAt);
+            armWindow(active.until);
           }
         } else reason = check;
         if (reason || !live()) {
+          clearTimeout(windowTimer);
           active = undefined;
           options.changed?.();
           return { state: "refused", reason: reason ?? CLOSED };
@@ -410,6 +554,7 @@ export async function managedGrokSession(options: {
         .then(
           (raw) => {
             if (!pipe.open) return;
+            if (expired()) return expire();
             const result = object(raw);
             if (result?.stopReason === "end_turn") {
               remember(message.id);
@@ -423,6 +568,7 @@ export async function managedGrokSession(options: {
           () => pipe.close(),
         )
         .finally(() => {
+          clearTimeout(windowTimer);
           withdraw();
           if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: "The turn finished before cancellation." };
           active = undefined;
@@ -462,12 +608,12 @@ export async function managedGrokSession(options: {
                 state: !live() ? "closed" : permission ? "waiting" : active ? "running" : "idle",
                 reachable: live(),
                 model: options.expectedModel ?? null,
-                tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, calls: 0, total: 0 },
+                tokens: { ...totals },
               },
             ],
       conversation: (id, limit) => (id === info.sessionId ? transcript.slice(-Math.max(1, Math.min(100, limit))).map((i) => ({ ...i })) : null),
       footer: (s) => {
-        if (!s.reachable || !live()) return { kind: "offline", title: CLOSED };
+        if (!s.reachable || !live()) return { kind: "offline", title: closedReason };
         const reason = active ? undefined : readiness();
         return reason ? { kind: "readonly", title: reason } : { kind: "composer" };
       },
@@ -491,7 +637,7 @@ export async function managedGrokSession(options: {
         if (!matches(id) || !active || !pipe.waiting || !remoteId) return { error: "No active Grok turn." };
         if (stop?.status.state !== "waiting") {
           stop = { id: randomUUID(), status: { state: "waiting" } };
-          if (active.ownerWaitUntil !== undefined && permission) options.requests?.settle(permission);
+          if (permission) options.requests?.settle(permission);
           pipe.cancel(remoteId);
         }
         return { id: stop.id };

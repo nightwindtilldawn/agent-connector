@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
+import type { LauncherView, SessionLimits } from "../../src/api-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
@@ -138,6 +139,7 @@ export function SettingsDialog({
   onClose,
   section,
   onSection,
+  onOpenSession,
   changes,
   theme,
   setTheme,
@@ -147,6 +149,7 @@ export function SettingsDialog({
   open: boolean;
   onClose: () => void;
   section: SettingsSection;
+  onOpenSession: (key: string) => void;
   onSection: (s: SettingsSection) => void;
   changes: EventTarget;
   theme: Theme;
@@ -286,7 +289,7 @@ export function SettingsDialog({
             {section === "notifications" && <Notifications />}
             {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
             {section === "knowledge" && <KnowledgeSettings changes={changes} />}
-            {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} />}
+            {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
           </div>
         </div>
       </div>
@@ -743,7 +746,17 @@ const PLUGIN: Record<Integrations["deepseekPlugin"]["state"], [Tone, string]> = 
 };
 
 /** Every agent, one card each, the same layout; only what each supports. */
-function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks) => void }) {
+function Agents({
+  changes,
+  hooks,
+  setHooks,
+  onOpenSession,
+}: {
+  changes: EventTarget;
+  hooks: Hooks | null;
+  setHooks: (h: Hooks) => void;
+  onOpenSession: (key: string) => void;
+}) {
   const [integrations, setIntegrations] = useState<Integrations | null>(null);
   const [checking, setChecking] = useState(false);
   const check = useCallback(async () => {
@@ -856,6 +869,7 @@ function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks)
         }
       />
 
+      <Launchers changes={changes} onOpenSession={onOpenSession} />
       <AgentCard
         agent="grok"
         name="Grok CLI and Grok Bot"
@@ -869,6 +883,218 @@ function Agents({ hooks, setHooks }: { hooks: Hooks | null; setHooks: (h: Hooks)
         </button>
       </div>
     </>
+  );
+}
+
+/** The sessions this engine can start and own, one card each, from the engine's own list: no agent is named here. */
+function Launchers({ changes, onOpenSession }: { changes: EventTarget; onOpenSession: (key: string) => void }) {
+  const [launchers, setLaunchers] = useState<LauncherView[]>([]);
+  const request = useRef(0);
+  const load = useCallback(async () => {
+    const version = ++request.current;
+    try {
+      const result = await api.launchers();
+      if (request.current === version) setLaunchers(result.launchers);
+    } catch {
+      // A transient refresh failure must not unmount a card or discard its draft.
+    }
+  }, []);
+  useEffect(() => {
+    changes.addEventListener("change", load);
+    void load();
+    return () => {
+      ++request.current;
+      changes.removeEventListener("change", load);
+    };
+  }, [changes, load]);
+  return (
+    <>
+      {launchers.map((launcher) => (
+        <LauncherCard key={launcher.id} launcher={launcher} onOpenSession={onOpenSession} onChanged={load} />
+      ))}
+    </>
+  );
+}
+
+function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChanged: () => void }) {
+  const { bounds, values, editable, defaults } = launcher.limits!;
+  const [draft, setDraft] = useState(values);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const { modelTurns, turnMs, approvalMs, windowMs } = values;
+  useEffect(() => {
+    setDraft({ modelTurns, turnMs, approvalMs, windowMs });
+  }, [modelTurns, turnMs, approvalMs, windowMs]);
+  const fields: [keyof SessionLimits, string][] = [
+    ["modelTurns", "Model turns"],
+    ["turnMs", "Working minutes"],
+    ["approvalMs", "Minutes per approval"],
+    ["windowMs", "Total minutes"],
+  ];
+  return (
+    <details className="review-limits">
+      <summary>
+        Review limits · {values.modelTurns} turns · {values.windowMs / 60000} min total
+      </summary>
+      <p className="set-help">
+        Each message starts a new timer. Waiting for approval pauses working time. The total includes all waits and ends the session when reached. Unanswered
+        requests are declined.
+      </p>
+      <p className="set-help">
+        A model turn is one response. If the last allowed response requests tools, Connector cancels the session. Calls may already be in flight. These limits
+        do not control spending.
+      </p>
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (saving || !editable) return;
+          setSaving(true);
+          try {
+            await api.saveLauncherLimits(launcher.id, draft);
+            setNotice("Saved for the next session.");
+            onChanged();
+          } catch (e) {
+            setNotice((e as Error).message);
+          } finally {
+            setSaving(false);
+          }
+        }}
+      >
+        <div className="review-fields">
+          {fields.map(([key, label]) => {
+            const unit = key === "modelTurns" ? 1 : 60000;
+            const [min, max] = bounds[key].map((n) => n / unit);
+            return (
+              <label key={key}>
+                {label} ({min}–{max})
+                <input
+                  required
+                  type="number"
+                  min={min}
+                  max={max}
+                  step={1}
+                  disabled={saving || !editable}
+                  value={draft[key] ? draft[key] / unit : ""}
+                  onChange={(e) => {
+                    setNotice("");
+                    setDraft({ ...draft, [key]: Number(e.target.value) * unit });
+                  }}
+                />
+              </label>
+            );
+          })}
+        </div>
+        {editable ? (
+          <>
+            <button type="submit" className="set-button" disabled={saving}>
+              Save limits
+            </button>{" "}
+            <button
+              type="button"
+              className="set-button"
+              disabled={saving}
+              onClick={() => {
+                setDraft(defaults);
+                setNotice("Save to apply defaults.");
+              }}
+            >
+              Use defaults
+            </button>
+          </>
+        ) : (
+          <p className="set-help">{launcher.session ? "Close the session to edit limits." : "Use the desktop app to change limits."}</p>
+        )}
+        <span role="status" className="set-help">
+          {" "}
+          {notice}
+        </span>
+      </form>
+    </details>
+  );
+}
+
+function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: LauncherView; onOpenSession: (key: string) => void; onChanged: () => void }) {
+  const session = launcher.session;
+  const [workspace, setWorkspace] = useState(session?.workspace ?? "");
+  const [busy, setBusy] = useState<"open" | "close" | null>(null);
+  const [error, setError] = useState("");
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const run = async (kind: "open" | "close", action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(kind);
+    setError("");
+    try {
+      await action();
+    } catch (e) {
+      if (mounted.current) setError((e as Error).message);
+    } finally {
+      if (mounted.current) {
+        setBusy(null);
+        onChanged();
+      }
+    }
+  };
+  const open = session?.state === "open";
+  const folder = session && session.state !== "closed" ? session.workspace : workspace;
+  const currentFolder = session?.workspace;
+  useEffect(() => {
+    if (currentFolder) setWorkspace(currentFolder);
+  }, [currentFolder]);
+  return (
+    <section className="agent-card" aria-label={launcher.name}>
+      <div className="agent-head">
+        <AgentLogo agent={launcher.id} size={18} />
+        <h4>{launcher.name}</h4>
+      </div>
+      <p className="set-help">{launcher.help}</p>
+      {launcher.limits && <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={onChanged} />}
+      {session?.state === "closed" && (
+        <p className="set-help">The last session ended. Close or open to retry cleanup. A new session can start only after shutdown is confirmed.</p>
+      )}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (open) {
+            if (session.key) onOpenSession(session.key);
+            return;
+          }
+          if (session?.state === "starting" || !workspace.trim()) return;
+          void run("open", async () => {
+            const { key } = await api.openLaunched(launcher.id, workspace.trim());
+            if (mounted.current) onOpenSession(key);
+          });
+        }}
+      >
+        <label>
+          Workspace folder{" "}
+          <input value={folder} onChange={(event) => setWorkspace(event.target.value)} disabled={busy !== null || open || session?.state === "starting"} />
+        </label>
+        <button type="submit" className="set-button" disabled={busy !== null || session?.state === "starting" || !folder.trim()}>
+          {busy === "open" || session?.state === "starting" ? "Opening…" : open ? "Go to session" : `Open ${launcher.name}`}
+        </button>
+        {session && (
+          <button
+            type="button"
+            className="set-button"
+            disabled={busy !== null}
+            onClick={() => void run("close", async () => void (await api.closeLaunched(launcher.id)))}
+          >
+            {busy === "close" ? "Closing…" : "Close session"}
+          </button>
+        )}
+      </form>
+      {error && (
+        <p className="agent-notice" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

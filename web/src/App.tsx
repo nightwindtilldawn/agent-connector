@@ -280,6 +280,10 @@ export function App() {
         messagesOpen={view === "messages"}
       />
       <SettingsDialog
+        onOpenSession={(key) => {
+          closeSettings();
+          select(key);
+        }}
         open={settingsOpen}
         onClose={closeSettings}
         section={settingsSection}
