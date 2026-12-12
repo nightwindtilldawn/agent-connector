@@ -1,13 +1,15 @@
-// Shared Working State, first increment (docs/working-state.md): task records the owner curates, and a read-only
-// planning board projected from them. This is its own source of truth, apart from Shared Knowledge and from
-// governance (docs/architecture.md §3). A task record describes work. It never authorizes anything: an assignee is
-// a description, and a status or evidence link grants no access and verifies nothing. Only the owner writes
-// records in this increment; no agent reads or changes them yet.
+// Shared Working State (docs/working-state.md): task records the owner curates, and a planning board projected
+// from them. This is its own source of truth, apart from Shared Knowledge and from governance
+// (docs/architecture.md §3). A task record describes work. It never authorizes anything: an assignee is a
+// description, and a status or evidence link grants no access and verifies nothing. Only the owner writes task
+// records. Agents' claims, notes and proposals are kept apart from them (src/working-claims.ts,
+// docs/working-state-claiming.md), and an owner edit applies its effects on claims in the edit's own transaction.
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import {
   BOARD_COLUMNS,
   TASK_SCHEMA,
+  TASK_SCHEMAS_READ,
   TASK_STATUSES,
   type Board,
   type BoardColumn,
@@ -38,6 +40,8 @@ export const TASK_LIMITS = {
   evidenceRef: 500,
   /** Tasks in one import. */
   importTasks: 200,
+  /** Characters in a project id: a canonical folder path. */
+  project: 500,
 };
 
 export class TaskError extends Error {}
@@ -79,7 +83,7 @@ function list<T>(value: unknown, field: string, max: number, each: (item: unknow
 export function taskInput(raw: unknown): TaskInput {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new TaskError("A task must be an object.");
   const r = raw as Record<string, unknown>;
-  const known = new Set(["id", "title", "objective", "acceptance", "assignee", "dependencies", "status", "blocker", "evidence"]);
+  const known = new Set(["id", "title", "objective", "acceptance", "assignee", "dependencies", "status", "blocker", "evidence", "project"]);
   for (const key of Object.keys(r)) if (!known.has(key)) throw new TaskError(`Unknown task field: ${key}.`);
   const id = taskId(r.id);
   const status = r.status ?? "open";
@@ -107,6 +111,7 @@ export function taskInput(raw: unknown): TaskInput {
     status: status as TaskStatus,
     blocker,
     evidence,
+    project: text(r.project, "project", TASK_LIMITS.project, { optional: true }),
   };
 }
 
@@ -119,25 +124,40 @@ interface Row {
   updated_at: number;
 }
 
-function fromRow(row: Row): TaskRecord | null {
-  if (row.schema !== TASK_SCHEMA) return null;
-  const body = JSON.parse(row.body) as Omit<TaskInput, "id">;
-  return { schema: TASK_SCHEMA, id: row.id, ...body, revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at };
+/** A stored body of a readable schema, or null. A task/1 body has no project. */
+function bodyFrom(schema: string, body: string): Omit<TaskInput, "id"> | null {
+  if (!(TASK_SCHEMAS_READ as readonly string[]).includes(schema)) return null;
+  const parsed = JSON.parse(body) as Omit<TaskInput, "id">;
+  return { ...parsed, project: schema === TASK_SCHEMA ? (parsed.project ?? null) : null };
 }
+
+function fromRow(row: Row): TaskRecord | null {
+  const body = bodyFrom(row.schema, row.body);
+  return body && { schema: TASK_SCHEMA, id: row.id, ...body, revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at };
+}
+
+/** Called inside an owner edit's transaction, after the new revision is written, with the record before and after. */
+export type OwnerEditObserver = (before: TaskRecord, after: TaskRecord, at: number) => void;
 
 function bodyOf(input: TaskInput): string {
   const { id: _id, ...body } = input;
   return JSON.stringify(body);
 }
 
-/** The task records and their board. Writes come only from the owner's workbench in this increment. */
+/** The task records and their board. Task records are written only by the owner. */
 export class WorkingState {
   private readonly db: Db;
   private readonly audit: AuditLog;
+  private readonly observers: OwnerEditObserver[] = [];
 
   constructor(db: Db) {
     this.db = db;
     this.audit = new AuditLog(db);
+  }
+
+  /** Runs `observer` in the transaction of every owner edit, so an edit and its effects commit together. */
+  observeOwnerEdits(observer: OwnerEditObserver) {
+    this.observers.push(observer);
   }
 
   /** Every task of a known schema, ordered by id. */
@@ -159,12 +179,10 @@ export class WorkingState {
       schema: string;
       body: string;
     }>;
-    return rows
-      .filter((r) => r.schema === TASK_SCHEMA)
-      .map((r) => {
-        const body = JSON.parse(r.body) as Omit<TaskInput, "id">;
-        return { revision: r.revision, at: r.at, status: body.status, body };
-      });
+    return rows.flatMap((r) => {
+      const body = bodyFrom(r.schema, r.body);
+      return body ? [{ revision: r.revision, at: r.at, status: body.status, body }] : [];
+    });
   }
 
   /** Adds new tasks, all or none. Dependencies may name tasks in the same call or already stored. */
@@ -184,7 +202,7 @@ export class WorkingState {
       if (ids.has(t.id)) throw new TaskError(`Task ${t.id} is listed twice.`);
       ids.add(t.id);
     }
-    return this.write(() => {
+    return this.transaction(() => {
       const stored = new Set((this.db.prepare("SELECT id FROM work_tasks").all() as Array<{ id: string }>).map((r) => r.id));
       for (const t of inputs) if (stored.has(t.id)) throw new TaskError(`Task ${t.id} already exists.`);
       if (stored.size + inputs.length > TASK_LIMITS.tasks) throw new TaskError(`The board holds at most ${TASK_LIMITS.tasks} tasks.`);
@@ -208,7 +226,12 @@ export class WorkingState {
   update(raw: unknown, expectedRevision: unknown, at = Date.now()): TaskRecord {
     const input = taskInput(raw);
     if (!Number.isSafeInteger(expectedRevision)) throw new TaskError("expectedRevision is required.");
-    return this.write(() => {
+    return this.transaction(() => this.updateWithin(input, expectedRevision as number, at));
+  }
+
+  /** `update`, inside a write transaction the caller holds: the owner's edit, with its effects on claims. */
+  updateWithin(input: TaskInput, expectedRevision: number, at: number): TaskRecord {
+    {
       const current = this.task(input.id);
       if (!current) throw new TaskError(`Task ${input.id} doesn't exist.`);
       if (current.revision !== expectedRevision)
@@ -219,11 +242,15 @@ export class WorkingState {
       const { schema: _s, revision: _r, createdAt: _c, updatedAt: _u, ...stored } = current;
       if (bodyOf(input) === bodyOf(stored)) return current;
       const revision = current.revision + 1;
-      this.db.prepare("UPDATE work_tasks SET body = ?, revision = ?, updated_at = ? WHERE id = ?").run(bodyOf(input), revision, at, input.id);
+      this.db
+        .prepare("UPDATE work_tasks SET schema = ?, body = ?, revision = ?, updated_at = ? WHERE id = ?")
+        .run(TASK_SCHEMA, bodyOf(input), revision, at, input.id);
       this.keepHistory(input, revision, at);
       this.audit.record({ kind: "user" }, "task-update", input.id, `revision ${revision}`, null, at);
-      return this.task(input.id) as TaskRecord;
-    });
+      const after = this.task(input.id) as TaskRecord;
+      for (const observe of this.observers) observe(current, after, at);
+      return after;
+    }
   }
 
   /** The read-only planning board: every task, placed in a column, with what it waits on and what waits on it. */
@@ -237,9 +264,20 @@ export class WorkingState {
       const waitingOn = t.dependencies.filter((d) => byId.get(d)?.status !== "done");
       const column: BoardColumn = t.status === "open" ? (waitingOn.length ? "waiting" : "ready") : t.status;
       counts[column]++;
-      return { ...t, column, waitingOn, dependents: dependents.get(t.id) ?? [] };
+      return {
+        ...t,
+        column,
+        waitingOn,
+        dependents: dependents.get(t.id) ?? [],
+        claim: null,
+        requests: [],
+        notes: [],
+        proposal: null,
+        endedClaims: [],
+        reportedEvidence: [],
+      };
     });
-    return { schema: "board/1", at, tasks: out, counts };
+    return { schema: "board/1", at, tasks: out, counts, projects: [] };
   }
 
   /** Tasks from an owner-curated file (`tasks/1`): adds them all or none. */
@@ -255,7 +293,8 @@ export class WorkingState {
       .run(input.id, revision, at, TASK_SCHEMA, bodyOf(input));
   }
 
-  private write<T>(fn: () => T): T {
+  /** One write transaction. Claims use it too, so a claim's effects and an owner's edit never interleave. */
+  transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const result = fn();

@@ -35,18 +35,44 @@ function parseSubject(key: string): AccessSubject | null {
   return i ? { kind: "integration", integration: i[1] } : null;
 }
 
+/**
+ * Runs in a revocation's own transaction, just before the revocation is recorded: for example, to apply effects
+ * already due before it. What the revocation itself ends is ended in storage (migration 18), however it is recorded.
+ */
+export type RevocationObserver = (subject: AccessSubject, at: number) => void;
+
 export class AgentAccess {
   private readonly db: Db;
+  private readonly observers: RevocationObserver[] = [];
 
   constructor(db: Db) {
     this.db = db;
   }
 
-  /** Records a revocation (again: keeps the first time). Returns false for a malformed subject. */
+  /** Runs `observer` inside every revocation's transaction, before the revocation is recorded. */
+  observeRevocations(observer: RevocationObserver) {
+    this.observers.push(observer);
+  }
+
+  /** Records a revocation (again: keeps the first time), with its observers' effects. Returns false for a malformed subject. */
   revoke(subject: AccessSubject, reason: string | null = null, now = Date.now()): boolean {
     const key = subjectKey(subject);
     if (!key) return false;
-    this.db.prepare("INSERT OR IGNORE INTO agent_access_revocations (subject, revoked_at, reason) VALUES (?, ?, ?)").run(key, now, reason);
+    const run = () => {
+      for (const observe of this.observers) observe(subject, now);
+      this.db.prepare("INSERT OR IGNORE INTO agent_access_revocations (subject, revoked_at, reason) VALUES (?, ?, ?)").run(key, now, reason);
+    };
+    if (this.db.isTransaction) run();
+    else {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        run();
+        this.db.exec("COMMIT");
+      } catch (error) {
+        if (this.db.isTransaction) this.db.exec("ROLLBACK");
+        throw error;
+      }
+    }
     return true;
   }
 

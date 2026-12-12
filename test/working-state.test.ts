@@ -31,6 +31,7 @@ test("a task record is checked on its own: fields, statuses, blockers and comple
     status: "open",
     blocker: null,
     evidence: [],
+    project: null,
   });
   const refused: Array<[unknown, RegExp]> = [
     [null, /must be an object/],
@@ -167,16 +168,16 @@ test("a row of an unknown schema is left out, never guessed at", () => {
   const { ws, db, done } = store();
   try {
     ws.create([task("a")]);
-    db.prepare("INSERT INTO work_tasks(id, schema, body, revision, created_at, updated_at) VALUES ('future', 'task/2', '{}', 1, 0, 0)").run();
+    db.prepare("INSERT INTO work_tasks(id, schema, body, revision, created_at, updated_at) VALUES ('future', 'task/3', '{}', 1, 0, 0)").run();
     assert.deepEqual(
       ws.board().tasks.map((t) => t.id),
       ["a"],
     );
     assert.throws(() => ws.create([task("future")]), /already exists/);
-    // Each revision keeps its own schema: a later revision in an unknown schema is skipped, the older task/1 one read.
+    // Each revision keeps its own schema: a later revision in an unknown schema is skipped, the older ones read.
     ws.update(task("a", { status: "in_progress" }), 1, 2000);
-    db.prepare("UPDATE work_tasks SET schema = 'task/2', body = '{\"steps\":3}', revision = 3 WHERE id = 'a'").run();
-    db.prepare("INSERT INTO work_task_history(task, revision, at, schema, body) VALUES ('a', 3, 3000, 'task/2', '{\"steps\":3}')").run();
+    db.prepare("UPDATE work_tasks SET schema = 'task/3', body = '{\"steps\":3}', revision = 3 WHERE id = 'a'").run();
+    db.prepare("INSERT INTO work_task_history(task, revision, at, schema, body) VALUES ('a', 3, 3000, 'task/3', '{\"steps\":3}')").run();
     assert.equal(ws.task("a"), null);
     assert.deepEqual(
       ws.history("a").map((h) => [h.revision, h.status]),
