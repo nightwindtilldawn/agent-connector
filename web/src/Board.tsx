@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentWriteMode, Board, BoardColumn, BoardTask } from "../../src/api-types.ts";
 import { api, ApiReadError, type Session, timeAgo } from "./api.ts";
+import { BoardGuidelines } from "./BoardGuidelines.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OperationApprovals } from "./OperationApprovals.tsx";
@@ -122,6 +123,14 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
           <BoardRoles key={project} project={project} mode={modeOf(project)} board={board} sessions={sessions} changes={changes} act={act} />
         ))}
       {board && !rolesSupported(board) && projects.length > 0 && <p className="muted">{ROLES_NEED_RESTART}</p>}
+      {/* Advice to agents, one per project: apart from the settings above, which are what Agent Connector enforces. */}
+      {projects.length > 0 && (
+        <div className="board-guidelines-list">
+          {projects.map((project) => (
+            <BoardGuidelines key={project} project={project} changes={changes} />
+          ))}
+        </div>
+      )}
       {board && board.tasks.length === 0 && (
         <p className="muted">
           No tasks yet. Import a <code>tasks/1</code> file to start the board.

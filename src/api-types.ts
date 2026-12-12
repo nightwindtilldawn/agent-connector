@@ -272,6 +272,32 @@ export interface ProjectWorkSettings {
   limits: ClaimLimits;
 }
 
+// Guidelines (src/working-guidelines.ts, docs/working-state-teams.md §8): the owner's advice to the agents working in
+// one project. Kept apart from the settings above, which are what the engine enforces: guidelines decide nothing.
+export const GUIDELINES_SCHEMA = "guidelines/1";
+/** The most characters one guidelines text may have. */
+export const GUIDELINES_MAX_CHARS = 4000;
+
+/** One version of a project's guidelines. Its number is never reused, and its text never changes. */
+export interface GuidelinesVersionView {
+  version: number;
+  /** The owner's words, exactly as saved. Empty means "no guidance now". */
+  text: string;
+  createdAt: number;
+  /** When this version was first and last handed to an agent. Served, not read; nothing is kept per session. */
+  firstServedAt: number | null;
+  lastServedAt: number | null;
+}
+
+/** A project's guidelines as the owner sees them: the current version, and the versions kept, without their text. */
+export interface GuidelinesView {
+  schema: typeof GUIDELINES_SCHEMA;
+  project: string;
+  current: GuidelinesVersionView | null;
+  /** The newest versions still kept, newest first, the current one included. */
+  versions: Array<{ version: number; createdAt: number; length: number }>;
+}
+
 export type ClaimState = "active" | "released" | "lapsed" | "revoked" | "policy-ended" | "superseded" | "completed";
 export type ClaimBasis = "allow-corroborated" | "owner-approved";
 

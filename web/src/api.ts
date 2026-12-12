@@ -304,6 +304,16 @@ export const api = {
     post<{ ok: true }>("/api/v1/operations/decisions", { action, request: r.id, operation: r.operation, digest: r.digest }),
   /** Adds the tasks of an owner-curated `tasks/1` file, all or none. */
   importTasks: (file: unknown) => post<{ ok: true; added: string[] }>("/api/v1/working-state/tasks", { action: "import", file }),
+  /** A project's guidelines: your advice to its agents, which Agent Connector doesn't enforce (docs/working-state-teams.md §8). */
+  guidelines: (project: string, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").GuidelinesView>("/api/v1/working-state/guidelines?" + new URLSearchParams({ project }), signal),
+  /** Saves the next version. `expectedVersion` is the version the edit was started from, or 0 when there was none. */
+  saveGuidelines: (project: string, text: string, expectedVersion: number) =>
+    post<{ ok: true; result: import("../../src/api-types.ts").GuidelinesVersionView }>("/api/v1/working-state/guidelines", {
+      project,
+      text,
+      expectedVersion,
+    }),
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),

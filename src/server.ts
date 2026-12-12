@@ -42,6 +42,7 @@ import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts"
 import { OwnerCuration } from "./knowledge/curation.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import { ClaimError, WorkClaims } from "./working-claims.ts";
+import { GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
 import type { ClaudeReadPilot } from "./knowledge/claude-read-pilot.ts";
 import type { AccessSubject } from "./messaging/access.ts";
@@ -160,6 +161,8 @@ export interface ServerOptions {
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
   workingState?: WorkingState;
   workClaims?: WorkClaims;
+  /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
+  workGuidelines?: WorkGuidelines;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {
     resetAgentKey?: () => void;
@@ -190,6 +193,7 @@ export function startServer({
   integrations,
   workingState = new WorkingState(db),
   workClaims,
+  workGuidelines,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
   fx = new FxRates(dataDir),
@@ -512,6 +516,25 @@ export function startServer({
             const task = url.searchParams.get("task");
             if (!task) return json(res, 400, { error: "Name the task." });
             return json(res, 200, { task, events: workClaims.events(task) });
+          }
+          // The owner's guidelines for a project: advice agents may read, which the engine never enforces. Reading
+          // shows the current version; saving makes the next one, and names the version the owner was looking at.
+          if (workGuidelines && path === "/api/v1/working-state/guidelines" && (method === "GET" || method === "POST")) {
+            try {
+              if (method === "GET") {
+                const project = url.searchParams.get("project");
+                if (!project) return json(res, 400, { error: "Name the project." });
+                return json(res, 200, workGuidelines.view(project));
+              }
+              const body = await readBody(req);
+              // The exact project id the owner chose on the board: never resolved again, which could pick another project.
+              const result = workGuidelines.save(body?.project, body?.text, body?.expectedVersion);
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof GuidelinesError) return json(res, 409, { error: error.message });
+              throw error;
+            }
           }
           if (path === "/api/v1/working-state/tasks" && method === "POST") {
             try {

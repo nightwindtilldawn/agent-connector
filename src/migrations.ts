@@ -817,6 +817,50 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 21,
+    description: "Shared Working State, increment 3: the owner's versioned guidelines for each project (src/working-guidelines.ts)",
+    up(db) {
+      // The owner's advice to agents, kept apart from everything the engine enforces: no other table refers to this
+      // one, and no decision reads it (docs/working-state-teams.md §8). Storage enforces what no code path may skip.
+      // A project's versions are numbered from 1 in order, and a number is never used twice: a new row must be the
+      // next number, and the newest row is never deleted, so the next number only ever grows. A version's project,
+      // number, schema, text, length and creation time never change. A new version has not been served; its first
+      // served time is set once, and its last served time never moves back. The table has no rowid, so no replacing
+      // write can remove a row by one. `chars` is the text's length as the limit counts it (UTF-16 units, which
+      // SQLite's length() doesn't count). Comparisons are NULL-safe, because a condition that is NULL doesn't refuse.
+      db.exec(`
+        CREATE TABLE work_guidelines (
+          project TEXT NOT NULL,
+          version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+          schema TEXT NOT NULL,
+          text TEXT NOT NULL CHECK (typeof(text) = 'text'),
+          chars INTEGER NOT NULL CHECK (typeof(chars) = 'integer' AND chars >= 0),
+          created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+          first_served_at INTEGER CHECK (first_served_at IS NULL OR typeof(first_served_at) = 'integer'),
+          last_served_at INTEGER CHECK (last_served_at IS NULL OR typeof(last_served_at) = 'integer'),
+          CHECK ((first_served_at IS NULL) = (last_served_at IS NULL)),
+          CHECK (last_served_at IS NULL OR last_served_at >= first_served_at),
+          PRIMARY KEY (project, version)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER work_guidelines_next BEFORE INSERT ON work_guidelines
+          WHEN NEW.version IS NOT (SELECT coalesce(max(version), 0) + 1 FROM work_guidelines WHERE project = NEW.project)
+          BEGIN SELECT RAISE(ABORT, 'A guidelines version is the next number, and a number is never reused.'); END;
+        CREATE TRIGGER work_guidelines_unserved BEFORE INSERT ON work_guidelines
+          WHEN NEW.first_served_at IS NOT NULL OR NEW.last_served_at IS NOT NULL
+          BEGIN SELECT RAISE(ABORT, 'A new guidelines version has not been served.'); END;
+        CREATE TRIGGER work_guidelines_fixed BEFORE UPDATE OF project, version, schema, text, chars, created_at ON work_guidelines
+          BEGIN SELECT RAISE(ABORT, 'A guidelines version never changes.'); END;
+        CREATE TRIGGER work_guidelines_served BEFORE UPDATE OF first_served_at, last_served_at ON work_guidelines
+          WHEN (OLD.first_served_at IS NOT NULL AND NEW.first_served_at IS NOT OLD.first_served_at)
+            OR (OLD.last_served_at IS NOT NULL AND (NEW.last_served_at IS NULL OR NEW.last_served_at < OLD.last_served_at))
+          BEGIN SELECT RAISE(ABORT, 'A guidelines version''s served times only move forward.'); END;
+        CREATE TRIGGER work_guidelines_current_kept BEFORE DELETE ON work_guidelines
+          WHEN OLD.version = (SELECT max(version) FROM work_guidelines WHERE project = OLD.project)
+          BEGIN SELECT RAISE(ABORT, 'A project''s current guidelines are kept.'); END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

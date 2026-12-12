@@ -1,0 +1,236 @@
+// Guidelines (docs/working-state-teams.md §8): the owner's advice to the agents working in one project, in the owner's
+// own words. They are kept apart from policy on purpose. Policy is what the engine enforces at every write: a
+// project's Off, Ask or Allow setting, its acceptance policy and its limits. Guidelines are text an agent may read.
+// They authorize nothing, and nothing that authorizes or decides reads them: the claiming and task-record modules
+// never import this one, and a test fails if that changes (test/working-guidelines.test.ts).
+//
+// One text per project, in versions. A save makes the next version; a number is never reused, and a version's text
+// never changes (storage enforces both: migration 21). Only the owner saves, from the workbench, naming the version
+// they were looking at. An agent is given its own project's current version by get_guidelines
+// (src/working-guidelines-tools.ts), under the checks of any read: the call's grant still current, the session's
+// access not revoked, and its placement read now. Each version records when it was first and last served to an
+// agent: served, never read, and nothing per session.
+import type { Db } from "./db.ts";
+import { GUIDELINES_MAX_CHARS, GUIDELINES_SCHEMA, type GuidelinesVersionView, type GuidelinesView } from "./api-types.ts";
+import { AuditLog } from "./messaging/audit.ts";
+import type { AgentSessionPrincipal } from "./messaging/principal.ts";
+// Two constants only: how long unlinked records are kept, and how long a project id may be. No decision is imported.
+import { UNLINKED_RETENTION_MS } from "./working-claims.ts";
+import { TASK_LIMITS } from "./working-state.ts";
+
+export { GUIDELINES_MAX_CHARS, GUIDELINES_SCHEMA };
+
+/** How many of a project's versions the owner's view lists. */
+const VERSIONS_LISTED = 50;
+
+/** A refusal: nothing was saved. `code` says why, for callers that tell refusals apart. */
+export class GuidelinesError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export interface GuidelinesDeps {
+  /** Whether the session may act now: neither it nor its integration is revoked. */
+  access: { check(principal: AgentSessionPrincipal, integration: string): { ok: true } | { ok: false; reason: string } };
+  /** The project a session's folder is placed in now, by id, or null: the function the claims are given. Never cached. */
+  projectOf: (workspace: string | null) => string | null;
+  /** Called after a committed change the board should show at once: a save, a version's first serving, or versions removed. */
+  onChange?: () => void;
+  clock?: () => number;
+}
+
+/**
+ * An agent's read, as the engine verified it: the session (its workspace as its integration reported it at this
+ * call), the relay's integration, and whether the call's grant and access still hold.
+ */
+export interface GuidelinesReader {
+  principal: AgentSessionPrincipal;
+  integration: string;
+  current?: () => boolean;
+}
+
+/** What an agent is given. `text` is the owner's words as data. Every field is null for a caller with no project. */
+export interface ServedGuidelines {
+  schema: typeof GUIDELINES_SCHEMA;
+  /** The caller's own project, by id. */
+  project: string | null;
+  /** Null when the owner has saved no guidelines for the project. */
+  version: number | null;
+  /** Exactly as the owner saved it. Empty means the owner gives no guidance now. */
+  text: string | null;
+  writtenAt: string | null;
+}
+
+interface Row {
+  version: number;
+  text: string;
+  created_at: number;
+  first_served_at: number | null;
+  last_served_at: number | null;
+}
+
+const viewOf = (r: Row): GuidelinesVersionView => ({
+  version: r.version,
+  text: r.text,
+  createdAt: r.created_at,
+  firstServedAt: r.first_served_at,
+  lastServedAt: r.last_served_at,
+});
+
+/** A project's id exactly as the board gave it: checked, never trimmed and never resolved again. */
+function projectId(project: unknown): string {
+  if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new GuidelinesError("invalid", "A project is required.");
+  return project;
+}
+
+export class WorkGuidelines {
+  private readonly db: Db;
+  private readonly deps: GuidelinesDeps;
+  private readonly audit: AuditLog;
+  private readonly clock: () => number;
+  /** Set when a transaction commits a change the board shows. */
+  private changed = false;
+
+  constructor(db: Db, deps: GuidelinesDeps) {
+    this.db = db;
+    this.deps = deps;
+    this.audit = new AuditLog(db);
+    this.clock = deps.clock ?? Date.now;
+  }
+
+  // ---- the owner ----
+
+  /** A project's guidelines for the owner: the current version, and the newest versions kept, without their text. */
+  view(project: unknown): GuidelinesView {
+    const id = projectId(project);
+    const current = this.currentRow(id);
+    const versions = this.db
+      .prepare("SELECT version, created_at, chars FROM work_guidelines WHERE project = ? ORDER BY version DESC LIMIT ?")
+      .all(id, VERSIONS_LISTED) as Array<{ version: number; created_at: number; chars: number }>;
+    return {
+      schema: GUIDELINES_SCHEMA,
+      project: id,
+      current: current ? viewOf(current) : null,
+      versions: versions.map((v) => ({ version: v.version, createdAt: v.created_at, length: v.chars })),
+    };
+  }
+
+  /**
+   * The owner saves a project's guidelines as its next version. `expectedVersion` is the version the owner was
+   * looking at, or 0 when there was none: a save against any other is refused, so one edit never silently replaces
+   * another. The text is stored exactly as given. An empty text is a version too: it says there is no guidance now,
+   * and the history shows when that began. The save is recorded as the owner's act; its text is never copied there.
+   */
+  save(project: unknown, text: unknown, expectedVersion: unknown): GuidelinesVersionView {
+    const id = projectId(project);
+    if (typeof text !== "string") throw new GuidelinesError("invalid", "Guidelines are text.");
+    if (text.length > GUIDELINES_MAX_CHARS)
+      throw new GuidelinesError("too-long", `Guidelines are at most ${GUIDELINES_MAX_CHARS} characters. This text has ${text.length}.`);
+    // A lone half of a character pair can't be stored as it is, and a version must read back exactly as saved.
+    if (!text.isWellFormed()) throw new GuidelinesError("invalid", "The text has a broken character that can't be saved as written. Remove it and try again.");
+    if (!Number.isSafeInteger(expectedVersion) || (expectedVersion as number) < 0)
+      throw new GuidelinesError("invalid", "expectedVersion is required: the version you were looking at, or 0 when there was none.");
+    const at = this.clock();
+    return this.tx(() => {
+      const current = this.currentVersion(id) ?? 0;
+      if (current !== expectedVersion)
+        throw new GuidelinesError(
+          "stale",
+          `These guidelines changed since you opened them (${current ? `they are at version ${current}` : "none are saved"}). Reload them and try again.`,
+        );
+      const version = current + 1;
+      this.db
+        .prepare("INSERT INTO work_guidelines(project, version, schema, text, chars, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(id, version, GUIDELINES_SCHEMA, text, text.length, at);
+      this.audit.record({ kind: "user" }, "work-guidelines-save", id, `version ${version}`, null, at);
+      this.changed = true;
+      return viewOf(this.currentRow(id) as Row);
+    });
+  }
+
+  // ---- agents ----
+
+  /** A project's current version number, or null when it has none. A plain read: it serves nothing. */
+  currentVersion(project: string): number | null {
+    const row = this.db.prepare("SELECT max(version) AS version FROM work_guidelines WHERE project = ?").get(project) as { version: number | null };
+    return row.version;
+  }
+
+  /**
+   * The caller's own project's current guidelines, and nothing about any other project. The project is decided as
+   * the claims decide it for list_tasks: the call's grant still current, the session's access not revoked, and its
+   * placement read once, now. A caller for whom any of these fails gets the empty answer, as does one placed in no
+   * project. Serving a version records when: the first time, and the latest. This is a read: it is charged to no
+   * rate budget, and writes no task event.
+   */
+  serve(reader: GuidelinesReader): ServedGuidelines {
+    const at = this.clock();
+    return this.tx(() => {
+      const allowed = (!reader.current || reader.current()) && this.deps.access.check(reader.principal, reader.integration).ok;
+      const project = allowed ? this.deps.projectOf(reader.principal.workspace) : null;
+      if (!project) return { schema: GUIDELINES_SCHEMA, project: null, version: null, text: null, writtenAt: null };
+      const row = this.currentRow(project);
+      if (!row) return { schema: GUIDELINES_SCHEMA, project, version: null, text: null, writtenAt: null };
+      // The engine's clock may be set back: the first time stays, and the latest never moves earlier.
+      this.db
+        .prepare(
+          `UPDATE work_guidelines SET first_served_at = coalesce(first_served_at, ?), last_served_at = max(coalesce(last_served_at, ?), ?)
+           WHERE project = ? AND version = ?`,
+        )
+        .run(at, at, at, project, row.version);
+      // The board hears of a version's first serving. Later ones only move a time it reads when it next looks, so
+      // an agent that reads often can't make every open page reload.
+      if (row.first_served_at === null) this.changed = true;
+      return { schema: GUIDELINES_SCHEMA, project, version: row.version, text: row.text, writtenAt: new Date(row.created_at).toISOString() };
+    });
+  }
+
+  // ---- housekeeping ----
+
+  /**
+   * Removes earlier versions once they have been replaced for the retention time: a later version of the same
+   * project was written that long ago. A project's current version has no later one, so it is never removed, however
+   * old it is. Returns how many versions were removed.
+   */
+  sweep(): number {
+    const cutoff = this.clock() - UNLINKED_RETENTION_MS;
+    return this.tx(() => {
+      const removed = Number(
+        this.db
+          .prepare(
+            `DELETE FROM work_guidelines WHERE (project, version) IN (
+               SELECT g.project, g.version FROM work_guidelines g
+               WHERE EXISTS (SELECT 1 FROM work_guidelines n WHERE n.project = g.project AND n.version > g.version AND n.created_at <= ?))`,
+          )
+          .run(cutoff).changes,
+      );
+      if (removed) this.changed = true;
+      return removed;
+    });
+  }
+
+  private currentRow(project: string): Row | undefined {
+    return this.db
+      .prepare("SELECT version, text, created_at, first_served_at, last_served_at FROM work_guidelines WHERE project = ? ORDER BY version DESC LIMIT 1")
+      .get(project) as Row | undefined;
+  }
+
+  /** One write transaction; the board hears of it once it commits a change it shows. */
+  private tx<T>(fn: () => T): T {
+    this.changed = false;
+    this.db.exec("BEGIN IMMEDIATE");
+    let result: T;
+    try {
+      result = fn();
+      this.db.exec("COMMIT");
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw error;
+    }
+    if (this.changed) this.deps.onChange?.();
+    return result;
+  }
+}
