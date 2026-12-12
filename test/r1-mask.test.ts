@@ -305,3 +305,20 @@ test("R1 masking (review of e821767): quotes, checkboxes, HTML code, footnote la
   // Deep nesting is an answer like any other.
   for (const deep of [">".repeat(10_000), "- ".repeat(300)]) assert.equal(mask(`${deep} [README]`), `${deep} [README@?]`);
 });
+
+test("R1 masking (review of 52ab795): a name the case doesn't have is a source only with a real file extension", () => {
+  const none = sourceInventory(1, []);
+  const mask = (text: string, inventory = none) => maskAnswer(text, [], inventory).output;
+  for (const prose of [
+    "The policy check calls [IO.Path]::IsPathRooted($base) before combining paths [docs/a.md@r7].",
+    ...["[IO.File]::ReadAllText", "[cs]::new", "[a.cs]::new()"],
+    ...["[v2.x]", "[v1.2.x]", "[0..n-1]", "[1..n]", "[a..b]", "[1.5]", "[v2.0]", "[2.x/3.x]", "[24/7]", "[and/or]"],
+    ...["[Node.js]", "[console.log]", "[process.env]", "[server.tls]", "[System.IO]", "[e.g.]", "[example.com]", "[.NET]", "[...]"],
+  ])
+    assert.equal(mask(prose), prose);
+  for (const file of ["docs/a.md", "a.TS", "src/b.js", "logs/x.log", "pkg.v2.json", "src/.env", ".gitignore"]) assert.equal(mask(`[${file}]`), `[${file}@?]`);
+  // The case's own files, and their extensions, always count.
+  const own = sourceInventory(1, ["app/Node.js", "data/x.parquet", "v2.x", "rel/1.5"]);
+  for (const file of ["Node.js", "v2.x", "1.5", "other.parquet"]) assert.equal(mask(`[${file}]`, own), `[${file}@?]`);
+  assert.equal(mask("[2.5]", own), "[2.5]", "a numeric ending is never an extension");
+});

@@ -101,8 +101,8 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
   - It masks every packet citation the engine's own citation check recognizes, and `[source@revision]` citations that stand on their own.
   - A standalone source without a revision becomes `[source@?]`. The revision is never inferred. A source is one of:
     - a canonical UUID, the form of the engine's source and revision identities;
-    - a file-like path in the form the case archive permits: its last segment has an extension or a leading dot;
-    - any other archive-form path, an ambiguous form such as `README`, `docs/notes` or `[24/7]`, only when the case's source inventory names it.
+    - a path or name in the case's source inventory, such as `docs/a.md`, `README` or `docs/notes`;
+    - any other archive-form path that ends in a known file extension or is a well-known dotfile, such as `src/b.ts` or `.gitignore`: a citation of a file the case doesn't have. Other names with a dot or a slash, such as `[v2.x]`, `[0..n-1]`, `[24/7]`, `[IO.Path]` and `[Node.js]`, stay as written.
   - **What counts as prose** is decided by parsing the whole answer as GitHub-flavoured Markdown.
     - These are left exactly as written: code spans and blocks, HTML tags and blocks, the content of HTML code elements, link reference definitions, images, autolinks, task checkboxes, footnote references and labels, and a link's brackets, destination, title and label.
     - A link's text is prose. Brackets that only look like a link, such as `[docs/a.md][b]` with no definition of `b`, are prose too.

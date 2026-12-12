@@ -27,14 +27,14 @@ export { CITATION_GRAMMAR };
  *     optionally with a "quote".
  *   - A source alone, [source], optionally with a "quote". It becomes [source@?]. A source alone is one of:
  *       - a canonical UUID, in either case: the engine's source and revision identities are UUIDs;
- *       - a path in the form the case archive permits (src/knowledge/case-packet.ts: segments of letters, digits, ".",
- *         "_" or "-", joined by "/", none of them ".."), when it is file-like: its last segment has a file extension or a
- *         leading dot (docs/a.md, README.md, .gitignore);
- *       - any other such path, the ambiguous forms, only when it names a source available to the case, in the case's
- *         source inventory (sourceInventory): extensionless names such as README or docs/notes. So [1/2] and [24/7]
- *         stay as written unless the inventory names them. The inventory is generated
- *         mechanically from the case packet's file list, is the same for both arms, and is used only to recognize
- *         citations, never to complete one.
+ *       - a path or name in the case's source inventory (sourceInventory), such as docs/a.md, README or docs/notes. The
+ *         inventory is generated mechanically from the case packet's file list, is the same for both arms, and is used
+ *         only to recognize citations, never to complete one;
+ *       - any other path in the form the case archive permits (src/knowledge/case-packet.ts: segments of letters,
+ *         digits, ".", "_" or "-", joined by "/", none of them ".."), when its last segment is a name with a file
+ *         extension, one a case file has or one in EXTENSIONS, or one of DOTFILES. This is a citation of a file the case
+ *         doesn't have.
+ *     Any other bare token stays as written: [1/2], [24/7], [1.5], [v2.0], [v2.x], [0..n-1], [IO.Path], [server.tls], [.NET].
  * Except for a packet entry reference, a citation is prose that stands on its own:
  *   - What is prose is decided by parsing the whole answer as GitHub-flavoured Markdown, never by its look. These are
  *     not prose: code spans and blocks, HTML tags and blocks, the content of HTML code elements, link reference
@@ -42,10 +42,11 @@ export { CITATION_GRAMMAR };
  *     destination, title and label, where the answer defines the reference. A link's text is prose. Brackets that only resemble a link, such as [docs/a.md][b] with no definition of b, are prose.
  *   - It isn't directly after an ASCII word character (scripts without spaces put one directly after a word) or a closing
  *     bracket (values[docs/a.md], x[0][docs/a.md]), unless that
- *     bracket ends another citation ([docs/a.md@1][docs/b.md@2]), and neither of its brackets is backslash-escaped.
+ *     bracket ends another citation ([docs/a.md@1][docs/b.md@2]), it isn't directly before "::" (a type expression),
+ *     and neither of its brackets is backslash-escaped.
  * A bracket that isn't a citation is plain text, so a citation written inside it is still one. A citation's quote may
  * hold anything, and stays word for word. One thing in it changes: a packet entry reference, by the rule above, because
- * it names nothing a reader could check and only one arm can have it. Ordinary bracketed prose, numbers ([1.5]) and versions ([v2.0]) aren't sources, so they aren't changed.
+ * it names nothing a reader could check and only one arm can have it.
  * A missing revision is never inferred. The parser only locates text: rewrites are made in the original answer, at its
  * own offsets, and the answer is never rendered back from the parsed form.
  */
@@ -57,13 +58,26 @@ const BARE = String.raw`\[(${SEGMENT}(?:/${SEGMENT})*)((?:\s+"[^"]*")?)\]`;
 const CITATION = new RegExp(`${PACKET}|${NAMED}|${BARE}`, "g");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ARCHIVE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
-const FILE_LIKE_NAME = /^[A-Za-z0-9._-]*\.[A-Za-z][A-Za-z0-9_-]*$/;
+/** A name, then an extension: not ".x", and not a range such as 0..n. */
+const NAME_WITH_EXTENSION = /^[A-Za-z0-9._-]*[A-Za-z0-9_-]\.([A-Za-z0-9]+)$/;
+/** Extensions that mark a file even when no case file has them. */
+const EXTENSIONS: ReadonlySet<string> = new Set(
+  "adoc bat c cfg cjs cmd conf cpp cs css csv cts diff go h hpp html ini java js json jsonl jsx kt lock log md mdx mjs mts patch php ps1 py rb rs rst scss sh sql svg swift toml ts tsv tsx txt vue xml yaml yml".split(
+    " ",
+  ),
+);
+/** Dotfile names that mark a file even when the case has none of that name. */
+const DOTFILES: ReadonlySet<string> = new Set([".dockerignore", ".editorconfig", ".env", ".gitattributes", ".gitignore", ".npmrc", ".nvmrc"]);
+/** Without a folder, these also end product names and expressions: [Node.js], [console.log]. */
+const NEEDS_FOLDER: ReadonlySet<string> = new Set(["js", "log"]);
 
 /** The source names available to one case: generated from its packet's file list, the same for both arms. */
 export interface SourceInventory {
-  readonly schema: "r1-source-inventory/1";
+  readonly schema: "r1-source-inventory/2";
   readonly case: number;
   readonly names: ReadonlySet<string>;
+  /** The case files' own extensions, in lower case. Not those that are only digits, as in a version. */
+  readonly extensions: ReadonlySet<string>;
 }
 
 /**
@@ -72,12 +86,16 @@ export interface SourceInventory {
  */
 export function sourceInventory(caseNumber: number, paths: Iterable<string>): SourceInventory {
   const names = new Set<string>();
+  const extensions = new Set<string>();
   for (const p of paths) {
     if (typeof p !== "string" || !ARCHIVE_PATH.test(p) || p.split("/").includes("..")) throw Error("A case file path isn't one the archive permits.");
     names.add(p);
-    names.add(p.split("/").at(-1) as string);
+    const name = p.split("/").at(-1) as string;
+    names.add(name);
+    const extension = NAME_WITH_EXTENSION.exec(name)?.[1].toLowerCase();
+    if (extension && !/^\d+$/.test(extension)) extensions.add(extension);
   }
-  return Object.freeze({ schema: "r1-source-inventory/1", case: caseNumber, names });
+  return Object.freeze({ schema: "r1-source-inventory/2", case: caseNumber, names, extensions });
 }
 
 /** Whether a bracketed token, without a revision, is a source under the grammar. */
@@ -86,7 +104,12 @@ function isSource(token: string, inventory: SourceInventory): boolean {
   const segments = token.split("/");
   if (segments.includes("..")) return false;
   if (inventory.names.has(token)) return true;
-  return FILE_LIKE_NAME.test(segments.at(-1) as string);
+  const name = segments.at(-1) as string;
+  if (DOTFILES.has(name)) return true;
+  const extension = NAME_WITH_EXTENSION.exec(name)?.[1].toLowerCase();
+  if (extension === undefined) return false;
+  if (segments.length === 1 && NEEDS_FOLDER.has(extension)) return false;
+  return EXTENSIONS.has(extension) || inventory.extensions.has(extension);
 }
 
 /** Positions only: the GFM extension's tree transforms are left out, because the nodes they make have none. */
@@ -197,7 +220,7 @@ export type DeliveredEntries = readonly ReleasedEntry[];
  * the readers. Every other character is kept, in order.
  */
 export function maskAnswer(input: string, entries: DeliveredEntries, inventory: SourceInventory): MaskedAnswer {
-  if (inventory?.schema !== "r1-source-inventory/1") throw Error("Masking needs the case's source inventory.");
+  if (inventory?.schema !== "r1-source-inventory/2") throw Error("Masking needs the case's source inventory.");
   const rewrites: MaskRewrite[] = [];
   const delivered = (ref: string) => entries.find((e) => e.ref === ref);
   const packetToken = (ref: string) => {
@@ -223,6 +246,7 @@ export function maskAnswer(input: string, entries: DeliveredEntries, inventory: 
         (afterCitation || !/[\w\])]/.test(previous)) &&
         !escaped(input, offset) &&
         !escaped(input, last) &&
+        !input.startsWith("::", last + 1) &&
         !marked.subarray(offset, token).includes(1) &&
         !marked[last];
       if (!isCitation) {
