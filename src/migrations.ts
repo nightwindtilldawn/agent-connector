@@ -60,6 +60,29 @@ const WORK_ACCESS_REVOKED = (() => {
         END;`;
 })();
 
+/**
+ * Migration 20's revocation trigger (docs/working-state-teams.md §2). However a revocation is recorded, in the
+ * revocation's own statement, its subject's live designations end as revoked, as the owner's act, each with the
+ * work_events row and audit_log entry the engine would write. A designation matches a revocation as a claim does
+ * (WORK_ACCESS_REVOKED): by its session, by its integration, or by the agent its session key names. Restoring access
+ * revives nothing: the owner designates again, which is a new id.
+ */
+const WORK_DESIGNATIONS_REVOKED = (() => {
+  const live = `FROM work_designations d WHERE d.state = 'live'
+              AND NEW.subject IN ('session:' || d.session, 'integration:' || d.integration, 'integration:' || substr(d.session, 1, instr(d.session, ':') - 1))`;
+  return `CREATE TRIGGER work_designations_revoked AFTER INSERT ON agent_access_revocations BEGIN
+          INSERT INTO work_events(at, action, outcome, reason, actor, designation)
+            SELECT NEW.revoked_at, 'designation-end', 'ended', 'revoked', '{"kind":"owner"}', d.id
+            ${live};
+          INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+            SELECT NEW.revoked_at, '{"kind":"user"}', 'work-designation-end', d.id, 'ended', 'revoked'
+            ${live};
+          UPDATE work_designations SET state = 'ended', reason = 'revoked', ended_at = NEW.revoked_at
+            WHERE id IN (SELECT d.id
+            ${live});
+        END;`;
+})();
+
 export const MIGRATIONS: Migration[] = [
   {
     version: 2,
@@ -630,6 +653,63 @@ export const MIGRATIONS: Migration[] = [
           BEGIN SELECT RAISE(ABORT, 'A recorded step never changes.'); END;
         CREATE TRIGGER operation_steps_kept BEFORE DELETE ON operation_steps
           BEGIN SELECT RAISE(ABORT, 'Recorded steps are kept.'); END;
+      `);
+    },
+  },
+  {
+    version: 20,
+    description:
+      "Shared Working State, increment 3: designations, the owner's grants of working-state actions to a session in a project (src/working-claims.ts, src/working-roles.ts)",
+    up(db) {
+      // Designations are kept apart from the owner's task records. Each row is one grant: `role` and `label` are
+      // the template it was made from, as labels; `actions` and `exclusive` are copied from that template when it is
+      // made, and are what the engine decides from, so a later change to a template changes no existing grant.
+      // `integration` is the integration that lists the session: with `session`, what a revocation is matched on.
+      // `seen_at` and `seen_trust` are when the session last called list_tasks in the project, and its trust then.
+      //
+      // Storage enforces what no code path may skip (docs/working-state-teams.md §2 and §3): a designation is live
+      // when it is made, and its id is never reused; what it grants, and to whom, never changes; ended is final; a
+      // session holds a role at most once per project; at most one live designation per project and role has the
+      // exclusive flag (the flag as stored, not any role's name); a revocation ends its subject's designations however
+      // it is recorded; and a designation is never deleted while it is live or a kept task's event refers to it, nor
+      // its own events while it is kept. A replacing write's implicit deletes meet these guards (recursive_triggers,
+      // src/db.ts), and the table has no rowid to replace a row by.
+      db.exec(`
+        CREATE TABLE work_designations (
+          id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, integration TEXT NOT NULL,
+          role TEXT NOT NULL, label TEXT NOT NULL, schema TEXT NOT NULL,
+          actions TEXT NOT NULL CHECK (json_type(actions) = 'array'),
+          exclusive INTEGER NOT NULL CHECK (exclusive IN (0, 1)),
+          state TEXT NOT NULL CHECK (state IN ('live', 'ended')),
+          reason TEXT CHECK (reason IS NULL OR reason IN ('removed', 'replaced', 'revoked', 'project-off')),
+          decision TEXT, -- the policy decision that ended it, if one did
+          created_at INTEGER NOT NULL, ended_at INTEGER, seen_at INTEGER, seen_trust TEXT,
+          CHECK ((state = 'live') = (reason IS NULL)),
+          CHECK ((state = 'live') = (ended_at IS NULL)),
+          CHECK (decision IS NULL OR state = 'ended')
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX work_designations_one_live ON work_designations(project, session, role) WHERE state = 'live';
+        CREATE UNIQUE INDEX work_designations_one_exclusive ON work_designations(project, role) WHERE state = 'live' AND exclusive = 1;
+        CREATE INDEX work_designations_project ON work_designations(project, state);
+        CREATE TRIGGER work_designations_new_id BEFORE INSERT ON work_designations WHEN EXISTS (SELECT 1 FROM work_designations WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A designation id is never reused.'); END;
+        CREATE TRIGGER work_designations_new_live BEFORE INSERT ON work_designations WHEN NEW.state IS NOT 'live'
+          BEGIN SELECT RAISE(ABORT, 'A designation is live when it is made.'); END;
+        CREATE TRIGGER work_designations_final BEFORE UPDATE ON work_designations WHEN OLD.state <> 'live'
+          BEGIN SELECT RAISE(ABORT, 'An ended designation stays ended.'); END;
+        CREATE TRIGGER work_designations_fixed BEFORE UPDATE OF id, project, session, integration, role, label, schema, actions, exclusive, created_at ON work_designations
+          BEGIN SELECT RAISE(ABORT, 'A designation''s identity never changes.'); END;
+
+        ALTER TABLE work_events ADD COLUMN designation TEXT;
+        CREATE INDEX work_events_designation ON work_events(designation) WHERE designation IS NOT NULL;
+        CREATE TRIGGER work_designations_kept BEFORE DELETE ON work_designations
+          WHEN OLD.state = 'live' OR EXISTS (SELECT 1 FROM work_events WHERE designation = OLD.id AND task IS NOT NULL)
+          BEGIN SELECT RAISE(ABORT, 'A designation is kept while it is live, and while a task''s history refers to it.'); END;
+        CREATE TRIGGER work_events_designation_kept BEFORE DELETE ON work_events
+          WHEN OLD.task IS NULL AND OLD.designation IS NOT NULL AND EXISTS (SELECT 1 FROM work_designations WHERE id = OLD.designation)
+          BEGIN SELECT RAISE(ABORT, 'A designation''s events are kept as long as the designation.'); END;
+
+        ${WORK_DESIGNATIONS_REVOKED}
       `);
     },
   },

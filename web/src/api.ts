@@ -274,6 +274,16 @@ export const api = {
   revokeClaim: (claim: string) => post<{ ok: true }>("/api/v1/working-state/claims", { action: "revoke", claim }),
   decideProposal: (proposal: string, action: "confirm" | "decline") =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/proposals", { action, proposal }),
+  /** The owner gives a session in a project a role, or removes one (docs/working-state-teams.md §2). */
+  designate: (project: string, session: string, role: string) =>
+    post<{ ok: true; result: { state: string; designation: string; replaced: string[] } }>("/api/v1/working-state/designations", {
+      action: "designate",
+      project,
+      session,
+      role,
+    }),
+  removeDesignation: (designation: string) =>
+    post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/designations", { action: "remove", designation }),
   /** Operations waiting for the owner's authorization, and the latest decided ones (docs/operation-authorization.md). */
   operations: (signal?: AbortSignal) => get<import("../../src/api-types.ts").OperationsView>("/api/v1/operations", signal),
   /** A decision names exactly what was shown: the request, its operation and its scope's digest. */

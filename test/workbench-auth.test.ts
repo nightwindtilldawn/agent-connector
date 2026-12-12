@@ -229,6 +229,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/working-state/claims",
       "/api/v1/working-state/proposals",
       "/api/v1/working-state/projects",
+      "/api/v1/working-state/designations",
       "/api/requests/r1/decision",
       "/api/v1/knowledge/records",
       "/api/v1/knowledge/enrollment",
@@ -286,6 +287,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
         ["requests", { action: "approve", request: "r1" }],
         ["proposals", { action: "confirm", proposal: "p1" }],
         ["projects", { project: "C:\\x", mode: "allow" }],
+        ["designations", { action: "designate", project: "C:\\x", session: "claude:s1", role: "any" }],
       ] as const)
         assert.equal((await raw(port, "POST", `/api/v1/working-state/${route}`, { ...headers, ...origin }, JSON.stringify(body))).status, 401, route);
       // Nor approve its own held message.

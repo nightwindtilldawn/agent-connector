@@ -32,6 +32,7 @@ import { grokQuota } from "./agents/grok-quota.ts";
 import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { workbenchIntegrations } from "./messaging/integrations/index.ts";
+import { isUnavailable } from "./messaging/integration.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
@@ -114,11 +115,13 @@ const workClaims = new WorkClaims(db, workingState, {
   access,
   // Uncached: a decision reads the project boundary as it is now.
   projectOf: (workspace) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null),
-  // For the owner's approval of a request: the requester's session as its integration sees it now.
+  // For the owner's approval of a request, or designation of a session: the session as its integration sees it now.
+  // A check that couldn't be made now is reported as that, not as a verdict on the session.
   sessionNow: async (principal, integration) => {
     const sessions = integrations.get(integration)?.sessions;
     const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
-    return eligible?.ok ? { workspace: eligible.session.workspace } : null;
+    if (eligible?.ok) return { workspace: eligible.session.workspace };
+    return isUnavailable(eligible) ? { unavailable: true } : null;
   },
   onChange: () => engine.emit("change"),
 });

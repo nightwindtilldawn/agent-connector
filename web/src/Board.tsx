@@ -5,7 +5,8 @@
 // and each project's agent setting.
 import { useEffect, useRef, useState } from "react";
 import type { AgentWriteMode, Board, BoardColumn, BoardTask } from "../../src/api-types.ts";
-import { api, ApiReadError, timeAgo } from "./api.ts";
+import { api, ApiReadError, type Session, timeAgo } from "./api.ts";
+import { BoardRoles } from "./BoardRoles.tsx";
 import { OperationApprovals } from "./OperationApprovals.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
@@ -17,7 +18,7 @@ const COLUMNS: Array<{ id: BoardColumn; label: string; help: string }> = [
   { id: "done", label: "Done", help: "" },
 ];
 
-export function BoardPage({ changes }: { changes: EventTarget }) {
+export function BoardPage({ changes, sessions }: { changes: EventTarget; sessions: Session[] }) {
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -113,6 +114,7 @@ export function BoardPage({ changes }: { changes: EventTarget }) {
           ))}
         </div>
       )}
+      {board && projects.map((project) => <BoardRoles key={project} project={project} mode={modeOf(project)} board={board} sessions={sessions} act={act} />)}
       {board && board.tasks.length === 0 && (
         <p className="muted">
           No tasks yet. Import a <code>tasks/1</code> file to start the board.
