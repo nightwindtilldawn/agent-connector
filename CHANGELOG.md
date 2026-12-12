@@ -13,6 +13,32 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Structured progress and completion reports** (Shared Working State, increment 3, milestone 3 of
+  [the approved design](docs/working-state-teams.md); implemented; independent review and runtime acceptance are
+  pending and will be reported apart). With `report_progress`, an agent may attach a structured report
+  (`report/1`) to a note or to a completion proposal, and the planning board shows it on the task's card, marked
+  as agent-reported.
+  - A progress report has a summary, the acceptance criteria touched (each in progress or met) and a next step.
+  - A completion report covers every acceptance criterion exactly once, as met or not applicable. A met criterion
+    points at links in the proposal's own evidence list; a criterion that isn't applicable needs a reason. There is
+    no value for an unmet criterion: the agent reports progress instead. It may list what the agent ran to verify
+    the work, each passed, failed or not run, and the work's limitations.
+  - A report names the task revision it was written against and a criterion by its position in that revision's
+    acceptance list, never by its text. A report against a revision the task has moved on from is refused.
+  - Reports are what the agent says. Nothing in one is recorded as verified, and nothing reads one to decide
+    anything: the owner's confirmation still completes a task.
+  - Increment 2's rules still decide the write. A refused report writes nothing: no note, no proposal, no progress
+    change. A call without a report is bound to its request id exactly as before.
+  - Bounded: 8 KiB for a whole report, with limits on every text, counted in characters as a person reads them.
+    Stored unchanged with its note or proposal (migration 22).
+  - A call's request id is bound to its arguments however deeply they nest. Arguments nested thousands of levels
+    deep used to overflow before the call could be refused and recorded; now such a call gets the answer its
+    operation gives, recorded and charged like any other. Every call that worked before keeps its identity, so a
+    retry across the upgrade still replays.
+  - A stored report that no write of this version could have stored is shown as no report: the card and the board
+    still load, and the owner can still decide the proposal. A page newer than the running engine shows no
+    report and is otherwise unchanged.
+  - When two acceptance criteria have the same text, the card names each by its position.
 - **Guidelines: the owner's advice to a project's agents, kept apart from policy** (Shared Working State, increment
   3, milestone 2 of [the approved design](docs/working-state-teams.md); implemented; independent review and runtime
   acceptance are pending and will be reported apart). On the planning board the owner writes guidelines for a
