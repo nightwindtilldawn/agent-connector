@@ -146,7 +146,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   approve nothing; structured progress and completion reports; peer review that advises the owner, required only
   where a project's policy says so; and versioned guidelines kept apart from enforced policy. It depends on nothing
   in Stage 8B, Dreaming or Experiment R1.
-  [Roles, assignment, reports, review and guidelines](docs/working-state-teams.md)
+  [Roles, assignment, reports, review and guidelines](docs/working-state-teams.md). Its last two milestones, offers
+  and peer review, are [specified](docs/working-state-teams-specs.md) and not built.
 
 - **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
   built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to

@@ -137,7 +137,7 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 
 | Report | Fields |
 |---|---|
-| Progress | `summary`; any criteria touched, each `in-progress` or `met`; `next`; the blocking task, if any |
+| Progress | `summary`; any criteria touched, each `in-progress` or `met`; `next` |
 | Completion | Every criterion exactly once, each `met` or `not-applicable`. `met` lists the evidence that supports it, by position in the proposal's own evidence links. `not-applicable` needs a reason. `verification`: what was run, and `passed`, `failed` or `not-run`. `limitations` |
 
 - **Completion covers everything or is refused.** A missing or repeated criterion is refused. There is no value for an unmet criterion: the holder reports progress instead.
@@ -165,7 +165,7 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 - **How far a reviewer's identity is trusted.** Two questions:
   - **A session at routing level may review, and its review advises.** (Decided, D8a.) Under the `owner` policy a review has no effect on any decision, and its card shows the trust observed.
   - **Such a verdict counts toward a required review only where the owner opts that project in.** (Decided, D8b.) Under `owner-after-review` a verdict has an effect: it can supply, or take away, a condition of the owner's confirmation. By default only a verdict given with corroborated identity counts. The owner can set a project to accept routing-level verdicts, an explicit setting recorded as a policy decision. It says what it accepts: an identity the client asserted, cross-checked but not derived by the engine.
-  - **What this means today.** Codex and the ordinary Grok client are identified at routing level. Without the owner's setting, their reviews advise but don't count. If their identity is later qualified as corroborated (section 2), their verdicts count with no setting.
+  - **What this means today.** Codex and the ordinary Grok client are identified at routing level. Without the owner's setting, their reviews advise but don't count. If their identity is later qualified as corroborated (section 2), verdicts they give after that count with no setting. Earlier verdicts keep the trust recorded with them.
 - **Under the `owner` policy, nothing changes.** The owner sees the reviews and confirms or declines as today.
 - **A new policy, `owner-after-review`.** The owner's confirmation needs, in the confirming transaction, all of rule 11's checks and also:
   - the proposal carries a completion report;
@@ -234,7 +234,7 @@ Each new tool is declared per integration and available only through the authent
 
 ## Milestones
 
-Each is one reviewed pull request with at most one migration, useful without the next. M1, M2 and M3 don't depend on each other and are built side by side; M4 and M5 are specified meanwhile and built after what they depend on.
+Each is one reviewed pull request with at most one migration, useful without the next. M1, M2 and M3 don't depend on each other and are built side by side; M4 and M5 are [specified](working-state-teams-specs.md) meanwhile and built after what they depend on.
 
 | | Delivers | Depends on |
 |---|---|---|
@@ -242,7 +242,7 @@ Each is one reviewed pull request with at most one migration, useful without the
 | M2 | Guidelines: versions, the owner's editor, `get_guidelines` | — |
 | M3 | Reports on notes and proposals, shown on the cards | — |
 | M4 | Offers and reservations, `assign_task`, structured blockers | M1 |
-| M5 | Reviews, `review_task`, the `owner-after-review` policy | M1 and M3; M4 too if D5 is answered no |
+| M5 | Reviews, `review_task`, the `owner-after-review` policy | M1 and M3 |
 
 For each: implementation, independent review of the code by a session that didn't write it, and runtime acceptance with real sessions on generated data, reported apart. Runtime acceptance needs agent turns, so it waits on what the owner allows for billing at that time.
 
