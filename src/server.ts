@@ -147,9 +147,9 @@ export interface ServerOptions {
   externalShutdown?: boolean;
   /** A prebuilt controller for isolated hosts with their own ledger. */
   claudeReadPilot?: ClaudeReadPilot;
-  /** The persistent read store takes ownership of its grants only after this engine binds its port. */
   /** The sessions the owner can open from Settings, by integration (src/session-launcher.ts). */
   launchers?: SessionLauncher[];
+  /** The persistent read store takes ownership of its grants only after this engine binds its port. */
   startClaudeReads?: () => { claudeReadPilot: ClaudeReadPilot; memoryIntegration: NonNullable<AgentApiDeps["memoryIntegration"]> };
   db: Db;
   engine: Engine;

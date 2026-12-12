@@ -1,7 +1,7 @@
 // A real, pinned ACP child with an isolated home, a generated key and a
 // scripted loopback peer. No signed-in profile or provider prompt.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnGrokClient } from "../../src/grok-process.ts";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -115,7 +115,7 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
     GROK_DISABLE_AUTOUPDATER: "1",
   };
 
-  const child = spawn(
+  const child = spawnGrokClient(
     executable,
     [
       "--no-auto-update",
@@ -133,7 +133,7 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
       "--leader-socket",
       join(root, "leader.sock"),
     ],
-    { cwd: workspace, env, windowsHide: true },
+    { cwd: workspace, env },
   );
   const closed = once(child, "close");
   child.stderr.resume();

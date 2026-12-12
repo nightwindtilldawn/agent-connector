@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { openDb } from "../src/db.ts";
+import { GROK_BUILD, GROK_LAUNCH, startManagedGrok } from "../src/grok-managed.ts";
+import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
+import { Integrations } from "../src/messaging/integration.ts";
+import { Requests } from "../src/requests.ts";
+import { SessionLauncher } from "../src/session-launcher.ts";
+
+// A real executable on the private pipes. No provider, account or model.
+const fixture = String.raw`
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Threading;
+class Client {
+  static string Flag(string file) { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, file); }
+  static void Main(string[] args) {
+    if (Array.IndexOf(args, "usage") >= 0) { Console.WriteLine("{}"); return; }
+    if (args[0] == "survivor") {
+      File.WriteAllText(Flag("alive"), "yes");
+      for (int i=0; i<600 && !File.Exists(Flag("finish")); i++) Thread.Sleep(50);
+      return;
+    }
+    var mode = File.ReadAllText(Flag("mode"));
+    if (mode == "fail") Environment.Exit(3);
+    Console.ReadLine();
+    Console.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}");
+    Console.ReadLine();
+    if (mode == "orphan") {
+      Process.Start(new ProcessStartInfo(Flag("client.exe"), "survivor") { UseShellExecute = false, CreateNoWindow = true });
+      return;
+    }
+    if (mode == "bad") {
+      Console.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
+      return;
+    }
+    Console.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"local\",\"models\":{\"currentModelId\":\"grok-4.7\"}}}");
+    for (int i=0; i<600 && !File.Exists(Flag("exit")); i++) Thread.Sleep(50);
+  }
+}`;
+
+test("managed launcher recovers real Windows children", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-grok-life-")));
+  const executable = join(root, "client.exe"),
+    scratch = join(root, "scratch");
+  const save = (name: string, value = "yes") => writeFileSync(join(root, name), value);
+  const { LOCALAPPDATA, TEMP, TMP } = process.env,
+    hash = GROK_BUILD.sha256;
+
+  const db = openDb(":memory:"),
+    integrations = new Integrations();
+  let starts = 0;
+  const launcher = new SessionLauncher(GROK_LAUNCH, (workspace, limits) => {
+    starts++;
+    return startManagedGrok({ workspace, limits, executable, dataDir: root, db, integrations, requests: new Requests(), changed() {} });
+  });
+  t.after(async () => {
+    save("finish");
+    save("exit");
+    try {
+      await launcher.close();
+    } finally {
+      db.close();
+      GROK_BUILD.sha256 = hash;
+      for (const [key, value] of Object.entries({ LOCALAPPDATA, TEMP, TMP })) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+    }
+  });
+  save("client.cs", fixture);
+  execFileSync(
+    join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
+    ["/nologo", "/out:" + executable, join(root, "client.cs")],
+    { windowsHide: true },
+  );
+  mkdirSync(join(root, "AgentConnector", "GrokQualification", ".grok"), { recursive: true });
+  mkdirSync(scratch);
+  process.env.LOCALAPPDATA = root;
+  process.env.TEMP = process.env.TMP = scratch;
+  GROK_BUILD.sha256 = await fileSha256(executable);
+  const clean = () => {
+    assert.equal(launcher.view().session, null);
+    assert.equal(integrations.get(GROK_LAUNCH.id), undefined);
+    assert.deepEqual(
+      readdirSync(scratch).filter((s) => s.startsWith("ac-grok-")),
+      [],
+    );
+  };
+  await t.test("normal close and reopen", async () => {
+    save("mode", "stay");
+    const first = await launcher.open(root);
+    await Promise.all([launcher.close(), launcher.close()]);
+    clean();
+    assert.notEqual(await launcher.open(root), first);
+    await launcher.close();
+    clean();
+  });
+  await t.test("a failed tree stop while the client is alive can be retried", async () => {
+    save("mode", "stay");
+    await launcher.open(root);
+    const system = process.env.SystemRoot!;
+    try {
+      // Make taskkill unavailable for this attempt only in this test process.
+      process.env.SystemRoot = root;
+      await assert.rejects(launcher.close(), /process-tree shutdown/);
+      assert.ok(integrations.get(GROK_LAUNCH.id));
+      assert.equal(launcher.view().session?.state, "closed");
+    } finally {
+      process.env.SystemRoot = system;
+    }
+    await launcher.close();
+    clean();
+  });
+  await t.test("unexpected exit after handshake allows a fresh session", async () => {
+    save("mode", "stay");
+    const first = await launcher.open(root);
+    save("exit");
+    for (let i = 0; i < 200 && launcher.view().session?.state !== "closed"; i++) await delay(50);
+    assert.equal(launcher.view().session?.state, "closed");
+    rmSync(join(root, "exit"));
+    assert.notEqual(await launcher.open(root), first);
+    await launcher.close();
+    clean();
+  });
+  await t.test("exit during startup keeps the handshake error and permits retry", async () => {
+    save("mode", "fail");
+    await assert.rejects(launcher.open(root), /ACP pipe closed/);
+    clean();
+    save("mode", "bad");
+    await assert.rejects(launcher.open(root), /valid session ID/);
+    clean();
+    save("mode", "stay");
+    await launcher.open(root);
+    await launcher.close();
+    clean();
+  });
+  await t.test("failed startup preserves its error while a surviving descendant blocks release, then cleanup retries", async (t) => {
+    const errors: unknown[][] = [];
+    t.mock.method(console, "error", (...args: unknown[]) => errors.push(args));
+    save("mode", "orphan");
+    const count = starts;
+    // The client exits after registration. Its descendant keeps the inherited ACP handles.
+    await assert.rejects(launcher.open(root), /ACP pipe closed/);
+    assert.ok(errors.some((args) => args.some((a) => String(a).includes("process-tree shutdown"))));
+    assert.equal(launcher.view().session?.state, "closed");
+    assert.ok(integrations.get(GROK_LAUNCH.id));
+    assert.ok(readdirSync(root).includes("alive"));
+    assert.ok(readdirSync(scratch).some((s) => s.startsWith("ac-grok-")));
+    const attempt = launcher.open(root);
+    await Promise.all([assert.rejects(attempt, /process-tree shutdown/), assert.rejects(launcher.close(), /process-tree shutdown/)]);
+    assert.equal(starts, count + 1);
+    assert.ok(integrations.get(GROK_LAUNCH.id));
+    save("finish");
+    await launcher.close();
+    clean();
+    save("mode", "stay");
+    await launcher.open(root);
+    await launcher.close();
+    clean();
+  });
+});

@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -10,7 +10,8 @@ import type { AgentIntegration, Integrations } from "./messaging/integration.ts"
 import { managedGrokSession } from "./messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import { claimPrepaidConfirmation, PREPAID_REASON, type PremiumCheck } from "./grok-prepaid.ts";
-import { stopTree } from "./knowledge/process-tree.ts";
+import { spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
+export { stopManagedGrokChild } from "./grok-process.ts";
 
 export const GROK_BUILD = {
   version: "2.0.15",
@@ -44,13 +45,6 @@ export function premiumOnlyRefusal(raw: unknown): string | undefined {
   if (!extra || !(extra.mode === "disabled" || extra.mode === "off" || (extra.mode === "capped" && extra.limitCents === 0))) return PREPAID_REASON;
 }
 
-export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams, closed: Promise<void>) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null)
-    throw new Error("Managed Grok exited before its process tree could be confirmed. Its temporary directory was retained.");
-  if (!(await stopTree(child.pid, closed, { deadlineMs: 3500 })))
-    throw new Error("Could not confirm managed Grok process-tree shutdown. Its temporary directory was retained.");
-}
-
 /** What Settings shows for the launcher (src/session-launcher.ts). */
 export const GROK_LAUNCH = {
   id: "grok-acp",
@@ -61,8 +55,7 @@ export const grokLaunchExecutable = () =>
   process.env.AGENT_CONNECTOR_GROK_ACP_EXE ??
   join(process.env.LOCALAPPDATA ?? "", "AgentConnector", "GrokQualification", "bin", GROK_BUILD.version, "grok.exe");
 
-// The billing worktree supplies Billing.guard at registration. Keep this
-// capability on the enrolled object, including across close and reopen.
+// A billing-aware registry wraps delivery at registration. Enroll this capability on each new session.
 export function managedBilling(beforeTurn: () => Promise<PremiumCheck>) {
   return {
     provider: "grok",
@@ -95,18 +88,30 @@ export function startManagedGrok(options: {
     closed: Promise<void> | undefined,
     scratch: string | undefined;
   let managed: Awaited<ReturnType<typeof managedGrokSession>> | undefined, stopping: Promise<void> | undefined;
+  let stopped = false;
+  let launchError: Error | undefined;
   function stop() {
     closing = true;
     shutdown.abort();
-    return (stopping ??= Promise.resolve().then(async () => {
-      managed?.close();
-      if (child && closed) await stopManagedGrokChild(child, closed);
-      if (scratch) {
-        if ((await realpath(scratch)) !== scratch || dirname(scratch) !== (await realpath(tmpdir())))
-          throw new Error("The managed Grok temporary directory changed.");
-        await rm(scratch, { recursive: true, force: true });
-      }
-    }));
+    stopping ??= Promise.resolve()
+      .then(async () => {
+        managed?.close();
+        if (child && closed) {
+          await stopManagedGrokChild(child, closed);
+          child = undefined;
+        }
+        if (scratch) {
+          if ((await realpath(scratch)) !== scratch || dirname(scratch) !== (await realpath(tmpdir())))
+            throw new Error("The managed Grok temporary directory changed.");
+          await rm(scratch, { recursive: true, force: true });
+        }
+        stopped = true;
+      })
+      .catch((error) => {
+        stopping = undefined;
+        throw error;
+      });
+    return stopping;
   }
   async function start() {
     if (process.platform !== "win32" || !isAbsolute(options.workspace) || !isAbsolute(options.executable))
@@ -171,7 +176,7 @@ export function startManagedGrok(options: {
     };
     usageCheck = beforeTurn;
     const modelTurns = confirmation ? Math.min(2, limits.modelTurns) : limits.modelTurns;
-    child = spawn(
+    child = spawnGrokClient(
       exe,
       [
         "--no-auto-update",
@@ -189,11 +194,12 @@ export function startManagedGrok(options: {
         "--leader-socket",
         socket,
       ],
-      { cwd: temp, env, windowsHide: true },
+      { cwd: temp, env },
     );
     closed = new Promise((resolve) => child!.once("close", () => resolve()));
-    child.on("error", () => {});
-    child.stderr.resume();
+    child.on("error", (error) => {
+      launchError ??= error;
+    });
     managed = await managedGrokSession({
       input: child.stdin,
       output: child.stdout,
@@ -214,18 +220,24 @@ export function startManagedGrok(options: {
       beforeTurn,
       changed: options.changed,
       disconnected: () => {
-        void stop().catch((e) => console.error("[managed Grok]", e.message));
+        if (!closing) void stop().catch((e) => console.error("[managed Grok] Disconnect cleanup failed", e.message));
       },
     });
     options.changed();
   }
   const ready = start().catch(async (error) => {
-    await stop();
-    release();
-    throw error;
+    const primary = launchError ?? error;
+    try {
+      await stop();
+      release();
+    } catch (cleanup) {
+      console.error("[managed Grok] Startup cleanup failed", cleanup);
+    }
+    throw primary;
   });
   /** After a confirmed stop: the closed session leaves the registry, so another can be opened under the same id. */
   function release() {
+    if (!stopped) throw Error("Managed Grok shutdown is unconfirmed.");
     if (!unregister) return;
     unregister();
     registered = unregister = undefined;

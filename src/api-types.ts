@@ -79,7 +79,6 @@ export interface KnowledgeRevision {
   observedAt: number;
 }
 
-/** A kind of session the engine can start and own for the owner (src/session-launcher.ts). */
 /** How far one prompt to a launched session may run (src/session-limits.ts). Times in milliseconds. */
 export interface SessionLimits {
   modelTurns: number;
@@ -88,6 +87,7 @@ export interface SessionLimits {
   windowMs: number;
 }
 
+/** A kind of session the engine can start and own for the owner (src/session-launcher.ts). */
 export interface LauncherInfo {
   /** The integration whose session this starts; the page takes the agent's mark from it. */
   id: string;

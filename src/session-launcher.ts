@@ -9,7 +9,7 @@ import { canonicalPath } from "./messaging/projects.ts";
 
 /** One launched session, as its integration's launch function hands it over. */
 export interface OwnedSession {
-  /** Settles once the launch is over. A rejection means nothing is left running or registered. */
+  /** Settles once the launch is over. On failure, retain ownership until stop succeeds. */
   ready: Promise<unknown>;
   /** Ends the session and confirms its processes are gone; rejects when that can't be confirmed. Safe to repeat. */
   stop(): Promise<void>;
@@ -60,7 +60,11 @@ export class SessionLauncher {
     try {
       await held.session.ready;
     } catch (error) {
-      await this.clear(held);
+      try {
+        await this.clear(held);
+      } catch (cleanup) {
+        console.error("[launcher] Could not clean up failed launch", cleanup);
+      }
       throw error;
     }
     const key = held.session.key();

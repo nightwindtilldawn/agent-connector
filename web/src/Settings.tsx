@@ -289,7 +289,7 @@ export function SettingsDialog({
             {section === "notifications" && <Notifications />}
             {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
             {section === "knowledge" && <KnowledgeSettings changes={changes} />}
-            {section === "agents" && <Agents hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
+            {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
           </div>
         </div>
       </div>
@@ -746,7 +746,17 @@ const PLUGIN: Record<Integrations["deepseekPlugin"]["state"], [Tone, string]> = 
 };
 
 /** Every agent, one card each, the same layout; only what each supports. */
-function Agents({ hooks, setHooks, onOpenSession }: { hooks: Hooks | null; setHooks: (h: Hooks) => void; onOpenSession: (key: string) => void }) {
+function Agents({
+  changes,
+  hooks,
+  setHooks,
+  onOpenSession,
+}: {
+  changes: EventTarget;
+  hooks: Hooks | null;
+  setHooks: (h: Hooks) => void;
+  onOpenSession: (key: string) => void;
+}) {
   const [integrations, setIntegrations] = useState<Integrations | null>(null);
   const [checking, setChecking] = useState(false);
   const check = useCallback(async () => {
@@ -859,7 +869,7 @@ function Agents({ hooks, setHooks, onOpenSession }: { hooks: Hooks | null; setHo
         }
       />
 
-      <Launchers onOpenSession={onOpenSession} />
+      <Launchers changes={changes} onOpenSession={onOpenSession} />
       <AgentCard
         agent="grok"
         name="Grok CLI and Grok Bot"
@@ -877,16 +887,26 @@ function Agents({ hooks, setHooks, onOpenSession }: { hooks: Hooks | null; setHo
 }
 
 /** The sessions this engine can start and own, one card each, from the engine's own list: no agent is named here. */
-function Launchers({ onOpenSession }: { onOpenSession: (key: string) => void }) {
+function Launchers({ changes, onOpenSession }: { changes: EventTarget; onOpenSession: (key: string) => void }) {
   const [launchers, setLaunchers] = useState<LauncherView[]>([]);
+  const request = useRef(0);
   const load = useCallback(async () => {
+    const version = ++request.current;
     try {
-      setLaunchers((await api.launchers()).launchers);
-    } catch {} // an engine without launchers, or one not reachable now: no cards
+      const result = await api.launchers();
+      if (request.current === version) setLaunchers(result.launchers);
+    } catch {
+      if (request.current === version) setLaunchers([]);
+    }
   }, []);
   useEffect(() => {
+    changes.addEventListener("change", load);
     void load();
-  }, [load]);
+    return () => {
+      ++request.current;
+      changes.removeEventListener("change", load);
+    };
+  }, [changes, load]);
   return (
     <>
       {launchers.map((launcher) => (
@@ -901,6 +921,10 @@ function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChang
   const [draft, setDraft] = useState(values);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const { modelTurns, turnMs, approvalMs, windowMs } = values;
+  useEffect(() => {
+    setDraft({ modelTurns, turnMs, approvalMs, windowMs });
+  }, [modelTurns, turnMs, approvalMs, windowMs]);
   const fields: [keyof SessionLimits, string][] = [
     ["modelTurns", "Model turns"],
     ["turnMs", "Working minutes"],
@@ -1017,6 +1041,11 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
     }
   };
   const open = session?.state === "open";
+  const folder = session && session.state !== "closed" ? session.workspace : workspace;
+  const currentFolder = session?.workspace;
+  useEffect(() => {
+    if (currentFolder) setWorkspace(currentFolder);
+  }, [currentFolder]);
   return (
     <section className="agent-card" aria-label={launcher.name}>
       <div className="agent-head">
@@ -1025,11 +1054,17 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
       </div>
       <p className="set-help">{launcher.help}</p>
       {launcher.limits && <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={onChanged} />}
-      {session?.state === "closed" && <p className="set-help">The last session ended. Opening starts a new one.</p>}
+      {session?.state === "closed" && (
+        <p className="set-help">The last session ended. Close or open to retry cleanup. A new session can start only after shutdown is confirmed.</p>
+      )}
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (!workspace.trim()) return;
+          if (open) {
+            if (session.key) onOpenSession(session.key);
+            return;
+          }
+          if (session?.state === "starting" || !workspace.trim()) return;
           void run("open", async () => {
             const { key } = await api.openLaunched(launcher.id, workspace.trim());
             if (mounted.current) onOpenSession(key);
@@ -1037,10 +1072,11 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
         }}
       >
         <label>
-          Workspace folder <input value={workspace} onChange={(event) => setWorkspace(event.target.value)} disabled={busy !== null || open} />
+          Workspace folder{" "}
+          <input value={folder} onChange={(event) => setWorkspace(event.target.value)} disabled={busy !== null || open || session?.state === "starting"} />
         </label>
-        <button type="submit" className="set-button" disabled={busy !== null || !workspace.trim()}>
-          {busy === "open" ? "Opening…" : open ? "Go to session" : `Open ${launcher.name}`}
+        <button type="submit" className="set-button" disabled={busy !== null || session?.state === "starting" || !folder.trim()}>
+          {busy === "open" || session?.state === "starting" ? "Opening…" : open ? "Go to session" : `Open ${launcher.name}`}
         </button>
         {session && (
           <button

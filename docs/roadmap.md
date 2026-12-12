@@ -37,8 +37,9 @@ The milestone table records the implementation and release history. [Stage 7 mil
 
 **Grok CLI as a sender:** the identity foundation shipped in v0.5.0. One-way sending is merged and unreleased (PR #95
 to #98, 10 December): it passed the three live sender checks, and a session opened before the installation is now told
-to open a new one. Still open: a live first contact with a real recipient, the daemon route and Grok workers.
-[grok-cli-integration.md](grok-cli-integration.md). Sender qualification is separate from the released Stage 7 scope.
+to open a new one in draft #133. The real CLI passed first contact with a local managed recipient and
+separate routing for two windows sharing a leader, using scripted local models. Hosted Auto-review is open.
+Remote workers are disabled and deferred outside local acceptance. [CLI evidence](grok-cli-integration.md#7-acceptance-criteria). Sender qualification is separate from the released Stage 7 scope.
 
 **Managed Grok Build, two-way:** a Grok session the engine starts and owns over native ACP, so Grok can receive and
 answer as well as send. Merged and unreleased (PR #113, #115, #116, 11 December), opt-in and Windows only. On the

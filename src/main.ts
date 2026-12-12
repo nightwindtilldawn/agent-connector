@@ -203,6 +203,12 @@ const server = startServer({
 });
 process.once("exit", () => directoryLock.close());
 
+// Opened at start as well, when the environment names a workspace and an executable (qualification runs).
+const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
+if (launchers.length && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
+  void grokLauncher.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
+}
+
 // Started by the Agent Connector app (app/engine.mjs), the engine has a channel
 // to it, and stops when told to or when the app is gone. Every connection is
 // dropped first: server.close() alone would wait for the hooks held open, for
@@ -210,11 +216,6 @@ process.once("exit", () => directoryLock.close());
 // its agent asks in its own window. The exit handler then removes server.json,
 // only while it's still this process's. Run on its own (npm start), there is
 // no channel and none of this happens.
-// Opened at start as well, when the environment names a workspace and an executable (qualification runs).
-const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
-if (launchers.length && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
-  void grokLauncher.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
-}
 installEngineShutdown(server, () =>
   drainEngineTasks(
     () => reads?.shutdown(),
