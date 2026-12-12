@@ -135,11 +135,20 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 | Delivery acceptance check and its evidence ([#125](https://github.com/nightwindtilldawn/agent-connector/pull/125)) | Merged (`3522771`): genuine runs on generated data, Codex on included usage only | Codex approved `2922620` | It is the runtime evidence above |
 | R1 protocol v3 ([#123](https://github.com/nightwindtilldawn/agent-connector/pull/123)) | Frozen (`428bf6d`); v2 kept unchanged | Codex approved `56f1416` | — |
 | R1 measurement components ([#126](https://github.com/nightwindtilldawn/agent-connector/pull/126)) | Merged. Nothing in it launches a session | Codex approved `a333e96`, then the revision integrated with main | — |
-| Owner authorization of operations, on the planning board ([#128](https://github.com/nightwindtilldawn/agent-connector/pull/128), migration 19) | Merged (`d2fe59a`) | Codex approved `d5ec5da` | The engine, its routes and the board: accepted at `353b558`, all local, with no agent session or model run ([evidence](../experiments/operation-acceptance/README.md)). With the real runner: not done, it waits for the runner's review |
+| Owner authorization of operations, on the planning board ([#128](https://github.com/nightwindtilldawn/agent-connector/pull/128), migration 19) | Merged (`d2fe59a`) | Codex approved `d5ec5da` | The engine, its routes and the board: accepted at `353b558`, 38 of 38 checks, all local, with no agent session or model run ([evidence](../experiments/operation-acceptance/README.md), [#134](https://github.com/nightwindtilldawn/agent-connector/pull/134), merged `a44e4ac`). It separates credentials. It isn't operating-system containment, and an approval doesn't prove a person was there. With the real runner: not done, it waits for the runner's review |
 | R1 runner: execution, billing checks, rehearsal and scoring | Built, not merged | **Not approved.** Codex's last verdict requested changes; the fixes have had no verdict, because the provider's safety filter stopped that review | None yet |
 | Claiming and progress (design [#117](https://github.com/nightwindtilldawn/agent-connector/pull/117), implementation [#127](https://github.com/nightwindtilldawn/agent-connector/pull/127), migration 18) | Merged (`cfcbe19`) | Codex approved `8fb276d` | Accepted with Claude Code 2.1.346 and Codex 0.177.1 at `8fb276d` ([evidence](../experiments/claiming-acceptance/README.md)) |
 
-R1 itself hasn't run. It waits for the rest of the table, a genuine rehearsal on both harnesses, and the owner's approval of the final execution manifest. [#118](https://github.com/nightwindtilldawn/agent-connector/pull/118) and [#119](https://github.com/nightwindtilldawn/agent-connector/pull/119) are separate and don't hold it up. Stage 8B, Stage 8C and model-assisted retrieval stay deferred until R1's evidence.
+R1 itself hasn't run. All four of these gates are outstanding. Each is separate, and passing one passes no other:
+
+| Gate, in order | State on 12 December |
+|---|---|
+| Independent approval of the runner | Outstanding. The stopped review isn't retried or reworded. The owner is looking into OpenAI's access route for such reviews, and otherwise a qualified human reviewer. Passing tests don't replace it. |
+| Genuine rehearsal on both harnesses | Not authorized, not run |
+| The owner's approval of the execution manifest | Not prepared in final form. Merged code can check 7 of the preflight's 15 items, and those pass: the protocol's four, the case file and the two pinned builds. The six case packets and two snapshot decisions need the runner. |
+| The owner's authorization of the formal experiment | Not given |
+
+[#118](https://github.com/nightwindtilldawn/agent-connector/pull/118) and [#119](https://github.com/nightwindtilldawn/agent-connector/pull/119) are separate and don't hold it up. Stage 8B, Stage 8C and model-assisted retrieval stay deferred until R1's evidence.
 
 **Frozen acceptance pilot, 10 December.** The owner chose to run it through Agent Connector and approved autonomous implementation, review, rehearsal, execution and reporting. That approval comes with fixed terms:
 - the cases, questions, scoring criteria and thresholds stay unchanged;
