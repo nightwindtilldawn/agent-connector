@@ -31,10 +31,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     change. A call without a report is bound to its request id exactly as before.
   - Bounded: 8 KiB for a whole report, with limits on every text, counted in characters as a person reads them.
     Stored unchanged with its note or proposal (migration 22).
-  - A call whose arguments are nested more than 32 levels deep is refused and recorded like any other invalid
-    call, for every working-state write. No call the tools describe is deeper than 6.
-  - A stored report that isn't in the form this version writes is shown as no report: the card and the board still
-    load, and the owner can still decide the proposal.
+  - A call's request id is bound to its arguments however deeply they nest. Arguments nested thousands of levels
+    deep used to overflow before the call could be refused and recorded; now such a call gets the answer its
+    operation gives, recorded and charged like any other. Every call that worked before keeps its identity, so a
+    retry across the upgrade still replays.
+  - A stored report that no write of this version could have stored is shown as no report: the card and the board
+    still load, and the owner can still decide the proposal. A page newer than the running engine shows no
+    report and is otherwise unchanged.
   - When two acceptance criteria have the same text, the card names each by its position.
 - **Guidelines: the owner's advice to a project's agents, kept apart from policy** (Shared Working State, increment
   3, milestone 2 of [the approved design](docs/working-state-teams.md); implemented; independent review and runtime
