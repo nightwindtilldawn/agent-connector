@@ -22,7 +22,7 @@ The check runs a real engine from a clean checkout, on its own ports and data fo
 - **A provider-backed run.** Nothing was launched, so nothing here shows an approval gating a real agent task.
 - **A person at the app.** The app's side is a hidden Electron window that adds the app's bearer to its requests, as `app/main.mjs` does. It isn't the installed app's own window, and no person clicked.
 - **The clock set back and concurrent steps.** The unit tests cover these. The script sends one call at a time and can't change the system clock.
-- **The four-hour maximum in the engine's own arithmetic.** No registered request lasts longer than 75 minutes, so the engine never had to cut one down, and no unit test does that either. Storage did refuse a request a millisecond over four hours.
+- **The four-hour maximum in the engine's own arithmetic.** No registered request lasts longer than 75 minutes, so the engine never had to cut one down here. A unit test added after this run covers that. Storage did refuse a request a millisecond over four hours.
 - **Who a requester is.** The audit log records a requester as an unidentified holder of the hook key. It can't say which program asked.
 - **Refusals before the operations engine.** A wrong or missing hook key, agent key or owner's credential, and an unsupported action, are refused by the route, with no audit entry. The run checked their answers, not a log of them. A wrong or missing request secret does reach the operations engine, and is in the audit log.
 - **That an audit entry is written in the same transaction as its change.** The run compared the log with the answers afterwards. It didn't interrupt a write.
