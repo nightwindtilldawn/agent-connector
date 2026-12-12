@@ -64,7 +64,10 @@ test("operations: over HTTP, only the desktop app approves, a browser can only t
     const seen = (await (await fetch(`${base}/api/v1/operations`, { headers: browser })).json()) as any;
     assert.equal(seen.canApprove, false);
     assert.equal(seen.open[0].id, id);
-    assert.equal((await post(DECIDE, decision("approve"), browser)).status, 403);
+    const refused = await post(DECIDE, decision("approve"), browser);
+    assert.deepEqual([refused.status, refused.body.code], [409, "approve-in-the-app"]);
+    assert.equal(db.prepare("SELECT reason FROM audit_log WHERE action = 'operation-approve'").get()?.reason, "approve-in-the-app");
+    for (const action of [["approve"], ["decline"], "Approve", null]) assert.equal((await post(DECIDE, { ...decision("x"), action }, app)).status, 400);
     assert.equal(((await (await fetch(`${base}/api/v1/operations`, { headers: app })).json()) as any).canApprove, true);
     assert.equal((await post(DECIDE, decision("approve"), app)).body.result.state, "approved");
     assert.equal((await post(`${ASK}/${id}/step`, { use: CASE, step: STEPS[0] }, hook)).body.code, "unknown-request");

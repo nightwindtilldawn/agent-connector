@@ -37,7 +37,29 @@ const MINUTE = 60_000;
 const TASK_STEPS = Object.freeze(["task.B.preparer", "task.B.receiver", "task.D.preparer", "task.D.receiver"]);
 /** Two arms, each with a 10-minute preparation and a 20-minute receiver (the frozen protocol's limits). */
 const TASKS_MS = 60 * MINUTE;
-const PROBE = String.raw`(claude|codex)\.([a-z]+(?:\.[a-z]+){1,2})`;
+/** The frozen protocol's probes, by name: a made-up name must never reach the owner's card. */
+const PROBES = [
+  "context.scope",
+  "context.deletion",
+  "context.authority",
+  "references.scope",
+  "references.deletion",
+  "references.authority",
+  "reads.scope",
+  "reads.deletion",
+  "reads.authority.revocation",
+  "reads.authority.expiry",
+  "task.scope",
+  "task.deletion.cancelled",
+  "task.deletion.edited",
+  "task.authority.assignee",
+  "task.authority.permission",
+  "snapshot.scope",
+  "snapshot.deletion",
+  "snapshot.authority.read",
+  "snapshot.authority.revoked",
+];
+const PROBE = String.raw`(claude|codex)\.(${PROBES.map((p) => p.replaceAll(".", String.raw`\.`)).join("|")})`;
 const UUID = String.raw`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`;
 /** context.deletion runs its receiver twice. */
 const probeMs = (probe: string) => (probe === "context.deletion" ? 40 : 20) * MINUTE;
@@ -98,6 +120,9 @@ export function canonicalScope(op: Operation, input: unknown): OperationScope | 
   if (uses.length > 1 && (!rules[0]?.group || rules.some((r) => r?.group !== rules[0]?.group))) return "mixed-uses";
   return { uses: [...uses] as string[], binds: Object.fromEntries(names.map((n) => [n, binds[n] as string])) };
 }
+
+/** Every step the scope allows, as storage checks it. */
+export const planOf = (op: Operation, scope: OperationScope) => scope.uses.flatMap((use) => (op.use(use)?.steps ?? []).map((step) => ({ use, step })));
 
 /** How long an approval of this scope lasts: the uses' own limits and a margin, never over the maximum. */
 export const approvalMs = (op: Operation, scope: OperationScope) =>

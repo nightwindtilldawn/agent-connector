@@ -452,14 +452,12 @@ export function startServer({
           if (path === "/api/v1/operations" && method === "GET") return json(res, 200, operations.board(checked.via === "app"));
           if (path === "/api/v1/operations/decisions" && method === "POST") {
             const body = (await readBody(req)) ?? {};
-            if (!["approve", "decline", "revoke"].includes(String(body.action))) return json(res, 400, { error: "Unsupported action." });
-            if (body.action === "approve" && checked.via !== "app")
-              return json(res, 403, { error: "Approve this in the Agent Connector app. A browser can only decline or revoke." });
+            const { action } = body;
+            if (action !== "approve" && action !== "decline" && action !== "revoke") return json(res, 400, { error: "Unsupported action." });
+            const shown = { request: body.request, operation: body.operation, digest: body.digest };
             try {
-              const result =
-                body.action === "revoke"
-                  ? operations.revoke(body.request)
-                  : operations.decideRequest({ request: body.request, operation: body.operation, digest: body.digest }, body.action === "approve");
+              if (action === "approve" && checked.via !== "app") operations.refuseApproval(shown);
+              const result = action === "revoke" ? operations.revoke(shown) : operations.decideRequest(shown, action === "approve");
               notify();
               return json(res, 200, { ok: true, result });
             } catch (error) {

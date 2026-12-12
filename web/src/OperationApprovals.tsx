@@ -73,6 +73,9 @@ function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApp
         <strong>{r.title}</strong>
         <span className="muted">{STATES[r.state]}</span>
       </div>
+      <div className="board-meta">
+        Request <code>{r.id.slice(0, 8)}</code> · asked {timeAgo(r.createdAt)}
+      </div>
       <p className="board-objective">{r.summary}</p>
       <ul>
         {r.uses.map((u) => (
@@ -88,16 +91,19 @@ function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApp
       <details>
         <summary>Exact scope</summary>
         <dl className="board-scope">
-          {[...r.uses.map((u) => ({ name: u.name, label: "Use", value: u.name })), ...r.binds, { name: "digest", label: "Scope digest", value: r.digest }].map(
-            (b) => (
-              <div key={b.name}>
-                <dt>{b.label}</dt>
-                <dd>
-                  <code>{b.value}</code>
-                </dd>
-              </div>
-            ),
-          )}
+          {[
+            { name: "id", label: "Request", value: r.id },
+            ...r.uses.map((u) => ({ name: u.name, label: "Use", value: u.name })),
+            ...r.binds,
+            { name: "digest", label: "Scope digest", value: r.digest },
+          ].map((b) => (
+            <div key={b.name}>
+              <dt>{b.label}</dt>
+              <dd>
+                <code>{b.value}</code>
+              </dd>
+            </div>
+          ))}
         </dl>
         <p className="board-meta muted">The program that asked reported the revision and digests. Compare them with the plan you were given.</p>
       </details>
@@ -119,6 +125,7 @@ function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApp
           </button>
         )}
       </div>
+      {pending && canApprove && <div className="board-meta muted">Approve only a request you expect: its number must match the one the program printed.</div>}
       {pending && !canApprove && <div className="board-meta muted">To approve this, open the planning board in the Agent Connector app.</div>}
     </article>
   );

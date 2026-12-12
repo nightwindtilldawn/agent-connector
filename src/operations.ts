@@ -9,7 +9,7 @@ import type { Db } from "./db.ts";
 import type { OperationRequestView, OperationsView, OperationState } from "./api-types.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { Principal } from "./messaging/principal.ts";
-import { approvalMs, canonicalScope, operationOf, type OperationScope } from "./operation-registry.ts";
+import { approvalMs, canonicalScope, operationOf, planOf, type OperationScope } from "./operation-registry.ts";
 
 export const REQUEST_MS = 30 * 60_000;
 const REQUESTS_PER_HOUR = 20;
@@ -35,6 +35,7 @@ interface Row {
   operation: string;
   scope: string;
   digest: string;
+  approval_ms: number;
   secret_hash: string;
   state: OperationState;
   created_at: number;
@@ -42,6 +43,13 @@ interface Row {
   decided_at: number | null;
   valid_until: number | null;
   ended_at: number | null;
+}
+
+/** What a decision names: exactly what the board showed. */
+export interface Shown {
+  request: unknown;
+  operation: unknown;
+  digest: unknown;
 }
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -80,9 +88,12 @@ export class Operations {
       const id = randomUUID();
       this.db
         .prepare(
-          "INSERT INTO operation_requests (id, operation, scope, digest, secret_hash, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+          "INSERT INTO operation_requests (id, operation, scope, digest, plan, approval_ms, secret_hash, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
         )
-        .run(id, operation as string, JSON.stringify(scope), scopeDigest(operation as string, scope), secretHash, now, now + REQUEST_MS);
+        .run(
+          ...([id, operation as string, JSON.stringify(scope), scopeDigest(operation as string, scope), JSON.stringify(planOf(op, scope))] as const),
+          ...([approvalMs(op, scope), secretHash, now, now + REQUEST_MS] as const),
+        );
       return this.row(id) as Row;
     });
   }
@@ -91,8 +102,8 @@ export class Operations {
   own(id: unknown, secret: unknown): OperationRequestView {
     this.settle();
     const row = this.authenticated(id, secret);
-    if (!row) throw new OperationError("unknown-request");
-    return this.view(row);
+    // Only a refusal is recorded: the requester looks every few seconds.
+    return row ? this.view(row) : this.refuse(REQUESTER, "operation-view", id, "unknown-request");
   }
 
   /**
@@ -132,7 +143,7 @@ export class Operations {
   // ---- the owner ----
 
   /** Approves or declines exactly what the board showed: the request, its operation and its scope's digest. */
-  decideRequest(input: { request: unknown; operation: unknown; digest: unknown }, approve: boolean): OperationRequestView {
+  decideRequest(input: Shown, approve: boolean): OperationRequestView {
     return this.decide(OWNER, approve ? "operation-approve" : "operation-decline", input.request, (now) => {
       const row = this.row(input.request);
       if (!row) return "unknown-request";
@@ -145,16 +156,23 @@ export class Operations {
       if (!op || !scope || typeof scope === "string" || scopeDigest(row.operation, scope) !== row.digest) return "scope-no-longer-allowed";
       const refused = this.usesRefusal(row.operation, scope);
       if (refused) return refused;
-      return this.move(row, "approved", now, now + approvalMs(op, scope));
+      if (approvalMs(op, scope) !== row.approval_ms || JSON.stringify(planOf(op, scope)) !== this.plan(row.id)) return "scope-no-longer-allowed";
+      return this.move(row, "approved", now, now + row.approval_ms);
     });
   }
 
-  revoke(id: unknown): OperationRequestView {
-    return this.decide(OWNER, "operation-revoke", id, (now) => {
-      const row = this.row(id);
+  revoke(input: Shown): OperationRequestView {
+    return this.decide(OWNER, "operation-revoke", input.request, (now) => {
+      const row = this.row(input.request);
       if (!row) return "unknown-request";
+      if (input.operation !== row.operation || input.digest !== row.digest) return "scope-changed";
       return row.state === "approved" ? this.move(row, "revoked", now) : `request-${row.state}`;
     });
+  }
+
+  /** A browser's attempt to approve, which only the desktop app may do: refused and recorded. */
+  refuseApproval(input: Shown): never {
+    return this.refuse(OWNER, "operation-approve", input.request, "approve-in-the-app");
   }
 
   /** What the board shows: the open requests, then the latest closed ones. */
@@ -200,16 +218,31 @@ export class Operations {
     return this.row(row.id) as Row;
   }
 
-  /** Nothing is decided at a time earlier than the last thing recorded: a clock set back can't reopen a window. */
-  private now(): number {
+  private plan(id: string): string {
+    return String(this.db.prepare("SELECT plan FROM operation_requests WHERE id = ?").get(id)?.plan);
+  }
+
+  /** Records a refusal on its own, and throws it. A refusal names only a request that exists, never a made-up id. */
+  private refuse(actor: Principal, action: string, id: unknown, code: string): never {
+    this.audit.record(actor, action, this.row(id)?.id ?? null, "refused", code, this.clock());
+    throw new OperationError(code);
+  }
+
+  /**
+   * The time, or null when it is earlier than anything these records hold, refusals included: a clock set back can't
+   * reopen a window. If the clock was once far ahead, operations stay refused until it catches up.
+   */
+  private now(): number | null {
     const now = this.clock();
     const last = this.db
       .prepare(
-        "SELECT max(coalesce((SELECT max(max(created_at, coalesce(decided_at, 0), coalesce(ended_at, 0))) FROM operation_requests), 0), coalesce((SELECT max(at) FROM operation_steps), 0)) AS at",
+        `SELECT max(
+          coalesce((SELECT max(max(created_at, coalesce(decided_at, 0), coalesce(ended_at, 0))) FROM operation_requests), 0),
+          coalesce((SELECT max(at) FROM operation_steps), 0),
+          coalesce((SELECT max(at) FROM audit_log WHERE action LIKE 'operation-%'), 0)) AS at`,
       )
       .get();
-    if (!Number.isSafeInteger(now) || now < Number(last?.at)) throw new OperationError("clock-went-back");
-    return now;
+    return Number.isSafeInteger(now) && now >= Number(last?.at) ? now : null;
   }
 
   private expire(now: number) {
@@ -235,16 +268,25 @@ export class Operations {
   }
 
   private settle() {
-    this.transaction(() => this.expire(this.now()));
+    const ok = this.transaction(() => {
+      const now = this.now();
+      if (now !== null) this.expire(now);
+      return now !== null;
+    });
+    if (!ok) this.refuse(ENGINE, "operation-view", null, "clock-went-back");
   }
 
   /** One decision: settle, decide, record. `run` returns the request as it now is, or why it refuses. */
   private decide(actor: Principal, action: string, id: unknown, run: (now: number) => Row | string): OperationRequestView {
     const result = this.transaction(() => {
       const now = this.now();
+      if (now === null) {
+        this.audit.record(actor, action, this.row(id)?.id ?? null, "refused", "clock-went-back", this.clock());
+        return "clock-went-back";
+      }
       this.expire(now);
       const done = run(now);
-      // An id the caller made up isn't kept: a refusal names only a request that exists.
+      // A refusal names only a request that exists, never an id the caller made up.
       const subject = typeof done === "string" ? (this.row(id)?.id ?? null) : done.id;
       this.audit.record(actor, action, subject, typeof done === "string" ? "refused" : "done", typeof done === "string" ? done : null, now);
       return typeof done === "string" ? done : this.view(done);
@@ -271,7 +313,7 @@ export class Operations {
       state: row.state,
       uses: scope.uses.map((name) => ({ name, label: op?.use(name)?.label ?? name })),
       binds: Object.entries(scope.binds).map(([name, value]) => ({ name, label: op?.binds[name]?.label ?? name, value })),
-      approvalMs: op ? approvalMs(op, scope) : 0,
+      approvalMs: row.approval_ms,
       createdAt: row.created_at,
       expiresAt: row.expires_at,
       decidedAt: row.decided_at,

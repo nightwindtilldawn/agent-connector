@@ -27,7 +27,8 @@ and one set of rules.
 
 1. The requester sends an operation, its scope, and the SHA-256 of a random secret that only its own process holds.
 2. The engine checks the scope against its registry, stores the request as `pending`, and shows it on the board.
-3. The board shows what the engine derived from the scope: each use by name, the revision, the digests, how long the
+3. The board shows the request's number, which the requester also prints, so the owner can tell their request from another
+   for the same thing. It also shows what the engine derived from the scope: each use by name, the revision, the digests, how long the
    approval lasts, and that only included usage may be spent. Nothing in it is the requester's own wording.
 4. The owner approves or declines. The board sends back the request's id, operation and the digest of the scope it
    showed, and the engine refuses a decision that doesn't match all three.
@@ -48,11 +49,13 @@ and one set of rules.
    never permit a second launch.
 5. **An approval that isn't used expires.** A request waits 30 minutes for a decision. An approval lasts as long as its
    registry entry says, and at most 4 hours. Neither can be extended.
-6. **The clock can't help.** A time earlier than the last recorded event is refused.
+6. **The clock can't help.** A time earlier than anything recorded, a refusal included, is refused. If the clock was once
+   far ahead, operations stay refused until it catches up.
 7. **One request at a time** per operation, pending or approved.
 8. **A rerun needs its first attempt.** A case's second attempt can be asked for only once the first is in the ledger. The
    runner also checks that the first ended in an infrastructure fault, as the protocol requires.
 9. **Everything is recorded**: each request, decision, step, ending and refusal, in the same transaction as the change.
+   Requests and steps are kept for good. The audit log keeps refusals as long as it keeps everything else.
 
 Rules 2 to 5 and 7 are also storage constraints (migration 19), as they are for claims: no code path can skip them.
 If the engine can't be reached or answers unexpectedly, nothing starts.

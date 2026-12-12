@@ -18,6 +18,7 @@ const CASE = "case-attempt.case-2.attempt-1";
 const RERUN = "case-attempt.case-2.attempt-2";
 const PROBE = "probe.claude.reads.scope";
 const STEPS = ["task.B.preparer", "task.B.receiver", "task.D.preparer", "task.D.receiver"];
+const shown = (r: { id: string; operation: string; digest: string }) => ({ request: r.id, operation: r.operation, digest: r.digest });
 const refuses = (code: string, run: () => unknown) => assert.throws(run, (e) => e instanceof OperationError && e.code === code, code);
 
 function setup() {
@@ -71,6 +72,10 @@ test("operations: a request is asked, approved for exactly what was shown, and e
   refuses("step-already-recorded", () => t.ops.step(r.id, secret, CASE, STEPS[0]));
   refuses("unknown-step", () => t.ops.step(r.id, secret, CASE, "probe-run"));
   refuses("use-not-approved", () => t.ops.step(r.id, secret, "case-attempt.case-3.attempt-1", STEPS[0]));
+  const views = t.audit().length;
+  refuses("unknown-request", () => t.ops.own(r.id, hex(32)));
+  assert.equal(t.audit().length, views + 1, "a wrong secret is recorded");
+  refuses("scope-changed", () => t.ops.revoke({ ...shown(r), digest: hex(32) }));
   for (const bad of [hex(32), undefined, "", r.digest]) refuses("unknown-request", () => t.ops.step(r.id, bad, CASE, STEPS[0]));
   assert.deepEqual(
     t.ops.own(r.id, secret).steps.map((s) => s.step),
@@ -78,7 +83,7 @@ test("operations: a request is asked, approved for exactly what was shown, and e
   );
   assert.equal(t.ops.end(r.id, secret).state, "ended");
   refuses("request-ended", () => t.ops.step(r.id, secret, CASE, STEPS[0]));
-  refuses("request-ended", () => t.ops.revoke(r.id));
+  refuses("request-ended", () => t.ops.revoke(shown(r)));
   // A use is spent under any later request, revision or bundle.
   refuses("use-already-spent", () => t.ask([CASE], "r1-execution", { ...binds, revision: hex(20), bundle: hex(32) }));
   t.done();
@@ -100,6 +105,8 @@ test("operations: the registry decides what can be asked, and the requester can'
     ["scope-uses", "r1-execution", { uses: [PROBE, "probe.claude.reads.deletion"], binds }, h], // one, until the owner agrees to more
     ["unknown-use", "r1-execution", { uses: ["case-attempt.case-7.attempt-1"], binds }, h],
     ["unknown-use", "r1-execution", { uses: ["case-attempt.case-1.attempt-3"], binds }, h],
+    ["unknown-use", "r1-execution", { uses: ["probe.codex.owner.approved"], binds }, h],
+    ["unknown-use", "r1-execution", { uses: ["probe.codex.reads_scope"], binds }, h],
     ["unknown-use", "r1-execution", { uses: [`${CASE}\n`], binds }, h],
     ["unknown-use", "r1-execution", { uses: [`rehearsal.tasks.claude.${randomUUID()}`], binds }, h],
     ["unknown-use", "r1-rehearsal", { uses: [CASE], binds: { revision: binds.revision, cases: hex(32) } }, h],
@@ -130,12 +137,26 @@ test("operations: expiry, revocation and a clock set back all end an approval fo
   refuses("request-expired", () => t.approve(short.r));
   // It wasn't used, so it can be asked for again. Revocation stops it at once.
   const again = t.approved([PROBE]);
-  t.ops.revoke(again.r.id);
+  t.ops.revoke(shown(again.r));
   refuses("request-revoked", () => t.ops.step(again.r.id, again.secret, PROBE, "probe-run"));
   refuses("request-revoked", () => t.approve(again.r));
   const last = t.approved([PROBE]);
+  // Any recorded time counts, a refusal's too, and a refusal for the clock is itself recorded.
+  t.advance(5 * MINUTE);
+  refuses("unknown-step", () => t.ops.step(last.r.id, last.secret, PROBE, "x"));
   t.advance(-1);
   refuses("clock-went-back", () => t.ops.step(last.r.id, last.secret, PROBE, "probe-run"));
+  refuses("clock-went-back", () => t.ops.own(last.r.id, last.secret));
+  assert.deepEqual(
+    t
+      .audit()
+      .slice(-2)
+      .map((a) => [a.action, a.reason]),
+    [
+      ["operation-step", "clock-went-back"],
+      ["operation-view", "clock-went-back"],
+    ],
+  );
   t.advance(1);
   t.ops.step(last.r.id, last.secret, PROBE, "probe-run");
   t.done();
@@ -185,15 +206,37 @@ test("operations: storage refuses what no code path may do", () => {
     `INSERT OR REPLACE INTO operation_steps (rowid, operation, use, step, request, at) SELECT rowid, operation, use, 'task.B.receiver', request, at FROM operation_steps`,
     /once/,
   );
-  // A request can't arrive approved, replace another, or outlast the maximum.
-  const row = (id: string, state: string, more = "") =>
-    `INSERT OR REPLACE INTO operation_requests (id, operation, scope, digest, secret_hash, state, created_at, expires_at${more && ", decided_at, valid_until"}) VALUES ('${id}', 'r1-rehearsal', '{}', 'd', 's', '${state}', 1, 2${more})`;
-  no(row("new", "approved", ", 1, 2"), /undecided/);
-  no(row(r.id, "pending"), /undecided/);
-  t.db.exec(row("new", "pending"));
-  no(row("other", "pending"), /kept|UNIQUE/);
-  no(`UPDATE operation_requests SET state = 'approved', decided_at = 1, valid_until = 14400002 WHERE id = 'new'`, /CHECK/);
-  t.ops.revoke(r.id);
+  no(`UPDATE operation_requests SET id = NULL, state = 'ended', ended_at = 1000000000`, /asked for|NOT NULL/);
+  no(`UPDATE operation_requests SET state = NULL`, /closed|NOT NULL/);
+  // A request can't arrive approved, replace another, or be approved outside its window or for another length.
+  const row = (id: string, state = "pending", plan = '[{"use":"u","step":"probe-run"}]') =>
+    `INSERT OR REPLACE INTO operation_requests (id, operation, scope, digest, plan, approval_ms, secret_hash, state, created_at, expires_at) VALUES (${id}, 'r1-rehearsal', '{}', 'd', '${plan}', 1000, '${"0".repeat(64)}', '${state}', 10, 20)`;
+  no(row("'new'", "approved"), /undecided/);
+  no(row(`'${r.id}'`), /undecided/);
+  no(row("NULL"), /NOT NULL/);
+  no(row("'new'", "pending", "[]"), /CHECK/);
+  t.db.exec(row("'new'"));
+  no(row("'other'"), /kept|UNIQUE/);
+  const approve = (decided: string, until: string) =>
+    `UPDATE operation_requests SET state = 'approved', decided_at = ${decided}, valid_until = ${until} WHERE id = 'new'`;
+  for (const [decided, until] of [
+    ["20", "1020"],
+    ["9", "1009"],
+    ["15", "1016"],
+    ["15", "1014"],
+    ["15", "NULL"],
+    ["NULL", "1015"],
+    ["NULL", "NULL"],
+    ["15.5", "1015.5"],
+  ])
+    no(approve(decided, until), /CHECK/);
+  t.db.exec(approve("15", "1015"));
+  const rehearse = (use: string, s: string, at: number) =>
+    `INSERT INTO operation_steps (operation, use, step, request, at) VALUES ('r1-rehearsal', '${use}', '${s}', 'new', ${at})`;
+  no(rehearse("u", "task.B.receiver", 16), /live approval/);
+  no(rehearse("v", "probe-run", 16), /live approval/);
+  t.db.exec(rehearse("u", "probe-run", 16));
+  t.ops.revoke(shown(r));
   no(step(CASE, STEPS[1], r.id, 1_000_000_000), /live approval/);
   no(`UPDATE operation_requests SET state = 'approved' WHERE id = '${r.id}'`, /closed/);
   t.done();

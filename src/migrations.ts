@@ -567,38 +567,51 @@ export const MIGRATIONS: Migration[] = [
     version: 19,
     description: "The owner's authorization of operations: requests and the steps recorded under them (src/operations.ts)",
     up(db) {
-      // Storage enforces what no code path may skip (docs/operation-authorization.md): a request starts undecided; only
-      // the listed changes of state exist and a closed request stays closed; what was asked for, and an approval's end,
-      // never change; one request per operation is open; a step is added only under a live approval that names its use;
-      // each step exists once, ever, and a use belongs to the request that began it; nothing is deleted.
+      // Storage enforces what no code path may skip (docs/operation-authorization.md). A request arrives undecided, with
+      // its plan (every use and step it names) and its approval's length; those, and all it asked for, never change. An
+      // approval is given while the request waits, and ends exactly that length later. Only the listed changes of state
+      // exist, and a closed request stays closed. One request per operation is open. A step is added only under a live
+      // approval whose plan names it; each step exists once, ever; a use belongs to the request that began it. Nothing is
+      // deleted. Comparisons are NULL-safe, because a CHECK or a trigger's condition that is NULL doesn't refuse.
       db.exec(`
         CREATE TABLE operation_requests (
-          id TEXT PRIMARY KEY, operation TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL, secret_hash TEXT NOT NULL,
+          id TEXT NOT NULL PRIMARY KEY, operation TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT NOT NULL,
+          plan TEXT NOT NULL CHECK (json_type(plan) = 'array' AND json_array_length(plan) > 0),
+          approval_ms INTEGER NOT NULL CHECK (typeof(approval_ms) = 'integer' AND approval_ms BETWEEN 1 AND 14400000),
+          secret_hash TEXT NOT NULL CHECK (length(secret_hash) = 64),
           state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'declined', 'withdrawn', 'ended', 'revoked', 'expired')),
-          created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, decided_at INTEGER, valid_until INTEGER, ended_at INTEGER,
-          CHECK (state <> 'approved' OR (valid_until > decided_at AND valid_until <= decided_at + 14400000))
+          created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+          expires_at INTEGER NOT NULL CHECK (typeof(expires_at) = 'integer' AND expires_at > created_at),
+          decided_at INTEGER, valid_until INTEGER, ended_at INTEGER,
+          CHECK ((state = 'pending') = (decided_at IS NULL)),
+          CHECK ((state IN ('pending', 'approved')) = (ended_at IS NULL)),
+          CHECK (decided_at IS NULL OR (typeof(decided_at) = 'integer' AND decided_at >= created_at)),
+          CHECK (ended_at IS NULL OR (typeof(ended_at) = 'integer' AND ended_at >= decided_at)),
+          CHECK (state NOT IN ('approved', 'ended', 'revoked') OR valid_until IS NOT NULL),
+          CHECK (valid_until IS NULL OR (decided_at < expires_at AND valid_until = decided_at + approval_ms))
         );
         CREATE UNIQUE INDEX operation_requests_one_open ON operation_requests(operation) WHERE state IN ('pending', 'approved');
         CREATE INDEX operation_requests_recent ON operation_requests(created_at);
         CREATE TABLE operation_steps (
-          operation TEXT NOT NULL, use TEXT NOT NULL, step TEXT NOT NULL, request TEXT NOT NULL, at INTEGER NOT NULL,
+          operation TEXT NOT NULL, use TEXT NOT NULL, step TEXT NOT NULL, request TEXT NOT NULL,
+          at INTEGER NOT NULL CHECK (typeof(at) = 'integer'),
           UNIQUE (operation, use, step)
         );
         CREATE INDEX operation_steps_request ON operation_steps(request);
 
         CREATE TRIGGER operation_requests_new BEFORE INSERT ON operation_requests
-          WHEN NEW.state <> 'pending' OR NEW.decided_at IS NOT NULL OR NEW.valid_until IS NOT NULL OR NEW.ended_at IS NOT NULL
-            OR EXISTS (SELECT 1 FROM operation_requests WHERE id = NEW.id)
+          WHEN NEW.state IS NOT 'pending' OR EXISTS (SELECT 1 FROM operation_requests WHERE id = NEW.id OR rowid = NEW.rowid)
           BEGIN SELECT RAISE(ABORT, 'A new operation request is undecided.'); END;
         CREATE TRIGGER operation_requests_moves BEFORE UPDATE ON operation_requests
-          WHEN NOT ((OLD.state = 'pending' AND NEW.state IN ('approved', 'declined', 'withdrawn', 'expired'))
-            OR (OLD.state = 'approved' AND NEW.state IN ('ended', 'revoked', 'expired')))
+          WHEN NOT ((OLD.state = 'pending' AND NEW.state IS NOT NULL AND NEW.state IN ('approved', 'declined', 'withdrawn', 'expired'))
+            OR (OLD.state = 'approved' AND NEW.state IS NOT NULL AND NEW.state IN ('ended', 'revoked', 'expired')))
           BEGIN SELECT RAISE(ABORT, 'A closed operation request stays closed.'); END;
         CREATE TRIGGER operation_requests_fixed BEFORE UPDATE ON operation_requests
-          WHEN NEW.id <> OLD.id OR NEW.operation <> OLD.operation OR NEW.scope <> OLD.scope OR NEW.digest <> OLD.digest
-            OR NEW.secret_hash <> OLD.secret_hash OR NEW.created_at <> OLD.created_at OR NEW.expires_at <> OLD.expires_at
+          WHEN NEW.rowid IS NOT OLD.rowid OR NEW.id IS NOT OLD.id OR NEW.operation IS NOT OLD.operation OR NEW.scope IS NOT OLD.scope
+            OR NEW.digest IS NOT OLD.digest OR NEW.plan IS NOT OLD.plan OR NEW.approval_ms IS NOT OLD.approval_ms
+            OR NEW.secret_hash IS NOT OLD.secret_hash OR NEW.created_at IS NOT OLD.created_at OR NEW.expires_at IS NOT OLD.expires_at
             OR (OLD.state = 'approved' AND (NEW.valid_until IS NOT OLD.valid_until OR NEW.decided_at IS NOT OLD.decided_at))
-            OR (NEW.state <> 'approved' AND OLD.state = 'pending' AND NEW.valid_until IS NOT NULL)
+            OR (OLD.state = 'pending' AND NEW.state <> 'approved' AND NEW.valid_until IS NOT NULL)
           BEGIN SELECT RAISE(ABORT, 'What an operation request asked for never changes.'); END;
         CREATE TRIGGER operation_requests_kept BEFORE DELETE ON operation_requests
           BEGIN SELECT RAISE(ABORT, 'Operation requests are kept.'); END;
@@ -606,8 +619,8 @@ export const MIGRATIONS: Migration[] = [
           WHEN NOT EXISTS (
             SELECT 1 FROM operation_requests r WHERE r.id = NEW.request AND r.operation = NEW.operation AND r.state = 'approved'
               AND NEW.at >= r.decided_at AND NEW.at < r.valid_until
-              AND EXISTS (SELECT 1 FROM json_each(r.scope, '$.uses') WHERE value = NEW.use))
-          BEGIN SELECT RAISE(ABORT, 'A step needs a live approval that names its use.'); END;
+              AND EXISTS (SELECT 1 FROM json_each(r.plan) WHERE json_extract(value, '$.use') = NEW.use AND json_extract(value, '$.step') = NEW.step))
+          BEGIN SELECT RAISE(ABORT, 'A step needs a live approval that names it.'); END;
         CREATE TRIGGER operation_steps_once BEFORE INSERT ON operation_steps
           WHEN EXISTS (SELECT 1 FROM operation_steps WHERE rowid = NEW.rowid
             OR (operation = NEW.operation AND use = NEW.use AND (step = NEW.step OR request <> NEW.request)))
