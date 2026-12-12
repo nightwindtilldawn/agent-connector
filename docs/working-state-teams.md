@@ -3,7 +3,7 @@
 **Status: proposal, 12 December 2026. Nothing here is built. It needs the owner's decisions (marked **Owner decision**) before any implementation.** It builds on [task records and the planning board](working-state.md) and [claiming and progress](working-state-claiming.md), and moves toward [Stage 9, AI Coop](roadmap.md#stage-9-ai-coop).
 
 - **Independent of other work.** It needs nothing from Stage 8B, Dreaming, model-assisted retrieval or Experiment R1, and changes none of them.
-- **Review.** A fresh Codex reviewer requested changes on `3b46993`, with ten blocking findings about authorization, reservations, grant lifecycle, review independence and storage. This version answers each. Implementation, independent review of the code and runtime acceptance will be reported separately for each milestone, as for increment 2.
+- **Review.** Two fresh Codex reviewers requested changes: ten blocking findings on `3b46993`, then three on `cc433b3` (the ids a caller must name, an offer's life across owner edits, and how far a reviewer's identity is trusted). This version answers each. Implementation, independent review of the code and runtime acceptance will be reported separately for each milestone, as for increment 2.
 
 ## What already exists, and is reused
 
@@ -45,16 +45,20 @@ No new store, scheduler or orchestration layer is added. Every new write goes th
   | `leader` | `offer`: offer a Ready task to a session (section 4) |
   | `reviewer` | `review`: review a completion proposal (section 7) |
 
-- **Designations follow the session.** A new chat is a new session and holds none until the owner designates it. **Owner decision D3:** seats that outlive a session are left for later.
-- **Using a designation** needs, inside the write's transaction: tool authority now; the session's access and its integration's and its own non-revocation; engine placement in the designation's project, read once for the decision; the project not Off; and that exact designation still live. A write is bound to the designation id found then, and records it.
-- **Identity.** A leader's actions need corroborated identity at each write, because an offer affects other sessions. **Owner decision D8:** whether a session at routing level may be a reviewer. Today that decides whether a Codex session can review at all, since Codex's identity is established at routing level. Recommended: yes, because a review only advises the owner (section 7), and its card shows the trust observed.
+- **A designation belongs to one session.** A new chat is a new session and holds none until the owner designates it. **Owner decision D3:** seats that pass from one session to the next are left for later.
+- **The caller names the designation it is acting under.** Every designated call carries the designation id the caller saw in `list_tasks`. The engine never looks up "the caller's current designation": a call made under one designation can't run under its replacement. A stale id is refused, and the caller reads `list_tasks` again.
+- **Using a designation** needs, inside the write's transaction: tool authority now; the session's access and its integration's and its own non-revocation; engine placement in the designation's project, read once for the decision; the project not Off; and the named designation live, the caller's own, and granting that action. The write records the id.
+- **Identity.** A leader's actions need corroborated identity at each write, because an offer affects other sessions. A reviewer's identity is two separate questions, D8a and D8b (section 7).
 - **A designation ends** when:
   - the owner removes it;
   - the session or its integration is revoked, in the revocation's own statement, as claims end;
   - the project is turned Off, in the same transaction as the setting, as owner-approved claims end;
   - the owner designates another leader for the project: the earlier leader's designation ends in that transaction.
 - **Ended is final.** A storage trigger refuses any change to an ended designation. The owner designates again, which is a new id, so nothing addressed to the old one can be used under the new.
-- **A session that stops or moves** keeps its designation but can't use it: every use needs a live, placed, authenticated call. The board shows when each designated session was last seen.
+- **What doesn't end one.** The engine can't tell a session that is closed for now from one that is gone for good, so neither ends a designation:
+  - a session with no turn running, or whose app is closed, keeps it, and can use it again when that same session next calls;
+  - a session placed in another project keeps it but can't use it there, and can again if it returns;
+  - a session that never comes back holds an unused designation until the owner removes it. The board shows when each designated session was last seen.
 
 ## 3. Leaders
 
@@ -67,21 +71,26 @@ No new store, scheduler or orchestration layer is added. Every new write goes th
 
 Today `assignee` is the owner's description and gives no one anything. That stays. This adds a structured **offer**.
 
-- **An offer** names one Ready task, one session and the task's revision. It carries no text. It is made by the owner on the board, or by the leader with `assign_task`.
+- **An offer** names one Ready task, one session and the task's revision. It has its own id and carries no text. It is made by the owner on the board, or by the leader with `assign_task`.
+- **Valid for one revision.** Any owner edit of the task ends its pending offer, in the edit's transaction. So a pending offer always names the task's current revision, and the owner or leader offers again after an edit.
 - **An offer authorizes nothing.** It is never an approval. Under Ask, every claim still gets its own card, whoever made the offer. Under Allow, a claim still needs corroborated identity, or it asks. **Owner decision D4b:** letting the owner's own offer stand as approval for that one claim is not proposed. It would be a new kind of authorization and needs its own design.
 - **An offer reserves the task. Owner decision D4a.** While an offer is pending:
   - a claim on that task can be created only for the offer's session;
   - a task has at most one pending offer, enforced by a partial unique index. A second offer is refused; the owner can withdraw any offer first.
 - **One predicate, both paths.** The reservation is checked where a claim is created, in the same `BEGIN IMMEDIATE` transaction that counts caps and allocates the slot. That one place serves both an Allow claim and the owner's approval of a card.
 - **Cards that were already pending.** A pending request reserves nothing (rule 5 of increment 2), and an offer doesn't close it. If the owner approves it while another session's offer is pending, the card closes as stale with the reason `reserved`, and no claim is created.
-- **Accepting.** The session calls `claim_task`. Every check increment 2 makes still runs. When the claim is created, the exact offer is consumed in the same transaction, and the claim records it.
-  - Under Ask, the call produces a card. The offer stays pending until its own expiry. If the owner approves in time, the claim is created and the offer consumed together. If the offer has expired, the approval is decided as for any card.
+- **Accepting names the offer.** The session calls `claim_task` with the offer's id. Every check increment 2 makes still runs, and the named offer must be pending and made to the caller. When the claim is created, that offer ends as `accepted` in the same transaction, and the claim records it.
+  - Under Ask, the call produces a card bound to that offer id. The owner's approval creates the claim and accepts the offer together.
+  - **If the named offer ends first,** for any reason, the card closes as stale with the reason `offer-ended`, in the same transaction. A later offer, even to the same session for the same task, is never accepted by an earlier request.
+- **Claiming without naming it.** A session may still claim a task offered to it the ordinary way, or hold a card from before the offer. The reservation allows it, since it is the offered session. When that claim is created, the pending offer ends as `ended` with the reason `claimed`. It is not recorded as accepted.
+- **Declining and withdrawing name the offer too.** `release_task` and `assign_task` take the exact offer id.
 - **An offer's expiry is fixed when it is made** (24 hours by default). No request, card or retry extends it. What is due is settled first, as in increment 2.
 - **An offer ends** as `accepted`, `declined` (the session, with `release_task`), `withdrawn` (its maker or the owner), `expired`, or `ended`. `ended` covers, each in the same transaction as its cause:
   - the offered session or its integration being revoked;
   - the maker's designation ending;
   - the project turned Off, or its setting for who may offer changed to `owner`, which ends offers a leader made;
-  - an owner edit that would end a claim: cancel, a project change, a new unmet dependency, or a direct `done`.
+  - any owner edit of the task;
+  - a claim on the task created without naming it.
 
   Every end state is final, enforced in storage.
 - **Who may offer** is a project setting: `owner` (the default) or `leader`. Under Off, no offer can be made.
@@ -115,7 +124,8 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 
 ## 7. Peer review
 
-- **A review advises the owner.** It is a verdict on one completion proposal, `approved` or `changes-requested`, with findings (`review/1`). Each finding is blocking or not, may name a criterion by position, and has text. A review closes nothing and completes nothing.
+- **A review advises the owner.** It is a verdict on one completion proposal, `approved` or `changes-requested`, with findings (`review/1`). A review closes nothing and completes nothing.
+- **Findings are bounded and checked.** Up to 20, each blocking or not, with up to 500 characters of text, and 8 KiB for a whole review. A finding may name a criterion by its position in the proposal's revision, which must exist. `approved` with a blocking finding is refused.
 - **What "independent" means here: session-level separation.** The engine can show that the reviewer is a different session from every session that held the task. It can't show who contributed outside a claim, or that two sessions don't share context: a fork is a separate session. The design claims no more than that.
 - **Who may review.** A session with a live `reviewer` designation in the task's project that:
   - is a different session from every session that has ever held a claim on that task;
@@ -123,14 +133,18 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
   - where the project's setting asks for it, runs under a different integration than every holder. This is a stricter separation the owner may want, not proof of independent authorship.
 
   **Owner decision D5:** whether the session that made the offer may review. Recommended: yes, since offering a task is not doing it.
-- **Taking a review** is one transaction. It checks the proposal is pending, its claim live and the task at the proposal's revision; the designation and eligibility above; and that the proposal has no other active review, enforced by a partial unique index. It creates the review with its own id and a lapse time (24 hours by default).
-- **Giving a verdict** names that review id. One transaction checks again: the review active, held by the caller and not past its lapse; the proposal still pending; the claim live; the revision unchanged; the designation live; eligibility. Then the verdict is recorded and is final.
+- **Taking a review** names the caller's designation id and the proposal id, and is one transaction. It checks the proposal is pending, its claim live and the task at the proposal's revision; the named designation and the eligibility above; and that the proposal has no other active review, enforced by a partial unique index. It creates the review with its own id, bound to that designation, and a lapse time (24 hours by default).
+- **Giving a verdict** names that review id. One transaction checks again: the review active, held by the caller and not past its lapse; the proposal still pending; the claim live; the revision unchanged; the review's own designation live; eligibility. Then the verdict is recorded with the identity trust observed at that moment, and is final.
 - **What ends an active review.** When its proposal leaves `pending` for any reason (superseded, stale, declined, confirmed), every active review on it ends as `stale` in the same transaction. Owner edits, the claim's end and revocation already make a proposal stale, so they end its reviews too. Revoking the reviewer or ending its designation ends its active reviews.
-- **More than one review.** After a verdict, another eligible session may take a further review, up to three per proposal. The latest verdict is the one that counts.
+- **More than one review.** After a verdict, another eligible session may take a further review, up to three per proposal.
+- **How far a reviewer's identity is trusted.** Two questions:
+  - **Owner decision D8a:** may a session whose identity is only at routing level give a review at all? Recommended: yes. Under the `owner` policy a review has no effect on any decision, and its card shows the trust observed.
+  - **Owner decision D8b:** may such a verdict count toward a review the project requires? Under `owner-after-review` a verdict does have an effect: it can supply, or take away, a condition of the owner's confirmation. Recommended: a verdict counts only if it was given with corroborated identity, unless the owner sets that project to accept routing-level verdicts. The setting says what it accepts: an identity the client asserted, cross-checked but not derived by the engine.
+  - **What this means today.** Codex and the ordinary Grok client are identified at routing level. Without the owner's setting, their reviews would advise but not count.
 - **Under the `owner` policy, nothing changes.** The owner sees the reviews and confirms or declines as today.
 - **A new policy, `owner-after-review`.** The owner's confirmation needs, in the confirming transaction, all of rule 11's checks and also:
   - the proposal carries a completion report;
-  - its latest verdict is `approved`;
+  - among the verdicts that count under the project's trust setting, the latest is `approved`. A verdict that doesn't count is shown to the owner and can't replace one that does;
   - that reviewer's session and integration are not revoked now;
   - the review meets the project's separation setting as it is now.
 
@@ -151,16 +165,17 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 
 - **Guidelines change nothing the engine does.** No authorization code reads them. Tests hold every decision identical with guidelines absent, changed, and written to look like settings, and forbid the dependency.
 - **Reading them is checked like any read.** `get_guidelines` applies the caller's current access and placement, and returns only its own project's text.
-- **Every version is kept.** The engine records that a version was served, never that it was read. Tracking per session is left out.
+- **Versions are numbered and never reused.** Each records when it was first and last served to an agent, never that anyone read it. Tracking per session is left out.
 - **Shown as the owner's guidance, and as data.** An agent's instructions to another agent are messages, never guidelines. No agent writes guidelines. **Owner decision D7:** one text per project, with no global default.
 
 ## Storage and records
 
-- **Settings.** The acceptance policy's stored constraint allows only `owner` today, so the settings table is rebuilt to admit `owner-after-review`, who may offer, and review separation.
+- **Settings.** The acceptance policy's stored constraint allows only `owner` today, so the settings table is rebuilt to admit `owner-after-review`, who may offer, review separation, and the identity a counting verdict needs.
 - **Policy history.** A policy decision records only the old and new mode today. It is extended to record every setting changed, with its old and new value. What a change ends links to that decision.
 - **New tables** for designations, offers and reviews, apart from the owner's record. Each has ids that can't be reused, final end states, and the storage triggers increment 2 uses, including the ones that act on revocation.
 - **Events.** Each new decision is an event with its real actor, and links to the designation, offer and review ids that apply.
-- **Idempotency, rate and retention.** The new agent writes use the same request ids, rate budget and refusal records. Their records are kept and deleted with their task; designations and guideline versions are kept as policy decisions are.
+- **Idempotency and rate.** The new agent writes use the same request ids, rate budget and refusal records. The designation, offer and review ids a call names are part of what its request id is bound to, so a retry naming different ids is a conflict.
+- **Retention.** Offers and reviews are kept and deleted with their task. A live designation and a project's current guidelines are never removed by housekeeping. Ended designations and earlier guideline versions are kept as policy decisions are: while a kept task's history refers to them, and otherwise for 90 days.
 - **Refusals before the tool runs.** Today a call refused for insufficient identity is answered before the tool's refusal record is written (`src/messaging/agent-api.ts`). For the new tools that refusal is recorded and charged like any other, and tested.
 
 ## Tools
@@ -168,11 +183,11 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 | Tool | Change |
 |---|---|
 | `list_tasks` | Adds the caller's designations, offers pending for it, proposals it may review, and the guidelines version |
-| `claim_task` | Unchanged for the caller. Honours reservations, and consumes the caller's offer |
+| `claim_task` | Existing calls are unchanged. May name an offer to accept it. Honours reservations |
 | `report_progress` | May carry a report, and a blocker's task |
-| `release_task` | May name an offer made to the caller, to decline it |
-| `assign_task` (new) | A leader offers a Ready task to a session, or withdraws its own offer |
-| `review_task` (new) | A reviewer takes a review, or gives its verdict |
+| `release_task` | May name an offer made to the caller, by its id, to decline it |
+| `assign_task` (new) | A leader, naming its designation, offers a Ready task to a session, or withdraws its own offer by id |
+| `review_task` (new) | A reviewer, naming its designation, takes a review of a proposal, or gives its verdict on a review by id |
 | `get_guidelines` (new) | Returns the project's current guidelines and their version |
 
 Each new tool is declared per integration and available only through the authenticated tool boundary.
@@ -187,6 +202,8 @@ Each new tool is declared per integration and available only through the authent
 | Review separation | Different session |
 | A review lapses after | 24 hours |
 | Reviews per proposal | 3 |
+| A verdict counts toward a required review | With corroborated identity |
+| Findings per review | 20 |
 | Guidelines length | 4,000 characters |
 
 ## Milestones
@@ -225,11 +242,12 @@ For each: implementation, independent review of the code by a session that didn'
 |---|---|---|
 | D1 | Is the team the project's sessions, with no separate team record? | Yes |
 | D2 | Is every eligible session a member without being named? | Yes, so increment 2 keeps working |
-| D3 | Do designations end with the session? | Yes, for now |
+| D3 | Does a designation belong to one session, so a new chat needs the owner to designate again? | Yes, for now |
 | D4a | Does a pending offer reserve its task for the offered session? | Yes |
 | D4b | Should the owner's own offer count as approval of that claim under Ask? | No, not in this increment |
 | D5 | May the session that offered a task review it? | Yes |
 | D6 | Does completion stay with the owner, with reviews advisory, and an approving review required only where the project's policy says so? | Yes |
 | D7 | One guidelines text per project, with no global default? | Yes |
-| D8 | May a session whose identity is at routing level, such as a Codex session today, be a reviewer? | Yes. A leader must be corroborated |
+| D8a | May a session whose identity is at routing level, such as a Codex session today, give an advisory review? | Yes. A leader must be corroborated |
+| D8b | May such a verdict count toward a review the project requires? | Only where the owner sets that project to accept it |
 | D9 | Must a leader's offer satisfy the messaging rules between the two sessions, including first-contact approval? | Yes |
