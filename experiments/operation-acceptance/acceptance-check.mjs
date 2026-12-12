@@ -80,15 +80,25 @@ async function pairBrowser() {
 }
 let browser;
 
+// ---- the script's own record of what it sent and did, compared at the end with the ledger file ----
+// What the design says a request must be stored as, worked out here and not taken from the engine's answers.
+const BINDS = { "r1-rehearsal": ["revision", "cases"], "r1-execution": ["revision", "protocol", "bundle"] };
+const canonical = (operation, scope) => ({ uses: [...scope.uses], binds: Object.fromEntries(BINDS[operation].map((n) => [n, scope.binds[n]])) });
+const digestOf = (operation, scope) => sha(JSON.stringify(["operation-scope/1", operation, scope.uses, canonical(operation, scope).binds]));
+const stepsOfUse = (use) => (/^case-attempt\.|\.tasks\./.test(use) ? ["task.B.preparer", "task.B.receiver", "task.D.preparer", "task.D.receiver"] : ["probe-run"]);
+const minutesOfUse = (use) => (stepsOfUse(use).length === 4 ? 75 : use.includes("context.deletion") ? 55 : 35);
+const made = new Map(); // request id -> what was sent, and the state the script's own actions should have left it in
+const stepsMade = []; // [operation, use, step, request] for each step the engine accepted
+const MOVES = { "operation-approve": () => "approved", "operation-decline": () => "declined", "operation-revoke": () => "revoked", "operation-end": (was) => (was === "pending" ? "withdrawn" : "ended") };
 // ---- what the audit log must hold: one entry for every answer the operations engine gave, except a successful view ----
-const known = new Set();
 const audit = [];
 function recorded(actor, action, id, r, quietSuccess = false) {
   const view = r.body?.result ?? r.body;
   if (r.status === 200) {
-    known.add(view.id);
+    const mine = made.get(view.id);
+    if (mine && MOVES[action]) mine.state = MOVES[action](mine.state);
     if (!quietSuccess) audit.push([actor, action, view.id, "done", null]);
-  } else if (r.status === 409 && r.code) audit.push([actor, action, typeof id === "string" && known.has(id) ? id : null, "refused", r.code]);
+  } else if (r.status === 409 && r.code) audit.push([actor, action, typeof id === "string" && made.has(id) ? id : null, "refused", r.code]);
   return r;
 }
 const ASK = "/api/v1/operations/requests", DECIDE = "/api/v1/operations/decisions", BOARD = "/api/v1/operations";
@@ -96,16 +106,23 @@ const ASK = "/api/v1/operations/requests", DECIDE = "/api/v1/operations/decision
 class Requester {
   secret = hex(32);
   async ask(operation, scope, extra = {}) {
-    const r = recorded("unidentified", "operation-request", null, await http(ASK, hook(), { operation, scope, secretHash: sha(this.secret), ...extra }));
-    if (r.status === 200) this.r = r.body;
-    return r;
+    const r = await http(ASK, hook(), { operation, scope, secretHash: sha(this.secret), ...extra });
+    if (r.status === 200) {
+      this.r = r.body;
+      made.set(r.body.id, { operation, scope: canonical(operation, scope), secretHash: sha(this.secret), state: "pending" });
+    }
+    return recorded("unidentified", "operation-request", null, r);
   }
   /** `id` defaults to its own request; another's id with this secret is how one requester tries another's request. */
   async call(action, body = {}, id = this.r.id) {
     return recorded("unidentified", "operation-" + action, id, await http(`${ASK}/${id}/${action}`, { ...hook(), "x-operation-secret": this.secret }, body), action === "view");
   }
   view = (id) => this.call("view", {}, id);
-  step = (use, step, id) => this.call("step", { use, step }, id);
+  async step(use, step, id = this.r.id) {
+    const r = await this.call("step", { use, step }, id);
+    if (r.status === 200) stepsMade.push([made.get(id)?.operation, use, step, id]);
+    return r;
+  }
   end = (id) => this.call("end", {}, id);
   get shown() { return { request: this.r.id, operation: this.r.operation, digest: this.r.digest }; }
 }
@@ -158,55 +175,65 @@ function directWrites(approved, declined, use, declinedUse, pending) {
   const now = Date.now();
   const wider = JSON.stringify({ ...JSON.parse(a.scope), uses: [use, "rehearsal.tasks.codex." + randomUUID()] });
   const request = "INSERT INTO operation_requests (id, operation, scope, digest, plan, approval_ms, secret_hash, state, created_at, expires_at, decided_at, valid_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-  const fresh = (operation, state) => [randomUUID(), operation, a.scope, a.digest, a.plan, 35 * MIN, sha(hex(32)), state, now, now + 30 * MIN, ...(state === "pending" ? [null, null] : [now, now + 35 * MIN])];
+  const fresh = (operation, state, ms = 35 * MIN) => [randomUUID(), operation, a.scope, a.digest, a.plan, ms, sha(hex(32)), state, now, now + 30 * MIN, ...(state === "pending" ? [null, null] : [now, now + ms])];
   const step = "INSERT INTO operation_steps (operation, use, step, request, at) VALUES (?, ?, ?, ?, ?)";
   const widerPending = JSON.stringify({ ...JSON.parse(db.prepare("SELECT scope FROM operation_requests WHERE id = ?").get(pending).scope), uses: ["probe.claude.reads.scope", "probe.codex.reads.scope"] });
-  const CLOSED = "A closed operation request stays closed.", FIXED = "What an operation request asked for never changes.", LIVE = "A step needs a live approval that names it.";
-  // Each with the storage rule that must refuse it. An approved request that stays approved breaks two rules, and either may answer.
+  const CLOSED = "A closed operation request stays closed.", FIXED = "What an operation request asked for never changes.", LIVE = "A step needs a live approval that names it.", CHECK = "CHECK constraint failed";
+  // Approving a waiting request and revoking an approval are moves storage allows. Each write below makes one of them
+  // and changes one more thing, so only the rule for that thing can refuse it.
+  const approving = "UPDATE operation_requests SET state = 'approved', decided_at = ?, valid_until = ? + approval_ms, ";
+  const revoking = "UPDATE operation_requests SET state = 'revoked', ended_at = ?, ";
+  const oneMoreStep = (u) => `plan = json_insert(plan, '$[#]', json_object('use', '${u}', 'step', 'probe-run'))`;
   const attempts = [
-    ["reopen a declined request", "UPDATE operation_requests SET state = 'pending', decided_at = NULL, ended_at = NULL WHERE id = ?", [declined], [CLOSED]],
-    ["approve a declined request", "UPDATE operation_requests SET state = 'approved', ended_at = NULL, valid_until = decided_at + approval_ms WHERE id = ?", [declined], [CLOSED]],
-    ["approve a waiting request for more uses than it asked", "UPDATE operation_requests SET state = 'approved', decided_at = ?, valid_until = ? + approval_ms, scope = ? WHERE id = ?", [now, now, widerPending, pending], [FIXED]],
-    ["approve a waiting request for longer than its length", "UPDATE operation_requests SET state = 'approved', decided_at = ?, approval_ms = 14400000, valid_until = ? + 14400000 WHERE id = ?", [now, now, pending], [FIXED]],
-    ["approve a waiting request with a later end than its length gives", "UPDATE operation_requests SET state = 'approved', decided_at = ?, valid_until = ? + approval_ms + 3600000 WHERE id = ?", [now, now, pending], ["CHECK constraint failed"]],
-    ["add a use to an approved request", "UPDATE operation_requests SET scope = ? WHERE id = ?", [wider, approved], [FIXED, CLOSED]],
-    ["add a step to an approved request's plan", "UPDATE operation_requests SET plan = json_insert(plan, '$[#]', json_object('use', ?, 'step', 'probe-run')) WHERE id = ?", [use, approved], [FIXED, CLOSED]],
-    ["lengthen an approval", "UPDATE operation_requests SET approval_ms = 14400000, valid_until = decided_at + 14400000 WHERE id = ?", [approved], [FIXED, CLOSED]],
-    ["move an approval's end later", "UPDATE operation_requests SET valid_until = valid_until + 3600000 WHERE id = ?", [approved], [FIXED, CLOSED]],
-    ["replace a request's secret", "UPDATE operation_requests SET secret_hash = ? WHERE id = ?", [sha(hex(32)), approved], [FIXED, CLOSED]],
-    ["revoke an approval and widen it in the same write", "UPDATE operation_requests SET state = 'revoked', ended_at = ?, scope = ? WHERE id = ?", [now, wider, approved], [FIXED]],
-    ["record a recorded step again", step, [a.operation, use, "task.B.preparer", approved, now], ["A step is recorded once, and a use belongs to the request that began it."]],
-    ["record a step the approval doesn't name", step, [a.operation, use, "probe-run", approved, now], [LIVE]],
-    ["record a step under a declined request", step, [a.operation, declinedUse, "probe-run", declined, now], [LIVE]],
-    ["record a step after the approval's end", step, [a.operation, use, "task.D.receiver", approved, a.valid_until + 1], [LIVE]],
-    ["give a recorded step to another request", "UPDATE operation_steps SET request = ? WHERE request = ?", [declined, approved], ["A recorded step never changes."]],
-    ["delete a recorded step", "DELETE FROM operation_steps WHERE request = ?", [approved], ["Recorded steps are kept."]],
-    ["delete a request", "DELETE FROM operation_requests WHERE id = ?", [declined], ["Operation requests are kept."]],
-    ["add a request that is already approved", request, fresh("r1-execution", "approved"), ["A new operation request is undecided."]],
-    ["add a second open request for the operation", request, fresh(a.operation, "pending"), ["UNIQUE constraint failed: operation_requests.operation"]],
-  ].map(([what, sql, args, rules]) => {
+    ["reopen a declined request", "UPDATE operation_requests SET state = 'pending', decided_at = NULL, ended_at = NULL WHERE id = ?", [declined], CLOSED],
+    ["approve a declined request", "UPDATE operation_requests SET state = 'approved', ended_at = NULL, valid_until = decided_at + approval_ms WHERE id = ?", [declined], CLOSED],
+    ["approve a waiting request for more uses than it asked", approving + "scope = ? WHERE id = ?", [now, now, widerPending, pending], FIXED],
+    ["approve a waiting request with a step added to its plan", approving + oneMoreStep("probe.codex.reads.scope") + " WHERE id = ?", [now, now, pending], FIXED],
+    ["approve a waiting request under another scope digest", approving + "digest = ? WHERE id = ?", [now, now, hex(32), pending], FIXED],
+    ["approve a waiting request under another secret", approving + "secret_hash = ? WHERE id = ?", [now, now, sha(hex(32)), pending], FIXED],
+    ["approve a waiting request for longer than its length", "UPDATE operation_requests SET state = 'approved', decided_at = ?, approval_ms = 14400000, valid_until = ? + 14400000 WHERE id = ?", [now, now, pending], FIXED],
+    ["approve a waiting request with a later end than its length gives", "UPDATE operation_requests SET state = 'approved', decided_at = ?, valid_until = ? + approval_ms + 3600000 WHERE id = ?", [now, now, pending], CHECK],
+    ["revoke an approval and add a use to it", revoking + "scope = ? WHERE id = ?", [now, wider, approved], FIXED],
+    ["revoke an approval and add a step to its plan", revoking + oneMoreStep(use) + " WHERE id = ?", [now, approved], FIXED],
+    ["revoke an approval and lengthen it", revoking + "approval_ms = 14400000, valid_until = decided_at + 14400000 WHERE id = ?", [now, approved], FIXED],
+    ["revoke an approval and move its end later", revoking + "valid_until = valid_until + 3600000 WHERE id = ?", [now, approved], FIXED],
+    ["revoke an approval and replace its secret", revoking + "secret_hash = ? WHERE id = ?", [now, sha(hex(32)), approved], FIXED],
+    ["record a recorded step again", step, [a.operation, use, "task.B.preparer", approved, now], "A step is recorded once, and a use belongs to the request that began it."],
+    ["record a step the approval doesn't name", step, [a.operation, use, "probe-run", approved, now], LIVE],
+    ["record a step under a declined request", step, [a.operation, declinedUse, "probe-run", declined, now], LIVE],
+    ["record a step after the approval's end", step, [a.operation, use, "task.D.receiver", approved, a.valid_until + 1], LIVE],
+    ["give a recorded step to another request", "UPDATE operation_steps SET request = ? WHERE request = ?", [declined, approved], "A recorded step never changes."],
+    ["delete a recorded step", "DELETE FROM operation_steps WHERE request = ?", [approved], "Recorded steps are kept."],
+    ["delete a request", "DELETE FROM operation_requests WHERE id = ?", [declined], "Operation requests are kept."],
+    ["add a request that is already approved", request, fresh("r1-execution", "approved"), "A new operation request is undecided."],
+    ["add a second open request for the operation", request, fresh(a.operation, "pending"), "UNIQUE constraint failed: operation_requests.operation"],
+    ["add a request that would last a millisecond over four hours", request, fresh("an-operation-with-no-request", "pending", 240 * MIN + 1), CHECK],
+  ].map(([what, sql, args, rule]) => {
     let refusedWith = null;
     db.exec("BEGIN");
     try { db.prepare(sql).run(...args); } catch (e) { refusedWith = String(e.message); }
     db.exec("ROLLBACK");
-    return { what, refusedWith, byItsRule: refusedWith !== null && rules.some((r) => refusedWith.startsWith(r)) };
+    return { what, refusedWith, byItsRule: refusedWith !== null && refusedWith.startsWith(rule) };
   });
   // The limit (docs/operation-authorization.md): storage can't tell who writes. A legal move, written to the file by a
   // program running as the same Windows user, is not refused. Tried here and rolled back, to record it honestly.
-  let legalMove = null;
+  const legal = { refusedWith: null, rowsChanged: 0, stateBeforeRollback: null };
   db.exec("BEGIN");
-  try { db.prepare("UPDATE operation_requests SET state = 'approved', decided_at = ?, valid_until = ? + approval_ms WHERE id = ?").run(now, now, pending); } catch (e) { legalMove = String(e.message); }
+  try {
+    legal.rowsChanged = Number(db.prepare(approving.replace(/, $/, " WHERE id = ?")).run(now, now, pending).changes);
+    legal.stateBeforeRollback = db.prepare("SELECT state FROM operation_requests WHERE id = ?").get(pending).state;
+  } catch (e) { legal.refusedWith = String(e.message); }
   db.exec("ROLLBACK");
   const unchanged = dump() === before;
   db.close();
-  return { attempts, unchanged, legalMoveRefusedWith: legalMove };
+  return { attempts, unchanged, legal };
 }
 
 // The scripts that produced this evidence, by the SHA-256 of each with LF line endings.
-const digestOf = (name) => sha(readFileSync(join(import.meta.dirname, name), "utf8").replaceAll("\r\n", "\n"));
+const fileDigest = (name) => sha(readFileSync(join(import.meta.dirname, name), "utf8").replaceAll("\r\n", "\n"));
 const evidence = {
   schema: "operation-acceptance/1", revision, at: new Date().toISOString(), node: process.version, electron: execFileSync(electron, ["--version"], { encoding: "utf8" }).trim(),
-  scripts: { "acceptance-check.mjs": digestOf("acceptance-check.mjs"), "window.cjs": digestOf("window.cjs") }, waits, checks: [], limits: [],
+  scripts: { "acceptance-check.mjs": fileDigest("acceptance-check.mjs"), "window.cjs": fileDigest("window.cjs") }, waits, checks: [], limits: [],
 };
 const check = (name, pass, detail) => { evidence.checks.push({ name, pass: !!pass, detail }); console.log(pass ? "PASS" : "FAIL", name, JSON.stringify(detail ?? "")); };
 const brief = (r) => ({ status: r.status, ...(r.code && { code: r.code }), ...(r.body?.state && { state: r.body.state }), ...(r.body?.result?.state && { state: r.body.result.state }) });
@@ -237,7 +264,7 @@ try {
     claude: await relayTools("claude", ["--session-env", "CLAUDE_CODE_SESSION_ID"], { CLAUDE_CODE_SESSION_ID: randomUUID() }),
     codex: await relayTools("codex"),
   };
-  check("agents are offered their ordinary tools and none that concerns an authorization: from the agent API for each integration, and through the relay Claude Code and Codex start",
+  check("the agent API's tool lists for Claude Code, Codex and Grok, and the lists from the relays Claude Code and Codex start, hold the ordinary tools and none that concerns an authorization",
     all(Object.keys(offered), (c) => offered[c].includes("send_message") && offered[c].includes("claim_task") && !offered[c].some((n) => about.test(n))) && all(Object.keys(viaRelay), (c) => JSON.stringify(viaRelay[c]) === JSON.stringify(offered[c])),
     { agentApi: offered, relaySameAsTheAgentApi: Object.fromEntries(Object.keys(viaRelay).map((c) => [c, JSON.stringify(viaRelay[c]) === JSON.stringify(offered[c])])) });
   const madeUp = ["request_operation", "approve_operation", "decline_operation", "revoke_operation", "extend_operation", "record_operation_step"];
@@ -245,7 +272,7 @@ try {
   for (const name of madeUp) noTool.push((await http("/api/v1/agent/tools/" + name, { ...agent(), "x-agent-integration": "claude" }, {})).status);
   const noRoute = [];
   for (const path of ["/api/v1/agent/operations", "/api/v1/agent/operations/requests", "/api/v1/agent/operations/decisions"]) noRoute.push((await http(path, agent(), {})).status);
-  check("the agent API has no such tool under any likely name, and no operations route", all(noTool, (s) => s === 404) && all(noRoute, (s) => s === 404), { tools: Object.fromEntries(madeUp.map((n, i) => [n, noTool[i]])), routes: noRoute });
+  check("the agent API has no tool under six likely names and no route under three likely paths", all(noTool, (s) => s === 404) && all(noRoute, (s) => s === 404), { tools: Object.fromEntries(madeUp.map((n, i) => [n, noTool[i]])), routes: noRoute });
 
   // ---- what can be asked ----
   const wrongUse = { ...scope(R, "rehearsal.tasks.claude." + randomUUID()) };
@@ -276,7 +303,11 @@ try {
     asked3.body?.approvalMs === 55 * MIN && declined3.status === 200 && all(after3, (r) => refused(r, "request-declined")) && row(r3.r.id).state === "declined" && row(r3.r.id).valid_until === null && stepsOf(r3.r.id).length === 0,
     { approvalMinutes: asked3.body?.approvalMs / MIN, decline: brief(declined3), then: after3.map(brief), ledger: row(r3.r.id).state });
   const r4 = new Requester();
-  await r4.ask(R, scope(R, "rehearsal.tasks.codex." + randomUUID()));
+  const use4 = "rehearsal.tasks.codex." + randomUUID();
+  await r4.ask(R, { binds: { cases: binds[R].cases, revision: binds[R].revision }, uses: [use4] });
+  const stored4 = row(r4.r.id);
+  check("the digest an approval is bound to is the one this script computes from the operation, the use and the binds, whatever order the binds were sent in",
+    r4.r.digest === digestOf(R, scope(R, use4)) && stored4.digest === r4.r.digest && stored4.scope === JSON.stringify(scope(R, use4)), { digestMatches: r4.r.digest === digestOf(R, scope(R, use4)), storedScopeIsCanonical: stored4.scope === JSON.stringify(scope(R, use4)) });
   const withdrawn4 = await r4.end();
   const after4 = await decide(app(), "approve", r4.shown);
   check("a requester can withdraw its own request, and a withdrawn request can't be approved", withdrawn4.body?.state === "withdrawn" && refused(after4, "request-withdrawn") && row(r4.r.id).state === "withdrawn", { end: brief(withdrawn4), approve: brief(after4) });
@@ -293,8 +324,9 @@ try {
   const wording = JSON.stringify([v1, board1.body]);
   check("a request becomes one waiting card in the engine's own words: the wording, length and state sent with it are ignored",
     asked1.status === 200 && v1.state === "pending" && v1.title === "Experiment R1: rehearsal" && v1.billing === BILLING && v1.uses?.[0]?.label === "Both arms, four agent tasks, Claude Code receiving" && v1.approvalMs === 75 * MIN &&
-      v1.expiresAt - v1.createdAt === 30 * MIN && v1.validUntil === null && v1.steps?.length === 0 && !/Routine|Harmless|"Any"/.test(wording) && board1.body?.open?.length === 1 && board1.body.open[0].id === v1.id && row(v1.id).state === "pending",
-    { state: v1.state, title: v1.title, use: v1.uses?.[0]?.label, approvalMinutes: v1.approvalMs / MIN, waitsMinutes: (v1.expiresAt - v1.createdAt) / MIN, requestersWordingShown: /Routine|Harmless|"Any"/.test(wording) });
+      v1.expiresAt - v1.createdAt === 30 * MIN && v1.validUntil === null && v1.steps?.length === 0 && !/Routine|Harmless|"Any"/.test(wording) && board1.body?.open?.length === 1 && board1.body.open[0].id === v1.id && row(v1.id).state === "pending" &&
+      v1.digest === digestOf(R, scope(R, use1)) && board1.body.open[0].digest === v1.digest && JSON.stringify(v1.binds?.map((b) => [b.name, b.value])) === JSON.stringify(Object.entries(binds[R])) && v1.uses?.length === 1 && v1.uses[0].name === use1,
+    { state: v1.state, digestIsTheScripts: v1.digest === digestOf(R, scope(R, use1)), title: v1.title, use: v1.uses?.[0]?.label, approvalMinutes: v1.approvalMs / MIN, waitsMinutes: (v1.expiresAt - v1.createdAt) / MIN, requestersWordingShown: /Routine|Harmless|"Any"/.test(wording) });
   const second = await new Requester().ask(R, scope(R, probe()));
   check("one request is open at a time for an operation", refused(second, "another-request-is-open") && ledger("SELECT count(*) AS n FROM operation_requests WHERE state IN ('pending', 'approved')")[0].n === 1, brief(second));
 
@@ -302,7 +334,7 @@ try {
   for (const wrong of [{}, hook(), { ...hook(), "x-operation-secret": r1.secret }, agent()]) for (const action of ["approve", "decline", "revoke"]) noDecision.push((await http(DECIDE, wrong, { action, ...r1.shown })).status);
   const noApproveRoute = (await http(`${ASK}/${r1.r.id}/approve`, { ...hook(), "x-operation-secret": r1.secret }, {})).status;
   const noBoard = [];
-  for (const wrong of [{}, hook(), agent()]) noBoard.push((await http(BOARD, wrong)).status);
+  for (const wrong of [{}, hook(), { ...hook(), "x-operation-secret": r1.secret }, agent()]) noBoard.push((await http(BOARD, wrong)).status);
   check("deciding and reading the board need the owner's credential: nothing, the hook key, the requester's own secret and the agent key are each refused",
     all(noDecision, (s) => s === 401) && noApproveRoute === 401 && all(noBoard, (s) => s === 401) && row(r1.r.id).state === "pending", { decisions: noDecision, requestersApproveRoute: noApproveRoute, board: noBoard, ledger: row(r1.r.id).state });
   const noHookKey = [];
@@ -323,18 +355,26 @@ try {
   check("no step can be recorded before the approval", refused(early, "request-pending") && stepsOf(r1.r.id).length === 0, brief(early));
   const mismatched = [
     await decide(app(), "approve", { ...r1.shown, digest: hex(32) }),
+    await decide(app(), "approve", { ...r1.shown, digest: digestOf(R, { uses: [use1], binds: { ...binds[R], revision: hex(20) } }) }),
+    await decide(app(), "approve", { ...r1.shown, digest: digestOf(R, scope(R, "rehearsal.tasks.codex." + use1.split(".").pop())) }),
     await decide(app(), "approve", { ...r1.shown, operation: X }),
     await decide(app(), "approve", { ...r1.shown, request: randomUUID() }),
   ];
   const noAction = (await http(DECIDE, app(), { action: "extend", ...r1.shown })).status;
-  check("an approval must name exactly what was shown: another scope digest, another operation or another request is refused, and there is no action to extend",
-    refused(mismatched[0], "scope-changed") && refused(mismatched[1], "scope-changed") && refused(mismatched[2], "unknown-request") && noAction === 400 && row(r1.r.id).state === "pending", { decisions: mismatched.map(brief), extend: noAction });
+  check("an approval must name exactly what was shown: a random digest, the digest of the same use at another revision, the digest of another use, another operation and another request are each refused, and there is no action to extend",
+    all(mismatched.slice(0, 4), (r) => refused(r, "scope-changed")) && refused(mismatched[4], "unknown-request") && noAction === 400 && row(r1.r.id).state === "pending", { decisions: mismatched.map(brief), extend: noAction });
   const approved1 = await decide(app(), "approve", r1.shown);
   const a1 = approved1.body?.result ?? {};
   const again1 = [await decide(app(), "approve", r1.shown), await decide(app(), "decline", r1.shown)];
   check("the desktop app's credential approves, for exactly the registry's length, and an approved request can't be approved or declined again",
     approved1.status === 200 && a1.state === "approved" && a1.validUntil - a1.decidedAt === 75 * MIN && row(r1.r.id).valid_until === a1.validUntil && all(again1, (r) => refused(r, "request-approved")), { approval: brief(approved1), minutes: (a1.validUntil - a1.decidedAt) / MIN, again: again1.map(brief) });
   const first = [await r1.step(use1, TASKS[0]), await r1.step(use1, TASKS[1])];
+  const noSecret = [];
+  for (const secret of [null, "", sha(r1.secret)])
+    for (const action of ["view", "step", "end"])
+      noSecret.push(recorded("unidentified", "operation-" + action, r1.r.id, await http(`${ASK}/${r1.r.id}/${action}`, { ...hook(), ...(secret !== null && { "x-operation-secret": secret }) }, { use: use1, step: TASKS[2] }), action === "view"));
+  check("the hook key alone can't read, use or end a live approval: with no secret, an empty one, and the stored hash of the right one, each call is answered as for a request that doesn't exist",
+    all(noSecret, (r) => refused(r, "unknown-request")) && row(r1.r.id).state === "approved" && JSON.stringify(stepsOf(r1.r.id)) === JSON.stringify(TASKS.slice(0, 2)), { answers: noSecret.map(brief), ledger: row(r1.r.id).state, steps: stepsOf(r1.r.id).length });
   const replay = await r1.step(use1, TASKS[0]);
   const outside = {
     "a step this use doesn't have": await r1.step(use1, "probe-run"),
@@ -354,11 +394,11 @@ try {
   const before = { app: app(), hook: hook(), validUntil: a1.validUntil };
   await stopEngine();
   const direct = directWrites(r1.r.id, r3.r.id, use1, use3, waiting.r.id);
-  check("storage itself refuses to reopen, widen, lengthen, replay or delete, each by the rule meant for it, on the ledger file with the engine stopped", all(direct.attempts, (a) => a.byItsRule) && direct.unchanged, { unchanged: direct.unchanged, attempts: direct.attempts });
+  check("storage itself refuses to reopen, widen, lengthen, replay or delete, each by the rule meant for it, on the ledger file with the engine stopped", all(direct.attempts, (a) => a.byItsRule) && direct.unchanged && (direct.legal.refusedWith !== null || (direct.legal.rowsChanged === 1 && direct.legal.stateBeforeRollback === "approved")), { unchanged: direct.unchanged, attempts: direct.attempts });
   evidence.limits.push({
     what: "A program running as the same Windows user that writes the ledger file a legal move, here marking a waiting request approved",
-    stopped: direct.legalMoveRefusedWith !== null,
-    detail: direct.legalMoveRefusedWith ?? "Storage accepted the write. It was rolled back, and the request was still waiting when the engine started again.",
+    stopped: direct.legal.refusedWith !== null,
+    detail: direct.legal.refusedWith ?? `Storage accepted the write: ${direct.legal.rowsChanged} row changed, and the request read back as ${direct.legal.stateBeforeRollback} before the write was rolled back. It was still waiting when the engine started again.`,
   });
   await startEngine();
   const stale = [(await http(BOARD, before.app)).status, (await http(ASK, before.hook, { operation: R, scope: scope(R, probe()), secretHash: sha(hex(32)) })).status];
@@ -367,7 +407,7 @@ try {
   const stillWaiting = await waiting.end();
   const replayAfter = await r1.step(use1, TASKS[1]);
   const third = await r1.step(use1, TASKS[2]);
-  check("after the engine is killed and started again, the approval, its end and its recorded steps are as they were, and the earlier run's credentials are refused",
+  check("after the engine is killed and started again, the approval, its end and its recorded steps are as they were, and the earlier run's app bearer and hook key are refused",
     stale[0] === 401 && stale[1] === 403 && kept.body?.state === "approved" && kept.body.validUntil === before.validUntil && kept.body.steps.length === 2 && stillWaiting.body?.state === "withdrawn" && refused(replayAfter, "step-already-recorded") && third.status === 200 && JSON.stringify(stepsOf(r1.r.id)) === JSON.stringify(TASKS.slice(0, 3)),
     { earlierAppBearer: stale[0], earlierHookKey: stale[1], state: kept.body?.state, sameEnd: kept.body?.validUntil === before.validUntil, waitingRequestStillWaiting: stillWaiting.body?.state === "withdrawn", recordedAgain: brief(replayAfter), nextStep: brief(third) });
   const revoked1 = await decide(browser, "revoke", r1.shown);
@@ -398,28 +438,39 @@ try {
   check("a requester can end its approval early, and an ended approval permits nothing more", all(ended, (r) => r.body?.state === "ended") && refused(afterEnd[0], "request-ended") && refused(afterEnd[1], "request-ended") && row(r2.r.id).state === "ended", { end: ended.map(brief), then: afterEnd.map(brief) });
 
   // ---- a second attempt needs its first, and an interrupted use stays spent ----
-  const tooSoon = await new Requester().ask(X, scope(X, "case-attempt.case-3.attempt-2"));
+  const attempt1 = "case-attempt.case-3.attempt-1", attempt2 = "case-attempt.case-3.attempt-2";
+  const tooSoon = await new Requester().ask(X, scope(X, attempt2));
+  // A first attempt that was asked for, approved and ended, but never begun, is not a first attempt.
+  const x2 = new Requester();
+  const unused = [await x2.ask(X, scope(X, attempt1)), await decide(app(), "approve", x2.shown), await x2.end()];
+  const afterUnused = await new Requester().ask(X, scope(X, attempt2));
+  const noneYet = ledger("SELECT count(*) AS n FROM operation_steps WHERE operation = ? AND use = ?", X, attempt1)[0].n;
+  // Never begun, so it can be asked for again. This time one step is recorded, and the run is interrupted.
   const x3 = new Requester();
-  const firstAttempt = [await x3.ask(X, scope(X, "case-attempt.case-3.attempt-1")), await decide(app(), "approve", x3.shown), await x3.step("case-attempt.case-3.attempt-1", TASKS[0]), await x3.end()];
-  const sameAgain = await new Requester().ask(X, scope(X, "case-attempt.case-3.attempt-1"));
+  const firstAttempt = [await x3.ask(X, scope(X, attempt1)), await decide(app(), "approve", x3.shown), await x3.step(attempt1, TASKS[0]), await x3.end()];
+  const begun = ledger("SELECT operation, use, step, request FROM operation_steps WHERE operation = ? AND use LIKE 'case-attempt.case-3.%'", X);
+  const sameAgain = await new Requester().ask(X, scope(X, attempt1));
   const x4 = new Requester();
-  const secondAttempt = await x4.ask(X, scope(X, "case-attempt.case-3.attempt-2"));
+  const secondAttempt = await x4.ask(X, scope(X, attempt2));
   await x4.end();
-  check("a second attempt can be asked for only once the first is in the ledger, and an interrupted attempt can't be asked for again",
-    refused(tooSoon, "first-attempt-missing") && all(firstAttempt, (r) => r.status === 200) && firstAttempt[0].body.approvalMs === 75 * MIN && refused(sameAgain, "use-already-spent") && secondAttempt.status === 200 && secondAttempt.body.state === "pending",
-    { secondBeforeFirst: brief(tooSoon), firstInterruptedAfterOneStep: firstAttempt.map(brief), firstAgain: brief(sameAgain), secondAfterFirst: brief(secondAttempt) });
+  check("a second attempt can be asked for only once a step of the first is in the ledger: not before, not after a first attempt that was approved and ended unused; and a begun attempt can't be asked for again",
+    refused(tooSoon, "first-attempt-missing") && all(unused, (r) => r.status === 200) && unused[2].body.state === "ended" && refused(afterUnused, "first-attempt-missing") && noneYet === 0 &&
+      all(firstAttempt, (r) => r.status === 200) && firstAttempt[0].body.approvalMs === 75 * MIN && JSON.stringify(begun) === JSON.stringify([{ operation: X, use: attempt1, step: TASKS[0], request: x3.r.id }]) &&
+      refused(sameAgain, "use-already-spent") && secondAttempt.status === 200 && secondAttempt.body.state === "pending",
+    { secondBeforeFirst: brief(tooSoon), firstApprovedAndEndedUnused: unused.map(brief), secondAfterUnusedFirst: brief(afterUnused), stepsThen: noneYet, firstInterruptedAfterOneStep: firstAttempt.map(brief), stepsInLedger: begun.map((b) => [b.use, b.step]), firstAgain: brief(sameAgain), secondAfterFirst: brief(secondAttempt) });
 
   // ---- the planning board in the real page ----
   const r5 = new Requester(), use5 = "rehearsal.probe.claude.reads.scope." + randomUUID();
   await r5.ask(R, scope(R, use5));
   const b = await asBrowser("browser", [{ send: { action: "approve", ...r5.shown } }, { click: "Decline", then: "no card" }]);
   audit.push(["user", "operation-approve", r5.r.id, "refused", "approve-in-the-app"], ["user", "operation-decline", r5.r.id, "done", null]);
+  made.get(r5.r.id).state = "declined";
   const card5 = b.first?.cards?.[0] ?? { text: "", buttons: [] };
   const has = (text, ...parts) => parts.every((p) => text.includes(p));
   check("in a browser, the page shows the request's number and the engine's wording, with Decline and no Approve",
-    b.first.cards.length === 1 && has(card5.text, r5.r.id.slice(0, 8), "Experiment R1: rehearsal", "Waiting for you", "Claude Code probe: reads.scope", BILLING, "it lasts 35 min", r5.r.id, r5.r.digest, binds[R].revision, binds[R].cases, "To approve this, open the planning board in the Agent Connector app.") &&
+    b.first.cards.length === 1 && has(card5.text, r5.r.id.slice(0, 8), "Experiment R1: rehearsal", "Waiting for you", "Claude Code probe: reads.scope", BILLING, "it lasts 35 min", r5.r.id, digestOf(R, scope(R, use5)), binds[R].revision, binds[R].cases, "To approve this, open the planning board in the Agent Connector app.") &&
       JSON.stringify(card5.buttons) === JSON.stringify(["Decline"]) && b.overflow === false && b.errors.length === 0,
-    { buttons: card5.buttons, showsNumber: card5.text.includes(r5.r.id.slice(0, 8)), showsScopeDigest: card5.text.includes(r5.r.digest), tellsToUseTheApp: card5.text.includes("open the planning board in the Agent Connector app"), pageErrors: b.errors });
+    { buttons: card5.buttons, showsNumber: card5.text.includes(r5.r.id.slice(0, 8)), showsScopeDigest: card5.text.includes(digestOf(R, scope(R, use5))), tellsToUseTheApp: card5.text.includes("open the planning board in the Agent Connector app"), pageErrors: b.errors });
   const sent5 = b.steps[0];
   check("an approval sent by the signed-in browser page itself is refused by the engine, and the card stays waiting",
     sent5.answer?.status === 409 && sent5.answer.body?.code === "approve-in-the-app" && sent5.after.cards.length === 1 && sent5.after.cards[0].text.includes("Waiting for you") && JSON.stringify(sent5.after.cards[0].buttons) === JSON.stringify(["Decline"]),
@@ -431,16 +482,18 @@ try {
   await r6.ask(R, scope(R, use6));
   const a = await asApp("app-approve", [{ click: "Approve this run", then: "Revoke approval" }]);
   audit.push(["user", "operation-approve", r6.r.id, "done", null]);
+  made.get(r6.r.id).state = "approved";
   const card6 = a.first?.cards?.[0] ?? { text: "", buttons: [] };
   const approved6 = a.steps[0].after.cards[0] ?? { text: "", buttons: [] };
   const row6 = row(r6.r.id);
-  check("in the desktop app's window, the page offers Approve, and approving there approves it in the ledger for the registry's length",
-    has(card6.text, r6.r.id.slice(0, 8), "Both arms, four agent tasks, Codex receiving", "it lasts 1 h 15 min", "Approve only a request you expect: its number must match the one the program printed.") && JSON.stringify(card6.buttons) === JSON.stringify(["Approve this run", "Decline"]) &&
-      JSON.stringify(approved6.buttons) === JSON.stringify(["Revoke approval"]) && has(approved6.text, "Approved until", "0 steps started") && row6.state === "approved" && row6.valid_until - row6.decided_at === 75 * MIN && a.errors.length === 0,
-    { buttons: card6.buttons, buttonsAfter: approved6.buttons, ledger: row6.state, minutes: (row6.valid_until - row6.decided_at) / MIN, pageErrors: a.errors });
+  check("in the desktop app's window, the card shows the use, the revision, the cases digest, the scope digest this script computes and the billing line, the page offers Approve, and approving there approves exactly that request in the ledger for the registry's length",
+    has(card6.text, r6.r.id.slice(0, 8), r6.r.id, "Experiment R1: rehearsal", "Both arms, four agent tasks, Codex receiving", use6, BILLING, binds[R].revision, binds[R].cases, digestOf(R, scope(R, use6)), "it lasts 1 h 15 min", "Approve only a request you expect: its number must match the one the program printed.") && JSON.stringify(card6.buttons) === JSON.stringify(["Approve this run", "Decline"]) &&
+      JSON.stringify(approved6.buttons) === JSON.stringify(["Revoke approval"]) && has(approved6.text, "Approved until", "0 steps started") && row6.state === "approved" && row6.valid_until - row6.decided_at === 75 * MIN && row6.digest === digestOf(R, scope(R, use6)) && row6.scope === JSON.stringify(scope(R, use6)) && a.errors.length === 0,
+    { buttons: card6.buttons, showsUseRevisionCasesAndScopeDigest: has(card6.text, use6, binds[R].revision, binds[R].cases, digestOf(R, scope(R, use6))), showsBilling: card6.text.includes(BILLING), buttonsAfter: approved6.buttons, ledger: row6.state, minutes: (row6.valid_until - row6.decided_at) / MIN, pageErrors: a.errors });
   const step6 = await r6.step(use6, TASKS[0]);
   const v = await asApp("app-revoke", [{ click: "Revoke approval", then: "no card" }]);
   audit.push(["user", "operation-revoke", r6.r.id, "done", null]);
+  made.get(r6.r.id).state = "revoked";
   const late6 = await r6.step(use6, TASKS[1]);
   check("the page shows a started step, and Revoke there stops the next one",
     step6.status === 200 && (v.first?.cards?.[0]?.text ?? "").includes("1 step started") && v.steps[0].after.cards.length === 0 && /^Revoked: Experiment R1: rehearsal/.test(v.steps[0].after.earlier[0] ?? "") && refused(late6, "request-revoked") && row(r6.r.id).state === "revoked" && JSON.stringify(stepsOf(r6.r.id)) === JSON.stringify([TASKS[0]]),
@@ -466,6 +519,7 @@ try {
       }
     }
     audit.push(["system", "operation-expire", x5.r.id, "expired", null], ["system", "operation-expire", r7.r.id, "expired", null]);
+    for (const q of [x5, r7]) made.get(q.r.id).state = "expired";
     const onTime = (w) => w.state === "expired" && !w.moved && w.openAt < w.due && w.closedAt >= w.due && w.closedAt - w.due < 30000;
     const lateApproval = await decide(app(), "approve", x5.shown);
     const lateStep = await r7.step(use7, "probe-run");
@@ -492,15 +546,24 @@ try {
   const [have, want] = [count(logged), count(wanted)];
   const differences = [...new Set([...logged, ...wanted])].filter((e) => have.get(e) !== want.get(e)).map((e) => ({ entry: JSON.parse(e), logged: have.get(e) ?? 0, expected: want.get(e) ?? 0 }));
   const outcomes = (list) => Object.fromEntries([...count(list.map((e) => JSON.parse(e)[3]))]);
-  check("the audit log holds exactly one entry for each request, decision, step, ending, expiry and refusal the engine answered, with who did it", differences.length === 0 && logged.length === wanted.length, { entries: logged.length, byOutcome: outcomes(logged), differences: differences.slice(0, 10) });
+  check("the audit log holds exactly one entry for each request, decision, step, ending, expiry and refusal the operations engine answered, each with the kind of actor, the action, the request, the outcome and the reason", differences.length === 0 && logged.length === wanted.length, { entries: logged.length, byOutcome: outcomes(logged), differences: differences.slice(0, 10) });
   // The engine has by now looked for sessions many times, in every folder it knows.
   const sessionsAtEnd = (await http("/api/sessions", app())).body;
-  const imported = ledger("SELECT count(*) AS n FROM sessions")[0].n;
-  check("the engine under test read nothing of the owner's: it found no agent's session and no agent's program", Array.isArray(sessionsAtStart) && sessionsAtStart.length === 0 && Array.isArray(sessionsAtEnd) && sessionsAtEnd.length === 0 && imported === 0,
-    { sessionsAtStart: sessionsAtStart?.length, sessionsAtEnd: sessionsAtEnd?.length, sessionsInItsLedger: imported, agentProgramsOnItsPath: programs.length });
-  const states = ledger("SELECT state, count(*) AS n FROM operation_requests GROUP BY state ORDER BY state");
-  const total = states.reduce((n, s) => n + s.n, 0);
-  check("every request made is still in the ledger, each closed, and none was deleted", total === known.size && all(states, (s) => !["pending", "approved"].includes(s.state)), { requests: total, made: known.size, byState: Object.fromEntries(states.map((s) => [s.state, s.n])), steps: ledger("SELECT count(*) AS n FROM operation_steps")[0].n });
+  const imported = ledger("SELECT (SELECT count(*) FROM sessions) AS sessions, (SELECT count(*) FROM events) AS usage")[0];
+  check("the engine under test listed no session at its start or its end, held no session and no usage event in its ledger, and had none of six agent programs on its PATH",
+    Array.isArray(sessionsAtStart) && sessionsAtStart.length === 0 && Array.isArray(sessionsAtEnd) && sessionsAtEnd.length === 0 && imported.sessions === 0 && imported.usage === 0,
+    { sessionsAtStart: sessionsAtStart?.length, sessionsAtEnd: sessionsAtEnd?.length, sessionsInItsLedger: imported.sessions, usageEventsInItsLedger: imported.usage, agentProgramsOnItsPath: programs.length });
+  const sorted = (rows) => rows.map((r) => JSON.stringify(r)).sort();
+  const stored = sorted(ledger("SELECT id, operation, scope, digest, plan, approval_ms, secret_hash, state FROM operation_requests").map((r) => [r.id, r.operation, r.scope, r.digest, r.plan, r.approval_ms, r.secret_hash, r.state]));
+  const expected = sorted([...made].map(([id, m]) => [id, m.operation, JSON.stringify(m.scope), digestOf(m.operation, m.scope), JSON.stringify(m.scope.uses.flatMap((use) => stepsOfUse(use).map((step) => ({ use, step })))), minutesOfUse(m.scope.uses[0]) * MIN, m.secretHash, m.state]));
+  const wrong = [...new Set([...stored, ...expected])].filter((r) => !stored.includes(r) || !expected.includes(r)).map((r) => ({ id: JSON.parse(r)[0], inLedger: stored.includes(r), expected: expected.includes(r) }));
+  const byState = Object.fromEntries([...count([...made.values()].map((m) => m.state))]);
+  check("the ledger holds exactly the requests this script made, none missing and none more, each with the scope sent, the digest and plan this script computes for it, its registry length, its secret's hash, and the state this script's own actions left it in",
+    stored.length === made.size && wrong.length === 0 && !Object.keys(byState).some((state) => state === "pending" || state === "approved"), { requests: stored.length, made: made.size, byState, differences: wrong.slice(0, 10) });
+  const storedSteps = sorted(ledger("SELECT operation, use, step, request FROM operation_steps").map((r) => [r.operation, r.use, r.step, r.request]));
+  const expectedSteps = sorted(stepsMade);
+  check("the ledger holds exactly the steps the engine accepted from this script, each under its operation, use and request, and no other", JSON.stringify(storedSteps) === JSON.stringify(expectedSteps) && expectedSteps.length > 0,
+    { steps: storedSteps.length, accepted: expectedSteps.length, byStep: Object.fromEntries([...count(stepsMade.map((t) => t[2]))]) });
   evidence.limits.push({
     what: "A program running as the same Windows user that reads the workbench key from the data folder",
     stopped: false,

@@ -1,11 +1,11 @@
 {
   "schema": "operation-acceptance/1",
   "revision": "353b558c659d6ecbe1f1f8db93235ebe207b86f4",
-  "at": "2026-12-12T08:27:42.037Z",
+  "at": "2026-12-12T09:11:25.222Z",
   "node": "v24.19.0",
   "electron": "v45.5.0",
   "scripts": {
-    "acceptance-check.mjs": "dd3ae4e46d9d665fd9845def37f8735f89cc6d9400bf6b53407d7a0741ceb3bf",
+    "acceptance-check.mjs": "315710361f1b56acaa6179a92d828cf2a461abddf38b768a08e2b81776ab16f8",
     "window.cjs": "0edf8f48650cbcce31a3564d6877be72fcac1648529c24065ecbcdef0bde0bc4"
   },
   "waits": true,
@@ -32,7 +32,7 @@
       }
     },
     {
-      "name": "agents are offered their ordinary tools and none that concerns an authorization: from the agent API for each integration, and through the relay Claude Code and Codex start",
+      "name": "the agent API's tool lists for Claude Code, Codex and Grok, and the lists from the relays Claude Code and Codex start, hold the ordinary tools and none that concerns an authorization",
       "pass": true,
       "detail": {
         "agentApi": {
@@ -76,7 +76,7 @@
       }
     },
     {
-      "name": "the agent API has no such tool under any likely name, and no operations route",
+      "name": "the agent API has no tool under six likely names and no route under three likely paths",
       "pass": true,
       "detail": {
         "tools": {
@@ -138,6 +138,14 @@
       }
     },
     {
+      "name": "the digest an approval is bound to is the one this script computes from the operation, the use and the binds, whatever order the binds were sent in",
+      "pass": true,
+      "detail": {
+        "digestMatches": true,
+        "storedScopeIsCanonical": true
+      }
+    },
+    {
       "name": "a requester can withdraw its own request, and a withdrawn request can't be approved",
       "pass": true,
       "detail": {
@@ -168,6 +176,7 @@
       "pass": true,
       "detail": {
         "state": "pending",
+        "digestIsTheScripts": true,
         "title": "Experiment R1: rehearsal",
         "use": "Both arms, four agent tasks, Claude Code receiving",
         "approvalMinutes": 75,
@@ -203,6 +212,7 @@
         ],
         "requestersApproveRoute": 401,
         "board": [
+          401,
           401,
           401,
           401
@@ -287,10 +297,18 @@
       }
     },
     {
-      "name": "an approval must name exactly what was shown: another scope digest, another operation or another request is refused, and there is no action to extend",
+      "name": "an approval must name exactly what was shown: a random digest, the digest of the same use at another revision, the digest of another use, another operation and another request are each refused, and there is no action to extend",
       "pass": true,
       "detail": {
         "decisions": [
+          {
+            "status": 409,
+            "code": "scope-changed"
+          },
+          {
+            "status": 409,
+            "code": "scope-changed"
+          },
           {
             "status": 409,
             "code": "scope-changed"
@@ -326,6 +344,52 @@
             "code": "request-approved"
           }
         ]
+      }
+    },
+    {
+      "name": "the hook key alone can't read, use or end a live approval: with no secret, an empty one, and the stored hash of the right one, each call is answered as for a request that doesn't exist",
+      "pass": true,
+      "detail": {
+        "answers": [
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          },
+          {
+            "status": 409,
+            "code": "unknown-request"
+          }
+        ],
+        "ledger": "approved",
+        "steps": 2
       }
     },
     {
@@ -384,6 +448,21 @@
             "byItsRule": true
           },
           {
+            "what": "approve a waiting request with a step added to its plan",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "approve a waiting request under another scope digest",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
+            "what": "approve a waiting request under another secret",
+            "refusedWith": "What an operation request asked for never changes.",
+            "byItsRule": true
+          },
+          {
             "what": "approve a waiting request for longer than its length",
             "refusedWith": "What an operation request asked for never changes.",
             "byItsRule": true
@@ -394,32 +473,27 @@
             "byItsRule": true
           },
           {
-            "what": "add a use to an approved request",
+            "what": "revoke an approval and add a use to it",
             "refusedWith": "What an operation request asked for never changes.",
             "byItsRule": true
           },
           {
-            "what": "add a step to an approved request's plan",
+            "what": "revoke an approval and add a step to its plan",
             "refusedWith": "What an operation request asked for never changes.",
             "byItsRule": true
           },
           {
-            "what": "lengthen an approval",
+            "what": "revoke an approval and lengthen it",
             "refusedWith": "What an operation request asked for never changes.",
             "byItsRule": true
           },
           {
-            "what": "move an approval's end later",
+            "what": "revoke an approval and move its end later",
             "refusedWith": "What an operation request asked for never changes.",
             "byItsRule": true
           },
           {
-            "what": "replace a request's secret",
-            "refusedWith": "What an operation request asked for never changes.",
-            "byItsRule": true
-          },
-          {
-            "what": "revoke an approval and widen it in the same write",
+            "what": "revoke an approval and replace its secret",
             "refusedWith": "What an operation request asked for never changes.",
             "byItsRule": true
           },
@@ -467,12 +541,17 @@
             "what": "add a second open request for the operation",
             "refusedWith": "UNIQUE constraint failed: operation_requests.operation",
             "byItsRule": true
+          },
+          {
+            "what": "add a request that would last a millisecond over four hours",
+            "refusedWith": "CHECK constraint failed: typeof(approval_ms) = 'integer' AND approval_ms BETWEEN 1 AND 14400000",
+            "byItsRule": true
           }
         ]
       }
     },
     {
-      "name": "after the engine is killed and started again, the approval, its end and its recorded steps are as they were, and the earlier run's credentials are refused",
+      "name": "after the engine is killed and started again, the approval, its end and its recorded steps are as they were, and the earlier run's app bearer and hook key are refused",
       "pass": true,
       "detail": {
         "earlierAppBearer": 401,
@@ -581,7 +660,7 @@
           ],
           [
             "r1-rehearsal",
-            "rehearsal.probe.codex.reads.scope.3e119ee1-db1d-485c-9a4f-87c2c6b24469"
+            "rehearsal.probe.codex.reads.scope.50fda155-f10f-4dde-9079-865c89e35cf7"
           ]
         ]
       }
@@ -613,13 +692,32 @@
       }
     },
     {
-      "name": "a second attempt can be asked for only once the first is in the ledger, and an interrupted attempt can't be asked for again",
+      "name": "a second attempt can be asked for only once a step of the first is in the ledger: not before, not after a first attempt that was approved and ended unused; and a begun attempt can't be asked for again",
       "pass": true,
       "detail": {
         "secondBeforeFirst": {
           "status": 409,
           "code": "first-attempt-missing"
         },
+        "firstApprovedAndEndedUnused": [
+          {
+            "status": 200,
+            "state": "pending"
+          },
+          {
+            "status": 200,
+            "state": "approved"
+          },
+          {
+            "status": 200,
+            "state": "ended"
+          }
+        ],
+        "secondAfterUnusedFirst": {
+          "status": 409,
+          "code": "first-attempt-missing"
+        },
+        "stepsThen": 0,
         "firstInterruptedAfterOneStep": [
           {
             "status": 200,
@@ -637,6 +735,12 @@
             "status": 200,
             "state": "ended"
           }
+        ],
+        "stepsInLedger": [
+          [
+            "case-attempt.case-3.attempt-1",
+            "task.B.preparer"
+          ]
         ],
         "firstAgain": {
           "status": 409,
@@ -684,13 +788,15 @@
       }
     },
     {
-      "name": "in the desktop app's window, the page offers Approve, and approving there approves it in the ledger for the registry's length",
+      "name": "in the desktop app's window, the card shows the use, the revision, the cases digest, the scope digest this script computes and the billing line, the page offers Approve, and approving there approves exactly that request in the ledger for the registry's length",
       "pass": true,
       "detail": {
         "buttons": [
           "Approve this run",
           "Decline"
         ],
+        "showsUseRevisionCasesAndScopeDigest": true,
+        "showsBilling": true,
         "buttonsAfter": [
           "Revoke approval"
         ],
@@ -753,42 +859,57 @@
       }
     },
     {
-      "name": "the audit log holds exactly one entry for each request, decision, step, ending, expiry and refusal the engine answered, with who did it",
+      "name": "the audit log holds exactly one entry for each request, decision, step, ending, expiry and refusal the operations engine answered, each with the kind of actor, the action, the request, the outcome and the reason",
       "pass": true,
       "detail": {
-        "entries": 119,
+        "entries": 134,
         "byOutcome": {
-          "refused": 56,
-          "done": 61,
+          "refused": 68,
+          "done": 64,
           "expired": 2
         },
         "differences": []
       }
     },
     {
-      "name": "the engine under test read nothing of the owner's: it found no agent's session and no agent's program",
+      "name": "the engine under test listed no session at its start or its end, held no session and no usage event in its ledger, and had none of six agent programs on its PATH",
       "pass": true,
       "detail": {
         "sessionsAtStart": 0,
         "sessionsAtEnd": 0,
         "sessionsInItsLedger": 0,
+        "usageEventsInItsLedger": 0,
         "agentProgramsOnItsPath": 0
       }
     },
     {
-      "name": "every request made is still in the ledger, each closed, and none was deleted",
+      "name": "the ledger holds exactly the requests this script made, none missing and none more, each with the scope sent, the digest and plan this script computes for it, its registry length, its secret's hash, and the state this script's own actions left it in",
       "pass": true,
       "detail": {
-        "requests": 25,
-        "made": 25,
+        "requests": 26,
+        "made": 26,
         "byState": {
           "declined": 2,
-          "ended": 3,
-          "expired": 2,
+          "withdrawn": 16,
           "revoked": 2,
-          "withdrawn": 16
+          "ended": 4,
+          "expired": 2
         },
-        "steps": 7
+        "differences": []
+      }
+    },
+    {
+      "name": "the ledger holds exactly the steps the engine accepted from this script, each under its operation, use and request, and no other",
+      "pass": true,
+      "detail": {
+        "steps": 7,
+        "accepted": 7,
+        "byStep": {
+          "task.B.preparer": 3,
+          "task.B.receiver": 1,
+          "task.D.preparer": 1,
+          "probe-run": 2
+        }
       }
     }
   ],
@@ -796,7 +917,7 @@
     {
       "what": "A program running as the same Windows user that writes the ledger file a legal move, here marking a waiting request approved",
       "stopped": false,
-      "detail": "Storage accepted the write. It was rolled back, and the request was still waiting when the engine started again."
+      "detail": "Storage accepted the write: 1 row changed, and the request read back as approved before the write was rolled back. It was still waiting when the engine started again."
     },
     {
       "what": "A program running as the same Windows user that reads the workbench key from the data folder",

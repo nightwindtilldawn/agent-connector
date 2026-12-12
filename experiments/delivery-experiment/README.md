@@ -56,7 +56,7 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
 
   Anything missing or unverified leaves all four snapshot probes required on that harness.
 - **`authorization.ts`** is the owner's execution-authorization gate.
-  - **Production gate.** `productionGate()` takes no caller input but the use. It derives the record's path, its state folder, the repository root and the clock itself, from fixed locations. A caller can't point it at another record, or reset its reservation history by naming another folder. It refuses everything until the owner binding is configured (see the open decision above).
+  - **Production gate.** `productionGate()` takes no caller input but the use. It derives the record's path, its state folder, the repository root and the clock itself, from fixed locations. A caller can't point it at another record, or reset its reservation history by naming another folder. It refuses everything until the owner binding is configured, and none is: the planning board replaces this mechanism (see "How a genuine run is authorized" above).
   - **Test gate.** `testGate(config)` is a separate constructor with injected locations and clock, for synthetic tests. Its permits are test permits, which execution refuses. A test checks that no other module in this folder refers to it.
   - **Provenance.** Production provenance is module-private. Only `productionGate()` makes a production gate, and a gate built through an instance's constructor is a test gate. The owner binding is enforced at issuance and again in `requireAuthorized`.
   - **The checkout boundary.** A path is outside the checkout only when its relative path climbs out by an exact `..` component, or is on another drive.
