@@ -137,7 +137,7 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 
 | Report | Fields |
 |---|---|
-| Progress | `summary`; any criteria touched, each `in-progress` or `met`; `next`; the blocking task, if any |
+| Progress | `summary`; any criteria touched, each `in-progress` or `met`; `next` |
 | Completion | Every criterion exactly once, each `met` or `not-applicable`. `met` lists the evidence that supports it, by position in the proposal's own evidence links. `not-applicable` needs a reason. `verification`: what was run, and `passed`, `failed` or `not-run`. `limitations` |
 
 - **Completion covers everything or is refused.** A missing or repeated criterion is refused. There is no value for an unmet criterion: the holder reports progress instead.

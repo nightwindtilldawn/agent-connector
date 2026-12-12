@@ -821,16 +821,17 @@ test("the board carries reports with the active claim's notes and proposal, and 
   }
 });
 
-test("a version-19 ledger with notes and proposals upgrades: they read with no report, and take reports from then on", async () => {
+test("a ledger from before reports, with notes and proposals, upgrades: they read with no report, and take reports from then on", async () => {
   const db = new DatabaseSync(":memory:");
   try {
     // The two version-1 base tables the migrations refer to; openDb makes them in a real ledger.
     db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY); CREATE TABLE files(agent TEXT, offset INTEGER, size INTEGER, mtime INTEGER, state TEXT)");
-    migrate(
-      db,
-      MIGRATIONS.filter((m) => m.version <= 19),
-    );
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 19);
+    // Every migration before the one that adds reports, found by what it says it adds, whatever its number.
+    const reports = MIGRATIONS.find((m) => m.description.includes("report/1"));
+    assert.ok(reports);
+    const before = MIGRATIONS.filter((m) => m.version < reports.version);
+    migrate(db, before);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, Math.max(...before.map((m) => m.version)));
     const ws = new WorkingState(db);
     const placement = new Map([["ws-one", P]]);
     let now = 1_000_000;
@@ -849,7 +850,7 @@ test("a version-19 ledger with notes and proposals upgrades: they read with no r
     claims.setSettings(P, { mode: "allow" });
     const a = (claims.claim(caller(), "a") as unknown as { claim: string }).claim;
     const b = (claims.claim(caller(), "b") as unknown as { claim: string }).claim;
-    // Notes and proposals as the version-19 code wrote them: these are its statements, with no report column to name.
+    // Notes and proposals as the code before reports wrote them: these are its statements, with no report column to name.
     const note = db.prepare("INSERT INTO work_claim_notes(claim, seq, at, text, progress, blocker) VALUES (?, ?, ?, ?, ?, ?)");
     note.run(a, 1, now, "Started.", null, null);
     note.run(a, 2, now, null, "blocked", "Needs a decision.");
@@ -864,7 +865,7 @@ test("a version-19 ledger with notes and proposals upgrades: they read with no r
     assert.equal(columns("work_claim_notes").includes("report") || columns("work_proposals").includes("report"), false);
 
     const applied = migrate(db);
-    assert.ok(applied.length > 0 && applied.every((version) => version > 19), String(applied));
+    assert.ok(applied.length > 0 && applied.includes(reports.version) && applied.every((version) => version >= reports.version), String(applied));
     assert.deepEqual(migrate(db), [], "applied once");
     assert.ok(columns("work_claim_notes").includes("report") && columns("work_proposals").includes("report"));
     // Every existing row is still there, with no report.
