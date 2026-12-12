@@ -1766,3 +1766,31 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .board-card ul { margin: 4px 0 0; padding-left: 18px; }
 .board-cancelled summary { cursor: pointer; font-size: 13px; }
 .board-cancelled .board-card { margin-top: 8px; max-width: 360px; }
+
+/* Agents' claims on the planning board (docs/working-state-claiming.md) */
+.board-projects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  margin: 0 0 12px;
+}
+.board-project select {
+  margin-left: 4px;
+}
+.board-claim {
+  border-top: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  margin-top: 8px;
+  padding-top: 6px;
+}
+.board-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.board-reported {
+  margin: 4px 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}

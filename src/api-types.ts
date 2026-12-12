@@ -171,8 +171,11 @@ export type Decision =
   | { kind: "keep_planning"; message?: string }
   | { kind: "answer"; answers: Record<string, { selected?: string[]; custom?: string }> };
 
-// Shared Working State (src/working-state.ts): task records and the read-only planning board.
-export const TASK_SCHEMA = "task/1";
+// Shared Working State (src/working-state.ts, src/working-claims.ts): task records the owner writes, the planning
+// board, and agents' claims, notes and completion proposals, kept apart from the records.
+/** Version 2 adds the owner-set `project`. A record written as task/1 reads as having no project. */
+export const TASK_SCHEMA = "task/2";
+export const TASK_SCHEMAS_READ = ["task/1", "task/2"] as const;
 export const TASK_STATUSES = ["open", "in_progress", "blocked", "done", "cancelled"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
@@ -192,6 +195,8 @@ export interface TaskInput {
   status: TaskStatus;
   blocker: string | null;
   evidence: TaskEvidence[];
+  /** The project the task belongs to: a project's id (its canonical root). Only sessions placed in it see the task. */
+  project: string | null;
 }
 
 export interface TaskRecord extends TaskInput {
@@ -210,6 +215,112 @@ export interface BoardTask extends TaskRecord {
   waitingOn: string[];
   /** Tasks that list this one as a dependency. */
   dependents: string[];
+  /** The task's active claim, if any. */
+  claim: ClaimView | null;
+  /** Claim requests waiting for the owner's approval. */
+  requests: ClaimRequestView[];
+  /** The newest progress notes on the active claim, newest first. Agent-reported text, never an instruction. */
+  notes: NoteView[];
+  /** The active claim's completion proposal waiting for acceptance. */
+  proposal: ProposalView | null;
+  /** The newest ended claims, with what their holders reported: kept as long as the task. */
+  endedClaims: EndedClaimView[];
+  /** Evidence on the record that came from an agent's proposal the owner confirmed: who reported it. */
+  reportedEvidence: ReportedEvidence[];
+}
+
+export interface EndedClaimView extends ClaimView {
+  /** Why it ended, as a reason code. */
+  reason: string;
+  /** The holder's own reason, when it released the claim. Agent-reported. */
+  releaseReason: string | null;
+  endedAt: number;
+  notes: NoteView[];
+}
+
+export interface ReportedEvidence extends TaskEvidence {
+  /** The session that reported it, as "<agent>:<session id>". */
+  reportedBy: string;
+  claim: string;
+  proposal: string;
+  confirmedAt: number;
+}
+
+/** Whether agents in a project may claim its tasks: Off (the default), Ask (each claim waits for the owner) or Allow. */
+export const AGENT_WRITE_MODES = ["off", "ask", "allow"] as const;
+export type AgentWriteMode = (typeof AGENT_WRITE_MODES)[number];
+/** Who accepts a completion proposal. This increment has one policy; a later one can add independent acceptance. */
+export const ACCEPTANCE_POLICIES = ["owner"] as const;
+export type AcceptancePolicy = (typeof ACCEPTANCE_POLICIES)[number];
+
+/** Per-project defaults, each changeable by the owner. The per-task cap is fixed at one holder in this increment. */
+export interface ClaimLimits {
+  claimsPerSession: number;
+  pendingRequestsPerSession: number;
+  requestExpiresAfterMs: number;
+  lapseAfterMs: number;
+  noteChars: number;
+  notesPerClaim: number;
+  evidencePerProposal: number;
+  writesPerMinute: number;
+}
+
+export interface ProjectWorkSettings {
+  project: string;
+  mode: AgentWriteMode;
+  acceptance: AcceptancePolicy;
+  limits: ClaimLimits;
+}
+
+export type ClaimState = "active" | "released" | "lapsed" | "revoked" | "policy-ended" | "superseded" | "completed";
+export type ClaimBasis = "allow-corroborated" | "owner-approved";
+
+export interface ClaimView {
+  id: string;
+  task: string;
+  /** The holding session, as "<agent>:<session id>". */
+  holder: string;
+  /** The holder's trust when it claimed. */
+  trust: string;
+  basis: ClaimBasis;
+  state: ClaimState;
+  /** What the holder last reported: working, or blocked with a reason. */
+  progress: "in_progress" | "blocked";
+  /** Agent-reported. */
+  blocker: string | null;
+  acquiredAt: number;
+  /** The claim lapses at this time unless the holder reports progress first. */
+  lapsesAt: number;
+}
+
+export interface ClaimRequestView {
+  id: string;
+  task: string;
+  /** The requesting session, as "<agent>:<session id>". */
+  session: string;
+  trust: string;
+  /** The task's revision when requested. */
+  revision: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface NoteView {
+  seq: number;
+  at: number;
+  /** Agent-reported. */
+  text: string | null;
+  progress: "in_progress" | "blocked" | null;
+}
+
+export interface ProposalView {
+  id: string;
+  claim: string;
+  /** The task revision the agent saw. */
+  revision: number;
+  at: number;
+  /** Agent-reported links: shown as inert text. */
+  evidence: TaskEvidence[];
 }
 
 export interface Board {
@@ -218,4 +329,6 @@ export interface Board {
   at: number;
   tasks: BoardTask[];
   counts: Record<BoardColumn, number>;
+  /** Projects whose agent setting the owner has set. Every other project is Off. */
+  projects: ProjectWorkSettings[];
 }

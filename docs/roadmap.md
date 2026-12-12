@@ -127,12 +127,17 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 
 | Part | Implementation | Independent review | Runtime acceptance |
 |---|---|---|---|
-| Delivery for Claude ([#114](https://github.com/nightwindtilldawn/agent-connector/pull/114)) | Merged | Codex approved the final revision | None yet |
-| Citation references and reads by reference ([#120](https://github.com/nightwindtilldawn/agent-connector/pull/120)) | Built, awaiting the owner's merge decision | Codex approved 7e73d02 | None |
-| Codex delivery ([#121](https://github.com/nightwindtilldawn/agent-connector/pull/121)) | Built, awaiting the owner's merge decision; generated app-server arms passed | Codex approved b3b83da | None |
-| FTS5 selector, chosen on an independently written held-out set ([#122](https://github.com/nightwindtilldawn/agent-connector/pull/122)) | Built, awaiting the owner's merge decision. Held-out run once: `fts5-bm25-v1` 0.675 against 0.442, chosen | Codex approved 3d721e6 | None |
-| R1 runner and measurement | Not started | — | — |
-| Claiming and progress, the design ([#117](https://github.com/nightwindtilldawn/agent-connector/pull/117)) | Design only | Codex approved the design | — |
+| Delivery for Claude ([#114](https://github.com/nightwindtilldawn/agent-connector/pull/114)) | Merged | Codex approved the final revision | Accepted on Claude Code 2.1.346 by the delivery acceptance check ([#125](https://github.com/nightwindtilldawn/agent-connector/pull/125)) |
+| Citation references and reads by reference ([#120](https://github.com/nightwindtilldawn/agent-connector/pull/120)) | Merged (`7e6002a`) | Codex approved `7e73d02` | Accepted on both harnesses ([#125](https://github.com/nightwindtilldawn/agent-connector/pull/125)) |
+| Codex delivery ([#121](https://github.com/nightwindtilldawn/agent-connector/pull/121)) | Merged (`c9f2b7f`) | Codex approved `b3b83da` | Accepted on Codex 0.174.0-alpha.17 ([#125](https://github.com/nightwindtilldawn/agent-connector/pull/125)) |
+| FTS5 selector, chosen on an independently written held-out set ([#122](https://github.com/nightwindtilldawn/agent-connector/pull/122)) | Merged (`65a6aa7`). Held-out run once: `fts5-bm25-v1` 0.675 against 0.442, chosen | Codex approved `4d9c64e` | Used by the acceptance runs on both harnesses ([#125](https://github.com/nightwindtilldawn/agent-connector/pull/125)) |
+| Claude Code 2.1.346 qualification ([#124](https://github.com/nightwindtilldawn/agent-connector/pull/124)) | Merged (`b2f9fda`) | Codex approved `4f9b0ae` | — |
+| Delivery acceptance check and its evidence ([#125](https://github.com/nightwindtilldawn/agent-connector/pull/125)) | Merged (`3522771`): genuine runs on generated data, Codex on included usage only | Codex approved `2922620` | It is the runtime evidence above |
+| R1 protocol v3 ([#123](https://github.com/nightwindtilldawn/agent-connector/pull/123)) | Frozen (`428bf6d`); v2 kept unchanged | Codex approved `56f1416` | — |
+| R1 runner and measurement ([#126](https://github.com/nightwindtilldawn/agent-connector/pull/126)) | Components built; no live execution path | Codex requested changes; fixes in progress | — |
+| Claiming and progress (design [#117](https://github.com/nightwindtilldawn/agent-connector/pull/117), implementation [#127](https://github.com/nightwindtilldawn/agent-connector/pull/127), migration 18) | Built | Codex requested changes; fixes made, re-review pending | None yet |
+
+R1 itself hasn't run. It waits for the runner, measurement, safety controls and execution authorization to be independently reviewed, and for the owner's authorization.
 
 **Frozen acceptance pilot, 10 December.** The owner chose to run it through Agent Connector and approved autonomous implementation, review, rehearsal, execution and reporting. That approval comes with fixed terms:
 - the cases, questions, scoring criteria and thresholds stay unchanged;

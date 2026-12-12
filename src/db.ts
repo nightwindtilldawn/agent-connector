@@ -23,6 +23,9 @@ export function openDb(file: string): Db {
     -- 1 MB when it restarts. Both are needed: the size limit alone leaves the log at 2-4 MB.
     PRAGMA wal_autocheckpoint = ${JOURNAL_LIMIT / PAGE_SIZE};
     PRAGMA journal_size_limit = ${JOURNAL_LIMIT};
+    -- A replacing write's implicit deletes fire delete triggers, so storage guards (migration 18) can't be bypassed
+    -- with INSERT OR REPLACE. No trigger here modifies its own table, so nothing recurses.
+    PRAGMA recursive_triggers = ON;
     CREATE TABLE IF NOT EXISTS files (
       path    TEXT PRIMARY KEY,
       agent   TEXT NOT NULL,
