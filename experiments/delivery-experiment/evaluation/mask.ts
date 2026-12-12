@@ -13,7 +13,7 @@ import { CITATION_GRAMMAR } from "../protocol.ts";
 export { CITATION_GRAMMAR };
 
 /**
- * The citation grammar, version 6, frozen with the receivers' shared citation instruction (protocol.ts
+ * The citation grammar, version 8, frozen with the receivers' shared citation instruction (protocol.ts
  * RECEIVER_CITATION_INSTRUCTION), before execution. It is the same for every case and both arms. Only these are
  * citations; every other bracket is left exactly as written.
  *   - A packet entry reference exactly as the engine's own citation check recognizes it (src/knowledge/task-reads.ts
@@ -36,15 +36,18 @@ export { CITATION_GRAMMAR };
  * ([text](url), [text][ref]), nor a link reference definition. A definition is a whole line in CommonMark's
  * reference-definition syntax: at most three spaces, [label]:, optional whitespace, a destination (<...> or a run
  * without spaces), and optionally whitespace and a title ("...", '...' or (...)), then nothing but trailing spaces
- * ([ref]: https://x.y, [ref]: <a b> "t"). Any other line is prose, so [README]: it requires a restart. is a citation,
- * at the start of a line as anywhere else.
+ * ([ref]: https://x.y, [ref]: <a b> "t"). Nothing on a definition line is a citation, in its label, destination or
+ * title, whether or not its label is a source; only a packet entry reference is, because the engine recognizes it
+ * anywhere. A footnote ([^1]: ...) isn't a definition. Any other line is prose, so [README]: it requires a restart. is a
+ * citation, at the start of a line as anywhere else. Lines end at \n, \r\n or a lone \r.
+ * A bracket that isn't a citation is plain text, so a citation written inside it is still one.
  * Ordinary bracketed prose, numbers ([1.5]) and versions ([v2.0]) aren't sources, so they aren't changed. A missing
  * revision is never inferred.
  */
 // Kept identical to the engine's CITATION pattern, so the masker and the engine see the same packet citations.
 const PACKET = String.raw`\[(ctx-[a-z2-7]{26}\.[1-9][0-9]?)((?:\s+"[^"]*")?)\]`;
 const STANDS_ALONE = String.raw`(?<![\w\])])`;
-const CHECKBOX_PREFIX = /(?:^|\n)[ \t]*(?:[-*+]|\d+[.)])[ \t]+$/;
+const CHECKBOX_PREFIX = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+$/;
 const NOT_A_LINK = String.raw`(?![(\[])`;
 const NAMED = String.raw`${STANDS_ALONE}\[([^\s\[\]"@]+)@([^\s\[\]"@]*)((?:\s+"[^"]*")?)\]${NOT_A_LINK}`;
 const SEGMENT = String.raw`[A-Za-z0-9._-]+`;
@@ -54,12 +57,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ARCHIVE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
 /**
  * A whole line (without its terminator) that is a CommonMark link reference definition: a label, a destination and an
- * optional title, where backslash escapes are allowed in each.
+ * optional title, where backslash escapes are allowed in each. As in CommonMark, a label isn't blank and holds no
+ * unescaped bracket. A footnote's label ([^1]) is excluded.
  */
 const DEFINITION =
-  /^ {0,3}\[(?:[^\]\\\r\n]|\\.)+\]:[ \t]*(?:<(?:[^<>\\\r\n]|\\.)*>|[^\s<](?:[^\s\\]|\\\S)*)(?:[ \t]+(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\((?:[^()\\\r\n]|\\.)*\)))?[ \t]*$/;
-/** CommonMark's line terminators: \n, \r\n or a lone \r. */
-const LINE_END = /\r\n|\r|\n/g;
+  /^ {0,3}\[(?!\^|\s*\])(?:[^[\]\\\r\n]|\\.)+\]:[ \t]*(?:<(?:[^<>\\\r\n]|\\.)*>|[^\s<](?:[^\s\\]|\\\S)*)(?:[ \t]+(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\((?:[^()\\\r\n]|\\.)*\)))?[ \t]*$/;
 const FILE_LIKE_NAME = /^[A-Za-z0-9._-]*\.[A-Za-z][A-Za-z0-9_-]*$/;
 
 /** The source names available to one case: generated from its packet's file list, the same for both arms. */
@@ -92,6 +94,15 @@ function isSource(token: string, inventory: SourceInventory): boolean {
   return FILE_LIKE_NAME.test(segments.at(-1) as string);
 }
 
+/** The bounds of the line holding an offset, without its terminator: \n, \r\n or a lone \r, as in CommonMark. */
+function lineAt(input: string, offset: number) {
+  let start = offset;
+  while (start > 0 && input[start - 1] !== "\n" && input[start - 1] !== "\r") start--;
+  let end = offset;
+  while (end < input.length && input[end] !== "\n" && input[end] !== "\r") end++;
+  return { start, end };
+}
+
 export interface MaskRewrite {
   /** Code-unit offset in the input. */
   at: number;
@@ -118,21 +129,27 @@ export type DeliveredEntries = readonly ReleasedEntry[];
 export function maskAnswer(input: string, entries: DeliveredEntries, inventory: SourceInventory): MaskedAnswer {
   if (inventory?.schema !== "r1-source-inventory/1") throw Error("Masking needs the case's source inventory.");
   const rewrites: MaskRewrite[] = [];
-  const output = input.replace(CITATION, (whole: string, ref?: string, refQuote?: string, source?: string, revision?: string, quote?: string, bare?: string, bareQuote?: string, ...rest: unknown[]) => {
-    const offset = rest.find((x) => typeof x === "number") as number;
-    // A link reference definition isn't a citation: only a whole line in CommonMark's syntax, starting with this bracket.
-    if (ref === undefined && input[offset + whole.length] === ":") {
-      // The line, without its terminator (\n, \r\n or \r): recognition only, the answer's bytes are kept as they are.
-      const lineStart = Math.max(input.lastIndexOf("\n", offset - 1), input.lastIndexOf("\r", offset - 1)) + 1;
-      LINE_END.lastIndex = offset;
-      const lineEnd = LINE_END.exec(input)?.index ?? input.length;
-      const line = input.slice(lineStart, lineEnd);
-      if (/^ {0,3}$/.test(input.slice(lineStart, offset)) && DEFINITION.test(line)) return whole;
+  const citation = new RegExp(CITATION);
+  let output = "";
+  let copied = 0;
+  for (let match = citation.exec(input); match; match = citation.exec(input)) {
+    const [whole, ref, refQuote, source, revision, quote, bare, bareQuote] = match as (string | undefined)[] as [string, ...(string | undefined)[]];
+    const offset = match.index;
+    if (ref === undefined) {
+      const line = lineAt(input, offset);
+      const isCitation =
+        // A bracket that isn't a source is left exactly as written.
+        (bare === undefined || isSource(bare, inventory)) &&
+        // A list item's checkbox, [x], is never a citation.
+        !((bare === "x" || bare === "X") && !bareQuote && CHECKBOX_PREFIX.test(input.slice(line.start, offset))) &&
+        // Nothing on a link reference definition's line is a citation.
+        !DEFINITION.test(input.slice(line.start, line.end));
+      if (!isCitation) {
+        // Plain text: look for citations from the next character on, so none inside this bracket's quote is missed.
+        citation.lastIndex = offset + 1;
+        continue;
+      }
     }
-    // A bracket that isn't a source is left exactly as written.
-    if (bare !== undefined && !isSource(bare, inventory)) return whole;
-    // A list item's checkbox, [x], is never a citation.
-    if ((bare === "x" || bare === "X") && !bareQuote && CHECKBOX_PREFIX.test(input.slice(Math.max(0, input.lastIndexOf("\n", offset - 1)), offset))) return whole;
     let token: string;
     let kind: MaskRewrite["kind"];
     let tail: string;
@@ -153,8 +170,10 @@ export function maskAnswer(input: string, entries: DeliveredEntries, inventory: 
     }
     const to = `[${token}${tail}]`;
     rewrites.push({ at: offset, from: whole, to, kind });
-    return to;
-  });
+    output += input.slice(copied, offset) + to;
+    copied = offset + whole.length;
+  }
+  output += input.slice(copied);
   return { schema: "r1-masked-answer/4", grammar: CITATION_GRAMMAR, input, output, rewrites };
 }
 

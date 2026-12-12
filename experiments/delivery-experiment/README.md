@@ -4,7 +4,7 @@ These are the parts of the R1 runner that can be built and checked without runni
 
 **Status:**
 - **Implementation:** these components are done.
-- **Independent review:** Codex requested changes five times. Every finding is addressed, and re-review is pending.
+- **Independent review:** by Codex. The verdict for each revision is on pull request #126.
 - **Live orchestration:** not built. Nothing here launches a session, reads the sealed case file or runs R1.
 
 **Genuine execution has more requirements.** It needs a separately reviewed launcher entry point. The existing subscription restriction and the purchased-credit refusal stay unchanged. Nothing in this folder grants a launcher anything.
@@ -97,7 +97,7 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
 
 ### Evaluation
 
-- **`mask.ts`** applies the citation grammar `r1-citations/7`, the same for every case. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
+- **`mask.ts`** applies the citation grammar `r1-citations/8`, the same for every case. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
   - It masks every packet citation the engine's own citation check recognizes, and `[source@revision]` citations that stand on their own.
   - A standalone source without a revision becomes `[source@?]`. The revision is never inferred. A source is one of:
     - a canonical UUID, the form of the engine's source and revision identities;
@@ -108,10 +108,11 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
     - `[label]:`, then a destination, either `<...>` or a run without spaces;
     - optionally a quoted or parenthesized title, after whitespace.
 
+    Nothing on a definition line is changed, in its label, destination or title. The one exception is a packet entry reference, which the engine recognizes anywhere. A footnote, `[^1]: ...`, isn't a definition.
     Any other line is prose, so `[README]: it requires a restart.` is a citation at the start of a line too.
   - **Source inventory.** It is generated mechanically from the case packet's file list. It holds every path and its last segment, is the same for both arms, and is used only to recognize citations.
   - Only the reference token changes. A quote inside a citation stays word for word, for the readers.
-  - Brackets that aren't citations are never changed: indexing such as `values[1.5]`, a checkbox, a Markdown link, and ordinary bracketed prose.
+  - Brackets that aren't citations are never changed: indexing such as `values[1.5]`, a checkbox, a Markdown link, and ordinary bracketed prose. A citation written inside such a bracket is still one.
   - Answers are shuffled by a recorded seed. Readers get only ids and masked text.
 - **`targets.ts`** computes T1 to T4 on valid pairs.
   - Each assigned case counts at most once.

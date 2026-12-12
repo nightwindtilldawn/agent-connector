@@ -82,8 +82,8 @@ test("R1 masking (review 3, finding 1): UUIDs, case paths, extensionless names a
   // A list item may start with a citation; only the [x] checkbox is excluded.
   assert.equal(maskAnswer("- [docs/a.md] says so", [], inv).output, "- [docs/a.md@?] says so");
   assert.equal(maskAnswer("- [x] done", [], sourceInventory(1, ["x"])).output, "- [x] done");
-  // The shared instruction states the syntax; the grammar is version 4; the inventory is mechanical and validated.
-  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/7");
+  // The shared instruction states the syntax; the grammar is version 8; the inventory is mechanical and validated.
+  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/8");
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@revision\]/);
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@\?\]/);
   assert.throws(() => sourceInventory(1, ["../escape"]));
@@ -182,6 +182,40 @@ test("R1 masking (review 6): definitions are recognized across line terminators 
   // Prose after a CRLF is still masked, with the terminator kept.
   assert.equal(maskAnswer("Intro\r\n[README]: it requires a restart.", [], inv).output, "Intro\r\n[README@?]: it requires a restart.");
   // Escapes in the title, the destination and the label.
-  for (const line of ['[ref]: /x "say \\"hi\\""', "[ref]: /x 'it\\'s'", "[ref]: /x (a \\) b)", "[ref]: <a\\>b>", "[re\\]f]: /x"])
+  for (const line of ['[README]: /x "say \\"hi\\""', "[README]: /x 'it\\'s'", "[README]: /x (a \\) b)", "[README]: <a\\>b>", "[re\\]f]: /x/[README]"])
     assert.equal(maskAnswer(line, [], inv).output, line, line);
+});
+
+test("R1 masking (GitHub review of b5096b3): nothing on a definition line changes, and checkboxes follow every line terminator", () => {
+  // The destination and the title belong to the definition, whether or not the label is inventoried.
+  for (const line of [
+    "[docs/a.md]: /guide/[README]",
+    '[help]: /guide "See [docs/a.md]"',
+    "[help]: /guide 'See [docs/a.md@r1]'",
+    "[help]: <a [README] b> (Also [docs/notes])",
+    "[help]: [docs/a.md]",
+    `[help]: /guide '[README "x"]'`,
+  ])
+    for (const eol of ["\n", "\r\n", "\r"]) {
+      const answer = `Intro${eol}${eol}${line}${eol}`;
+      assert.equal(maskAnswer(answer, [], inv).output, answer, JSON.stringify(answer));
+      // The lines around it are still masked.
+      assert.equal(maskAnswer(`[README]${eol}${line}${eol}[README]`, [], inv).output, `[README@?]${eol}${line}${eol}[README@?]`);
+    }
+  // The engine recognizes a packet entry reference anywhere, so it is still masked there.
+  assert.equal(maskAnswer(`[help]: /guide "See [${ref1}] and [README]"`, entries, inv).output, '[help]: /guide "See [docs/a.md@rev-7] and [README]"');
+  // Not definitions: an unquoted title, an unescaped bracket in the label, a blank label, a footnote.
+  assert.equal(maskAnswer("[help]: see [README]", [], inv).output, "[help]: see [README@?]");
+  assert.equal(maskAnswer("[see [README]: /x", [], inv).output, "[see [README@?]: /x");
+  assert.equal(maskAnswer("[ ]: [README]", [], inv).output, "[ ]: [README@?]");
+  assert.equal(maskAnswer("[^1]: [docs/a.md]", [], inv).output, "[^1]: [docs/a.md@?]");
+  // Checkboxes, after every terminator; a citation elsewhere on the line is still one.
+  const x = sourceInventory(1, ["x"]);
+  for (const eol of ["\n", "\r\n", "\r"]) assert.equal(maskAnswer(`Intro${eol}- [x] done, see [x]`, [], x).output, `Intro${eol}- [x] done, see [x@?]`);
+});
+
+test("R1 masking: a citation inside a bracket that isn't one is still masked, and a citation's own quote is kept", () => {
+  assert.equal(maskAnswer('[aside "see [docs/a.md]"]', [], inv).output, '[aside "see [docs/a.md@?]"]');
+  assert.equal(maskAnswer(`[aside "see [${ref1}]"]`, entries, inv).output, '[aside "see [docs/a.md@rev-7]"]');
+  assert.equal(maskAnswer('[README "see [docs/a.md]"]', [], inv).output, '[README@? "see [docs/a.md]"]');
 });
