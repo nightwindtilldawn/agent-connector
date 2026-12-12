@@ -493,7 +493,12 @@ export async function managedGrokSession(options: {
     availability,
     // Retaining a correlated reply starts no model work. Do not race a
     // refresh against that decision, or drop it while another turn starts.
-    deferReply: (id) => matches(id) && !!active && !refusal(premiumReason),
+    deferReply: (id) => {
+      if (!matches(id) || !active || active.ownerWaitUntil !== undefined) return false;
+      // A prior refusal is inconclusive while a new dispatch is checking.
+      // Retain the reply until the check settles. One-shot grants never qualify.
+      return premiumReason === undefined || (typeof premiumReason === "string" && latestCheck !== undefined);
+    },
     async dispatch(id, message) {
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       if (active) return { state: "refused", reason: BUSY };

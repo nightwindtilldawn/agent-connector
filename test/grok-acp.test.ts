@@ -151,7 +151,7 @@ test("managed ACP uses Messenger first-contact, owner hierarchy and delivery rec
   assert.equal(f.integration.delivery!.availability(to.sessionId).ok, true);
 });
 
-for (const mode of ["native", "pull", "revoked", "fallback race", "usage blocked"] as const) {
+for (const mode of ["native", "pull", "revoked", "fallback race", "recovered", "still blocked", "usage blocked"] as const) {
   test("Grok initiates a reply-required exchange from an active Workbench turn: " + mode, async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     let refusal: string | undefined;
@@ -208,7 +208,14 @@ for (const mode of ["native", "pull", "revoked", "fallback race", "usage blocked
     if (mode === "revoked") enabled = false;
     f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
     await setImmediate();
-    if (mode === "fallback race") {
+    const previousRefusal = mode === "recovered" || mode === "still blocked";
+    if (previousRefusal) {
+      refusal = PREPAID_REASON;
+      assert.deepEqual(await f.integration.replies!.send(grok.sessionId, "Offline preflight"), { error: PREPAID_REASON });
+      t.mock.timers.tick(61_000);
+      if (mode === "recovered") refusal = undefined;
+    }
+    if (mode === "fallback race" || previousRefusal) {
       // A new prompt starts during Messenger.gather, after turnOf saw idle.
       // Its usage check is still pending when fallBack tries to claim the reply.
       const gate = Promise.withResolvers<void>();
@@ -224,15 +231,21 @@ for (const mode of ["native", "pull", "revoked", "fallback race", "usage blocked
       assert.equal(waiting?.state, "retrievable");
       assert.equal(waiting?.text, "correlated answer");
       gate.resolve();
-      assert.ok("id" in (await next));
-      f.send({ id: f.prompts[1].id, result: { stopReason: "end_turn" } });
+      if (mode === "still blocked") {
+        assert.deepEqual(await next, { error: PREPAID_REASON });
+        assert.equal(f.integration.delivery!.deferReply!(grok.sessionId), false);
+      } else {
+        assert.ok("id" in (await next));
+        f.send({ id: f.prompts[1].id, result: { stopReason: "end_turn" } });
+      }
       await setImmediate();
     }
     if (mode === "usage blocked") refusal = PREPAID_REASON;
     await messenger.followPulls();
     await messenger.followPulls();
-    const native = mode === "native" || mode === "fallback race";
-    assert.equal(f.prompts.length, mode === "fallback race" ? 3 : native ? 2 : 1);
+    const intervened = mode === "fallback race" || mode === "recovered";
+    const native = mode === "native" || intervened;
+    assert.equal(f.prompts.length, intervened ? 3 : native ? 2 : 1);
     if (native) {
       const last = f.prompts.at(-1)!;
       assert.match(last.params.prompt[0].text, /correlated answer/);
@@ -241,7 +254,7 @@ for (const mode of ["native", "pull", "revoked", "fallback race", "usage blocked
       messenger.follow();
     }
     const outcome = messenger.journal.get(answer.id!)!;
-    if (mode === "usage blocked") {
+    if (mode === "usage blocked" || mode === "still blocked") {
       assert.ok(["denied", "failed"].includes(outcome.state), outcome.state);
       assert.match(outcome.reason ?? "", /additional spending/);
     } else assert.equal(outcome.state, native ? "observed" : mode === "pull" ? "retrieved" : "denied");
@@ -570,6 +583,7 @@ test("a supervised prepaid confirmation releases only one matching governed Code
   assert.equal(f.prompts.length, 0);
   const queued = await messenger.approve(held.id!);
   assert.equal(queued.state, "queued", queued.reason);
+  assert.equal(f.integration.delivery!.deferReply!(id), false);
   assert.equal(f.prompts.length, 1);
   f.send({
     id: 71,
