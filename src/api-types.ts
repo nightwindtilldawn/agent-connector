@@ -373,7 +373,7 @@ export interface DesignationView {
   reason: DesignationEndReason | null;
   createdAt: number;
   endedAt: number | null;
-  /** When the session last called list_tasks while placed in the project, and the identity trust observed then. */
+  /** When the session last called list_tasks while placed in the project, to the minute, and the identity trust observed then. */
   lastSeenAt: number | null;
   lastTrust: string | null;
 }

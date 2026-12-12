@@ -13,13 +13,18 @@ export interface Migration {
 }
 
 /**
- * Migration 18's revocation trigger (docs/working-state-claiming.md rule 8). However a revocation is recorded, in the
+ * Working state's revocation trigger (docs/working-state-claiming.md rule 8). However a revocation is recorded, in the
  * revocation's own statement: first what was already due for its subject happens, as the engine's act (claims past
  * their lapse time lapse, requests past their expiry expire); then the subject's remaining active claims end as
  * revoked, their pending proposals go stale, and its pending requests close as stale, as the owner's act. Each
  * change writes the same work_events row and audit_log entry the engine would. Restoring access revives nothing.
+ *
+ * It is one trigger, because SQLite promises no order between two triggers on one event, and these records are
+ * ordered: what was due comes before what the revocation ends. Migration 18 creates it with `claims` as its body.
+ * Migration 20 replaces it with the same body followed by the designation endings (WORK_DESIGNATIONS_ENDED_BY), so
+ * the statements of migration 18 are never written twice and can't drift apart.
  */
-const WORK_ACCESS_REVOKED = (() => {
+const WORK_REVOCATION = (() => {
   const of = (alias: string) =>
     `NEW.subject IN ('session:' || ${alias}.session, 'integration:' || ${alias}.integration, 'integration:' || substr(${alias}.session, 1, instr(${alias}.session, ':') - 1))`;
   // The lapse limit in force for a claim's project. 86400000 is DEFAULT_CLAIM_LIMITS.lapseAfterMs (a test ties them).
@@ -56,15 +61,22 @@ const WORK_ACCESS_REVOKED = (() => {
             FROM work_claim_requests r WHERE r.state = 'pending' AND ${of("r")} AND ${which};
           UPDATE work_claim_requests SET state = '${state}', reason = '${reason}', decided_at = NEW.revoked_at
             WHERE id IN (SELECT r.id FROM work_claim_requests r WHERE r.state = 'pending' AND ${of("r")} AND ${which});`;
-  return `CREATE TRIGGER work_access_revoked AFTER INSERT ON agent_access_revocations BEGIN${closeCards("r.expires_at <= NEW.revoked_at", "expired", "expired", ENGINE, SYSTEM)}${endClaims(lapseDue, "lapsed", "no-progress", ENGINE, SYSTEM)}${endClaims("1", "revoked", "access-revoked", OWNER, USER)}${closeCards("1", "stale", "access-revoked", OWNER, USER)}
+  /** Migration 18's statements, in their order: due requests expire, due claims lapse, then the revoked claims and stale requests. */
+  const claims = `${closeCards("r.expires_at <= NEW.revoked_at", "expired", "expired", ENGINE, SYSTEM)}${endClaims(lapseDue, "lapsed", "no-progress", ENGINE, SYSTEM)}${endClaims("1", "revoked", "access-revoked", OWNER, USER)}${closeCards("1", "stale", "access-revoked", OWNER, USER)}`;
+  /** The trigger with `body` as its statements. */
+  const trigger = (body: string) => `CREATE TRIGGER work_access_revoked AFTER INSERT ON agent_access_revocations BEGIN${body}
         END;`;
+  return { claims, trigger };
 })();
+/** As migration 18 creates it. This text is what ledgers at versions 18 and 19 hold: it must not change. */
+const WORK_ACCESS_REVOKED = WORK_REVOCATION.trigger(WORK_REVOCATION.claims);
 
 /**
  * Migration 20's triggers that end a subject's live designations inside the statement that takes their footing away
  * (docs/working-state-teams.md §2), however that statement is made. Each ends them as the owner's act, with the
  * work_events row and audit_log entry the engine would write. Nothing here revives one: the owner designates again,
- * which is a new id.
+ * which is a new id. A revocation ends them in the one working-state revocation trigger, after everything migration
+ * 18 has it do: what was due, then the claims and requests the revocation ends, then the designations.
  */
 const WORK_DESIGNATIONS_ENDED_BY = (() => {
   /** Ends the live designations `which` selects, at `at`, for `reason`. Each takes the prefix of a designation's columns. */
@@ -88,8 +100,8 @@ const WORK_DESIGNATIONS_ENDED_BY = (() => {
     "project-off",
   );
   return `
-        CREATE TRIGGER work_designations_revoked AFTER INSERT ON agent_access_revocations BEGIN${end(revoked, () => "NEW.revoked_at", "revoked")}
-        END;
+        DROP TRIGGER work_access_revoked;
+        ${WORK_REVOCATION.trigger(WORK_REVOCATION.claims + end(revoked, () => "NEW.revoked_at", "revoked"))}
         -- The owner's own path (WorkClaims.setSettings) ends them first, linked to its policy decision; these are for
         -- every other way a project's setting can come to say Off.
         CREATE TRIGGER work_designations_project_off AFTER UPDATE ON work_project_settings WHEN NEW.mode = 'off' BEGIN${off}
@@ -680,7 +692,7 @@ export const MIGRATIONS: Migration[] = [
       // made from, and `schema`, `label`, `actions` and `exclusive` are copied from that role when it is made; the
       // engine decides from the copy. `integration` is the integration that lists the session: with `session`, what
       // a revocation is matched on. `seen_at` and `seen_trust` are when the session last called list_tasks in the
-      // project, and its trust then.
+      // project, to the minute, and its trust then.
       //
       // work_roles is the catalogue of every role a designation was ever made from. A row is written once and never
       // changes or goes, so what a role's name stands for can't be redefined: a changed role needs a new id. This
@@ -695,8 +707,9 @@ export const MIGRATIONS: Migration[] = [
       // what its role does; its id is never used again, even after it is deleted; what it grants, and to whom, never
       // changes; ended is final; a session holds a role at most once per project; whether an action is exclusive is the
       // same in every role ever recorded that grants it, and an exclusive action has at most one live holder in a
-      // project, whatever roles grant it; a revocation, or a project's setting becoming Off, ends the live
-      // designations it covers inside its own statement, however it is written; a revocation can't be moved onto
+      // project, whatever roles grant it; a revocation (in the one trigger that also ends claims, after them), or a
+      // project's setting becoming Off, ends the live designations it covers inside its own statement, however it is
+      // written; a revocation can't be moved onto
       // another subject, nor a project's setting onto another project or deleted from under a live designation; and a
       // designation is never deleted while it is live or a kept task's event refers to it, nor its own events while it
       // is kept. A replacing write's implicit deletes meet these guards (recursive_triggers, src/db.ts), and these

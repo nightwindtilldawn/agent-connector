@@ -75,8 +75,8 @@ export const UNLINKED_RETENTION_MS = 90 * 24 * 60 * 60_000;
 const RATE_WINDOW_MS = 60_000;
 const NOTES_SHOWN = 5;
 const ENDED_SHOWN = 3;
-/** A designated session's later sighting is news for the board once its last recorded one is this old. */
-const SEEN_ANNOUNCED_AFTER_MS = 60_000;
+/** A designated session's sighting is recorded once the last recorded one is this old: "last seen" is kept to the minute. */
+const SEEN_RECORDED_AFTER_MS = 60_000;
 const ENGINE_ACTOR: Actor = { kind: "engine", component: "working-claims" };
 
 /** A refusal: nothing it names was changed. `code` is the reason recorded with its event. */
@@ -1328,7 +1328,10 @@ export class WorkClaims {
   /**
    * The caller's own live designations in the project it is placed in now, for list_tasks: nothing of any other
    * session's, and none while it is placed elsewhere. Each action says whether this call could use it, by the
-   * predicate a designated write applies. The sighting is recorded for the owner: when, and at what trust.
+   * predicate a designated write applies. The sighting is recorded for the owner, to the minute: the first one, any
+   * at a trust other than the one recorded, and otherwise one a minute or more after the recorded one. The board is
+   * told exactly when one is recorded, so the time it shows is never more than a minute behind however often the
+   * session lists its tasks, and it isn't reloaded for every call.
    */
   private ownDesignations(caller: AgentCaller, project: string, mode: AgentWriteMode, at: number): AgentDesignation[] {
     const trust = caller.principal.trust;
@@ -1338,10 +1341,10 @@ export class WorkClaims {
       sessionKey(caller.principal),
     );
     for (const d of mine) {
+      // The board says whether the session can act from the trust recorded here, so a changed trust is recorded at once.
+      if (d.seen_at !== null && d.seen_trust === trust && at - d.seen_at < SEEN_RECORDED_AFTER_MS) continue;
       this.db.prepare("UPDATE work_designations SET seen_at = ?, seen_trust = ? WHERE id = ? AND state = 'live'").run(at, trust, d.id);
-      // The board says whether the session can act from the trust seen here, so it hears of a first or a changed one;
-      // and of a sighting well after the last, so its "last seen" isn't stale for long, without a reload per call.
-      if (d.seen_trust !== trust || d.seen_at === null || at - d.seen_at >= SEEN_ANNOUNCED_AFTER_MS) this.changed = true;
+      this.changed = true;
     }
     return mine.map((d) => {
       const actions = grantedActions(d);

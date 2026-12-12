@@ -4,6 +4,7 @@
 // to its session and never transfers, ends for good, and changes nothing that increment 2 checks.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -991,6 +992,224 @@ test("revoking the session or its integration ends the designation in the revoca
   }
 });
 
+/**
+ * A ledger where a revocation has every kind of thing to do. Session one: a leader designation, a claim past its lapse
+ * time with a pending proposal (task a), a claim not yet due (b), a request past its expiry (c) and one still waiting
+ * (d). Session two, of the same agent: a reviewer designation, a claim past its lapse time (e) and a waiting request
+ * (f). Another agent's session: a reviewer designation and a claim not yet due (g). Nothing has settled what is due.
+ */
+async function revocationScene() {
+  const s = setup();
+  const HOUR = 60 * 60_000;
+  s.ws.create(["a", "b", "c", "d", "e", "f", "g"].map((id) => task(id)));
+  s.claims.setSettings(P, { mode: "ask", limits: { claimsPerSession: 5, pendingRequestsPerSession: 5, writesPerMinute: 100 } });
+  const labels = new Map<string, string>();
+  for (const [session, role] of [
+    ["one", "leader"],
+    ["two", "reviewer"],
+    ["codex:x", "reviewer"],
+  ])
+    labels.set(await s.designate(session, role), `${session}'s ${role}`);
+  const one = () => s.caller("one");
+  const two = () => s.caller("two");
+  const x = () => s.caller("x", { agent: "codex" });
+  const request = (caller: AgentCaller, id: string) => (s.claims.claim(caller, id) as unknown as { request: string }).request;
+  const claimed = async (caller: AgentCaller, id: string) => (await s.claims.decideRequest(request(caller, id), true)).claim as string;
+  // Early: what will be due when the revocation comes.
+  const overdue = await claimed(one(), "a");
+  assert.equal(s.claims.report(one(), { claim: overdue, proposal: { revision: 1, evidence: [{ label: "PR", ref: "#1" }] } }).ok, true);
+  request(one(), "c");
+  await claimed(two(), "e");
+  s.tick(13 * HOUR);
+  // Later: what won't be.
+  await claimed(one(), "b");
+  request(one(), "d");
+  request(two(), "f");
+  await claimed(x(), "g");
+  s.tick(13 * HOUR);
+  const marks = {
+    events: s.count("SELECT coalesce(max(seq), 0) AS n FROM work_events"),
+    audit: s.count("SELECT coalesce(max(id), 0) AS n FROM audit_log"),
+  };
+  const subject = (id: string | null) => labels.get(id ?? "") ?? id;
+  /** What the revocation recorded, in order: "action/outcome/reason/actor kind subject". */
+  const recorded = () => ({
+    events: (
+      s.db.prepare("SELECT action, outcome, reason, actor, task, designation FROM work_events WHERE seq > ? ORDER BY seq").all(marks.events) as Array<{
+        action: string;
+        outcome: string;
+        reason: string | null;
+        actor: string;
+        task: string | null;
+        designation: string | null;
+      }>
+    ).map((e) => `${e.action}/${e.outcome}/${e.reason ?? ""}/${JSON.parse(e.actor).kind} ${subject(e.task ?? e.designation)}`),
+    audit: (
+      s.db.prepare("SELECT action, outcome, reason, actor, subject FROM audit_log WHERE id > ? ORDER BY id").all(marks.audit) as Array<{
+        action: string;
+        outcome: string;
+        reason: string | null;
+        actor: string;
+        subject: string | null;
+      }>
+    ).map((a) => `${a.action}/${a.outcome}/${a.reason ?? ""}/${JSON.parse(a.actor).kind} ${subject(a.subject)}`),
+    states: Object.fromEntries(
+      (
+        s.db
+          .prepare(
+            `SELECT 'claim ' || task AS what, state FROM work_claims UNION ALL SELECT 'request ' || task, state FROM work_claim_requests WHERE claim IS NULL
+             UNION ALL SELECT 'proposal ' || task, state FROM work_proposals UNION ALL SELECT id, state || coalesce(' ' || reason, '') FROM work_designations`,
+          )
+          .all() as Array<{ what: string; state: string }>
+      ).map((r) => [subject(r.what), r.state]),
+    ),
+  });
+  return { s, recorded };
+}
+/** The audit entries a list of events must have beside it, one for one and in the same order. */
+const auditOf = (events: string[]) => events.map((e) => `work-${e}`.replace("/engine ", "/system ").replace("/owner ", "/user "));
+/** The order of a record's kinds: what was due (the engine's act), what the revocation ended (the owner's), the designations. */
+const phases = (events: string[]) => {
+  const phase = events.map((e) => (e.startsWith("designation-end/") ? "designations" : e.includes("/engine ") ? "due" : "revoked"));
+  return phase.filter((p, i) => p !== phase[i - 1]);
+};
+
+test("a revocation recorded outside the engine records what was due first, then what it ends, then the designations, in one trigger", async () => {
+  const oneRevoked = [
+    "claim-request-close/expired/expired/engine c",
+    "proposal-close/stale/claim-lapsed/engine a",
+    "claim-end/lapsed/no-progress/engine a",
+    "claim-end/revoked/access-revoked/owner b",
+    "claim-request-close/stale/access-revoked/owner d",
+    "designation-end/ended/revoked/owner one's leader",
+  ];
+  const untouched = { "claim e": "active", "request f": "pending", "two's reviewer": "live", "claim g": "active", "codex:x's reviewer": "live" };
+  const oneEnded = {
+    "claim a": "lapsed",
+    "proposal a": "stale",
+    "claim b": "revoked",
+    "request c": "expired",
+    "request d": "stale",
+    "one's leader": "ended revoked",
+  };
+  // A revocation by another AgentAccess on the ledger, which has no observer to settle what is due first, and one
+  // written straight to the table: the trigger alone orders everything, the same way.
+  for (const how of ["another AgentAccess", "a raw INSERT"]) {
+    const { s, recorded } = await revocationScene();
+    try {
+      if (how === "a raw INSERT")
+        s.db.prepare("INSERT INTO agent_access_revocations (subject, revoked_at, reason) VALUES ('session:claude:one', ?, NULL)").run(s.now());
+      else assert.equal(new AgentAccess(s.db).revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now()), true);
+      const { events, audit, states } = recorded();
+      assert.deepEqual(events, oneRevoked, how);
+      assert.deepEqual(audit, auditOf(oneRevoked), how);
+      assert.deepEqual(phases(events), ["due", "revoked", "designations"], how);
+      assert.deepEqual(states, { ...oneEnded, ...untouched }, how);
+      // Every record carries the revocation's time.
+      assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE at = ?", s.now()), oneRevoked.length, how);
+    } finally {
+      s.done();
+    }
+  }
+  // An integration's revocation, recorded the same way, covers both of its sessions: still everything due first,
+  // for both, then everything revoked, for both, then both designations. The other agent's session is untouched.
+  {
+    const { s, recorded } = await revocationScene();
+    try {
+      assert.equal(new AgentAccess(s.db).revoke({ kind: "integration", integration: "claude" }, null, s.now()), true);
+      const { events, audit, states } = recorded();
+      const both = [
+        "claim-request-close/expired/expired/engine c",
+        "proposal-close/stale/claim-lapsed/engine a",
+        "claim-end/lapsed/no-progress/engine a",
+        "claim-end/lapsed/no-progress/engine e",
+        "claim-end/revoked/access-revoked/owner b",
+        "claim-request-close/stale/access-revoked/owner d",
+        "claim-request-close/stale/access-revoked/owner f",
+        "designation-end/ended/revoked/owner one's leader",
+        "designation-end/ended/revoked/owner two's reviewer",
+      ];
+      assert.deepEqual(events, both);
+      assert.deepEqual(audit, auditOf(both));
+      assert.deepEqual(phases(events), ["due", "revoked", "designations"]);
+      assert.deepEqual(states, {
+        ...oneEnded,
+        "claim e": "lapsed",
+        "request f": "stale",
+        "two's reviewer": "ended revoked",
+        "claim g": "active",
+        "codex:x's reviewer": "live",
+      });
+    } finally {
+      s.done();
+    }
+  }
+});
+
+test("a revocation through the engine records the same order: what was due, what the revocation ends, then the designations", async () => {
+  // The engine's own path settles what is due before the revocation is written, as every decision does: for every
+  // session, not only the revoked one's; claims before requests; a claim's end before its proposal's. The trigger then
+  // finds only what the revocation itself ends. So within what was due the two paths differ in order, as they did in
+  // increment 2, and the kinds of record come in the same order: due, revoked, designations.
+  {
+    const { s, recorded } = await revocationScene();
+    try {
+      s.access.revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now());
+      const { events, audit, states } = recorded();
+      const expected = [
+        "claim-end/lapsed/no-progress/engine a",
+        "proposal-close/stale/claim-lapsed/engine a",
+        "claim-end/lapsed/no-progress/engine e",
+        "claim-request-close/expired/expired/engine c",
+        "claim-end/revoked/access-revoked/owner b",
+        "claim-request-close/stale/access-revoked/owner d",
+        "designation-end/ended/revoked/owner one's leader",
+      ];
+      assert.deepEqual(events, expected);
+      assert.deepEqual(audit, auditOf(expected));
+      assert.deepEqual(phases(events), ["due", "revoked", "designations"]);
+      assert.deepEqual(states, {
+        "claim a": "lapsed",
+        "proposal a": "stale",
+        "claim b": "revoked",
+        "request c": "expired",
+        "request d": "stale",
+        "one's leader": "ended revoked",
+        "claim e": "lapsed",
+        "request f": "pending",
+        "two's reviewer": "live",
+        "claim g": "active",
+        "codex:x's reviewer": "live",
+      });
+    } finally {
+      s.done();
+    }
+  }
+  {
+    const { s, recorded } = await revocationScene();
+    try {
+      s.access.revoke({ kind: "integration", integration: "claude" }, null, s.now());
+      const { events, audit } = recorded();
+      const expected = [
+        "claim-end/lapsed/no-progress/engine a",
+        "proposal-close/stale/claim-lapsed/engine a",
+        "claim-end/lapsed/no-progress/engine e",
+        "claim-request-close/expired/expired/engine c",
+        "claim-end/revoked/access-revoked/owner b",
+        "claim-request-close/stale/access-revoked/owner d",
+        "claim-request-close/stale/access-revoked/owner f",
+        "designation-end/ended/revoked/owner one's leader",
+        "designation-end/ended/revoked/owner two's reviewer",
+      ];
+      assert.deepEqual(events, expected);
+      assert.deepEqual(audit, auditOf(expected));
+      assert.deepEqual(phases(events), ["due", "revoked", "designations"]);
+    } finally {
+      s.done();
+    }
+  }
+});
+
 test("turning a project Off ends its live designations in the setting's own transaction, linked to that decision; turning it on revives nothing", async () => {
   const s = setup();
   try {
@@ -1208,7 +1427,7 @@ test("list_tasks shows the caller only its own designations, only in the project
   }
 });
 
-test("list_tasks records when a designated session was last seen in the project and at what trust, and tells the board when that changes", async () => {
+test("list_tasks records, to the minute, when a designated session was last seen in the project and at what trust, and tells the board each time it records", async () => {
   const s = setup();
   try {
     s.claims.setSettings(P, { mode: "ask" });
@@ -1221,34 +1440,62 @@ test("list_tasks records when a designated session was last seen in the project 
     assert.deepEqual([s.row(mine).seen_at, s.row(mine).seen_trust], [s.now(), "routing"]);
     assert.deepEqual([s.row(theirs).seen_at, s.row(theirs).seen_trust], [null, null]);
     assert.ok(s.changes() > quiet, "a first sighting is news for the board");
-    // The same trust again moves the time and announces nothing; a changed trust does.
+    // The same trust again within the minute records nothing and announces nothing: the recorded time stands.
+    const first = s.now();
     s.tick(10);
     quiet = s.changes();
     s.claims.view(s.caller("one", { trust: "routing" }));
-    assert.deepEqual([s.row(mine).seen_at, s.changes()], [s.now(), quiet]);
+    assert.deepEqual([s.row(mine).seen_at, s.changes()], [first, quiet]);
+    // A changed trust is recorded and announced at once, however soon after the last.
     s.claims.view(s.caller("one", { trust: "corroborated" }));
-    assert.equal(s.row(mine).seen_trust, "corroborated");
-    assert.ok(s.changes() > quiet);
-    // The same trust a minute or more after the last recorded sighting is announced too, so an open board's "last
-    // seen" isn't stale for long; just short of a minute after that one, it isn't.
-    s.tick(60_000);
-    quiet = s.changes();
-    s.claims.view(s.caller("one", { trust: "corroborated" }));
-    assert.deepEqual([s.row(mine).seen_at, s.changes() > quiet], [s.now(), true]);
+    assert.deepEqual([s.row(mine).seen_at, s.row(mine).seen_trust, s.changes()], [s.now(), "corroborated", quiet + 1]);
+    // Just short of a minute after the recorded sighting, the next records nothing; at a minute it is recorded and announced.
+    const one = () => s.caller("one", { trust: "corroborated" });
+    const recorded = s.now();
     s.tick(59_999);
+    s.claims.view(one());
+    assert.deepEqual([s.row(mine).seen_at, s.changes()], [recorded, quiet + 1]);
+    s.tick(1);
+    s.claims.view(one());
+    assert.deepEqual([s.row(mine).seen_at, s.changes()], [s.now(), quiet + 2]);
+    // A session that lists its tasks every 30 seconds, for five minutes: the board hears once a minute, not never and
+    // not every time. Each recording is announced, nothing is announced without one, and the recorded time is never
+    // a minute behind.
+    const start = s.now();
+    const recordedAt: number[] = [];
+    for (let call = 0; call < 10; call++) {
+      s.tick(30_000);
+      const before = s.changes();
+      s.claims.view(one());
+      const stored = s.row(mine).seen_at as number;
+      assert.ok(s.now() - stored < 60_000, `call ${call}`);
+      assert.equal(s.changes() - before, stored === s.now() ? 1 : 0, `call ${call}`);
+      if (stored === s.now()) recordedAt.push(s.now() - start);
+    }
+    assert.deepEqual(recordedAt, [60_000, 120_000, 180_000, 240_000, 300_000]);
+    // Calls every few seconds are no different: about one recording a minute, however many calls.
+    const busy = s.changes();
+    for (let call = 0; call < 60; call++) {
+      s.tick(5_000);
+      s.claims.view(one());
+    }
+    assert.equal(s.changes() - busy, 5);
+    assert.ok(s.now() - (s.row(mine).seen_at as number) < 60_000);
+    // In the middle of a minute, a call at another trust is recorded and announced at once.
+    s.tick(5_000);
     quiet = s.changes();
-    s.claims.view(s.caller("one", { trust: "corroborated" }));
-    assert.deepEqual([s.row(mine).seen_at, s.changes()], [s.now(), quiet]);
-    // Seen elsewhere, or by a call that may not act, is not seen here.
+    s.claims.view(s.caller("one", { trust: "routing" }));
+    assert.deepEqual([s.row(mine).seen_at, s.row(mine).seen_trust, s.changes()], [s.now(), "routing", quiet + 1]);
+    // Seen elsewhere, or by a call that may not act, is not seen here, however long after.
     const seen = s.now();
-    s.tick(10);
+    s.tick(120_000);
     s.claims.setSettings(OTHER, { mode: "ask" });
     quiet = s.changes();
     s.placement.set("ws-one", OTHER);
-    s.claims.view(s.caller("one", { trust: "routing" }));
+    s.claims.view(s.caller("one", { trust: "corroborated" }));
     s.placement.set("ws-one", P);
-    s.claims.view({ ...s.caller("one", { trust: "routing" }), current: () => false });
-    assert.deepEqual([s.row(mine).seen_at, s.row(mine).seen_trust, s.changes()], [seen, "corroborated", quiet]);
+    s.claims.view({ ...s.caller("one", { trust: "corroborated" }), current: () => false });
+    assert.deepEqual([s.row(mine).seen_at, s.row(mine).seen_trust, s.changes()], [seen, "routing", quiet]);
     // A session with no designation announces nothing by listing.
     s.claims.view(s.caller("three"));
     assert.equal(s.changes(), quiet);
@@ -1624,6 +1871,23 @@ test("upgrading a version-19 ledger that has tasks, claims and events keeps them
     const before = snapshot();
     const eventColumns = () => (db.prepare("PRAGMA table_info(work_events)").all() as Array<{ name: string }>).map((c) => c.name);
     assert.equal(eventColumns().includes("designation"), false);
+    // What acts when a revocation is recorded: the knowledge layer's access epoch, and working state's one trigger.
+    const onRevocation = () =>
+      db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'agent_access_revocations' AND sql LIKE '% AFTER INSERT ON %' ORDER BY name",
+        )
+        .all() as Array<{
+        name: string;
+        sql: string;
+      }>;
+    const before19 = onRevocation();
+    assert.deepEqual(
+      before19.map((t) => t.name),
+      ["knowledge_access_revoked", "work_access_revoked"],
+    );
+    // Migration 18 still creates, to the letter, the trigger that ledgers at versions 18 and 19 hold.
+    assert.equal(createHash("sha256").update(before19[1].sql).digest("hex"), "69ec0aa0d59895ebdf64f6be7c08700ca4e8710dbe5acd5603458b67b07e0108");
 
     assert.deepEqual(
       migrate(
@@ -1643,6 +1907,20 @@ test("upgrading a version-19 ledger that has tasks, claims and events keeps them
     // The migration names no role and no id: the engine records its templates when it starts on the ledger.
     assert.equal((db.prepare("SELECT count(*) AS n FROM work_roles").get() as { n: number }).n, 0);
     assert.equal((db.prepare("SELECT count(*) AS n FROM work_designation_ids").get() as { n: number }).n, 0);
+    // Still exactly one working-state trigger on a revocation, beside the epoch's, which is untouched: SQLite orders
+    // nothing between two. It is migration 18's statements, whole and first, and then the designations' ending.
+    const after20 = onRevocation();
+    assert.deepEqual(
+      after20.map((t) => t.name),
+      ["knowledge_access_revoked", "work_access_revoked"],
+    );
+    assert.equal(after20[0].sql, before19[0].sql);
+    const body = (sql: string) => sql.slice(sql.indexOf(" BEGIN") + " BEGIN".length, sql.lastIndexOf("END"));
+    assert.ok(body(after20[1].sql).startsWith(body(before19[1].sql).trimEnd()));
+    assert.match(
+      body(after20[1].sql).slice(body(before19[1].sql).trimEnd().length),
+      /^\s*INSERT INTO work_events\(at, action, outcome, reason, actor, designation\)/,
+    );
     // The guards of migration 18 still hold on the upgraded tables.
     assert.throws(() => db.prepare("UPDATE work_events SET outcome = 'x'").run(), /append-only/);
     assert.throws(() => db.prepare("UPDATE work_claims SET state = 'active' WHERE id = 'c0'").run(), /stays ended/);

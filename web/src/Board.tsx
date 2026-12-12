@@ -104,7 +104,7 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
               <select
                 value={modeOf(project)}
                 onChange={(e) => act(() => api.setProjectMode(project, e.target.value as AgentWriteMode))}
-                title="Off: agents can't claim, and live claims end. Ask: each claim waits for you. Allow: claims by corroborated sessions take effect at once; leaving Allow ends them."
+                title="Off: agents can't claim, and live claims end. Off also ends this project's roles, and turning it back on doesn't bring them back: you give them again. Ask: each claim waits for you. Allow: claims by corroborated sessions take effect at once; leaving Allow ends them."
               >
                 <option value="off">Off</option>
                 <option value="ask">Ask</option>
