@@ -332,3 +332,33 @@ export interface Board {
   /** Projects whose agent setting the owner has set. Every other project is Off. */
   projects: ProjectWorkSettings[];
 }
+
+/** An operation's request for the owner's authorization (docs/operation-authorization.md). */
+export type OperationState = "pending" | "approved" | "declined" | "withdrawn" | "ended" | "revoked" | "expired";
+export interface OperationRequestView {
+  id: string;
+  operation: string;
+  /** These and the labels below come from the engine's registry, never from the requester. */
+  title: string;
+  summary: string;
+  billing: string;
+  /** What a decision is bound to. */
+  digest: string;
+  state: OperationState;
+  uses: Array<{ name: string; label: string }>;
+  binds: Array<{ name: string; label: string; value: string }>;
+  /** How long an approval lasts once given. */
+  approvalMs: number;
+  createdAt: number;
+  expiresAt: number;
+  decidedAt: number | null;
+  validUntil: number | null;
+  endedAt: number | null;
+  steps: Array<{ use: string; step: string; at: number }>;
+}
+export interface OperationsView {
+  /** Whether this page may approve: only the desktop app's may. */
+  canApprove: boolean;
+  open: OperationRequestView[];
+  closed: OperationRequestView[];
+}

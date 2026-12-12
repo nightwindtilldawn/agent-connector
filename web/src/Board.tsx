@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentWriteMode, Board, BoardColumn, BoardTask } from "../../src/api-types.ts";
 import { api, ApiReadError, timeAgo } from "./api.ts";
+import { OperationApprovals } from "./OperationApprovals.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
 const COLUMNS: Array<{ id: BoardColumn; label: string; help: string }> = [
@@ -92,6 +93,7 @@ export function BoardPage({ changes }: { changes: EventTarget }) {
         </p>
       )}
       {error && <div className="error">{error}</div>}
+      <OperationApprovals changes={changes} act={act} />
       {projects.length > 0 && (
         <div className="board-projects">
           <span className="muted">Agents claiming tasks in:</span>

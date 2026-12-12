@@ -5,7 +5,8 @@
 // table below names another audience. Each audience has its own credential;
 // none is accepted in another's place:
 //   public    → nothing (which engine this is; redeeming a one-time pairing code)
-//   hook      → the hook key (server.json): submitting a permission request
+//   hook      → the hook key (server.json): submitting a permission request, or asking the owner to authorize an
+//               operation (docs/operation-authorization.md). Never deciding either
 //   agent     → the agent key and grants (src/messaging/agent-api.ts)
 //   workbench → a bearer derived from the workbench key and this engine run (pid and random instance id)
 //               (the desktop app, `npm run open`), or a paired browser's
@@ -30,6 +31,7 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: /^\/api\/v1\/engine$/, audience: "public" },
   { method: "POST", path: /^\/api\/v1\/workbench\/pair$/, audience: "public" },
   { method: "POST", path: /^\/api\/hook\/[\w-]+\/permission$/, audience: "hook" },
+  { method: "POST", path: /^\/api\/v1\/operations\/requests(\/[0-9a-f-]{36}\/(view|step|end))?$/, audience: "hook" },
   { path: /^\/api\/v1\/agent\//, audience: "agent" },
 ];
 

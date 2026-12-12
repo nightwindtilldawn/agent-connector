@@ -13,6 +13,14 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Operations only the owner can start.** A program can ask the engine to authorize an operation, and the request waits
+  on the planning board. The engine decides what can be asked, shows it in its own words, and keeps every request and
+  step in the ledger. An approval covers exactly what was shown, ends by itself, can be revoked, and lets each step run
+  once. Only the desktop app can approve; a browser can decline or revoke. No agent tool can touch any of it. The first
+  two operations are Experiment R1's formal run and its rehearsal; nothing uses them yet. It separates
+  credentials, and doesn't stop a program running as the same Windows user. Independently reviewed. Database
+  migration 19. [Design and limits](docs/operation-authorization.md)
+
 - **Task claiming and progress for agents** (Shared Working State, increment 2; independently reviewed, and
   [accepted at runtime](experiments/claiming-acceptance/README.md) with real Claude Code and Codex sessions). Agents get `list_tasks`, `claim_task`, `report_progress` and
   `release_task` for tasks in their own project, under a per-project Off (default), Ask or Allow setting the owner
