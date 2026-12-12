@@ -37,15 +37,14 @@
 - **States.** `held` (waiting for the owner, first contact only), `pending`, and five final ones: `accepted`, `declined`, `withdrawn`, `expired`, `ended`.
 - **Enforced in storage,** as migration 18 does for claims:
   - an id is never reused, identity columns never change, and a final state never changes;
-  - at most one `pending` offer per task (a partial unique index);
-  - at most one open (`held` or `pending`) offer per task and offered session;
+  - at most one `pending` offer per task (a partial unique index). Held offers are not limited per task: they reserve nothing;
   - an offer is kept as long as its task and deleted with it;
   - revoking the offered session or its integration ends its open offers in the revocation's own statement;
   - when a designation ends, the open offers made under it end in that statement (a trigger on the designation);
   - when a `pending` offer ends in any state but `accepted`, every pending card bound to it closes as stale with the reason `offer-ended` in that statement.
 - **Links.** `work_claim_requests.offer` (the offer a card is bound to), `work_claims.offer` (the offer a claim accepted), `work_events.offer`.
-- **Settings.** `work_project_settings` gains `offers`, `owner` (the default) or `leader`. The limits gain `offerExpiresAfterMs` (24 hours) and `openOffersPerLeader` (10).
-- **Policy history.** `work_policy_decisions` gains `changes`: every setting the decision changed, with its old and new value. `old_mode` and `new_mode` stay.
+- **Settings.** `work_project_settings` gains `offers`, `owner` (the default) or `leader`. The limits gain `offerExpiresAfterMs` (24 hours), `pendingOffersPerLeader` (10, the design's limit) and `heldOffersPerLeader` (3, the same bound as a session's waiting claim requests, so a leader can't fill the owner's board).
+- **Policy history.** `work_policy_decisions` gains `changes`: every setting the decision changed, with its old and new value. `old_mode` and `new_mode` stay. M5 needs this column too: whichever of M4 and M5 is integrated first adds it.
 
 ### The reservation
 
@@ -62,7 +61,7 @@ The design: a reservation holds only while the offered session could still claim
 - **When it is read.** Reading it means asking the session's integration, which can't happen inside a transaction. So:
   1. before the transaction, the engine notes the task's pending offer id, if it is for another session, and reads that session's eligibility;
   2. inside the transaction it reads the pending offer again. **Only if it is the same offer id** does the earlier reading apply. A different id means the reservation was replaced meanwhile, and it stands;
-  3. *not eligible*, or its access revoked, or its folder now placed outside the task's project: the offer ends as `ended` with the reason `ineligible`, and the decision goes on unreserved;
+  3. *not eligible*, or its access revoked, or its folder now placed outside the task's project: the offer ends as `ended` with the reason `ineligible`, and the decision goes on unreserved. Ending it is part of settling what is due, before the call's own operation begins, so it stays ended even if that call is then refused for another reason (a refused agent write rolls back only its own operation);
   4. *can't be told now*: the offer stands, and the call is refused as `reserved`.
 - **Housekeeping** does the same for every pending offer, on the engine's existing timer, with the same same-id rule.
 - **The upper bound** is the offer's fixed expiry. Nothing extends it.
@@ -77,27 +76,33 @@ The design: a reservation holds only while the offered session could still claim
 2. `useDesignation(caller, project, designation, "offer")`;
 3. the project's `offers` setting is `leader`, else refused as `owner-only`;
 4. the task is in the caller's view, Ready, at `revision` (else `stale-revision`), with no pending offer (else `reserved`);
-5. the leader has fewer than `openOffersPerLeader` open offers under that designation;
-6. **contact**: the checks a message from the leader to that session would pass now, below;
+5. **contact**: the checks a message from the leader to that session would pass now, below;
+6. room: for an offer that will be `pending`, fewer than `pendingOffersPerLeader` pending offers under that designation; for one that will be `held`, fewer than `heldOffersPerLeader` held ones. A pending offer is counted when it becomes pending, whichever way it gets there;
 7. the offer is recorded: `pending`, or `held` when contact says the owner is asked first.
+
+The same leader offering the same task to the same session again, while its earlier offer is open, gets that offer back and no second one.
 
 ### Contact: messaging's own rules, read from records
 
 - **The same guard objects.** A small function in the messaging layer runs messaging's existing guards for identity, messaging being enabled, not addressing oneself, the recipient being visible and not revoked, project authorization, and pair approval, in messaging's order, against the same records. The guards that concern a message's text, delivery, reply or exchange are not run: an offer has none of those. `src/messaging/guards.ts` is not edited.
+- **The last word is inside the transaction.** Messaging reads both participants' place in the session hierarchy again, synchronously, in the transaction that writes its decision (`placeNow` in `src/messaging/messenger.ts`), because a session can become subordinate while eligibility is being read. An offer does the same, in the transaction that records it and in the one that releases a held offer: neither session may be subordinate, and if either can't be classified now the call is refused for now and nothing is written. The leader's own eligibility is the one its call was admitted with, and its placement is read uncached, as for every agent write.
 - **It reads `pairApproved` and never calls `approvePair`.** Releasing a held message approves the pair (`src/messaging/messenger.ts`); letting an offer through does not.
 - **Three outcomes.**
   - *Allow*: the offer is `pending`.
   - *Hold* (only pair approval can hold): the offer is `held`. The leader is told it waits for the owner.
   - *Deny*, for any reason: one identical refusal, `no-such-session`. It is the same for an unknown session, a hidden one, a revoked one, one in another project, the leader itself, and messaging being turned off.
-- **Also required, whatever messaging allows:** the offered session is placed in the task's project. Same refusal.
+- **Also required, whatever messaging allows:** the offered session is placed in the task's project. Same refusal. A direction the owner allowed for messages between two projects never allows an offer across them.
 - **With first-contact approval turned off** in the owner's messaging policy, no offer is held, as no message would be.
 - **No message, turn, model call or billing read** happens on any path. Tests assert that the messenger's dispatch and every delivery are never called.
 
 ### A held offer
 
-- It reserves nothing and counts toward the leader's open offers.
+- **The offered session can't see it or act on it.** Until the owner lets it through, a held offer appears in nothing that session reads, and it can't accept or decline it: its id gets the same `no-offer` refusal as an unknown one. Otherwise an offer would reach a session before the owner approved the contact.
+- It reserves nothing. Its maker sees it as held. Other offers for the task can be made while it waits.
 - **The owner approves or declines** on the board.
-  - Approving makes every check again (steps 2 to 5, the offered session's eligibility, and contact apart from pair approval). If all hold, the offer becomes `pending` and its expiry is set from that moment. If any fails, it ends as `ended` with that reason.
+  - Approving makes every check again, with nothing carried over from when it was made: the designation live; the project's `offers` setting; the task Ready at the offer's revision with no pending offer; room under `pendingOffersPerLeader`, the held offer itself not counted; the leader's session and the offered session each eligible now (read as three answers), not revoked, placed in the task's project and not subordinate; and contact apart from pair approval. The leader makes no new call, so the identity its offer was made with stands, and the designation must still be live.
+  - If all hold, the offer becomes `pending` and its expiry runs from that moment.
+  - If a check fails, the offer ends as `ended` with that reason (`reserved` when another offer for the task is pending). If a session's eligibility can't be told now, nothing changes and the owner is told to try again.
   - Declining ends it as `declined`.
 - **Unanswered,** it ends as `expired` after the project's claim-request expiry.
 
@@ -108,7 +113,8 @@ The design: a reservation holds only while the offered session could still claim
   - Otherwise: a card bound to that offer. Approving it creates the claim and accepts the offer together.
 - **An existing unbound card stays unbound.** If the caller already has a pending card for the task that names no offer, the call returns that card unchanged and says it isn't bound to the offer. If its existing card is already bound to this offer, the call returns it as it is.
 - **A claim created without naming the pending offer** (an ordinary call, or an unbound card approved) ends that offer as `ended` with the reason `claimed`.
-- **`release_task`** takes exactly one of `claim` or `offer`. With `offer`: a `pending` or `held` offer made to the caller ends as `declined`.
+- **Any claim created on a task ends every other open offer on it,** held ones too, as `ended` with the reason `claimed`, in the same transaction. A claimed task has no open offer.
+- **`release_task`** takes exactly one of `claim` or `offer`. With `offer`: a `pending` offer made to the caller ends as `declined`. Any other id, a held offer among them, gets `no-offer`.
 - **`assign_task`** with `{ designation, withdraw }`: the leader's own open offer ends as `withdrawn`. The owner can withdraw any open offer on the board.
 
 ### What else ends an offer
@@ -117,8 +123,8 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
 
 ### What agents see
 
-- `list_tasks`, per task: an offer made to the caller (`{ id, from: "owner" | "leader", expiresAt }`); `reservedForAnotherSession: true` when it is reserved for someone else; nothing otherwise.
-- For a caller with a usable `offer` designation: its own open offers, with the session it named.
+- `list_tasks`, per task: a **pending** offer made to the caller (`{ id, from: "owner" | "leader", expiresAt }`); `reservedForAnotherSession: true` when it is reserved for someone else; nothing otherwise. A held offer shows nothing to the session it names.
+- For a caller with a usable `offer` designation: its own open offers, held or pending, with the session it named.
 - A leader finds sessions through `list_sessions`, as for messages. `list_tasks` lists no sessions.
 
 ### Structured blockers
@@ -134,7 +140,12 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
 - Every end releases: acceptance, decline, withdrawal, expiry, revocation, loss of eligibility, owner edit, Off, `offers` to `owner`, designation ended or replaced.
 - Loss of eligibility with each of the three answers, and a replacement offer made between the reading and the transaction.
 - Contact: messaging off; an offer to oneself; first-contact approval on and off; a pair already approved; a hidden, unknown, revoked and other-project session, all with the identical refusal; no dispatch on any path; `approvePair` never called.
-- A held offer: reserves nothing; approval makes the checks again; never approves the pair; expires.
+- A held offer: reserves nothing; is absent from the offered session's `list_tasks` and can't be accepted or declined by it; approval makes the checks again; never approves the pair; expires. Limits: the tenth pending offer by approval of a held one succeeds and the eleventh is refused; the held limit.
+- Competing offers: the owner offers a task that has a held offer; a held offer approved while another is pending; every open offer on a task ending when a claim is created.
+- Contact inside the transaction: a session that becomes subordinate between the eligibility reading and the write, on creation and on a held offer's approval; a hierarchy that can't be read; a cross-project messaging direction the owner allowed, which must still refuse the offer.
+- Settlement survives refusal: an ineligible offer stays ended when the competing claim is then refused by its session cap.
+- The owner's offers under Ask, and under Allow to a session at routing level: each still needs its card. A fresh request that meets a card already bound to the offer.
+- A leader call refused for insufficient identity before the tool runs is recorded, charged, and replayed for the same request id (`src/messaging/agent-api.ts`).
 - Stale ids: a call under an ended designation while the session holds a new one; an earlier request never accepts a later offer; ids in the request digest.
 - Identity: a caller at routing level, from each kind of integration including one that sometimes corroborates and sometimes doesn't, is refused as leader whatever it is designated. A designation alone never satisfies the trust check.
 - Blockers: in view, out of view, cleared; the holder's own view and another session's.
@@ -144,7 +155,7 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
 
 ### Storage
 
-- **`work_reviews`.** One row per review: its id; proposal, claim, task, project and revision; the reviewer's session, integration and principal as stored for claims; the **designation id** it was taken under; state; the verdict's findings (`review/1`); the identity trust observed when the verdict was given; taken time, lapse time, verdict time.
+- **`work_reviews`.** One row per review: its id; proposal, claim, task, project and revision; the reviewer's session, integration and principal as stored for claims; the **designation id** it was taken under; its kind, fixed when taken (below); state; the verdict's findings (`review/1`); the identity trust observed when the verdict was given; taken time, lapse time, verdict time.
 - **States.** `active`, and five final ones: `approved`, `changes-requested`, `lapsed`, `stale`, `ended`.
 - **Enforced in storage:**
   - an id is never reused, identity columns never change, a final state never changes, and a verdict's findings and trust never change;
@@ -154,7 +165,7 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
   - when a designation ends, the active reviews taken under it end in that statement;
   - when a proposal leaves `pending`, its active reviews become `stale` in that statement.
 - **Links.** `work_events.review`.
-- **Settings.** `work_project_settings` is rebuilt, since the acceptance policy's stored constraint admits only `owner`. It then admits `owner-after-review`, and gains `review_separation` (`session`, the default, or `integration`) and `review_trust` (`corroborated`, the default, or `routing`). The limits gain `reviewLapsesAfterMs` (24 hours) and `verdictsPerClass` (3).
+- **Settings.** `work_project_settings` is rebuilt, since the acceptance policy's stored constraint admits only `owner`. It then admits `owner-after-review`, and gains `review_separation` (`session`, the default, or `integration`) and `review_trust` (`corroborated`, the default, or `routing`). The limits gain `reviewLapsesAfterMs` (24 hours) and `reviewsPerKind` (3). Recording these changes needs the `changes` column of the policy history (see M4's storage): M5 adds it if M4 hasn't.
 
 ### `review/1`
 
@@ -185,12 +196,12 @@ The session that offered the task may review it, under the same four conditions.
 - the proposal is `pending`, in the caller's view, its claim active, and its task at the proposal's revision; else `no-proposal`, the same for an unknown or hidden one;
 - the four conditions above;
 - no `active` review on the proposal, after settling lapses; else `under-review`;
-- **room in the caller's class.** A verdict's class is whether the trust it was given with meets the project's `review_trust` as it is **now**. The proposal has fewer than `verdictsPerClass` verdicts in the class the caller's trust falls in now; else `review-limit`. A lapsed review counts in no class.
-- The review is created `active`, bound to the designation id, with its lapse time.
+- **room for its kind.** A review's kind is fixed when it is taken and never recomputed: *counting* if the caller's trust at that call meets the project's `review_trust` at that moment, else *advisory*. The proposal has fewer than `reviewsPerKind` reviews of that kind that ended with a verdict or are active; else `review-limit`. A review that lapsed, went stale or was ended without a verdict takes no room.
+- The review is created `active`, bound to the designation id, with its kind and its lapse time.
 
 ### Giving a verdict
 
-`review_task` with `{ review, verdict, findings, summary }`. One agent write, checking again: the review is `active`, the caller's, and not past its lapse; the proposal still `pending`; its claim active; the revision unchanged; the review's own designation live; the four conditions. Then the verdict, its findings and the trust observed are recorded, and are final.
+`review_task` with `{ review, verdict, findings, summary }`. One agent write, checking again: the review is `active`, the caller's, and not past its lapse; the proposal still `pending`; its claim active; the revision unchanged; the review's own designation live; the four conditions. Then the verdict, its findings and the trust observed at this call are recorded, and are final. No room is checked here: the room was taken with the review.
 
 ### What a verdict does, and doesn't
 
@@ -199,10 +210,14 @@ The session that offered the task may review it, under the same four conditions.
 - A reviewer with a usable `review` designation sees, for each task it could review: the proposal's id and revision, its report and evidence links, and its own active review. It never sees who holds the task.
 - **Two in a row.** When two successive proposals on one claim each ended with their latest verdict `changes-requested`, the board flags the card. It is worked out when the board is read, and nothing is stored.
 
-### When the owner's settings change
+### Room and counting are two different things
 
-- **Trust recorded once.** A verdict keeps the trust it was given with. If an integration's identity is later qualified at a higher level, that affects verdicts given afterwards only.
-- **Classes are worked out when asked.** If the owner changes `review_trust`, each verdict's class is its recorded trust against the new setting. A proposal may then show more than `verdictsPerClass` verdicts in one class. None is discarded, and no further one is taken in a class that is full.
+- **Room** bounds how many reviews a proposal takes: at most `reviewsPerKind` of each kind, so at most six verdicts. It uses the kind fixed when the review was taken. Advisory reviews can never use up the room for counting ones. Nothing that happens later changes a review's kind, so there is nothing to recompute when a reviewer's identity or the owner's setting changes.
+- **Counting** decides whether a verdict can satisfy a required review. It uses the trust recorded **with the verdict** against the project's `review_trust` **when the owner confirms**. A verdict keeps its recorded trust for good.
+  - A reviewer who took an advisory review and gives its verdict with corroborated identity has given a verdict that counts. That is legitimate: an eligible, designated reviewer, corroborated when it spoke. The proposal may then hold more than three counting verdicts, and never more than six verdicts.
+  - A reviewer who took a counting review and gives its verdict at routing level has given one that doesn't count, unless the owner's setting accepts routing.
+  - If an integration's identity is later qualified at a higher level, that affects verdicts given afterwards only.
+  - If the owner changes `review_trust`, which verdicts count changes at once, from their recorded trust. None is discarded.
 - **Separation is checked at confirmation as it is then.**
 
 ### The owner's decision on a proposal
@@ -211,7 +226,7 @@ The session that offered the task may review it, under the same four conditions.
 - **Under `owner`:** unchanged. Reviews are shown and decide nothing.
 - **Under `owner-after-review`,** confirming needs, in the confirming transaction, every check rule 11 makes, and:
   1. the proposal has a completion report (`needs-report`);
-  2. among its verdicts in the counting class now, the latest is `approved` (`needs-approving-review`). A verdict outside that class is shown and can't replace one inside it;
+  2. among its verdicts that count now, the latest is `approved` (`needs-approving-review`). A verdict that doesn't count is shown and can't replace one that does;
   3. that reviewer's session and integration are not revoked now (`reviewer-revoked`);
   4. conditions 2 to 4 of "Who may review" hold for that reviewer now (`separation`).
 
@@ -223,9 +238,9 @@ The session that offered the task may review it, under the same four conditions.
 
 - Eligibility: a past holder in every claim state; a session related by hierarchy; hierarchy unavailable; the integration setting; the offering leader as reviewer.
 - Taking and deciding: two reviewers racing for one proposal; a verdict after the lapse; after the proposal was superseded, declined, confirmed or made stale by an owner edit; after the claim ended; after the designation ended or was replaced; under a stale designation id.
-- Lapse frees the proposal and counts in no class. The class limits, including after `review_trust` changes in each direction.
+- Lapse frees the proposal and takes no room. Room by kind: three advisory verdicts leave room for a counting review; the fourth of a kind is refused. A review taken as advisory whose verdict is given with corroborated identity, and the reverse. `review_trust` changed in each direction while a review is active and after verdicts exist: kinds unchanged, counting recomputed, earlier verdicts keeping their recorded trust after a later identity qualification.
 - `review/1`: every bound; a criterion position that doesn't exist; `approved` with a blocking finding.
-- The owner's decision: decline with no review under both policies; confirm under `owner-after-review` with no report, no verdict, a latest `changes-requested`, an approving verdict outside the counting class, a later non-counting `changes-requested` after a counting `approved`, a revoked reviewer, a separation setting tightened after the verdict; direct `done`.
+- The owner's decision: decline with no review under both policies; confirm under `owner-after-review` with no report, no verdict, a latest `changes-requested`, an approving verdict that doesn't count, a later non-counting `changes-requested` after a counting `approved`, a revoked reviewer, a separation setting tightened after the verdict; direct `done`. A successful confirmation under each policy, and every rule 11 failure unchanged under each. Confirmation after the reviewer's designation was removed.
 - A routing-level reviewer advises and doesn't count by default, and counts only after the owner's project setting, recorded as a policy decision.
 - A reviewer's view never names the holder. A verdict's text is returned and shown as data.
 - Storage triggers, and upgrade of a database that has M1 to M4's rows, including the settings rebuild keeping every project's settings.
