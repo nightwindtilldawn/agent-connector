@@ -11,7 +11,7 @@ import { Requests } from "../src/requests.ts";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { drainEngineTasks } from "../src/engine-shutdown.ts";
-import { managedBilling, premiumOnlyRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
+import { HOSTED_BLOCK, stopManagedGrokChild } from "../src/grok-managed.ts";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations, toolAllowed } from "../src/messaging/integration.ts";
@@ -468,23 +468,10 @@ test("the turn's time limit stops while an approval card waits for the owner, an
   assert.equal(g.integration.delivery!.availability(other).ok, true);
 });
 
-test("Premium-only turns require an available weekly pool and an explicit block on additional usage", async (t) => {
-  const reading = { status: "ok", plan: "Premium", period: "weekly", partialFailure: null, usedPercent: 6.5, payAsYouGo: { mode: "disabled", usedCents: 0 } };
-  assert.equal(premiumOnlyRefusal(reading), undefined);
-  for (const delta of [
-    { plan: "Free" },
-    { period: "daily" },
-    { partialFailure: "unknown" },
-    { usedPercent: 100 },
-    { usedPercent: NaN },
-    { payAsYouGo: null },
-    { payAsYouGo: { mode: "unlimited", usedCents: 0 } },
-    { payAsYouGo: { mode: "capped", limitCents: 2000 } },
-  ]) {
-    assert.ok(premiumOnlyRefusal({ ...reading, ...delta }));
-  }
-  const f = await setup(t, undefined, async () => "Included usage unavailable.");
-  assert.deepEqual(await f.integration.replies!.send(f.session.sessionId, "decline before inference"), { error: "Included usage unavailable." });
+test("unqualified hosted delivery and replies stop before inference", async (t) => {
+  const f = await setup(t, undefined, async () => HOSTED_BLOCK);
+  assert.equal((await f.integration.delivery!.dispatch(f.session.sessionId, { id: "fixture", text: "deny" }, { mayWake: false })).state, "refused");
+  assert.deepEqual(await f.integration.replies!.send(f.session.sessionId, "decline before inference"), { error: HOSTED_BLOCK });
   assert.equal(f.prompts.length, 0);
 });
 
@@ -773,18 +760,6 @@ test("a reported intermediate response at the configured threshold cancels only 
   assert.equal((f.hostAnswers.at(-1) as any).method, "session/cancel");
   assert.equal(f.integration.workbench!.list!(1)[0].state, "closed");
 });
-test("managed billing refuses missing readings, overage, and supervised exceptions", async () => {
-  for (const check of [
-    async () => {
-      throw Error();
-    },
-    async () => PREPAID_REASON,
-    async () => ({ codexSession: "id", text: "generated", expiresAt: Date.now() + 3000 }),
-  ])
-    assert.deepEqual(await managedBilling(check).verify(), { source: "unknown" });
-  assert.deepEqual(await managedBilling(async () => undefined).verify(), { source: "subscription", paidFallback: false });
-});
-
 test("Grok workbench counts a completed prompt once and keeps cached input separate", async (t) => {
   const f = await setup(t);
   await f.integration.replies!.send(f.session.sessionId, "review");

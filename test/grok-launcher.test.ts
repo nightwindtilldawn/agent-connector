@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { openDb } from "../src/db.ts";
-import { GROK_BUILD, GROK_LAUNCH, startManagedGrok } from "../src/grok-managed.ts";
+import { GROK_BUILD, GROK_LAUNCH, HOSTED_BLOCK, startManagedGrok } from "../src/grok-managed.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { Requests } from "../src/requests.ts";
@@ -22,7 +22,7 @@ using System.Threading;
 class Client {
   static string Flag(string file) { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, file); }
   static void Main(string[] args) {
-    if (Array.IndexOf(args, "usage") >= 0) { Console.WriteLine("{}"); return; }
+    if (Array.IndexOf(args, "usage") >= 0) { File.WriteAllText(Flag("usage-called"),"yes"); Console.WriteLine("{}"); return; }
     if (args[0] == "brief") {
       try { using (File.Create(Flag("brief"))) {} } catch (IOException) {}
       Thread.Sleep(60); return;
@@ -131,6 +131,39 @@ test("managed launcher recovers real Windows children", { skip: process.platform
       [],
     );
   };
+  await t.test("a real managed launcher refuses hosted turns even with the old supervised file and switch", async () => {
+    const key = "AGENT_CONNECTOR_GROK_SUPERVISED",
+      prior = process.env[key];
+    const file = "grok-premium-once.json";
+    save("mode", "stay");
+    save(
+      file,
+      JSON.stringify({
+        schema: "grok-supervised-prepaid/1",
+        autoTopUp: false,
+        prepaidBalanceCents: 0,
+        codexSession: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        text: "fixture",
+        expiresAt: Date.now() + 60000,
+      }),
+    );
+    process.env[key] = "1";
+    try {
+      await launcher.open(root);
+      const agent = integrations.get(GROK_LAUNCH.id)!;
+      const session = agent.workbench!.list!(1)[0];
+      assert.equal(agent.workbench!.footer!(session)?.kind, "readonly");
+      assert.equal((await agent.delivery!.dispatch(session.sessionId, { id: "fixture", text: "fixture" }, { mayWake: false })).state, "refused");
+      assert.deepEqual(await agent.replies!.send(session.sessionId, "fixture"), { error: HOSTED_BLOCK });
+      assert.ok(existsSync(join(root, file)));
+      assert.ok(!existsSync(join(root, "usage-called")));
+    } finally {
+      if (prior === undefined) delete process.env[key];
+      else process.env[key] = prior;
+      await launcher.close();
+    }
+    clean();
+  });
   await t.test("normal close and reopen", async () => {
     save("mode", "stay");
     const first = await launcher.open(root);

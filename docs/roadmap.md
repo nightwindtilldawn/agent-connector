@@ -45,8 +45,7 @@ Remote workers are disabled and deferred outside local acceptance. [CLI evidence
 answer as well as send. Merged and unreleased (PR #113, #115, #116, 11 December), opt-in and Windows only. On the
 branch `claude/grok-managed-completion`, not merged: opening, reusing and closing it from Settings, replies that wait
 for a busy turn (from PR #118), configurable review limits, session file grants and a non-pausing deadline.
-The pinned client passed a scripted loopback round trip. Hosted acceptance still needs verifiable spending
-controls. The billing guard was tested separately. Independent review and owner approval remain open. [Managed Grok Build](../experiments/grok-acp/README.md)
+The pinned client passed a scripted loopback round trip. Hosted prompts remain disabled, including the earlier supervised route. Billing and hosted qualification require a separate review and owner approval. [Managed Grok Build](../experiments/grok-acp/README.md)
 
 ## Stage 8: shared memory and Dreaming
 

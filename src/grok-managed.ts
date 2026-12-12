@@ -1,15 +1,13 @@
-import { execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { promisify } from "node:util";
 import { checkLimits, DEFAULT_LIMITS, type SessionLimits } from "./session-limits.ts";
 import type { Db } from "./db.ts";
 import type { Requests } from "./requests.ts";
 import type { AgentIntegration, Integrations } from "./messaging/integration.ts";
 import { managedGrokSession } from "./messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
-import { claimPrepaidConfirmation, PREPAID_REASON, type PremiumCheck } from "./grok-prepaid.ts";
 import { prepareGrokJob, spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 export { stopManagedGrokChild } from "./grok-process.ts";
 
@@ -18,56 +16,19 @@ export const GROK_BUILD = {
   sha256: "7e3a8ac96523761f5ff05165f5dd274b6840a21a1822f165cd8725e20842ab91",
   model: "grok-4.7",
 };
-const run = promisify(execFile);
-
-/** A weekly meter is a snapshot. Only a provider-side block on additional usage can bound an unattended turn. */
-export function premiumOnlyRefusal(raw: unknown): string | undefined {
-  const usage = raw as {
-    status?: unknown;
-    plan?: unknown;
-    period?: unknown;
-    partialFailure?: unknown;
-    usedPercent?: unknown;
-    payAsYouGo?: { mode?: unknown; limitCents?: unknown; usedCents?: unknown };
-  } | null;
-  if (
-    usage?.status !== "ok" ||
-    usage.plan !== "Premium" ||
-    usage.period !== "weekly" ||
-    usage.partialFailure !== null ||
-    typeof usage.usedPercent !== "number" ||
-    !Number.isFinite(usage.usedPercent) ||
-    usage.usedPercent < 0 ||
-    usage.usedPercent >= 100
-  )
-    return "The Grok CLI could not confirm an available Premium weekly allowance.";
-  const extra = usage.payAsYouGo;
-  if (!extra || !(extra.mode === "disabled" || extra.mode === "off" || (extra.mode === "capped" && extra.limitCents === 0))) return PREPAID_REASON;
-}
+// The pinned client cannot prove the effective wallet, grants, automatic funding
+// or fallback route. A cap field or an owner file cannot qualify this connection.
+export const HOSTED_BLOCK = "Hosted Grok turns are disabled pending billing and runtime qualification. Session discovery and close remain available.";
 
 /** What Settings shows for the launcher (src/session-launcher.ts). */
 export const GROK_LAUNCH = {
   id: "grok-acp",
   name: "Grok Build",
-  help: `Opens one managed Grok Build session that exchanges messages with agents in the same project. Before each Grok Build ${GROK_BUILD.version} prompt, Connector checks the dedicated profile for included Premium usage and disabled additional spending. Grok can read outside the workspace without an approval card. Use an isolated account with restricted file access.`,
+  help: `${HOSTED_BLOCK} Grok can read outside the workspace without an approval card. Use an isolated account with restricted file access.`,
 };
 export const grokLaunchExecutable = () =>
   process.env.AGENT_CONNECTOR_GROK_ACP_EXE ??
   join(process.env.LOCALAPPDATA ?? "", "AgentConnector", "GrokQualification", "bin", GROK_BUILD.version, "grok.exe");
-
-// A billing-aware registry wraps delivery at registration. Enroll this capability on each new session.
-export function managedBilling(beforeTurn: () => Promise<PremiumCheck>) {
-  return {
-    provider: "grok",
-    note: "Managed turns require an available Premium allowance with additional spending disabled. Paid execution is unqualified.",
-    async verify() {
-      try {
-        if ((await beforeTurn()) === undefined) return { source: "subscription", paidFallback: false } as const;
-      } catch {}
-      return { source: "unknown" } as const;
-    },
-  };
-}
 
 /** Single opt-in Windows workbench session. Its registry identity ends with its owned pipes. */
 export function startManagedGrok(options: {
@@ -80,9 +41,7 @@ export function startManagedGrok(options: {
   integrations: Integrations;
   changed: () => void;
 }) {
-  const shutdown = new AbortController();
   let registered: AgentIntegration | undefined, unregister: (() => void) | undefined;
-  let usageCheck: (() => Promise<PremiumCheck>) | undefined;
   let closing = false,
     child: ChildProcessWithoutNullStreams | undefined,
     scratch: string | undefined;
@@ -92,7 +51,6 @@ export function startManagedGrok(options: {
   let launchError: Error | undefined;
   function stop() {
     closing = true;
-    shutdown.abort();
     stopping ??= Promise.resolve()
       .then(async () => {
         managed?.close();
@@ -149,34 +107,7 @@ export function startManagedGrok(options: {
       TMP: temp,
     };
     const socket = join(temp, "leader.sock");
-    const guarded = "checksBilling" in options.integrations && options.integrations.checksBilling === true;
-    const confirmation = await claimPrepaidConfirmation(options.dataDir, !guarded && process.env.AGENT_CONNECTOR_GROK_SUPERVISED === "1");
-    if (closing) return;
-    const beforeTurn = async () => {
-      if ((await fileSha256(exe)) !== GROK_BUILD.sha256) return "The Grok executable changed since this managed session started.";
-      shutdown.signal.throwIfAborted();
-      const u = await run(exe, ["--no-auto-update", "usage", "--json", "--leader-socket", socket], {
-        cwd: temp,
-        env,
-        windowsHide: true,
-        signal: shutdown.signal,
-        timeout: 10000,
-        maxBuffer: 65536,
-      });
-      const reading = JSON.parse(u.stdout);
-      const reason = premiumOnlyRefusal(reading);
-      if (
-        reason === PREPAID_REASON &&
-        confirmation &&
-        Date.now() < confirmation.expiresAt &&
-        reading.payAsYouGo?.mode === "unlimited" &&
-        reading.payAsYouGo.usedCents === 0
-      )
-        return confirmation;
-      return reason;
-    };
-    usageCheck = beforeTurn;
-    const modelTurns = confirmation ? Math.min(2, limits.modelTurns) : limits.modelTurns;
+    const modelTurns = limits.modelTurns;
     preparing = prepareGrokJob(temp);
     const helper = await preparing;
     if (closing) return;
@@ -212,16 +143,16 @@ export function startManagedGrok(options: {
       requests: options.requests,
       relay: { child, dataDir: options.dataDir },
       register: (integration) => {
-        const enrolled = { ...integration, billing: managedBilling(beforeTurn) };
+        const enrolled = { ...integration, billing: { provider: "grok", note: HOSTED_BLOCK } };
         unregister = options.integrations.enroll(enrolled);
         registered = options.integrations.get(integration.id);
       },
-      turnTimeoutMs: confirmation ? Math.min(120_000, limits.turnMs) : limits.turnMs,
+      turnTimeoutMs: limits.turnMs,
       ownerDecisionMs: limits.approvalMs,
       windowMs: limits.windowMs,
       modelTurns,
       expectedModel: GROK_BUILD.model,
-      beforeTurn,
+      beforeTurn: async () => HOSTED_BLOCK,
       changed: options.changed,
       disconnected: () => {
         if (!closing) void stop().catch((e) => console.error("[managed Grok] Disconnect cleanup failed", e.message));
@@ -256,9 +187,6 @@ export function startManagedGrok(options: {
       const session = closing ? undefined : registered?.workbench?.list?.(1)[0];
       return session?.reachable ? session.key : undefined;
     },
-    checkPremium: async () => {
-      const check = !closing && usageCheck ? await usageCheck() : "The managed Grok session is offline.";
-      return typeof check === "object" ? PREPAID_REASON : check;
-    },
+    checkPremium: async () => (closing ? "The managed Grok session is offline." : HOSTED_BLOCK),
   };
 }

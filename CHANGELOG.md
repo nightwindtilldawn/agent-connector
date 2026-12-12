@@ -15,12 +15,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Managed Grok Build: a Grok session Agent Connector starts and owns, that sends and receives.** Opt-in, Windows
   only. It runs the pinned Grok Build 2.0.15 over native ACP with a dedicated signed-in profile, and uses the same
-  integration registry, first-contact approval, journal, plans and Stop as every other agent. The owner can type to
-  it in the workbench, decide its tool requests on one-time approval cards, and stop a turn. Before every turn the
-  engine checks the executable, the model and that Grok reports included Premium usage with additional spending
-  disabled; discovery and the composer show the reason when it doesn't. One supervised exchange on a prepaid
-  account can be confirmed by the owner for a single message. Merged in PR #113, PR #115 and PR #116, 2026-12-11,
-  and not recorded here until now. [Managed Grok Build](experiments/grok-acp/README.md)
+  integration registry, first-contact approval, journal, plans and Stop as every other agent. PRs #113, #115 and #116 originally shipped on the development
+  branch with a supervised workflow. This revision disables hosted prompts and replies, including the supervised
+  file and switch. The pinned client's usage fields cannot establish subscription-only execution. Discovery,
+  session management and offline scripted testing remain available. [Managed Grok Build](experiments/grok-acp/README.md)
 - **Open, reuse and close a managed session from Settings → Agents.** The engine lists the kinds of session it can
   start (today: Grok Build). The owner enters a workspace and opens one. Opening it again returns the same session.
   A session that ended (its process exited, its turn failed) is cleared away by the next open, so no engine restart
