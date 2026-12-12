@@ -272,6 +272,66 @@ export interface ProjectWorkSettings {
   limits: ClaimLimits;
 }
 
+// Guidelines (src/working-guidelines.ts, docs/working-state-teams.md §8): the owner's advice to the agents working in
+// one project. Kept apart from the settings above, which are what the engine enforces: guidelines decide nothing.
+export const GUIDELINES_SCHEMA = "guidelines/1";
+/** The most characters one guidelines text may have. */
+export const GUIDELINES_MAX_CHARS = 4000;
+
+/** One version of a project's guidelines. Its number is never reused, and its text never changes. */
+export interface GuidelinesVersionView {
+  version: number;
+  /** The owner's words, exactly as saved. Empty means "no guidance now". */
+  text: string;
+  createdAt: number;
+  /**
+   * When this version was first and last handed to an agent. Served, not read; nothing is kept per session. The first
+   * time is exact. The last is recorded to the minute: a serving within a minute of the recorded one doesn't move it.
+   */
+  firstServedAt: number | null;
+  lastServedAt: number | null;
+  /**
+   * The stored row isn't one this Agent Connector wrote: another schema, or a text over the limit or not of its
+   * recorded length. Its text is withheld (`text` is empty) and no agent is served it. Absent on a readable version.
+   */
+  unreadable?: true;
+}
+
+/** One kept version without its text. */
+export interface GuidelinesVersionSummary {
+  version: number;
+  createdAt: number;
+  /** The text's recorded length, in characters. */
+  length: number;
+  unreadable?: true;
+}
+
+/** A project's guidelines as the owner sees them: the current version, and the versions kept, without their text. */
+export interface GuidelinesView {
+  schema: typeof GUIDELINES_SCHEMA;
+  project: string;
+  current: GuidelinesVersionView | null;
+  /** The newest versions still kept, newest first, the current one included. */
+  versions: GuidelinesVersionSummary[];
+}
+
+/**
+ * A project's current version, without its text: what the board lists for every project that has guidelines. Here
+ * `unreadable` is judged without loading the text (its schema, its recorded length, and its size against that length);
+ * the exact check is made when the text is read, so the project's own view has the last word.
+ */
+export interface GuidelinesProjectSummary extends GuidelinesVersionSummary {
+  project: string;
+  firstServedAt: number | null;
+  lastServedAt: number | null;
+}
+
+/** Every project that has guidelines saved, by project id. */
+export interface GuidelinesList {
+  schema: typeof GUIDELINES_SCHEMA;
+  projects: GuidelinesProjectSummary[];
+}
+
 export type ClaimState = "active" | "released" | "lapsed" | "revoked" | "policy-ended" | "superseded" | "completed";
 export type ClaimBasis = "allow-corroborated" | "owner-approved";
 
