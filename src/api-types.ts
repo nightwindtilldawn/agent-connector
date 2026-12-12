@@ -79,6 +79,19 @@ export interface KnowledgeRevision {
   observedAt: number;
 }
 
+/** A kind of session the engine can start and own for the owner (src/session-launcher.ts). */
+export interface LauncherInfo {
+  /** The integration whose session this starts; the page takes the agent's mark from it. */
+  id: string;
+  name: string;
+  /** What the owner should know before opening one. */
+  help: string;
+}
+
+export interface LauncherView extends LauncherInfo {
+  session: { workspace: string; key: string | null; state: "starting" | "open" | "closed" } | null;
+}
+
 export type ReplyFooter =
   | { kind: "composer"; queuesWhileWorking?: boolean; takenNote?: string }
   | { kind: "ended"; title: string; resumeCli: string }

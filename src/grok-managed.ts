@@ -50,6 +50,16 @@ export async function stopManagedGrokChild(child: ChildProcessWithoutNullStreams
     throw new Error("Could not confirm managed Grok process-tree shutdown. Its temporary directory was retained.");
 }
 
+/** What Settings shows for the launcher (src/session-launcher.ts). */
+export const GROK_LAUNCH = {
+  id: "grok-acp",
+  name: "Grok Build",
+  help: `Opens one managed Grok Build session that exchanges messages with agents in the same project. It runs the pinned Grok Build ${GROK_BUILD.version} with its dedicated signed-in profile, and takes a turn only while Grok reports included usage with additional spending disabled.`,
+};
+export const grokLaunchExecutable = () =>
+  process.env.AGENT_CONNECTOR_GROK_ACP_EXE ??
+  join(process.env.LOCALAPPDATA ?? "", "AgentConnector", "GrokQualification", "bin", GROK_BUILD.version, "grok.exe");
+
 /** Single opt-in Windows workbench session. Its registry identity ends with its owned pipes. */
 export function startManagedGrok(options: {
   workspace: string;
@@ -61,7 +71,7 @@ export function startManagedGrok(options: {
   changed: () => void;
 }) {
   const shutdown = new AbortController();
-  let registered: AgentIntegration | undefined;
+  let registered: AgentIntegration | undefined, unregister: (() => void) | undefined;
   let usageCheck: (() => Promise<PremiumCheck>) | undefined;
   let closing = false,
     child: ChildProcessWithoutNullStreams | undefined,
@@ -170,7 +180,7 @@ export function startManagedGrok(options: {
       requests: options.requests,
       relay: { child, dataDir: options.dataDir },
       register: (integration) => {
-        options.integrations.register(integration);
+        unregister = options.integrations.enroll(integration);
         registered = integration;
       },
       expectedModel: GROK_BUILD.model,
@@ -184,12 +194,25 @@ export function startManagedGrok(options: {
   }
   const ready = start().catch(async (error) => {
     await stop();
-    if (registered) options.integrations.unregister(registered);
+    release();
     throw error;
   });
+  /** After a confirmed stop: the closed session leaves the registry, so another can be opened under the same id. */
+  function release() {
+    if (!unregister) return;
+    unregister();
+    registered = unregister = undefined;
+    options.changed();
+  }
   return {
     ready,
     stop,
+    release,
+    ended: () => closing,
+    key: () => {
+      const session = closing ? undefined : registered?.workbench?.list?.(1)[0];
+      return session?.reachable ? session.key : undefined;
+    },
     checkPremium: async () => {
       const check = !closing && usageCheck ? await usageCheck() : "The managed Grok session is offline.";
       return typeof check === "object" ? PREPAID_REASON : check;

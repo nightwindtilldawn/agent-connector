@@ -284,7 +284,9 @@ export const api = {
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
-  openGrok: (workspace: string) => post<{ key: string }>("/api/v1/workbench/grok-session", { workspace }),
+  launchers: () => get<{ launchers: import("../../src/api-types.ts").LauncherView[] }>("/api/v1/workbench/launchers"),
+  openLaunched: (id: string, workspace: string) => post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "open", workspace }),
+  closeLaunched: (id: string) => post<object>("/api/v1/workbench/launchers", { id, action: "close" }),
   sessions: () => get<Session[]>("/api/sessions"),
   session: async (key: string, signal: AbortSignal): Promise<Session | null> => {
     const res = await fetch(`/api/sessions/${encodeURIComponent(key)}`, { signal, headers: authHeaders() });

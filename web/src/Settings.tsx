@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
+import type { LauncherView } from "../../src/api-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
@@ -858,7 +859,7 @@ function Agents({ hooks, setHooks, onOpenSession }: { hooks: Hooks | null; setHo
         }
       />
 
-      <GrokBuildCard onOpenSession={onOpenSession} />
+      <Launchers onOpenSession={onOpenSession} />
       <AgentCard
         agent="grok"
         name="Grok CLI and Grok Bot"
@@ -875,9 +876,30 @@ function Agents({ hooks, setHooks, onOpenSession }: { hooks: Hooks | null; setHo
   );
 }
 
-function GrokBuildCard({ onOpenSession }: { onOpenSession: (key: string) => void }) {
-  const [workspace, setWorkspace] = useState("");
-  const [busy, setBusy] = useState(false);
+/** The sessions this engine can start and own, one card each, from the engine's own list: no agent is named here. */
+function Launchers({ onOpenSession }: { onOpenSession: (key: string) => void }) {
+  const [launchers, setLaunchers] = useState<LauncherView[]>([]);
+  const load = useCallback(async () => {
+    try {
+      setLaunchers((await api.launchers()).launchers);
+    } catch {} // an engine without launchers, or one not reachable now: no cards
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  return (
+    <>
+      {launchers.map((launcher) => (
+        <LauncherCard key={launcher.id} launcher={launcher} onOpenSession={onOpenSession} onChanged={load} />
+      ))}
+    </>
+  );
+}
+
+function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: LauncherView; onOpenSession: (key: string) => void; onChanged: () => void }) {
+  const session = launcher.session;
+  const [workspace, setWorkspace] = useState(session?.workspace ?? "");
+  const [busy, setBusy] = useState<"open" | "close" | null>(null);
   const [error, setError] = useState("");
   const mounted = useRef(false);
   useEffect(() => {
@@ -886,35 +908,56 @@ function GrokBuildCard({ onOpenSession }: { onOpenSession: (key: string) => void
       mounted.current = false;
     };
   }, []);
+  const run = async (kind: "open" | "close", action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(kind);
+    setError("");
+    try {
+      await action();
+    } catch (e) {
+      if (mounted.current) setError((e as Error).message);
+    } finally {
+      if (mounted.current) {
+        setBusy(null);
+        onChanged();
+      }
+    }
+  };
+  const open = session?.state === "open";
   return (
-    <section className="agent-card" aria-label="Grok Build">
+    <section className="agent-card" aria-label={launcher.name}>
       <div className="agent-head">
-        <AgentLogo agent="grok-acp" size={18} />
-        <h4>Grok Build</h4>
+        <AgentLogo agent={launcher.id} size={18} />
+        <h4>{launcher.name}</h4>
       </div>
-      <p className="set-help">Open a managed session to exchange messages with agents in the same project. Choose a disposable workspace for qualification.</p>
+      <p className="set-help">{launcher.help}</p>
+      {session?.state === "closed" && <p className="set-help">The last session ended. Opening starts a new one.</p>}
       <form
-        onSubmit={async (event) => {
+        onSubmit={(event) => {
           event.preventDefault();
-          if (busy || !workspace.trim()) return;
-          setBusy(true);
-          setError("");
-          try {
-            const { key } = await api.openGrok(workspace.trim());
+          if (!workspace.trim()) return;
+          void run("open", async () => {
+            const { key } = await api.openLaunched(launcher.id, workspace.trim());
             if (mounted.current) onOpenSession(key);
-          } catch (e) {
-            setError((e as Error).message);
-          } finally {
-            setBusy(false);
-          }
+          });
         }}
       >
         <label>
-          Workspace folder <input value={workspace} onChange={(event) => setWorkspace(event.target.value)} disabled={busy} />
+          Workspace folder <input value={workspace} onChange={(event) => setWorkspace(event.target.value)} disabled={busy !== null || open} />
         </label>
-        <button type="submit" className="set-button" disabled={busy || !workspace.trim()}>
-          {busy ? "Opening…" : "Open Grok Build"}
+        <button type="submit" className="set-button" disabled={busy !== null || !workspace.trim()}>
+          {busy === "open" ? "Opening…" : open ? "Go to session" : `Open ${launcher.name}`}
         </button>
+        {session && (
+          <button
+            type="button"
+            className="set-button"
+            disabled={busy !== null}
+            onClick={() => void run("close", async () => void (await api.closeLaunched(launcher.id)))}
+          >
+            {busy === "close" ? "Closing…" : "Close session"}
+          </button>
+        )}
       </form>
       {error && (
         <p className="agent-notice" role="alert">

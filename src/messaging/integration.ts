@@ -197,9 +197,17 @@ export class Integrations {
     return this;
   }
 
-  /** Rolls back this exact registration when a managed launch fails during its handshake. */
-  unregister(integration: AgentIntegration) {
-    if (this.byId.get(integration.id) === integration) this.byId.delete(integration.id);
+  /**
+   * Registers an integration that can leave again (a launched session: a failed handshake, a closed session), and
+   * returns what removes this exact registration. It compares what the registry stored, not the object passed in,
+   * so it still holds when registration wraps the integration; a later registration under the same id is left alone.
+   */
+  enroll(integration: AgentIntegration): () => void {
+    this.register(integration);
+    const stored = this.byId.get(integration.id);
+    return () => {
+      if (this.byId.get(integration.id) === stored) this.byId.delete(integration.id);
+    };
   }
 
   /** Whether this registry checks session owners: the engine refuses to start messaging without it (src/main.ts). */

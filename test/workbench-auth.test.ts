@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { freePort, WORKBENCH_KEY, WORKBENCH_INSTANCE as INSTANCE } from "./workbench-client.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { WorkingState } from "../src/working-state.ts";
+import { SessionLauncher } from "../src/session-launcher.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-workbench-auth-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -151,6 +152,17 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
   };
   const workingState = new WorkingState(db);
   const workClaims = new WorkClaims(db, workingState, { access: messaging.access, projectOf: (w) => messaging.projects.place(w)?.project?.id ?? null });
+  let launched = false;
+  const launcher = new SessionLauncher({ id: "fake", name: "Fake", help: "A test launcher." }, () => {
+    launched = true;
+    return {
+      ready: Promise.resolve(),
+      stop: async () => void (launched = false),
+      release() {},
+      ended: () => !launched,
+      key: () => (launched ? "fake:1" : undefined),
+    };
+  });
   const server = startServer({
     db,
     engine: new Engine(db, []),
@@ -162,6 +174,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     messaging,
     workingState,
     workClaims,
+    launchers: [launcher],
   });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
@@ -184,6 +197,23 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     assert.equal((await owner("claims", { action: "promote", claim: "missing" })).status, 400);
     assert.equal((await owner("claims", { action: "revoke", claim: "missing" })).status, 409);
     assert.equal((await owner("proposals", { action: "confirm", proposal: "missing" })).status, 409);
+
+    // Session launchers: the page lists what this engine can open; the owner opens and closes one by its id.
+    const launch = async (body: unknown) =>
+      raw(port, "POST", "/api/v1/workbench/launchers", { ...key, origin: `http://127.0.0.1:${port}` }, JSON.stringify(body));
+    const launchable = async () => JSON.parse((await raw(port, "GET", "/api/v1/workbench/launchers", key)).body).launchers;
+    assert.deepEqual(await launchable(), [{ id: "fake", name: "Fake", help: "A test launcher.", session: null }]);
+    assert.equal((await launch({ id: "grok-acp", action: "open", workspace: root })).status, 404, "a kind this engine has no launcher for");
+    assert.equal((await launch({ id: "fake", action: "open", workspace: "relative" })).status, 400);
+    assert.equal((await launch({ id: "fake", action: "open" })).status, 400);
+    assert.equal((await launch({ id: "fake", action: "restart", workspace: root })).status, 400);
+    assert.equal((await launch({ id: "fake", action: "open", workspace: join(root, "missing") })).status, 409);
+    assert.equal(launched, false);
+    const opened = await launch({ id: "fake", action: "open", workspace: root });
+    assert.deepEqual([opened.status, JSON.parse(opened.body)], [200, { key: "fake:1" }]);
+    assert.deepEqual((await launchable())[0].session.state, "open");
+    assert.equal((await launch({ id: "fake", action: "close" })).status, 200);
+    assert.deepEqual([launched, (await launchable())[0].session], [false, null]);
 
     // Public: which engine this is, and the page itself.
     assert.deepEqual(JSON.parse((await raw(port, "GET", "/api/v1/engine")).body), { name: "agent-connector", pid: process.pid, instance: info.instance });
@@ -213,6 +243,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/working-state/events?task=t1",
       "/api/v1/sessions/claude%3As1/stop/abc",
       "/api/v1/workbench/session",
+      "/api/v1/workbench/launchers",
       "/api/v1/messaging/policy",
       "/api/v1/messaging/cleanup",
       "/api/v1/messaging/access",
@@ -222,7 +253,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/not-a-route",
     ];
     const writes = [
-      "/api/v1/workbench/grok-session",
+      "/api/v1/workbench/launchers",
       "/api/v1/knowledge/search",
       "/api/v1/knowledge/candidates",
       "/api/v1/working-state/tasks",

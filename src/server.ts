@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import { publishServerFile, removeServerFile } from "./server-file.ts";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize, resolve, sep } from "node:path";
+import { extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { pluginInstalledAsync } from "./plugin-install.ts";
 import { dshPatchPath, dshPluginState } from "./dsh-plugin-install.ts";
 import type { Db } from "./db.ts";
@@ -27,6 +27,7 @@ import { HOOK_AGENTS, hookStatus, installHook, removeHook, type HookAgent } from
 import { codexReviewerIsUser, parseCodexRequest } from "./agents/codex-requests.ts";
 import { TranscriptWatch } from "./agents/claude-settled.ts";
 import type { Integrations } from "./messaging/integration.ts";
+import type { SessionLauncher } from "./session-launcher.ts";
 import type { Quotas } from "./quotas.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
@@ -146,7 +147,8 @@ export interface ServerOptions {
   /** A prebuilt controller for isolated hosts with their own ledger. */
   claudeReadPilot?: ClaudeReadPilot;
   /** The persistent read store takes ownership of its grants only after this engine binds its port. */
-  openGrok?: (workspace: string) => Promise<string>;
+  /** The sessions the owner can open from Settings, by integration (src/session-launcher.ts). */
+  launchers?: SessionLauncher[];
   startClaudeReads?: () => { claudeReadPilot: ClaudeReadPilot; memoryIntegration: NonNullable<AgentApiDeps["memoryIntegration"]> };
   db: Db;
   engine: Engine;
@@ -180,7 +182,7 @@ export function startServer({
   externalShutdown = false,
   claudeReadPilot,
   startClaudeReads,
-  openGrok,
+  launchers = [],
   db,
   engine,
   requests,
@@ -366,6 +368,7 @@ export function startServer({
             return json(res, 200, auth.issuePairCode());
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
+          if (method === "GET" && path === "/api/v1/workbench/launchers") return json(res, 200, { launchers: launchers.map((l) => l.view()) });
           if (path === "/api/v1/knowledge/claude-task") {
             if (!claudeReadPilot) return method === "GET" ? json(res, 200, { available: false }) : json(res, 403, { error: "Claude memory is disabled." });
             try {
@@ -658,14 +661,20 @@ export function startServer({
 
       // --- the user's actions ---
       if (method === "POST") {
-        if (path === "/api/v1/workbench/grok-session") {
-          if (!openGrok) return json(res, 409, { error: "Managed Grok Build requires a Windows engine." });
-          const { workspace } = await readBody(req);
-          if (typeof workspace !== "string" || !/^[a-z]:[\\/]/i.test(workspace)) return json(res, 400, { error: "Enter the full path to a local workspace." });
+        if (path === "/api/v1/workbench/launchers") {
+          const { id, action, workspace } = await readBody(req);
+          const launcher = launchers.find((l) => l.info.id === id);
+          if (!launcher) return json(res, 404, { error: "This engine can't open that kind of session." });
+          if (action !== "open" && action !== "close") return json(res, 400, { error: "Expected open or close." });
+          if (action === "open" && (typeof workspace !== "string" || !isAbsolute(workspace)))
+            return json(res, 400, { error: "Enter the full path to a local workspace." });
           try {
-            return json(res, 200, { key: await openGrok(workspace) });
+            if (action === "close") await launcher.close();
+            return json(res, 200, action === "open" ? { key: await launcher.open(workspace as string) } : {});
           } catch (error) {
             return json(res, 409, { error: (error as Error).message });
+          } finally {
+            notify();
           }
         }
         const decide = /^\/api\/requests\/([\w-]+)\/decision$/.exec(path);
