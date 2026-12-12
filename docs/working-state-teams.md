@@ -1,9 +1,10 @@
 # Shared Working State, increment 3: roles, assignment, reports, review and guidelines
 
-**Status: proposal, 12 December 2026. Nothing here is built. It needs the owner's decisions (marked **Owner decision**) before any implementation.** It builds on [task records and the planning board](working-state.md) and [claiming and progress](working-state-claiming.md), and moves toward [Stage 9, AI Coop](roadmap.md#stage-9-ai-coop).
+**Status: design approved by the owner on 12 December 2026. Nothing here is built yet.** The owner decided D1 to D9 as recommended, with eight clarifications, recorded in [the owner's decisions](#the-owners-decisions-12-december-2026). It builds on [task records and the planning board](working-state.md) and [claiming and progress](working-state-claiming.md), and moves toward [Stage 9, AI Coop](roadmap.md#stage-9-ai-coop).
 
 - **Independent of other work.** It needs nothing from Stage 8B, Dreaming, model-assisted retrieval or Experiment R1, and changes none of them.
-- **Review.** Two fresh Codex reviewers requested changes: ten blocking findings on `3b46993`, then three on `cc433b3`. A third approved `dfb9fb4` as sound to put before the owner, with five notes for the milestones' own specifications. This version settles those five and changes nothing else. Implementation, independent review of the code and runtime acceptance will be reported separately for each milestone, as for increment 2.
+- **Review of the design.** Four fresh Codex reviewers read it: two requested changes (ten blocking findings on `3b46993`, three on `cc433b3`), and two approved (`dfb9fb4`, then `c2f5a22`) as sound to put before the owner. The changes that record the owner's clarifications are reviewed again.
+- **Each milestone** needs its own pull request, independent review of the code, tests, and runtime acceptance where that applies. These are reported apart. No merge without the owner's separate approval.
 
 ## What already exists, and is reused
 
@@ -32,8 +33,9 @@ No new store, scheduler or orchestration layer is added. Every new write goes th
 
 ## 1. The team and membership
 
-- **The team is the project's sessions.** A team is the set of sessions the engine places in one project. There is no separate team record. **Owner decision D1.**
-- **Membership is a description, not a grant.** A session that increment 2 lets list and claim in a project is a member, with no record and no new authority. **Owner decision D2:** the alternative is that only sessions the owner names may claim.
+- **The team is the project's sessions.** A team is the set of sessions the engine places in one project. There is no separate team record. (Decided, D1.)
+- **Membership is a description, not a grant.** A session that increment 2 lets list and claim in a project is a member, with no record. (Decided, D2.)
+- **Membership authorizes nothing more.** A member can do exactly what increment 2 already allows that session, under the same checks. Being in a team adds no action, no access and no standing with other sessions.
 
 ## 2. Designations: what the owner grants
 
@@ -45,10 +47,15 @@ No new store, scheduler or orchestration layer is added. Every new write goes th
   | `leader` | `offer`: offer a Ready task to a session (section 4) |
   | `reviewer` | `review`: review a completion proposal (section 7) |
 
-- **A designation belongs to one session.** A new chat is a new session and holds none until the owner designates it. **Owner decision D3:** seats that pass from one session to the next are left for later.
+- **A designation belongs to one session and never transfers.** (Decided, D3.) Nothing copies, inherits or moves it: not a new chat, not a fork of the session, not a session it starts, and not a later session of the same agent in the same folder. Each of those is another session, and holds no designation until the owner designates it. Seats that pass from one session to the next are left for later.
 - **The caller names the designation it is acting under.** Every designated call carries the designation id the caller saw in `list_tasks`. The engine never looks up "the caller's current designation": a call made under one designation can't run under its replacement. A stale id is refused, and the caller reads `list_tasks` again.
 - **Using a designation** needs, inside the write's transaction: tool authority now; the session's access and its integration's and its own non-revocation; engine placement in the designation's project, read once for the decision; the project not Off; and the named designation live, the caller's own, and granting that action. The write records the id.
-- **Identity.** A leader's actions need corroborated identity at each write, because an offer affects other sessions. A reviewer's identity is two separate questions, D8a and D8b (section 7).
+- **Identity is a level of trust, never a provider.** A leader's actions need corroborated identity at each write, because an offer affects other sessions. The rule reads the trust the engine derived for that call and nothing else: no integration is named, allowed or excluded. A reviewer's identity is decisions D8a and D8b (section 7).
+- **Who can lead today, and what would change it.** An integration reaches corroborated identity when the engine derives the session from the client's runtime itself, not from an id the caller supplies ([architecture §6](architecture.md#6-security-and-trust-model)).
+  - **Today:** Claude Code and the managed Grok connection supply that evidence. Codex and the ordinary Grok client identify a session by an id the client asserts, which the engine cross-checks, so they are at routing level. The owner can designate such a session, and the board says it can't act as leader yet: its leader calls are refused until its identity is corroborated.
+  - **To qualify:** an integration needs evidence, gathered by the engine, that ties each call to one session and that another session of the same client couldn't supply. For Codex, one desktop process hosts every thread, so the process tree can't tell threads apart. For the ordinary Grok client, the session is named in a header the client sends.
+  - **How:** as a qualification of that integration's identity evidence, with its own experiment, independent review and the owner's approval, since it changes what the engine trusts. When it passes, that integration's sessions can lead with no change to anything in this design.
+  - **Not done here:** this increment doesn't lower the level a leader needs, and adds no exception for any integration.
 - **A designation ends** when:
   - the owner removes it;
   - the session or its integration is revoked, in the revocation's own statement, as claims end;
@@ -73,8 +80,8 @@ Today `assignee` is the owner's description and gives no one anything. That stay
 
 - **An offer** names one Ready task, one session and the task's revision. It has its own id and carries no text. It is made by the owner on the board, or by the leader with `assign_task`. The maker gives the revision it saw, and an offer against a revision the task has moved on from is refused.
 - **Valid for one revision.** Any owner edit of the task ends its pending offer, in the edit's transaction. So a pending offer always names the task's current revision, and the owner or leader offers again after an edit.
-- **An offer authorizes nothing.** It is never an approval. Under Ask, every claim still gets its own card, whoever made the offer. Under Allow, a claim still needs corroborated identity, or it asks. **Owner decision D4b:** letting the owner's own offer stand as approval for that one claim is not proposed. It would be a new kind of authorization and needs its own design.
-- **An offer reserves the task. Owner decision D4a.** While an offer is pending:
+- **An offer authorizes nothing.** It is never an approval. Under Ask, every claim still gets its own card, whoever made the offer. Under Allow, a claim still needs corroborated identity, or it asks. (Decided, D4b: the owner's own offer doesn't stand as approval for the claim. That would be a new kind of authorization and needs its own design.)
+- **An offer reserves the task.** (Decided, D4a.) While an offer is pending:
   - a claim on that task can be created only for the offer's session;
   - a task has at most one pending offer, enforced by a partial unique index. A second offer is refused; the owner can withdraw any offer first.
 - **One predicate, both paths.** The reservation is checked where a claim is created, in the same `BEGIN IMMEDIATE` transaction that counts caps and allocates the slot. That one place serves both an Allow claim and the owner's approval of a card.
@@ -86,16 +93,32 @@ Today `assignee` is the owner's description and gives no one anything. That stay
   - A session that already has a pending card for the task, and then calls `claim_task` naming the offer, gets its existing card back unchanged. The answer says the card isn't bound to the offer.
 - **Declining and withdrawing name the offer too.** `release_task` and `assign_task` take the exact offer id.
 - **An offer's expiry is fixed when it is made** (24 hours by default). No request, card or retry extends it. What is due is settled first, as in increment 2.
-- **An offer ends** as `accepted`, `declined` (the session, with `release_task`), `withdrawn` (its maker or the owner), `expired`, or `ended`. `ended` covers, each in the same transaction as its cause:
+- **An offer ends** as `accepted`, `declined` (the session, with `release_task`, or the owner declining a held offer), `withdrawn` (its maker or the owner), `expired`, or `ended`. `ended` covers, each in the same transaction as its cause:
   - the offered session or its integration being revoked;
   - the maker's designation ending;
   - the project turned Off, or its setting for who may offer changed to `owner`, which ends offers a leader made;
   - any owner edit of the task;
-  - a claim on the task created without naming it.
+  - a claim on the task created without naming it;
+  - the offered session no longer being eligible (below).
 
   Every end state is final, enforced in storage.
+- **Every end releases the reservation,** in the same transaction: acceptance, the session's or the owner's refusal, withdrawal, expiry, revocation, and loss of eligibility. No ended offer reserves anything.
+- **A reservation holds only while the offered session could still claim.** The offered session must keep its access, stay listed by its integration, and stay placed in the task's project. Revocation ends the offer at once. The rest aren't events, so they are read when it matters:
+  - whenever the reservation would refuse someone else (another session's claim, the approval of another session's card, a new offer for the task), and at each housekeeping pass, the engine reads the offered session's eligibility now;
+  - if the session is not eligible, the offer ends as `ended` with the reason `ineligible`, and the decision goes on as if the task had not been reserved;
+  - if eligibility can't be read now, the offer stands. It still ends at its fixed expiry, so a reservation never outlasts 24 hours by default.
 - **Who may offer** is a project setting: `owner` (the default) or `leader`. Under Off, no offer can be made.
-- **Whom a leader may offer to. Owner decision D9.** An offer is a signal one session sends another, so a leader's offer is allowed only where the leader could message that session now: the same pair and project rules as messaging, including first-contact approval. The offered session must also be placed in the task's project and not revoked. A refusal reads the same for an unknown session, a hidden one and an ineligible one. The owner's own offers need only the placement and revocation checks. The alternative is that sharing a project is enough.
+- **Whom a leader may offer to: messaging's own rules.** (Decided, D9.) An offer is a signal one session sends another, so a leader's offer passes the checks a message between the two would pass now. They are the same checks, read from the same records, not a copy:
+  - the offered session is listed by its integration and not revoked;
+  - both sessions are placed in the task's project;
+  - where first-contact approval is on, the owner has approved the pair.
+- **Decided from records only.** Making an offer sends no message, starts no turn, calls no model and reads no billing state. It needs nothing from delivery, so it works whether or not turns can be started.
+- **A pair the owner hasn't approved waits for the owner.** The offer is held and shown to the owner on the board, as a first message is held. A held offer reserves nothing, and its 24 hours start only if the owner lets it through. The owner approves or declines:
+  - approving lets that one offer through, after every check is made again;
+  - it does not approve the pair for messages. A pair the owner already approved for messages needs no card for an offer, since an offer says less than a message;
+  - a held offer the owner doesn't answer expires as a claim request does.
+- **Refusals reveal nothing.** A refusal reads the same for an unknown session, a hidden one and an ineligible one.
+- **The owner's own offers** need only the listing, revocation and placement checks.
 - **Limits.** A leader has at most ten pending offers.
 
 ## 5. Dependency coordination
@@ -133,16 +156,16 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
   - is in no known owning or subordinate relation with any of them. If that can't be told now, the review is refused;
   - where the project's setting asks for it, runs under a different integration than every holder. This is a stricter separation the owner may want, not proof of independent authorship.
 
-  **Owner decision D5:** whether the session that made the offer may review. Recommended: yes, since offering a task is not doing it.
+- **A leader may review a task it offered.** (Decided, D5.) Offering a task is not doing it. The leader must hold a `reviewer` designation too, and meets the same three conditions as anyone: it never held a claim on the task, is in no owning or subordinate relation with a session that did, and satisfies the project's separation setting. Taking part in the work outside a claim is something the engine can't see, so the conditions above are what it enforces.
 - **Taking a review** names the caller's designation id and the proposal id, and is one transaction. It checks the proposal is pending, its claim live and the task at the proposal's revision; the named designation and the eligibility above; and that the proposal has no other active review, enforced by a partial unique index. It creates the review with its own id, bound to that designation, and a lapse time (24 hours by default).
 - **Giving a verdict** names that review id. One transaction checks again: the review active, held by the caller and not past its lapse; the proposal still pending; the claim live; the revision unchanged; the review's own designation live; eligibility. Then the verdict is recorded with the identity trust observed at that moment, and is final.
 - **What ends an active review.** When its proposal leaves `pending` for any reason (superseded, stale, declined, confirmed), every active review on it ends as `stale` in the same transaction. Owner edits, the claim's end and revocation already make a proposal stale, so they end its reviews too. Revoking the reviewer or ending its designation ends its active reviews.
 - **A review that lapses.** A review past its lapse time ends as `lapsed` when what is due is settled, which every decision does first. That frees the proposal for another review. A lapsed review counts toward no limit.
 - **More than one review.** After a verdict, another eligible session may take a further review. A proposal takes up to three verdicts given at the identity its project requires of a counting verdict, and separately up to three given below it. So advisory reviews can't use up the reviews a project requires.
 - **How far a reviewer's identity is trusted.** Two questions:
-  - **Owner decision D8a:** may a session whose identity is only at routing level give a review at all? Recommended: yes. Under the `owner` policy a review has no effect on any decision, and its card shows the trust observed.
-  - **Owner decision D8b:** may such a verdict count toward a review the project requires? Under `owner-after-review` a verdict does have an effect: it can supply, or take away, a condition of the owner's confirmation. Recommended: a verdict counts only if it was given with corroborated identity, unless the owner sets that project to accept routing-level verdicts. The setting says what it accepts: an identity the client asserted, cross-checked but not derived by the engine.
-  - **What this means today.** Codex and the ordinary Grok client are identified at routing level. Without the owner's setting, their reviews would advise but not count.
+  - **A session at routing level may review, and its review advises.** (Decided, D8a.) Under the `owner` policy a review has no effect on any decision, and its card shows the trust observed.
+  - **Such a verdict counts toward a required review only where the owner opts that project in.** (Decided, D8b.) Under `owner-after-review` a verdict has an effect: it can supply, or take away, a condition of the owner's confirmation. By default only a verdict given with corroborated identity counts. The owner can set a project to accept routing-level verdicts, an explicit setting recorded as a policy decision. It says what it accepts: an identity the client asserted, cross-checked but not derived by the engine.
+  - **What this means today.** Codex and the ordinary Grok client are identified at routing level. Without the owner's setting, their reviews advise but don't count. If their identity is later qualified as corroborated (section 2), their verdicts count with no setting.
 - **Under the `owner` policy, nothing changes.** The owner sees the reviews and confirms or declines as today.
 - **A new policy, `owner-after-review`.** The owner's confirmation needs, in the confirming transaction, all of rule 11's checks and also:
   - the proposal carries a completion report;
@@ -151,7 +174,7 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
   - the review meets the project's separation setting as it is now.
 
   Removing a reviewer's designation later doesn't undo a verdict it gave while designated.
-- **Completion stays the owner's. Owner decision D6.** The owner can still decline any proposal, reviewed or not: the conditions above apply to confirming only. The owner can still set `done` directly, which is recorded as the owner's own act. A `changes-requested` verdict never closes a proposal by itself: the holder may replace its proposal, or the owner may decline it. Acceptance without the owner's confirmation is not proposed.
+- **The owner's confirmation is the final authority on completion in this increment.** (Decided, D6.) The owner can still decline any proposal, reviewed or not: the conditions above apply to confirming only. The owner can still set `done` directly, which is recorded as the owner's own act. A `changes-requested` verdict never closes a proposal by itself: the holder may replace its proposal, or the owner may decline it. Acceptance without the owner's confirmation is not proposed.
 - **Disagreement goes to the owner.** When two proposals in a row on one claim each end with a `changes-requested` verdict, the card is flagged. No agent settles it.
 - **A reviewer gets no access.** It sees the task, the report and the evidence links as inert text, through its own project view.
 
@@ -168,7 +191,7 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 - **Guidelines change nothing the engine does.** No authorization code reads them. Tests hold every decision identical with guidelines absent, changed, and written to look like settings, and forbid the dependency.
 - **Reading them is checked like any read.** `get_guidelines` applies the caller's current access and placement, and returns only its own project's text.
 - **Versions are numbered and never reused.** Each records when it was first and last served to an agent, never that anyone read it. Tracking per session is left out.
-- **Shown as the owner's guidance, and as data.** An agent's instructions to another agent are messages, never guidelines. No agent writes guidelines. **Owner decision D7:** one text per project, with no global default.
+- **Shown as the owner's guidance, and as data.** An agent's instructions to another agent are messages, never guidelines. No agent writes guidelines. (Decided, D7: one text per project, with no global default.)
 
 ## Storage and records
 
@@ -200,6 +223,7 @@ Each new tool is declared per integration and available only through the authent
 |---|---|
 | Who may offer | `owner` |
 | An offer expires after | 24 hours |
+| A held offer waits for the owner for | 24 hours, as a claim request does |
 | Pending offers per leader | 10 |
 | Review separation | Different session |
 | A review lapses after | 24 hours |
@@ -210,7 +234,7 @@ Each new tool is declared per integration and available only through the authent
 
 ## Milestones
 
-Each is one reviewed pull request with at most one migration, useful without the next.
+Each is one reviewed pull request with at most one migration, useful without the next. M1, M2 and M3 don't depend on each other and are built side by side; M4 and M5 are specified meanwhile and built after what they depend on.
 
 | | Delivers | Depends on |
 |---|---|---|
@@ -238,18 +262,23 @@ For each: implementation, independent review of the code by a session that didn'
 - Roles the owner defines; seats that outlive a session; more than one team in a project.
 - Automatic dispatch, orchestration strategies and Team Reflection.
 
-## Decisions for the owner
+## The owner's decisions, 12 December 2026
 
-| | Question | Recommended |
-|---|---|---|
-| D1 | Is the team the project's sessions, with no separate team record? | Yes |
-| D2 | Is every eligible session a member without being named? | Yes, so increment 2 keeps working |
-| D3 | Does a designation belong to one session, so a new chat needs the owner to designate again? | Yes, for now |
-| D4a | Does a pending offer reserve its task for the offered session? | Yes |
-| D4b | Should the owner's own offer count as approval of that claim under Ask? | No, not in this increment |
-| D5 | May the session that offered a task review it? | Yes |
-| D6 | Does completion stay with the owner, with reviews advisory, and an approving review required only where the project's policy says so? | Yes |
-| D7 | One guidelines text per project, with no global default? | Yes |
-| D8a | May a session whose identity is at routing level, such as a Codex session today, give an advisory review? | Yes. A leader must be corroborated |
-| D8b | May such a verdict count toward a review the project requires? | Only where the owner sets that project to accept it |
-| D9 | Must a leader's offer satisfy the messaging rules between the two sessions, including first-contact approval? | Yes |
+The owner approved every recommended decision, with these clarifications. Each is written into the section named.
+
+| | Decided | The owner's clarification | Section |
+|---|---|---|---|
+| D1 | The team is the project's sessions. No separate team record | | 1 |
+| D2 | Every eligible session is a member without being named | Implicit membership grants no additional authorization | 1 |
+| D3 | A designation belongs to one session | A designation never transfers to a new session automatically | 2 |
+| D4a | A pending offer reserves its task | An offer expires, and releases its reservation, on revocation, rejection, expiry or loss of eligibility. The default stays 24 hours | 4 |
+| D4b | The owner's own offer is not approval of the claim | | 4 |
+| D5 | The session that offered a task may review it | Provided it took no part in the implementation and meets the independence requirements that apply | 7 |
+| D6 | Reviews advise; an approving review is required only where the project's policy says so | The owner's confirmation remains the final completion authority for this increment | 7 |
+| D7 | One guidelines text per project, with no global default | | 8 |
+| D8a | A session at routing level may give an advisory review | Routing-level reviews are advisory by default | 7 |
+| D8b | Such a verdict counts toward a required review only by the owner's setting | Only through explicit project-level opt-in by the owner | 7 |
+| Leaders | A leader needs corroborated identity | Eligibility stays capability-based and provider-independent. Codex and Grok are not permanently excluded: their qualification requirements are recorded, and the current trust boundary is not weakened | 2 |
+| D9 | A leader's offer passes messaging's rules, including first-contact approval | Reuse the existing first-contact and authorization rules, with no unnecessary inference calls and no billing dependency | 4 |
+
+The owner also directed: Stage 8B, Dreaming and speculative orchestration are not built; billing, R1 and Shared Working State stay separate workstreams; and merge approval is requested separately for each pull request.
