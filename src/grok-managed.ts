@@ -10,7 +10,7 @@ import type { AgentIntegration, Integrations } from "./messaging/integration.ts"
 import { managedGrokSession } from "./messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import { claimPrepaidConfirmation, PREPAID_REASON, type PremiumCheck } from "./grok-prepaid.ts";
-import { grokStartPhase, spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
+import { prepareGrokJob, spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 export { stopManagedGrokChild } from "./grok-process.ts";
 
 export const GROK_BUILD = {
@@ -88,6 +88,7 @@ export function startManagedGrok(options: {
     closed: Promise<void> | undefined,
     scratch: string | undefined;
   let managed: Awaited<ReturnType<typeof managedGrokSession>> | undefined, stopping: Promise<void> | undefined;
+  let preparing: Promise<string> | undefined;
   let stopped = false;
   let launchError: Error | undefined;
   function stop() {
@@ -96,6 +97,7 @@ export function startManagedGrok(options: {
     stopping ??= Promise.resolve()
       .then(async () => {
         managed?.close();
+        await preparing?.catch(() => {});
         if (child && closed) {
           await stopManagedGrokChild(child, closed);
           child = undefined;
@@ -176,7 +178,11 @@ export function startManagedGrok(options: {
     };
     usageCheck = beforeTurn;
     const modelTurns = confirmation ? Math.min(2, limits.modelTurns) : limits.modelTurns;
+    preparing = prepareGrokJob(temp);
+    const helper = await preparing;
+    if (closing) return;
     child = spawnGrokClient(
+      helper,
       exe,
       [
         "--no-auto-update",
@@ -227,7 +233,6 @@ export function startManagedGrok(options: {
   }
   const ready = start().catch(async (error) => {
     const primary = launchError ?? error;
-    if (child) console.error("[managed Grok] Launch failed while", grokStartPhase(child));
     try {
       await stop();
       release();
