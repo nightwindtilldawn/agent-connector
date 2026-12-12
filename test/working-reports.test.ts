@@ -14,9 +14,20 @@ import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
-import { type AgentCaller, WorkClaims } from "../src/working-claims.ts";
+import { type AgentCaller, ARGS_DEPTH, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
-import { agentText, completionReport, progressReport, REPORT_LIMITS, REPORT_SCHEMA, ReportError, storedReport } from "../src/working-reports.ts";
+import {
+  agentText,
+  completionReport,
+  isCompletionReport,
+  isProgressReport,
+  progressReport,
+  REPORT_LIMITS,
+  REPORT_SCHEMA,
+  ReportError,
+  storedCompletionReport,
+  storedProgressReport,
+} from "../src/working-reports.ts";
 import { WorkingState, type TaskInput } from "../src/working-state.ts";
 import { completionReportView, progressReportView } from "../web/src/report-view.ts";
 
@@ -238,9 +249,10 @@ test("a refusal never repeats what the agent sent, and the shared text rule is t
   assert.equal(agentText("trailing\n", 10, true), null);
   for (const value of ["", "  ", 1, null, undefined, ["a"]]) assert.equal(agentText(value, 10, false), null);
   // A stored report of a schema this version doesn't read is left out, never guessed at.
-  assert.equal(storedReport(null), null);
-  assert.equal(storedReport('{"schema":"report/2","revision":1,"summary":"x"}'), null);
-  assert.deepEqual(storedReport<ProgressReport>('{"schema":"report/1","revision":1,"summary":"x"}'), { schema: "report/1", revision: 1, summary: "x" });
+  assert.equal(storedProgressReport(null), null);
+  assert.equal(storedCompletionReport(null), null);
+  assert.equal(storedProgressReport('{"schema":"report/2","revision":1,"summary":"x"}'), null);
+  assert.deepEqual(storedProgressReport('{"schema":"report/1","revision":1,"summary":"x"}'), { schema: "report/1", revision: 1, summary: "x" });
 });
 
 // ---- inside a write ----
@@ -931,21 +943,27 @@ test("the card pairs a report's statuses with criteria only at the revision it w
     }),
     TASK,
   );
-  const shown = progressReportView(sent, current);
+  const shown = progressReportView(sent, current)!;
   assert.match(shown.heading, /agent's progress report, at revision 3/);
   assert.equal(shown.movedOn, null);
-  // In the acceptance list's order, each line by its own position though two criteria read the same.
+  // In the acceptance list's order. Two criteria read the same, so each of them is shown with its position.
   assert.deepEqual(
     shown.criteria.map((c) => [c.index, c.criterion, c.status]),
     [
-      [0, "Tests pass", "met"],
-      [2, "Tests pass", "in progress"],
+      [0, "Tests pass (criterion 1 of 3)", "met"],
+      [2, "Tests pass (criterion 3 of 3)", "in progress"],
     ],
+  );
+  // A criterion no other reads like is shown by its text alone.
+  const alone = progressReportView(progressReport(progress({ criteria: [{ index: 1, status: "met" }] }), TASK), current)!;
+  assert.deepEqual(
+    alone.criteria.map((c) => c.criterion),
+    ["Docs are updated"],
   );
   assert.deepEqual([shown.summary, shown.next], ["Half done.", "Write the docs."]);
   // The owner edited the task since: position 0 now reads something else, and the card doesn't claim it was met.
   const edited = { revision: 4, acceptance: ["Benchmarks run", "Docs are updated"] };
-  const later = progressReportView(sent, edited);
+  const later = progressReportView(sent, edited)!;
   assert.match(later.movedOn ?? "", /revision 3/);
   assert.match(later.movedOn ?? "", /now at revision 4/);
   assert.deepEqual(
@@ -957,14 +975,14 @@ test("the card pairs a report's statuses with criteria only at the revision it w
 
 test("the card shows a completion report's evidence as the proposal's own links, and what the agent says it ran", () => {
   const sent = completionReport(completion(), PROPOSAL, ACCEPTANCE);
-  const shown = completionReportView(sent, { revision: 3, acceptance: ACCEPTANCE }, EVIDENCE);
+  const shown = completionReportView(sent, { revision: 3, acceptance: ACCEPTANCE }, EVIDENCE)!;
   assert.match(shown.heading, /agent's completion report, at revision 3/);
   assert.deepEqual(
     shown.criteria.map((c) => [c.criterion, c.status, c.evidence.map((e) => `${e.label}: ${e.ref}`), c.reason, c.note]),
     [
-      ["Tests pass", "met", ["PR: #1", "Test run: run 42"], null, "The suite is green."],
+      ["Tests pass (criterion 1 of 3)", "met", ["PR: #1", "Test run: run 42"], null, "The suite is green."],
       ["Docs are updated", "not applicable", [], "Nothing user-facing changed.", null],
-      ["Tests pass", "met", ["Test run: run 42"], null, null],
+      ["Tests pass (criterion 3 of 3)", "met", ["Test run: run 42"], null, null],
     ],
   );
   assert.deepEqual(
@@ -976,6 +994,796 @@ test("the card shows a completion report's evidence as the proposal's own links,
   );
   assert.deepEqual([shown.summary, shown.limitations, shown.movedOn], ["Every criterion is covered.", "Not tried on a slow disk.", null]);
   // A report with only its criteria shows no empty sections.
-  const bare = completionReportView(completionReport(criteriaOnly(allMet()), PROPOSAL, ACCEPTANCE), { revision: 3, acceptance: ACCEPTANCE }, EVIDENCE);
+  const bare = completionReportView(completionReport(criteriaOnly(allMet()), PROPOSAL, ACCEPTANCE), { revision: 3, acceptance: ACCEPTANCE }, EVIDENCE)!;
   assert.deepEqual([bare.summary, bare.limitations, bare.next, bare.verification], [null, null, null, []]);
+});
+
+// ---- findings of the independent review of 03bb961 ----
+
+// -- a report's texts are counted in characters; a note and an evidence link keep increment 2's measure --
+
+const EMOJI = "😀";
+
+test("a report's texts are bounded in characters, one per code point, as the tool's maxLength counts them", () => {
+  assert.equal(EMOJI.length, 2);
+  // 500 emoji are a 500-character summary, though 1000 UTF-16 units. One more is refused.
+  const sent = progressReport(progress({ summary: EMOJI.repeat(500), next: EMOJI.repeat(500) }), TASK);
+  assert.deepEqual([sent.summary.length, sent.next?.length], [1000, 1000]);
+  refused(() => progressReport(progress({ summary: EMOJI.repeat(501) }), TASK));
+  refused(() => progressReport(progress({ next: EMOJI.repeat(501) }), TASK));
+  // The bound is on the count, wherever the pairs fall.
+  assert.equal(progressReport(progress({ summary: `${"s".repeat(499)}${EMOJI}` }), TASK).summary.length, 501);
+  assert.equal(progressReport(progress({ summary: `${EMOJI}${"s".repeat(499)}` }), TASK).summary.length, 501);
+  refused(() => progressReport(progress({ summary: `${"s".repeat(500)}${EMOJI}` }), TASK));
+  refused(() => progressReport(progress({ summary: `${EMOJI}${"s".repeat(500)}` }), TASK));
+  // Measured as sent, like any agent text: space around it counts, though it isn't kept.
+  refused(() => progressReport(progress({ summary: `${EMOJI.repeat(500)} ` }), TASK));
+  assert.equal(progressReport(progress({ summary: ` ${EMOJI.repeat(499)}` }), TASK).summary, EMOJI.repeat(499));
+  // Half a pair is one character too.
+  assert.equal(progressReport(progress({ summary: "\ud83d".repeat(500) }), TASK).summary.length, 500);
+  refused(() => progressReport(progress({ summary: "\ud83d".repeat(501) }), TASK));
+  // Every text of a completion report is counted the same way.
+  const withFirst = (first: Record<string, unknown>) => () => completionReport(criteriaOnly([first, met(1), met(2)]), PROPOSAL, ACCEPTANCE).criteria[0];
+  const na = (reason: string) => ({ index: 0, status: "not-applicable", reason });
+  assert.deepEqual(withFirst(na(EMOJI.repeat(REPORT_LIMITS.reason)))(), na(EMOJI.repeat(300)));
+  refused(withFirst(na(EMOJI.repeat(301))));
+  refused(withFirst(na(`${EMOJI.repeat(150)}\n${EMOJI.repeat(149)}`)));
+  assert.equal(withFirst(met(0, { note: EMOJI.repeat(REPORT_LIMITS.criterionNote) }))().note, EMOJI.repeat(300));
+  refused(withFirst(met(0, { note: EMOJI.repeat(301) })));
+  const withChange = (change: Record<string, unknown>) => () => completionReport(completion(change), PROPOSAL, ACCEPTANCE);
+  assert.equal(withChange({ verification: [{ what: EMOJI.repeat(REPORT_LIMITS.verificationWhat), result: "passed" }] })().verification?.[0].what.length, 400);
+  refused(withChange({ verification: [{ what: EMOJI.repeat(201), result: "passed" }] }));
+  for (const field of ["limitations", "summary"] as const) {
+    assert.equal(withChange({ [field]: EMOJI.repeat(500) })()[field], EMOJI.repeat(500));
+    refused(withChange({ [field]: EMOJI.repeat(501) }));
+  }
+  // The whole report is still bounded in bytes: every text within its own bound, and together too much.
+  const heavy = {
+    summary: EMOJI.repeat(500),
+    limitations: EMOJI.repeat(500),
+    criteria: allMet(() => ({ note: EMOJI.repeat(300) })),
+    verification: Array.from({ length: 10 }, () => ({ what: EMOJI.repeat(200), result: "passed" })),
+  };
+  assert.match(refusal(withChange(heavy)).message, /8 KiB/);
+  // A note and an evidence link are measured as before, in UTF-16 units: the shared rule didn't change.
+  assert.equal(agentText(EMOJI.repeat(5), 10, false), EMOJI.repeat(5));
+  assert.equal(agentText(EMOJI.repeat(5), 9, false), null);
+});
+
+test("a note and an evidence link keep increment 2's measure beside a report counted in characters", () => {
+  const s = setup();
+  try {
+    const id = s.held();
+    s.claims.setSettings(P, { limits: { noteChars: 100 } });
+    const summary = EMOJI.repeat(500);
+    // 51 emoji are 102 units: too long for a note of at most 100, as before, whatever the report beside it.
+    assert.equal(code(s.claims.report(s.caller("one"), { claim: id, note: EMOJI.repeat(51), report: progressAt(1, { summary }) })), "invalid");
+    assert.equal(s.claims.report(s.caller("one"), { claim: id, note: EMOJI.repeat(50), report: progressAt(1, { summary }) }).ok, true);
+    assert.equal(JSON.parse(noteRow(s, id, 1).report!).summary, summary);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_claim_notes WHERE claim = ? AND length(report ->> '$.summary') = 500", id), 1);
+    assert.equal(code(s.claims.report(s.caller("one"), { claim: id, report: progressAt(1, { summary: EMOJI.repeat(501) }) })), "invalid");
+    // An evidence label is at most 120 units: 60 emoji, not 61.
+    const proposal = (label: string) => ({ revision: 1, evidence: [{ label, ref: "#1" }], report: completionAt(1, { criteria: allMet(), summary }) });
+    assert.equal(code(s.claims.report(s.caller("one"), { claim: id, proposal: proposal(EMOJI.repeat(61)) })), "invalid");
+    assert.equal(s.claims.report(s.caller("one"), { claim: id, proposal: proposal(EMOJI.repeat(60)) }).ok, true);
+    assert.equal(s.claims.board().tasks.find((t) => t.id === "a")!.proposal?.report?.summary, summary);
+  } finally {
+    s.done();
+  }
+});
+
+// -- a list longer than it can be is refused before any of its entries is read --
+
+/** A list of `length` entries, none of which can be read: reading one throws something no check throws. */
+function unreadable(length: number): unknown[] {
+  const list: unknown[] = [];
+  for (let i = 0; i < length; i++)
+    Object.defineProperty(list, i, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error("An entry of an over-long list was read.");
+      },
+    });
+  return list;
+}
+
+test("an over-long list is refused before it is read: criteria, evidence positions and verification", () => {
+  // The control: a list of a length that may be valid is read, and here reading it throws.
+  assert.throws(() => progressReport(progress({ criteria: unreadable(3) }), TASK), /was read/);
+  assert.throws(() => completionReport(criteriaOnly(unreadable(3)), PROPOSAL, ACCEPTANCE), /was read/);
+  // One entry more than the task has criteria: refused as invalid, with no entry read.
+  assert.match(refusal(() => progressReport(progress({ criteria: unreadable(4) }), TASK)).message, /at most as many as the task has: here 3/);
+  assert.match(refusal(() => completionReport(criteriaOnly(unreadable(4)), PROPOSAL, ACCEPTANCE)).message, /more criteria than the task has/);
+  // One position more than the proposal has links, and one verification entry more than ten.
+  assert.throws(() => completionReport(criteriaOnly([met(0, { evidence: unreadable(2) }), met(1), met(2)]), PROPOSAL, ACCEPTANCE), /was read/);
+  refused(() => completionReport(criteriaOnly([met(0, { evidence: unreadable(3) }), met(1), met(2)]), PROPOSAL, ACCEPTANCE));
+  assert.throws(() => completionReport(completion({ verification: unreadable(10) }), PROPOSAL, ACCEPTANCE), /was read/);
+  refused(() => completionReport(completion({ verification: unreadable(11) }), PROPOSAL, ACCEPTANCE));
+  // Entries that are valid one by one don't save a list that is too long.
+  const valid = [0, 1, 2, 0].map((index) => ({ index, status: "met" }));
+  refused(() => progressReport(progress({ criteria: valid }), TASK));
+  refused(() => completionReport(criteriaOnly([...allMet(), met(0)]), PROPOSAL, ACCEPTANCE));
+  refused(() => completionReport(criteriaOnly([met(0, { evidence: [0, 1, 0] }), met(1), met(2)]), PROPOSAL, ACCEPTANCE));
+  // Very long lists are refused the same way.
+  const long = Array.from({ length: 200_000 }, (_, index) => ({ index, status: "met" }));
+  refused(() => progressReport(progress({ criteria: long }), TASK));
+  refused(() => completionReport(criteriaOnly(long), PROPOSAL, ACCEPTANCE));
+  const positions = Array.from({ length: 200_000 }, (_, i) => i);
+  refused(() => completionReport(criteriaOnly([met(0, { evidence: positions }), met(1), met(2)]), PROPOSAL, ACCEPTANCE));
+  const runs = Array.from({ length: 200_000 }, () => ({ what: "x", result: "passed" }));
+  refused(() => completionReport(completion({ verification: runs }), PROPOSAL, ACCEPTANCE));
+  // A task with no criteria takes a progress report that names none.
+  assert.deepEqual(progressReport(progress({ criteria: [] }), { revision: 3, acceptance: [] }).criteria, []);
+  refused(() => progressReport(progress({ criteria: [{ index: 0, status: "met" }] }), { revision: 3, acceptance: [] }));
+});
+
+test("__proto__ and constructor are fields like any other: refused as unknown, in a report and in a criterion, and nothing is polluted", () => {
+  // JSON.parse gives the object a field of its own named __proto__, as a call's arguments arrive.
+  const parsed = (json: string) => JSON.parse(json) as Record<string, unknown>;
+  const inherited = () => Object.getOwnPropertyNames(Object.prototype).sort().join();
+  const before = inherited();
+  const unknownFields = [
+    () => progressReport(parsed('{"revision":3,"summary":"Half done.","__proto__":{"polluted":true}}'), TASK),
+    () => progressReport(parsed('{"revision":3,"summary":"Half done.","constructor":{"prototype":{"polluted":true}}}'), TASK),
+    () => progressReport(parsed('{"revision":3,"summary":"Half done.","criteria":[{"index":0,"status":"met","__proto__":{"polluted":true}}]}'), TASK),
+    () => progressReport(parsed('{"revision":3,"summary":"Half done.","criteria":[{"index":0,"status":"met","constructor":"x"}]}'), TASK),
+    // A report's own fields can't be supplied through __proto__ either: the field is refused, not read through.
+    () => progressReport(parsed('{"__proto__":{"revision":3,"summary":"Half done."}}'), TASK),
+    () => completionReport({ ...completion(), ...parsed('{"__proto__":{"polluted":true}}') }, PROPOSAL, ACCEPTANCE),
+    () => completionReport({ ...completion(), constructor: { prototype: { polluted: true } } }, PROPOSAL, ACCEPTANCE),
+    () =>
+      completionReport(criteriaOnly([parsed('{"index":0,"status":"met","evidence":[0],"__proto__":{"polluted":true}}'), met(1), met(2)]), PROPOSAL, ACCEPTANCE),
+    () => completionReport(criteriaOnly([met(0, { constructor: { prototype: { polluted: true } } }), met(1), met(2)]), PROPOSAL, ACCEPTANCE),
+    () => completionReport(completion({ verification: [parsed('{"what":"npm test","result":"passed","__proto__":{"polluted":true}}')] }), PROPOSAL, ACCEPTANCE),
+    () => completionReport(completion({ verification: [{ what: "npm test", result: "passed", constructor: "x" }] }), PROPOSAL, ACCEPTANCE),
+  ];
+  for (const [at, check] of unknownFields.entries()) {
+    const e = refusal(check);
+    assert.equal(e.code, "invalid", String(at));
+    assert.match(e.message, /no other field/, String(at));
+    assert.equal(/__proto__|constructor|polluted/.test(e.message), false, String(at));
+  }
+  // The controls: the field is the object's own, and a spread carries it over as one.
+  assert.equal(Object.keys(parsed('{"__proto__":{"polluted":true}}')).join(), "__proto__");
+  assert.equal(Object.keys({ ...completion(), ...parsed('{"__proto__":{"polluted":true}}') }).includes("__proto__"), true);
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+  assert.equal(([] as { polluted?: boolean }).polluted, undefined);
+  assert.equal(inherited(), before);
+  // Inside a write: refused, recorded like any refusal, and nothing written. The digest takes such a field as data too.
+  const s = setup();
+  try {
+    const id = s.held();
+    const kind = kept(s, id);
+    const calls = [
+      { claim: id, note: "kept?", report: parsed('{"revision":1,"summary":"Half done.","__proto__":{"polluted":true}}') },
+      { claim: id, note: "kept?", report: parsed('{"revision":1,"summary":"Half done.","criteria":[{"index":0,"status":"met","constructor":{"x":1}}]}') },
+      { claim: id, proposal: { revision: 1, evidence: EVIDENCE, report: { ...completionAt(1), ...parsed('{"__proto__":{"polluted":true}}') } } },
+      {
+        claim: id,
+        proposal: {
+          revision: 1,
+          evidence: EVIDENCE,
+          report: { revision: 1, criteria: [met(0), met(1), parsed('{"index":2,"status":"met","evidence":[0],"__proto__":[]}')] },
+        },
+      },
+      { claim: id, proposal: { revision: 1, evidence: EVIDENCE, ...parsed('{"__proto__":{"report":1}}') } },
+    ];
+    for (const [at, args] of calls.entries()) {
+      const request = `proto-${at}`;
+      const outcome = s.claims.report(s.caller("one", { request }), args);
+      assert.deepEqual([outcome.ok, code(outcome)], [false, "invalid"], request);
+      assert.deepEqual(s.claims.report(s.caller("one", { request }), args), outcome, request);
+      assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE request = ? AND outcome = 'refused' AND reason = 'invalid'", request), 1);
+    }
+    assert.deepEqual(kept(s, id), kind);
+    assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+    assert.equal(inherited(), before);
+  } finally {
+    s.done();
+  }
+});
+
+// -- a stored record that isn't a report this version reads shows no report, and breaks nothing --
+
+/** Records the column's CHECK takes and that are no progress report: most of the current schema, a few of none. */
+const NOT_PROGRESS = [
+  '{"schema":"report/1"}',
+  '{"schema":"report/1","revision":1}',
+  '{"schema":"report/1","summary":"x"}',
+  '{"schema":"report/1","revision":"1","summary":"x"}',
+  '{"schema":"report/1","revision":0,"summary":"x"}',
+  '{"schema":"report/1","revision":1.5,"summary":"x"}',
+  '{"schema":"report/1","revision":1,"summary":7}',
+  '{"schema":"report/1","revision":1,"summary":null}',
+  '{"schema":"report/1","revision":1,"summary":["x"]}',
+  '{"schema":"report/1","revision":1,"summary":"x","next":7}',
+  '{"schema":"report/1","revision":1,"summary":"x","next":null}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":null}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":{"0":{"index":0,"status":"met"}}}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":"met"}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[null]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":["met"]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[[0,"met"]]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"status":"met"}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":"done"}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":"not-applicable"}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":7}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0.5,"status":"met"}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":"0","status":"met"}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":-1,"status":"met"}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":1e300,"status":"met"}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":"met","evidence":[0]}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":"met"},7]}',
+  '{"schema":"report/1","revision":1,"summary":"x","verification":[]}',
+  '{"schema":"report/1","revision":1,"summary":"x","__proto__":{"criteria":[]}}',
+  // A completion report isn't a progress report.
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0]}]}',
+  // Of another schema, or of none.
+  '{"schema":"report/2","revision":1,"summary":"x"}',
+  '{"schema":1,"revision":1,"summary":"x"}',
+  '{"revision":1,"summary":"x"}',
+  "{}",
+];
+const NOT_COMPLETION = [
+  '{"schema":"report/1"}',
+  '{"schema":"report/1","revision":1}',
+  '{"schema":"report/1","criteria":[]}',
+  '{"schema":"report/1","revision":"1","criteria":[]}',
+  '{"schema":"report/1","revision":0,"criteria":[]}',
+  '{"schema":"report/1","revision":1,"criteria":null}',
+  '{"schema":"report/1","revision":1,"criteria":{"length":1}}',
+  '{"schema":"report/1","revision":1,"criteria":"all met"}',
+  '{"schema":"report/1","revision":1,"criteria":[null]}',
+  '{"schema":"report/1","revision":1,"criteria":["met"]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"in-progress"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"done","evidence":[0]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":0}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":{"0":0}}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":["0"]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0.5]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[-1]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[{"label":"PR","ref":"#1"}]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0],"reason":"x"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0],"note":7}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0.5,"status":"met","evidence":[0]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":"0","status":"met","evidence":[0]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"status":"met","evidence":[0]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"not-applicable"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"not-applicable","reason":7}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"not-applicable","reason":"x","evidence":[]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0]},{"index":1}]}',
+  '{"schema":"report/1","revision":1,"criteria":[],"verification":{"what":"x","result":"passed"}}',
+  '{"schema":"report/1","revision":1,"criteria":[],"verification":["npm test"]}',
+  '{"schema":"report/1","revision":1,"criteria":[],"verification":[{"what":"x"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[],"verification":[{"what":"x","result":"ok"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[],"verification":[{"what":7,"result":"passed"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[],"verification":[{"what":"x","result":"passed","output":"ok"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[],"limitations":7}',
+  '{"schema":"report/1","revision":1,"criteria":[],"summary":["x"]}',
+  '{"schema":"report/1","revision":1,"criteria":[],"next":"x"}',
+  // A progress report isn't a completion report.
+  '{"schema":"report/1","revision":1,"summary":"x"}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":"met"}]}',
+  '{"schema":"report/2","revision":1,"criteria":[]}',
+  "{}",
+];
+
+test("a stored record is read back as a report only when every field has its type and shape", () => {
+  for (const json of NOT_PROGRESS) {
+    assert.equal(storedProgressReport(json), null, json);
+    assert.equal(isProgressReport(JSON.parse(json)), false, json);
+  }
+  for (const json of NOT_COMPLETION) {
+    assert.equal(storedCompletionReport(json), null, json);
+    assert.equal(isCompletionReport(JSON.parse(json)), false, json);
+  }
+  // What isn't an object, or isn't JSON at all, is no report either. (The column's CHECK lets neither in.)
+  for (const json of ["null", "7", '"report/1"', "[]", '[{"schema":"report/1","revision":1,"summary":"x"}]', "", "{", "not json"]) {
+    assert.equal(storedProgressReport(json), null, json);
+    assert.equal(storedCompletionReport(json), null, json);
+  }
+  for (const value of [null, undefined, 7, "report/1", [], () => 1]) assert.deepEqual([isProgressReport(value), isCompletionReport(value)], [false, false]);
+  // Everything the checks write is read back as it was written.
+  const written: ProgressReport[] = [
+    progressReport(progress(), TASK),
+    progressReport(progress({ criteria: [{ index: 1, status: "in-progress" }] }), TASK),
+    progressReport(
+      progress({
+        criteria: [
+          { index: 2, status: "met" },
+          { index: 0, status: "in-progress" },
+        ],
+        next: "Write the docs.",
+      }),
+      TASK,
+    ),
+    progressReport(progress({ summary: EMOJI.repeat(500) }), TASK),
+  ];
+  for (const report of written) {
+    assert.deepEqual(storedProgressReport(JSON.stringify(report)), report);
+    assert.equal(storedCompletionReport(JSON.stringify(report)), null);
+  }
+  const proposed: CompletionReport[] = [
+    completionReport(completion(), PROPOSAL, ACCEPTANCE),
+    completionReport(criteriaOnly(allMet()), PROPOSAL, ACCEPTANCE),
+    completionReport(completion({ verification: [] }), PROPOSAL, ACCEPTANCE),
+    completionReport({ revision: 3, criteria: [], limitations: "The task lists no criteria." }, PROPOSAL, []),
+  ];
+  for (const report of proposed) {
+    assert.deepEqual(storedCompletionReport(JSON.stringify(report)), report);
+    assert.equal(storedProgressReport(JSON.stringify(report)), null);
+  }
+  // The two forms share one shape: a summary with an empty list of criteria. Which it is, is where it is stored.
+  const either = progressReport(progress({ criteria: [] }), TASK);
+  assert.deepEqual(storedProgressReport(JSON.stringify(either)), either);
+  assert.deepEqual(storedCompletionReport(JSON.stringify(either)), either);
+  // No task is needed, and none is consulted: a position past any list is still a well-formed report.
+  assert.notEqual(storedProgressReport('{"schema":"report/1","revision":9,"summary":"x","criteria":[{"index":40,"status":"met"}]}'), null);
+});
+
+test("malformed records of the current schema on a note and on a proposal: the board, ended claims and the card show no report", () => {
+  const s = setup();
+  try {
+    const id = s.held();
+    const good = '{"schema":"report/1","revision":1,"summary":"Written by hand."}';
+    const onBoard = (taskId: string) => s.claims.board().tasks.find((t) => t.id === taskId)!;
+    const reportsOf = (notes: Array<{ seq: number; report: unknown }>) => notes.map((n) => [n.seq, n.report]);
+    const insert = s.db.prepare("INSERT INTO work_claim_notes(claim, seq, at, text, report) VALUES (?, ?, 0, ?, ?)");
+    // The board shows a claim's last five notes. So each claim here gets four malformed records and a well-formed one
+    // as the control, written past the engine, and is then released: the same notes are read as an ended claim's.
+    let read = 0;
+    for (let from = 0, round = 0; from < NOT_PROGRESS.length; from += 4, round++) {
+      const records = [...NOT_PROGRESS.slice(from, from + 4), good];
+      const taskId = `n${round}`;
+      s.ws.create([task(taskId)]);
+      const claim = (s.claims.claim(s.caller(`s${round}`), taskId) as unknown as { claim: string }).claim;
+      s.db.prepare("UPDATE work_claims SET notes = ? WHERE id = ?").run(records.length, claim);
+      for (const [at, json] of records.entries()) insert.run(claim, at + 1, `note ${at + 1}`, json);
+      const expected = records.map((json, at) => [at + 1, json === good ? JSON.parse(good) : null]).reverse();
+      assert.deepEqual(reportsOf(onBoard(taskId).notes), expected, records.join(" "));
+      // An agent's own calls still work on a claim with such notes, and its view of the board still loads.
+      assert.equal(
+        s.claims.view(s.caller(`s${round}`)).tasks.some((t) => t.id === taskId),
+        true,
+      );
+      assert.equal(s.claims.release(s.caller(`s${round}`), { claim, reason: "Handing back." }).ok, true);
+      const ended = onBoard(taskId);
+      assert.deepEqual([ended.claim, ended.notes], [null, []]);
+      assert.deepEqual(reportsOf(ended.endedClaims[0].notes), expected, records.join(" "));
+      read += records.length - 1;
+    }
+    assert.equal(read, NOT_PROGRESS.length);
+    const shown = () => onBoard("a");
+    // On a proposal: each malformed record in turn is the pending proposal's report. The proposal is still shown, with no report.
+    const propose = s.db.prepare(
+      "INSERT INTO work_proposals(id, claim, task, revision, evidence, state, at, report) VALUES (?, ?, 'a', 1, ?, 'pending', 0, ?)",
+    );
+    const supersede = s.db.prepare("UPDATE work_proposals SET state = 'superseded', decided_at = 0 WHERE id = ?");
+    for (const [at, json] of NOT_COMPLETION.entries()) {
+      propose.run(`p-${at}`, id, JSON.stringify(EVIDENCE), json);
+      const proposal = shown().proposal;
+      assert.deepEqual([proposal?.id, proposal?.evidence, proposal?.report], [`p-${at}`, EVIDENCE, null], json);
+      supersede.run(`p-${at}`);
+    }
+    const whole = JSON.stringify(completionReport(completionAt(1), { revision: 1, evidence: EVIDENCE }, ACCEPTANCE));
+    propose.run("p-good", id, JSON.stringify(EVIDENCE), whole);
+    assert.deepEqual(shown().proposal?.report, JSON.parse(whole));
+    // The owner can still decide a proposal whose report can't be read: nothing reads a report to decide.
+    supersede.run("p-good");
+    propose.run("p-bad", id, JSON.stringify(EVIDENCE), '{"schema":"report/1"}');
+    assert.equal(s.claims.decideProposal("p-bad", false).state, "declined");
+    assert.equal(s.claims.report(s.caller("one"), { claim: id, note: "Still here.", report: progressAt(1) }).ok, true);
+  } finally {
+    s.done();
+  }
+});
+
+test("the card's model never fails on what is typed as a report: it shows none for a malformed one", () => {
+  const current = { revision: 1, acceptance: ACCEPTANCE };
+  // Whatever is stored, each model either shows nothing or was handed a report of its own kind.
+  for (const json of [...NOT_PROGRESS, ...NOT_COMPLETION]) {
+    const stored = JSON.parse(json);
+    assert.equal(progressReportView(stored as ProgressReport, current) !== null, isProgressReport(stored), json);
+    assert.equal(completionReportView(stored as CompletionReport, current, EVIDENCE) !== null, isCompletionReport(stored), json);
+  }
+  for (const json of NOT_PROGRESS) assert.equal(progressReportView(JSON.parse(json) as ProgressReport, current), null, json);
+  for (const json of NOT_COMPLETION) assert.equal(completionReportView(JSON.parse(json) as CompletionReport, current, EVIDENCE), null, json);
+  for (const value of [null, undefined, 7, "report/1", []]) {
+    assert.equal(progressReportView(value as unknown as ProgressReport, current), null);
+    assert.equal(completionReportView(value as unknown as CompletionReport, current, EVIDENCE), null);
+  }
+  // A well-formed report that doesn't fit the task it is shown on is still shown, without failing: a position the
+  // task doesn't have is named by its number, and one the proposal has no link for shows no link.
+  const beyond = progressReportView({ schema: "report/1", revision: 1, summary: "x", criteria: [{ index: 7, status: "met" }] }, current)!;
+  assert.deepEqual(
+    beyond.criteria.map((c) => c.criterion),
+    ["Criterion 8 of revision 1"],
+  );
+  const unlinked = completionReportView({ schema: "report/1", revision: 1, criteria: [{ index: 7, status: "met", evidence: [0, 9] }] }, current, EVIDENCE)!;
+  assert.deepEqual(
+    unlinked.criteria.map((c) => [c.criterion, c.evidence.map((e) => e.position)]),
+    [["Criterion 8 of revision 1", [0]]],
+  );
+  assert.deepEqual(completionReportView({ schema: "report/1", revision: 1, criteria: [] }, { revision: 1, acceptance: [] }, [])?.criteria, []);
+});
+
+// -- arguments nested too deeply for a recursive walk --
+
+/** The digest as it was computed before, by recursion: kept here as the reference. */
+function digestBefore(operation: string, args: unknown): string {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object")
+      return Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
+      );
+    return value;
+  };
+  return createHash("sha256")
+    .update(JSON.stringify(canonical([operation, args])))
+    .digest("hex");
+}
+/** The one digest every over-deep call of an operation is given. */
+const overDeep = (operation: string) => createHash("sha256").update(`over-deep:${operation}`).digest("hex");
+const digestOfRequest = (s: ReturnType<typeof setup>, request: string) =>
+  (s.db.prepare("SELECT digest FROM work_agent_requests WHERE request = ?").get(request) as { digest: string } | undefined)?.digest;
+
+/** A value nested `levels` deep, as objects or as lists, built in a loop. */
+function nested(levels: number, list: boolean, leaf: unknown = "leaf"): unknown {
+  let value = leaf;
+  for (let i = 0; i < levels; i++) value = list ? [value] : { inner: value };
+  return value;
+}
+/** How deep a value nests, counted without recursion: the test's own measure. */
+function depthOf(value: unknown): number {
+  let deepest = 0;
+  const open: Array<[unknown, number]> = [[value, 1]];
+  for (let next = open.pop(); next; next = open.pop()) {
+    const [v, depth] = next;
+    if (!v || typeof v !== "object") continue;
+    deepest = Math.max(deepest, depth);
+    for (const child of Object.values(v)) open.push([child, depth + 1]);
+  }
+  return deepest;
+}
+
+/** Values of every JSON kind and a few JavaScript ones, nested a few levels, from a seeded generator. */
+function generated(seed: number) {
+  let state = seed;
+  const random = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = <T>(from: readonly T[]) => from[Math.floor(random() * from.length)];
+  const TEXTS = [
+    "",
+    "a",
+    "claim",
+    "Half done.",
+    "é",
+    "日本語",
+    EMOJI,
+    "\ud83d",
+    "\udc00x",
+    'quote " and \\ slash',
+    "line\nbreak\ttab",
+    "  ",
+    "\u0000",
+    "__proto__",
+  ];
+  const NUMBERS = [
+    0,
+    -0,
+    1,
+    -1,
+    1.5,
+    -2.25,
+    0.1 + 0.2,
+    1e21,
+    1e-7,
+    2 ** 53,
+    -(2 ** 53),
+    Number.MAX_VALUE,
+    Number.MIN_VALUE,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ];
+  const KEYS = ["claim", "note", "report", "proposal", "b", "a", "10", "9", "é", EMOJI, "", "__proto__", "constructor", "A", "aa"];
+  const value = (room: number): unknown => {
+    // While there is room, more often a container than not, so the values do nest.
+    const kind = room > 0 && random() < 0.6 ? 6 + Math.floor(random() * 3) : Math.floor(random() * 6);
+    if (kind === 0) return null;
+    if (kind === 1) return undefined;
+    if (kind === 2) return random() < 0.5;
+    if (kind === 3) return pick(NUMBERS);
+    if (kind === 4) return random() * 2000 - 1000;
+    if (kind === 5) return pick(TEXTS);
+    const size = Math.floor(random() * 5);
+    if (kind === 6) return Array.from({ length: size }, () => value(room - 1));
+    const made: Record<string, unknown> = {};
+    // Fields of its own, in the order they are drawn, so the same names arrive in many orders.
+    for (let i = 0; i < size; i++) Object.defineProperty(made, pick(KEYS), { value: value(room - 1), enumerable: true, writable: true, configurable: true });
+    return made;
+  };
+  return { value, random };
+}
+
+type Written = "report" | "claim" | "release" | "dispatch";
+
+test("every digest is what it was: the same as the recursive one over values of every kind, key order and shape", () => {
+  const s = setup();
+  try {
+    const id = s.held();
+    let requests = 0;
+    /** The digest the engine records for a call, read from its request record. It is recorded whatever the outcome. */
+    const recorded = (operation: Written, args: Record<string, unknown>) => {
+      const request = `eq-${++requests}`;
+      const caller = s.caller("gen", { request });
+      if (operation === "report") s.claims.report(caller, args);
+      else if (operation === "claim") s.claims.claim(caller, args.task);
+      else if (operation === "release") s.claims.release(caller, args);
+      else s.claims.dispatchRefused(caller, "report", args);
+      const digest = digestOfRequest(s, request);
+      assert.ok(digest, `request ${request} has a record`);
+      return digest;
+    };
+    /** What the engine digests for each operation: the arguments as its method passes them on. */
+    const digested = (operation: Written, args: Record<string, unknown>): [string, Record<string, unknown>] =>
+      operation === "claim" ? ["claim", { task: args.task }] : [operation === "dispatch" ? "report" : operation, args];
+    const same = (operation: Written, args: Record<string, unknown>) => {
+      const [name, sent] = digested(operation, args);
+      assert.equal(recorded(operation, args), digestBefore(name, sent), `${operation} ${JSON.stringify(sent)}`);
+    };
+    // Chosen by hand: each kind of value the old digest treated in its own way.
+    const chosen: Array<Record<string, unknown>> = [
+      {},
+      { claim: id },
+      { claim: id, note: "first" },
+      { note: "first", claim: id },
+      { claim: id, note: undefined, progress: undefined, blocker: undefined, proposal: undefined, report: undefined },
+      { claim: id, report: null },
+      { claim: id, report: {} },
+      { claim: id, report: [] },
+      { claim: id, report: [[], {}, [[]], [{}], { a: [] }] },
+      { claim: id, report: [undefined, null, undefined] },
+      { claim: id, report: { a: undefined, b: [undefined], c: { d: undefined } } },
+      { claim: id, report: [0, -0, 1.5, -1e21, 1e-7, 2 ** 53, Number.NaN, Number.POSITIVE_INFINITY] },
+      { claim: id, report: { zero: 0 } },
+      { claim: id, report: { zero: -0 } },
+      { claim: id, note: 'é 日本語 😀 \ud83d   " \\ \n' },
+      { claim: id, report: { "10": 1, "9": 2, b: 3, a: 4, é: 5, "": 6 } },
+      { claim: id, report: JSON.parse('{"__proto__":{"x":1},"constructor":{"y":[2]}}') },
+      { claim: id, report: Object.assign(new Array(4), { 1: "one", 3: "three" }) },
+      { claim: id, note: 7, progress: true, blocker: ["x"], proposal: "p" },
+      { claim: id, proposal: { revision: 1, evidence: EVIDENCE, report: completionAt(1) }, report: progressAt(1) },
+      { claim: id, proposal: { report: completionAt(1), evidence: EVIDENCE.map(({ label, ref }) => ({ ref, label })), revision: 1 } },
+      { task: "a" },
+      { task: { id: "a" } },
+      { claim: "no-such-claim", reason: "Handing back?" },
+    ];
+    for (const args of chosen) for (const operation of ["report", "dispatch", "claim"] as const) same(operation, args);
+    for (const args of chosen) same("release", { claim: "no-such-claim", reason: args.reason ?? args.report });
+    // -0 and 0, and one object in two key orders, digest alike, as before; another value doesn't.
+    assert.equal(digestBefore("report", { n: -0 }), digestBefore("report", { n: 0 }));
+    const forward = recorded("report", { claim: id, report: { a: 1, b: { c: 2, d: 3 } } });
+    assert.equal(recorded("report", { report: { b: { d: 3, c: 2 }, a: 1 }, claim: id }), forward);
+    assert.notEqual(recorded("report", { claim: id, report: { a: 1, b: { c: 2, d: 4 } } }), forward);
+    // Generated: four hundred calls, each with values nested up to five levels inside its arguments.
+    const { value, random } = generated(20261212);
+    const operations = ["report", "dispatch", "release", "claim"] as const;
+    let deepest = 0;
+    const before = requests;
+    for (let i = 0; i < 400; i++) {
+      const operation = operations[i % operations.length];
+      const args =
+        operation === "claim"
+          ? { task: value(5) }
+          : { claim: random() < 0.5 ? "no-such-claim" : value(2), note: value(1), progress: value(1), blocker: value(1), proposal: value(5), report: value(5) };
+      deepest = Math.max(deepest, depthOf(args));
+      same(operation, args);
+    }
+    assert.equal(requests - before, 400);
+    assert.equal(deepest, 6, "the generated arguments nest as deep as a tool's own");
+    // None of it was more than a refused call: the claim is as it was, with no note.
+    assert.equal(s.count("SELECT count(*) AS n FROM work_claim_notes"), 0);
+    assert.equal((s.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(id) as { state: string }).state, "active");
+    assert.equal(({} as { x?: number }).x, undefined);
+  } finally {
+    s.done();
+  }
+});
+
+test("the depth bound sits far above any call a tool describes, and is exact", () => {
+  const s = setup();
+  try {
+    const id = s.held();
+    // The deepest call the schema describes: a criterion's evidence, inside a proposal's report.
+    const fullest = { claim: id, note: "n", report: progressAt(1), proposal: { revision: 1, evidence: EVIDENCE, report: completionAt(1) } };
+    assert.equal(depthOf(fullest), 6);
+    assert.ok(ARGS_DEPTH >= 5 * depthOf(fullest));
+    assert.equal(s.claims.report(s.caller("one", { request: "fullest" }), fullest).ok, true);
+    assert.equal(digestOfRequest(s, "fullest"), digestBefore("report", fullest));
+    for (const list of [false, true]) {
+      // Exactly at the bound the arguments are digested as before, and it is the report's own check that refuses them.
+      const at = { claim: id, report: nested(ARGS_DEPTH - 1, list) };
+      assert.equal(depthOf(at), ARGS_DEPTH);
+      const atBound = s.claims.report(s.caller("one", { request: `at-${list}` }), at) as { ok: boolean; code: string; refused: string };
+      assert.equal(atBound.code, "invalid");
+      assert.match(atBound.refused, /progress report/);
+      assert.equal(digestOfRequest(s, `at-${list}`), digestBefore("report", at));
+      // One level more is refused for its depth, under a digest no serialized call has.
+      const over = { claim: id, report: nested(ARGS_DEPTH, list) };
+      assert.equal(depthOf(over), ARGS_DEPTH + 1);
+      const tooDeep = s.claims.report(s.caller("one", { request: `over-${list}` }), over) as { ok: boolean; code: string; refused: string };
+      assert.equal(tooDeep.code, "invalid");
+      assert.match(tooDeep.refused, /nested too deeply/);
+      assert.equal(digestOfRequest(s, `over-${list}`), overDeep("report"));
+      assert.notEqual(digestBefore("report", over), overDeep("report"));
+    }
+    // Wide is not deep: many entries side by side are digested as before.
+    const wide = { claim: id, report: { revision: 1, summary: "x", criteria: Array.from({ length: 5_000 }, (_, i) => ({ index: i, status: "met" })) } };
+    assert.equal(code(s.claims.report(s.caller("one", { request: "wide" }), wide)), "invalid");
+    assert.equal(digestOfRequest(s, "wide"), digestBefore("report", wide));
+  } finally {
+    s.done();
+  }
+});
+
+const DEEP = 60_000;
+
+test("arguments nested tens of thousands deep are refused like any other: recorded, charged once, replayed, and nothing written", async () => {
+  const s = setup();
+  try {
+    const id = s.held();
+    const tools = workingStateTools(s.claims);
+    const tool = (name: string) => tools.find((t) => t.name === name)!;
+    const principal = s.caller("one").principal;
+    const call = (args: Record<string, unknown>, idempotencyKey: string) =>
+      ({ principal, integration: "claude", args, idempotencyKey, meta: undefined, grantExpiresAt: 0 }) as Parameters<(typeof tools)[number]["run"]>[0];
+    const pending = s.claims.report(s.caller("one"), { claim: id, note: "first", proposal: { revision: 1, evidence: EVIDENCE } }) as unknown as {
+      proposal: string;
+    };
+    // A later moment, so a renewal would show.
+    s.tick(5_000);
+    const before = kept(s, id);
+    // Each is built anew for every call: a retry sends an equal value, not the same one.
+    const reports: Array<[string, () => Record<string, unknown>]> = [
+      ["progress-objects", () => ({ claim: id, note: "kept?", progress: "blocked", blocker: "Stuck.", report: progressAt(1, { next: nested(DEEP, false) }) })],
+      ["progress-lists", () => ({ claim: id, note: "kept?", report: progressAt(1, { criteria: nested(DEEP, true) }) })],
+      ["progress-itself", () => ({ claim: id, note: "kept?", progress: "blocked", blocker: "Stuck.", report: nested(DEEP, false) })],
+      [
+        "progress-in-a-criterion",
+        () => ({ claim: id, note: "kept?", report: progressAt(1, { criteria: [{ index: 0, status: nested(DEEP, true, { index: 0, status: "met" }) }] }) }),
+      ],
+      [
+        "completion-objects",
+        () => ({ claim: id, note: "kept?", proposal: { revision: 1, evidence: EVIDENCE, report: completionAt(1, { limitations: nested(DEEP, false) }) } }),
+      ],
+      ["completion-lists", () => ({ claim: id, proposal: { revision: 1, evidence: EVIDENCE, report: completionAt(1, { verification: nested(DEEP, true) }) } })],
+      ["completion-itself", () => ({ claim: id, note: "kept?", proposal: { revision: 1, evidence: EVIDENCE, report: nested(DEEP, true) } })],
+      [
+        "completion-in-evidence",
+        () => ({
+          claim: id,
+          proposal: { revision: 1, evidence: EVIDENCE, report: criteriaOnly([met(0, { evidence: nested(DEEP, true, 0) }), met(1), met(2)]) },
+        }),
+      ],
+      ["both", () => ({ claim: id, report: nested(DEEP, true), proposal: { revision: 1, evidence: EVIDENCE, report: nested(DEEP, false) } })],
+    ];
+    // The control: this is input the recursive digest couldn't take.
+    assert.throws(() => digestBefore("report", reports[0][1]()), RangeError);
+    assert.throws(() => digestBefore("report", reports[1][1]()), RangeError);
+    for (const [request, args] of reports) {
+      const charged = writes(s);
+      const outcome = (await tool("report_progress").run(call(args(), request))) as { ok: boolean; code: string; refused: string };
+      assert.deepEqual([outcome.ok, outcome.code], [false, "invalid"], request);
+      assert.match(outcome.refused, /nested too deeply/, request);
+      assert.deepEqual(kept(s, id), before, request);
+      assert.equal(writes(s), charged + 1, request);
+      const events = () =>
+        (s.db.prepare("SELECT action, outcome, reason, task, claim FROM work_events WHERE request = ?").all(request) as object[]).map((e) => ({ ...e }));
+      assert.deepEqual(events(), [{ action: "report", outcome: "refused", reason: "invalid", task: "a", claim: id }], request);
+      assert.equal(digestOfRequest(s, request), overDeep("report"), request);
+      // The retry with the same request id replays the refusal: no second charge or event, through the tool or not.
+      assert.deepEqual(await tool("report_progress").run(call(args(), request)), outcome, request);
+      assert.deepEqual(s.claims.report(s.caller("one", { request }), args()), outcome, request);
+      assert.equal(writes(s), charged + 1, request);
+      assert.equal(events().length, 1, request);
+      // A different call under that request id is still a conflict, and is charged as one.
+      assert.equal(code(await tool("report_progress").run(call({ claim: id, note: "Something else." }, request))), "request-reused", request);
+      assert.equal(writes(s), charged + 2, request);
+      assert.deepEqual(kept(s, id), before, request);
+    }
+    // Every over-deep report has the one digest. So another over-deep report under a request id that already has
+    // that refusal gets it again, uncharged like any replay: it is the answer that call would get anyway. An over-deep
+    // call of another operation under the same request id is a conflict.
+    const again = writes(s);
+    const replayed = s.claims.report(s.caller("one", { request: "progress-lists" }), reports[4][1]()) as { ok: boolean; code: string; refused: string };
+    assert.equal(replayed.code, "invalid");
+    assert.match(replayed.refused, /nested too deeply/);
+    assert.equal(writes(s), again);
+    assert.equal(code(s.claims.release(s.caller("one", { request: "progress-lists" }), { claim: id, reason: nested(DEEP, false) })), "request-reused");
+    assert.deepEqual(kept(s, id), before);
+    // And the other way round: a request id already used for an ordinary call doesn't take an over-deep one.
+    assert.equal(s.claims.report(s.caller("one", { request: "ordinary" }), { claim: id, note: "An ordinary note." }).ok, true);
+    assert.equal(code(s.claims.report(s.caller("one", { request: "ordinary" }), reports[0][1]())), "request-reused");
+    assert.equal(s.count("SELECT count(*) AS n FROM work_claim_notes WHERE claim = ?", id), 2);
+    assert.equal(proposalRow(s, pending.proposal).state, "pending");
+    // Nothing of what was sent reaches a record.
+    assert.equal(
+      s.count("SELECT count(*) AS n FROM audit_log WHERE reason LIKE '%kept?%' OR outcome LIKE '%kept?%' OR reason LIKE '%leaf%' OR outcome LIKE '%leaf%'"),
+      0,
+    );
+    // The other writes take the same path: a claim and a release nested as deep are refused, recorded and replayed.
+    s.ws.create([task("b")]);
+    const others: Array<[string, string, () => Record<string, unknown>]> = [
+      ["claim_task", "deep-claim", () => ({ task: nested(DEEP, true, "b") })],
+      ["release_task", "deep-release", () => ({ claim: id, reason: nested(DEEP, false) })],
+    ];
+    for (const [name, request, args] of others) {
+      assert.ok(tool(name), name);
+      const charged = writes(s);
+      const outcome = (await tool(name).run(call(args(), request))) as { ok: boolean; code: string };
+      assert.deepEqual([outcome.ok, outcome.code], [false, "invalid"], name);
+      assert.deepEqual(await tool(name).run(call(args(), request)), outcome, name);
+      assert.equal(writes(s), charged + 1, name);
+      assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE request = ? AND outcome = 'refused' AND reason = 'invalid'", request), 1, name);
+    }
+    assert.equal((s.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(id) as { state: string }).state, "active");
+    assert.equal(s.count("SELECT count(*) AS n FROM work_claims WHERE task = 'b'"), 0);
+  } finally {
+    s.done();
+  }
+});
+
+test("a call the dispatcher refused, nested tens of thousands deep: its refusal is recorded, charged once and replayed", async () => {
+  const s = setup();
+  try {
+    const id = s.held();
+    const tool = workingStateTools(s.claims).find((t) => t.name === "report_progress")!;
+    const principal = s.caller("one").principal;
+    const call = (args: Record<string, unknown>, idempotencyKey: string) =>
+      ({ principal, integration: "claude", args, idempotencyKey, meta: undefined, grantExpiresAt: 0 }) as Parameters<typeof tool.run>[0];
+    s.tick(5_000);
+    const before = kept(s, id);
+    const sent: Array<[string, () => Record<string, unknown>]> = [
+      [
+        "refused-progress",
+        () => ({ claim: id, note: "kept?", progress: "blocked", blocker: "Stuck.", report: progressAt(1, { criteria: nested(DEEP, true) }) }),
+      ],
+      ["refused-completion", () => ({ claim: id, proposal: { revision: 1, evidence: EVIDENCE, report: completionAt(1, { summary: nested(DEEP, false) }) } })],
+    ];
+    for (const [request, args] of sent) {
+      const charged = writes(s);
+      tool.refused!(call(args(), request));
+      assert.equal(writes(s), charged + 1, request);
+      const events = () =>
+        (s.db.prepare("SELECT action, outcome, reason, task, claim FROM work_events WHERE request = ?").all(request) as object[]).map((e) => ({ ...e }));
+      // As for any call the dispatcher refused: linked to no task, since its access couldn't be established.
+      assert.deepEqual(events(), [{ action: "report", outcome: "refused", reason: "access-or-eligibility", task: null, claim: null }], request);
+      assert.equal(digestOfRequest(s, request), overDeep("report"), request);
+      // Its retry, once the session may act again, gets that refusal: no second charge or event, and nothing written.
+      assert.equal(code(await tool.run(call(args(), request))), "access-or-eligibility", request);
+      assert.equal(writes(s), charged + 1, request);
+      assert.equal(events().length, 1, request);
+      // A different call under that request id is a conflict.
+      assert.equal(code(await tool.run(call({ claim: id, note: "Something else." }, request))), "request-reused", request);
+      assert.equal(s.count("SELECT count(*) AS n FROM work_agent_requests WHERE request = ?", request), 1, request);
+      assert.deepEqual(kept(s, id), before, request);
+    }
+    // Called directly, with arguments that are nothing but depth.
+    assert.doesNotThrow(() => s.claims.dispatchRefused(s.caller("one", { request: "bare" }), "report", nested(DEEP, false) as Record<string, unknown>));
+    assert.equal(digestOfRequest(s, "bare"), overDeep("report"));
+    assert.deepEqual(kept(s, id), before);
+  } finally {
+    s.done();
+  }
 });

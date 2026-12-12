@@ -9,6 +9,7 @@ type Reported = { progress: ProgressReport } | { completion: CompletionReport; e
 
 export function ReportView({ task, ...reported }: { task: ReportedTask } & Reported) {
   const view = "progress" in reported ? progressReportView(reported.progress, task) : completionReportView(reported.completion, task, reported.evidence);
+  if (!view) return null;
   return (
     <div>
       <div className="board-meta">{view.heading}</div>

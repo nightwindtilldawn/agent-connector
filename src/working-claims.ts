@@ -46,7 +46,7 @@ import {
   type TaskRecord,
 } from "./api-types.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
-import { agentText, completionReport, progressReport, ReportError, storedReport } from "./working-reports.ts";
+import { agentText, completionReport, progressReport, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
 
 /** Per-project defaults (docs/working-state-claiming.md, "Configurable defaults"). The owner can change each. */
@@ -331,6 +331,43 @@ function checkedReport<T>(check: () => T): T {
 
 /** A checked report as it is stored: the JSON its size was measured on, or null when the call carried none. */
 const stored = (report: ProgressReport | CompletionReport | null) => (report === null ? null : JSON.stringify(report));
+
+/**
+ * How deep a call's arguments may nest: objects and lists inside one another, the arguments object itself being 1.
+ * The deepest any tool's own arguments go is 6 (a report_progress call's arguments, its proposal, the proposal's
+ * report, its criteria, one criterion, that criterion's evidence), so no call a tool's schema describes comes near.
+ */
+export const ARGS_DEPTH = 32;
+
+/**
+ * Whether a value nests deeper than `max`. It walks with a list of its own rather than by recursion, so no depth can
+ * overflow the stack, and it stops at the first branch that goes too deep.
+ */
+function nestsDeeperThan(value: unknown, max: number): boolean {
+  const open: Array<{ value: object; depth: number }> = [];
+  const enter = (v: unknown, depth: number) => {
+    if (v && typeof v === "object") open.push({ value: v, depth });
+  };
+  enter(value, 1);
+  for (let next = open.pop(); next; next = open.pop()) {
+    if (next.depth > max) return true;
+    for (const child of Array.isArray(next.value) ? next.value : Object.values(next.value)) enter(child, next.depth + 1);
+  }
+  return false;
+}
+
+/**
+ * The digest a request id is bound to (rule 7): the operation and the arguments as they were sent, with keys in one
+ * order. Arguments nested deeper than ARGS_DEPTH are not serialized, since that recurses and would overflow the stack
+ * before the call could be refused: every such call of one operation gets the same digest, which no serialized call
+ * can have (a serialized one hashes text that begins with a bracket). So its refusal is recorded and replays, and a
+ * different call under the same request id is still a conflict.
+ */
+function digestOf(operation: string, args: Record<string, unknown>): { digest: string; tooDeep: boolean } {
+  const tooDeep = nestsDeeperThan(args, ARGS_DEPTH);
+  const bound = tooDeep ? `over-deep:${operation}` : JSON.stringify(canonical([operation, args]));
+  return { digest: createHash("sha256").update(bound).digest("hex"), tooDeep };
+}
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -1106,6 +1143,8 @@ export class WorkClaims {
       const limits = project ? this.settings(project).limits : DEFAULT_CLAIM_LIMITS;
       if (call.recent >= limits.writesPerMinute)
         return call.refuse(new ClaimError("rate", "Too many task writes from this session in the last minute. Try again shortly."));
+      // Refused here, before the operation reads any of them: nothing a tool's schema describes nests this deep.
+      if (call.tooDeep) return call.refuse(new ClaimError("invalid", "This call's arguments are nested too deeply. Send them as the tool's schema describes."));
       let outcome: AgentOutcome;
       this.db.exec("SAVEPOINT work_agent_write");
       try {
@@ -1141,9 +1180,7 @@ export class WorkClaims {
     at: number,
   ) {
     const session = sessionKey(caller.principal);
-    const digest = createHash("sha256")
-      .update(JSON.stringify(canonical([operation, args])))
-      .digest("hex");
+    const { digest, tooDeep } = digestOf(operation, args);
     const prior = this.row<{ digest: string; task: string | null; outcome: string }>(
       "SELECT digest, task, outcome FROM work_agent_requests WHERE session = ? AND request = ?",
       session,
@@ -1169,7 +1206,7 @@ export class WorkClaims {
       remember(outcome);
       return outcome;
     };
-    return { digest, prior, recent, charge, remember, refuse };
+    return { digest, tooDeep, prior, recent, charge, remember, refuse };
   }
 
   /**
@@ -1520,14 +1557,14 @@ export class WorkClaims {
       "SELECT seq, at, text, progress, report FROM work_claim_notes WHERE claim = ? ORDER BY seq DESC LIMIT ?",
       claim,
       NOTES_SHOWN,
-    ).map((n) => ({ ...n, report: storedReport<ProgressReport>(n.report) }));
+    ).map((n) => ({ ...n, report: storedProgressReport(n.report) }));
   }
 
   /** A claim's pending proposal, with the completion report sent with it. */
   private pendingProposal(claim: string): ProposalView | null {
     const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim);
     if (!p) return null;
-    return { id: p.id, claim: p.claim, revision: p.revision, at: p.at, evidence: JSON.parse(p.evidence), report: storedReport<CompletionReport>(p.report) };
+    return { id: p.id, claim: p.claim, revision: p.revision, at: p.at, evidence: JSON.parse(p.evidence), report: storedCompletionReport(p.report) };
   }
 
   /** Evidence from proposals the owner confirmed on this task, with who reported it (rule 14). */

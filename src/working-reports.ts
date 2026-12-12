@@ -21,7 +21,11 @@ import {
 
 export { REPORT_SCHEMA };
 
-/** Every bound on a report. The number of criteria is bounded by the task's own acceptance list. */
+/**
+ * Every bound on a report. The number of criteria is bounded by the task's own acceptance list. A text's characters
+ * are counted as JSON Schema counts them, one per Unicode code point, so the engine and the `maxLength` the tool
+ * advertises agree: 500 emoji are a 500-character summary.
+ */
 export const REPORT_LIMITS = Object.freeze({
   /** Characters: a summary, a progress report's next step, a completion report's limitations. */
   summary: 500,
@@ -61,10 +65,29 @@ export function agentText(value: unknown, max: number, line: boolean): string | 
   return value.trim();
 }
 
+/** Whether a text has at most `max` characters, one per code point: a pair of surrogates is one character. */
+function withinCharacters(text: string, max: number): boolean {
+  // Every character is one or two UTF-16 units, so most texts are settled by their length alone.
+  if (text.length <= max) return true;
+  if (text.length > 2 * max) return false;
+  let characters = 0;
+  for (let i = 0; i < text.length; i += (text.codePointAt(i) as number) > 0xffff ? 2 : 1) if (++characters > max) return false;
+  return true;
+}
+
+/**
+ * A report's own text: the same rule as `agentText`, with its length counted in characters (REPORT_LIMITS) instead of
+ * UTF-16 units. A note and an evidence link keep increment 2's measure; only a report's fields are measured this way.
+ */
+function reportText(value: unknown, max: number, line: boolean): string | null {
+  if (typeof value !== "string" || !withinCharacters(value, max)) return null;
+  return agentText(value, Number.POSITIVE_INFINITY, line);
+}
+
 /** An optional text: left out when absent, refused when it is given and doesn't qualify. */
 function optionalText(value: unknown, max: number, line: boolean, refusal: string): string | undefined {
   if (absent(value)) return undefined;
-  const text = agentText(value, max, line);
+  const text = reportText(value, max, line);
   if (text === null) throw invalid(refusal);
   return text;
 }
@@ -96,7 +119,7 @@ function revisionOf(value: unknown, current: number, stale: string): number {
 
 /** The report as it will be stored, refused when its JSON is over the bound. */
 function bounded<T extends ProgressReport | CompletionReport>(report: T): T {
-  if (Buffer.byteLength(JSON.stringify(report), "utf8") > REPORT_LIMITS.bytes)
+  if (new TextEncoder().encode(JSON.stringify(report)).length > REPORT_LIMITS.bytes)
     throw invalid(`A report is at most ${REPORT_LIMITS.bytes / 1024} KiB in all. Shorten it.`);
   return report;
 }
@@ -116,13 +139,15 @@ export function progressReport(raw: unknown, task: { revision: number; acceptanc
     task.revision,
     `The task changed since you read it: it's at revision ${task.revision}. Read it again and write your report against that revision.`,
   );
-  const summary = agentText(r.summary, REPORT_LIMITS.summary, false);
+  const summary = reportText(r.summary, REPORT_LIMITS.summary, false);
   if (summary === null) throw invalid(`A progress report's summary is text of 1 to ${REPORT_LIMITS.summary} characters.`);
   let criteria: ProgressReport["criteria"];
   if (!absent(r.criteria)) {
     if (!Array.isArray(r.criteria)) throw invalid("A progress report's criteria are a list.");
+    // A longer list names a criterion twice or one the task doesn't have: it is refused before any entry is read.
+    if (r.criteria.length > task.acceptance.length)
+      throw invalid(`A progress report names each criterion at most once, so at most as many as the task has: here ${task.acceptance.length}.`);
     const seen = new Set<number>();
-    // Each entry is a position in the list or refused, and none repeats, so this never runs past the list's length.
     criteria = r.criteria.map((entry) => {
       const refusal = `Each criterion in a progress report has an index and a status: ${PROGRESS_CRITERION_STATUSES.join(" or ")}. It has no other field.`;
       const c = fieldsOf(entry, ["index", "status"], refusal);
@@ -163,8 +188,9 @@ export function completionReport(
   const everyOnce = (problem: string) =>
     invalid(`A completion report covers every acceptance criterion exactly once, and this one ${problem}. ${REPORT_PROGRESS_INSTEAD}`);
   if (!Array.isArray(r.criteria)) throw invalid("A completion report's criteria are a list, with every acceptance criterion in it exactly once.");
+  // A longer list repeats a criterion or names one the task doesn't have: it is refused before any entry is read.
+  if (r.criteria.length > acceptance.length) throw everyOnce("lists more criteria than the task has");
   const seen = new Set<number>();
-  // Each entry is a position in the list or refused, and none repeats, so this never runs past the list's length.
   const criteria = r.criteria.map((entry): CompletionCriterion => {
     const c = fieldsOf(
       entry,
@@ -184,7 +210,7 @@ export function completionReport(
     // An empty list is no evidence: it is taken as none, and not kept.
     if (!absent(c.evidence) && !(Array.isArray(c.evidence) && c.evidence.length === 0))
       throw invalid("A not-applicable criterion has a reason and no evidence.");
-    const reason = agentText(c.reason, REPORT_LIMITS.reason, true);
+    const reason = reportText(c.reason, REPORT_LIMITS.reason, true);
     if (reason === null) throw invalid(`A not-applicable criterion needs a reason: one line of 1 to ${REPORT_LIMITS.reason} characters.`);
     return { index, status: "not-applicable", reason, ...(note !== undefined && { note }) };
   });
@@ -196,7 +222,7 @@ export function completionReport(
     verification = r.verification.map((entry) => {
       const refusal = `Each verification entry has what was run, as one line of 1 to ${REPORT_LIMITS.verificationWhat} characters, and a result: ${VERIFICATION_RESULTS.join(", ")}. It has no other field.`;
       const v = fieldsOf(entry, ["what", "result"], refusal);
-      const what = agentText(v.what, REPORT_LIMITS.verificationWhat, true);
+      const what = reportText(v.what, REPORT_LIMITS.verificationWhat, true);
       if (what === null || !among(VERIFICATION_RESULTS, v.result)) throw invalid(refusal);
       return { what, result: v.result };
     });
@@ -221,12 +247,69 @@ function evidencePositions(value: unknown, links: number): number[] {
   return [...(value as number[])];
 }
 
-/**
- * A stored report, as the views return it: the report when it is of the schema this version reads, otherwise null.
- * A report of another schema is left out, never guessed at.
- */
-export function storedReport<T extends ProgressReport | CompletionReport>(json: string | null): T | null {
-  if (json === null) return null;
-  const parsed = JSON.parse(json) as { schema?: unknown };
-  return parsed.schema === REPORT_SCHEMA ? (parsed as T) : null;
+// ---- reading a report back ----
+//
+// A stored report is returned to the views, and shown on a card, only when it is one this version reads: of this
+// schema, and with every field of the type and shape the checks above write. Anything else is left out, never guessed
+// at, so a record this code didn't write can't break the board. These need no task: they check types, the known values
+// and whole-number positions, and not the bounds, which may change, or a position's range, which belongs to the task's
+// revision. The card uses the same two tests (web/src/report-view.ts), so nothing here may need Node.
+
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const onlyFields = (value: Record<string, unknown>, known: readonly string[]) => Object.keys(value).every((key) => known.includes(key));
+const isCount = (value: unknown, least: number): value is number => Number.isSafeInteger(value) && (value as number) >= least;
+const isText = (value: unknown): value is string => typeof value === "string";
+const isOptional = <T>(value: unknown, is: (value: unknown) => value is T): value is T | undefined => value === undefined || is(value);
+const isList = <T>(value: unknown, is: (entry: unknown) => entry is T): value is T[] => Array.isArray(value) && value.every(is);
+/** An object of this schema with no field outside `known`. */
+const ofSchema = (value: unknown, known: readonly string[]): value is Record<string, unknown> =>
+  isObject(value) && value.schema === REPORT_SCHEMA && onlyFields(value, known);
+
+const isProgressCriterion = (c: unknown): c is NonNullable<ProgressReport["criteria"]>[number] =>
+  isObject(c) && onlyFields(c, ["index", "status"]) && isCount(c.index, 0) && among(PROGRESS_CRITERION_STATUSES, c.status);
+
+function isCompletionCriterion(c: unknown): c is CompletionCriterion {
+  if (!isObject(c) || !isCount(c.index, 0) || !isOptional(c.note, isText)) return false;
+  if (c.status === "met") return onlyFields(c, ["index", "status", "evidence", "note"]) && isList(c.evidence, (p): p is number => isCount(p, 0));
+  return c.status === "not-applicable" && onlyFields(c, ["index", "status", "reason", "note"]) && isText(c.reason);
+}
+
+const isVerification = (v: unknown): v is NonNullable<CompletionReport["verification"]>[number] =>
+  isObject(v) && onlyFields(v, ["what", "result"]) && isText(v.what) && among(VERIFICATION_RESULTS, v.result);
+
+/** Whether a value is a progress report as this version writes one. */
+export function isProgressReport(value: unknown): value is ProgressReport {
+  if (!ofSchema(value, ["schema", "revision", "summary", "criteria", "next"])) return false;
+  if (!isCount(value.revision, 1) || !isText(value.summary) || !isOptional(value.next, isText)) return false;
+  return value.criteria === undefined || isList(value.criteria, isProgressCriterion);
+}
+
+/** Whether a value is a completion report as this version writes one. */
+export function isCompletionReport(value: unknown): value is CompletionReport {
+  if (!ofSchema(value, ["schema", "revision", "criteria", "verification", "limitations", "summary"])) return false;
+  if (!isCount(value.revision, 1) || !isList(value.criteria, isCompletionCriterion)) return false;
+  if (value.verification !== undefined && !isList(value.verification, isVerification)) return false;
+  return isOptional(value.limitations, isText) && isOptional(value.summary, isText);
+}
+
+/** A stored column's JSON, or undefined when there is none or it doesn't parse. */
+function parsed(json: string | null): unknown {
+  if (json === null) return undefined;
+  try {
+    return JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The progress report stored with a note, when it is one this version reads; otherwise null. */
+export function storedProgressReport(json: string | null): ProgressReport | null {
+  const value = parsed(json);
+  return isProgressReport(value) ? value : null;
+}
+
+/** The completion report stored with a proposal, when it is one this version reads; otherwise null. */
+export function storedCompletionReport(json: string | null): CompletionReport | null {
+  const value = parsed(json);
+  return isCompletionReport(value) ? value : null;
 }

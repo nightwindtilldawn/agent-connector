@@ -3,8 +3,10 @@
 // names each criterion by its position in the acceptance list of the task revision it was written against. So a
 // status is paired with a criterion's text only while the task is still at that revision. Once the task has moved on,
 // the card says which revision the report was written against and names criteria by position, never by a text that
-// may have changed. Nothing here adds to a report or checks it.
+// may have changed. Nothing here adds to a report or checks what it says. A value that isn't a report this version
+// reads, whatever it is typed as, gets no view at all: the card then shows no report, and never fails on one.
 import type { CompletionReport, ProgressReport, TaskEvidence } from "../../src/api-types.ts";
+import { isCompletionReport, isProgressReport } from "../../src/working-reports.ts";
 
 /** What the card needs of the task a report is shown on: its current revision and acceptance list. */
 export interface ReportedTask {
@@ -50,14 +52,21 @@ function movedOn(report: { revision: number }, task: ReportedTask): string | nul
   return `Written against revision ${report.revision}. The task is now at revision ${task.revision}, so its criteria are named here by their position in revision ${report.revision}, not by their current text.`;
 }
 
-/** A criterion by its text while the task is at the report's revision; otherwise by its position, counted from 1 for a reader. */
+/**
+ * A criterion by its text while the task is at the report's revision; otherwise by its position, counted from 1 for a
+ * reader. When another criterion of the list reads the same, the text alone doesn't say which one is meant, so its
+ * position is shown with it.
+ */
 function criterionOf(index: number, report: { revision: number }, task: ReportedTask): string {
   const text = reportIsCurrent(report, task) ? task.acceptance[index] : undefined;
-  return text ?? `Criterion ${index + 1} of revision ${report.revision}`;
+  if (text === undefined) return `Criterion ${index + 1} of revision ${report.revision}`;
+  const readsTheSame = task.acceptance.filter((other) => other === text).length > 1;
+  return readsTheSame ? `${text} (criterion ${index + 1} of ${task.acceptance.length})` : text;
 }
 
-/** A note's progress report, as the card shows it. */
-export function progressReportView(report: ProgressReport, task: ReportedTask): ReportView {
+/** A note's progress report, as the card shows it, or null when it isn't a report this version reads. */
+export function progressReportView(report: ProgressReport, task: ReportedTask): ReportView | null {
+  if (!isProgressReport(report)) return null;
   return {
     heading: `The agent's progress report, at revision ${report.revision}:`,
     movedOn: movedOn(report, task),
@@ -76,8 +85,12 @@ export function progressReportView(report: ProgressReport, task: ReportedTask): 
   };
 }
 
-/** A proposal's completion report, as the card shows it. `evidence` is the proposal's own list, which the report points into. */
-export function completionReportView(report: CompletionReport, task: ReportedTask, evidence: TaskEvidence[]): ReportView {
+/**
+ * A proposal's completion report, as the card shows it, or null when it isn't a report this version reads. `evidence`
+ * is the proposal's own list, which the report points into.
+ */
+export function completionReportView(report: CompletionReport, task: ReportedTask, evidence: TaskEvidence[]): ReportView | null {
+  if (!isCompletionReport(report)) return null;
   return {
     heading: `The agent's completion report, at revision ${report.revision}:`,
     movedOn: movedOn(report, task),
