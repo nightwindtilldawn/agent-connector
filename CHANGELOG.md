@@ -23,10 +23,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - the receiver inventory, taken from the runner's own registries, that a snapshot decision's evidence must cover;
   - one complete, sealed preflight, and an owner execution-authorization gate. The gate reserves each use atomically,
     and consumes each task or probe run once, inside the authorization's window. The production gate takes its
-    locations and clock from fixed sources. Only it can make a production gate, and it refuses everything until the
-    owner decides how an authorization is bound to the owner.
+    locations and clock from fixed sources. Only it can make a production gate, and it refuses everything. The owner's
+    approval on the planning board will take its place.
 
-  Live orchestration isn't built, and nothing launches a session. Independent review is pending.
+  Nothing here launches a session. The runner that would isn't included, and isn't independently approved. These
+  parts are independently reviewed.
   [R1 measurement](experiments/delivery-experiment/README.md)
 
 - Experiment R1's protocol, version 3, was approved by the owner and frozen on 11 December 2026. It adds a grant-expiry
@@ -34,8 +35,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   surface is absent. Version 2 and every threshold and outcome rule are unchanged.
   [Protocol, version 3](docs/delivery-experiment-protocol-v3.md)
 
-- **Task claiming and progress for agents** (Shared Working State, increment 2; implemented and revised after
-  independent review, re-review pending, no runtime acceptance yet). Agents get `list_tasks`, `claim_task`, `report_progress` and
+- **Operations only the owner can start.** A program can ask the engine to authorize an operation, and the request waits
+  on the planning board. The engine decides what can be asked, shows it in its own words, and keeps every request and
+  step in the ledger. An approval covers exactly what was shown, ends by itself, can be revoked, and lets each step run
+  once. Only the desktop app can approve; a browser can decline or revoke. No agent tool can touch any of it. The first
+  two operations are Experiment R1's formal run and its rehearsal; nothing uses them yet. It separates
+  credentials, and doesn't stop a program running as the same Windows user. Independently reviewed. Database
+  migration 19. [Design and limits](docs/operation-authorization.md)
+
+- **Task claiming and progress for agents** (Shared Working State, increment 2; independently reviewed, and
+  [accepted at runtime](experiments/claiming-acceptance/README.md) with real Claude Code and Codex sessions). Agents get `list_tasks`, `claim_task`, `report_progress` and
   `release_task` for tasks in their own project, under a per-project Off (default), Ask or Allow setting the owner
   chooses on the planning board, where the owner also approves requests, revokes claims and confirms completion.
   The owner's three decisions are enforced in the decision's own transaction: turning a project Off ends its live

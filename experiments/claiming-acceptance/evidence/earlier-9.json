@@ -1,0 +1,601 @@
+{
+  "schema": "claiming-acceptance/2",
+  "revision": "8fb276de18fb7b456e07ffa5c06b6265a48900a1",
+  "at": "2026-12-12T06:24:12.054Z",
+  "checks": [
+    {
+      "name": "Codex's included allowance is available before it runs",
+      "pass": true,
+      "detail": {
+        "ordinaryUsageAllowed": true,
+        "usedPercent": 2
+      }
+    },
+    {
+      "name": "sessions are identified as themselves, on subscription sign-in",
+      "pass": true,
+      "detail": {
+        "A": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "X": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "B": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        }
+      }
+    },
+    {
+      "name": "Off refuses a claim",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "project-off"
+      }
+    },
+    {
+      "name": "Ask holds a claim for the owner",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "pending-approval",
+        "pending": 1
+      }
+    },
+    {
+      "name": "the owner's approval creates one claim for the requester",
+      "pass": true,
+      "detail": {
+        "basis": "owner-approved"
+      }
+    },
+    {
+      "name": "a second session is refused while the claim lives",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "claimed"
+      }
+    },
+    {
+      "name": "another session can't write on the holder's claim",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "no-claim"
+      }
+    },
+    {
+      "name": "the holder's progress is recorded",
+      "pass": true,
+      "detail": {
+        "ok": true
+      }
+    },
+    {
+      "name": "the owner's revocation ends the claim",
+      "pass": true,
+      "detail": {
+        "state": "revoked"
+      }
+    },
+    {
+      "name": "late writes after revocation are refused",
+      "pass": true,
+      "detail": {
+        "note": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "release": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "unchanged": true,
+        "state": "revoked"
+      }
+    },
+    {
+      "name": "two live sessions ask for one task, and approving both gives it to the first only",
+      "pass": true,
+      "detail": {
+        "requests": 2,
+        "first": "approved",
+        "second": {
+          "state": "stale",
+          "reason": "claimed"
+        }
+      }
+    },
+    {
+      "name": "a session in another project can't claim or see these tasks",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "not-in-view",
+        "seen": 0,
+        "seenInside": 3
+      }
+    },
+    {
+      "name": "two sessions claiming six tasks at once leave one holder each",
+      "pass": true,
+      "detail": {
+        "holders": "BBBBBB",
+        "attemptsPerTask": [
+          2,
+          2,
+          2,
+          2,
+          2,
+          2
+        ],
+        "gapMs": [
+          263,
+          237,
+          266,
+          265,
+          264,
+          232
+        ]
+      }
+    },
+    {
+      "name": "for each task, the holder alone was told it holds the claim, and the other session was refused",
+      "pass": true,
+      "detail": {
+        "told": [
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "the holder can release",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "released"
+      }
+    },
+    {
+      "name": "late writes after release are refused",
+      "pass": true,
+      "detail": {
+        "note": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "release": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "unchanged": true,
+        "state": "released"
+      }
+    },
+    {
+      "name": "a released task can be claimed by another session, under a new claim",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "active"
+      }
+    },
+    {
+      "name": "the former holder can't write once another session holds it",
+      "pass": true,
+      "detail": {
+        "note": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "release": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "unchanged": true,
+        "state": "released"
+      }
+    },
+    {
+      "name": "claims survive an engine restart",
+      "pass": true,
+      "detail": {
+        "ok": true
+      }
+    },
+    {
+      "name": "leaving Allow ends the claims Allow authorized",
+      "pass": true,
+      "detail": {
+        "state": "policy-ended"
+      }
+    },
+    {
+      "name": "late writes after leaving Allow are refused",
+      "pass": true,
+      "detail": {
+        "note": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "release": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "unchanged": true,
+        "state": "policy-ended"
+      }
+    },
+    {
+      "name": "returning to Allow revives nothing",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "name": "turning Off ends live claims",
+      "pass": true,
+      "detail": {
+        "state": "policy-ended"
+      }
+    },
+    {
+      "name": "late writes after Off are refused",
+      "pass": true,
+      "detail": {
+        "note": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "release": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "unchanged": true,
+        "state": "policy-ended"
+      }
+    },
+    {
+      "name": "revoking a session's access ends its claims",
+      "pass": true,
+      "detail": {
+        "state": "revoked"
+      }
+    },
+    {
+      "name": "a revoked session's write is refused",
+      "pass": true,
+      "detail": {
+        "calls": 1,
+        "error": "The user revoked this session's access to Agent Connector."
+      }
+    },
+    {
+      "name": "restored access doesn't revive the claim",
+      "pass": true,
+      "detail": {
+        "note": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "release": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "unchanged": true,
+        "state": "revoked"
+      }
+    },
+    {
+      "name": "an inactive claim lapses, and a write after the lapse time is refused",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "state": "lapsed",
+        "code": "claim-ended"
+      }
+    },
+    {
+      "name": "Codex under Allow still waits for the owner",
+      "pass": true,
+      "detail": {
+        "trust": "routing"
+      }
+    },
+    {
+      "name": "a request whose session has since closed can't be approved, and the holder keeps the task",
+      "pass": true,
+      "detail": {
+        "codexExit": 0,
+        "claude": {
+          "ok": true,
+          "state": "active"
+        },
+        "approval": 200,
+        "request": {
+          "state": "stale",
+          "reason": "session-ineligible"
+        }
+      }
+    },
+    {
+      "name": "a completion proposal doesn't complete the task",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "task": "open"
+      }
+    },
+    {
+      "name": "the owner's confirmation completes it and closes the claim",
+      "pass": true,
+      "detail": {
+        "task": "done",
+        "claim": "completed"
+      }
+    },
+    {
+      "name": "late writes after completion are refused",
+      "pass": true,
+      "detail": {
+        "note": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "release": {
+          "ok": false,
+          "code": "claim-ended"
+        },
+        "unchanged": true,
+        "state": "completed"
+      }
+    },
+    {
+      "name": "in one unscripted turn, an agent claims and reports on its own",
+      "pass": true,
+      "detail": {
+        "tools": [
+          "claim_task",
+          "report_progress"
+        ]
+      }
+    },
+    {
+      "name": "no two claims on a task ever overlapped in time",
+      "pass": true,
+      "detail": {
+        "overlaps": 0
+      }
+    },
+    {
+      "name": "no Claude Code session reported paid overage",
+      "pass": true,
+      "detail": {}
+    }
+  ],
+  "build": "2.1.346 (Claude Code)",
+  "codexBuild": "codex-cli 0.177.1",
+  "codexAllowance": {
+    "ordinaryUsageAllowed": true,
+    "usedPercent": 2
+  },
+  "sessions": {
+    "A": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "X": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "B": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    }
+  },
+  "oneHolderEver": 0,
+  "events": [
+    {
+      "action": "claim",
+      "outcome": "active",
+      "reason": null,
+      "n": 14
+    },
+    {
+      "action": "claim",
+      "outcome": "refused",
+      "reason": "claimed",
+      "n": 7
+    },
+    {
+      "action": "claim",
+      "outcome": "refused",
+      "reason": "not-in-view",
+      "n": 1
+    },
+    {
+      "action": "claim",
+      "outcome": "refused",
+      "reason": "project-off",
+      "n": 1
+    },
+    {
+      "action": "claim-end",
+      "outcome": "completed",
+      "reason": "owner-confirmed",
+      "n": 1
+    },
+    {
+      "action": "claim-end",
+      "outcome": "lapsed",
+      "reason": "no-progress",
+      "n": 1
+    },
+    {
+      "action": "claim-end",
+      "outcome": "policy-ended",
+      "reason": "left-allow",
+      "n": 6
+    },
+    {
+      "action": "claim-end",
+      "outcome": "policy-ended",
+      "reason": "project-off",
+      "n": 2
+    },
+    {
+      "action": "claim-end",
+      "outcome": "released",
+      "reason": "released",
+      "n": 1
+    },
+    {
+      "action": "claim-end",
+      "outcome": "revoked",
+      "reason": "access-revoked",
+      "n": 1
+    },
+    {
+      "action": "claim-end",
+      "outcome": "revoked",
+      "reason": "owner-revoked",
+      "n": 1
+    },
+    {
+      "action": "claim-request",
+      "outcome": "pending",
+      "reason": null,
+      "n": 4
+    },
+    {
+      "action": "claim-request-close",
+      "outcome": "approved",
+      "reason": "owner-approved",
+      "n": 2
+    },
+    {
+      "action": "claim-request-close",
+      "outcome": "stale",
+      "reason": "claimed",
+      "n": 1
+    },
+    {
+      "action": "claim-request-close",
+      "outcome": "stale",
+      "reason": "session-ineligible",
+      "n": 1
+    },
+    {
+      "action": "policy",
+      "outcome": "allow->allow",
+      "reason": null,
+      "n": 2
+    },
+    {
+      "action": "policy",
+      "outcome": "allow->ask",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "policy",
+      "outcome": "allow->off",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "policy",
+      "outcome": "ask->allow",
+      "reason": null,
+      "n": 2
+    },
+    {
+      "action": "policy",
+      "outcome": "off->allow",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "policy",
+      "outcome": "off->ask",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "proposal-close",
+      "outcome": "confirmed",
+      "reason": "owner-confirmed",
+      "n": 1
+    },
+    {
+      "action": "propose",
+      "outcome": "pending",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "release",
+      "outcome": "refused",
+      "reason": "claim-ended",
+      "n": 7
+    },
+    {
+      "action": "report",
+      "outcome": "in_progress",
+      "reason": null,
+      "n": 2
+    },
+    {
+      "action": "report",
+      "outcome": "note",
+      "reason": null,
+      "n": 2
+    },
+    {
+      "action": "report",
+      "outcome": "refused",
+      "reason": "claim-ended",
+      "n": 8
+    },
+    {
+      "action": "report",
+      "outcome": "refused",
+      "reason": "no-claim",
+      "n": 1
+    }
+  ],
+  "passed": true
+}

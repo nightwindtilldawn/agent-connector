@@ -1,6 +1,6 @@
 # Shared Working State, increment 2: claiming and progress
 
-**Status: direction and all three fail-closed decisions approved by the owner on 11 December 2026. Design revised after independent review. Implemented (`src/working-claims.ts`, migration 18) and revised after Codex's code review; re-review pending; no runtime acceptance yet.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
+**Status: direction and all three fail-closed decisions approved by the owner on 11 December 2026. Design revised after independent review. Implemented (`src/working-claims.ts`, migration 18) approved by Codex at `8fb276d`, accepted at runtime on that revision, and merged on 12 December 2026.** The owner approved authorized task claiming and progress reporting, with Off, Ask and Allow as project-level settings. Claims are atomic, and authorization is rechecked at every write. The limits are configurable defaults, not permanent restrictions. This increment builds on [task records and the planning board](working-state.md).
 
 - **Review.** A fresh Codex reviewer requested changes on 2cb40e6 again on b926dee and on 6211875, about authorization, concurrent claims, conflicting updates and accountability. This version answers each finding.
 - **Owner decisions.** Three rules choose the fail-closed option where the approved direction left a choice open. They are marked **Owner decision** below. The owner confirmed all three on 11 December 2026:
@@ -9,7 +9,7 @@
   - claims established under Allow end when the project leaves Allow.
 
   The owner also required that these rules be enforced transactionally, including against concurrent claims, authorization transitions and late updates from former holders, and that an ended claim never silently reactivates. Rule 15 states how.
-- **Implementation, independent review of the code, and runtime acceptance** are reported separately. The implementation is in `src/working-claims.ts` (decisions), `src/working-claims-tools.ts` (the four tools) and migration 18 (storage); its tests are `test/working-claims.test.ts`. Code review and runtime acceptance are still to come.
+- **Implementation, independent review of the code, and runtime acceptance** are reported separately. The implementation is in `src/working-claims.ts` (decisions), `src/working-claims-tools.ts` (the four tools) and migration 18 (storage); its tests are `test/working-claims.test.ts`. Codex approved `8fb276d`. [Runtime acceptance](../experiments/claiming-acceptance/README.md) ran on the same revision, with real Claude Code and Codex sessions and generated data.
 
 ## What it adds
 
