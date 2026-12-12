@@ -1,7 +1,7 @@
 # Owner authorization of operations
 
 **Status:** the engine, routes and board are built (`src/operations.ts`, `src/operation-registry.ts`, migration 19).
-Independent review of the code is pending, and no runner uses it yet. The owner approved the direction on 12 December
+Codex, the independent reviewer, approved the code at `d5ec5da`. No runner uses it yet. The owner approved the direction on 12 December
 2026: the planning board is where the owner authorizes an operation, and the engine's ledger holds the record and
 enforces it.
 

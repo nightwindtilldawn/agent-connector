@@ -13,6 +13,28 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **R1 measurement components, not yet run.** The pure parts of the R1 runner, in `experiments/delivery-experiment/`:
+  - the delivery-outcome classifier, which classifies a receiver from content-free delivery records alone;
+  - the citation masker, with seeded shuffling. It parses each answer as Markdown to tell prose from code and links,
+    using three packages added as development dependencies only;
+  - task records with the missing-data, fault and rerun-once rules;
+  - targets T1 to T5 and the declared outcome rules, with the thresholds fixed from the frozen text;
+  - the T5 probe manifest, including the grant-expiry probe's isolation evidence and the per-harness snapshot decision;
+  - the receiver inventory, taken from the runner's own registries, that a snapshot decision's evidence must cover;
+  - one complete, sealed preflight, and an owner execution-authorization gate. The gate reserves each use atomically,
+    and consumes each task or probe run once, inside the authorization's window. The production gate takes its
+    locations and clock from fixed sources. Only it can make a production gate, and it refuses everything. The owner's
+    approval on the planning board will take its place.
+
+  Nothing here launches a session. The runner that would isn't included, and isn't independently approved. These
+  parts are independently reviewed.
+  [R1 measurement](experiments/delivery-experiment/README.md)
+
+- Experiment R1's protocol, version 3, was approved by the owner and frozen on 11 December 2026. It adds a grant-expiry
+  probe beside revocation. It lets the snapshot probes be marked not applicable only on recorded evidence that the
+  surface is absent. Version 2 and every threshold and outcome rule are unchanged.
+  [Protocol, version 3](docs/delivery-experiment-protocol-v3.md)
+
 - **Operations only the owner can start.** A program can ask the engine to authorize an operation, and the request waits
   on the planning board. The engine decides what can be asked, shows it in its own words, and keeps every request and
   step in the ledger. An approval covers exactly what was shown, ends by itself, can be revoked, and lets each step run

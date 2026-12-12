@@ -51,6 +51,9 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "electron": "45.5.0",
+    "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-gfm": "3.1.0",
+    "micromark-extension-gfm": "3.0.0",
     "selfsigned": "5.5.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
