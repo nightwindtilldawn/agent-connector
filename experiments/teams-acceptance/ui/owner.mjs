@@ -1,4 +1,6 @@
-// An owner request to the preview engine: node owner.mjs <path> [json body]
+// Owner requests to the preview engine. One command: node owner.mjs stale-save
+// It saves a newer version of the storefront guidelines, for checking an editor that holds unsaved text.
+// owner() is also exported for use from another script.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";

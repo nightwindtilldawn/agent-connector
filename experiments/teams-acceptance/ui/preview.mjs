@@ -3,7 +3,7 @@
 // A private engine on ports 4391/4392 with its own data folder, three generated repositories, and three Claude Code
 // processes that are sent one one-word prompt each (so the workbench lists them by name) and then sit idle. Tasks,
 // settings, guidelines and the roles of those sessions go through the owner's own routes. What an agent would have
-// written (claims, notes, reports, proposals) is written by seed.ts through the engine's own modules while the engine
+// written (claims, notes, reports, proposals) is written by seed.mjs through the engine's own modules while the engine
 // is stopped: no agent wrote it. Stays alive until <scratch>/stop exists, then stops only what it started.
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -15,7 +15,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repo = resolve(process.argv[2]);
 const scratch = resolve(process.argv[3]);
-// --dry: no Claude Code process and no role is given; the seeding is tried with made-up session ids, then everything stops.
+// --dry: no Claude Code process is started and no role is given to one. The engine still starts, the tasks are
+// imported, and seed.mjs runs on the generated ledger with made-up session ids (the made-up Codex key's role
+// included); then everything stops before the engine would be started again.
 const dry = process.argv.includes("--dry");
 const here = fileURLToPath(new URL(".", import.meta.url));
 const git = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
