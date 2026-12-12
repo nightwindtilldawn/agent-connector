@@ -13,8 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- **Task claiming and progress for agents** (Shared Working State, increment 2; implemented and revised after
-  independent review, re-review pending, no runtime acceptance yet). Agents get `list_tasks`, `claim_task`, `report_progress` and
+- **Task claiming and progress for agents** (Shared Working State, increment 2; independently reviewed, and
+  [accepted at runtime](experiments/claiming-acceptance/README.md) with real Claude Code and Codex sessions). Agents get `list_tasks`, `claim_task`, `report_progress` and
   `release_task` for tasks in their own project, under a per-project Off (default), Ask or Allow setting the owner
   chooses on the planning board, where the owner also approves requests, revokes claims and confirms completion.
   The owner's three decisions are enforced in the decision's own transaction: turning a project Off ends its live

@@ -134,10 +134,12 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 | Claude Code 2.1.346 qualification ([#124](https://github.com/nightwindtilldawn/agent-connector/pull/124)) | Merged (`b2f9fda`) | Codex approved `4f9b0ae` | — |
 | Delivery acceptance check and its evidence ([#125](https://github.com/nightwindtilldawn/agent-connector/pull/125)) | Merged (`3522771`): genuine runs on generated data, Codex on included usage only | Codex approved `2922620` | It is the runtime evidence above |
 | R1 protocol v3 ([#123](https://github.com/nightwindtilldawn/agent-connector/pull/123)) | Frozen (`428bf6d`); v2 kept unchanged | Codex approved `56f1416` | — |
-| R1 runner and measurement ([#126](https://github.com/nightwindtilldawn/agent-connector/pull/126)) | Components built; no live execution path | Codex requested changes; fixes in progress | — |
-| Claiming and progress (design [#117](https://github.com/nightwindtilldawn/agent-connector/pull/117), implementation [#127](https://github.com/nightwindtilldawn/agent-connector/pull/127), migration 18) | Built | Codex requested changes; fixes made, re-review pending | None yet |
+| R1 measurement components ([#126](https://github.com/nightwindtilldawn/agent-connector/pull/126)) | Built | Codex approved `a333e96` | — |
+| Owner authorization of operations, on the planning board ([#128](https://github.com/nightwindtilldawn/agent-connector/pull/128), migration 19) | Built | Codex approved `d5ec5da` | None yet |
+| R1 runner: execution, billing checks, rehearsal and scoring | Built, not merged | In review | None yet |
+| Claiming and progress (design [#117](https://github.com/nightwindtilldawn/agent-connector/pull/117), implementation [#127](https://github.com/nightwindtilldawn/agent-connector/pull/127), migration 18) | Merged (`cfcbe19`) | Codex approved `8fb276d` | Accepted with Claude Code 2.1.346 and Codex 0.177.1 at `8fb276d` ([evidence](../experiments/claiming-acceptance/README.md)) |
 
-R1 itself hasn't run. It waits for the runner, measurement, safety controls and execution authorization to be independently reviewed, and for the owner's authorization.
+R1 itself hasn't run. It waits for the rest of the table, a genuine rehearsal on both harnesses, and the owner's approval of the final execution manifest. [#118](https://github.com/nightwindtilldawn/agent-connector/pull/118) and [#119](https://github.com/nightwindtilldawn/agent-connector/pull/119) are separate and don't hold it up. Stage 8B, Stage 8C and model-assisted retrieval stay deferred until R1's evidence.
 
 **Frozen acceptance pilot, 10 December.** The owner chose to run it through Agent Connector and approved autonomous implementation, review, rehearsal, execution and reporting. That approval comes with fixed terms:
 - the cases, questions, scoring criteria and thresholds stay unchanged;
