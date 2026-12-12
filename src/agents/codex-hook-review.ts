@@ -16,15 +16,25 @@ export type HookTrust = "trusted" | "untrusted" | "modified" | "unknown";
 /**
  * The codex program: on PATH, else the Codex app's own copy. The app's folder
  * under WindowsApps can be opened but not listed, so Windows is asked where
- * the package is installed. Found once per run.
+ * the package is installed. Asked once, and again when the copy it found is
+ * gone: an update of the Codex app moves it to a new folder and removes the
+ * old one, and a path kept past that fails every start.
  */
 let appCodex: string | null | undefined;
-export function codexExecutable(): string | null {
-  const onPath = findExecutable("codex");
+export function codexExecutable(onPath: string | null = findExecutable("codex"), installFolder: () => string = codexAppFolder): string | null {
   if (onPath) return onPath;
   if (process.platform !== "win32") return null;
-  if (appCodex !== undefined) return appCodex;
+  if (appCodex === null || (appCodex && existsSync(appCodex))) return appCodex;
   appCodex = null;
+  const folder = installFolder();
+  if (folder) {
+    const exe = join(folder, "app", "resources", "codex.exe");
+    if (existsSync(exe)) appCodex = exe;
+  }
+  return appCodex;
+}
+
+function codexAppFolder(): string {
   const run = spawnSync(
     "powershell.exe",
     [
@@ -35,12 +45,7 @@ export function codexExecutable(): string | null {
     ],
     { encoding: "utf8", windowsHide: true, timeout: 15_000 },
   );
-  const folder = run.status === 0 ? run.stdout.trim() : "";
-  if (folder) {
-    const exe = join(folder, "app", "resources", "codex.exe");
-    if (existsSync(exe)) appCodex = exe;
-  }
-  return appCodex;
+  return run.status === 0 ? run.stdout.trim() : "";
 }
 
 /** The trust status of hooks whose command passes `ours`, from Codex's app-server. */

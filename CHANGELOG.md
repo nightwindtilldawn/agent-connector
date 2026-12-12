@@ -150,6 +150,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Messages to Codex stopped arriving after the Codex app updated itself, until the engine was restarted. The engine
+  found Codex's program once per run, and the update removes the folder it was in, so every later handoff failed at
+  once and was journaled as "uncertain: Codex didn't answer". Replies Codex collected with `get_replies` were not
+  affected. The program is now found again when the copy the engine knew is gone.
 - A managed Grok tool approval that waited for the owner longer than the turn's time limit (two minutes) closed the
   session for good. The limit now stops while a card waits and the rest of it resumes with the answer. A card nobody
   answers within ten minutes is withdrawn and Grok is told it was declined, so the session stays usable.
