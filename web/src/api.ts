@@ -1,4 +1,11 @@
-import type { Decision, HeldMessageView as HeldMessage, RequestView as PendingRequest, SessionView as Session, TokenTotals } from "../../src/api-types.ts";
+import type {
+  Decision,
+  DesignationCandidate,
+  HeldMessageView as HeldMessage,
+  RequestView as PendingRequest,
+  SessionView as Session,
+  TokenTotals,
+} from "../../src/api-types.ts";
 import type { Stats } from "./statsModel.ts";
 import type { PlanView } from "../../src/run-plan.ts";
 import { planViewFromEngine } from "./plan-view.ts";
@@ -282,6 +289,12 @@ export const api = {
       session,
       role,
     }),
+  /** The sessions the engine places in a project now and would let the owner designate there. */
+  designationCandidates: (project: string, signal?: AbortSignal) =>
+    get<{ project: string; candidates: DesignationCandidate[] }>(
+      `/api/v1/working-state/designations/candidates?project=${encodeURIComponent(project)}`,
+      signal,
+    ),
   removeDesignation: (designation: string) =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/designations", { action: "remove", designation }),
   /** Operations waiting for the owner's authorization, and the latest decided ones (docs/operation-authorization.md). */

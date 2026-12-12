@@ -123,6 +123,18 @@ const workClaims = new WorkClaims(db, workingState, {
     if (eligible?.ok) return { workspace: eligible.session.workspace };
     return isUnavailable(eligible) ? { unavailable: true } : null;
   },
+  // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
+  // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no
+  // subordinate session is listed. An integration that can't list now offers none; designate checks the one chosen.
+  sessionsListed: async () => {
+    const listed = [];
+    for (const integration of integrations.all()) {
+      try {
+        for (const s of (await integration.sessions?.list?.()) ?? []) if (s.agent === integration.id) listed.push(s);
+      } catch {}
+    }
+    return listed;
+  },
   onChange: () => engine.emit("change"),
 });
 for (const tool of workingStateTools(workClaims)) tools.register(tool);

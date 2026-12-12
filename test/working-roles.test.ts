@@ -17,7 +17,7 @@ import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/princip
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { type AgentCaller, ClaimError, type SessionNow, UNLINKED_RETENTION_MS, WorkClaims } from "../src/working-claims.ts";
+import { type AgentCaller, ClaimError, type ListedSession, type SessionNow, UNLINKED_RETENTION_MS, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { actionTrust, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
@@ -27,13 +27,20 @@ const P = "C:\\work\\project";
 const OTHER = "C:\\work\\other";
 /** This milestone's migration. The number is provisional: this is the one place to change it. */
 const DESIGNATIONS_MIGRATION = 20;
-/** The designated-write check, called the way a write will call it. */
-const grantFor = (claims: WorkClaims, ...args: Parameters<WorkClaims["checkDesignation"]>) => claims.checkDesignation(...args);
+/** The designated-write check, called the way a write will call it: inside a write transaction. It changes nothing. */
+const grantFor = (s: { db: { exec(sql: string): void }; claims: WorkClaims }, ...args: Parameters<WorkClaims["checkDesignation"]>) => {
+  s.db.exec("BEGIN IMMEDIATE");
+  try {
+    return s.claims.checkDesignation(...args);
+  } finally {
+    s.db.exec("ROLLBACK");
+  }
+};
 
 /** What a session's integration reports now: its folder, that it isn't listed, or that it can't be told. */
 type Listing = "gone" | "unknown" | { workspace: string | null };
 
-function setup(options: { sessionNow?: boolean } = {}) {
+function setup(options: { sessionNow?: boolean; sessionsListed?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ac-roles-"));
   const db = openDb(join(dir, "ledger.db"));
   const ws = new WorkingState(db);
@@ -50,10 +57,13 @@ function setup(options: { sessionNow?: boolean } = {}) {
     if (reported === "unknown") return { unavailable: true };
     return reported ?? { workspace: `ws-${p.sessionId}` };
   };
+  /** What the integrations list now, for the owner's picker. */
+  const listed: ListedSession[] = [];
   const claims = new WorkClaims(db, ws, {
     access,
     projectOf: (workspace) => (workspace ? (placement.get(workspace) ?? null) : null),
     sessionNow: options.sessionNow === false ? undefined : sessionNow,
+    sessionsListed: options.sessionsListed === false ? undefined : async () => listed,
     onChange: () => {
       changes++;
     },
@@ -101,6 +111,7 @@ function setup(options: { sessionNow?: boolean } = {}) {
     access,
     placement,
     listing,
+    listed,
     caller,
     designate,
     count,
@@ -357,7 +368,7 @@ test("the owner removes a designation; removing it again records only the attemp
   }
 });
 
-test("a decision that commits while the session is being checked wins: Off, a revocation, a move or the same grant refuse the designation", async () => {
+test("the session's listing is read once, before the transaction: Off, a revocation, a moved project boundary or the same grant decided in between still refuse; a later change in the listing isn't seen", async () => {
   const s = setup();
   try {
     s.claims.setSettings(P, { mode: "ask" });
@@ -372,11 +383,19 @@ test("a decision that commits while the session is being checked wins: Off, a re
     s.access.revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now());
     assert.equal(codeOf(await refused(revoked)), "access-revoked");
     s.access.restore({ kind: "session", agent: "claude", sessionId: "one" });
+    // The folder the integration reported is placed inside the transaction: the project boundary as it is then.
     const moved = s.claims.designate(P, "claude:one", "leader");
     s.placement.set("ws-one", OTHER);
     assert.equal(codeOf(await refused(moved)), "placement");
     s.placement.set("ws-one", P);
     assert.equal(s.count("SELECT count(*) AS n FROM work_designations"), 0);
+    // What the integration says of the session is not read again: a listing that changes after it was read (the
+    // session gone, or reporting another folder) is not seen by this designation. An approval reads its requester the
+    // same way (decideRequest).
+    s.placement.set("ws-late", P);
+    const late = s.claims.designate(P, "claude:late", "reviewer");
+    s.listing.set("late", "gone");
+    assert.equal(s.row((await late).designation).state, "live");
     // Two requests for the same grant: one is made, the other is refused.
     const same = await Promise.all([refused(s.claims.designate(P, "claude:one", "reviewer")), refused(s.claims.designate(P, "claude:one", "reviewer"))]);
     assert.deepEqual(same.map(codeOf), [null, "designated"]);
@@ -386,6 +405,77 @@ test("a decision that commits while the session is being checked wins: Off, a re
     assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE exclusive = 1 AND state = 'live'"), 1);
   } finally {
     s.done();
+  }
+});
+
+test("the sessions offered for a role are the ones the engine places in the project now and hasn't revoked, wherever their folder is", async () => {
+  const s = setup();
+  try {
+    s.claims.setSettings(P, { mode: "ask" });
+    const session = (agent: string, sessionId: string, workspace: string | null, title: string | null = sessionId) => ({ agent, sessionId, workspace, title });
+    // Placement is the engine's, not the folder's spelling: a linked worktree elsewhere on disk is in the project,
+    // and a folder under the project's root that is its own project is not.
+    s.placement.set("C:\\work\\project", P);
+    s.placement.set("D:\\worktrees\\project-feature", P);
+    s.placement.set("C:\\work\\project\\vendor\\nested", OTHER);
+    s.placement.set("C:\\work\\other", OTHER);
+    s.placement.set("C:\\unregistered", null);
+    s.listed.push(
+      session("claude", "root", "C:\\work\\project", "Same title"),
+      session("codex", "tree", "D:\\worktrees\\project-feature", "Same title"),
+      session("claude", "nested", "C:\\work\\project\\vendor\\nested"),
+      session("claude", "far", "C:\\work\\other"),
+      session("claude", "loose", "C:\\unregistered"),
+      session("claude", "homeless", null),
+      session("claude", "untitled", "C:\\work\\project", null),
+      session("claude", "barred", "C:\\work\\project"),
+      session("grok", "any", "C:\\work\\project"),
+      // Listed twice, and a key designate would not take: each is offered once, or not at all.
+      session("claude", "root", "C:\\work\\project", "Same title"),
+      session("claude", "has:colon", "C:\\work\\project"),
+      session("bad agent", "x", "C:\\work\\project"),
+    );
+    s.access.revoke({ kind: "session", agent: "claude", sessionId: "barred" }, null, s.now());
+    s.access.revoke({ kind: "integration", integration: "grok" }, null, s.now());
+    assert.deepEqual(await s.claims.candidates(P), [
+      { session: "claude:root", agent: "claude", title: "Same title" },
+      { session: "codex:tree", agent: "codex", title: "Same title" },
+      { session: "claude:untitled", agent: "claude", title: null },
+    ]);
+    assert.deepEqual(await s.claims.candidates(OTHER), [
+      { session: "claude:nested", agent: "claude", title: "nested" },
+      { session: "claude:far", agent: "claude", title: "far" },
+    ]);
+    assert.deepEqual(await s.claims.candidates("C:\\no-such-project"), []);
+    // Read now, each time: a restored session is offered again, a moved one is offered where it is.
+    s.access.restore({ kind: "session", agent: "claude", sessionId: "barred" });
+    s.placement.set("D:\\worktrees\\project-feature", OTHER);
+    assert.deepEqual(
+      (await s.claims.candidates(P)).map((c) => c.session),
+      ["claude:root", "claude:untitled", "claude:barred"],
+    );
+    // Every one offered is one designate accepts, with the listing as it is; one not offered is refused by it.
+    for (const [id, workspace] of [
+      ["root", "C:\\work\\project"],
+      ["nested", "C:\\work\\project\\vendor\\nested"],
+    ])
+      s.listing.set(id, { workspace });
+    assert.equal(s.row((await s.claims.designate(P, "claude:root", "reviewer")).designation).state, "live");
+    assert.equal(codeOf(await refused(s.claims.designate(P, "claude:nested", "reviewer"))), "placement");
+    // Holding a role doesn't take a session off the list: it can be given another.
+    assert.ok((await s.claims.candidates(P)).some((c) => c.session === "claude:root"));
+    for (const project of ["", " ", null, undefined, 7, "x".repeat(501)]) assert.equal(codeOf(await refused(s.claims.candidates(project))), "invalid");
+    // It only lists: nothing was written by asking.
+    assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE action NOT IN ('policy', 'designate')"), 0);
+  } finally {
+    s.done();
+  }
+  // An engine with no session listing offers none.
+  const bare = setup({ sessionsListed: false });
+  try {
+    assert.deepEqual(await bare.claims.candidates(P), []);
+  } finally {
+    bare.done();
   }
 });
 
@@ -436,7 +526,7 @@ test("storage: ended is final, an id is never reused, a grant's identity never c
             "INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at) VALUES ('bad-actions', ?, 'claude:fresh', 'claude', 'x', 'X', 'role/1', 'offer', 0, 'live', 0)",
           )
           .run(P),
-      /malformed JSON|CHECK constraint failed/,
+      /recorded role|malformed JSON|CHECK constraint failed/,
     );
     // A live designation can't be deleted, directly or by a write that would replace it.
     assert.throws(() => s.db.prepare("DELETE FROM work_designations WHERE id = ?").run(live), /kept while it is live/);
@@ -445,42 +535,185 @@ test("storage: ended is final, an id is never reused, a grant's identity never c
     assert.equal(s.row(reviewer).state, "live");
     assert.deepEqual([s.row(live).state, s.row(ended).state], ["live", "ended"]);
     assert.equal(s.count("SELECT count(*) AS n FROM work_designations"), 3);
+    // An ended designation that nothing refers to can be deleted, as housekeeping does after its retention. Its id
+    // is still never used again: every id a designation had is kept, and that record can't be changed or removed.
+    s.db.prepare("DELETE FROM work_designations WHERE id = ?").run(ended);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE id = ?", ended), 0);
+    for (const verb of ["INSERT", "INSERT OR REPLACE", "INSERT OR IGNORE", "REPLACE"])
+      assert.throws(() => insert(verb, ended, "claude:fresh"), /never reused/, `${verb} after deletion`);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_designation_ids"), 3);
+    assert.throws(() => s.db.prepare("DELETE FROM work_designation_ids WHERE id = ?").run(ended), /once used, is kept/);
+    assert.throws(() => s.db.prepare("UPDATE work_designation_ids SET id = 'freed' WHERE id = ?").run(ended), /once used, is kept/);
+    assert.throws(() => s.db.prepare("UPDATE OR REPLACE work_designation_ids SET id = ? WHERE id = ?").run(live, ended), /once used, is kept/);
+    for (const verb of ["INSERT", "INSERT OR REPLACE", "REPLACE"])
+      assert.throws(() => s.db.prepare(`${verb} INTO work_designation_ids(id) VALUES (?)`).run(ended), /never reused/, verb);
+    // An id reserved before any designation used it can't be used by one either.
+    s.db.prepare("INSERT INTO work_designation_ids(id) VALUES ('reserved')").run();
+    assert.throws(() => insert("INSERT", "reserved", "claude:fresh"), /never reused/);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_designations"), 2);
   } finally {
     s.done();
   }
 });
 
-test("storage: a session holds a role once per project, and one exclusive designation per project and role, by the stored flag, even if the code is bypassed", async () => {
+/** A designation written past every check in the code, as another connection might write it. */
+const rawDesignation = (
+  s: ReturnType<typeof setup>,
+  d: { id: string; session: string; role: string; label: string; schema?: string; actions: string; exclusive: number; project?: string },
+) =>
+  s.db
+    .prepare(
+      `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'live', 0)`,
+    )
+    .run(d.id, d.project ?? P, d.session, d.session.slice(0, d.session.indexOf(":")), d.role, d.label, d.schema ?? "role/1", d.actions, d.exclusive);
+const rawRole = (s: ReturnType<typeof setup>, id: string, label: string, actions: string, exclusive: number, schema = "role/1") =>
+  s.db.prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, ?, ?, ?, ?)").run(id, schema, label, actions, exclusive);
+
+test("storage: a designation grants exactly what its recorded role does, so no write makes a second live leader by storing other flags or actions", async () => {
   const s = setup();
   try {
     s.claims.setSettings(P, { mode: "ask" });
-    await s.designate("one", "leader");
-    const raw = (id: string, session: string, role: string, exclusive: number, project = P) =>
-      s.db
-        .prepare(
-          `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
-           VALUES (?, ?, ?, 'claude', ?, ?, 'role/1', '["offer"]', ?, 'live', 0)`,
-        )
-        .run(id, project, session, role, role, exclusive);
-    // A second live leader for the project, written past every check in the code.
-    assert.throws(() => raw("x1", "claude:two", "leader", 1), /UNIQUE constraint failed/);
-    // The same session and role twice.
-    assert.throws(() => raw("x2", "claude:one", "leader", 0), /UNIQUE constraint failed/);
-    // The rule is the stored flag, not the word "leader": a role the registry has never heard of is held to it too,
-    raw("c1", "claude:two", "captain", 1);
-    assert.throws(() => raw("c2", "claude:three", "captain", 1), /UNIQUE constraint failed/);
-    // and the same label without the flag is not.
-    raw("m1", "claude:two", "mate", 0);
-    raw("m2", "claude:three", "mate", 0);
+    s.claims.setSettings(OTHER, { mode: "ask" });
+    // The engine recorded its templates when it started: the catalogue is the registry, to the letter.
+    const catalogue = s.db.prepare("SELECT id, schema, label, actions, exclusive FROM work_roles ORDER BY id").all() as Array<Record<string, unknown>>;
+    assert.deepEqual(
+      catalogue.map((r) => ({ ...r })),
+      roleTemplates()
+        .map((t) => ({ id: t.id, schema: t.schema, label: t.label, actions: JSON.stringify(t.actions), exclusive: t.exclusive ? 1 : 0 }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+    );
+    const first = await s.designate("one", "leader");
+    const leader = { role: "leader", label: "Leader", actions: '["offer"]', exclusive: 1 };
+    // A second live leader, written as the role is recorded: the unique index refuses it.
+    assert.throws(() => rawDesignation(s, { id: "x1", session: "claude:two", ...leader }), /UNIQUE constraint failed/);
+    // The same, with the exclusive flag left off so the index would not see it: refused, because the flag is the
+    // role's, not the writer's.
+    for (const exclusive of [0, "0", 0.0, null])
+      assert.throws(
+        () => rawDesignation(s, { id: "x2", session: "claude:two", ...leader, exclusive: exclusive as number }),
+        /recorded role|NOT NULL/,
+        JSON.stringify(exclusive),
+      );
+    // With other actions, more or fewer, or the same ones written another way.
+    for (const actions of ['["offer","review"]', '["review"]', "[]", '[ "offer" ]', '["offer"] ', '["offer","offer"]'])
+      assert.throws(() => rawDesignation(s, { id: "x3", session: "claude:two", ...leader, actions }), /recorded role/, actions);
+    // Under another label or schema, or a role the catalogue doesn't have, in any spelling.
+    assert.throws(() => rawDesignation(s, { id: "x4", session: "claude:two", ...leader, label: "Reviewer" }), /recorded role/);
+    assert.throws(() => rawDesignation(s, { id: "x5", session: "claude:two", ...leader, schema: "role/2" }), /recorded role/);
+    for (const role of ["Leader", "leader ", "captain", ""])
+      assert.throws(() => rawDesignation(s, { id: "x6", session: "claude:two", ...leader, role, exclusive: 0 }), /recorded role/, role);
+    // A reviewer can't be written with the leader's action either.
+    assert.throws(
+      () => rawDesignation(s, { id: "x7", session: "claude:two", role: "reviewer", label: "Reviewer", actions: '["offer"]', exclusive: 0 }),
+      /recorded role/,
+    );
+    assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE project = ? AND state = 'live'", P), 1);
+    assert.equal(s.row(first).state, "live");
+    // The same session and role twice is refused by its own index.
+    assert.throws(() => rawDesignation(s, { id: "x8", session: "claude:one", ...leader }), /UNIQUE constraint failed/);
+    // The rules read the recorded flag, never a role's name: a role the registry has never heard of is held to
+    // one live holder per project if it is recorded exclusive,
+    rawRole(s, "captain", "Captain", '["offer"]', 1);
+    rawRole(s, "mate", "Mate", '["offer"]', 0);
+    const captain = { role: "captain", label: "Captain", actions: '["offer"]', exclusive: 1 };
+    const mate = { role: "mate", label: "Mate", actions: '["offer"]', exclusive: 0 };
+    rawDesignation(s, { id: "c1", session: "claude:two", ...captain });
+    assert.throws(() => rawDesignation(s, { id: "c2", session: "claude:three", ...captain }), /UNIQUE constraint failed/);
+    assert.throws(() => rawDesignation(s, { id: "c2", session: "claude:three", ...captain, exclusive: 0 }), /recorded role/);
+    // and one recorded without the flag is not.
+    rawDesignation(s, { id: "m1", session: "claude:two", ...mate });
+    rawDesignation(s, { id: "m2", session: "claude:three", ...mate });
     // Another project has its own.
-    raw("c3", "claude:three", "captain", 1, OTHER);
+    rawDesignation(s, { id: "c3", session: "claude:three", ...captain, project: OTHER });
     // Once the holder's designation has ended, the role is free again.
     s.db.prepare("UPDATE work_designations SET state = 'ended', reason = 'removed', ended_at = 1 WHERE id = 'c1'").run();
-    raw("c4", "claude:three", "captain", 1);
+    rawDesignation(s, { id: "c4", session: "claude:three", ...captain });
     assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE role = 'captain' AND project = ? AND state = 'live'", P), 1);
   } finally {
     s.done();
   }
+});
+
+test("storage: a recorded role never changes or goes, and its actions are non-empty strings", () => {
+  const s = setup();
+  try {
+    const before = JSON.stringify(s.db.prepare("SELECT * FROM work_roles ORDER BY id").all());
+    // No write redefines a recorded role, so none can take the exclusive flag off it and then write a second holder.
+    for (const change of ["exclusive = 0", `actions = '["offer","review"]'`, "label = 'Lead'", "schema = 'role/2'", "id = 'chief'", "exclusive = exclusive"]) {
+      assert.throws(() => s.db.prepare(`UPDATE work_roles SET ${change} WHERE id = 'leader'`).run(), /recorded role never changes/, change);
+      assert.throws(() => s.db.prepare(`UPDATE OR REPLACE work_roles SET ${change} WHERE id = 'leader'`).run(), /recorded role never changes/, change);
+    }
+    assert.throws(() => s.db.prepare("DELETE FROM work_roles WHERE id = 'leader'").run(), /recorded role is kept/);
+    assert.throws(() => s.db.prepare("DELETE FROM work_roles").run(), /recorded role is kept/);
+    for (const verb of ["INSERT", "INSERT OR REPLACE", "INSERT OR IGNORE", "REPLACE"])
+      assert.throws(
+        () => s.db.prepare(`${verb} INTO work_roles(id, schema, label, actions, exclusive) VALUES ('leader', 'role/1', 'Leader', '["offer"]', 0)`).run(),
+        /recorded role never changes/,
+        verb,
+      );
+    // What a role grants is a list of non-empty strings; the flag is 0 or 1; the id is a name.
+    for (const actions of ['["offer",7]', '[""]', '["offer",null]', '[["offer"]]', '[{"action":"offer"}]', '"offer"', '{"0":"offer"}', "offer", "7"])
+      assert.throws(() => rawRole(s, "odd", "Odd", actions, 0), /non-empty strings|malformed JSON|CHECK constraint failed/, actions);
+    assert.throws(() => rawRole(s, "odd", "Odd", '["offer"]', 2), /CHECK constraint failed/);
+    assert.throws(() => rawRole(s, "", "Odd", '["offer"]', 0), /CHECK constraint failed/);
+    assert.equal(JSON.stringify(s.db.prepare("SELECT * FROM work_roles ORDER BY id").all()), before);
+    // A role that grants nothing is a role; it is still recorded once.
+    rawRole(s, "observer", "Observer", "[]", 0);
+    assert.throws(() => rawRole(s, "observer", "Observer", '["review"]', 0), /recorded role never changes/);
+  } finally {
+    s.done();
+  }
+});
+
+test("the engine records its role templates in the ledger when it starts, and doesn't start on a ledger that records one of them differently", () => {
+  const template = roleTemplate("leader")!;
+  const recorded: { schema: string; label: string; actions: string; exclusive: number } = {
+    schema: template.schema,
+    label: template.label,
+    actions: JSON.stringify(template.actions),
+    exclusive: template.exclusive ? 1 : 0,
+  };
+  const start = (role: Partial<typeof recorded> | null) => {
+    const dir = mkdtempSync(join(tmpdir(), "ac-roles-catalogue-"));
+    const db = openDb(join(dir, "ledger.db"));
+    try {
+      // The migration names no role: until an engine starts on it, the catalogue is empty.
+      assert.equal((db.prepare("SELECT count(*) AS n FROM work_roles").get() as { n: number }).n, 0);
+      if (role) {
+        const r = { ...recorded, ...role };
+        db.prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, ?, ?, ?, ?)").run(
+          template.id,
+          r.schema,
+          r.label,
+          r.actions,
+          r.exclusive,
+        );
+      }
+      db.prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES ('retired', 'role/1', 'Retired', '[\"offer\"]', 1)").run();
+      const engine = () => new WorkClaims(db, new WorkingState(db), { access: new AgentAccess(db), projectOf: () => null });
+      engine();
+      // Starting again on the same ledger records nothing twice, and a role the registry no longer has stays recorded.
+      engine();
+      return (db.prepare("SELECT id FROM work_roles ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const all = [...roleTemplates().map((t) => t.id), "retired"].sort();
+  assert.deepEqual(start(null), all);
+  // The ledger already records the role exactly as the template has it: nothing to do.
+  assert.deepEqual(start({}), all);
+  // It records the same id with another meaning: a changed role needs a new id, and this engine won't decide by it.
+  for (const changed of [
+    { exclusive: template.exclusive ? 0 : 1 },
+    { actions: '["offer","review"]' },
+    { actions: "[]" },
+    { label: "Lead" },
+    { schema: "role/2" },
+  ])
+    assert.throws(() => start(changed), /records the role "leader" differently.*needs a new id/, JSON.stringify(changed));
 });
 
 // ---- what ends a designation ----
@@ -514,7 +747,7 @@ test("revoking the session or its integration ends the designation in the revoca
     s.access.restore({ kind: "session", agent: "claude", sessionId: "one" });
     assert.equal(s.row(one).state, "ended");
     assert.deepEqual(s.claims.view(s.caller("one")).designations, []);
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, s.caller("one"), P, one, "offer"))), "no-designation");
+    assert.equal(codeOf(refusal(() => grantFor(s, s.caller("one"), P, one, "offer"))), "no-designation");
     const fresh = await s.designate("one", "leader");
     assert.notEqual(fresh, one);
     // A revocation recorded another way, by a raw write as another connection might make it: the integration's
@@ -529,6 +762,37 @@ test("revoking the session or its integration ends the designation in the revoca
     );
     assert.equal(s.row(codex).state, "live");
     assert.equal(s.count("SELECT count(*) AS n FROM work_events") - before.events, s.count("SELECT count(*) AS n FROM audit_log") - before.audit);
+    // A revocation can't be moved onto another subject, which would revoke that subject with nothing ended: the
+    // revocation of claude can't become codex's. It is recorded as its own, and that ends codex's designation.
+    for (const verb of ["UPDATE", "UPDATE OR REPLACE", "UPDATE OR IGNORE"])
+      assert.throws(
+        () => s.db.prepare(`${verb} agent_access_revocations SET subject = 'integration:codex' WHERE subject = 'integration:claude'`).run(),
+        /subject never changes/,
+        verb,
+      );
+    assert.throws(() => s.db.prepare("UPDATE agent_access_revocations SET subject = subject, revoked_at = 5").run(), /subject never changes/);
+    assert.equal(s.row(codex).state, "live");
+    assert.equal(s.access.check(s.caller("x", { agent: "codex" }).principal, "codex").ok, true);
+    // Its other fields can change; that revokes nobody new.
+    s.db.prepare("UPDATE agent_access_revocations SET reason = 'noted' WHERE subject = 'integration:claude'").run();
+    s.db.prepare("INSERT INTO agent_access_revocations (subject, revoked_at, reason) VALUES ('session:codex:x', 88, NULL)").run();
+    assert.deepEqual([s.row(codex).state, s.row(codex).reason, s.row(codex).ended_at], ["ended", "revoked", 88]);
+    // While a session or its integration is revoked, no write gives it a designation.
+    const reviewer = { role: "reviewer", label: "Reviewer", actions: '["review"]', exclusive: 0 };
+    for (const session of ["codex:x", "claude:two", "claude:never-seen"])
+      assert.throws(() => rawDesignation(s, { id: `r-${session}`, session, ...reviewer }), /whose access isn't revoked/, session);
+    assert.throws(
+      () =>
+        s.db
+          .prepare(
+            `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
+             VALUES ('r-mixed', ?, 'other:y', 'claude', 'reviewer', 'Reviewer', 'role/1', '["review"]', 0, 'live', 0)`,
+          )
+          .run(P),
+      /whose access isn't revoked/,
+    );
+    rawDesignation(s, { id: "r-ok", session: "other:y", ...reviewer });
+    assert.equal(s.row("r-ok").state, "live");
   } finally {
     s.done();
   }
@@ -563,6 +827,93 @@ test("turning a project Off ends its live designations in the setting's own tran
     assert.deepEqual([s.row(leader).state, s.row(reviewer).state], ["ended", "ended"]);
     assert.deepEqual(s.claims.view(s.caller("one")).designations, []);
     assert.notEqual(await s.designate("one", "leader"), leader);
+    // The owner's path ended them itself, once each: storage's own trigger found nothing left to end.
+    for (const id of [leader, reviewer]) assert.deepEqual(s.events(id), ["designate/live//owner", "designation-end/ended/project-off/owner"]);
+    // The decision's event comes before the ends that link to it.
+    const order = s.db.prepare("SELECT action FROM work_events WHERE decision = ? ORDER BY seq").all(decision) as Array<{ action: string }>;
+    assert.deepEqual(
+      order.map((e) => e.action),
+      ["policy", "designation-end", "designation-end"],
+    );
+  } finally {
+    s.done();
+  }
+});
+
+test("storage: a project's setting that becomes Off by any write ends its live designations in that statement, and nothing turns them back on", async () => {
+  const s = setup();
+  try {
+    s.claims.setSettings(P, { mode: "allow" });
+    s.claims.setSettings(OTHER, { mode: "ask" });
+    const leader = await s.designate("one", "leader");
+    const reviewer = await s.designate("two", "reviewer");
+    s.placement.set("ws-far", OTHER);
+    const elsewhere = await s.designate("far", "reviewer", OTHER);
+    const one = () => s.caller("one");
+    const before = { events: s.count("SELECT count(*) AS n FROM work_events"), audit: s.count("SELECT count(*) AS n FROM audit_log") };
+    // A write that changes other things, or sets a mode that isn't Off, ends nothing.
+    s.db.prepare("UPDATE work_project_settings SET mode = 'ask', limits = '{}' WHERE project = ?").run(P);
+    assert.deepEqual([s.row(leader).state, s.row(reviewer).state], ["live", "live"]);
+    // The setting can't be taken from under the designations: not deleted, replaced, or moved to another project.
+    assert.throws(() => s.db.prepare("DELETE FROM work_project_settings WHERE project = ?").run(P), /kept while a session is designated/);
+    assert.throws(() => s.db.prepare("DELETE FROM work_project_settings").run(), /kept while a session is designated/);
+    assert.throws(
+      () =>
+        s.db.prepare("INSERT OR REPLACE INTO work_project_settings(project, mode, acceptance, limits, updated_at) VALUES (?, 'off', 'owner', '{}', 5)").run(P),
+      /kept while a session is designated/,
+    );
+    for (const verb of ["UPDATE", "UPDATE OR REPLACE"])
+      assert.throws(() => s.db.prepare(`${verb} work_project_settings SET project = 'C:\\elsewhere' WHERE project = ?`).run(P), /stays with its project/, verb);
+    assert.deepEqual([s.row(leader).state, s.row(reviewer).state], ["live", "live"]);
+    // Off, written straight to the table as another connection might: the designations end in that statement, as the
+    // owner's act, each with its event and audit entry. No policy decision made it, so none is linked.
+    s.tick(4);
+    s.db.prepare("UPDATE work_project_settings SET mode = 'off', updated_at = ? WHERE project = ?").run(s.now(), P);
+    for (const id of [leader, reviewer]) {
+      const d = s.row(id);
+      assert.deepEqual([d.state, d.reason, d.ended_at, d.decision], ["ended", "project-off", s.now(), null]);
+      assert.deepEqual(s.events(id), ["designate/live//owner", "designation-end/ended/project-off/owner"]);
+      const audit = s.db.prepare("SELECT at, actor, outcome, reason FROM audit_log WHERE action = 'work-designation-end' AND subject = ?").all(id);
+      assert.deepEqual(
+        audit.map((a) => ({ ...a })),
+        [{ at: s.now(), actor: '{"kind":"user"}', outcome: "ended", reason: "project-off" }],
+      );
+    }
+    assert.equal(s.count("SELECT count(*) AS n FROM work_events") - before.events, 2);
+    assert.equal(s.count("SELECT count(*) AS n FROM audit_log") - before.audit, 2);
+    assert.equal(s.row(elsewhere).state, "live");
+    // Nothing is usable there, whatever is named, and the session is shown none.
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, leader, "offer"))), "project-off");
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, "no-such-id", "offer"))), "project-off");
+    assert.deepEqual(s.claims.view(one()).designations, []);
+    // While it is Off no write makes a designation there, and none in a project that has no setting at all.
+    const reviewerRole = { role: "reviewer", label: "Reviewer", actions: '["review"]', exclusive: 0 };
+    assert.throws(() => rawDesignation(s, { id: "o1", session: "claude:three", ...reviewerRole }), /where agents aren't Off/);
+    assert.throws(() => rawDesignation(s, { id: "o2", session: "claude:three", ...reviewerRole, project: "C:\\never-set" }), /where agents aren't Off/);
+    // Turned on again, by the same kind of write or by the owner: nothing revives. Ended is final.
+    s.db.prepare("UPDATE work_project_settings SET mode = 'allow' WHERE project = ?").run(P);
+    assert.deepEqual([s.row(leader).state, s.row(reviewer).state], ["ended", "ended"]);
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, leader, "offer"))), "no-designation");
+    s.claims.setSettings(P, { mode: "off" });
+    s.claims.setSettings(P, { mode: "allow" });
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, leader, "offer"))), "no-designation");
+    assert.deepEqual(s.claims.view(one()).designations, []);
+    assert.throws(() => s.db.prepare("UPDATE work_designations SET state = 'live', reason = NULL, ended_at = NULL WHERE id = ?").run(leader), /stays ended/);
+    // An end is never before its beginning, even if the write gives the setting an older time.
+    s.tick(10);
+    const later = await s.designate("one", "leader");
+    s.db.prepare("UPDATE work_project_settings SET mode = 'off', updated_at = 1 WHERE project = ?").run(P);
+    assert.deepEqual([s.row(later).state, s.row(later).ended_at], ["ended", s.now()]);
+    // With no setting left to delete from under anything, a setting can go; and a new one written as Off ends what
+    // a connection without recursive triggers let a replacing write leave live.
+    s.db.prepare("DELETE FROM work_project_settings WHERE project = ?").run(P);
+    s.db.exec("PRAGMA recursive_triggers = OFF");
+    s.db
+      .prepare("INSERT OR REPLACE INTO work_project_settings(project, mode, acceptance, limits, updated_at) VALUES (?, 'off', 'owner', '{}', ?)")
+      .run(OTHER, s.now());
+    s.db.exec("PRAGMA recursive_triggers = ON");
+    assert.deepEqual([s.row(elsewhere).state, s.row(elsewhere).reason], ["ended", "project-off"]);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE state = 'live'"), 0);
   } finally {
     s.done();
   }
@@ -586,17 +937,17 @@ test("a designation never transfers: another session of the same agent in the sa
       const sibling = () => s.caller(other, { workspace: "ws-one" });
       assert.deepEqual(s.claims.view(sibling()).designations, [], other);
       assert.deepEqual(
-        refusal(() => grantFor(s.claims, sibling(), P, id, "offer")),
-        refusal(() => grantFor(s.claims, sibling(), P, "no-such-id", "offer")),
+        refusal(() => grantFor(s, sibling(), P, id, "offer")),
+        refusal(() => grantFor(s, sibling(), P, "no-such-id", "offer")),
       );
-      assert.equal(codeOf(refusal(() => grantFor(s.claims, sibling(), P, id, "offer"))), "no-designation");
+      assert.equal(codeOf(refusal(() => grantFor(s, sibling(), P, id, "offer"))), "no-designation");
     }
     // The same session id under another agent is another session too.
     assert.deepEqual(s.claims.view(s.caller("one", { agent: "codex" })).designations, []);
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, s.caller("one", { agent: "codex" }), P, id, "offer"))), "no-designation");
+    assert.equal(codeOf(refusal(() => grantFor(s, s.caller("one", { agent: "codex" }), P, id, "offer"))), "no-designation");
     // Nothing was copied, and the holder still has its own.
     assert.equal(s.count("SELECT count(*) AS n FROM work_designations"), 1);
-    assert.equal(grantFor(s.claims, s.caller("one"), P, id, "offer").id, id);
+    assert.equal(grantFor(s, s.caller("one"), P, id, "offer").id, id);
   } finally {
     s.done();
   }
@@ -639,7 +990,7 @@ test("list_tasks shows the caller only its own designations, only in the project
     s.claims.setSettings(OTHER, { mode: "ask" });
     s.placement.set("ws-one", OTHER);
     assert.deepEqual([s.claims.view(s.caller("one")).project, s.claims.view(s.caller("one")).designations], [OTHER, []]);
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, s.caller("one"), OTHER, leader, "offer"))), "no-designation");
+    assert.equal(codeOf(refusal(() => grantFor(s, s.caller("one"), OTHER, leader, "offer"))), "no-designation");
     s.placement.set("ws-one", null);
     assert.deepEqual(s.claims.view(s.caller("one")).designations, []);
     assert.equal(s.row(leader).state, "live");
@@ -716,27 +1067,27 @@ test("checkDesignation: the call names its designation, and a stale, unknown, en
     const elsewhere = await s.designate("far", "reviewer", OTHER);
     const one = () => s.caller("one");
     // The engine never looks up "the caller's current designation": the stale id is refused though a newer one is live.
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, one(), P, stale, "offer"))), "no-designation");
-    assert.deepEqual(grantFor(s.claims, one(), P, current, "offer"), { id: current, project: P, session: "claude:one", actions: ["offer"] });
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, stale, "offer"))), "no-designation");
+    assert.deepEqual(grantFor(s, one(), P, current, "offer"), { id: current, project: P, session: "claude:one", actions: ["offer"] });
     // Unknown, ended, another session's, another project's, and no id at all: the same answer, to the letter.
     const answers = [
-      refusal(() => grantFor(s.claims, one(), P, "no-such-id", "offer")),
-      refusal(() => grantFor(s.claims, one(), P, stale, "offer")),
-      refusal(() => grantFor(s.claims, one(), P, theirs, "review")),
-      refusal(() => grantFor(s.claims, one(), P, elsewhere, "review")),
-      refusal(() => grantFor(s.claims, one(), P, undefined, "offer")),
-      refusal(() => grantFor(s.claims, one(), P, { id: current }, "offer")),
+      refusal(() => grantFor(s, one(), P, "no-such-id", "offer")),
+      refusal(() => grantFor(s, one(), P, stale, "offer")),
+      refusal(() => grantFor(s, one(), P, theirs, "review")),
+      refusal(() => grantFor(s, one(), P, elsewhere, "review")),
+      refusal(() => grantFor(s, one(), P, undefined, "offer")),
+      refusal(() => grantFor(s, one(), P, { id: current }, "offer")),
       // Its own live designation, named from a project it isn't placed in, or from none.
-      refusal(() => grantFor(s.claims, one(), OTHER, current, "offer")),
-      refusal(() => grantFor(s.claims, one(), null, current, "offer")),
+      refusal(() => grantFor(s, one(), OTHER, current, "offer")),
+      refusal(() => grantFor(s, one(), null, current, "offer")),
       // The session the other project's designation belongs to, calling from this project.
-      refusal(() => grantFor(s.claims, s.caller("far"), P, elsewhere, "review")),
+      refusal(() => grantFor(s, s.caller("far"), P, elsewhere, "review")),
     ];
     assert.equal(answers[0]?.code, "no-designation");
     for (const answer of answers) assert.deepEqual(answer, answers[0]);
     // A revoked caller is refused as it is for a claim, before anything about a designation is read.
     s.access.revoke({ kind: "session", agent: "claude", sessionId: "three" }, null, s.now());
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, s.caller("three"), P, current, "offer"))), "access-revoked");
+    assert.equal(codeOf(refusal(() => grantFor(s, s.caller("three"), P, current, "offer"))), "access-revoked");
     // The check reads; it changes nothing.
     assert.equal(s.row(current).seen_at, null);
   } finally {
@@ -753,50 +1104,117 @@ test("checkDesignation: only a stored action, at the trust it needs at this call
     const reviewer = await s.designate("one", "reviewer");
     const one = (trust: TrustLevel = "corroborated") => s.caller("one", { trust });
     // A wrong action, or one the engine doesn't define, isn't granted.
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, one(), P, leader, "review"))), "not-granted");
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, one(), P, reviewer, "offer"))), "not-granted");
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, one(), P, leader, "approve"))), "not-granted");
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, leader, "review"))), "not-granted");
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, reviewer, "offer"))), "not-granted");
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, leader, "approve"))), "not-granted");
     // Identity is the trust of this call: routing is refused for offer, with the level needed and the level seen,
-    const identity = refusal(() => grantFor(s.claims, one("routing"), P, leader, "offer"));
+    const identity = refusal(() => grantFor(s, one("routing"), P, leader, "offer"));
     assert.deepEqual(identity, { code: "identity", message: "This action needs corroborated identity; this session has routing." });
     // and is enough for review. A stronger identity than needed is enough too.
-    assert.equal(grantFor(s.claims, one("routing"), P, reviewer, "review").id, reviewer);
-    assert.equal(grantFor(s.claims, one("verified"), P, leader, "offer").id, leader);
+    assert.equal(grantFor(s, one("routing"), P, reviewer, "review").id, reviewer);
+    assert.equal(grantFor(s, one("verified"), P, leader, "offer").id, leader);
     // What list_tasks said is what the check does.
     const shown = s.claims.view(one("routing")).designations.flatMap((d) => d.actions.map((a) => [d.id, a.action, a.usable]));
     assert.deepEqual(shown, [
       [leader, "offer", false],
       [reviewer, "review", true],
     ]);
-    // The decision reads the stored actions, never the role: a row labelled leader that stores only review grants review.
-    s.db
-      .prepare(
-        `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
-         VALUES ('odd', ?, 'claude:odd', 'claude', 'leader', 'Leader', 'role/1', '["review","retired-action"]', 0, 'live', 0)`,
-      )
-      .run(P);
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, s.caller("odd"), P, "odd", "offer"))), "not-granted");
-    assert.equal(grantFor(s.claims, s.caller("odd"), P, "odd", "review").id, "odd");
+    // The decision reads the actions the designation stored, never a role's name: a role this engine's registry has
+    // never heard of grants what it recorded, at the trust each action needs.
+    rawRole(s, "odd-role", "Odd", '["review","retired-action"]', 0);
+    rawDesignation(s, { id: "odd", session: "claude:odd", role: "odd-role", label: "Odd", actions: '["review","retired-action"]', exclusive: 0 });
+    assert.equal(codeOf(refusal(() => grantFor(s, s.caller("odd"), P, "odd", "offer"))), "not-granted");
+    assert.equal(grantFor(s, s.caller("odd"), P, "odd", "review").id, "odd");
     // A stored action the engine no longer defines can't be used, and list_tasks says so.
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, s.caller("odd"), P, "odd", "retired-action"))), "not-granted");
+    assert.equal(codeOf(refusal(() => grantFor(s, s.caller("odd"), P, "odd", "retired-action"))), "not-granted");
     assert.deepEqual(s.claims.view(s.caller("odd")).designations[0].actions, [
       { action: "review", usable: true },
       { action: "retired-action", usable: false, needs: "That designation doesn't grant this action." },
     ]);
-    // Off: refused whatever is named, even for a designation written live past the setting's own transaction.
-    s.db.prepare("UPDATE work_project_settings SET mode = 'off' WHERE project = ?").run(P);
-    assert.equal(s.row(leader).state, "live");
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, one(), P, leader, "offer"))), "project-off");
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, one(), P, "no-such-id", "offer"))), "project-off");
-    assert.deepEqual(
-      s.claims.view(one()).designations.flatMap((d) => d.actions.map((a) => a.usable)),
-      [false, false],
-    );
-    // Turned Off by the owner, the designations end; turned on again they stay ended.
+    // Turned Off by the owner, the designations end; refused as Off while it is, and as ended once it is on again.
     s.claims.setSettings(P, { mode: "off" });
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, one(), P, leader, "offer"))), "project-off");
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, leader, "offer"))), "project-off");
     s.claims.setSettings(P, { mode: "allow" });
-    assert.equal(codeOf(refusal(() => grantFor(s.claims, one(), P, leader, "offer"))), "no-designation");
+    assert.equal(codeOf(refusal(() => grantFor(s, one(), P, leader, "offer"))), "no-designation");
+  } finally {
+    s.done();
+  }
+});
+
+test("checkDesignation is made inside the write's transaction: called outside one it is a programming error, not a refusal", async () => {
+  const s = setup();
+  try {
+    s.claims.setSettings(P, { mode: "ask" });
+    const id = await s.designate("one", "reviewer");
+    for (const named of [id, "no-such-id"]) {
+      let thrown: unknown;
+      try {
+        s.claims.checkDesignation(s.caller("one"), P, named, "review");
+      } catch (error) {
+        thrown = error;
+      }
+      assert.ok(thrown instanceof Error && !(thrown instanceof ClaimError), named);
+      assert.match((thrown as Error).message, /inside the designated write's transaction/);
+    }
+    // Inside one, the same call passes.
+    assert.equal(grantFor(s, s.caller("one"), P, id, "review").id, id);
+  } finally {
+    s.done();
+  }
+});
+
+test("a stored designation this engine can't read as a grant is never usable: another schema, or actions that aren't strings", async () => {
+  const s = setup();
+  try {
+    s.claims.setSettings(P, { mode: "ask" });
+    // A role recorded under a schema this engine doesn't know, as a later version might record one.
+    rawRole(s, "future", "Future", '["review"]', 0, "role/9");
+    rawDesignation(s, { id: "f1", session: "claude:one", role: "future", label: "Future", schema: "role/9", actions: '["review"]', exclusive: 0 });
+    // Actions that aren't strings can't be recorded at all,
+    assert.throws(() => rawRole(s, "numbers", "Numbers", '[7,"review"]', 0), /non-empty strings/);
+    // so this one is planted with the guard taken away, as a damaged ledger might hold it.
+    s.db.exec("DROP TRIGGER work_roles_actions");
+    rawRole(s, "numbers", "Numbers", '[7,"review"]', 0);
+    rawRole(s, "blank", "Blank", '["review",""]', 0);
+    rawDesignation(s, { id: "n1", session: "claude:one", role: "numbers", label: "Numbers", actions: '[7,"review"]', exclusive: 0 });
+    rawDesignation(s, { id: "b1", session: "claude:one", role: "blank", label: "Blank", actions: '["review",""]', exclusive: 0 });
+    const good = await s.designate("one", "reviewer");
+    const one = () => s.caller("one");
+    // The check answers as it does for a designation that doesn't exist, whatever action is named.
+    const unknown = refusal(() => grantFor(s, one(), P, "no-such-id", "review"));
+    assert.equal(unknown?.code, "no-designation");
+    for (const id of ["f1", "n1", "b1"])
+      for (const action of ["review", "7", ""])
+        assert.deepEqual(
+          refusal(() => grantFor(s, one(), P, id, action)),
+          unknown,
+          `${id} ${action}`,
+        );
+    assert.equal(grantFor(s, one(), P, good, "review").id, good);
+    // list_tasks shows them to their session as they are recorded, with nothing usable, and says what to do.
+    const needs = "This designation can't be used as it is recorded. Ask the owner to designate this session again.";
+    const shown = new Map(s.claims.view(one()).designations.map((d) => [d.id, d.actions]));
+    assert.deepEqual(shown.get("f1"), [{ action: "review", usable: false, needs }]);
+    assert.deepEqual(shown.get("n1"), [
+      { action: "7", usable: false, needs },
+      { action: "review", usable: false, needs },
+    ]);
+    assert.deepEqual(shown.get("b1"), [
+      { action: "review", usable: false, needs },
+      { action: "", usable: false, needs },
+    ]);
+    assert.deepEqual(shown.get(good), [{ action: "review", usable: true }]);
+    // The board shows them unusable too, though the session was just seen at a trust that review needs.
+    const board = new Map(s.claims.board().designations.map((d) => [d.id, d]));
+    assert.equal(board.get("f1")?.lastTrust, "corroborated");
+    assert.deepEqual(board.get("f1")?.actions, [{ action: "review", requires: null, usable: false }]);
+    assert.deepEqual(board.get("n1")?.actions, [
+      { action: "7", requires: null, usable: false },
+      { action: "review", requires: null, usable: false },
+    ]);
+    assert.deepEqual(board.get(good)?.actions, [{ action: "review", requires: "routing", usable: true }]);
+    // The owner can still remove one.
+    assert.deepEqual(s.claims.removeDesignation("f1"), { state: "ended" });
   } finally {
     s.done();
   }
@@ -925,6 +1343,21 @@ test("housekeeping never removes a live designation; an ended one stays while a 
     s.claims.sweep();
     assert.deepEqual([live, unlinked, linked, off, offLinked].map(exists), [true, false, true, false, true]);
     assert.deepEqual([ownEvents(live), ownEvents(unlinked), ownEvents(linked), ownEvents(off), ownEvents(offLinked)], [1, 0, 2, 0, 2]);
+    // The ids housekeeping removed are still used up: no designation is ever made with one again.
+    assert.equal(s.count("SELECT count(*) AS n FROM work_designation_ids WHERE id IN (?, ?)", unlinked, off), 2);
+    for (const id of [unlinked, off])
+      for (const verb of ["INSERT", "INSERT OR REPLACE"])
+        assert.throws(
+          () =>
+            s.db
+              .prepare(
+                `${verb} INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
+                 VALUES (?, ?, 'claude:again', 'claude', 'reviewer', 'Reviewer', 'role/1', '["review"]', 0, 'live', 0)`,
+              )
+              .run(id, P),
+          /never reused/,
+          `${verb} ${id}`,
+        );
     // The policy decision that ended a kept designation is kept with it, and so is that decision's own event.
     assert.equal(decisionKept(), true);
     assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE action = 'policy' AND decision = ?", decision), 1);
@@ -1004,6 +1437,9 @@ test("upgrading a version-19 ledger that has tasks, claims and events keeps them
     assert.ok(eventsAfter.every((e) => e.designation === null));
     assert.equal(JSON.stringify(eventsAfter.map(({ designation: _none, ...rest }) => rest)), before.work_events);
     assert.equal((db.prepare("SELECT count(*) AS n FROM work_designations").get() as { n: number }).n, 0);
+    // The migration names no role and no id: the engine records its templates when it starts on the ledger.
+    assert.equal((db.prepare("SELECT count(*) AS n FROM work_roles").get() as { n: number }).n, 0);
+    assert.equal((db.prepare("SELECT count(*) AS n FROM work_designation_ids").get() as { n: number }).n, 0);
     // The guards of migration 18 still hold on the upgraded tables.
     assert.throws(() => db.prepare("UPDATE work_events SET outcome = 'x'").run(), /append-only/);
     assert.throws(() => db.prepare("UPDATE work_claims SET state = 'active' WHERE id = 'c0'").run(), /stays ended/);
@@ -1024,6 +1460,9 @@ test("upgrading a version-19 ledger that has tasks, claims and events keeps them
       integration: "claude",
       request: "after-1",
     };
+    assert.equal((db.prepare("SELECT count(*) AS n FROM work_roles").get() as { n: number }).n, roleTemplates().length);
+    // The existing project's setting, written before the upgrade, is guarded like any other from now on.
+    assert.throws(() => db.prepare("UPDATE work_project_settings SET project = 'C:\\moved'").run(), /stays with its project/);
     const view = claims.view(one);
     assert.deepEqual(
       view.tasks.map((t) => [t.id, t.column]),
@@ -1038,7 +1477,7 @@ test("upgrading a version-19 ledger that has tasks, claims and events keeps them
     assert.deepEqual([board.tasks[0].claim?.id, board.tasks[0].proposal?.id, board.tasks[2].requests.length, board.designations.length], ["c1", "p1", 1, 0]);
     assert.equal(claims.report({ ...one, request: "after-2" }, { claim: "c1", note: "after the upgrade" }).ok, true);
     const { designation } = await claims.designate(P, "claude:one", "leader");
-    assert.equal(grantFor(claims, one, P, designation, "offer").id, designation);
+    assert.equal(grantFor({ db, claims }, one, P, designation, "offer").id, designation);
     assert.deepEqual(
       claims.view(one).designations.map((d) => d.id),
       [designation],
@@ -1187,6 +1626,34 @@ test("the workbench route: the owner designates and removes through it; a refusa
     assert.deepEqual((await post({ action: "remove", designation: id })).body, { ok: true, result: { state: "ended" } });
     assert.deepEqual((await post({ action: "remove", designation: id })).body, { ok: true, result: { state: "ended", reason: "designation-ended" } });
     assert.equal(s.row(id).reason, "removed");
+    // The sessions the owner could designate in a project, as the engine places them: the owner's to read, by GET.
+    s.listed.push(
+      { agent: "claude", sessionId: "one", workspace: "ws-one", title: "First" },
+      { agent: "claude", sessionId: "far", workspace: "ws-far", title: "Elsewhere" },
+    );
+    s.placement.set("ws-far", OTHER);
+    const candidates = async (query: string, init: RequestInit = wb()) => {
+      const res = await fetch(`${base}/api/v1/working-state/designations/candidates${query}`, init);
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+    assert.deepEqual(await candidates(`?project=${encodeURIComponent(P)}`), {
+      status: 200,
+      body: { project: P, candidates: [{ session: "claude:one", agent: "claude", title: "First" }] },
+    });
+    assert.deepEqual((await candidates(`?project=${encodeURIComponent(OTHER)}`)).body.candidates, [
+      { session: "claude:far", agent: "claude", title: "Elsewhere" },
+    ]);
+    assert.equal((await candidates("")).status, 400);
+    assert.equal((await candidates("?project=")).status, 400);
+    assert.equal((await candidates(`?project=${encodeURIComponent(P)}`, {})).status, 401);
+    // It is a read: a POST there is no route.
+    const posted = await fetch(`${base}/api/v1/working-state/designations/candidates?project=${encodeURIComponent(P)}`, {
+      ...wb(),
+      method: "POST",
+      headers: { ...(wb().headers as Record<string, string>), "content-type": "application/json", origin: base },
+      body: "{}",
+    });
+    assert.equal(posted.status, 404);
   } finally {
     await new Promise((ok) => server.close(ok));
     s.done();

@@ -114,7 +114,10 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
           ))}
         </div>
       )}
-      {board && projects.map((project) => <BoardRoles key={project} project={project} mode={modeOf(project)} board={board} sessions={sessions} act={act} />)}
+      {board &&
+        projects.map((project) => (
+          <BoardRoles key={project} project={project} mode={modeOf(project)} board={board} sessions={sessions} changes={changes} act={act} />
+        ))}
       {board && board.tasks.length === 0 && (
         <p className="muted">
           No tasks yet. Import a <code>tasks/1</code> file to start the board.

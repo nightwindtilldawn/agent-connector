@@ -498,6 +498,16 @@ export function startServer({
               throw error;
             }
           }
+          // The sessions the owner could designate in a project now, by the engine's own placement of each.
+          if (workClaims && path === "/api/v1/working-state/designations/candidates" && method === "GET") {
+            try {
+              const project = url.searchParams.get("project");
+              return json(res, 200, { project, candidates: await workClaims.candidates(project) });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 400, { error: error.message });
+              throw error;
+            }
+          }
           if (workClaims && path === "/api/v1/working-state/events" && method === "GET") {
             const task = url.searchParams.get("task");
             if (!task) return json(res, 400, { error: "Name the task." });

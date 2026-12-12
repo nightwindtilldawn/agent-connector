@@ -2,23 +2,15 @@
 // was last seen, and whether it can act yet. A designation is a grant of fixed working-state actions to that one
 // session; it gives no other access and never passes to another session. Everything shown, role names included, is
 // what the engine stored: this page decides nothing, and the engine checks every designation the owner asks for.
-import { useState } from "react";
-import type { AgentWriteMode, Board, DesignationView } from "../../src/api-types.ts";
+// The sessions offered for a role are the ones the engine itself places in the project now.
+import { useEffect, useState } from "react";
+import type { AgentWriteMode, Board, DesignationCandidate, DesignationView } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
 import { providerName } from "./settingsParts.tsx";
+import { watchQuery } from "./watchQuery.ts";
 
-/** A folder path as text to compare: one separator, no trailing one, case ignored as Windows ignores it. */
-const folder = (path: string) => path.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
-
-/**
- * Whether a session's folder is the project's or inside it, by whole components. Only what the picker offers: the
- * engine places the session itself when the owner designates it, and refuses one that isn't in the project.
- */
-function inProject(session: Session, project: string): boolean {
-  if (!session.cwd) return false;
-  const [cwd, root] = [folder(session.cwd), folder(project)];
-  return cwd === root || cwd.startsWith(root + "\\");
-}
+/** The start of a session's own id, enough to tell two sessions with one title apart. */
+const shortId = (key: string) => key.slice(key.indexOf(":") + 1, key.indexOf(":") + 9);
 
 const sessionName = (key: string, sessions: Map<string, Session>) => {
   const s = sessions.get(key);
@@ -29,12 +21,13 @@ const sessionName = (key: string, sessions: Map<string, Session>) => {
 function cantActNote(d: DesignationView): string | null {
   if (d.state !== "live") return null;
   const role = d.label.toLowerCase();
-  if (d.lastTrust === null) return `Not seen since it was designated, so it isn't known yet whether it can act as ${role}.`;
   const blocked = d.actions.filter((a) => a.usable === false);
-  // An action the engine no longer defines can't be used at any identity level; the rest wait for a stronger one.
+  // An action the engine doesn't define, or a grant it can't read, can't be used at any identity level; the rest
+  // wait for a stronger one.
   const retired = blocked.filter((a) => a.requires === null);
   const waiting = blocked.filter((a) => a.requires !== null);
   const notes = [
+    d.actions.some((a) => a.usable === null) && `Not seen since it was designated, so it isn't known yet whether it can act as ${role}.`,
     waiting.length > 0 &&
       `Can't act as ${role} yet: its identity is at ${d.lastTrust} level (${waiting.map((a) => `${a.action} needs ${a.requires}`).join(", ")}).`,
     retired.length > 0 && `No longer available: ${retired.map((a) => a.action).join(", ")}.`,
@@ -47,26 +40,52 @@ export function BoardRoles({
   mode,
   board,
   sessions,
+  changes,
   act,
 }: {
   project: string;
   mode: AgentWriteMode;
   board: Board;
+  /** The workbench's session list, only to name the sessions that hold a role. */
   sessions: Session[];
+  changes: EventTarget;
   act: (run: () => Promise<unknown>) => void;
 }) {
-  const [session, setSession] = useState("");
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState("");
   const [role, setRole] = useState("");
+  /** The sessions the engine would let the owner designate here now; null until it has answered. */
+  const [candidates, setCandidates] = useState<DesignationCandidate[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const offering = open && mode !== "off";
+  useEffect(() => {
+    if (!offering) return;
+    return watchQuery(
+      changes,
+      (signal) => api.designationCandidates(project, signal),
+      (result) => {
+        setCandidates(result.candidates);
+        setFailed(false);
+      },
+      () => {
+        setCandidates(null);
+        setFailed(true);
+      },
+    );
+  }, [changes, project, offering]);
+  // A session picked earlier that the engine no longer offers is not designated: the choice is dropped.
+  const session = offering && candidates?.some((c) => c.session === picked) ? picked : "";
+  useEffect(() => {
+    if (picked && candidates && !candidates.some((c) => c.session === picked)) setPicked("");
+  }, [picked, candidates]);
   const byKey = new Map(sessions.map((s) => [s.key, s]));
   const mine = board.designations.filter((d) => d.project === project);
   const live = mine.filter((d) => d.state === "live");
   const ended = mine.filter((d) => d.state !== "live");
-  // The sessions in this project's folder. Whether one can hold a role now is the engine's answer when it is asked.
-  const offered = sessions.filter((s) => inProject(s, project));
   const chosenRole = board.roles.find((r) => r.id === role);
   const holder = chosenRole?.exclusive ? live.find((d) => d.role === chosenRole.id && d.session !== session) : undefined;
   return (
-    <details className="board-roles">
+    <details className="board-roles" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
         Roles in <code>{project}</code> <span className="muted">{live.length}</span>
       </summary>
@@ -104,16 +123,24 @@ export function BoardRoles({
             e.preventDefault();
             if (!session || !role) return;
             act(() => api.designate(project, session, role));
-            setSession("");
+            setPicked("");
           }}
         >
           <label>
             Session{" "}
-            <select value={session} onChange={(e) => setSession(e.target.value)}>
-              <option value="">{offered.length ? "Choose a session…" : "No session in this project"}</option>
-              {offered.map((s) => (
-                <option key={s.key} value={s.key}>
-                  {sessionName(s.key, byKey)}
+            <select value={session} onChange={(e) => setPicked(e.target.value)}>
+              <option value="">
+                {failed
+                  ? "Couldn’t load this project’s sessions"
+                  : candidates === null
+                    ? "Loading sessions…"
+                    : candidates.length
+                      ? "Choose a session…"
+                      : "No session in this project now"}
+              </option>
+              {(candidates ?? []).map((c) => (
+                <option key={c.session} value={c.session}>
+                  {`${c.title || "Untitled session"} · ${providerName(c.agent)} · ${shortId(c.session)}`}
                 </option>
               ))}
             </select>

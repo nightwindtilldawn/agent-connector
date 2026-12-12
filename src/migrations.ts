@@ -61,25 +61,40 @@ const WORK_ACCESS_REVOKED = (() => {
 })();
 
 /**
- * Migration 20's revocation trigger (docs/working-state-teams.md §2). However a revocation is recorded, in the
- * revocation's own statement, its subject's live designations end as revoked, as the owner's act, each with the
- * work_events row and audit_log entry the engine would write. A designation matches a revocation as a claim does
- * (WORK_ACCESS_REVOKED): by its session, by its integration, or by the agent its session key names. Restoring access
- * revives nothing: the owner designates again, which is a new id.
+ * Migration 20's triggers that end a subject's live designations inside the statement that takes their footing away
+ * (docs/working-state-teams.md §2), however that statement is made. Each ends them as the owner's act, with the
+ * work_events row and audit_log entry the engine would write. Nothing here revives one: the owner designates again,
+ * which is a new id.
  */
-const WORK_DESIGNATIONS_REVOKED = (() => {
-  const live = `FROM work_designations d WHERE d.state = 'live'
-              AND NEW.subject IN ('session:' || d.session, 'integration:' || d.integration, 'integration:' || substr(d.session, 1, instr(d.session, ':') - 1))`;
-  return `CREATE TRIGGER work_designations_revoked AFTER INSERT ON agent_access_revocations BEGIN
+const WORK_DESIGNATIONS_ENDED_BY = (() => {
+  /** Ends the live designations `which` selects, at `at`, for `reason`. Each takes the prefix of a designation's columns. */
+  const end = (which: (d: string) => string, at: (d: string) => string, reason: string) => `
           INSERT INTO work_events(at, action, outcome, reason, actor, designation)
-            SELECT NEW.revoked_at, 'designation-end', 'ended', 'revoked', '{"kind":"owner"}', d.id
-            ${live};
+            SELECT ${at("d.")}, 'designation-end', 'ended', '${reason}', '{"kind":"owner"}', d.id
+            FROM work_designations d WHERE d.state = 'live' AND ${which("d.")};
           INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
-            SELECT NEW.revoked_at, '{"kind":"user"}', 'work-designation-end', d.id, 'ended', 'revoked'
-            ${live};
-          UPDATE work_designations SET state = 'ended', reason = 'revoked', ended_at = NEW.revoked_at
-            WHERE id IN (SELECT d.id
-            ${live});
+            SELECT ${at("d.")}, '{"kind":"user"}', 'work-designation-end', d.id, 'ended', '${reason}'
+            FROM work_designations d WHERE d.state = 'live' AND ${which("d.")};
+          UPDATE work_designations SET state = 'ended', reason = '${reason}', ended_at = ${at("")}
+            WHERE state = 'live' AND ${which("")};`;
+  // A designation matches a revocation as a claim does (WORK_ACCESS_REVOKED): by its session, by its integration, or
+  // by the agent its session key names.
+  const revoked = (d: string) =>
+    `NEW.subject IN ('session:' || ${d}session, 'integration:' || ${d}integration, 'integration:' || substr(${d}session, 1, instr(${d}session, ':') - 1))`;
+  // The setting's own time, or the designation's if that is later: an end is never before its beginning.
+  const off = end(
+    (d) => `${d}project = NEW.project`,
+    (d) => `max(NEW.updated_at, ${d}created_at)`,
+    "project-off",
+  );
+  return `
+        CREATE TRIGGER work_designations_revoked AFTER INSERT ON agent_access_revocations BEGIN${end(revoked, () => "NEW.revoked_at", "revoked")}
+        END;
+        -- The owner's own path (WorkClaims.setSettings) ends them first, linked to its policy decision; these are for
+        -- every other way a project's setting can come to say Off.
+        CREATE TRIGGER work_designations_project_off AFTER UPDATE ON work_project_settings WHEN NEW.mode = 'off' BEGIN${off}
+        END;
+        CREATE TRIGGER work_designations_project_set_off AFTER INSERT ON work_project_settings WHEN NEW.mode = 'off' BEGIN${off}
         END;`;
 })();
 
@@ -661,20 +676,56 @@ export const MIGRATIONS: Migration[] = [
     description:
       "Shared Working State, increment 3: designations, the owner's grants of working-state actions to a session in a project (src/working-claims.ts, src/working-roles.ts)",
     up(db) {
-      // Designations are kept apart from the owner's task records. Each row is one grant: `role` and `label` are
-      // the template it was made from, as labels; `actions` and `exclusive` are copied from that template when it is
-      // made, and are what the engine decides from, so a later change to a template changes no existing grant.
-      // `integration` is the integration that lists the session: with `session`, what a revocation is matched on.
-      // `seen_at` and `seen_trust` are when the session last called list_tasks in the project, and its trust then.
+      // Designations are kept apart from the owner's task records. Each row is one grant: `role` names the role it was
+      // made from, and `schema`, `label`, `actions` and `exclusive` are copied from that role when it is made; the
+      // engine decides from the copy. `integration` is the integration that lists the session: with `session`, what
+      // a revocation is matched on. `seen_at` and `seen_trust` are when the session last called list_tasks in the
+      // project, and its trust then.
+      //
+      // work_roles is the catalogue of every role a designation was ever made from. A row is written once and never
+      // changes or goes, so what a role's name stands for can't be redefined: a changed role needs a new id. This
+      // migration names no role: the engine records its templates when it starts (WorkClaims, src/working-roles.ts)
+      // and refuses to start if a recorded role differs from its template. A designation is accepted only if it
+      // copies its role's row exactly, so no write can make a designation of a role with other actions, or without
+      // the exclusive flag that role carries. work_designation_ids keeps every id a designation ever had, after the
+      // designation itself is gone.
       //
       // Storage enforces what no code path may skip (docs/working-state-teams.md §2 and §3): a designation is live
-      // when it is made, and its id is never reused; what it grants, and to whom, never changes; ended is final; a
-      // session holds a role at most once per project; at most one live designation per project and role has the
-      // exclusive flag (the flag as stored, not any role's name); a revocation ends its subject's designations however
-      // it is recorded; and a designation is never deleted while it is live or a kept task's event refers to it, nor
-      // its own events while it is kept. A replacing write's implicit deletes meet these guards (recursive_triggers,
-      // src/db.ts), and the table has no rowid to replace a row by.
+      // when it is made, in a project that isn't Off, for a session whose access isn't revoked, and grants exactly
+      // what its role does; its id is never used again, even after it is deleted; what it grants, and to whom, never
+      // changes; ended is final; a session holds a role at most once per project; at most one live designation per
+      // project and role has the exclusive flag; a revocation, or a project's setting becoming Off, ends the live
+      // designations it covers inside its own statement, however it is written; a revocation can't be moved onto
+      // another subject, nor a project's setting onto another project or deleted from under a live designation; and a
+      // designation is never deleted while it is live or a kept task's event refers to it, nor its own events while it
+      // is kept. A replacing write's implicit deletes meet these guards (recursive_triggers, src/db.ts), and these
+      // tables have no rowid to replace a row by. Comparisons that guard are NULL-safe.
       db.exec(`
+        CREATE TABLE work_roles (
+          id TEXT PRIMARY KEY CHECK (typeof(id) = 'text' AND id <> ''),
+          schema TEXT NOT NULL CHECK (typeof(schema) = 'text'),
+          label TEXT NOT NULL CHECK (typeof(label) = 'text'),
+          actions TEXT NOT NULL CHECK (typeof(actions) = 'text' AND json_valid(actions) AND json_type(actions) = 'array'),
+          exclusive INTEGER NOT NULL CHECK (typeof(exclusive) = 'integer' AND exclusive IN (0, 1))
+        ) WITHOUT ROWID;
+        CREATE TRIGGER work_roles_new BEFORE INSERT ON work_roles WHEN EXISTS (SELECT 1 FROM work_roles WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A recorded role never changes: a changed role needs a new id.'); END;
+        CREATE TRIGGER work_roles_actions BEFORE INSERT ON work_roles
+          WHEN EXISTS (SELECT 1 FROM json_each(NEW.actions) WHERE type IS NOT 'text' OR atom IS '')
+          BEGIN SELECT RAISE(ABORT, 'A role''s actions are non-empty strings.'); END;
+        CREATE TRIGGER work_roles_fixed BEFORE UPDATE ON work_roles
+          BEGIN SELECT RAISE(ABORT, 'A recorded role never changes: a changed role needs a new id.'); END;
+        CREATE TRIGGER work_roles_kept BEFORE DELETE ON work_roles
+          BEGIN SELECT RAISE(ABORT, 'A recorded role is kept.'); END;
+
+        CREATE TABLE work_designation_ids (id TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TRIGGER work_designation_ids_new BEFORE INSERT ON work_designation_ids WHEN EXISTS (SELECT 1 FROM work_designation_ids WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A designation id is never reused.'); END;
+        CREATE TRIGGER work_designation_ids_fixed BEFORE UPDATE ON work_designation_ids
+          BEGIN SELECT RAISE(ABORT, 'A designation id, once used, is kept.'); END;
+        CREATE TRIGGER work_designation_ids_kept BEFORE DELETE ON work_designation_ids
+          BEGIN SELECT RAISE(ABORT, 'A designation id, once used, is kept.'); END;
+
         CREATE TABLE work_designations (
           id TEXT PRIMARY KEY, project TEXT NOT NULL, session TEXT NOT NULL, integration TEXT NOT NULL,
           role TEXT NOT NULL, label TEXT NOT NULL, schema TEXT NOT NULL,
@@ -691,10 +742,24 @@ export const MIGRATIONS: Migration[] = [
         CREATE UNIQUE INDEX work_designations_one_live ON work_designations(project, session, role) WHERE state = 'live';
         CREATE UNIQUE INDEX work_designations_one_exclusive ON work_designations(project, role) WHERE state = 'live' AND exclusive = 1;
         CREATE INDEX work_designations_project ON work_designations(project, state);
-        CREATE TRIGGER work_designations_new_id BEFORE INSERT ON work_designations WHEN EXISTS (SELECT 1 FROM work_designations WHERE id = NEW.id)
+        CREATE TRIGGER work_designations_new_id BEFORE INSERT ON work_designations
+          WHEN EXISTS (SELECT 1 FROM work_designations WHERE id = NEW.id) OR EXISTS (SELECT 1 FROM work_designation_ids WHERE id = NEW.id)
           BEGIN SELECT RAISE(ABORT, 'A designation id is never reused.'); END;
         CREATE TRIGGER work_designations_new_live BEFORE INSERT ON work_designations WHEN NEW.state IS NOT 'live'
           BEGIN SELECT RAISE(ABORT, 'A designation is live when it is made.'); END;
+        CREATE TRIGGER work_designations_as_role BEFORE INSERT ON work_designations
+          WHEN NOT EXISTS (SELECT 1 FROM work_roles r WHERE r.id IS NEW.role AND r.schema IS NEW.schema AND r.label IS NEW.label
+            AND r.actions IS NEW.actions AND r.exclusive IS NEW.exclusive)
+          BEGIN SELECT RAISE(ABORT, 'A designation grants exactly what its recorded role does.'); END;
+        CREATE TRIGGER work_designations_project_on BEFORE INSERT ON work_designations
+          WHEN coalesce((SELECT mode FROM work_project_settings WHERE project = NEW.project), 'off') = 'off'
+          BEGIN SELECT RAISE(ABORT, 'A designation is made only in a project where agents aren''t Off.'); END;
+        CREATE TRIGGER work_designations_not_revoked BEFORE INSERT ON work_designations
+          WHEN EXISTS (SELECT 1 FROM agent_access_revocations WHERE subject IN
+            ('session:' || NEW.session, 'integration:' || NEW.integration, 'integration:' || substr(NEW.session, 1, instr(NEW.session, ':') - 1)))
+          BEGIN SELECT RAISE(ABORT, 'A designation is made only for a session whose access isn''t revoked.'); END;
+        CREATE TRIGGER work_designations_id_used AFTER INSERT ON work_designations
+          BEGIN INSERT INTO work_designation_ids(id) VALUES (NEW.id); END;
         CREATE TRIGGER work_designations_final BEFORE UPDATE ON work_designations WHEN OLD.state <> 'live'
           BEGIN SELECT RAISE(ABORT, 'An ended designation stays ended.'); END;
         CREATE TRIGGER work_designations_fixed BEFORE UPDATE OF id, project, session, integration, role, label, schema, actions, exclusive, created_at ON work_designations
@@ -709,7 +774,18 @@ export const MIGRATIONS: Migration[] = [
           WHEN OLD.task IS NULL AND OLD.designation IS NOT NULL AND EXISTS (SELECT 1 FROM work_designations WHERE id = OLD.designation)
           BEGIN SELECT RAISE(ABORT, 'A designation''s events are kept as long as the designation.'); END;
 
-        ${WORK_DESIGNATIONS_REVOKED}
+        -- No code changes a revocation's subject (src/messaging/access.ts inserts and deletes). Moving a revocation
+        -- onto another subject would revoke that subject with no insert for the triggers to act on: this guards
+        -- designations and, as much, increment 2's claims and requests (work_access_revoked, migration 18).
+        CREATE TRIGGER agent_access_revocations_subject_fixed BEFORE UPDATE OF subject ON agent_access_revocations
+          BEGIN SELECT RAISE(ABORT, 'A revocation''s subject never changes.'); END;
+        -- A project's setting stays with its project, and stays while a session is designated there: no setting is Off.
+        CREATE TRIGGER work_project_settings_fixed BEFORE UPDATE OF project ON work_project_settings
+          BEGIN SELECT RAISE(ABORT, 'A project''s setting stays with its project.'); END;
+        CREATE TRIGGER work_project_settings_kept BEFORE DELETE ON work_project_settings
+          WHEN EXISTS (SELECT 1 FROM work_designations WHERE project = OLD.project AND state = 'live')
+          BEGIN SELECT RAISE(ABORT, 'A project''s setting is kept while a session is designated in it.'); END;
+        ${WORK_DESIGNATIONS_ENDED_BY}
       `);
     },
   },

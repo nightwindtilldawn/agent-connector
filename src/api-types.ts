@@ -343,6 +343,14 @@ export type DesignationState = "live" | "ended";
 /** Why a designation ended. `replaced`: the owner designated another session with the same exclusive role. */
 export type DesignationEndReason = "removed" | "replaced" | "revoked" | "project-off";
 
+/** A session the owner could designate in a project now, as the picker shows it. */
+export interface DesignationCandidate {
+  /** "<agent>:<session id>": what designating takes. */
+  session: string;
+  agent: string;
+  title: string | null;
+}
+
 export interface DesignationActionView {
   action: string;
   /** The identity trust a call using it needs; null when the engine no longer defines the action. */

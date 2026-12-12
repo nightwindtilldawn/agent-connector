@@ -211,6 +211,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/v1/knowledge/candidates",
       "/api/v1/working-state/board",
       "/api/v1/working-state/events?task=t1",
+      "/api/v1/working-state/designations/candidates?project=C%3A%5Cx",
       "/api/v1/sessions/claude%3As1/stop/abc",
       "/api/v1/workbench/session",
       "/api/v1/messaging/policy",
@@ -282,6 +283,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       const task = JSON.stringify({ action: "import", file: { schema: "tasks/1", tasks: [{ id: "t1", title: "x", objective: "x", acceptance: ["x"] }] } });
       assert.equal((await raw(port, "POST", "/api/v1/working-state/tasks", { ...headers, ...origin }, task)).status, 401);
       assert.equal((await raw(port, "GET", "/api/v1/working-state/board", headers)).status, 401);
+      assert.equal((await raw(port, "GET", "/api/v1/working-state/designations/candidates?project=C%3A%5Cx", headers)).status, 401);
       // Nor approve its own claim request, confirm its own completion, or turn on claiming for a project.
       for (const [route, body] of [
         ["requests", { action: "approve", request: "r1" }],
