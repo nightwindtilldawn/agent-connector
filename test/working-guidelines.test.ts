@@ -1025,16 +1025,30 @@ function withStableIds<T>(value: T): T {
 /** Every row of every table except the guidelines' own, and except the audit entries of the guidelines' own saves. */
 function everythingElse(db: Db) {
   const out: Record<string, unknown[]> = {};
-  for (const name of tableNames(db)) {
-    if (name === "work_guidelines") continue;
-    let rows: Array<Record<string, unknown>>;
+  const names = tableNames(db).filter((name) => name !== "work_guidelines");
+  // Tables with a rowid first, in the order their rows were written. Where a random id is first written there orders
+  // the rows of a table that has nothing else to order them by (a list of ids alone).
+  const ordered = new Map<string, Array<Record<string, unknown>>>();
+  for (const name of names) {
     try {
-      rows = db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all() as Array<Record<string, unknown>>;
+      ordered.set(name, db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all() as Array<Record<string, unknown>>);
     } catch {
+      // No rowid: ordered below.
+    }
+  }
+  const written = JSON.stringify([...ordered.values()]);
+  const firstWritten = (r: Record<string, unknown>) => {
+    const id = JSON.stringify(r).match(new RegExp(UUID.source))?.[0];
+    const at = id ? written.indexOf(id) : -1;
+    return at < 0 ? Number.MAX_SAFE_INTEGER : at;
+  };
+  for (const name of names) {
+    let rows = ordered.get(name);
+    if (!rows) {
       // No rowid. Its key order may be the order of random ids, so its rows are ordered by everything else in them.
       const masked = (r: Record<string, unknown>) => JSON.stringify(r).replace(UUID, "id");
       rows = (db.prepare(`SELECT * FROM "${name}"`).all() as Array<Record<string, unknown>>).sort((a, b) =>
-        masked(a) < masked(b) ? -1 : masked(a) > masked(b) ? 1 : 0,
+        masked(a) < masked(b) ? -1 : masked(a) > masked(b) ? 1 : firstWritten(a) - firstWritten(b),
       );
     }
     if (name === "audit_log") rows = rows.filter((r) => r.action !== "work-guidelines-save").map(({ id: _id, ...rest }) => rest);
