@@ -569,7 +569,7 @@ export const MIGRATIONS: Migration[] = [
     up(db) {
       // Storage enforces what no code path may skip (docs/operation-authorization.md). A request arrives undecided, with
       // its plan (every use and step it names) and its approval's length; those, and all it asked for, never change. An
-      // approval is given while the request waits, and ends exactly that length later. Only the listed changes of state
+      // approval is given while the request waits, at most 30 minutes, and ends exactly that length later. Only the listed changes of state
       // exist, and a closed request stays closed. One request per operation is open. A step is added only under a live
       // approval whose plan names it; each step exists once, ever; a use belongs to the request that began it. Nothing is
       // deleted. Comparisons are NULL-safe, because a CHECK or a trigger's condition that is NULL doesn't refuse.
@@ -581,14 +581,14 @@ export const MIGRATIONS: Migration[] = [
           secret_hash TEXT NOT NULL CHECK (length(secret_hash) = 64),
           state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'declined', 'withdrawn', 'ended', 'revoked', 'expired')),
           created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
-          expires_at INTEGER NOT NULL CHECK (typeof(expires_at) = 'integer' AND expires_at > created_at),
+          expires_at INTEGER NOT NULL CHECK (typeof(expires_at) = 'integer' AND expires_at = created_at + 1800000),
           decided_at INTEGER, valid_until INTEGER, ended_at INTEGER,
           CHECK ((state = 'pending') = (decided_at IS NULL)),
           CHECK ((state IN ('pending', 'approved')) = (ended_at IS NULL)),
           CHECK (decided_at IS NULL OR (typeof(decided_at) = 'integer' AND decided_at >= created_at)),
           CHECK (ended_at IS NULL OR (typeof(ended_at) = 'integer' AND ended_at >= decided_at)),
           CHECK (state NOT IN ('approved', 'ended', 'revoked') OR valid_until IS NOT NULL),
-          CHECK (valid_until IS NULL OR (decided_at < expires_at AND valid_until = decided_at + approval_ms))
+          CHECK (valid_until IS NULL OR (decided_at IS NOT NULL AND decided_at < expires_at AND valid_until = decided_at + approval_ms))
         );
         CREATE UNIQUE INDEX operation_requests_one_open ON operation_requests(operation) WHERE state IN ('pending', 'approved');
         CREATE INDEX operation_requests_recent ON operation_requests(created_at);
@@ -612,6 +612,7 @@ export const MIGRATIONS: Migration[] = [
             OR NEW.secret_hash IS NOT OLD.secret_hash OR NEW.created_at IS NOT OLD.created_at OR NEW.expires_at IS NOT OLD.expires_at
             OR (OLD.state = 'approved' AND (NEW.valid_until IS NOT OLD.valid_until OR NEW.decided_at IS NOT OLD.decided_at))
             OR (OLD.state = 'pending' AND NEW.state <> 'approved' AND NEW.valid_until IS NOT NULL)
+            OR NEW.ended_at < (SELECT max(at) FROM operation_steps WHERE request = OLD.id)
           BEGIN SELECT RAISE(ABORT, 'What an operation request asked for never changes.'); END;
         CREATE TRIGGER operation_requests_kept BEFORE DELETE ON operation_requests
           BEGIN SELECT RAISE(ABORT, 'Operation requests are kept.'); END;

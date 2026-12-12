@@ -209,18 +209,21 @@ test("operations: storage refuses what no code path may do", () => {
   no(`UPDATE operation_requests SET id = NULL, state = 'ended', ended_at = 1000000000`, /asked for|NOT NULL/);
   no(`UPDATE operation_requests SET state = NULL`, /closed|NOT NULL/);
   // A request can't arrive approved, replace another, or be approved outside its window or for another length.
-  const row = (id: string, state = "pending", plan = '[{"use":"u","step":"probe-run"}]') =>
-    `INSERT OR REPLACE INTO operation_requests (id, operation, scope, digest, plan, approval_ms, secret_hash, state, created_at, expires_at) VALUES (${id}, 'r1-rehearsal', '{}', 'd', '${plan}', 1000, '${"0".repeat(64)}', '${state}', 10, 20)`;
+  const row = (id: string, state = "pending", plan = '[{"use":"u","step":"probe-run"}]', expires = 1_800_010) =>
+    `INSERT OR REPLACE INTO operation_requests (id, operation, scope, digest, plan, approval_ms, secret_hash, state, created_at, expires_at) VALUES (${id}, 'r1-rehearsal', '{}', 'd', '${plan}', 1000, '${"0".repeat(64)}', '${state}', 10, ${expires})`;
   no(row("'new'", "approved"), /undecided/);
   no(row(`'${r.id}'`), /undecided/);
   no(row("NULL"), /NOT NULL/);
   no(row("'new'", "pending", "[]"), /CHECK/);
+  for (const expires of [1_800_009, 1_800_011, 86_400_010]) no(row("'new'", "pending", undefined, expires), /CHECK/);
   t.db.exec(row("'new'"));
+  no(`UPDATE operation_requests SET valid_until = 1015 WHERE id = 'new'`, /asked for/);
+  no(row("'new2'").replace("expires_at)", "expires_at, valid_until)").replace("1800010)", "1800010, 1015)"), /CHECK/);
   no(row("'other'"), /kept|UNIQUE/);
   const approve = (decided: string, until: string) =>
     `UPDATE operation_requests SET state = 'approved', decided_at = ${decided}, valid_until = ${until} WHERE id = 'new'`;
   for (const [decided, until] of [
-    ["20", "1020"],
+    ["1800010", "1801010"],
     ["9", "1009"],
     ["15", "1016"],
     ["15", "1014"],
@@ -236,6 +239,9 @@ test("operations: storage refuses what no code path may do", () => {
   no(rehearse("u", "task.B.receiver", 16), /live approval/);
   no(rehearse("v", "probe-run", 16), /live approval/);
   t.db.exec(rehearse("u", "probe-run", 16));
+  const end = (at: number) => `UPDATE operation_requests SET state = 'revoked', ended_at = ${at} WHERE id = 'new'`;
+  no(end(15), /asked for/);
+  t.db.exec(end(16));
   t.ops.revoke(shown(r));
   no(step(CASE, STEPS[1], r.id, 1_000_000_000), /live approval/);
   no(`UPDATE operation_requests SET state = 'approved' WHERE id = '${r.id}'`, /closed/);
