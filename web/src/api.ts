@@ -274,6 +274,11 @@ export const api = {
   revokeClaim: (claim: string) => post<{ ok: true }>("/api/v1/working-state/claims", { action: "revoke", claim }),
   decideProposal: (proposal: string, action: "confirm" | "decline") =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/proposals", { action, proposal }),
+  /** Operations waiting for the owner's authorization, and the latest decided ones (docs/operation-authorization.md). */
+  operations: (signal?: AbortSignal) => get<import("../../src/api-types.ts").OperationsView>("/api/v1/operations", signal),
+  /** A decision names exactly what was shown: the request, its operation and its scope's digest. */
+  decideOperation: (r: import("../../src/api-types.ts").OperationRequestView, action: "approve" | "decline" | "revoke") =>
+    post<{ ok: true }>("/api/v1/operations/decisions", { action, request: r.id, operation: r.operation, digest: r.digest }),
   /** Adds the tasks of an owner-curated `tasks/1` file, all or none. */
   importTasks: (file: unknown) => post<{ ok: true; added: string[] }>("/api/v1/working-state/tasks", { action: "import", file }),
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
