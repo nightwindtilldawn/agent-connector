@@ -18,7 +18,7 @@ Shared Working State increment 3, milestones 1 to 3 ([design](../../docs/working
 
 ## What it doesn't show
 
-- **The workbench page.** The run drives the owner's routes directly. The roles panel, the guidelines editor and the report on a card have not been seen in a running app.
+- **The workbench page.** The run drives the owner's routes directly. The roles panel, the guidelines editor and the report on a card were checked separately, in a browser against a private engine with seeded data: [the workbench page](ui/README.md). They have not been seen in the desktop app's own window.
 - **Offers and reviews.** M1 only records what a designation grants. Nothing uses `offer` or `review` until M4 and M5.
 - **Grok.** No Grok session took part. Eligibility is by identity trust, which the unit tests cover for every level.
 - **Scale and contention.** One project, four Claude Code sessions and one Codex thread. The first three sessions' identity calls ran at the same time. After that the script prompts one turn at a time and waits for it; it does not verify the order of calls inside a turn.
