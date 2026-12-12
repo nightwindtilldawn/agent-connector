@@ -139,11 +139,11 @@ Proposals, additional workers, Codex memory and the D4 handoff pilot each retain
 | R1 runner: execution, billing checks, rehearsal and scoring | Built, not merged | **Not approved.** Codex's last verdict requested changes; the fixes have had no verdict, because the provider's safety filter stopped that review | None yet |
 | Claiming and progress (design [#117](https://github.com/nightwindtilldawn/agent-connector/pull/117), implementation [#127](https://github.com/nightwindtilldawn/agent-connector/pull/127), migration 18) | Merged (`cfcbe19`) | Codex approved `8fb276d` | Accepted with Claude Code 2.1.346 and Codex 0.177.1 at `8fb276d` ([evidence](../experiments/claiming-acceptance/README.md)) |
 
-R1 itself hasn't run. These gates are separate, and passing one opens no other:
+R1 itself hasn't run. All four of these gates are outstanding. Each is separate, and passing one passes no other:
 
 | Gate, in order | State on 12 December |
 |---|---|
-| Independent approval of the runner | Open. The stopped review isn't retried or reworded. The owner is looking into OpenAI's access route for such reviews, and otherwise a qualified human reviewer. Passing tests don't replace it. |
+| Independent approval of the runner | Outstanding. The stopped review isn't retried or reworded. The owner is looking into OpenAI's access route for such reviews, and otherwise a qualified human reviewer. Passing tests don't replace it. |
 | Genuine rehearsal on both harnesses | Not authorized, not run |
 | The owner's approval of the execution manifest | Not prepared in final form. Merged code can check 7 of the preflight's 15 items, and those pass: the protocol's four, the case file and the two pinned builds. The six case packets and two snapshot decisions need the runner. |
 | The owner's authorization of the formal experiment | Not given |
