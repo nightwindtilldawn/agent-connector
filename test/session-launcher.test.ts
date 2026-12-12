@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LimitStore, DEFAULT_LIMITS } from "../src/session-limits.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { type OwnedSession, SessionLauncher } from "../src/session-launcher.ts";
 
@@ -121,4 +122,50 @@ test("an enrolled integration leaves the registry by its own registration only",
   assert.ok(registry.get("launched"));
   removeNext();
   assert.equal(registry.get("launched"), undefined);
+});
+
+test("owner limits are bounded, durable, and captured only on opening a new session", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ac-launcher-limits-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "limits.json");
+  const store = new LimitStore(file);
+  const limits = { ...DEFAULT_LIMITS, modelTurns: 4 };
+  for (const invalid of [
+    { ...limits, turnMs: 60001 },
+    { ...limits, windowMs: 60000 },
+    { ...limits, modelTurns: 21 },
+    { ...limits, other: true },
+    { ...limits, approvalMs: 0 },
+  ]) {
+    assert.ok(store.set("fake", invalid));
+  }
+  assert.deepEqual(store.get("fake"), DEFAULT_LIMITS);
+  assert.equal(store.set("fake", limits), undefined);
+  const launcher = new SessionLauncher(
+    { id: "fake", name: "Test", help: "" },
+    (_, given) => {
+      assert.deepEqual(given, limits);
+      return { ready: Promise.resolve(), stop: async () => {}, release() {}, key: () => "fake:1", ended: () => false };
+    },
+    new LimitStore(file),
+  );
+  assert.deepEqual(launcher.view().limits?.values, limits);
+  assert.equal(launcher.view().limits?.editable, false);
+  await launcher.open(root);
+  assert.ok(launcher.setLimits(DEFAULT_LIMITS));
+  await launcher.close();
+  assert.equal(launcher.setLimits(DEFAULT_LIMITS), undefined);
+  assert.deepEqual(store.get("fake"), DEFAULT_LIMITS);
+});
+
+test("concurrent close and reopen release a registration exactly once", async (t) => {
+  const { a, started, launcher } = fixture(t);
+  const first = await launcher.open(a);
+  const [, , second] = await Promise.all([launcher.close(), launcher.close(), launcher.open(a)]);
+  assert.notEqual(first, second);
+  assert.equal(started.length, 2);
+  assert.equal(started[0].stops, 1);
+  assert.ok(started[0].released);
+  assert.equal(launcher.view().session?.key, second);
+  await launcher.close();
 });

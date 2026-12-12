@@ -27,6 +27,33 @@ test("the Codex app's program is found again after an update removes the folder 
   rmSync(before, { recursive: true });
   assert.equal(codexExecutable(null, where(after)), join(after, "app", "resources", "codex.exe"));
   assert.equal(asked, 2);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  rmSync(after, { recursive: true });
+  assert.equal(codexExecutable(null, where("")), null);
+  const updated = install("3");
+  t.mock.timers.tick(16_000);
+  assert.equal(codexExecutable(null, where(updated)), join(updated, "app", "resources", "codex.exe"));
   // A program on PATH still comes first.
   assert.equal(codexExecutable("C:\\tools\\codex.exe", where(after)), "C:\\tools\\codex.exe");
+});
+
+import { findExecutable } from "../src/quotas.ts";
+test("the executable cache follows a replacement on PATH", { skip: process.platform !== "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ac-where-")),
+    old = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = old;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const a = join(root, "old"),
+    b = join(root, "new");
+  mkdirSync(a);
+  mkdirSync(b);
+  const name = "ac-test-executable";
+  writeFileSync(join(a, name + ".exe"), "");
+  writeFileSync(join(b, name + ".exe"), "");
+  process.env.PATH = [a, b, old].join(";");
+  assert.equal(findExecutable(name), join(a, name + ".exe"));
+  rmSync(a, { recursive: true });
+  assert.equal(findExecutable(name), join(b, name + ".exe"));
 });

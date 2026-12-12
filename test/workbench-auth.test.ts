@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { freePort, WORKBENCH_KEY, WORKBENCH_INSTANCE as INSTANCE } from "./workbench-client.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { WorkingState } from "../src/working-state.ts";
+import { DEFAULT_LIMITS, LimitStore } from "../src/session-limits.ts";
 import { SessionLauncher } from "../src/session-launcher.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-workbench-auth-"));
@@ -153,16 +154,20 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
   const workingState = new WorkingState(db);
   const workClaims = new WorkClaims(db, workingState, { access: messaging.access, projectOf: (w) => messaging.projects.place(w)?.project?.id ?? null });
   let launched = false;
-  const launcher = new SessionLauncher({ id: "fake", name: "Fake", help: "A test launcher." }, () => {
-    launched = true;
-    return {
-      ready: Promise.resolve(),
-      stop: async () => void (launched = false),
-      release() {},
-      ended: () => !launched,
-      key: () => (launched ? "fake:1" : undefined),
-    };
-  });
+  const launcher = new SessionLauncher(
+    { id: "fake", name: "Fake", help: "A test launcher." },
+    () => {
+      launched = true;
+      return {
+        ready: Promise.resolve(),
+        stop: async () => void (launched = false),
+        release() {},
+        ended: () => !launched,
+        key: () => (launched ? "fake:1" : undefined),
+      };
+    },
+    new LimitStore(join(root, "launcher.json")),
+  );
   const server = startServer({
     db,
     engine: new Engine(db, []),
@@ -202,7 +207,14 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const launch = async (body: unknown) =>
       raw(port, "POST", "/api/v1/workbench/launchers", { ...key, origin: `http://127.0.0.1:${port}` }, JSON.stringify(body));
     const launchable = async () => JSON.parse((await raw(port, "GET", "/api/v1/workbench/launchers", key)).body).launchers;
-    assert.deepEqual(await launchable(), [{ id: "fake", name: "Fake", help: "A test launcher.", session: null }]);
+    const config = (await launchable())[0].limits;
+    assert.equal(config.editable, true);
+    assert.deepEqual(config.values, DEFAULT_LIMITS);
+    const limitPath = "/api/v1/workbench/launchers/limits";
+    const saveBody = JSON.stringify({ id: "fake", limits: { ...DEFAULT_LIMITS, modelTurns: 3 } });
+    const save = () => raw(port, "POST", limitPath, { ...key, origin: "http://127.0.0.1:" + port }, saveBody);
+    assert.equal((await save()).status, 200);
+    assert.equal((await launchable())[0].limits.values.modelTurns, 3);
     assert.equal((await launch({ id: "grok-acp", action: "open", workspace: root })).status, 404, "a kind this engine has no launcher for");
     assert.equal((await launch({ id: "fake", action: "open", workspace: "relative" })).status, 400);
     assert.equal((await launch({ id: "fake", action: "open" })).status, 400);
@@ -212,6 +224,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const opened = await launch({ id: "fake", action: "open", workspace: root });
     assert.deepEqual([opened.status, JSON.parse(opened.body)], [200, { key: "fake:1" }]);
     assert.deepEqual((await launchable())[0].session.state, "open");
+    assert.equal((await save()).status, 400);
     assert.equal((await launch({ id: "fake", action: "close" })).status, 200);
     assert.deepEqual([launched, (await launchable())[0].session], [false, null]);
 
@@ -253,6 +266,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/not-a-route",
     ];
     const writes = [
+      limitPath,
       "/api/v1/workbench/launchers",
       "/api/v1/knowledge/search",
       "/api/v1/knowledge/candidates",
@@ -417,6 +431,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     assert.equal((await pair(origin, { code, bind })).status, 403, "a code works once");
     const cookie = { cookie: setCookie.split(";")[0] };
     const page = { ...cookie, "x-workbench-bind": bind };
+    assert.equal((await raw(port, "POST", limitPath, { ...page, ...origin }, saveBody)).status, 403);
 
     // Review finding 1: the browser sends this cookie to any server on 127.0.0.1, whatever its port. Replayed
     // without the page's bind value (which lives in that port's own storage), or with another, it's worthless.

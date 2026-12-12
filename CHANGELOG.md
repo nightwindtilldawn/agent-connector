@@ -28,6 +28,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (`src/session-launcher.ts`); the server route and the Settings card name no agent. Opening from Settings and
   the next item come from PR #118, carried onto current `main`.
   [Grok Build in Workbench](README.md#grok-build-in-workbench)
+- **Review limits in Settings → Agents.** Desktop owners can set model turns, working time, approval waits and total time for managed Grok. The session can remember a specific file read when Grok requests approval. The workbench shows reported token and model call totals. [Qualification and limits](experiments/grok-acp/README.md#review-limits-and-qualification-on-december-12)
 - **A reply waits for a managed session that is in a turn.** A managed Grok session takes one prompt at a time. It
   can now ask another agent for a reply from inside its turn, and the answer waits in the journal and is delivered
   when the turn ends, with current permissions checked again. A message that isn't a reply to it is still refused

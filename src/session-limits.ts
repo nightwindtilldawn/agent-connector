@@ -41,7 +41,7 @@ export function checkLimits(raw: unknown): SessionLimits | string {
   for (const key of keys) {
     const value = given[key];
     const [low, high] = LIMIT_BOUNDS[key];
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < low || value > high) {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < low || value > high || (key !== "modelTurns" && value % MINUTE !== 0)) {
       const unit = key === "modelTurns" ? (n: number) => String(n) : (n: number) => `${n / MINUTE} min`;
       return `${NAMES[key]} must be a whole number from ${unit(low)} to ${unit(high)}.`;
     }
@@ -71,7 +71,8 @@ export class LimitStore {
 
   /** The limits for a launcher: the owner's, when they are stored and valid; otherwise the defaults. */
   get(id: string): SessionLimits {
-    const stored = Object.hasOwn(this.read(), id) ? checkLimits(this.read()[id]) : undefined;
+    const all = this.read();
+    const stored = Object.hasOwn(all, id) ? checkLimits(all[id]) : undefined;
     return stored && typeof stored !== "string" ? stored : { ...DEFAULT_LIMITS };
   }
 

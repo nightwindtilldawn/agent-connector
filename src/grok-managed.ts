@@ -3,6 +3,7 @@ import { mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
+import { checkLimits, DEFAULT_LIMITS, type SessionLimits } from "./session-limits.ts";
 import type { Db } from "./db.ts";
 import type { Requests } from "./requests.ts";
 import type { AgentIntegration, Integrations } from "./messaging/integration.ts";
@@ -60,10 +61,26 @@ export const grokLaunchExecutable = () =>
   process.env.AGENT_CONNECTOR_GROK_ACP_EXE ??
   join(process.env.LOCALAPPDATA ?? "", "AgentConnector", "GrokQualification", "bin", GROK_BUILD.version, "grok.exe");
 
+// The billing worktree supplies Billing.guard at registration. Keep this
+// capability on the enrolled object, including across close and reopen.
+export function managedBilling(beforeTurn: () => Promise<PremiumCheck>) {
+  return {
+    provider: "grok",
+    note: "Managed turns require an available Premium allowance with additional spending disabled. Paid execution is unqualified.",
+    async verify() {
+      try {
+        if ((await beforeTurn()) === undefined) return { source: "subscription", paidFallback: false } as const;
+      } catch {}
+      return { source: "unknown" } as const;
+    },
+  };
+}
+
 /** Single opt-in Windows workbench session. Its registry identity ends with its owned pipes. */
 export function startManagedGrok(options: {
   workspace: string;
   executable: string;
+  limits?: SessionLimits;
   dataDir: string;
   requests: Requests;
   db: Db;
@@ -94,6 +111,8 @@ export function startManagedGrok(options: {
   async function start() {
     if (process.platform !== "win32" || !isAbsolute(options.workspace) || !isAbsolute(options.executable))
       throw new Error("Managed Grok needs absolute Windows workspace and executable paths.");
+    const limits = checkLimits(options.limits ?? DEFAULT_LIMITS);
+    if (typeof limits === "string") throw new Error(limits);
     const workspace = await realpath(options.workspace);
     const exe = await realpath(options.executable).catch(() => {
       throw new Error(`Install the qualified Grok Build ${GROK_BUILD.version} executable at ${options.executable}.`);
@@ -124,7 +143,9 @@ export function startManagedGrok(options: {
       TMP: temp,
     };
     const socket = join(temp, "leader.sock");
-    const confirmation = await claimPrepaidConfirmation(options.dataDir, process.env.AGENT_CONNECTOR_GROK_SUPERVISED === "1");
+    const guarded = "checksBilling" in options.integrations && options.integrations.checksBilling === true;
+    const confirmation = await claimPrepaidConfirmation(options.dataDir, !guarded && process.env.AGENT_CONNECTOR_GROK_SUPERVISED === "1");
+    if (closing) return;
     const beforeTurn = async () => {
       if ((await fileSha256(exe)) !== GROK_BUILD.sha256) return "The Grok executable changed since this managed session started.";
       shutdown.signal.throwIfAborted();
@@ -149,6 +170,7 @@ export function startManagedGrok(options: {
       return reason;
     };
     usageCheck = beforeTurn;
+    const modelTurns = confirmation ? Math.min(2, limits.modelTurns) : limits.modelTurns;
     child = spawn(
       exe,
       [
@@ -156,7 +178,7 @@ export function startManagedGrok(options: {
         "--model",
         GROK_BUILD.model,
         "--max-turns",
-        "2",
+        String(modelTurns),
         "--permission-mode",
         "default",
         "--no-subagents",
@@ -180,9 +202,14 @@ export function startManagedGrok(options: {
       requests: options.requests,
       relay: { child, dataDir: options.dataDir },
       register: (integration) => {
-        unregister = options.integrations.enroll(integration);
-        registered = integration;
+        const enrolled = { ...integration, billing: managedBilling(beforeTurn) };
+        unregister = options.integrations.enroll(enrolled);
+        registered = options.integrations.get(integration.id);
       },
+      turnTimeoutMs: confirmation ? Math.min(120_000, limits.turnMs) : limits.turnMs,
+      ownerDecisionMs: limits.approvalMs,
+      windowMs: limits.windowMs,
+      modelTurns,
       expectedModel: GROK_BUILD.model,
       beforeTurn,
       changed: options.changed,

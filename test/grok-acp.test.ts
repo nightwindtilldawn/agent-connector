@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
+import { linkSync, unlinkSync, realpathSync, mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -11,7 +11,7 @@ import { Requests } from "../src/requests.ts";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { drainEngineTasks } from "../src/engine-shutdown.ts";
-import { premiumOnlyRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
+import { managedBilling, premiumOnlyRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations, toolAllowed } from "../src/messaging/integration.ts";
@@ -22,7 +22,14 @@ import { planReports } from "../src/plan-reports.ts";
 
 const REMOTE = "vendor-session";
 
-async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promise<PremiumCheck>, ownerDecisionMs?: number) {
+async function setup(
+  t: TestContext,
+  timeout?: number,
+  beforeTurn?: () => Promise<PremiumCheck>,
+  ownerDecisionMs?: number,
+  windowMs?: number,
+  modelTurns?: number,
+) {
   const workspace = mkdtempSync(join(tmpdir(), "acp-test-"));
   const db = openDb(":memory:");
   t.after(() => {
@@ -52,7 +59,18 @@ async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promis
     }
   });
   const requests = new Requests();
-  const { integration, close } = await managedGrokSession({ input, output, workspace, db, requests, beforeTurn, turnTimeoutMs: timeout, ownerDecisionMs });
+  const { integration, close } = await managedGrokSession({
+    input,
+    output,
+    workspace,
+    db,
+    requests,
+    beforeTurn,
+    turnTimeoutMs: timeout,
+    ownerDecisionMs,
+    windowMs,
+    modelTurns,
+  });
   t.after(close);
   const [session] = await integration.sessions!.list!();
   assert.notEqual(session.sessionId, REMOTE);
@@ -439,8 +457,8 @@ test("discovery and the composer show the Premium gate; stale status refreshes o
   assert.equal(available().ok, true);
   assert.deepEqual(footer(), { kind: "composer" });
   t.mock.timers.tick(60_001);
-  assert.equal(available().ok, true);
-  assert.equal(available().ok, true);
+  assert.equal(available().ok, false);
+  assert.equal(available().ok, false);
   await setImmediate();
   assert.equal(calls, 3);
   reason = blocked;
@@ -551,4 +569,154 @@ test("owner prepaid launch confirmation is time-limited and claimed once across 
   assert.equal(await claimPrepaidConfirmation(dir, false), undefined);
   const claims = await Promise.all([claimPrepaidConfirmation(dir, true), claimPrepaidConfirmation(dir, true)]);
   assert.deepEqual(claims.filter(Boolean), [{ codexSession: confirmation.codexSession, text: confirmation.text, expiresAt: confirmation.expiresAt }]);
+});
+
+function permissionFor(f: Awaited<ReturnType<typeof setup>>, n: number, file: string) {
+  const tool = { version: 1, name: "read_file", namespace: "grok_build", kind: "read", read_only: true };
+  const toolCallId = "call_" + n;
+  f.send({
+    method: "session/update",
+    params: {
+      sessionId: REMOTE,
+      _meta: f.prompts.at(-1)!.params._meta,
+      update: { sessionUpdate: "tool_call", toolCallId, title: "read_file", rawInput: { target_file: file }, _meta: { "x.ai/tool": tool } },
+    },
+  });
+  f.send({
+    id: n,
+    method: "session/request_permission",
+    params: {
+      sessionId: REMOTE,
+      toolCall: {
+        toolCallId,
+        title: "Read `" + file + "`",
+        kind: "read",
+        rawInput: { variant: "ReadFile", target_file: file },
+        _meta: { "x.ai/tool": { ...tool, input: { path: file } }, "x.ai/requestingSessionId": REMOTE },
+      },
+      options: [
+        { kind: "allow_always", optionId: "unsafe" },
+        { kind: "allow_once", optionId: "one" },
+      ],
+    },
+  });
+}
+test("an exact native read grant lasts for this session only, rechecks file identity and never installs a provider rule", async (t) => {
+  const f = await setup(t);
+  const root = realpathSync.native(f.session.workspace!);
+  const file = join(root, "guide.txt"),
+    other = join(root, "fixture.txt");
+  writeFileSync(file, "generated only");
+  try {
+    await f.integration.replies!.send(f.session.sessionId, "review");
+    permissionFor(f, 21, file);
+    const [card] = f.requests.list();
+    assert.ok(card.sessionRead);
+    assert.equal(f.requests.decide(card.id, { kind: "always" }), undefined);
+    f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
+    await setImmediate();
+    await f.integration.replies!.send(f.session.sessionId, "again");
+    permissionFor(f, 22, file);
+    assert.equal(f.requests.list().length, 0);
+    assert.deepEqual(f.hostAnswers.at(-1), { id: 22, jsonrpc: "2.0", result: { outcome: { outcome: "selected", optionId: "one" } } });
+    linkSync(file, other);
+    permissionFor(f, 23, file);
+    const blocked = f.requests.list()[0];
+    assert.equal(blocked.alwaysRule, undefined);
+    assert.ok(f.requests.decide(blocked.id, { kind: "always" }));
+    f.requests.settle(blocked.id);
+    unlinkSync(other);
+    for (const path of [join(root, "..", "outside"), file + ":hidden", file + "\\..\\guide.txt", join(root, ".env")]) {
+      permissionFor(f, 24, path);
+      const [manual] = f.requests.list();
+      assert.ok(manual && !manual.alwaysRule);
+      f.requests.settle(manual.id);
+    }
+  } finally {
+    try {
+      unlinkSync(other);
+    } catch {}
+    unlinkSync(file);
+  }
+});
+
+test("a prompt wall deadline spans owner waits, withdraws cards and cancels the session", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const f = await setup(t, 500, undefined, 1000, 600);
+  await f.integration.replies!.send(f.session.sessionId, "review");
+  t.mock.timers.tick(300);
+  permissionFor(f, 33, "unknown");
+  const [card] = f.requests.list();
+  t.mock.timers.tick(301);
+  assert.ok(f.requests.decide(card.id, { kind: "allow" }));
+  assert.equal((f.hostAnswers.at(-1) as any).method, "session/cancel");
+  assert.equal(f.integration.delivery!.availability(f.session.sessionId).ok, false);
+});
+test("a stalled provider check cannot outlive the prompt window or dispatch late", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  let checks = 0,
+    finish!: () => void;
+  const f = await setup(
+    t,
+    500,
+    async () => {
+      if (checks++) await new Promise<void>((resolve) => (finish = resolve));
+      return undefined;
+    },
+    1000,
+    600,
+  );
+  const sending = f.integration.replies!.send(f.session.sessionId, "review");
+  await setImmediate();
+  t.mock.timers.tick(601);
+  assert.ok("error" in (await sending));
+  finish();
+  await setImmediate();
+  assert.equal(f.prompts.length, 0);
+});
+test("a reported intermediate response at the configured threshold cancels only its own session", async (t) => {
+  const f = await setup(t, 5000, undefined, 1000, 10000, 2);
+  await f.integration.replies!.send(f.session.sessionId, "review");
+  const completed = (sessionId: string) =>
+    f.send({ method: "_x.ai/session_notification", params: { sessionId, update: { sessionUpdate: "response_completed" } } });
+  completed("another");
+  completed(REMOTE);
+  assert.equal(f.hostAnswers.length, 0);
+  completed(REMOTE);
+  assert.equal((f.hostAnswers.at(-1) as any).method, "session/cancel");
+  assert.equal(f.integration.workbench!.list!(1)[0].state, "closed");
+});
+test("managed billing refuses missing readings, overage, and supervised exceptions", async () => {
+  for (const check of [
+    async () => {
+      throw Error();
+    },
+    async () => PREPAID_REASON,
+    async () => ({ codexSession: "id", text: "generated", expiresAt: Date.now() + 3000 }),
+  ])
+    assert.deepEqual(await managedBilling(check).verify(), { source: "unknown" });
+  assert.deepEqual(await managedBilling(async () => undefined).verify(), { source: "subscription", paidFallback: false });
+});
+
+test("Grok workbench counts a completed prompt once and keeps cached input separate", async (t) => {
+  const f = await setup(t);
+  await f.integration.replies!.send(f.session.sessionId, "review");
+  const report = (id: string, inputTokens: number) =>
+    f.send({
+      method: "_x.ai/session_notification",
+      params: {
+        sessionId: REMOTE,
+        update: {
+          sessionUpdate: "turn_completed",
+          prompt_id: id,
+          usage: { modelCalls: 2, inputTokens, outputTokens: 10, cachedReadTokens: 5, cacheCreationTokens: 2, reasoningTokens: 3 },
+        },
+      },
+    });
+  const prompt = f.prompts[0].params._meta.promptId;
+  report("wrong", 100);
+  report(prompt, 1);
+  report(prompt, 20);
+  report(prompt, 20);
+  assert.deepEqual(f.integration.workbench!.list!(1)[0].tokens, { calls: 2, input: 13, output: 10, reasoning: 3, cacheRead: 5, cacheWrite: 2, total: 30 });
 });

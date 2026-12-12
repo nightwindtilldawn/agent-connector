@@ -20,12 +20,14 @@ export type HookTrust = "trusted" | "untrusted" | "modified" | "unknown";
  * gone: an update of the Codex app moves it to a new folder and removes the
  * old one, and a path kept past that fails every start.
  */
+let retryAfter = 0;
 let appCodex: string | null | undefined;
 export function codexExecutable(onPath: string | null = findExecutable("codex"), installFolder: () => string = codexAppFolder): string | null {
   if (onPath) return onPath;
   if (process.platform !== "win32") return null;
-  if (appCodex === null || (appCodex && existsSync(appCodex))) return appCodex;
+  if ((appCodex === null && Date.now() < retryAfter) || (appCodex && existsSync(appCodex))) return appCodex;
   appCodex = null;
+  retryAfter = Date.now() + 15_000;
   const folder = installFolder();
   if (folder) {
     const exe = join(folder, "app", "resources", "codex.exe");
@@ -50,7 +52,8 @@ function codexAppFolder(): string {
 
 /** The trust status of hooks whose command passes `ours`, from Codex's app-server. */
 export async function codexHookTrust(ours: (command: string) => boolean, folder = process.cwd(), command?: string[]): Promise<HookTrust> {
-  const exe = command ?? (codexExecutable() ? [codexExecutable()!] : null);
+  const discovered = command ? null : codexExecutable();
+  const exe = command ?? (discovered ? [discovered] : null);
   if (!exe) return "unknown";
   const server = startJsonProcess(exe, ["app-server"], { env: { CODEX_HOME: config.codexHome } });
   try {

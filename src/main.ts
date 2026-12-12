@@ -9,6 +9,7 @@ import { config } from "./config.ts";
 import { openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
 import { GROK_LAUNCH, grokLaunchExecutable, startManagedGrok } from "./grok-managed.ts";
+import { LimitStore } from "./session-limits.ts";
 import { SessionLauncher } from "./session-launcher.ts";
 import { drainEngineTasks, installEngineShutdown } from "./engine-shutdown.ts";
 import { startServer } from "./server.ts";
@@ -166,16 +167,20 @@ const quotas = new Quotas(
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
 // Sessions the owner can open from Settings: a launcher per integration that has one, the page asks for the list.
-const grokLauncher = new SessionLauncher(GROK_LAUNCH, (workspace) =>
-  startManagedGrok({
-    workspace,
-    executable: grokLaunchExecutable(),
-    dataDir: config.dataDir,
-    db,
-    integrations,
-    requests,
-    changed: () => engine.emit("change"),
-  }),
+const grokLauncher = new SessionLauncher(
+  GROK_LAUNCH,
+  (workspace, limits) =>
+    startManagedGrok({
+      limits,
+      workspace,
+      executable: grokLaunchExecutable(),
+      dataDir: config.dataDir,
+      db,
+      integrations,
+      requests,
+      changed: () => engine.emit("change"),
+    }),
+  new LimitStore(join(config.dataDir, "session-limits.json")),
 );
 const launchers = process.platform === "win32" ? [grokLauncher] : [];
 const server = startServer({

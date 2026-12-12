@@ -43,11 +43,9 @@ to open a new one. Still open: a live first contact with a real recipient, the d
 **Managed Grok Build, two-way:** a Grok session the engine starts and owns over native ACP, so Grok can receive and
 answer as well as send. Merged and unreleased (PR #113, #115, #116, 11 December), opt-in and Windows only. On the
 branch `claude/grok-managed-completion`, not merged: opening, reusing and closing it from Settings, replies that wait
-for a busy turn (from PR #118), and approval cards that no longer run out the turn limit. Before it is a routine
-participant it still needs a live acceptance through the regular workbench, which waits for the owner's approval and
-for the dedicated account to report additional spending disabled, and the owner's decisions on its turn limits and
-approvals. Its spending check is the one place the Usage & Billing work plugs into; that work is Codex's and is on
-hold. [Managed Grok Build](../experiments/grok-acp/README.md)
+for a busy turn (from PR #118), configurable review limits, session file grants and a non-pausing deadline.
+The pinned client passed a scripted loopback round trip. Hosted acceptance still needs verifiable spending
+controls. The billing guard was tested separately. Independent review and owner approval remain open. [Managed Grok Build](../experiments/grok-acp/README.md)
 
 ## Stage 8: shared memory and Dreaming
 

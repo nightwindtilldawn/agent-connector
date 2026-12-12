@@ -276,7 +276,7 @@ Section 3 records what was actually verified, including which HTTP host was used
 
 | Criterion | Kind |
 |---|---|
-| Install, then open fresh TUI sessions; sessions open before installation show "Open a new session" — built and covered by automated tests (`test/grok-review.test.ts`, `test/grok.test.ts`); the live look in a TUI is still open | A, L |
+| Install, then open fresh TUI sessions; sessions open before installation show "Open a new session" — built and covered by automated tests (`test/grok-review.test.ts`, `test/grok.test.ts`); the footer was returned for a real pre-installation TUI on December 12 | A, L |
 | `whoami` through the real connector from two simultaneous TUI sessions: distinct, correct principals, workspaces and grants | L |
 | Concurrent HTTP requests from different sessions stay isolated (no shared current-session state) | A, L |
 | Wrong-session and wrong-relay grants refused; an MCP transport session that switches harness session ids is refused and its grant revoked | A |
@@ -290,11 +290,16 @@ Section 3 records what was actually verified, including which HTTP host was used
 | A `require_reply: true` message from Grok refused for lack of a return channel; no dispatch and the exchange budget unchanged | A, L |
 | Existing Claude Code and Codex integrations, and workbench replies, unchanged | A, L |
 
-**Still open (12 December 2026).** No release criterion is unbuilt. Live checks not yet made, each needing an
-interactive Grok TUI: the "Open a new session" footer seen under a real pre-installation session; a Grok send that
-meets the default first-contact approval with a live recipient (automated coverage only); the daemon route and Grok
-workers (E11); whether Auto-review passes `send_message` (E14). The PID-reuse rule for view-only presence (G0) is
-covered by automated tests only.
+**December 12 follow-up.** A signed 1.0.106 TUI started before installation in a temporary home with a dummy key.
+The installer used disposable TLS material. The real registry row passed eligibility and the workbench footer
+returned “Open a new session to use Agent Connector · Grok CLI”. This was a check of the footer returned to the UI.
+The presence check saw the running TUI and excluded two separate fixture rows with live Windows process evidence,
+one with an earlier timestamp and one pointing to an unrelated Node process. Actual OS PID recycling was not forced.
+The terminal exited cleanly. Its temporary profile, bearer and key were removed.
+
+**Open release checks.** The rendered footer, a default first-contact send from the CLI to a live recipient,
+the daemon route and workers (E11), and the real Auto-review decision for `send_message` (E14) still need acceptance.
+The managed ACP loopback test exercises a separate integration. Keep these CLI routes unqualified.
 
 ## 8. Dependencies and coordination with Stage 7
 

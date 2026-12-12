@@ -285,6 +285,8 @@ export const api = {
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
   launchers: () => get<{ launchers: import("../../src/api-types.ts").LauncherView[] }>("/api/v1/workbench/launchers"),
+  saveLauncherLimits: (id: string, limits: import("../../src/api-types.ts").SessionLimits) =>
+    post<object>("/api/v1/workbench/launchers/limits", { id, limits }),
   openLaunched: (id: string, workspace: string) => post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "open", workspace }),
   closeLaunched: (id: string) => post<object>("/api/v1/workbench/launchers", { id, action: "close" }),
   sessions: () => get<Session[]>("/api/sessions"),

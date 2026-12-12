@@ -24,13 +24,17 @@ import { AgentTools, whoamiTool } from "../../src/messaging/agent-tools.ts";
 import { listSessionsTool, sendMessageTool, getRepliesTool } from "../../src/messaging/messaging-tools.ts";
 import { publishPlanTool } from "../../src/plan-reports.ts";
 import { startManagedGrok } from "../../src/grok-managed.ts";
+import { localHost } from "./local-host.mjs";
+import { SessionLauncher } from "../../src/session-launcher.ts";
+import { GROK_LAUNCH } from "../../src/grok-managed.ts";
 import { Requests } from "../../src/requests.ts";
 
 const [, , mode, executable] = process.argv;
 assert.ok(
-  process.platform === "win32" && ["--premium", "--discovery", "--codex-route"].includes(mode) && executable,
-  "Pass --premium, --discovery or --codex-route and the qualified Windows executable.",
+  process.platform === "win32" && ["--loopback", "--premium", "--discovery", "--codex-route"].includes(mode) && executable,
+  "Pass --loopback, --premium, --discovery or --codex-route and the qualified Windows executable.",
 );
+const loopback = mode === "--loopback";
 const realCodex = mode === "--codex-route";
 const thread = process.env.CODEX_THREAD_ID;
 if (realCodex) assert.ok(thread, "Run from the Codex chat checking its own route.");
@@ -127,7 +131,7 @@ requests.on("change", () =>
       } catch {}
       const input = args?.tool_input;
       const allowed =
-        mode === "--premium" &&
+        (loopback || mode === "--premium") &&
         typeof parentId === "string" &&
         card.toolName === "agent_connector__send_message" &&
         args?.variant === "MCPTool" &&
@@ -145,16 +149,30 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port: server.address().port, pid: process.pid }));
-  host = startManagedGrok({ workspace, executable, dataDir, db, requests, integrations, changed: () => {} });
+  const launch = { workspace, executable, dataDir, db, requests, integrations, changed: () => {} };
+  host = loopback ? await localHost(launch, scratch, () => parentId) : startManagedGrok(launch);
   await host.ready;
   const agent = integrations.get("grok-acp"),
     [session] = await agent.sessions.list();
   assert.equal(agent.workbench.list(1, session.sessionId)[0].state, "idle");
   const gate = await host.checkPremium();
-  console.log("Premium-only turn preflight", gate ?? "allowed");
+  console.log(loopback ? "Disposable loopback fixture" : "Premium-only turn preflight", gate ?? "allowed");
   const discoveryDeadline = Date.now() + 12000;
   while (discoveries < 2 && Date.now() < discoveryDeadline) await wait(100);
   assert.ok(discoveries >= 2, "Relay did not finish tool discovery");
+  if (mode === "--discovery") {
+    await host.stop();
+    host.release();
+    assert.equal(integrations.get(agent.id), undefined);
+    const launcher = new SessionLauncher(GROK_LAUNCH, (folder, limits) => startManagedGrok({ ...launch, workspace: folder, limits }));
+    host = { stop: () => launcher.close() };
+    const reopened = await launcher.open(workspace);
+    assert.notEqual(reopened, agent.id + ":" + session.sessionId);
+    assert.equal(await launcher.open(workspace), reopened);
+    await launcher.close();
+    assert.equal(integrations.get(agent.id), undefined);
+    console.log("New session, same-folder reuse and close verified");
+  }
   if (realCodex) {
     const relay = new RelayClient({ client: "codex" }, { AGENT_CONNECTOR_DATA: dataDir });
     const meta = { threadId: thread };
@@ -186,7 +204,7 @@ try {
       console.log("Real Codex relay reached first-contact approval. The test declined the message before inference.");
     }
   }
-  if (mode === "--premium") {
+  if (loopback || mode === "--premium") {
     assert.equal(gate, undefined);
     const result = await messenger.send({
       from: { kind: "agent-session", agent: peer.agent, sessionId: peer.sessionId, workspace, trust: "corroborated", evidence: [] },
@@ -220,6 +238,20 @@ try {
     assert.equal(reply.from.sessionId, session.sessionId);
     assert.equal(reply.text, "PEER_OK");
     assert.equal(reply.state, "observed");
+    if (loopback) {
+      const summary = agent.workbench.list(1)[0];
+      assert.equal(summary.state, "idle");
+      assert.equal(summary.tokens.calls, 2);
+      assert.equal(summary.tokens.total, 18);
+      console.log("Verified two reported model calls and 18 fixture tokens");
+      assert.ok("id" in (await agent.replies.send(session.sessionId, "Read only the test file.")));
+      const until = Date.now() + 15000;
+      while (agent.workbench.list(1)[0].reachable && Date.now() < until) await wait(25);
+      const ended = agent.workbench.list(1)[0];
+      assert.equal(ended.state, "closed");
+      assert.match(agent.workbench.footer(ended).title, /model turn limit/);
+      console.log("Follow-up cancelled at second intermediate response");
+    }
   }
 } finally {
   try {

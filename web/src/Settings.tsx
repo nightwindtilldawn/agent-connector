@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
-import type { LauncherView } from "../../src/api-types.ts";
+import type { LauncherView, SessionLimits } from "../../src/api-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
@@ -896,6 +896,99 @@ function Launchers({ onOpenSession }: { onOpenSession: (key: string) => void }) 
   );
 }
 
+function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChanged: () => void }) {
+  const { bounds, values, editable, defaults } = launcher.limits!;
+  const [draft, setDraft] = useState(values);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const fields: [keyof SessionLimits, string][] = [
+    ["modelTurns", "Model turns"],
+    ["turnMs", "Working minutes"],
+    ["approvalMs", "Minutes per approval"],
+    ["windowMs", "Total minutes"],
+  ];
+  return (
+    <details className="review-limits">
+      <summary>
+        Review limits · {values.modelTurns} turns · {values.windowMs / 60000} min total
+      </summary>
+      <p className="set-help">
+        Each message starts a new timer. Waiting for approval pauses working time. The total includes all waits and ends the session when reached. Unanswered
+        requests are declined.
+      </p>
+      <p className="set-help">
+        A model turn is one response. If the last allowed response requests tools, Connector cancels the session. Calls may already be in flight. These limits
+        do not control spending.
+      </p>
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (saving || !editable) return;
+          setSaving(true);
+          try {
+            await api.saveLauncherLimits(launcher.id, draft);
+            setNotice("Saved for the next session.");
+            onChanged();
+          } catch (e) {
+            setNotice((e as Error).message);
+          } finally {
+            setSaving(false);
+          }
+        }}
+      >
+        <div className="review-fields">
+          {fields.map(([key, label]) => {
+            const unit = key === "modelTurns" ? 1 : 60000;
+            const [min, max] = bounds[key].map((n) => n / unit);
+            return (
+              <label key={key}>
+                {label} ({min}–{max})
+                <input
+                  required
+                  type="number"
+                  min={min}
+                  max={max}
+                  step={1}
+                  disabled={saving || !editable}
+                  value={draft[key] ? draft[key] / unit : ""}
+                  onChange={(e) => {
+                    setNotice("");
+                    setDraft({ ...draft, [key]: Number(e.target.value) * unit });
+                  }}
+                />
+              </label>
+            );
+          })}
+        </div>
+        {editable ? (
+          <>
+            <button type="submit" className="set-button" disabled={saving}>
+              Save limits
+            </button>{" "}
+            <button
+              type="button"
+              className="set-button"
+              disabled={saving}
+              onClick={() => {
+                setDraft(defaults);
+                setNotice("Save to apply defaults.");
+              }}
+            >
+              Use defaults
+            </button>
+          </>
+        ) : (
+          <p className="set-help">{launcher.session ? "Close the session to edit limits." : "Use the desktop app to change limits."}</p>
+        )}
+        <span role="status" className="set-help">
+          {" "}
+          {notice}
+        </span>
+      </form>
+    </details>
+  );
+}
+
 function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: LauncherView; onOpenSession: (key: string) => void; onChanged: () => void }) {
   const session = launcher.session;
   const [workspace, setWorkspace] = useState(session?.workspace ?? "");
@@ -931,6 +1024,7 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
         <h4>{launcher.name}</h4>
       </div>
       <p className="set-help">{launcher.help}</p>
+      {launcher.limits && <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={onChanged} />}
       {session?.state === "closed" && <p className="set-help">The last session ended. Opening starts a new one.</p>}
       <form
         onSubmit={(event) => {
