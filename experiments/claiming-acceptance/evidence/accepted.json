@@ -1,23 +1,31 @@
 {
-  "schema": "claiming-acceptance/1",
+  "schema": "claiming-acceptance/2",
   "revision": "8fb276de18fb7b456e07ffa5c06b6265a48900a1",
-  "at": "2026-12-12T05:40:42.178Z",
+  "at": "2026-12-12T06:24:12.054Z",
   "checks": [
+    {
+      "name": "Codex's included allowance is available before it runs",
+      "pass": true,
+      "detail": {
+        "ordinaryUsageAllowed": true,
+        "usedPercent": 2
+      }
+    },
     {
       "name": "sessions are identified as themselves, on subscription sign-in",
       "pass": true,
       "detail": {
-        "B": {
-          "authSource": "none",
-          "model": "claude-haiku-5-5",
-          "self": true
-        },
         "A": {
           "authSource": "none",
           "model": "claude-haiku-5-5",
           "self": true
         },
         "X": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "B": {
           "authSource": "none",
           "model": "claude-haiku-5-5",
           "self": true
@@ -112,14 +120,15 @@
       "detail": {
         "ok": false,
         "code": "not-in-view",
-        "seen": 0
+        "seen": 0,
+        "seenInside": 3
       }
     },
     {
       "name": "two sessions claiming six tasks at once leave one holder each",
       "pass": true,
       "detail": {
-        "holders": "AAAAAA",
+        "holders": "BBBBBB",
         "attemptsPerTask": [
           2,
           2,
@@ -129,20 +138,45 @@
           2
         ],
         "gapMs": [
-          102,
-          100,
-          124,
-          94,
-          124,
-          92
+          263,
+          237,
+          266,
+          265,
+          264,
+          232
         ]
       }
     },
     {
-      "name": "exactly one client per task was told it holds it",
+      "name": "for each task, the holder alone was told it holds the claim, and the other session was refused",
       "pass": true,
       "detail": {
-        "won": 6
+        "told": [
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ],
+          [
+            "refused",
+            "holder"
+          ]
+        ]
       }
     },
     {
@@ -262,7 +296,8 @@
       "name": "a revoked session's write is refused",
       "pass": true,
       "detail": {
-        "calls": 1
+        "calls": 1,
+        "error": "The user revoked this session's access to Agent Connector."
       }
     },
     {
@@ -301,6 +336,7 @@
       "name": "a request whose session has since closed can't be approved, and the holder keeps the task",
       "pass": true,
       "detail": {
+        "codexExit": 0,
         "claude": {
           "ok": true,
           "state": "active"
@@ -345,7 +381,7 @@
       }
     },
     {
-      "name": "an unscripted agent claims and reports on its own",
+      "name": "in one unscripted turn, an agent claims and reports on its own",
       "pass": true,
       "detail": {
         "tools": [
@@ -362,25 +398,29 @@
       }
     },
     {
-      "name": "no session used paid overage",
+      "name": "no Claude Code session reported paid overage",
       "pass": true,
       "detail": {}
     }
   ],
   "build": "2.1.346 (Claude Code)",
   "codexBuild": "codex-cli 0.177.1",
+  "codexAllowance": {
+    "ordinaryUsageAllowed": true,
+    "usedPercent": 2
+  },
   "sessions": {
-    "B": {
-      "authSource": "none",
-      "model": "claude-haiku-5-5",
-      "self": true
-    },
     "A": {
       "authSource": "none",
       "model": "claude-haiku-5-5",
       "self": true
     },
     "X": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "B": {
       "authSource": "none",
       "model": "claude-haiku-5-5",
       "self": true

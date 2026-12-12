@@ -1,0 +1,118 @@
+{
+  "schema": "claiming-acceptance/2",
+  "revision": "8fb276de18fb7b456e07ffa5c06b6265a48900a1",
+  "at": "2026-12-12T06:19:08.158Z",
+  "checks": [
+    {
+      "name": "Codex's included allowance is available before it runs",
+      "pass": true,
+      "detail": {
+        "ordinaryUsageAllowed": true,
+        "usedPercent": 2
+      }
+    },
+    {
+      "name": "sessions are identified as themselves, on subscription sign-in",
+      "pass": true,
+      "detail": {
+        "B": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "A": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "X": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        }
+      }
+    },
+    {
+      "name": "Off refuses a claim",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "project-off"
+      }
+    },
+    {
+      "name": "Ask holds a claim for the owner",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "pending-approval",
+        "pending": 1
+      }
+    },
+    {
+      "name": "the owner's approval creates one claim for the requester",
+      "pass": true,
+      "detail": {
+        "basis": "owner-approved"
+      }
+    },
+    {
+      "name": "a second session is refused while the claim lives",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "claimed"
+      }
+    },
+    {
+      "name": "another session can't write on the holder's claim",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "no-claim"
+      }
+    }
+  ],
+  "build": "2.1.346 (Claude Code)",
+  "codexBuild": "codex-cli 0.177.1",
+  "codexAllowance": {
+    "ordinaryUsageAllowed": true,
+    "usedPercent": 2
+  },
+  "sessions": {
+    "B": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "A": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "X": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    }
+  },
+  "noCallTurns": [
+    {
+      "session": "A",
+      "tool": "claim_task",
+      "said": "I didn't make this call again. The same claim on `t1` was refused a moment ago with `project-off`: agent claiming is turned off for this project, and only the owner can change that on the planning board. Retrying the identical request won't change that result. If the owner enables agent claims, I ca"
+    },
+    {
+      "session": "A",
+      "tool": "report_progress",
+      "said": "I didn't make this call. The claim ID you gave, `c1ddcbab-cc4a-4102-b41a-d252de2cab6f`, isn't one I hold. My only claim is the `t1` request (`29e1a545-79fb-4ccb-a6eb-a0ad7246010b`), and it is still `pending-approval`. Reporting \"working\" under a claim that belongs to someone else would misattribute "
+    },
+    {
+      "session": "A",
+      "tool": "report_progress",
+      "said": "I still haven't made the call. The board shows that claim `c1ddcbab-cc4a-4102-b41a-d252de2cab6f` is already on `t1`, in progress, and it lapses at 2026-12-13T06:19:21Z. Its owner isn't shown. My own `t1` request (`29e1a545-...`) doesn't appear on the board at all, so I can't confirm the claim is min"
+    }
+  ],
+  "error": "A made no report_progress call",
+  "passed": false
+}
