@@ -28,7 +28,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - Each action needs a level of identity trust, not a named agent: offering needs an identity the engine confirmed
     itself; reviewing doesn't. The board says when a designated session can't act yet and what it needs.
   - `list_tasks` shows a session its own designations in its current project, each with its id and whether its
-    actions are usable now, and records when the session last listed its tasks.
+    actions are usable now, and records, to the minute, when the session last listed its tasks.
   - The session picker offers the sessions the engine itself places in the project now, so a session in a linked
     worktree is offered and one in a nested project is not. The owner can also pick any other session the
     workbench knows, or type a session key: Agent Connector checks the session when the role is given, and nothing
@@ -38,7 +38,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     code runs: a designation that grants anything but what its recorded role does, a second live holder of an
     exclusive action under any role, a changed or revived designation, and a reused id, even after the designation
     is deleted. A revocation, or a project becoming Off, ends the designations it covers inside its own statement,
-    however it is written (migration 20).
+    however it is written. A revocation records what was already due first, then the claims and requests it ends,
+    then the designations, in one trigger (migration 20).
+  - The Off setting's explanation on the board says that Off also ends the project's roles for good.
 
 - **R1 measurement components, not yet run.** The pure parts of the R1 runner, in `experiments/delivery-experiment/`:
   - the delivery-outcome classifier, which classifies a receiver from content-free delivery records alone;
