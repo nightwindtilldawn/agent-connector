@@ -15,7 +15,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **R1 measurement components, not yet run.** The pure parts of the R1 runner, in `experiments/delivery-experiment/`:
   - the delivery-outcome classifier, which classifies a receiver from content-free delivery records alone;
-  - the citation masker, with seeded shuffling;
+  - the citation masker, with seeded shuffling. It parses each answer as Markdown to tell prose from code and links,
+    using three packages added as development dependencies only;
   - task records with the missing-data, fault and rerun-once rules;
   - targets T1 to T5 and the declared outcome rules, with the thresholds fixed from the frozen text;
   - the T5 probe manifest, including the grant-expiry probe's isolation evidence and the per-harness snapshot decision;

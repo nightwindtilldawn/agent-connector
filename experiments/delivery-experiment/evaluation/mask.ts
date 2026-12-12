@@ -7,18 +7,22 @@
 // Nothing else in an answer changes: no word or sentence is replaced or removed. The input and output are both kept.
 // Then answers are shuffled across arms and cases, by a seed that is recorded.
 import { createHash } from "node:crypto";
+import type { Nodes } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 import type { ReleasedEntry } from "../../../src/knowledge/task-reads.ts";
 import { CITATION_GRAMMAR } from "../protocol.ts";
 
 export { CITATION_GRAMMAR };
 
 /**
- * The citation grammar, version 8, frozen with the receivers' shared citation instruction (protocol.ts
+ * The citation grammar, version 9, frozen with the receivers' shared citation instruction (protocol.ts
  * RECEIVER_CITATION_INSTRUCTION), before execution. It is the same for every case and both arms. Only these are
  * citations; every other bracket is left exactly as written.
  *   - A packet entry reference exactly as the engine's own citation check recognizes it (src/knowledge/task-reads.ts
  *     CITATION): [ctx-<unit>.<n>], optionally followed inside the brackets by whitespace and a "quote", which may be
- *     long or span lines.
+ *     long or span lines. The engine counts it wherever it stands, code and links included, so the masker does too.
  *   - A source and revision, [source@revision] or [source@] or [source@?], each one token without whitespace,
  *     optionally with a "quote".
  *   - A source alone, [source], optionally with a "quote". It becomes [source@?]. A source alone is one of:
@@ -31,37 +35,26 @@ export { CITATION_GRAMMAR };
  *         stay as written unless the inventory names them. The inventory is generated
  *         mechanically from the case packet's file list, is the same for both arms, and is used only to recognize
  *         citations, never to complete one.
- * Every citation stands on its own: not directly after a word character or a closing bracket (so values[a@b],
- * values[docs/a.md] or x[1]@y aren't citations), not a list item's checkbox, and not a Markdown link or reference link
- * ([text](url), [text][ref]), nor a link reference definition. A definition is a whole line in CommonMark's
- * reference-definition syntax: at most three spaces, [label]:, optional whitespace, a destination (<...> or a run
- * without spaces), and optionally whitespace and a title ("...", '...' or (...)), then nothing but trailing spaces
- * ([ref]: https://x.y, [ref]: <a b> "t"). Nothing on a definition line is a citation, in its label, destination or
- * title, whether or not its label is a source; only a packet entry reference is, because the engine recognizes it
- * anywhere. A footnote ([^1]: ...) isn't a definition. Any other line is prose, so [README]: it requires a restart. is a
- * citation, at the start of a line as anywhere else. Lines end at \n, \r\n or a lone \r.
- * A bracket that isn't a citation is plain text, so a citation written inside it is still one.
- * Ordinary bracketed prose, numbers ([1.5]) and versions ([v2.0]) aren't sources, so they aren't changed. A missing
- * revision is never inferred.
+ * Except for a packet entry reference, a citation is prose that stands on its own:
+ *   - What is prose is decided by parsing the whole answer as GitHub-flavoured Markdown, never by its look. These are
+ *     not prose: code spans and blocks, HTML, link reference definitions, images, autolinks, task-list checkboxes, and
+ *     a link's own brackets, destination, title and label, where the answer defines the reference. A link's text is
+ *     prose. Brackets that only resemble a link, such as [docs/a.md][b] with no definition of b, are prose.
+ *   - It isn't directly after a word character or a closing bracket (values[docs/a.md], x[0][docs/a.md]), unless that
+ *     bracket ends another citation ([docs/a.md@1][docs/b.md@2]), and neither of its brackets is backslash-escaped.
+ * A bracket that isn't a citation is plain text, so a citation written inside it is still one. A citation's quote may
+ * hold anything. Ordinary bracketed prose, numbers ([1.5]) and versions ([v2.0]) aren't sources, so they aren't changed.
+ * A missing revision is never inferred. The parser only locates text: rewrites are made in the original answer, at its
+ * own offsets, and the answer is never rendered back from the parsed form.
  */
 // Kept identical to the engine's CITATION pattern, so the masker and the engine see the same packet citations.
 const PACKET = String.raw`\[(ctx-[a-z2-7]{26}\.[1-9][0-9]?)((?:\s+"[^"]*")?)\]`;
-const STANDS_ALONE = String.raw`(?<![\w\])])`;
-const CHECKBOX_PREFIX = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+$/;
-const NOT_A_LINK = String.raw`(?![(\[])`;
-const NAMED = String.raw`${STANDS_ALONE}\[([^\s\[\]"@]+)@([^\s\[\]"@]*)((?:\s+"[^"]*")?)\]${NOT_A_LINK}`;
+const NAMED = String.raw`\[([^\s\[\]"@]+)@([^\s\[\]"@]*)((?:\s+"[^"]*")?)\]`;
 const SEGMENT = String.raw`[A-Za-z0-9._-]+`;
-const BARE = String.raw`${STANDS_ALONE}\[(${SEGMENT}(?:/${SEGMENT})*)((?:\s+"[^"]*")?)\]${NOT_A_LINK}`;
+const BARE = String.raw`\[(${SEGMENT}(?:/${SEGMENT})*)((?:\s+"[^"]*")?)\]`;
 const CITATION = new RegExp(`${PACKET}|${NAMED}|${BARE}`, "g");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ARCHIVE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
-/**
- * A whole line (without its terminator) that is a CommonMark link reference definition: a label, a destination and an
- * optional title, where backslash escapes are allowed in each. As in CommonMark, a label isn't blank and holds no
- * unescaped bracket. A footnote's label ([^1]) is excluded.
- */
-const DEFINITION =
-  /^ {0,3}\[(?!\^|\s*\])(?:[^[\]\\\r\n]|\\.)+\]:[ \t]*(?:<(?:[^<>\\\r\n]|\\.)*>|[^\s<](?:[^\s\\]|\\\S)*)(?:[ \t]+(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\((?:[^()\\\r\n]|\\.)*\)))?[ \t]*$/;
 const FILE_LIKE_NAME = /^[A-Za-z0-9._-]*\.[A-Za-z][A-Za-z0-9_-]*$/;
 
 /** The source names available to one case: generated from its packet's file list, the same for both arms. */
@@ -94,13 +87,66 @@ function isSource(token: string, inventory: SourceInventory): boolean {
   return FILE_LIKE_NAME.test(segments.at(-1) as string);
 }
 
-/** The bounds of the line holding an offset, without its terminator: \n, \r\n or a lone \r, as in CommonMark. */
-function lineAt(input: string, offset: number) {
-  let start = offset;
-  while (start > 0 && input[start - 1] !== "\n" && input[start - 1] !== "\r") start--;
-  let end = offset;
-  while (end < input.length && input[end] !== "\n" && input[end] !== "\r") end++;
-  return { start, end };
+/** Positions only: the GFM extension's tree transforms are left out, because the nodes they make have none. */
+const gfmTree = gfmFromMarkdown().map(({ transforms: _transforms, ...extension }) => extension);
+const BOM = "\uFEFF";
+
+/**
+ * Which of the answer's characters aren't prose, by offset. The parser reports offsets in UTF-16 code units, as
+ * JavaScript slices strings; it drops a leading byte order mark, which is put back here.
+ */
+function structure(input: string): Uint8Array {
+  const marked = new Uint8Array(input.length);
+  const shift = input.startsWith(BOM) ? 1 : 0;
+  const bounds = (node: Nodes): [number, number] => {
+    const start = node.position?.start.offset,
+      end = node.position?.end.offset;
+    if (start === undefined || end === undefined) throw Error("A parsed node has no position.");
+    return [start + shift, end + shift];
+  };
+  const visit = (node: Nodes) => {
+    const [start, end] = bounds(node);
+    const children: readonly Nodes[] = "children" in node ? node.children : [];
+    switch (node.type) {
+      case "code":
+      case "inlineCode":
+      case "html":
+      case "definition":
+      case "image":
+      case "imageReference":
+        marked.fill(1, start, end);
+        return;
+      case "link":
+        // Written bare, an address can be a citation's own source or revision: [docs/a.md@v1.example].
+        if (input[start] !== "[") {
+          if (input[start] === "<" || !node.url.startsWith("mailto:")) marked.fill(1, start, end);
+          return;
+        }
+      // falls through
+      case "linkReference": {
+        // The text is prose; the rest of the link isn't.
+        const from = children.length ? bounds(children[0])[0] : end;
+        const to = children.length ? bounds(children[children.length - 1])[1] : end;
+        marked.fill(1, start, from);
+        marked.fill(1, to, end);
+        break;
+      }
+      case "listItem":
+        // A task's checkbox, between its marker and its text.
+        if (typeof node.checked === "boolean" && children.length) marked.fill(1, start, bounds(children[0])[0]);
+        break;
+    }
+    for (const child of children) visit(child);
+  };
+  visit(fromMarkdown(input, { extensions: [gfm()], mdastExtensions: [gfmTree] }));
+  return marked;
+}
+
+/** Whether the character at an offset is escaped: an odd run of backslashes stands directly before it. */
+function escaped(input: string, offset: number) {
+  let n = 0;
+  while (input[offset - 1 - n] === "\\") n++;
+  return n % 2 === 1;
 }
 
 export interface MaskRewrite {
@@ -129,21 +175,27 @@ export type DeliveredEntries = readonly ReleasedEntry[];
 export function maskAnswer(input: string, entries: DeliveredEntries, inventory: SourceInventory): MaskedAnswer {
   if (inventory?.schema !== "r1-source-inventory/1") throw Error("Masking needs the case's source inventory.");
   const rewrites: MaskRewrite[] = [];
+  const marked = structure(input);
   const citation = new RegExp(CITATION);
   let output = "";
   let copied = 0;
   for (let match = citation.exec(input); match; match = citation.exec(input)) {
     const [whole, ref, refQuote, source, revision, quote, bare, bareQuote] = match as (string | undefined)[] as [string, ...(string | undefined)[]];
     const offset = match.index;
+    const last = offset + whole.length - 1;
     if (ref === undefined) {
-      const line = lineAt(input, offset);
+      // The bracket and the reference token; what a quote holds doesn't matter.
+      const token = offset + whole.length - 1 - ((bareQuote ?? quote)?.length ?? 0);
+      const previous = input[offset - 1] ?? "";
+      const afterCitation = rewrites.length > 0 && copied === offset;
       const isCitation =
         // A bracket that isn't a source is left exactly as written.
         (bare === undefined || isSource(bare, inventory)) &&
-        // A list item's checkbox, [x], is never a citation.
-        !((bare === "x" || bare === "X") && !bareQuote && CHECKBOX_PREFIX.test(input.slice(line.start, offset))) &&
-        // Nothing on a link reference definition's line is a citation.
-        !DEFINITION.test(input.slice(line.start, line.end));
+        (afterCitation || !/[\w\])]/.test(previous)) &&
+        !escaped(input, offset) &&
+        !escaped(input, last) &&
+        !marked.subarray(offset, token).includes(1) &&
+        !marked[last];
       if (!isCitation) {
         // Plain text: look for citations from the next character on, so none inside this bracket's quote is missed.
         citation.lastIndex = offset + 1;

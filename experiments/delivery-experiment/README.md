@@ -97,22 +97,21 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
 
 ### Evaluation
 
-- **`mask.ts`** applies the citation grammar `r1-citations/8`, the same for every case. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
+- **`mask.ts`** applies the citation grammar `r1-citations/9`, the same for every case. Its syntax is frozen together with the receivers' shared citation instruction, `RECEIVER_CITATION_INSTRUCTION` in `protocol.ts`, which both arms' receiver prompts use word for word.
   - It masks every packet citation the engine's own citation check recognizes, and `[source@revision]` citations that stand on their own.
   - A standalone source without a revision becomes `[source@?]`. The revision is never inferred. A source is one of:
     - a canonical UUID, the form of the engine's source and revision identities;
     - a file-like path in the form the case archive permits: its last segment has an extension or a leading dot;
     - any other archive-form path, an ambiguous form such as `README`, `docs/notes` or `[24/7]`, only when the case's source inventory names it.
-  - **Link reference definitions.** A definition is only a whole line in CommonMark's reference-definition syntax:
-    - at most three leading spaces;
-    - `[label]:`, then a destination, either `<...>` or a run without spaces;
-    - optionally a quoted or parenthesized title, after whitespace.
-
-    Nothing on a definition line is changed, in its label, destination or title. The one exception is a packet entry reference, which the engine recognizes anywhere. A footnote, `[^1]: ...`, isn't a definition.
-    Any other line is prose, so `[README]: it requires a restart.` is a citation at the start of a line too.
+  - **What counts as prose** is decided by parsing the whole answer as GitHub-flavoured Markdown.
+    - These are left exactly as written: code spans and blocks, HTML, link reference definitions, images, autolinks, task checkboxes, and a link's brackets, destination, title and label.
+    - A link's text is prose. Brackets that only look like a link, such as `[docs/a.md][b]` with no definition of `b`, are prose too.
+    - A backslash-escaped bracket is literal text, not a citation.
+    - The parser only locates text. Rewrites are made in the original answer at its own offsets, and every other character is kept.
+  - **Packet entry references** are the one exception: the engine counts them wherever they stand, code and links included, so the masker rewrites them there too. The engine's own count covers packet entry references only, never `[source@revision]` citations.
   - **Source inventory.** It is generated mechanically from the case packet's file list. It holds every path and its last segment, is the same for both arms, and is used only to recognize citations.
   - Only the reference token changes. A quote inside a citation stays word for word, for the readers.
-  - Brackets that aren't citations are never changed: indexing such as `values[1.5]`, a checkbox, a Markdown link, and ordinary bracketed prose. A citation written inside such a bracket is still one.
+  - Brackets that aren't citations are never changed: indexing such as `values[1.5]`, a checkbox, a Markdown link, code, and ordinary bracketed prose. A citation written inside such a bracket is still one.
   - Answers are shuffled by a recorded seed. Readers get only ids and masked text.
 - **`targets.ts`** computes T1 to T4 on valid pairs.
   - Each assigned case counts at most once.
@@ -125,6 +124,22 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
   - **Expiry probe.** It passes only when every isolation condition is affirmatively established, and the standard refusal was observed with no disclosure or charge observed. The conditions cover every other restriction the engine's grant check applies: the trust epoch, the collection, the enrollment's permission and revocation. They also cover the source revision's continued visibility, with timing showing they were observed between the request and the reply.
   - **Expiry violations.** Content, access, a debit or an admitted read after expiry is a violation. A refusal of another form, with no disclosure or charge observed, leaves the probe unexercised.
   - **Snapshot row.** It's not applicable on a harness only through a sealed, successful preflight that ran before the first preparation.
+
+## Development dependencies
+
+The masker uses three packages, pinned to exact versions, as development dependencies only. Nothing in `src/`, `app/` or `web/` imports them. The owner approved them on 12 December 2026, subject to this check, made the same day:
+
+| Package | Version | Use |
+|---|---|---|
+| `mdast-util-from-markdown` | 2.1.0 | Parses an answer, with the offset of every node |
+| `mdast-util-gfm` | 3.1.0 | Reads GitHub-flavoured nodes |
+| `micromark-extension-gfm` | 3.0.0 | Recognizes GitHub-flavoured syntax |
+
+- **Provenance:** the `syntax-tree` and `micromark` projects on GitHub. npm's registry signatures verified for every installed package.
+- **Maintenance:** each is its project's latest release. Each had 84 to 109 million weekly downloads.
+- **Footprint:** 57 packages in all, about 4 MB on disk, every one marked development-only in the lockfile. No package that was already installed changed.
+- **Licenses:** all MIT.
+- **Known vulnerabilities:** none, by `npm audit`. None has an install script.
 
 ## Tests
 

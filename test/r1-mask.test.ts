@@ -46,10 +46,12 @@ test("R1 masking (finding 9): brackets that aren't citations are never changed",
   const text = [
     "values[1.5] and arr[i@x] and x[1]@y and map[docs/a.md@r]",
     "- [x] done; [ ] open; a [link@site](https://example.com); [plain words here]; [1.5]; [v2.0]; [sic]; [TODO]; [and/or]",
+    "",
     "[docs/a.md](https://example.com/a) and [docs/a.md][1] and values[docs/a.md]; [1/2] and [24/7]",
-    "[README]: https://example.com",
-    "   [docs/a.md]: https://example.com/a",
     "1. [X] checked; [e.g. this]",
+    "",
+    "[1]: https://example.com",
+    "   [docs/notes]: https://example.com/a",
   ].join("\n");
   const m = maskAnswer(text, entries, inv);
   assert.equal(m.output, text);
@@ -82,15 +84,15 @@ test("R1 masking (review 3, finding 1): UUIDs, case paths, extensionless names a
   // A list item may start with a citation; only the [x] checkbox is excluded.
   assert.equal(maskAnswer("- [docs/a.md] says so", [], inv).output, "- [docs/a.md@?] says so");
   assert.equal(maskAnswer("- [x] done", [], sourceInventory(1, ["x"])).output, "- [x] done");
-  // The shared instruction states the syntax; the grammar is version 8; the inventory is mechanical and validated.
-  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/8");
+  // The shared instruction states the syntax; the grammar is version 9; the inventory is mechanical and validated.
+  assert.equal(maskAnswer("", [], inv).grammar, "r1-citations/9");
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@revision\]/);
   assert.match(RECEIVER_CITATION_INSTRUCTION, /\[source@\?\]/);
   assert.throws(() => sourceInventory(1, ["../escape"]));
   assert.throws(() => maskAnswer("[README]", [], undefined as never), /inventory/);
 });
 
-test("R1 masking (review 4, finding 3): ambiguous paths need the inventory; only a line-start bracket is a link definition", () => {
+test("R1 masking (review 4, finding 3): ambiguous paths need the inventory; only a definition is one", () => {
   // The verdict's examples, with an inventory naming neither numeric path.
   assert.equal(maskAnswer("Checks [1/2] completed.", [], inv).output, "Checks [1/2] completed.");
   assert.equal(maskAnswer("The service runs [24/7].", [], inv).output, "The service runs [24/7].");
@@ -104,14 +106,12 @@ test("R1 masking (review 4, finding 3): ambiguous paths need the inventory; only
   assert.equal(maskAnswer("[docs/notes]", [], inv).output, "[docs/notes@?]");
   // Real link reference definitions, at the start of a line, are left alone; so are named ones.
   assert.equal(maskAnswer("[README]: https://example.com", [], inv).output, "[README]: https://example.com");
-  assert.equal(maskAnswer("Intro\n  [docs/a.md@r1]: https://example.com", [], inv).output, "Intro\n  [docs/a.md@r1]: https://example.com");
-  assert.equal(
-    maskAnswer("    [README]: indented four spaces is code, not a definition", [], inv).output,
-    "    [README@?]: indented four spaces is code, not a definition",
-  );
+  assert.equal(maskAnswer("Intro\n\n  [docs/a.md@]: https://example.com", [], inv).output, "Intro\n\n  [docs/a.md@]: https://example.com");
+  const code = "    [README]: indented four spaces is code, not a definition";
+  assert.equal(maskAnswer(code, [], inv).output, code);
 });
 
-test("R1 masking (review 5, finding 2): only a whole CommonMark reference-definition line is a definition", () => {
+test("R1 masking (review 5, finding 2): only a CommonMark reference definition is a definition", () => {
   // The verdict's pair: prose at the start of a line is masked exactly as it is mid-line.
   assert.equal(maskAnswer("[README]: it requires a restart.", [], inv).output, "[README@?]: it requires a restart.");
   assert.equal(maskAnswer("See [README]: it requires a restart.", [], inv).output, "See [README@?]: it requires a restart.");
@@ -124,11 +124,13 @@ test("R1 masking (review 5, finding 2): only a whole CommonMark reference-defini
     "   [docs/a.md]: ./docs/a.md 'The A doc'",
     "[README]: <>",
     "[README]: https://example.com (Title)  ",
-    "Intro\n  [docs/a.md@r1]: https://example.com\nMore",
+    "Intro\n\n  [docs/a.md@]: https://example.com\nMore",
+    // Over several lines.
+    "[README]:\n  /guide\n  'See [docs/a.md]'",
   ])
     assert.equal(maskAnswer(line, [], inv).output, line, line);
-  // Not definitions: more than three spaces, an unquoted title, or text after the title.
-  assert.equal(maskAnswer("    [README]: x", [], inv).output, "    [README@?]: x");
+  // Not definitions: inside a paragraph, an unquoted title, or text after the title.
+  assert.equal(maskAnswer("Intro\n[README]: x", [], inv).output, "Intro\n[README@?]: x");
   assert.equal(maskAnswer("[README]: see the docs", [], inv).output, "[README@?]: see the docs");
   assert.equal(maskAnswer('[README]: x "t" more', [], inv).output, '[README@?]: x "t" more');
 });
@@ -200,7 +202,7 @@ test("R1 masking (GitHub review of b5096b3): nothing on a definition line change
       const answer = `Intro${eol}${eol}${line}${eol}`;
       assert.equal(maskAnswer(answer, [], inv).output, answer, JSON.stringify(answer));
       // The lines around it are still masked.
-      assert.equal(maskAnswer(`[README]${eol}${line}${eol}[README]`, [], inv).output, `[README@?]${eol}${line}${eol}[README@?]`);
+      assert.equal(maskAnswer(`[README]${eol}${eol}${line}${eol}[README]`, [], inv).output, `[README@?]${eol}${eol}${line}${eol}[README@?]`);
     }
   // The engine recognizes a packet entry reference anywhere, so it is still masked there.
   assert.equal(maskAnswer(`[help]: /guide "See [${ref1}] and [README]"`, entries, inv).output, '[help]: /guide "See [docs/a.md@rev-7] and [README]"');
@@ -218,4 +220,65 @@ test("R1 masking: a citation inside a bracket that isn't one is still masked, an
   assert.equal(maskAnswer('[aside "see [docs/a.md]"]', [], inv).output, '[aside "see [docs/a.md@?]"]');
   assert.equal(maskAnswer(`[aside "see [${ref1}]"]`, entries, inv).output, '[aside "see [docs/a.md@rev-7]"]');
   assert.equal(maskAnswer('[README "see [docs/a.md]"]', [], inv).output, '[README@? "see [docs/a.md]"]');
+});
+
+test("R1 masking (review of 81feb9b): the answer's Markdown structure decides what is prose", () => {
+  const same = (text: string) => assert.equal(maskAnswer(text, [], inv).output, text, text);
+  const masks = (from: string, to: string) => assert.equal(maskAnswer(from, [], inv).output, to, from);
+  // A link's destination and title, inline or by reference, and what stands in angle brackets.
+  same('[guide](/x/[README] "See [docs/a.md]")');
+  same("[guide](</x/[README] y> '[docs/a.md]')");
+  same("![docs/a.md](x.png) and ![see [README]](y.png)");
+  same("<https://x.y/[README]> and https://x.y/[docs/a.md]");
+  // Literal code, in spans and blocks.
+  same("Set `[server.tls]` and ``[docs/a.md] ` [README]``.");
+  for (const eol of ["\n", "\r\n", "\r"]) same(["```toml", "[server.tls]", "[README]", "```"].join(eol));
+  same("~~~\n[docs/a.md]\nunclosed to the end");
+  same("- item\n\n      [docs/a.md]");
+  same('Text <b title="[README]">x</b> and <!-- [docs/a.md] -->.');
+  // Shortcut, collapsed and full reference links, where the answer defines the label.
+  same("See [docs/a.md], [README][] and [this][docs/a.md].\n\n[docs/a.md]: /a\n[README]: /r");
+  // Without a definition, the same brackets are prose.
+  masks("See [docs/a.md][b] and [docs/a.md](not a destination).", "See [docs/a.md@?][b] and [docs/a.md@?](not a destination).");
+  // A label longer than 999 characters isn't one.
+  const long = "a".repeat(1000);
+  masks(`[${long}]: /x/[README]`, `[${long}]: /x/[README@?]`);
+  same(`[${"a".repeat(999)}]: /x/[README]`);
+  // A link's text is prose, and so are headings, lists, quotes, tables, emphasis and footnotes.
+  masks("[see [docs/a.md]](/x)", "[see [docs/a.md@?]](/x)");
+  masks(
+    "# A [README]\n> - *so [docs/a.md]*\n\n| a | b |\n|---|---|\n| [README] | ~~[docs/a.md]~~ |",
+    "# A [README@?]\n> - *so [docs/a.md@?]*\n\n| a | b |\n|---|---|\n| [README@?] | ~~[docs/a.md@?]~~ |",
+  );
+  masks("Yes[^1].\n\n[^1]: From [docs/a.md].", "Yes[^1].\n\n[^1]: From [docs/a.md@?].");
+  // A quoted list's checkbox.
+  assert.equal(maskAnswer("> - [x] done [x]", [], sourceInventory(1, ["x"])).output, "> - [x] done [x@?]");
+  // Adjacent citations; an address-like source and revision; code inside a citation's quote.
+  masks("Both [docs/a.md][README][docs/notes@3].", "Both [docs/a.md@?][README@?][docs/notes@3].");
+  masks("From [docs/a.md@] and [README@v1.example] and [docs/a.md@].", "From [docs/a.md@?] and [README@v1.example] and [docs/a.md@?].");
+  masks('[docs/a.md "set `cap` to 3"]', '[docs/a.md@? "set `cap` to 3"]');
+  // Escaped brackets are literal text; an escaped backslash escapes nothing.
+  same("\\[docs/a.md] and [docs/a.md@\\]");
+  masks("\\\\[docs/a.md]", "\\\\[docs/a.md@?]");
+  // Packet entries are masked wherever the engine counts them.
+  assert.equal(maskAnswer(`\`[${ref1}]\` and [x](/y "[${ref1}]")`, entries, inv).output, '`[docs/a.md@rev-7]` and [x](/y "[docs/a.md@rev-7]")');
+});
+
+test("R1 masking (review of 81feb9b): offsets are the original answer's, and every other character is kept", () => {
+  for (const lead of ["", "\uFEFF", "🙂é\u0301 ", "\t", "a\0b "]) {
+    const text = `${lead}🙂 [docs/a.md]  \t\r\n\r\n\`[docs/a.md]\` ✓ [README "é🙂"]\u00a0\u2028 end \r`;
+    const m = maskAnswer(text, [], inv);
+    const at = text.indexOf("[docs/a.md]");
+    if (lead !== "\t")
+      assert.equal(m.output, text.slice(0, at) + "[docs/a.md@?]" + text.slice(at + 11).replace("[README ", "[README@? "), JSON.stringify(lead));
+    // Undoing the rewrites, at their own offsets, gives the answer back exactly.
+    let out = "",
+      from = 0;
+    for (const r of m.rewrites) {
+      assert.equal(text.slice(r.at, r.at + r.from.length), r.from);
+      out += text.slice(from, r.at) + r.to;
+      from = r.at + r.from.length;
+    }
+    assert.equal(out + text.slice(from), m.output);
+  }
 });
