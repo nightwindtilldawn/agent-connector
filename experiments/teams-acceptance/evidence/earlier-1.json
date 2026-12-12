@@ -1,0 +1,416 @@
+{
+  "schema": "teams-acceptance/1",
+  "revision": "659b0e46cb2fa14f558db8e8c9326e3759dc42a0",
+  "at": "2026-12-12T10:20:39.827Z",
+  "checks": [
+    {
+      "name": "Codex's included allowance is available before it runs",
+      "pass": true,
+      "detail": {
+        "ordinaryUsageAllowed": true,
+        "usedPercent": 10
+      }
+    },
+    {
+      "name": "sessions are identified as themselves, on subscription sign-in",
+      "pass": true,
+      "detail": {
+        "B": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "A": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "X": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        }
+      }
+    },
+    {
+      "name": "M1: a session can't be designated while the project is Off",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "error": "Agents are Off in this project. Set it to Ask or Allow before you designate a session."
+      }
+    },
+    {
+      "name": "M1: the picker offers the project's sessions, by the engine's own placement, and not one outside it",
+      "pass": true,
+      "detail": {
+        "offered": 2
+      }
+    },
+    {
+      "name": "M1: a session with no designation sees none",
+      "pass": true,
+      "detail": {
+        "designations": []
+      }
+    },
+    {
+      "name": "M1: the owner designates a leader",
+      "pass": true,
+      "detail": {
+        "status": 200,
+        "state": "live"
+      }
+    },
+    {
+      "name": "M1: the leader sees its own designation, and a session with a confirmed identity could use it",
+      "pass": true,
+      "detail": {
+        "designations": [
+          {
+            "id": "cb645693-f8df-4223-80b0-b5163a9dea8c",
+            "role": "leader",
+            "label": "Leader",
+            "actions": [
+              {
+                "action": "offer",
+                "usable": true
+              }
+            ]
+          }
+        ],
+        "seenTrust": "corroborated"
+      }
+    },
+    {
+      "name": "M1: a designation is shown to no other session: not one beside it in the project, nor one outside",
+      "pass": true,
+      "detail": {
+        "B": 0,
+        "X": 0
+      }
+    },
+    {
+      "name": "M1: a session outside the project can't be designated in it",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "error": "That session isn't in this project now."
+      }
+    },
+    {
+      "name": "M1: the same session can't hold the same role twice",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "error": "That session already has this role in this project."
+      }
+    },
+    {
+      "name": "M1: a designated and a plain session claim alike",
+      "pass": true,
+      "detail": {
+        "A": {
+          "ok": true,
+          "state": "active"
+        },
+        "B": {
+          "ok": true,
+          "state": "active"
+        },
+        "basis": "allow-corroborated"
+      }
+    },
+    {
+      "name": "M1: designating another leader ends the first in the same step: a project has one",
+      "pass": true,
+      "detail": {
+        "replaced": [
+          "cb645693-f8df-4223-80b0-b5163a9dea8c"
+        ],
+        "first": "replaced"
+      }
+    },
+    {
+      "name": "M1: the replaced leader no longer sees a designation",
+      "pass": true,
+      "detail": {
+        "designations": []
+      }
+    },
+    {
+      "name": "M1: one session can hold two roles, each its own designation",
+      "pass": true,
+      "detail": {
+        "designations": [
+          {
+            "id": "14f2de4f-c7d8-407d-88a3-01fa86789bda",
+            "role": "leader",
+            "label": "Leader",
+            "actions": [
+              {
+                "action": "offer",
+                "usable": true
+              }
+            ]
+          },
+          {
+            "id": "c0a2aee6-6c20-49c1-aba2-333938e795c1",
+            "role": "reviewer",
+            "label": "Reviewer",
+            "actions": [
+              {
+                "action": "review",
+                "usable": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "M1: designations survive an engine restart",
+      "pass": true,
+      "detail": {
+        "live": 2
+      }
+    },
+    {
+      "name": "M1: revoking a session's access ends its designations",
+      "pass": true,
+      "detail": {
+        "reasons": [
+          "revoked",
+          "revoked"
+        ]
+      }
+    },
+    {
+      "name": "M1: restoring access revives no designation",
+      "pass": true,
+      "detail": {
+        "designations": []
+      }
+    },
+    {
+      "name": "M1: the owner removes a designation, and removing it again changes nothing",
+      "pass": true,
+      "detail": {
+        "state": "ended"
+      }
+    },
+    {
+      "name": "M1: turning the project Off ends its designations",
+      "pass": true,
+      "detail": {
+        "reason": "project-off"
+      }
+    },
+    {
+      "name": "M1: turning it back on revives none, and every designation had its own id",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "name": "M1: the owner can designate a Codex session: nothing excludes an agent by name",
+      "pass": true,
+      "detail": {
+        "leader": 200,
+        "reviewer": 200
+      }
+    },
+    {
+      "name": "M1: at a routing identity, Codex is told it can't offer yet and what that needs, and that it can review",
+      "pass": true,
+      "detail": {
+        "offer": {
+          "action": "offer",
+          "usable": false,
+          "needs": "This action needs corroborated identity; this session has routing."
+        },
+        "review": {
+          "action": "review",
+          "usable": true
+        },
+        "seenTrust": "routing"
+      }
+    },
+    {
+      "name": "M1: the owner's board says the designated Codex session can't act as leader yet",
+      "pass": true,
+      "detail": {
+        "lastTrust": "routing",
+        "actions": [
+          {
+            "action": "offer",
+            "requires": "corroborated",
+            "usable": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "M2: with none saved, an agent is told there are none",
+      "pass": true,
+      "detail": {
+        "version": null,
+        "listed": null
+      }
+    },
+    {
+      "name": "M2: the owner saves guidelines as version 1",
+      "pass": true,
+      "detail": {
+        "status": 200,
+        "version": 1
+      }
+    },
+    {
+      "name": "M2: an agent reads the owner's text exactly as saved, with its version, and list_tasks shows the version",
+      "pass": true,
+      "detail": {
+        "version": 1,
+        "same": true,
+        "listed": 1
+      }
+    },
+    {
+      "name": "M2: the version records that it was served",
+      "pass": true,
+      "detail": {
+        "served": true
+      }
+    },
+    {
+      "name": "M2: a session outside the project gets nothing of it",
+      "pass": false,
+      "detail": {
+        "project": "<generated>\\outside",
+        "version": null
+      }
+    },
+    {
+      "name": "M2: a save against a version the owner wasn't looking at is refused, and nothing changes",
+      "pass": true,
+      "detail": {
+        "status": 409
+      }
+    },
+    {
+      "name": "M2: guidelines that claim to change the setting change no decision: Off still refuses",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "project-off"
+      }
+    },
+    {
+      "name": "M2: after the owner's second save, Codex reads version 2 through its own relay",
+      "pass": false,
+      "detail": {
+        "status": 200,
+        "codexErr": ""
+      }
+    },
+    {
+      "name": "M2: a session whose access is revoked reads no guidelines",
+      "pass": true,
+      "detail": {
+        "calls": 1,
+        "error": "The user revoked this session's access to Agent Connector."
+      }
+    },
+    {
+      "name": "M3: a progress report is stored with its note, as the agent sent it",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "stored": {
+          "schema": "report/1",
+          "revision": 1,
+          "summary": "Read the task and started.",
+          "criteria": [
+            {
+              "index": 0,
+              "status": "in-progress"
+            }
+          ],
+          "next": "Record the note."
+        }
+      }
+    },
+    {
+      "name": "M3: a report naming a criterion the task doesn't have is refused, and nothing is written",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "M3: a report can't carry a field of its own, such as a claim to be verified",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "M3: a completion report that leaves a criterion out is refused, with no proposal",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "M3: a met criterion must point at the proposal's own evidence",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "M3: a complete completion report is stored with its proposal, and completes nothing",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "task": "open"
+      }
+    },
+    {
+      "name": "M3: the owner's board carries both reports with the task",
+      "pass": true,
+      "detail": {
+        "proposal": true,
+        "notes": 2
+      }
+    }
+  ],
+  "build": "2.1.346 (Claude Code)",
+  "codexBuild": "codex-cli 0.177.1",
+  "codexAllowance": {
+    "ordinaryUsageAllowed": true,
+    "usedPercent": 10
+  },
+  "sessions": {
+    "B": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "A": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "X": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    }
+  },
+  "error": "/api/v1/working-state/tasks 409 {\"error\":\"Task p1 already exists.\"}",
+  "passed": false
+}

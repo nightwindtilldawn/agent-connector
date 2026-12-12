@@ -1,0 +1,777 @@
+{
+  "schema": "teams-acceptance/1",
+  "revision": "659b0e46cb2fa14f558db8e8c9326e3759dc42a0",
+  "at": "2026-12-12T10:40:09.543Z",
+  "checks": [
+    {
+      "name": "Codex's included allowance is available before it runs",
+      "pass": true,
+      "detail": {
+        "ordinaryUsageAllowed": true,
+        "usedPercent": 10
+      }
+    },
+    {
+      "name": "sessions are identified as themselves, on subscription sign-in",
+      "pass": true,
+      "detail": {
+        "X": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "B": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "A": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        }
+      }
+    },
+    {
+      "name": "M1: a session can't be designated while the project is Off",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "error": "Agents are Off in this project. Set it to Ask or Allow before you designate a session."
+      }
+    },
+    {
+      "name": "M1: the picker offers the project's sessions, by the engine's own placement, and not one outside it",
+      "pass": true,
+      "detail": {
+        "offered": 2
+      }
+    },
+    {
+      "name": "M1: a session with no designation sees none, in its own view of the project",
+      "pass": true,
+      "detail": {
+        "placed": true,
+        "designations": []
+      }
+    },
+    {
+      "name": "M1: the owner designates a leader",
+      "pass": true,
+      "detail": {
+        "status": 200,
+        "state": "live",
+        "live": 1
+      }
+    },
+    {
+      "name": "M1: the leader sees its own designation, and a session with a confirmed identity could use it",
+      "pass": true,
+      "detail": {
+        "designations": [
+          {
+            "id": "93c9ea6b-2679-45b3-ae73-ecd9fd4b499b",
+            "role": "leader",
+            "label": "Leader",
+            "actions": [
+              {
+                "action": "offer",
+                "usable": true
+              }
+            ]
+          }
+        ],
+        "seenTrust": "corroborated"
+      }
+    },
+    {
+      "name": "M1: a designation is shown to no other session: not one beside it in the project, nor one outside",
+      "pass": true,
+      "detail": {
+        "B": 0,
+        "BPlaced": true,
+        "X": 0
+      }
+    },
+    {
+      "name": "M1: a session outside the project can't be designated in it",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "error": "That session isn't in this project now."
+      }
+    },
+    {
+      "name": "M1: the same session can't hold the same role twice",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "error": "That session already has this role in this project."
+      }
+    },
+    {
+      "name": "M1: a designated and a plain session claim alike: each holds its own task, on the same basis",
+      "pass": true,
+      "detail": {
+        "A": {
+          "ok": true,
+          "state": "active"
+        },
+        "B": {
+          "ok": true,
+          "state": "active"
+        },
+        "holders": [
+          true,
+          true
+        ],
+        "tasks": [
+          "t1",
+          "t2"
+        ],
+        "basis": [
+          "allow-corroborated",
+          "allow-corroborated"
+        ]
+      }
+    },
+    {
+      "name": "M1: designating another leader ends the first in the same step: a project has one",
+      "pass": true,
+      "detail": {
+        "replaced": true,
+        "first": "replaced",
+        "live": 1
+      }
+    },
+    {
+      "name": "M1: the replaced leader no longer sees a designation",
+      "pass": true,
+      "detail": {
+        "placed": true,
+        "designations": []
+      }
+    },
+    {
+      "name": "M1: one session can hold two roles, each its own designation",
+      "pass": true,
+      "detail": {
+        "shown": 2,
+        "live": 2
+      }
+    },
+    {
+      "name": "M1: designations survive an engine restart: the same ids, roles and session, in the ledger and in the session's view",
+      "pass": true,
+      "detail": {
+        "sameRows": true,
+        "shown": 2
+      }
+    },
+    {
+      "name": "M1: revoking a session's access ends its designations",
+      "pass": true,
+      "detail": {
+        "reasons": [
+          "revoked",
+          "revoked"
+        ],
+        "live": 0
+      }
+    },
+    {
+      "name": "M1: restoring access revives no designation: the session reads its project again and holds none",
+      "pass": true,
+      "detail": {
+        "restored": true,
+        "placed": true,
+        "designations": [],
+        "live": 0
+      }
+    },
+    {
+      "name": "M1: the owner removes a designation, and removing it again changes nothing",
+      "pass": true,
+      "detail": {
+        "state": "ended",
+        "reason": "removed",
+        "again": "designation-ended"
+      }
+    },
+    {
+      "name": "M1: turning the project Off ends its designations",
+      "pass": true,
+      "detail": {
+        "reason": "project-off",
+        "live": 0
+      }
+    },
+    {
+      "name": "M1: turning it back on revives none, and every designation had its own id",
+      "pass": true,
+      "detail": {
+        "placed": true,
+        "live": 0,
+        "ended": 5,
+        "mode": "allow"
+      }
+    },
+    {
+      "name": "M1: the owner can designate a Codex session: nothing excludes an agent by name",
+      "pass": true,
+      "detail": {
+        "leader": 200,
+        "reviewer": 200,
+        "live": 2,
+        "turn": {
+          "exit": 0,
+          "announcedThread": true,
+          "whoami": [
+            {
+              "server": "agent_connector",
+              "status": "completed",
+              "arguments": {}
+            }
+          ],
+          "isThread": true
+        }
+      }
+    },
+    {
+      "name": "M1: at a routing identity, Codex is told it can't offer yet and what that needs, and that it can review",
+      "pass": true,
+      "detail": {
+        "offer": {
+          "action": "offer",
+          "usable": false,
+          "needs": "This action needs corroborated identity; this session has routing."
+        },
+        "review": {
+          "action": "review",
+          "usable": true
+        },
+        "turn": {
+          "exit": 0,
+          "announcedThread": true,
+          "whoami": [
+            {
+              "server": "agent_connector",
+              "status": "completed",
+              "arguments": {}
+            }
+          ],
+          "isThread": true
+        },
+        "listCalls": [
+          {
+            "server": "agent_connector",
+            "status": "completed",
+            "arguments": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "M1: the owner's board says the designated Codex session can't act as leader yet, and can review",
+      "pass": true,
+      "detail": {
+        "leader": {
+          "lastTrust": "routing",
+          "actions": [
+            {
+              "action": "offer",
+              "requires": "corroborated",
+              "usable": false
+            }
+          ]
+        },
+        "reviewer": {
+          "lastTrust": "routing",
+          "actions": [
+            {
+              "action": "review",
+              "requires": "routing",
+              "usable": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "M2: with none saved, an agent is told there are none",
+      "pass": true,
+      "detail": {
+        "version": null,
+        "listed": null
+      }
+    },
+    {
+      "name": "M2: the owner saves guidelines as version 1, not yet served to anyone",
+      "pass": true,
+      "detail": {
+        "status": 200,
+        "version": 1,
+        "served": null
+      }
+    },
+    {
+      "name": "M2: an agent reads the owner's text exactly as saved, with its version, and list_tasks shows the version",
+      "pass": true,
+      "detail": {
+        "version": 1,
+        "same": true,
+        "listed": 1
+      }
+    },
+    {
+      "name": "M2: the version records that it was served, at the time of that read",
+      "pass": true,
+      "detail": {
+        "before": null,
+        "served": true
+      }
+    },
+    {
+      "name": "M2: a session outside the project gets nothing of it: it is answered for its own project, which has none",
+      "pass": true,
+      "detail": {
+        "ownProject": true,
+        "version": null
+      }
+    },
+    {
+      "name": "M2: a save against a version the owner wasn't looking at is refused, and nothing changes",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "error": "These guidelines changed since you opened them (they are at version 1). Reload them and try again.",
+        "unchanged": true
+      }
+    },
+    {
+      "name": "M2: guidelines that claim to change the setting change no decision: Off still refuses",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "project-off"
+      }
+    },
+    {
+      "name": "M2: after the owner's second save, Codex reads version 2 through its own relay, and that serving is recorded",
+      "pass": true,
+      "detail": {
+        "status": 200,
+        "version": 2,
+        "same": true,
+        "servedBefore": null,
+        "servedAfter": true,
+        "turn": {
+          "exit": 0,
+          "announcedThread": true,
+          "whoami": [
+            {
+              "server": "agent_connector",
+              "status": "completed",
+              "arguments": {}
+            }
+          ],
+          "isThread": true
+        },
+        "readCalls": [
+          {
+            "server": "agent_connector",
+            "status": "completed",
+            "arguments": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "M2: a session whose access is revoked reads no guidelines: the call is refused for that reason",
+      "pass": true,
+      "detail": {
+        "calls": 1,
+        "error": "The user revoked this session's access to Agent Connector.",
+        "servedUnchanged": true
+      }
+    },
+    {
+      "name": "M3: a progress report is stored with its note, as the agent sent it",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "note": 1,
+        "stored": {
+          "schema": "report/1",
+          "revision": 1,
+          "summary": "Read the task and started.",
+          "criteria": [
+            {
+              "index": 0,
+              "status": "in-progress"
+            }
+          ],
+          "next": "Record the note."
+        }
+      }
+    },
+    {
+      "name": "M3: a report naming a criterion the task doesn't have is refused, and the claim, its notes and proposals are unchanged",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "invalid",
+        "unchanged": true
+      }
+    },
+    {
+      "name": "M3: a report can't carry a field the format doesn't have",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "invalid",
+        "unchanged": true
+      }
+    },
+    {
+      "name": "M3: a completion report that leaves a criterion out is refused, with no proposal",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "invalid",
+        "unchanged": true
+      }
+    },
+    {
+      "name": "M3: a met criterion must point at the proposal's own evidence",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "invalid",
+        "unchanged": true
+      }
+    },
+    {
+      "name": "M3: after the four refusals the claim has its one note and no proposal",
+      "pass": true,
+      "detail": {
+        "notes": 1
+      }
+    },
+    {
+      "name": "M3: a complete completion report is stored with its proposal, and completes nothing",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "task": "open",
+        "proposal": "pending",
+        "claim": "active"
+      }
+    },
+    {
+      "name": "M3: the owner's board carries both reports with the task, whole",
+      "pass": true,
+      "detail": {
+        "proposal": true,
+        "notes": 2
+      }
+    },
+    {
+      "name": "M3: a report against a revision the task has moved on from is refused",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "stale-revision",
+        "unchanged": true
+      }
+    },
+    {
+      "name": "M3: the owner's confirmation, not the report, completes the task, and the report is kept unchanged",
+      "pass": true,
+      "detail": {
+        "before": {
+          "task": "open",
+          "claim": "active",
+          "pending": 1
+        },
+        "confirm": 200,
+        "task": "done",
+        "proposal": "confirmed",
+        "claim": "completed"
+      }
+    },
+    {
+      "name": "M3: Codex's claim waited for the owner: the request it was answered with is the one the owner approved, and the claim is that request's",
+      "pass": true,
+      "detail": {
+        "asked": {
+          "ok": true,
+          "state": "pending-approval"
+        },
+        "sameRequest": true,
+        "noClaimBefore": true,
+        "approve": 200,
+        "request": "approved",
+        "claimOfRequest": true,
+        "holder": true,
+        "basis": "owner-approved",
+        "turn": {
+          "exit": 0,
+          "announcedThread": true,
+          "whoami": [
+            {
+              "server": "agent_connector",
+              "status": "completed",
+              "arguments": {}
+            }
+          ],
+          "isThread": true
+        },
+        "claimCalls": [
+          {
+            "server": "agent_connector",
+            "status": "completed",
+            "arguments": {
+              "task": "t3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "M3: Codex reports the same way through its own relay",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "note": 1,
+        "stored": {
+          "schema": "report/1",
+          "revision": 1,
+          "summary": "Codex started.",
+          "criteria": [
+            {
+              "index": 1,
+              "status": "in-progress"
+            }
+          ]
+        },
+        "turn": {
+          "exit": 0,
+          "announcedThread": true,
+          "whoami": [
+            {
+              "server": "agent_connector",
+              "status": "completed",
+              "arguments": {}
+            }
+          ],
+          "isThread": true
+        },
+        "reportCalls": [
+          {
+            "server": "agent_connector",
+            "status": "completed",
+            "exactInput": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "in one unscripted turn, a session that had made no call reads the guidelines, claims, and sends a structured report on its own",
+      "pass": true,
+      "detail": {
+        "tools": [
+          "get_guidelines",
+          "list_tasks",
+          "claim_task",
+          "report_progress"
+        ],
+        "readVersion2": true,
+        "claimed": true,
+        "reported": true,
+        "report": {
+          "schema": "report/1",
+          "revision": 1,
+          "summary": "Claimed u1 and read the guidelines. Starting on criterion 0 (a note is recorded).",
+          "criteria": [
+            {
+              "index": 0,
+              "status": "in-progress"
+            }
+          ],
+          "next": "Record the note for criterion 0, then work on criterion 1 (the owner can read the result)."
+        }
+      }
+    },
+    {
+      "name": "no Claude Code session reported paid overage or a rejected request, up to the end of its stream",
+      "pass": true,
+      "detail": {
+        "rateLimitEvents": {
+          "A": 1,
+          "B": 1,
+          "X": 1,
+          "D": 1
+        }
+      }
+    }
+  ],
+  "build": "2.1.346 (Claude Code)",
+  "codexBuild": "codex-cli 0.177.1",
+  "codexAllowance": {
+    "ordinaryUsageAllowed": true,
+    "usedPercent": 10
+  },
+  "sessions": {
+    "X": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "B": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "A": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    }
+  },
+  "events": [
+    {
+      "action": "claim",
+      "outcome": "active",
+      "reason": null,
+      "n": 5
+    },
+    {
+      "action": "claim",
+      "outcome": "refused",
+      "reason": "project-off",
+      "n": 1
+    },
+    {
+      "action": "claim-end",
+      "outcome": "completed",
+      "reason": "owner-confirmed",
+      "n": 1
+    },
+    {
+      "action": "claim-end",
+      "outcome": "policy-ended",
+      "reason": "project-off",
+      "n": 1
+    },
+    {
+      "action": "claim-end",
+      "outcome": "revoked",
+      "reason": "access-revoked",
+      "n": 1
+    },
+    {
+      "action": "claim-request",
+      "outcome": "pending",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "claim-request-close",
+      "outcome": "approved",
+      "reason": "owner-approved",
+      "n": 1
+    },
+    {
+      "action": "designate",
+      "outcome": "live",
+      "reason": null,
+      "n": 7
+    },
+    {
+      "action": "designation-end",
+      "outcome": "ended",
+      "reason": "project-off",
+      "n": 3
+    },
+    {
+      "action": "designation-end",
+      "outcome": "ended",
+      "reason": "removed",
+      "n": 1
+    },
+    {
+      "action": "designation-end",
+      "outcome": "ended",
+      "reason": "replaced",
+      "n": 1
+    },
+    {
+      "action": "designation-end",
+      "outcome": "ended",
+      "reason": "revoked",
+      "n": 2
+    },
+    {
+      "action": "designation-remove",
+      "outcome": "not-applied",
+      "reason": "designation-ended",
+      "n": 1
+    },
+    {
+      "action": "policy",
+      "outcome": "allow->off",
+      "reason": null,
+      "n": 2
+    },
+    {
+      "action": "policy",
+      "outcome": "off->allow",
+      "reason": null,
+      "n": 3
+    },
+    {
+      "action": "proposal-close",
+      "outcome": "confirmed",
+      "reason": "owner-confirmed",
+      "n": 1
+    },
+    {
+      "action": "proposal-close",
+      "outcome": "stale",
+      "reason": "task-edited",
+      "n": 1
+    },
+    {
+      "action": "propose",
+      "outcome": "pending",
+      "reason": null,
+      "n": 2
+    },
+    {
+      "action": "report",
+      "outcome": "in_progress",
+      "reason": null,
+      "n": 2
+    },
+    {
+      "action": "report",
+      "outcome": "note",
+      "reason": null,
+      "n": 3
+    },
+    {
+      "action": "report",
+      "outcome": "refused",
+      "reason": "invalid",
+      "n": 4
+    },
+    {
+      "action": "report",
+      "outcome": "refused",
+      "reason": "stale-revision",
+      "n": 1
+    }
+  ],
+  "passed": true
+}
