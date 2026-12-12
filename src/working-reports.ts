@@ -99,6 +99,12 @@ function fieldsOf(raw: unknown, known: readonly string[], refusal: string): Reco
   return raw as Record<string, unknown>;
 }
 
+/**
+ * Every entry of a list a caller sent, checked in order. A position the list leaves empty is an entry too, and is
+ * checked as the undefined value it reads as: `map` would pass over it, and the list would count as complete.
+ */
+const entriesOf = <T>(list: readonly unknown[], check: (entry: unknown) => T): T[] => Array.from(list, check);
+
 /** A position in a list of `length` entries, counted from 0. */
 const isPosition = (value: unknown, length: number): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) < length;
 const positionsIn = (length: number) => (length === 1 ? "here only 0" : `here 0 to ${length - 1}`);
@@ -144,11 +150,11 @@ export function progressReport(raw: unknown, task: { revision: number; acceptanc
   let criteria: ProgressReport["criteria"];
   if (!absent(r.criteria)) {
     if (!Array.isArray(r.criteria)) throw invalid("A progress report's criteria are a list.");
-    // A longer list names a criterion twice or one the task doesn't have: it is refused before any entry is read.
+    // A longer list names a criterion twice or one the task doesn't have: this check refuses it without reading an entry.
     if (r.criteria.length > task.acceptance.length)
       throw invalid(`A progress report names each criterion at most once, so at most as many as the task has: here ${task.acceptance.length}.`);
     const seen = new Set<number>();
-    criteria = r.criteria.map((entry) => {
+    criteria = entriesOf(r.criteria, (entry) => {
       const refusal = `Each criterion in a progress report has an index and a status: ${PROGRESS_CRITERION_STATUSES.join(" or ")}. It has no other field.`;
       const c = fieldsOf(entry, ["index", "status"], refusal);
       const index = criterionIndex(c.index, task.acceptance.length);
@@ -188,10 +194,10 @@ export function completionReport(
   const everyOnce = (problem: string) =>
     invalid(`A completion report covers every acceptance criterion exactly once, and this one ${problem}. ${REPORT_PROGRESS_INSTEAD}`);
   if (!Array.isArray(r.criteria)) throw invalid("A completion report's criteria are a list, with every acceptance criterion in it exactly once.");
-  // A longer list repeats a criterion or names one the task doesn't have: it is refused before any entry is read.
+  // A longer list repeats a criterion or names one the task doesn't have: this check refuses it without reading an entry.
   if (r.criteria.length > acceptance.length) throw everyOnce("lists more criteria than the task has");
   const seen = new Set<number>();
-  const criteria = r.criteria.map((entry): CompletionCriterion => {
+  const criteria = entriesOf(r.criteria, (entry): CompletionCriterion => {
     const c = fieldsOf(
       entry,
       ["index", "status", "evidence", "note", "reason"],
@@ -219,7 +225,7 @@ export function completionReport(
   if (!absent(r.verification)) {
     if (!Array.isArray(r.verification) || r.verification.length > REPORT_LIMITS.verification)
       throw invalid(`Verification is a list of at most ${REPORT_LIMITS.verification} entries.`);
-    verification = r.verification.map((entry) => {
+    verification = entriesOf(r.verification, (entry) => {
       const refusal = `Each verification entry has what was run, as one line of 1 to ${REPORT_LIMITS.verificationWhat} characters, and a result: ${VERIFICATION_RESULTS.join(", ")}. It has no other field.`;
       const v = fieldsOf(entry, ["what", "result"], refusal);
       const what = reportText(v.what, REPORT_LIMITS.verificationWhat, true);
@@ -243,24 +249,33 @@ export function completionReport(
 function evidencePositions(value: unknown, links: number): number[] {
   const refusal = `A met criterion lists its evidence: one or more positions in this proposal's evidence list, counted from 0 (${positionsIn(links)}), each once.`;
   if (!Array.isArray(value) || value.length === 0 || value.length > links) throw invalid(refusal);
-  if (value.some((p) => !isPosition(p, links)) || new Set(value).size !== value.length) throw invalid(refusal);
-  return [...(value as number[])];
+  const positions = entriesOf(value, (position) => {
+    if (!isPosition(position, links)) throw invalid(refusal);
+    return position;
+  });
+  if (new Set(positions).size !== positions.length) throw invalid(refusal);
+  return positions;
 }
 
 // ---- reading a report back ----
 //
 // A stored report is returned to the views, and shown on a card, only when it is one this version reads: of this
-// schema, and with every field of the type and shape the checks above write. Anything else is left out, never guessed
-// at, so a record this code didn't write can't break the board. These need no task: they check types, the known values
-// and whole-number positions, and not the bounds, which may change, or a position's range, which belongs to the task's
-// revision. The card uses the same two tests (web/src/report-view.ts), so nothing here may need Node.
+// schema, with every field of the type and shape the checks above write, and nothing that no write could have stored
+// whatever the task: a blank text, a criterion named twice, a met criterion with no evidence or with one link twice, a
+// not-applicable one with no reason. Anything else is left out, never guessed at, so a record this code didn't write
+// can't break the board. These need no task. They don't check the bounds, which may change, or a position's range,
+// which belongs to the task's revision: the card names a position the task doesn't have by its number. The card uses
+// the same two tests (web/src/report-view.ts), so nothing here may need Node.
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const onlyFields = (value: Record<string, unknown>, known: readonly string[]) => Object.keys(value).every((key) => known.includes(key));
 const isCount = (value: unknown, least: number): value is number => Number.isSafeInteger(value) && (value as number) >= least;
-const isText = (value: unknown): value is string => typeof value === "string";
+/** Text as the checks store it: with something in it. */
+const isText = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 const isOptional = <T>(value: unknown, is: (value: unknown) => value is T): value is T | undefined => value === undefined || is(value);
-const isList = <T>(value: unknown, is: (entry: unknown) => entry is T): value is T[] => Array.isArray(value) && value.every(is);
+/** A list whose every position holds an entry that passes. */
+const isList = <T>(value: unknown, is: (entry: unknown) => entry is T): value is T[] => Array.isArray(value) && Array.from(value).every(is);
+const distinct = (positions: readonly number[]) => new Set(positions).size === positions.length;
 /** An object of this schema with no field outside `known`. */
 const ofSchema = (value: unknown, known: readonly string[]): value is Record<string, unknown> =>
   isObject(value) && value.schema === REPORT_SCHEMA && onlyFields(value, known);
@@ -270,7 +285,10 @@ const isProgressCriterion = (c: unknown): c is NonNullable<ProgressReport["crite
 
 function isCompletionCriterion(c: unknown): c is CompletionCriterion {
   if (!isObject(c) || !isCount(c.index, 0) || !isOptional(c.note, isText)) return false;
-  if (c.status === "met") return onlyFields(c, ["index", "status", "evidence", "note"]) && isList(c.evidence, (p): p is number => isCount(p, 0));
+  if (c.status === "met") {
+    if (!onlyFields(c, ["index", "status", "evidence", "note"]) || !isList(c.evidence, (p): p is number => isCount(p, 0))) return false;
+    return c.evidence.length > 0 && distinct(c.evidence);
+  }
   return c.status === "not-applicable" && onlyFields(c, ["index", "status", "reason", "note"]) && isText(c.reason);
 }
 
@@ -281,13 +299,14 @@ const isVerification = (v: unknown): v is NonNullable<CompletionReport["verifica
 export function isProgressReport(value: unknown): value is ProgressReport {
   if (!ofSchema(value, ["schema", "revision", "summary", "criteria", "next"])) return false;
   if (!isCount(value.revision, 1) || !isText(value.summary) || !isOptional(value.next, isText)) return false;
-  return value.criteria === undefined || isList(value.criteria, isProgressCriterion);
+  if (value.criteria === undefined) return true;
+  return isList(value.criteria, isProgressCriterion) && distinct(value.criteria.map((c) => c.index));
 }
 
 /** Whether a value is a completion report as this version writes one. */
 export function isCompletionReport(value: unknown): value is CompletionReport {
   if (!ofSchema(value, ["schema", "revision", "criteria", "verification", "limitations", "summary"])) return false;
-  if (!isCount(value.revision, 1) || !isList(value.criteria, isCompletionCriterion)) return false;
+  if (!isCount(value.revision, 1) || !isList(value.criteria, isCompletionCriterion) || !distinct(value.criteria.map((c) => c.index))) return false;
   if (value.verification !== undefined && !isList(value.verification, isVerification)) return false;
   return isOptional(value.limitations, isText) && isOptional(value.summary, isText);
 }

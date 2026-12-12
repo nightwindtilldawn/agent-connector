@@ -332,52 +332,96 @@ function checkedReport<T>(check: () => T): T {
 /** A checked report as it is stored: the JSON its size was measured on, or null when the call carried none. */
 const stored = (report: ProgressReport | CompletionReport | null) => (report === null ? null : JSON.stringify(report));
 
-/**
- * How deep a call's arguments may nest: objects and lists inside one another, the arguments object itself being 1.
- * The deepest any tool's own arguments go is 6 (a report_progress call's arguments, its proposal, the proposal's
- * report, its criteria, one criterion, that criterion's evidence), so no call a tool's schema describes comes near.
- */
-export const ARGS_DEPTH = 32;
+/** How much text the request digest gathers before handing it to the hash, in UTF-16 units. */
+const DIGEST_FLUSH = 64 * 1024;
 
 /**
- * Whether a value nests deeper than `max`. It walks with a list of its own rather than by recursion, so no depth can
- * overflow the stack, and it stops at the first branch that goes too deep.
+ * Keys an ordinary object lists first, in numeric order, wherever they were added: "0", "9", "10", up to 4294967294.
+ * Every other key is listed after them, in the order it was added.
  */
-function nestsDeeperThan(value: unknown, max: number): boolean {
-  const open: Array<{ value: object; depth: number }> = [];
-  const enter = (v: unknown, depth: number) => {
-    if (v && typeof v === "object") open.push({ value: v, depth });
+const isIndexKey = (key: string) => /^(?:0|[1-9]\d{0,9})$/.test(key) && Number(key) <= 4294967294;
+
+/**
+ * An object's own keys in the order the digest writes them. Increment 2 sorted them and built an ordinary object from
+ * the sorted list, which JSON.stringify then wrote in that object's own order: index keys first, by number, and the
+ * rest as sorted. So keys "10", "9" and "a" are written 9, 10, a, and stay so.
+ */
+function keysInOrder(value: object): string[] {
+  const keys = Object.keys(value).sort();
+  const indexes = keys.filter(isIndexKey);
+  if (indexes.length === 0) return keys;
+  return [...indexes.sort((a, b) => Number(a) - Number(b)), ...keys.filter((key) => !isIndexKey(key))];
+}
+
+/**
+ * The digest a request id is bound to (rule 12): the SHA-256 of the operation and the arguments as they were sent,
+ * with every object's keys in one order. It is the digest increment 2 computed as
+ * `sha256(JSON.stringify(canonical([operation, args])))`, byte for byte, for every call that could compute; that
+ * computation recursed over the arguments before any check had run, so arguments nested deeply enough overflowed the
+ * stack and the call was never refused or recorded. This one keeps its own stack of the lists and objects it is
+ * inside, so it has a digest for arguments of any depth, and a different one for different arguments.
+ *
+ * What it writes, as JSON.stringify did: a list's entries in order, and an object's own enumerable members in the
+ * order of `keysInOrder`, whatever kind of object it is. A member that is undefined, a function or a symbol is left out
+ * of an object and written as null in a list, as a hole in a list is. Every other value that isn't a list or an object
+ * is written by JSON.stringify itself: a number that isn't finite as null, -0 as 0, text with its escapes, and a BigInt
+ * throws, as it did. The text reaches the hash in whole pieces, so a pair of surrogates is never split between two
+ * updates. The one difference: a function stored under `toJSON` is left out like any other function, not called. No
+ * value of parsed JSON is a function.
+ *
+ * Arguments that contain themselves have no end. They overflowed the stack before, and throw the same kind of error.
+ */
+function digestOf(operation: string, args: Record<string, unknown>): string {
+  const hash = createHash("sha256");
+  let pending = "";
+  const write = (piece: string) => {
+    pending += piece;
+    if (pending.length < DIGEST_FLUSH) return;
+    hash.update(pending);
+    pending = "";
   };
-  enter(value, 1);
-  for (let next = open.pop(); next; next = open.pop()) {
-    if (next.depth > max) return true;
-    for (const child of Array.isArray(next.value) ? next.value : Object.values(next.value)) enter(child, next.depth + 1);
+  /** A list or object being written: its keys when it is an object, how many entries it has, and how far it has got. */
+  interface Frame {
+    value: object;
+    keys: string[] | null;
+    length: number;
+    at: number;
+    /** Whether an entry was written, so the next one follows a comma. */
+    written: boolean;
   }
-  return false;
-}
-
-/**
- * The digest a request id is bound to (rule 7): the operation and the arguments as they were sent, with keys in one
- * order. Arguments nested deeper than ARGS_DEPTH are not serialized, since that recurses and would overflow the stack
- * before the call could be refused: every such call of one operation gets the same digest, which no serialized call
- * can have (a serialized one hashes text that begins with a bracket). So its refusal is recorded and replays, and a
- * different call under the same request id is still a conflict.
- */
-function digestOf(operation: string, args: Record<string, unknown>): { digest: string; tooDeep: boolean } {
-  const tooDeep = nestsDeeperThan(args, ARGS_DEPTH);
-  const bound = tooDeep ? `over-deep:${operation}` : JSON.stringify(canonical([operation, args]));
-  return { digest: createHash("sha256").update(bound).digest("hex"), tooDeep };
-}
-
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.keys(value)
-        .sort()
-        .map((k) => [k, canonical((value as Record<string, unknown>)[k])]),
-    );
-  return value;
+  const stack: Frame[] = [];
+  const inside = new Set<object>();
+  /** Starts writing a list or an object. False for any other value, which the caller writes itself. */
+  const open = (value: unknown): boolean => {
+    if (!value || typeof value !== "object") return false;
+    if (inside.has(value)) throw new RangeError("A call's arguments contain themselves.");
+    inside.add(value);
+    const keys = Array.isArray(value) ? null : keysInOrder(value);
+    stack.push({ value, keys, length: keys ? keys.length : (value as unknown[]).length, at: 0, written: false });
+    write(keys ? "{" : "[");
+    return true;
+  };
+  open([operation, args]);
+  for (let frame = stack.at(-1); frame; frame = stack.at(-1)) {
+    if (frame.at === frame.length) {
+      write(frame.keys ? "}" : "]");
+      inside.delete(frame.value);
+      stack.pop();
+      continue;
+    }
+    const at = frame.at++;
+    const key = frame.keys ? frame.keys[at] : at;
+    const entry = (frame.value as Record<string | number, unknown>)[key];
+    const nests = !!entry && typeof entry === "object";
+    // Undefined for a value JSON has no text for: undefined itself, a function, a symbol.
+    const text = nests ? undefined : (JSON.stringify(entry) as string | undefined);
+    if (frame.keys && !nests && text === undefined) continue;
+    write(`${frame.written ? "," : ""}${frame.keys ? `${JSON.stringify(key)}:` : ""}`);
+    frame.written = true;
+    if (!open(entry)) write(text ?? "null");
+  }
+  hash.update(pending);
+  return hash.digest("hex");
 }
 
 export class WorkClaims {
@@ -1143,8 +1187,6 @@ export class WorkClaims {
       const limits = project ? this.settings(project).limits : DEFAULT_CLAIM_LIMITS;
       if (call.recent >= limits.writesPerMinute)
         return call.refuse(new ClaimError("rate", "Too many task writes from this session in the last minute. Try again shortly."));
-      // Refused here, before the operation reads any of them: nothing a tool's schema describes nests this deep.
-      if (call.tooDeep) return call.refuse(new ClaimError("invalid", "This call's arguments are nested too deeply. Send them as the tool's schema describes."));
       let outcome: AgentOutcome;
       this.db.exec("SAVEPOINT work_agent_write");
       try {
@@ -1180,7 +1222,7 @@ export class WorkClaims {
     at: number,
   ) {
     const session = sessionKey(caller.principal);
-    const { digest, tooDeep } = digestOf(operation, args);
+    const digest = digestOf(operation, args);
     const prior = this.row<{ digest: string; task: string | null; outcome: string }>(
       "SELECT digest, task, outcome FROM work_agent_requests WHERE session = ? AND request = ?",
       session,
@@ -1206,7 +1248,7 @@ export class WorkClaims {
       remember(outcome);
       return outcome;
     };
-    return { digest, tooDeep, prior, recent, charge, remember, refuse };
+    return { digest, prior, recent, charge, remember, refuse };
   }
 
   /**

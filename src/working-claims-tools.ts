@@ -24,10 +24,11 @@ const CRITERION_INDEX = {
   minimum: 0,
   description: "The criterion's position in the task's acceptance list, counted from 0: the first criterion is 0.",
 };
+/** The bound on a whole report, which no schema keyword states. */
+const REPORT_SIZE = `A whole report is at most ${REPORT_LIMITS.bytes / 1024} KiB as JSON.`;
 const PROGRESS_REPORT = {
   type: "object",
-  description:
-    "Optional. A structured progress report, kept with this call's note: your own account of where the work stands. It is shown to the owner as agent-reported, and nothing in it is recorded as verified.",
+  description: `Optional. A structured progress report, kept with this call's note: your own account of where the work stands. It is shown to the owner as agent-reported, and nothing in it is recorded as verified. ${REPORT_SIZE}`,
   properties: {
     revision: REPORT_REVISION,
     summary: { type: "string", minLength: 1, maxLength: REPORT_LIMITS.summary },
@@ -49,15 +50,14 @@ const PROGRESS_REPORT = {
 };
 const COMPLETION_REPORT = {
   type: "object",
-  description:
-    "Optional. A structured completion report, kept with this proposal: your own account of how each acceptance criterion was met. It is shown to the owner as agent-reported, and nothing in it is recorded as verified. It must cover every criterion exactly once; if one isn't met yet, report progress instead.",
+  description: `Optional. A structured completion report, kept with this proposal: your own account of how each acceptance criterion was met. It is shown to the owner as agent-reported, and nothing in it is recorded as verified. It must cover every criterion exactly once; if one isn't met yet, report progress instead. ${REPORT_SIZE}`,
   properties: {
     revision: { type: "integer", minimum: 1, description: "The same revision as the proposal." },
     criteria: {
       type: "array",
       minItems: 1,
       maxItems: TASK_LIMITS.criteria,
-      description: "Every acceptance criterion exactly once, each met or not-applicable.",
+      description: "Every acceptance criterion exactly once, each met or not-applicable. A met criterion needs evidence; a not-applicable one needs a reason.",
       items: {
         type: "object",
         properties: {
@@ -65,12 +65,19 @@ const COMPLETION_REPORT = {
           status: { type: "string", enum: [...COMPLETION_CRITERION_STATUSES] },
           evidence: {
             type: "array",
+            minItems: 1,
             maxItems: TASK_LIMITS.evidence,
+            uniqueItems: true,
             items: { type: "integer", minimum: 0 },
             description:
-              "Required for met, and only then: positions in this proposal's evidence list, counted from 0, of the links that support the criterion.",
+              "A met criterion needs this, and only a met one has it: one or more positions in this proposal's evidence list, counted from 0, of the links that support the criterion, each once.",
           },
-          reason: { type: "string", minLength: 1, maxLength: REPORT_LIMITS.reason, description: "Required for not-applicable, and only then. One line." },
+          reason: {
+            type: "string",
+            minLength: 1,
+            maxLength: REPORT_LIMITS.reason,
+            description: "A not-applicable criterion needs this, and only a not-applicable one has it: why the criterion doesn't apply. One line.",
+          },
           note: { type: "string", minLength: 1, maxLength: REPORT_LIMITS.criterionNote, description: "One line." },
         },
         required: ["index", "status"],

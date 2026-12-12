@@ -9,12 +9,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { CompletionReport, ProgressReport } from "../src/api-types.ts";
+import type { CompletionReport, NoteView, ProgressReport, ProposalView } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
-import { type AgentCaller, ARGS_DEPTH, WorkClaims } from "../src/working-claims.ts";
+import { type AgentCaller, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import {
   agentText,
@@ -651,6 +651,16 @@ test("report_progress passes both reports through, binds the relay's key to them
     assert.equal(sentProgress.properties.summary.maxLength, REPORT_LIMITS.summary);
     assert.equal(sentCompletion.properties.verification.maxItems, REPORT_LIMITS.verification);
     assert.equal(sentCompletion.properties.criteria.items.properties.reason.maxLength, REPORT_LIMITS.reason);
+    // What a schema can state plainly, it states: a met criterion's evidence is one or more positions, each once.
+    const sentCriterion = sentCompletion.properties.criteria.items.properties;
+    assert.deepEqual([sentCriterion.evidence.minItems, sentCriterion.evidence.uniqueItems], [1, true]);
+    // What it can't, the descriptions say: which status needs which field, and the bound on a whole report.
+    assert.match(sentCompletion.properties.criteria.description, /A met criterion needs evidence; a not-applicable one needs a reason/);
+    assert.match(sentCriterion.evidence.description, /A met criterion needs this, and only a met one has it/);
+    assert.match(sentCriterion.reason.description, /A not-applicable criterion needs this, and only a not-applicable one has it/);
+    for (const text of [sentProgress.description, sentCompletion.description]) assert.match(text, /A whole report is at most 8 KiB/);
+    // No keyword some clients refuse.
+    assert.equal(/"(oneOf|anyOf|allOf|if|then|else|not)":/.test(JSON.stringify(tool.inputSchema)), false);
   } finally {
     s.done();
   }
@@ -1073,7 +1083,10 @@ test("a note and an evidence link keep increment 2's measure beside a report cou
   }
 });
 
-// -- a list longer than it can be is refused before any of its entries is read --
+// -- the report checks refuse a list longer than it can be without reading its entries --
+//
+// This is about the checks in src/working-reports.ts. Inside a write the request digest has walked the whole of the
+// arguments before any check runs; what bounds that walk is the size of a request's body.
 
 /** A list of `length` entries, none of which can be read: reading one throws something no check throws. */
 function unreadable(length: number): unknown[] {
@@ -1089,11 +1102,11 @@ function unreadable(length: number): unknown[] {
   return list;
 }
 
-test("an over-long list is refused before it is read: criteria, evidence positions and verification", () => {
+test("the report checks refuse an over-long list without reading its entries: criteria, evidence positions and verification", () => {
   // The control: a list of a length that may be valid is read, and here reading it throws.
   assert.throws(() => progressReport(progress({ criteria: unreadable(3) }), TASK), /was read/);
   assert.throws(() => completionReport(criteriaOnly(unreadable(3)), PROPOSAL, ACCEPTANCE), /was read/);
-  // One entry more than the task has criteria: refused as invalid, with no entry read.
+  // One entry more than the task has criteria: the check refuses it as invalid, and reads no entry to do so.
   assert.match(refusal(() => progressReport(progress({ criteria: unreadable(4) }), TASK)).message, /at most as many as the task has: here 3/);
   assert.match(refusal(() => completionReport(criteriaOnly(unreadable(4)), PROPOSAL, ACCEPTANCE)).message, /more criteria than the task has/);
   // One position more than the proposal has links, and one verification entry more than ten.
@@ -1219,6 +1232,12 @@ const NOT_PROGRESS = [
   '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":"met"},7]}',
   '{"schema":"report/1","revision":1,"summary":"x","verification":[]}',
   '{"schema":"report/1","revision":1,"summary":"x","__proto__":{"criteria":[]}}',
+  // What no write could have stored, whatever the task: a criterion named twice, a text with nothing in it.
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":"met"},{"index":0,"status":"met"}]}',
+  '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":1,"status":"met"},{"index":0,"status":"met"},{"index":1,"status":"in-progress"}]}',
+  '{"schema":"report/1","revision":1,"summary":""}',
+  '{"schema":"report/1","revision":1,"summary":"  \\n "}',
+  '{"schema":"report/1","revision":1,"summary":"x","next":""}',
   // A completion report isn't a progress report.
   '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0]}]}',
   // Of another schema, or of none.
@@ -1266,6 +1285,20 @@ const NOT_COMPLETION = [
   '{"schema":"report/1","revision":1,"criteria":[],"limitations":7}',
   '{"schema":"report/1","revision":1,"criteria":[],"summary":["x"]}',
   '{"schema":"report/1","revision":1,"criteria":[],"next":"x"}',
+  // What no write could have stored, whatever the task: a criterion named twice, a met one with no evidence or with
+  // one link twice, a not-applicable one with no reason, a text with nothing in it.
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0]},{"index":0,"status":"met","evidence":[1]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":1,"status":"met","evidence":[0]},{"index":1,"status":"not-applicable","reason":"x"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0]},{"index":1,"status":"met","evidence":[]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[1,1]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0,1,0]}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"not-applicable","reason":""}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"not-applicable","reason":"   "}]}',
+  '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[0],"note":""}]}',
+  '{"schema":"report/1","revision":1,"criteria":[],"verification":[{"what":" ","result":"passed"}]}',
+  '{"schema":"report/1","revision":1,"criteria":[],"limitations":""}',
+  '{"schema":"report/1","revision":1,"criteria":[],"summary":" "}',
   // A progress report isn't a completion report.
   '{"schema":"report/1","revision":1,"summary":"x"}',
   '{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":"met"}]}',
@@ -1273,7 +1306,7 @@ const NOT_COMPLETION = [
   "{}",
 ];
 
-test("a stored record is read back as a report only when every field has its type and shape", () => {
+test("a stored record is read back as a report only when every field has its type and shape, and a write could have stored it", () => {
   for (const json of NOT_PROGRESS) {
     assert.equal(storedProgressReport(json), null, json);
     assert.equal(isProgressReport(JSON.parse(json)), false, json);
@@ -1322,6 +1355,17 @@ test("a stored record is read back as a report only when every field has its typ
   const either = progressReport(progress({ criteria: [] }), TASK);
   assert.deepEqual(storedProgressReport(JSON.stringify(either)), either);
   assert.deepEqual(storedCompletionReport(JSON.stringify(either)), either);
+  // Each of those is one fault away from a record that is read: the same criteria named once each, with evidence.
+  assert.notEqual(
+    storedProgressReport('{"schema":"report/1","revision":1,"summary":"x","criteria":[{"index":0,"status":"met"},{"index":1,"status":"met"}]}'),
+    null,
+  );
+  assert.notEqual(
+    storedCompletionReport(
+      '{"schema":"report/1","revision":1,"criteria":[{"index":0,"status":"met","evidence":[1,0]},{"index":1,"status":"not-applicable","reason":"x"}]}',
+    ),
+    null,
+  );
   // No task is needed, and none is consulted: a position past any list is still a well-formed report.
   assert.notEqual(storedProgressReport('{"schema":"report/1","revision":9,"summary":"x","criteria":[{"index":40,"status":"met"}]}'), null);
 });
@@ -1412,9 +1456,30 @@ test("the card's model never fails on what is typed as a report: it shows none f
   assert.deepEqual(completionReportView({ schema: "report/1", revision: 1, criteria: [] }, { revision: 1, acceptance: [] }, [])?.criteria, []);
 });
 
-// -- arguments nested too deeply for a recursive walk --
+test("a board from an engine started before reports existed has no report field at all: the card shows none, and doesn't fail", () => {
+  // The page is served from disk, so a rebuilt page can meet an engine that was running before this feature: its notes
+  // and proposals are in the previous shape, with no `report` key. (JSON has no undefined: the key is absent.)
+  const board = JSON.parse(
+    '{"note":{"seq":1,"at":0,"text":"Tests are green.","progress":null},"proposal":{"id":"p1","claim":"c1","revision":1,"at":0,"evidence":[{"label":"PR","ref":"#1"}]}}',
+  ) as { note: NoteView; proposal: ProposalView };
+  assert.deepEqual(["report" in board.note, "report" in board.proposal], [false, false]);
+  const current = { revision: 1, acceptance: ACCEPTANCE };
+  // The board shows a report only when there is one, and the card's models show none for what isn't one.
+  assert.deepEqual([Boolean(board.note.report), Boolean(board.proposal.report)], [false, false]);
+  assert.equal(progressReportView(board.note.report as unknown as ProgressReport, current), null);
+  assert.equal(completionReportView(board.proposal.report as unknown as CompletionReport, current, board.proposal.evidence), null);
+  // The rest of the note and the proposal is what it was.
+  assert.deepEqual(board.note, { seq: 1, at: 0, text: "Tests are green.", progress: null });
+  assert.deepEqual(board.proposal.evidence, [{ label: "PR", ref: "#1" }]);
+});
 
-/** The digest as it was computed before, by recursion: kept here as the reference. */
+// -- the request digest, at any depth --
+//
+// Increment 2 computed it by recursion over the arguments, before any check had run: arguments nested deeply enough
+// overflowed the stack, and the call was never refused or recorded. It is now written with a stack of its own, to the
+// same bytes for every call the old one could take, and to a digest of its own for every other.
+
+/** The digest as increment 2 computed it, by recursion: kept here, and only here, as the reference. */
 function digestBefore(operation: string, args: unknown): string {
   const canonical = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(canonical);
@@ -1430,8 +1495,6 @@ function digestBefore(operation: string, args: unknown): string {
     .update(JSON.stringify(canonical([operation, args])))
     .digest("hex");
 }
-/** The one digest every over-deep call of an operation is given. */
-const overDeep = (operation: string) => createHash("sha256").update(`over-deep:${operation}`).digest("hex");
 const digestOfRequest = (s: ReturnType<typeof setup>, request: string) =>
   (s.db.prepare("SELECT digest FROM work_agent_requests WHERE request = ?").get(request) as { digest: string } | undefined)?.digest;
 
@@ -1455,7 +1518,7 @@ function depthOf(value: unknown): number {
 }
 
 /** Values of every JSON kind and a few JavaScript ones, nested a few levels, from a seeded generator. */
-function generated(seed: number) {
+function generated(seed: number, moreKeys: readonly string[] = []) {
   let state = seed;
   const random = () => {
     state = (state + 0x6d2b79f5) | 0;
@@ -1476,7 +1539,7 @@ function generated(seed: number) {
     "\udc00x",
     'quote " and \\ slash',
     "line\nbreak\ttab",
-    "  ",
+    "\u2028\u2029",
     "\u0000",
     "__proto__",
   ];
@@ -1497,7 +1560,7 @@ function generated(seed: number) {
     Number.NaN,
     Number.POSITIVE_INFINITY,
   ];
-  const KEYS = ["claim", "note", "report", "proposal", "b", "a", "10", "9", "é", EMOJI, "", "__proto__", "constructor", "A", "aa"];
+  const KEYS = ["claim", "note", "report", "proposal", "b", "a", "10", "9", "é", EMOJI, "", "__proto__", "constructor", "A", "aa", ...moreKeys];
   const value = (room: number): unknown => {
     // While there is room, more often a container than not, so the values do nest.
     const kind = room > 0 && random() < 0.6 ? 6 + Math.floor(random() * 3) : Math.floor(random() * 6);
@@ -1559,7 +1622,7 @@ test("every digest is what it was: the same as the recursive one over values of 
       { claim: id, report: [0, -0, 1.5, -1e21, 1e-7, 2 ** 53, Number.NaN, Number.POSITIVE_INFINITY] },
       { claim: id, report: { zero: 0 } },
       { claim: id, report: { zero: -0 } },
-      { claim: id, note: 'é 日本語 😀 \ud83d   " \\ \n' },
+      { claim: id, note: 'é 日本語 😀 \ud83d \u2028 " \\ \n' },
       { claim: id, report: { "10": 1, "9": 2, b: 3, a: 4, é: 5, "": 6 } },
       { claim: id, report: JSON.parse('{"__proto__":{"x":1},"constructor":{"y":[2]}}') },
       { claim: id, report: Object.assign(new Array(4), { 1: "one", 3: "three" }) },
@@ -1569,7 +1632,37 @@ test("every digest is what it was: the same as the recursive one over values of 
       { task: "a" },
       { task: { id: "a" } },
       { claim: "no-such-claim", reason: "Handing back?" },
+      // Keys an object lists by number before its other keys, wherever they were added: the old digest sorted the keys
+      // as text and then wrote them in that order, so "9" comes before "10" and both before "a".
+      { claim: id, report: { "10": 1, "9": 2, a: 3, "0": 4, "2": 5, "1": 6 } },
+      {
+        claim: id,
+        report: { b: 1, "4294967294": 2, "4294967295": 3, "4294967296": 4, "9007199254740991": 5, "4294967293": 6, "999999999": 7, "1000000000": 8, a: 9 },
+      },
+      { claim: id, report: { "00": 1, "01": 2, "-0": 3, "-1": 4, "1.5": 5, "1e3": 6, " 1": 7, "1 ": 8, "+1": 9, "0x10": 10, "1": 11, "0": 12, "": 13 } },
+      { claim: id, report: { "3": { "20": [{ "7": 1, "07": 2, "70": 3 }], "100": { z: 1, "5": 2 } }, "12": [{ "1": { "0": null } }], x: { "2": 1, "10": 2 } } },
+      { "7": "seven", "10": "ten", claim: id, "1": [1], report: { "0": "zero" } },
+      // Values JSON has no text for, in an object and in a list, and objects that aren't plain ones.
+      { claim: id, report: { f: () => 1, s: Symbol("s"), u: undefined, kept: 1 }, note: () => "note" },
+      { claim: id, report: [() => 1, Symbol("s"), undefined, 1] },
+      {
+        claim: id,
+        report: {
+          when: new Date(0),
+          map: new Map([["a", 1]]),
+          set: new Set([1]),
+          text: Object("ab"),
+          n: Object(5),
+          bytes: new Uint8Array([3, 1, 2]),
+          re: /x/g,
+        },
+      },
+      { claim: id, report: Object.assign([1, 2], { extra: "not an entry" }) },
+      { claim: id, report: Object.assign(Object.create({ inherited: 1 }), { own: 2 }) },
+      // Text long enough to reach the hash in several pieces, with a pair of surrogates at every offset.
+      { claim: id, note: `x${EMOJI.repeat(40_000)}`, report: Array.from({ length: 300 }, (_, i) => `${"y".repeat(i % 7)}${EMOJI.repeat(200)}`) },
     ];
+    assert.equal(chosen.length, 35);
     for (const args of chosen) for (const operation of ["report", "dispatch", "claim"] as const) same(operation, args);
     for (const args of chosen) same("release", { claim: "no-such-claim", reason: args.reason ?? args.report });
     // -0 and 0, and one object in two key orders, digest alike, as before; another value doesn't.
@@ -1593,6 +1686,34 @@ test("every digest is what it was: the same as the recursive one over values of 
     }
     assert.equal(requests - before, 400);
     assert.equal(deepest, 6, "the generated arguments nest as deep as a tool's own");
+    // Generated again, with keys an object lists by number among those drawn.
+    const indexed = generated(1212, ["0", "1", "2", "7", "07", "42", "100", "4294967294", "4294967295", "-1", "1.5"]);
+    for (let i = 0; i < 200; i++) {
+      const operation = operations[i % operations.length];
+      same(operation, operation === "claim" ? { task: indexed.value(5) } : { claim: indexed.value(2), proposal: indexed.value(4), report: indexed.value(5) });
+    }
+    // What threw before throws as it did, and leaves no record: a BigInt has no JSON, and arguments that contain
+    // themselves have no end.
+    const big = () => ({ claim: id, report: { n: 10n } });
+    assert.throws(() => digestBefore("report", big()), TypeError);
+    assert.throws(() => s.claims.report(s.caller("gen", { request: "big" }), big()), TypeError);
+    const loop = () => {
+      const args: Record<string, unknown> = { claim: id };
+      args.report = { list: [{ back: args }] };
+      return args;
+    };
+    assert.throws(() => digestBefore("report", loop()), RangeError);
+    assert.throws(() => s.claims.report(s.caller("gen", { request: "loop" }), loop()), RangeError);
+    assert.throws(() => s.claims.dispatchRefused(s.caller("gen", { request: "loop" }), "report", loop()), RangeError);
+    assert.deepEqual([digestOfRequest(s, "big"), digestOfRequest(s, "loop")], [undefined, undefined]);
+    // The same object twice, not inside itself, is two values.
+    const twice = { index: 0, status: "met" };
+    same("report", { claim: id, report: { criteria: [twice, twice], again: { twice } } });
+    // The one difference: a function stored under toJSON was called by the old digest, and is now left out like any
+    // other function. No value of parsed JSON is a function.
+    const called = { claim: id, report: { toJSON: () => "called", kept: 1 } };
+    assert.equal(recorded("report", called), digestBefore("report", { claim: id, report: { kept: 1 } }));
+    assert.notEqual(digestBefore("report", called), digestBefore("report", { claim: id, report: { kept: 1 } }));
     // None of it was more than a refused call: the claim is as it was, with no note.
     assert.equal(s.count("SELECT count(*) AS n FROM work_claim_notes"), 0);
     assert.equal((s.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(id) as { state: string }).state, "active");
@@ -1602,37 +1723,58 @@ test("every digest is what it was: the same as the recursive one over values of 
   }
 });
 
-test("the depth bound sits far above any call a tool describes, and is exact", () => {
+/** The text increment 2 hashed for `nested(levels, list, leaf)`, written out directly: no walk of the value. */
+const nestedText = (levels: number, list: boolean, leaf = "leaf") =>
+  `${(list ? "[" : '{"inner":').repeat(levels)}${JSON.stringify(leaf)}${(list ? "]" : "}").repeat(levels)}`;
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+const eventsOf = (s: ReturnType<typeof setup>, request: string) =>
+  (s.db.prepare("SELECT action, outcome, reason, task, claim FROM work_events WHERE request = ?").all(request) as Array<Record<string, unknown>>).map((e) => ({
+    ...e,
+  }));
+const reasonsOf = (s: ReturnType<typeof setup>, request: string) =>
+  eventsOf(s, request)
+    .map((e) => String(e.reason))
+    .sort();
+
+test("a call the recursive digest could take keeps its digest however deep it nests: a retry across the upgrade replays", () => {
   const s = setup();
   try {
     const id = s.held();
-    // The deepest call the schema describes: a criterion's evidence, inside a proposal's report.
-    const fullest = { claim: id, note: "n", report: progressAt(1), proposal: { revision: 1, evidence: EVIDENCE, report: completionAt(1) } };
-    assert.equal(depthOf(fullest), 6);
-    assert.ok(ARGS_DEPTH >= 5 * depthOf(fullest));
-    assert.equal(s.claims.report(s.caller("one", { request: "fullest" }), fullest).ok, true);
-    assert.equal(digestOfRequest(s, "fullest"), digestBefore("report", fullest));
-    for (const list of [false, true]) {
-      // Exactly at the bound the arguments are digested as before, and it is the report's own check that refuses them.
-      const at = { claim: id, report: nested(ARGS_DEPTH - 1, list) };
-      assert.equal(depthOf(at), ARGS_DEPTH);
-      const atBound = s.claims.report(s.caller("one", { request: `at-${list}` }), at) as { ok: boolean; code: string; refused: string };
-      assert.equal(atBound.code, "invalid");
-      assert.match(atBound.refused, /progress report/);
-      assert.equal(digestOfRequest(s, `at-${list}`), digestBefore("report", at));
-      // One level more is refused for its depth, under a digest no serialized call has.
-      const over = { claim: id, report: nested(ARGS_DEPTH, list) };
-      assert.equal(depthOf(over), ARGS_DEPTH + 1);
-      const tooDeep = s.claims.report(s.caller("one", { request: `over-${list}` }), over) as { ok: boolean; code: string; refused: string };
-      assert.equal(tooDeep.code, "invalid");
-      assert.match(tooDeep.refused, /nested too deeply/);
-      assert.equal(digestOfRequest(s, `over-${list}`), overDeep("report"));
-      assert.notEqual(digestBefore("report", over), overDeep("report"));
+    s.tick(5_000);
+    const before = kept(s, id);
+    for (const levels of [31, 32, 33, 100, 1_000]) {
+      for (const list of [false, true]) {
+        const args = () => ({ claim: id, note: "kept?", report: nested(levels, list) });
+        const digest = digestBefore("report", args());
+        // The text written out by hand is the text that was hashed: the deeper tests below rely on it.
+        assert.equal(digest, sha256(`["report",{"claim":${JSON.stringify(id)},"note":"kept?","report":${nestedText(levels, list)}}]`));
+        // A record as the code before wrote it, for a request this code has never seen: the same call replays it.
+        const request = `old-${levels}-${list}`;
+        const outcome = { ok: false, code: "invalid", refused: "As it was refused then." };
+        s.db
+          .prepare("INSERT INTO work_agent_requests(session, request, operation, digest, task, outcome, at) VALUES ('claude:one', ?, 'report', ?, 'a', ?, 0)")
+          .run(request, digest, JSON.stringify(outcome));
+        const charged = writes(s);
+        assert.deepEqual(s.claims.report(s.caller("one", { request }), args()), outcome, request);
+        assert.equal(writes(s), charged, request);
+        assert.equal(eventsOf(s, request).length, 0, request);
+        // As a new request the call records that same digest, and gets the report's own refusal.
+        const fresh = s.claims.report(s.caller("one", { request: `new-${levels}-${list}` }), args()) as { ok: boolean; code: string; refused: string };
+        assert.equal(fresh.code, "invalid", request);
+        assert.match(fresh.refused, /A progress report has/, request);
+        assert.equal(digestOfRequest(s, `new-${levels}-${list}`), digest, request);
+      }
+      // The other writes, with the answer each gave before: a task that isn't an id is not in view, at any depth.
+      const task = () => nested(levels, true, "a");
+      assert.equal(code(s.claims.claim(s.caller("one", { request: `claim-${levels}` }), task())), "not-in-view");
+      assert.equal(digestOfRequest(s, `claim-${levels}`), digestBefore("claim", { task: task() }));
+      const release = () => ({ claim: id, reason: nested(levels, false) });
+      assert.equal(code(s.claims.release(s.caller("one", { request: `release-${levels}` }), release())), "invalid");
+      assert.equal(digestOfRequest(s, `release-${levels}`), digestBefore("release", release()));
+      s.claims.dispatchRefused(s.caller("one", { request: `dispatch-${levels}` }), "report", release());
+      assert.equal(digestOfRequest(s, `dispatch-${levels}`), digestBefore("report", release()));
     }
-    // Wide is not deep: many entries side by side are digested as before.
-    const wide = { claim: id, report: { revision: 1, summary: "x", criteria: Array.from({ length: 5_000 }, (_, i) => ({ index: i, status: "met" })) } };
-    assert.equal(code(s.claims.report(s.caller("one", { request: "wide" }), wide)), "invalid");
-    assert.equal(digestOfRequest(s, "wide"), digestBefore("report", wide));
+    assert.deepEqual(kept(s, id), before);
   } finally {
     s.done();
   }
@@ -1640,7 +1782,7 @@ test("the depth bound sits far above any call a tool describes, and is exact", (
 
 const DEEP = 60_000;
 
-test("arguments nested tens of thousands deep are refused like any other: recorded, charged once, replayed, and nothing written", async () => {
+test("arguments nested 60,000 deep get the answer their operation gives: recorded, charged once and replayed, and a different payload is a conflict", async () => {
   const s = setup();
   try {
     const id = s.held();
@@ -1655,97 +1797,228 @@ test("arguments nested tens of thousands deep are refused like any other: record
     // A later moment, so a renewal would show.
     s.tick(5_000);
     const before = kept(s, id);
-    // Each is built anew for every call: a retry sends an equal value, not the same one.
-    const reports: Array<[string, () => Record<string, unknown>]> = [
-      ["progress-objects", () => ({ claim: id, note: "kept?", progress: "blocked", blocker: "Stuck.", report: progressAt(1, { next: nested(DEEP, false) }) })],
-      ["progress-lists", () => ({ claim: id, note: "kept?", report: progressAt(1, { criteria: nested(DEEP, true) }) })],
-      ["progress-itself", () => ({ claim: id, note: "kept?", progress: "blocked", blocker: "Stuck.", report: nested(DEEP, false) })],
-      [
-        "progress-in-a-criterion",
-        () => ({ claim: id, note: "kept?", report: progressAt(1, { criteria: [{ index: 0, status: nested(DEEP, true, { index: 0, status: "met" }) }] }) }),
-      ],
-      [
-        "completion-objects",
-        () => ({ claim: id, note: "kept?", proposal: { revision: 1, evidence: EVIDENCE, report: completionAt(1, { limitations: nested(DEEP, false) }) } }),
-      ],
-      ["completion-lists", () => ({ claim: id, proposal: { revision: 1, evidence: EVIDENCE, report: completionAt(1, { verification: nested(DEEP, true) }) } })],
-      ["completion-itself", () => ({ claim: id, note: "kept?", proposal: { revision: 1, evidence: EVIDENCE, report: nested(DEEP, true) } })],
-      [
-        "completion-in-evidence",
-        () => ({
-          claim: id,
-          proposal: { revision: 1, evidence: EVIDENCE, report: criteriaOnly([met(0, { evidence: nested(DEEP, true, 0) }), met(1), met(2)]) },
-        }),
-      ],
-      ["both", () => ({ claim: id, report: nested(DEEP, true), proposal: { revision: 1, evidence: EVIDENCE, report: nested(DEEP, false) } })],
-    ];
-    // The control: this is input the recursive digest couldn't take.
-    assert.throws(() => digestBefore("report", reports[0][1]()), RangeError);
-    assert.throws(() => digestBefore("report", reports[1][1]()), RangeError);
-    for (const [request, args] of reports) {
-      const charged = writes(s);
-      const outcome = (await tool("report_progress").run(call(args(), request))) as { ok: boolean; code: string; refused: string };
-      assert.deepEqual([outcome.ok, outcome.code], [false, "invalid"], request);
-      assert.match(outcome.refused, /nested too deeply/, request);
-      assert.deepEqual(kept(s, id), before, request);
-      assert.equal(writes(s), charged + 1, request);
-      const events = () =>
-        (s.db.prepare("SELECT action, outcome, reason, task, claim FROM work_events WHERE request = ?").all(request) as object[]).map((e) => ({ ...e }));
-      assert.deepEqual(events(), [{ action: "report", outcome: "refused", reason: "invalid", task: "a", claim: id }], request);
-      assert.equal(digestOfRequest(s, request), overDeep("report"), request);
-      // The retry with the same request id replays the refusal: no second charge or event, through the tool or not.
-      assert.deepEqual(await tool("report_progress").run(call(args(), request)), outcome, request);
-      assert.deepEqual(s.claims.report(s.caller("one", { request }), args()), outcome, request);
-      assert.equal(writes(s), charged + 1, request);
-      assert.equal(events().length, 1, request);
-      // A different call under that request id is still a conflict, and is charged as one.
-      assert.equal(code(await tool("report_progress").run(call({ claim: id, note: "Something else." }, request))), "request-reused", request);
-      assert.equal(writes(s), charged + 2, request);
-      assert.deepEqual(kept(s, id), before, request);
+    const claimText = JSON.stringify(id);
+    const evidenceText = JSON.stringify(EVIDENCE);
+    /**
+     * A call: its tool, its arguments (built anew each time, with `leaf` at the bottom, so two payloads can differ
+     * only there), the answer the operation itself gives, whether the refusal is linked to the claim's task, and for
+     * some the text its digest is the hash of, as the tool passes the arguments on.
+     */
+    interface Deep {
+      name: string;
+      tool: "report_progress" | "claim_task" | "release_task";
+      args: (leaf: string) => Record<string, unknown>;
+      code: string;
+      says: RegExp;
+      linked: boolean;
+      text?: (leaf: string) => string;
     }
-    // Every over-deep report has the one digest. So another over-deep report under a request id that already has
-    // that refusal gets it again, uncharged like any replay: it is the answer that call would get anyway. An over-deep
-    // call of another operation under the same request id is a conflict.
-    const again = writes(s);
-    const replayed = s.claims.report(s.caller("one", { request: "progress-lists" }), reports[4][1]()) as { ok: boolean; code: string; refused: string };
-    assert.equal(replayed.code, "invalid");
-    assert.match(replayed.refused, /nested too deeply/);
-    assert.equal(writes(s), again);
-    assert.equal(code(s.claims.release(s.caller("one", { request: "progress-lists" }), { claim: id, reason: nested(DEEP, false) })), "request-reused");
+    const proposal = (report: unknown) => ({ revision: 1, evidence: EVIDENCE, report });
+    const cases: Deep[] = [
+      {
+        name: "progress-next",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, note: "kept?", progress: "blocked", blocker: "Stuck.", report: progressAt(1, { next: nested(DEEP, false, leaf) }) }),
+        code: "invalid",
+        says: /A progress report's next step/,
+        linked: true,
+      },
+      {
+        name: "progress-criteria",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, note: "kept?", report: progressAt(1, { criteria: nested(DEEP, true, leaf) }) }),
+        code: "invalid",
+        says: /Each criterion in a progress report/,
+        linked: true,
+      },
+      {
+        name: "progress-itself",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, note: "kept?", progress: "blocked", blocker: "Stuck.", report: nested(DEEP, false, leaf) }),
+        code: "invalid",
+        says: /A progress report has/,
+        linked: true,
+        text: (leaf) => `["report",{"blocker":"Stuck.","claim":${claimText},"note":"kept?","progress":"blocked","report":${nestedText(DEEP, false, leaf)}}]`,
+      },
+      {
+        name: "completion-limitations",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, note: "kept?", proposal: proposal(completionAt(1, { limitations: nested(DEEP, false, leaf) })) }),
+        code: "invalid",
+        says: /Limitations are text/,
+        linked: true,
+      },
+      {
+        name: "completion-verification",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, proposal: proposal(completionAt(1, { verification: nested(DEEP, true, leaf) })) }),
+        code: "invalid",
+        says: /Each verification entry/,
+        linked: true,
+      },
+      {
+        name: "completion-evidence",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, proposal: proposal({ revision: 1, criteria: [met(0, { evidence: nested(DEEP, true, leaf) }), met(1), met(2)] }) }),
+        code: "invalid",
+        says: /A met criterion lists its evidence/,
+        linked: true,
+      },
+      {
+        name: "completion-itself",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, note: "kept?", proposal: proposal(nested(DEEP, true, leaf)) }),
+        code: "invalid",
+        says: /A completion report has/,
+        linked: true,
+        text: (leaf) =>
+          `["report",{"claim":${claimText},"note":"kept?","proposal":{"evidence":${evidenceText},"report":${nestedText(DEEP, true, leaf)},"revision":1}}]`,
+      },
+      {
+        name: "note",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, note: nested(DEEP, false, leaf), report: progressAt(1) }),
+        code: "invalid",
+        says: /A note is text/,
+        linked: true,
+      },
+      // Increment 2's own arguments, each with the answer it always gave.
+      {
+        name: "progress",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, note: "kept?", progress: nested(DEEP, true, leaf) }),
+        code: "invalid",
+        says: /progress is in_progress or blocked/,
+        linked: true,
+      },
+      {
+        name: "blocker",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, progress: "blocked", blocker: nested(DEEP, false, leaf) }),
+        code: "invalid",
+        says: /Blocked progress needs a blocker/,
+        linked: true,
+      },
+      {
+        name: "proposal-itself",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, note: "kept?", proposal: nested(DEEP, false, leaf) }),
+        code: "invalid",
+        says: /A proposal has only/,
+        linked: true,
+      },
+      {
+        name: "proposal-revision",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, proposal: { revision: nested(DEEP, true, leaf), evidence: EVIDENCE } }),
+        code: "invalid",
+        says: /A proposal names the task revision/,
+        linked: true,
+      },
+      {
+        name: "proposal-evidence",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, proposal: { revision: 1, evidence: nested(DEEP, true, leaf) } }),
+        code: "invalid",
+        says: /Each evidence link has a label and a ref/,
+        linked: true,
+      },
+      {
+        name: "evidence-label",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: id, proposal: { revision: 1, evidence: [{ label: nested(DEEP, false, leaf), ref: "#1" }] } }),
+        code: "invalid",
+        says: /Each evidence label is one line/,
+        linked: true,
+      },
+      {
+        name: "claim-id",
+        tool: "report_progress",
+        args: (leaf) => ({ claim: nested(DEEP, true, leaf), note: "kept?" }),
+        code: "no-claim",
+        says: /holds no claim/,
+        linked: false,
+      },
+      {
+        name: "task",
+        tool: "claim_task",
+        args: (leaf) => ({ task: nested(DEEP, true, leaf) }),
+        code: "not-in-view",
+        says: /No task with that id/,
+        linked: false,
+        text: (leaf) => `["claim",{"task":${nestedText(DEEP, true, leaf)}}]`,
+      },
+      {
+        name: "reason",
+        tool: "release_task",
+        args: (leaf) => ({ claim: id, reason: nested(DEEP, false, leaf) }),
+        code: "invalid",
+        says: /A reason of at most/,
+        linked: true,
+        text: (leaf) => `["release",{"claim":${claimText},"reason":${nestedText(DEEP, false, leaf)}}]`,
+      },
+    ];
+    const action = { report_progress: "report", claim_task: "claim", release_task: "release" };
+    // The control: this is input the recursive digest couldn't take, as objects or as lists.
+    assert.throws(() => digestBefore("report", cases[0].args("leaf")), RangeError);
+    assert.throws(() => digestBefore("report", cases[1].args("leaf")), RangeError);
+    for (const c of cases) {
+      const run = (leaf: string, request: string) => tool(c.tool).run(call(c.args(leaf), request));
+      const link = { task: c.linked ? "a" : null, claim: c.linked ? id : null };
+      const charged = writes(s);
+      // The answer is the operation's own, as for the same mistake one level deep: no check was added before it.
+      const outcome = (await run("leaf", c.name)) as { ok: boolean; code: string; refused: string };
+      assert.deepEqual([outcome.ok, outcome.code], [false, c.code], c.name);
+      assert.match(outcome.refused, c.says, c.name);
+      assert.deepEqual(kept(s, id), before, c.name);
+      assert.equal(writes(s), charged + 1, c.name);
+      assert.deepEqual(eventsOf(s, c.name), [{ action: action[c.tool], outcome: "refused", reason: c.code, ...link }], c.name);
+      if (c.text) assert.equal(digestOfRequest(s, c.name), sha256(c.text("leaf")), c.name);
+      // The identical retry replays the refusal: no second charge or event.
+      assert.deepEqual(await run("leaf", c.name), outcome, c.name);
+      assert.equal(writes(s), charged + 1, c.name);
+      assert.equal(eventsOf(s, c.name).length, 1, c.name);
+      // A payload that differs only 60,000 levels down, under the same request id, is a different request: a conflict,
+      // recorded and charged.
+      assert.equal(code(await run("other", c.name)), "request-reused", c.name);
+      assert.equal(writes(s), charged + 2, c.name);
+      assert.deepEqual(reasonsOf(s, c.name), [c.code, "request-reused"].sort(), c.name);
+      assert.deepEqual(
+        eventsOf(s, c.name).map(({ task, claim }) => ({ task, claim })),
+        [link, link],
+        c.name,
+      );
+      // Under a request id of its own it is its own request, with its own digest and the operation's answer.
+      assert.equal(code(await run("other", `${c.name}-other`)), c.code, c.name);
+      assert.equal(writes(s), charged + 3, c.name);
+      assert.notEqual(digestOfRequest(s, `${c.name}-other`), digestOfRequest(s, c.name), c.name);
+      if (c.text) assert.equal(digestOfRequest(s, `${c.name}-other`), sha256(c.text("other")), c.name);
+      assert.deepEqual(kept(s, id), before, c.name);
+    }
+    // One level more or less is another payload too, and a request id used for an ordinary call doesn't take a deep one.
+    const depths = [DEEP - 1, DEEP, DEEP + 1].map((levels, at) => {
+      s.claims.report(s.caller("one", { request: `depth-${at}` }), { claim: id, report: nested(levels, at % 2 === 0) });
+      return digestOfRequest(s, `depth-${at}`);
+    });
+    assert.equal(new Set(depths).size, 3);
     assert.deepEqual(kept(s, id), before);
-    // And the other way round: a request id already used for an ordinary call doesn't take an over-deep one.
     assert.equal(s.claims.report(s.caller("one", { request: "ordinary" }), { claim: id, note: "An ordinary note." }).ok, true);
-    assert.equal(code(s.claims.report(s.caller("one", { request: "ordinary" }), reports[0][1]())), "request-reused");
+    assert.equal(code(s.claims.report(s.caller("one", { request: "ordinary" }), cases[0].args("leaf"))), "request-reused");
     assert.equal(s.count("SELECT count(*) AS n FROM work_claim_notes WHERE claim = ?", id), 2);
     assert.equal(proposalRow(s, pending.proposal).state, "pending");
+    assert.equal((s.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(id) as { state: string }).state, "active");
+    assert.equal(s.count("SELECT count(*) AS n FROM work_claims"), 1);
     // Nothing of what was sent reaches a record.
     assert.equal(
       s.count("SELECT count(*) AS n FROM audit_log WHERE reason LIKE '%kept?%' OR outcome LIKE '%kept?%' OR reason LIKE '%leaf%' OR outcome LIKE '%leaf%'"),
       0,
     );
-    // The other writes take the same path: a claim and a release nested as deep are refused, recorded and replayed.
-    s.ws.create([task("b")]);
-    const others: Array<[string, string, () => Record<string, unknown>]> = [
-      ["claim_task", "deep-claim", () => ({ task: nested(DEEP, true, "b") })],
-      ["release_task", "deep-release", () => ({ claim: id, reason: nested(DEEP, false) })],
-    ];
-    for (const [name, request, args] of others) {
-      assert.ok(tool(name), name);
-      const charged = writes(s);
-      const outcome = (await tool(name).run(call(args(), request))) as { ok: boolean; code: string };
-      assert.deepEqual([outcome.ok, outcome.code], [false, "invalid"], name);
-      assert.deepEqual(await tool(name).run(call(args(), request)), outcome, name);
-      assert.equal(writes(s), charged + 1, name);
-      assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE request = ? AND outcome = 'refused' AND reason = 'invalid'", request), 1, name);
-    }
-    assert.equal((s.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(id) as { state: string }).state, "active");
-    assert.equal(s.count("SELECT count(*) AS n FROM work_claims WHERE task = 'b'"), 0);
   } finally {
     s.done();
   }
 });
 
-test("a call the dispatcher refused, nested tens of thousands deep: its refusal is recorded, charged once and replayed", async () => {
+test("a call the dispatcher refused, nested 60,000 deep: recorded under its own digest, charged once and replayed, and a different payload is a conflict", async () => {
   const s = setup();
   try {
     const id = s.held();
@@ -1755,35 +2028,114 @@ test("a call the dispatcher refused, nested tens of thousands deep: its refusal 
       ({ principal, integration: "claude", args, idempotencyKey, meta: undefined, grantExpiresAt: 0 }) as Parameters<typeof tool.run>[0];
     s.tick(5_000);
     const before = kept(s, id);
-    const sent: Array<[string, () => Record<string, unknown>]> = [
-      [
-        "refused-progress",
-        () => ({ claim: id, note: "kept?", progress: "blocked", blocker: "Stuck.", report: progressAt(1, { criteria: nested(DEEP, true) }) }),
-      ],
-      ["refused-completion", () => ({ claim: id, proposal: { revision: 1, evidence: EVIDENCE, report: completionAt(1, { summary: nested(DEEP, false) }) } })],
+    const claimText = JSON.stringify(id);
+    const sent: Array<{ request: string; args: (leaf: string) => Record<string, unknown>; text: (leaf: string) => string }> = [
+      {
+        request: "refused-progress",
+        args: (leaf) => ({ claim: id, note: "kept?", report: nested(DEEP, false, leaf) }),
+        text: (leaf) => `["report",{"claim":${claimText},"note":"kept?","report":${nestedText(DEEP, false, leaf)}}]`,
+      },
+      {
+        request: "refused-completion",
+        args: (leaf) => ({ claim: id, proposal: { revision: 1, evidence: EVIDENCE, report: nested(DEEP, true, leaf) } }),
+        text: (leaf) =>
+          `["report",{"claim":${claimText},"proposal":{"evidence":${JSON.stringify(EVIDENCE)},"report":${nestedText(DEEP, true, leaf)},"revision":1}}]`,
+      },
     ];
-    for (const [request, args] of sent) {
+    for (const { request, args, text } of sent) {
       const charged = writes(s);
-      tool.refused!(call(args(), request));
+      tool.refused!(call(args("leaf"), request));
       assert.equal(writes(s), charged + 1, request);
-      const events = () =>
-        (s.db.prepare("SELECT action, outcome, reason, task, claim FROM work_events WHERE request = ?").all(request) as object[]).map((e) => ({ ...e }));
       // As for any call the dispatcher refused: linked to no task, since its access couldn't be established.
-      assert.deepEqual(events(), [{ action: "report", outcome: "refused", reason: "access-or-eligibility", task: null, claim: null }], request);
-      assert.equal(digestOfRequest(s, request), overDeep("report"), request);
-      // Its retry, once the session may act again, gets that refusal: no second charge or event, and nothing written.
-      assert.equal(code(await tool.run(call(args(), request))), "access-or-eligibility", request);
+      assert.deepEqual(eventsOf(s, request), [{ action: "report", outcome: "refused", reason: "access-or-eligibility", task: null, claim: null }], request);
+      assert.equal(digestOfRequest(s, request), sha256(text("leaf")), request);
+      // Its retry, once the session may act again, is the same request to the write itself: it gets that refusal,
+      // with no second charge or event, and nothing is written.
+      assert.equal(code(await tool.run(call(args("leaf"), request))), "access-or-eligibility", request);
       assert.equal(writes(s), charged + 1, request);
-      assert.equal(events().length, 1, request);
-      // A different call under that request id is a conflict.
-      assert.equal(code(await tool.run(call({ claim: id, note: "Something else." }, request))), "request-reused", request);
+      assert.equal(eventsOf(s, request).length, 1, request);
+      // A payload that differs only at the bottom, under that request id, is a conflict: recorded and charged.
+      assert.equal(code(await tool.run(call(args("other"), request))), "request-reused", request);
+      assert.equal(writes(s), charged + 2, request);
+      assert.deepEqual(reasonsOf(s, request), ["access-or-eligibility", "request-reused"], request);
+      // The dispatcher refusing another payload under that request id records and charges that refusal too. The
+      // request's own record stays the first, as a request record never changes.
+      tool.refused!(call(args("third"), request));
+      assert.equal(writes(s), charged + 3, request);
+      assert.deepEqual(reasonsOf(s, request), ["access-or-eligibility", "access-or-eligibility", "request-reused"], request);
       assert.equal(s.count("SELECT count(*) AS n FROM work_agent_requests WHERE request = ?", request), 1, request);
+      assert.equal(digestOfRequest(s, request), sha256(text("leaf")), request);
+      // Under request ids of their own, the other payload has its own digest, the same on both write paths.
+      tool.refused!(call(args("other"), `${request}-other`));
+      assert.equal(digestOfRequest(s, `${request}-other`), sha256(text("other")), request);
+      assert.notEqual(sha256(text("other")), sha256(text("leaf")));
+      assert.equal(code(await tool.run(call(args("other"), `${request}-written`))), "invalid", request);
+      assert.equal(digestOfRequest(s, `${request}-written`), sha256(text("other")), request);
       assert.deepEqual(kept(s, id), before, request);
     }
     // Called directly, with arguments that are nothing but depth.
     assert.doesNotThrow(() => s.claims.dispatchRefused(s.caller("one", { request: "bare" }), "report", nested(DEEP, false) as Record<string, unknown>));
-    assert.equal(digestOfRequest(s, "bare"), overDeep("report"));
+    assert.equal(digestOfRequest(s, "bare"), sha256(`["report",${nestedText(DEEP, false)}]`));
     assert.deepEqual(kept(s, id), before);
+  } finally {
+    s.done();
+  }
+});
+
+// -- a list with a position left empty --
+
+/** A list of `length` positions with only `entries` filled: JSON has no such list, JavaScript does. */
+const sparse = <T>(length: number, entries: Record<number, T>): T[] => Object.assign(new Array<T>(length), entries);
+
+test("a position a list leaves empty is an entry that fails: no report is complete by its length alone", () => {
+  // The control: the lists do have empty positions, which `map` passes over.
+  assert.equal(1 in sparse(3, { 0: met(0), 2: met(2) }), false);
+  assert.equal(sparse(3, { 0: met(0), 2: met(2) }).length, 3);
+  // Three positions for three criteria, one of them empty: not every criterion, whatever the length says.
+  refused(() => completionReport(criteriaOnly(sparse(3, { 0: met(0), 2: met(2) })), PROPOSAL, ACCEPTANCE));
+  refused(() => completionReport(criteriaOnly(sparse(3, {})), PROPOSAL, ACCEPTANCE));
+  refused(() => progressReport(progress({ criteria: sparse(2, { 1: { index: 0, status: "met" } }) }), TASK));
+  refused(() => progressReport(progress({ criteria: sparse(1, {}) }), TASK));
+  refused(() => completionReport(criteriaOnly([met(0, { evidence: sparse(2, { 0: 0 }) }), met(1), met(2)]), PROPOSAL, ACCEPTANCE));
+  refused(() => completionReport(criteriaOnly([met(0, { evidence: sparse(1, {}) }), met(1), met(2)]), PROPOSAL, ACCEPTANCE));
+  refused(() => completionReport(completion({ verification: sparse(2, { 1: { what: "npm test", result: "passed" } }) }), PROPOSAL, ACCEPTANCE));
+  // Read back, such a list is no report's either, and the card shows none.
+  const current = { revision: 1, acceptance: ACCEPTANCE };
+  const holedProgress = { schema: "report/1", revision: 1, summary: "x", criteria: sparse(2, { 0: { index: 0, status: "met" } }) };
+  const holedCompletion = { schema: "report/1", revision: 1, criteria: sparse(2, { 1: { index: 0, status: "met", evidence: [0] } }) };
+  const holedEvidence = { schema: "report/1", revision: 1, criteria: [{ index: 0, status: "met", evidence: sparse(2, { 0: 0 }) }] };
+  const holedVerification = { schema: "report/1", revision: 1, criteria: [], verification: sparse(1, {}) };
+  assert.equal(isProgressReport(holedProgress), false);
+  assert.equal(progressReportView(holedProgress as unknown as ProgressReport, current), null);
+  for (const report of [holedCompletion, holedEvidence, holedVerification]) {
+    assert.equal(isCompletionReport(report), false);
+    assert.equal(completionReportView(report as unknown as CompletionReport, current, EVIDENCE), null);
+  }
+  // Inside a write: refused as invalid and recorded like any refusal, under the digest such a list always had (an
+  // empty position digests as null), and nothing is written.
+  const s = setup();
+  try {
+    const id = s.held();
+    const before = kept(s, id);
+    const proposal = (report: unknown) => ({ revision: 1, evidence: EVIDENCE, report });
+    const calls: Array<() => Record<string, unknown>> = [
+      () => ({ claim: id, note: "kept?", proposal: proposal({ revision: 1, criteria: sparse(3, { 0: met(0), 2: met(2) }) }) }),
+      () => ({ claim: id, note: "kept?", report: progressAt(1, { criteria: sparse(2, { 1: { index: 0, status: "met" } }) }) }),
+      () => ({ claim: id, proposal: proposal({ revision: 1, criteria: [met(0, { evidence: sparse(2, { 1: 1 }) }), met(1), met(2)] }) }),
+      () => ({ claim: id, proposal: proposal(completionAt(1, { verification: sparse(3, { 0: { what: "npm test", result: "passed" } }) })) }),
+    ];
+    for (const [at, args] of calls.entries()) {
+      const request = `sparse-${at}`;
+      const charged = writes(s);
+      const outcome = s.claims.report(s.caller("one", { request }), args());
+      assert.deepEqual([outcome.ok, code(outcome)], [false, "invalid"], request);
+      assert.equal(digestOfRequest(s, request), digestBefore("report", args()), request);
+      assert.deepEqual(s.claims.report(s.caller("one", { request }), args()), outcome, request);
+      assert.equal(writes(s), charged + 1, request);
+      assert.deepEqual(eventsOf(s, request), [{ action: "report", outcome: "refused", reason: "invalid", task: "a", claim: id }], request);
+    }
+    assert.deepEqual(kept(s, id), before);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_proposals"), 0);
   } finally {
     s.done();
   }
