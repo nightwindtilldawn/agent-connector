@@ -75,11 +75,12 @@ The design: a reservation holds only while the offered session could still claim
 1. the checks every agent write makes (identity, request id, rate);
 2. `useDesignation(caller, project, designation, "offer")`;
 3. the project's `offers` setting is `leader`, else refused as `owner-only`;
-4. **an open offer of this task to this session under this designation already exists:** the call returns that offer, marked as existing, and stops here. This comes before the checks below, so a repeated call isn't refused as `reserved` by its own earlier offer;
-5. the task is in the caller's view, Ready, at `revision` (else `stale-revision`), with no pending offer (else `reserved`);
-6. **contact**: the checks a message from the leader to that session would pass now, below;
-7. room, only for an offer that will be `pending`: fewer than `pendingOffersPerLeader` pending offers under that designation. A pending offer is counted when it becomes pending, whichever way it gets there. A held offer takes no room;
-8. the offer is recorded: `pending`, or `held` when contact says the owner is asked first.
+4. the task is in the caller's view (else `not-in-view`) and at `revision` (else `stale-revision`). A call naming an earlier revision is refused here, whatever offers exist;
+5. **an open offer of this task to this session under this designation already exists:** the call returns that offer, marked as existing, and stops here. An open offer always names the task's current revision, since any owner edit ends it, so this returns only an offer made against the revision the call names. It comes before the next check, so a repeated call isn't refused as `reserved` by its own earlier offer;
+6. the task is Ready, with no pending offer (else `reserved`);
+7. **contact**: the checks a message from the leader to that session would pass now, below;
+8. room, only for an offer that will be `pending`: fewer than `pendingOffersPerLeader` pending offers under that designation. A pending offer is counted when it becomes pending, whichever way it gets there. A held offer takes no room;
+9. the offer is recorded: `pending`, or `held` when contact says the owner is asked first.
 
 ### Contact: messaging's own rules, read from records
 
@@ -139,7 +140,7 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
 - Every end releases: acceptance, decline, withdrawal, expiry, revocation, loss of eligibility, owner edit, Off, `offers` to `owner`, designation ended or replaced.
 - Loss of eligibility with each of the three answers, and a replacement offer made between the reading and the transaction.
 - Contact: messaging off; an offer to oneself; first-contact approval on and off; a pair already approved; a hidden, unknown, revoked and other-project session, all with the identical refusal; no dispatch on any path; `approvePair` never called.
-- A held offer: reserves nothing; is absent from the offered session's `list_tasks` and can't be accepted or declined by it; approval makes the checks again; never approves the pair; expires. Limits: the tenth pending offer by approval of a held one succeeds and the eleventh is refused; a held offer takes no room. A repeated offer of the same task to the same session returns the earlier one, held or pending, and is not refused as reserved.
+- A held offer: reserves nothing; is absent from the offered session's `list_tasks` and can't be accepted or declined by it; approval makes the checks again; never approves the pair; expires. Limits: the tenth pending offer by approval of a held one succeeds and the eleventh is refused; a held offer takes no room. A repeated offer of the same task to the same session returns the earlier one, held or pending, and is not refused as reserved. A repeated call naming an earlier revision is refused as stale, for a held and for a pending earlier offer.
 - Competing offers: the owner offers a task that has a held offer; a held offer approved while another is pending; every open offer on a task ending when a claim is created.
 - Contact inside the transaction: a session that becomes subordinate between the eligibility reading and the write, on creation and on a held offer's approval; a hierarchy that can't be read; a cross-project messaging direction the owner allowed, which must still refuse the offer.
 - Settlement survives refusal: an ineligible offer stays ended when the competing claim is then refused by its session cap.
@@ -215,7 +216,7 @@ The session that offered the task may review it, under the same four conditions.
 - **Room is enforced when the verdict is given,** in that transaction, from the caller's trust at that call and the project's setting then: the class this verdict would fall in must hold fewer than `verdictsPerClass` verdicts. So:
   - three reviews taken with corroborated identity but decided at routing level are three advisory verdicts, and leave all the counting room;
   - three counting verdicts, then a review taken at routing level and decided with corroborated identity: that fourth counting verdict is refused.
-- **A verdict refused for room ends its review.** Before the call's own operation begins, with what is due, the engine settles the caller's active review: if the class its verdict would fall in now is full, the review ends as `ended` with the reason `review-limit`. The call is then refused with that reason. Ending it there, and not inside the refused operation, means it stays ended and the proposal is free for another reviewer. Lapsed, stale and ended reviews are in no class.
+- **A verdict refused for room ends its review.** This settlement is narrow. It applies only to the review the call names, and only on a fresh verdict call that would otherwise be accepted: after the replay, request-conflict and rate checks, and after the checks of "Giving a verdict" have been found to hold, but before the operation's own savepoint (`agentWrite` in `src/working-claims.ts`). If the class the verdict would fall in is full, the review ends as `ended` with the reason `review-limit`, and the call is refused with that reason. A replayed call, a conflicting one, a rate-limited one, or one refused for any other reason ends nothing. Ending it outside the refused operation means it stays ended and the proposal is free for another reviewer. Lapsed, stale and ended reviews are in no class.
 - **Advisory verdicts can't use up counting room,** since each class has its own.
 - **When the owner changes `review_trust`,** every verdict's class follows at once from its recorded trust. A class may then hold more than `verdictsPerClass`. None is discarded, and no further verdict is recorded in a class that is full. A review that is active at that moment is judged by the rule above when its verdict is given.
 - **When an integration's identity is later qualified at a higher level,** that affects verdicts given afterwards only.
