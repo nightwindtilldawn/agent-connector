@@ -98,6 +98,7 @@ const antigravityChannel = new AntigravityChannel(join(config.dataDir, "antigrav
 // Agent messaging (Stage 7). The agents that take part, each with the capabilities it has; adding one is a
 // module and a line here (docs/stage-7-design.md §7).
 const integrations = workbenchIntegrations(db, { claude: channel, deepseek: deepseekChannel, antigravity: antigravityChannel });
+if (!integrations.checksBilling) throw new Error("The engine requires billing enforcement.");
 // Subordinate agent sessions never take part in messaging: no messaging without the ledger's session owners.
 if (!integrations.checksOwnership) throw new Error("Agent messaging needs the session owners from the ledger.");
 const access = new AgentAccess(db);

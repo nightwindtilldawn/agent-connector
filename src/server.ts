@@ -32,6 +32,7 @@ import type { SessionLauncher } from "./session-launcher.ts";
 import type { Quotas } from "./quotas.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
+import { Billing } from "./billing.ts";
 import { grokBotDir } from "./agents/grok-bot.ts";
 import { appLink, openLink } from "./open-app.ts";
 import { handleAgentApi, type AgentApiDeps } from "./messaging/agent-api.ts";
@@ -151,7 +152,7 @@ export interface ServerOptions {
   /** The sessions the owner can open from Settings, by integration (src/session-launcher.ts). */
   launchers?: SessionLauncher[];
   /** The persistent read store takes ownership of its grants only after this engine binds its port. */
-  startClaudeReads?: () => { claudeReadPilot: ClaudeReadPilot; memoryIntegration: NonNullable<AgentApiDeps["memoryIntegration"]> };
+  startClaudeReads?: () => { billingBlocked?: boolean; claudeReadPilot: ClaudeReadPilot; memoryIntegration: NonNullable<AgentApiDeps["memoryIntegration"]> };
   db: Db;
   engine: Engine;
   requests: Requests;
@@ -204,6 +205,8 @@ export function startServer({
   fx = new FxRates(dataDir),
 }: ServerOptions) {
   const messaging = messagingOptions && { ...messagingOptions, integrations };
+  const billing = new Billing(db);
+  let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
   const operations = new Operations(db);
@@ -387,13 +390,30 @@ export function startServer({
             notify();
             return json(res, 200, { ok: true });
           }
+          if (path === "/api/v1/billing") {
+            if (method === "POST") {
+              if (checked.via !== "app") {
+                billing.refuseBrowserChange();
+                return json(res, 403, { error: "Only the desktop owner can change billing settings." });
+              }
+              const error = billing.change({ kind: "user" }, await readBody(req), integrations.all());
+              if (error) return json(res, 409, { error });
+              notify();
+            } else if (method !== "GET") return json(res, 405, { error: "Unsupported method." });
+            return json(res, 200, billing.view(integrations.all(), quotas?.list(), checked.via === "app"));
+          }
           if (path === "/api/v1/knowledge/claude-task") {
             if (!claudeReadPilot) return method === "GET" ? json(res, 200, { available: false }) : json(res, 403, { error: "Claude memory is disabled." });
             try {
-              if (method === "GET") return json(res, 200, claudeReadPilot.view(url.searchParams.get("enrollment"), url.searchParams.getAll("item")));
+              if (method === "GET")
+                return json(res, 200, {
+                  ...claudeReadPilot.view(url.searchParams.get("enrollment"), url.searchParams.getAll("item")),
+                  ...(claudeBillingBlocked && { billingBlocked: true }),
+                });
               if (method === "POST") {
                 const body = await readBody(req);
                 if (body.action === "run") {
+                  if (claudeBillingBlocked) return json(res, 403, { error: billing.refuse("claude", "task") });
                   const disconnected = new AbortController();
                   const onClose = () => disconnected.abort();
                   res.once("close", onClose);
@@ -850,6 +870,7 @@ export function startServer({
     if (startClaudeReads && messaging) {
       const reads = startClaudeReads();
       claudeReadPilot = reads.claudeReadPilot;
+      claudeBillingBlocked = reads.billingBlocked === true;
       messaging.memoryIntegration = reads.memoryIntegration;
     }
     publishServerFile(dataDir, { port, hookKey, pid: process.pid, instance });

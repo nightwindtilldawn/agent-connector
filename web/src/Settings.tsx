@@ -12,6 +12,7 @@
 // agent's requests here too; nothing is approved on anyone's behalf.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { BillingSettings } from "./BillingSettings.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import type { LauncherView, SessionLimits } from "../../src/api-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
@@ -68,12 +69,13 @@ export interface Subpage {
   canLeave?: () => boolean;
 }
 
-export type SettingsSection = "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge";
+export type SettingsSection = "billing" | "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge";
 const SECTIONS: Array<[SettingsSection, string]> = [
   ["general", "General"],
   ["conversations", "Conversations"],
   ["notifications", "Notifications"],
   ["agents", "Agents"],
+  ["billing", "Usage & Billing"],
   ["messaging", "Messaging"],
   ["knowledge", "Knowledge"],
 ];
@@ -89,8 +91,12 @@ function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefO
   const place = useCallback(
     (animate: boolean) => {
       const bar = indicator.current;
-      const tab = list.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]");
-      if (!bar || !tab) return;
+      const tabs = list.current;
+      const tab = tabs?.querySelector<HTMLElement>("[role=tab][aria-selected=true]");
+      if (!bar || !tab || !tabs) return;
+      // Keep the current tab visible when the category list scrolls horizontally.
+      if (tab.offsetLeft < tabs.scrollLeft || tab.offsetLeft + tab.offsetWidth > tabs.scrollLeft + tabs.clientWidth)
+        tabs.scrollLeft = tab.offsetLeft - (tabs.clientWidth - tab.offsetWidth) / 2;
       // offset* are layout positions within the list, untouched by transforms (the dialog's, or the bar's own).
       const style = `translate(${tab.offsetLeft}px, ${tab.offsetTop}px)`;
       if (!animate || !placed.current) {
@@ -288,6 +294,7 @@ export function SettingsDialog({
             {section === "conversations" && <Conversations />}
             {section === "notifications" && <Notifications />}
             {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
+            {section === "billing" && <BillingSettings />}
             {section === "knowledge" && <KnowledgeSettings changes={changes} />}
             {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
           </div>

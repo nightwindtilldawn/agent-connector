@@ -3,6 +3,7 @@
 // actually has; everything else asks the registry instead of naming agents.
 // Stage 8 adds capabilities (context injection, capture) here, without
 // changing the ones below.
+import type { Billing, BillingCapability } from "../billing.ts";
 import type { AgentSessionPrincipal, Principal } from "./principal.ts";
 import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
@@ -94,6 +95,8 @@ export type DispatchResult = { state: "queued"; receipt?: string } | { state: "r
 export type Observation = "observed" | "pending" | { failed: string } | "unknown";
 
 export interface Delivery {
+  /** Current refusal for new native turns only. Collection of existing replies remains independent. */
+  nativeBlocked?: string;
   /** The longest message this client takes; checked before anything is journaled. */
   maxChars?: number;
   /** Whether the session can take a message now, and whether that would need waking it. */
@@ -101,7 +104,7 @@ export interface Delivery {
   /** True when an active session can take a direct reply through the journal after this turn. */
   deferReply?(sessionId: string): boolean;
   /** Hands over one message under its journal id. The engine never retries it on its own. */
-  dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false }): Promise<DispatchResult>;
+  dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false; billingId?: string }): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
   /** How this client names Agent Connector's send_message tool, for the reply line (§7.10); default "send_message". */
@@ -136,6 +139,7 @@ export interface StopStatus {
 }
 
 export interface AgentIntegration {
+  billing?: BillingCapability;
   id: string;
   /** The agent as the user knows it ("Codex"), shown to recipients; defaults to the id. */
   name?: string;
@@ -151,7 +155,7 @@ export interface AgentIntegration {
 
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
-  send(sessionId: string, text: string): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
+  send(sessionId: string, text: string, billingId?: string): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
   status(sessionId: string, id: string): ReplyStatus | undefined;
   checkedIn?(): Set<string>;
   canQueue?(): boolean;
@@ -186,15 +190,21 @@ export class Integrations {
   private readonly views = new WeakMap<AgentIntegration, AgentIntegration>();
   private readonly guarded = new WeakMap<SessionSource, SessionSource>();
 
-  constructor(options: { ownerOf?: OwnerLookup } = {}) {
+  private readonly billing?: Billing;
+  constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {
+    this.billing = options.billing;
     this.ownerOf = options.ownerOf;
   }
 
   register(integration: AgentIntegration): this {
     if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
-    this.byId.set(integration.id, integration);
+    this.byId.set(integration.id, this.billing?.guard(integration) ?? integration);
     return this;
+  }
+
+  get checksBilling(): boolean {
+    return this.billing !== undefined;
   }
 
   /**

@@ -21,6 +21,8 @@ export interface QuotaWindow {
 }
 
 export interface QuotaReading {
+  /** Account-wide information only. Never authority for a managed turn. */
+  accountSignal?: import("./billing-types.ts").AccountSignal;
   agent: string;
   /** `id`: which account, when the reader can tell; balances are kept apart per account. */
   account?: { id?: string; label?: string; plan?: string };
@@ -258,8 +260,11 @@ export function startJsonProcess(
         }
         if (ended || Date.now() >= deadline) return null;
         await new Promise<void>((ok) => {
-          waiter = ok;
-          setTimeout(ok, Math.max(0, deadline - Date.now()));
+          const timer = setTimeout(ok, Math.max(0, deadline - Date.now()));
+          waiter = () => {
+            clearTimeout(timer);
+            ok();
+          };
         });
       }
     },

@@ -74,7 +74,7 @@ const STATE_NOTES: Partial<Record<MessageState, string>> = {
   uncertain: "Sent to your runtime natively, but its arrival couldn't be confirmed.",
 };
 
-const SKIPPED_FOR_PULL = new Set(["recipient-available", "return-channel", "reply-delivery"]);
+const SKIPPED_FOR_PULL = new Set(["recipient-available", "return-channel", "reply-delivery", "native-billing"]);
 const SKIPPED_FOR_NATIVE = new Set(["return-channel", "reply-delivery"]);
 
 /** How long the follower keeps looking for evidence of an uncertain message. */
@@ -634,7 +634,7 @@ export class Messenger extends EventEmitter {
    * same guarded claim as the fallback (current permissions and content re-checked after the wait). Otherwise it waits.
    */
   private async nativeIfIdle(m: JournalMessage) {
-    if ((await this.turnOf(m.to)) !== false) return;
+    if (this.integrations.get(m.to.agent)?.delivery?.nativeBlocked || (await this.turnOf(m.to)) !== false) return;
     await this.fallBack(m.id, Date.now(), "the requester isn't mid-turn");
   }
 
@@ -716,6 +716,15 @@ export class Messenger extends EventEmitter {
       for (const m of this.journal.retrievable()) {
         // One reply that can't be handled now never holds up the others.
         try {
+          // An explicitly requested pull can still be collected in the same
+          // session. Never claim it for a native dispatch known to be blocked.
+          if (this.integrations.get(m.to.agent)?.delivery?.nativeBlocked) {
+            if (this.expirePull(m, now)) {
+              this.emitState(this.journal.get(m.id)!);
+              settled++;
+            }
+            continue;
+          }
           const turn = await this.turnOf(m.to);
           if (turn === true) continue;
           if (turn === "unknown" && now - (m.acceptedAt ?? m.createdAt) < PULL_UNKNOWN_FALLBACK_MS) continue;
@@ -729,6 +738,11 @@ export class Messenger extends EventEmitter {
       this.pulling = false;
     }
     return settled;
+  }
+
+  private expirePull(m: JournalMessage, now: number) {
+    if (m.createdAt + this.currentPolicy().contentRetentionDays * DAY > now) return false;
+    return this.journal.setState(m.id, "expired", { reason: "The reply reached the content retention limit.", clearText: true, from: ["retrievable"] }, now);
   }
 
   /** Claims a retrievable reply for native delivery (retrievable → accepted, durable), then dispatches it as any. */
@@ -783,6 +797,10 @@ export class Messenger extends EventEmitter {
     if (!m) return {};
     const later = { reply: { id, state: m.state, note: "This reply couldn't be checked now. Try again shortly." } };
     if (m.state === "retrievable") {
+      if (this.integrations.get(m.to.agent)?.delivery?.nativeBlocked && this.expirePull(m, now)) {
+        changed.push(m.id);
+        return {};
+      }
       if (!canPickUp) return { reply: { id, state: m.state, note: "Waiting for native delivery after your turn ends." } };
       if (!gathered || isUnavailable(gathered)) return later;
       const v = this.verdictNow(m, gathered, "pull", now);
@@ -812,6 +830,13 @@ export class Messenger extends EventEmitter {
     if (m.state === "retrieved") {
       // Recovery after a lost answer: the same session only, never a native delivery, only while allowed and kept.
       const v = gathered && !isUnavailable(gathered) ? this.verdictNow(m, gathered, "pull", now) : null;
+      if (m.text !== null && m.createdAt + this.currentPolicy().contentRetentionDays * DAY <= now) {
+        // Preserve evidence of the earlier handover without reviving expired
+        // content if the owner later lengthens retention.
+        this.db.prepare("UPDATE agent_messages SET text=NULL WHERE id=? AND state='retrieved'").run(id);
+        changed.push(id);
+        return { reply: { id, state: m.state, note: "The reply reached the content retention limit." } };
+      }
       if (v && "ok" in v && v.ok && m.text !== null && gathered && !isUnavailable(gathered)) {
         this.audit.record(caller, "retrieve-again", id, "retrieved", null, now);
         return {
@@ -842,6 +867,9 @@ export class Messenger extends EventEmitter {
     const parent = this.journal.get(req.messageId);
     if (!parent || parent.from.kind !== "agent-session" || sessionKey(parent.from) !== sessionKey(caller)) return refuse(NOT_YOUR_MESSAGE);
 
+    const later = this.integrations.get(caller.agent)?.delivery?.nativeBlocked
+      ? "Billing blocks native delivery. Later pull replies wait for collection in this session until content retention expires."
+      : "A later reply can arrive as your next message if the session is eligible.";
     const key = `${sessionKey(caller)} ${parent.id}`;
     const poll = this.polls.get(key) ?? { calls: [], empty: 0, listing: "[]" };
     poll.calls = poll.calls.filter((at) => at > now - PULL_WINDOW_MS);
@@ -851,7 +879,7 @@ export class Messenger extends EventEmitter {
         replies: [],
         retryAfterMs,
         stop: true,
-        note: "Too many checks for this message. Continue independent work, or end your turn: a reply that comes after your turn ends arrives as your next message.",
+        note: "Too many checks for this message. Continue independent work, or end your turn. " + later,
       };
     }
     poll.calls.push(now);
@@ -876,7 +904,9 @@ export class Messenger extends EventEmitter {
     const replies = this.transaction(() => {
       const out: PulledReply[] = [];
       for (const row of rows) {
-        const r = this.handOver(row.id, facts.get(row.id), caller, canPickUp, now, changed);
+        // Gathering eligibility can cross the retention deadline. Recheck under
+        // the write lock for each handover, including lost-response recovery.
+        const r = this.handOver(row.id, facts.get(row.id), caller, canPickUp, Math.max(now, Date.now()), changed);
         if (r.fresh) fresh++;
         if (r.reply) out.push(r.reply);
       }
@@ -894,14 +924,14 @@ export class Messenger extends EventEmitter {
         request,
         replies,
         stop: true,
-        note: "Nothing new. Continue independent work, or end your turn: a reply that comes after your turn ends arrives as your next message.",
+        note: "Nothing new. Continue independent work, or end your turn. " + later,
       };
     const note =
       fresh > 0
         ? "New replies are handed over above. They won't also arrive as messages."
         : replies.length
           ? "Nothing new since the last check."
-          : "No reply yet. Check again at a later point in your work, not in a sleep loop. When you're genuinely blocked, end your turn: the reply then arrives as your next message.";
+          : "No reply yet. Check again at a later point in your work, not in a sleep loop. When you're genuinely blocked, end your turn. " + later;
     return { request, replies, note };
   }
 

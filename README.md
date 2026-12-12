@@ -64,7 +64,7 @@ other side's card goes away. Each agent's way in, switched on in **Settings** (t
 | --- | --- | --- |
 | Claude Code | `PermissionRequest` hook in `~/.claude/settings.json` (permissions, questions, plans) | Settings, or `npm run hooks:install` |
 | Codex (app and CLI) | The same hook in `~/.codex/hooks.json` (permissions) | Settings, or `npm run hooks:install -- codex`; then in Codex: **Review hooks** → **Allow all** |
-| Codex questions | Read from its session logs (`request_user_input_async`); answers are queued as the thread's next message | Nothing to turn on |
+| Codex questions | Read from session logs (`request_user_input_async`). Dismissal stays local. Queued answers require Codex Provider Managed authorization. | [Billing compatibility](docs/billing-qualification.md) |
 | DeepSeek Harness | The plugin's `asks/` folder (approvals and questions) | `npm run dsh-plugin:install` (also gives replies) |
 
 `hooks:remove` (with `-- codex` for Codex) takes a hook out; a copy of each file from before the first
@@ -87,6 +87,8 @@ in `HOOK_AGENTS` (`src/hooks-install.ts`) and the hook route; a plugin-style age
 DeepSeek's (`src/deepseek-asks.ts`). `Requests.add` takes each agent's own `respond`.
 
 ## Replying
+
+**Qualification branch** — The following describes the existing production connections. See [billing compatibility](docs/billing-qualification.md) for the native queues blocked on this branch.
 
 The reply box under a conversation sends your words as the session's next message, for the agents that can
 take one. While the agent works, the line under the box says the message waits for the turn to end.
@@ -120,6 +122,31 @@ app where it has one: Codex, DeepSeek Harness and Grok Bot (`src/open-app.ts`).
 Select a session to see its latest run in the right panel. **Plan** shows the objective and what the agent reported about its plan: a checklist, Codex's running summary, or both. Select a step to open its source event, or choose an earlier revision. Completion is reported by the agent and never inferred from conversation text. When the latest run hasn't reported a plan, the most recent earlier one is shown under **From an earlier run**. **Details** contains session information, token usage and quota readings.
 
 Claude Code's successful `TodoWrite`, `TaskCreate` and `TaskUpdate` records are read, but interactive Claude Code sessions aren't offered those tools. Codex's `update_plan` and Codex Desktop's `update_running_summary` are read. Any agent connected through the relay can also publish its checklist with Agent Connector's `publish_plan` tool. See [Run Plan in ordinary work](docs/run-plan.md).
+
+## Usage & Billing
+
+See the [provider qualification and compatibility report](docs/billing-qualification.md) for tested client capabilities, remaining gaps and the rollout decision.
+
+Only the desktop owner can save changes in **Settings → Usage & Billing**. A paired browser can inspect them. A provider inherits the global defaults or uses its own complete override. Each provider gets a separate monthly allowance shared across the payment sources the owner selects. The engine never buys credits.
+
+| Mode | Admission and stopping |
+| --- | --- |
+| Subscription Only (default) | Require fresh proof that the turn is included and paid fallback is disabled. |
+| Strict Budget (default when switched off) | Require a provider guarantee covering the whole paid task, including retries and fallback. Reserve that maximum before dispatch. |
+| Monitored Budget (explicit opt-in) | Reserve up to the task budget from the remaining monthly amount. Request cancellation at the configured percentage of this reservation or the monthly budget. Delays or failed cancellation can cause overspending. There is no guaranteed maximum. |
+| Provider Managed (provider override only) | Explicit desktop owner acceptance of provider-controlled billing for supported queues. Connector imposes no spending limit, metering or automatic stop. |
+
+Both budget modes allow verified local inference. In those modes purchased credits, overage and API billing require separate source selection and positive USD budgets. Each Connector-started turn counts as one task. The UTC month at admission owns the charge. A change requests cancellation of affected paid work. The ledger retains each reservation through failure, stop and restart until a final task-specific charge replaces it, including overshoot. Unresolved prior months block new paid starts.
+
+**Compatibility warning.** Codex and Claude Code native messages and replies, including pending native fallback, can incur charges under Provider Managed. The Codex override also covers queued question answers. No other native queue is qualified. Disabling Subscription Only alone leaves Strict Budget selected. Provider Managed applies to supported queues across sessions until revoked. Existing work can still run after revocation, incur API or overage charges, use credits or trigger the provider’s existing automatic refill. Provider-controlled charges are excluded from Connector budget totals. Explicit pull collection remains available under existing permissions and retention rules.
+
+Workbench Claude memory tasks are also disabled. The qualified profile cannot establish that extra usage is off before bootstrap. Trust withdrawal remains available. Managed Grok hosted execution remains disabled in every mode. The supervised prepaid balance confirmation no longer authorizes a workbench turn, and the engine leaves that file untouched. Stops, passive usage readings and collecting replies remain available. Agent Connector cannot control work started externally.
+
+Budget adapters declare supported sources in `BillingCapability`. They bind the engine’s unique billing ID to one operation, read a fresh zero baseline without generating a turn, report cumulative estimated USD cents, cancel that specific operation and report its definitive charge. The engine polls once a second, rejects readings ten seconds old or from the future, and treats a three-second read timeout as lost usage. Missing or unreliable data stops the task and blocks new paid work for that provider pending settlement. Usage windows and shared wallet balances are informational. Only a guaranteed adapter may declare a strict maximum. Audit records contain decisions and amounts without prompt text.
+
+A missed cancellation keeps the reservation open and later estimates still count. A delayed final receipt can settle the task after an outage. A charge above a strict guarantee blocks that provider across months. Recovery requires adapter requalification and a reviewed corrective change. Editing the budget cannot clear a breached guarantee. The desktop authorization boundary assumes a trusted engine, local user and ledger. It cannot prevent direct provider calls or edits made outside Agent Connector by another program with the same OS privileges.
+
+Experiment R1 and owner-authorized operations keep their own restrictions. No billing setting grants permission to run an experiment or relaxes its spending rules.
 
 ## Plan limits
 

@@ -216,6 +216,67 @@ test("pull: an agent that doesn't declare get_replies, or whose delivery can't r
   assert.equal(bad.state, "denied");
 });
 
+test("billing blocks native attempts before approval but preserves an explicit pull without fallback", async () => {
+  const t = setup();
+  t.alpha.integration.delivery!.nativeBlocked = "Billing unavailable.";
+  const refused = await t.send(A1, toB2, "required", { requireReply: true });
+  assert.equal(refused.state, "denied");
+  assert.match(refused.reason!, /billing/i);
+  assert.equal(t.beta.dispatched.length, 0);
+  const parent = await t.request();
+  assert.match((await t.pull(A1, parent)).note, /Billing blocks/);
+  const reply = await t.send(B2, null, "read on demand", { replyTo: parent });
+  assert.equal(reply.state, "retrievable");
+  await t.messenger.followPulls(Date.now() + PULL_UNKNOWN_FALLBACK_MS + 1);
+  assert.equal(t.alpha.dispatched.length, 0);
+  assert.match((await t.pull(A1, parent)).replies[0].text!, /read on demand/);
+  assert.equal((await t.pull(A1, parent, Date.now() + 31 * 86400000)).replies[0].text, undefined);
+  t.setPolicy({ firstContactApproval: true });
+  const blocked = await t.send(B2, { agent: "alpha", sessionId: "a2" }, "new turn");
+  assert.equal(blocked.state, "denied");
+  assert.match(blocked.reason!, /Billing/);
+  assert.equal(t.get(blocked.id!).text, null);
+  assert.equal(t.alpha.dispatched.length, 0);
+});
+test("billing-blocked pull replies expire without dispatch on both collection and follower paths", async () => {
+  for (const follow of [false, true]) {
+    const t = setup({ contentRetentionDays: 1 });
+    t.alpha.integration.delivery!.nativeBlocked = "Billing unavailable.";
+    const parent = await t.request();
+    const reply = await t.send(B2, null, "temporary", { replyTo: parent });
+    const expiry = t.get(reply.id!).createdAt + 86400000;
+    if (follow) await t.messenger.followPulls(expiry);
+    assert.deepEqual((await t.pull(A1, parent, expiry)).replies, []);
+    assert.equal(t.get(reply.id!).state, "expired");
+    assert.equal(t.get(reply.id!).text, null);
+    assert.equal(t.alpha.dispatched.length, 0);
+  }
+});
+
+test("expiry during permission lookup permanently clears both pending and recovered pull text", async (ctx) => {
+  ctx.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (const recovered of [false, true]) {
+    const t = setup({ contentRetentionDays: 1 });
+    t.alpha.integration.delivery!.nativeBlocked = "Billing unavailable.";
+    const parent = await t.request();
+    const reply = await t.send(B2, null, "must expire", { replyTo: parent });
+    if (recovered) assert.match((await t.pull(A1, parent)).replies[0].text!, /must expire/);
+    const gateCheck = gate();
+    t.alpha.state.gate = gateCheck.promise;
+    const expiration = t.get(reply.id!).createdAt + 86400000;
+    ctx.mock.timers.setTime(expiration - 1);
+    const collecting = t.pull(A1, parent);
+    ctx.mock.timers.setTime(expiration);
+    gateCheck.open();
+    assert.equal((await collecting).replies[0]?.text, undefined);
+    assert.equal(t.get(reply.id!).text, null);
+    assert.equal(t.get(reply.id!).state, recovered ? "retrieved" : "expired");
+    t.setPolicy({ contentRetentionDays: 30 });
+    assert.equal((await t.pull(A1, parent)).replies[0]?.text, undefined);
+    assert.equal(t.alpha.dispatched.length, 0);
+  }
+});
+
 // 3: the core path.
 
 test("pull: mid-turn the reply waits as retrievable, get_replies hands it over framed, and nothing is dispatched later", async () => {

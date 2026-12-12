@@ -8,6 +8,10 @@ not commitments.
 What shipped in each version is in [CHANGELOG.md](../CHANGELOG.md), which also keeps small planned features that
 aren't stages.
 
+## Billing compatibility before rollout
+
+[Usage & Billing](../README.md#usage--billing) enforces subscription proof or qualified spending controls. An explicit Provider Managed override can delegate billing on Codex and Claude Code queues. Managed Grok hosted execution and Claude workbench memory tasks stay disabled. R1 restrictions remain independent.
+
 ## Stages
 
 | Stage | Delivers | Depends on | Status |

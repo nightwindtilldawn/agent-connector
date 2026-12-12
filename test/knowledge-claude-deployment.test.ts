@@ -151,6 +151,12 @@ test("desktop and unflagged engine require a matching marker and independent sco
   pilot.change(trust);
   const epoch = pilot.view(enrollment).epoch;
   assert.ok(epoch);
+  assert.equal(reads.billingBlocked, true);
+  await assert.rejects(
+    pilot.run({ enrollment, collection, epoch, prompt: "Generated test." }, new AbortController().signal, () => {}),
+    /Billing cannot be verified/,
+  );
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE action='billing-task' AND outcome='denied'").get()!.n, 1);
   unlinkSync(file);
   assert.equal(deployment.current(), false);
   await assert.rejects(

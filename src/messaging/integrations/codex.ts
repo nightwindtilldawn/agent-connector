@@ -15,7 +15,7 @@ import { codexToolName } from "../../relay/names.ts";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { Db } from "../../db.ts";
 import { codexImportedThreads, codexIsReviewer, codexThreadHidden, codexTurnOpen } from "../../agents/codex.ts";
-import { CodexOutbox, codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
+import { CodexOutbox, codexQueueBilling, codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
 
 const toOpen = (state: "open" | "closed" | "unknown") => (state === "unknown" ? "unknown" : state === "open");
 import { codexExecutable } from "../../agents/codex-hook-review.ts";
@@ -187,6 +187,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
   return {
     id: "codex",
     name: "Codex",
+    billing: codexQueueBilling,
     tools: [
       "whoami",
       "list_sessions",

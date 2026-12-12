@@ -69,6 +69,8 @@ export function grokIntegration(
   }
   return {
     id: "grok",
+    name: "Grok",
+    billing: { note: "Regular sessions are send-only. Managed hosted turns remain disabled pending separate qualification." },
     tools: ["whoami", "list_sessions", "send_message", "publish_plan", "list_tasks", "claim_task", "report_progress", "release_task", "get_guidelines"],
     workbench: {
       state(id, file) {

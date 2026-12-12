@@ -1,3 +1,4 @@
+import { Billing } from "../../billing.ts";
 import type { Db } from "../../db.ts";
 import type { ClaudeChannel } from "../../claude-channel.ts";
 import { grokBotSessions } from "../../agents/grok-bot.ts";
@@ -15,7 +16,7 @@ export function workbenchIntegrations(db: Db, channels: { claude?: ClaudeChannel
   const workspace = db.prepare("SELECT cwd FROM sessions WHERE key = ? AND agent = 'grok' AND updated_at IS NOT NULL");
   // The engine's agents: for those whose logs say whether each session is subordinate, a session isn't
   // classified until that's been read.
-  return new Integrations({ ownerOf: ledgerOwners(db, TRANSCRIPT_AGENTS) })
+  return new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, TRANSCRIPT_AGENTS) })
     .register(
       grokIntegration(
         (id) => (workspace.get("grok:" + id) as { cwd?: string } | undefined)?.cwd,
@@ -28,6 +29,10 @@ export function workbenchIntegrations(db: Db, channels: { claude?: ClaudeChannel
     .register(claudeIntegration(channels.claude))
     .register(codexIntegration(db))
     .register(deepseekIntegration(channels.deepseek))
-    .register({ id: "grok-bot", workbench: { list: (_limit, id) => grokBotSessions(undefined, id) } })
+    .register({
+      id: "grok-bot",
+      billing: { provider: "grok", note: "Bot usage is read-only." },
+      workbench: { list: (_limit, id) => grokBotSessions(undefined, id) },
+    })
     .register(antigravityIntegration(channels.antigravity));
 }

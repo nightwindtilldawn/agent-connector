@@ -18,6 +18,7 @@ interface Entry {
   request: PendingRequest;
   answer: (output: object | undefined) => void;
   respond: Respond;
+  beforeAnswer?: (output: object) => string | undefined;
 }
 
 export class Requests extends EventEmitter {
@@ -28,9 +29,15 @@ export class Requests extends EventEmitter {
    * request is settled elsewhere. `respond` defaults to the hook reply Claude
    * Code and Codex read.
    */
-  add(agent: string, parsed: ParsedRequest, answer: (output: object | undefined) => void, respond: Respond = claudeResponse): string {
+  add(
+    agent: string,
+    parsed: ParsedRequest,
+    answer: (output: object | undefined) => void,
+    respond: Respond = claudeResponse,
+    beforeAnswer?: (output: object) => string | undefined,
+  ): string {
     const id = randomUUID();
-    this.pending.set(id, { request: { ...parsed, id, agent, createdAt: Date.now() }, answer, respond });
+    this.pending.set(id, { request: { ...parsed, id, agent, createdAt: Date.now() }, answer, respond, beforeAnswer });
     this.emit("change");
     return id;
   }
@@ -46,6 +53,8 @@ export class Requests extends EventEmitter {
     if (!entry) return "This request is no longer waiting.";
     const output = entry.respond(entry.request, decision);
     if (!output) return "That answer does not fit this request.";
+    const refusal = entry.beforeAnswer?.(output);
+    if (refusal) return refusal;
     this.pending.delete(id);
     entry.answer(output);
     this.emit("change");

@@ -129,6 +129,21 @@ export function codexFromSessions(home = config.codexHome): QuotaReading | null 
   return best;
 }
 
+/** A wallet snapshot cannot say which submission, if any, used credits. */
+export function codexAccountSignal(limits: any): QuotaReading["accountSignal"] {
+  const single = limits?.rateLimits;
+  const buckets = [limits?.rateLimitsByLimitId?.codex, single?.limitId === "codex" ? single : undefined].filter(Boolean);
+  const signals = new Set<QuotaReading["accountSignal"]>();
+  for (const bucket of buckets) {
+    const c = bucket.credits;
+    if (typeof c?.hasCredits !== "boolean" || typeof c.unlimited !== "boolean") return undefined;
+    if (c.balance != null && (typeof c.balance !== "string" || !/^\d+(\.\d+)?$/.test(c.balance) || (!c.unlimited && /[1-9]/.test(c.balance) !== c.hasCredits)))
+      return undefined;
+    signals.add(c.unlimited ? "unlimited" : c.hasCredits ? "credits" : "noCredits");
+  }
+  return signals.size === 1 ? [...signals][0] : undefined;
+}
+
 /** Asks Codex's app-server. `command` is overridable for tests. */
 export async function codexFromAppServer(command: string[]): Promise<QuotaReading> {
   const server = startJsonProcess(command, ["app-server", "--listen", "stdio://"], { env: { CODEX_HOME: config.codexHome } });
@@ -152,7 +167,14 @@ export async function codexFromAppServer(command: string[]): Promise<QuotaReadin
     if (!limits) {
       if (accountResult?.requiresOpenaiAuth === true && !acct) throw new Error("Codex isn't signed in. Run codex login with ChatGPT to read its quota.");
       if (acct && acct.type && acct.type !== "chatgpt") {
-        return { agent: "codex", windows: [], observedAt: Date.now(), source: "Codex app-server", notice: "No plan limits for this login (API key)." };
+        return {
+          agent: "codex",
+          windows: [],
+          observedAt: Date.now(),
+          source: "Codex app-server",
+          ...(acct.type === "apiKey" && { accountSignal: "api" as const }),
+          notice: "No plan limits for this login.",
+        };
       }
       throw new Error(`Codex: ${refused ?? "no quota answer within 30 s"}`);
     }
@@ -160,6 +182,7 @@ export async function codexFromAppServer(command: string[]): Promise<QuotaReadin
     return {
       agent: "codex",
       account: { label: acct?.email, plan: plan ?? acct?.planType },
+      accountSignal: acct?.type === "chatgpt" ? codexAccountSignal(limits) : undefined,
       windows,
       observedAt: Date.now(),
       source: "Codex app-server",

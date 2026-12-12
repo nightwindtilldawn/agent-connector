@@ -16,7 +16,7 @@ process.env.AGENT_CONNECTOR_DATA = join(root, "data");
 mkdirSync(join(root, "claude"), { recursive: true });
 
 const { claudeWindows, claudePlan, claudeRecord, claudeQuota, claudeJsonPath } = await import("../src/agents/claude-quota.ts");
-const { codexWindows, codexFromSessions, codexQuota } = await import("../src/agents/codex-quota.ts");
+const { codexAccountSignal, codexWindows, codexFromSessions, codexQuota } = await import("../src/agents/codex-quota.ts");
 const { Quotas } = await import("../src/quotas.ts");
 
 const RATE_LIMITS = {
@@ -42,6 +42,7 @@ const fakeClaude = (payload: unknown) =>
        const m = JSON.parse(line);
        if (m.request?.subtype !== "get_usage") return;
        console.log(JSON.stringify({ type: "system", subtype: "init" }));
+       console.log(JSON.stringify({type:"control_response",response:{request_id:"different",subtype:"error"}}));
        console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: ${JSON.stringify(payload)} } }));
      });`,
   );
@@ -82,8 +83,21 @@ test("Claude Code's own record counts only for the signed-in account", () => {
 
 test("the Claude engine is asked when the record is old, and its answer read", async () => {
   writeFileSync(claudeJsonPath(), JSON.stringify({ oauthAccount: { accountUuid: "me", emailAddress: "me@example.com", organizationType: "claude_pro" } }));
-  const r = (await claudeQuota(fakeClaude({ subscription_type: "pro", rate_limits_available: true, rate_limits: RATE_LIMITS })).read())!;
+  const r = (await claudeQuota(
+    fakeClaude({ subscription_type: "pro", rate_limits_available: true, rate_limits: { ...RATE_LIMITS, extra_usage: { is_enabled: false } } }),
+  ).read())!;
   assert.equal(r.source, "Claude Code engine");
+  assert.equal(r.accountSignal, "extraOff");
+  for (const [enabled, expected] of [
+    [true, "extraOn"],
+    ["false", undefined],
+    [undefined, undefined],
+  ]) {
+    const reading = await claudeQuota(
+      fakeClaude({ rate_limits_available: true, rate_limits: { ...RATE_LIMITS, extra_usage: { is_enabled: enabled } } }),
+    ).read();
+    assert.equal(reading?.accountSignal, expected);
+  }
   assert.equal(r.error, undefined);
   assert.deepEqual(r.account, { label: "me@example.com", plan: "Pro" });
   assert.equal(r.windows[0].usedPercent, 5);
@@ -169,14 +183,25 @@ test("Codex's app-server is asked over JSON-RPC", async () => {
      createInterface({ input: process.stdin }).on("line", (line) => {
        const m = JSON.parse(line);
        if (m.method === "initialize") say({ id: m.id, result: { userAgent: "fake" } });
-       if (m.method === "account/rateLimits/read") say({ id: m.id, result: { rateLimits: { limitId: "codex", planType: "pro", primary: { usedPercent: 33, windowDurationMins: 300 } } } });
+       if (m.method === "account/rateLimits/read") say({ id: m.id, result: { rateLimits: { limitId: "codex", planType: "pro", credits:{hasCredits:true,unlimited:false,balance:"1.52"}, primary: { usedPercent: 33, windowDurationMins: 300 } } } });
        if (m.method === "account/read") say({ id: m.id, result: { account: { type: "chatgpt", email: "me@example.com" } } });
      });`,
   );
   const r = (await codexQuota(server).read())!;
   assert.equal(r.source, "Codex app-server");
+  assert.equal(r.accountSignal, "credits");
   assert.deepEqual(r.account, { label: "me@example.com", plan: "pro" });
   assert.equal(r.windows[0].usedPercent, 33);
+});
+
+test("Codex credit availability cannot be inferred from ambiguous account snapshots", () => {
+  const empty = { limitId: "codex", credits: { hasCredits: false, unlimited: false, balance: "0.00" } };
+  assert.equal(codexAccountSignal({ rateLimits: empty }), "noCredits");
+  const unlimited = { ...empty, credits: { hasCredits: true, unlimited: true, balance: null } };
+  assert.equal(codexAccountSignal({ rateLimitsByLimitId: { codex: unlimited } }), "unlimited");
+  assert.equal(codexAccountSignal({ rateLimits: empty, rateLimitsByLimitId: { codex: unlimited } }), undefined);
+  for (const credits of [{}, null, { ...empty.credits, hasCredits: "false" }, { ...empty.credits, balance: "-1" }, { ...empty.credits, balance: "1.00" }])
+    assert.equal(codexAccountSignal({ rateLimits: { ...empty, credits } }), undefined);
 });
 
 test("without its app-server, Codex's last session stands in", async () => {

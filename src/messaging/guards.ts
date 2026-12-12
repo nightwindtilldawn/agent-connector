@@ -249,6 +249,19 @@ export const replyDelivery: Guard = {
   },
 };
 
+// A pull handover only reads the journal. Its parent, endpoints, project, access
+// and exchange are checked by the same guards as any other reply.
+export const nativeBilling: Guard = {
+  id: "native-billing",
+  kind: "enforced",
+  check(f, deps) {
+    if (f.delivery?.nativeBlocked && parentOf(f, deps)?.replyDelivery !== "pull") return deny(f.delivery.nativeBlocked);
+    if (agentSender(f.from) && f.requireReply && f.replyDelivery !== "pull" && f.senderDelivery?.nativeBlocked)
+      return deny("Native replies are blocked by billing. Request pull delivery to collect an answer without starting a turn.");
+    return allow;
+  },
+};
+
 /** Stage 7's guards, in the order their reasons are reported. */
 export const STAGE7_GUARDS: readonly Guard[] = [
   identifiedSender,
@@ -261,6 +274,7 @@ export const STAGE7_GUARDS: readonly Guard[] = [
   content,
   returnChannel,
   replyDelivery,
+  nativeBilling,
   pairApproval,
 ];
 

@@ -91,12 +91,14 @@ test("right panel bounds reserve the center after accounting for the sidebar", a
   }
 });
 
-test("the reply footer keeps each harness's composer, queue and offline notes", async () => {
+test("the reply footer blocks unverifiable composers while retaining offline notes and supported controls", async () => {
   const { openDb } = await import("../src/db.ts");
   const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
   const db = openDb(":memory:");
   try {
-    const registry = workbenchIntegrations(db);
+    const { ClaudeChannel } = await import("../src/claude-channel.ts");
+    const channel = new ClaudeChannel("unused");
+    const registry = workbenchIntegrations(db, { claude: channel, deepseek: channel, antigravity: channel });
     function footer(agent: string, reachable: boolean, state = "idle") {
       const session = { key: agent + ":s", sessionId: "s", agent, reachable, state };
       const reply = registry.get(agent)?.workbench?.footer?.(session as any);
@@ -104,12 +106,12 @@ test("the reply footer keeps each harness's composer, queue and offline notes", 
     }
     assert.match(footer("claude", false, "closed"), /Copy resume command/);
     assert.match(footer("claude", false), /plugin isn&#x27;t loaded/);
-    assert.match(footer("claude", true), /Queue a follow-up/);
-    assert.match(footer("codex", true, "closed"), /Queue a follow-up/);
+    assert.match(footer("claude", true), /Billing cannot be verified/);
+    assert.match(footer("codex", true, "closed"), /Billing cannot be verified/);
     assert.match(footer("codex", false), /Codex isn&#x27;t installed/);
-    assert.match(footer("deepseek", true), /Queue a follow-up/);
+    assert.match(footer("deepseek", true), /Billing cannot be verified/);
     assert.match(footer("deepseek", false), /Not open in DeepSeek Harness/);
-    assert.match(footer("antigravity", true, "closed"), /Reply to Antigravity…/);
+    assert.match(footer("antigravity", true, "closed"), /Billing cannot be verified/);
     assert.match(footer("antigravity", false), /Antigravity reply helper is offline/);
     assert.match(footer("grok", false, "closed"), /Session ended · Grok CLI/);
     assert.match(footer("grok-bot", false), /Read-only session · Grok Bot/);
@@ -150,6 +152,15 @@ test("a question card displays choices and a custom answer field and requires an
   assert.match(html, /aria-label="Other answer to: Which model\?"/);
   assert.match(html, /<button[^>]*disabled[^>]*>Send answers</);
   assert.match(html, />Skip</);
+});
+
+test("queued answers with unverified billing keep dismissal available while hook questions stay interactive", () => {
+  const questions = [{ question: "Choose one", options: [{ label: "Option" }], multiSelect: false }];
+  const blocked = card({ kind: "question", questions, answerBlocked: "Unverified turn" });
+  assert.match(blocked, /Unverified turn/);
+  assert.match(blocked, /<fieldset[^>]*disabled/);
+  assert.match(blocked, /<button(?![^>]*disabled)[^>]*>Skip</);
+  assert.doesNotMatch(card({ agent: "claude", kind: "question", questions }), /<fieldset[^>]*disabled/);
 });
 
 test("a plan card displays the plan, feedback field and approval choices", () => {
