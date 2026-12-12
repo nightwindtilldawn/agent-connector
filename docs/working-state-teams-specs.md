@@ -43,7 +43,7 @@
   - when a designation ends, the open offers made under it end in that statement (a trigger on the designation);
   - when a `pending` offer ends in any state but `accepted`, every pending card bound to it closes as stale with the reason `offer-ended` in that statement.
 - **Links.** `work_claim_requests.offer` (the offer a card is bound to), `work_claims.offer` (the offer a claim accepted), `work_events.offer`.
-- **Settings.** `work_project_settings` gains `offers`, `owner` (the default) or `leader`. The limits gain `offerExpiresAfterMs` (24 hours) and `pendingOffersPerLeader` (10, the design's limit). Held offers have no limit of their own: the design sets none. They are bounded by the write rate, by one open offer per leader, task and session, and by their expiry (see the open question at the end).
+- **Settings.** `work_project_settings` gains `offers`, `owner` (the default) or `leader`. The limits gain `offerExpiresAfterMs` (24 hours), `pendingOffersPerLeader` (10) and `heldOffersPerLeader` (3, the owner's decision recorded at the end). Held offers are also bounded by the write rate, by one open offer per leader, task and session, and by their expiry.
 - **Policy history.** `work_policy_decisions` gains `changes`: every setting the decision changed, with its old and new value. `old_mode` and `new_mode` stay. M5 needs this column too: whichever of M4 and M5 is integrated first adds it.
 
 ### The reservation
@@ -79,7 +79,7 @@ The design: a reservation holds only while the offered session could still claim
 5. **an open offer of this task to this session under this designation already exists:** the call returns that offer, marked as existing, and stops here. An open offer always names the task's current revision, since any owner edit ends it, so this returns only an offer made against the revision the call names. It comes before the next check, so a repeated call isn't refused as `reserved` by its own earlier offer;
 6. the task is Ready, with no pending offer (else `reserved`);
 7. **contact**: the checks a message from the leader to that session would pass now, below;
-8. room, only for an offer that will be `pending`: fewer than `pendingOffersPerLeader` pending offers under that designation. A pending offer is counted when it becomes pending, whichever way it gets there. A held offer takes no room;
+8. room under that designation: for an offer that will be `pending`, fewer than `pendingOffersPerLeader` pending offers; for an offer that will be `held`, fewer than `heldOffersPerLeader` held offers. A pending offer is counted when it becomes pending, whichever way it gets there. A held offer is counted while it is held, takes no pending room, and frees its own room when it is approved or ends;
 9. the offer is recorded: `pending`, or `held` when contact says the owner is asked first.
 
 ### Contact: messaging's own rules, read from records
@@ -140,7 +140,7 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
 - Every end releases: acceptance, decline, withdrawal, expiry, revocation, loss of eligibility, owner edit, Off, `offers` to `owner`, designation ended or replaced.
 - Loss of eligibility with each of the three answers, and a replacement offer made between the reading and the transaction.
 - Contact: messaging off; an offer to oneself; first-contact approval on and off; a pair already approved; a hidden, unknown, revoked and other-project session, all with the identical refusal; no dispatch on any path; `approvePair` never called.
-- A held offer: reserves nothing; is absent from the offered session's `list_tasks` and can't be accepted or declined by it; approval makes the checks again; never approves the pair; expires. Limits: the tenth pending offer by approval of a held one succeeds and the eleventh is refused; a held offer takes no room. A repeated offer of the same task to the same session returns the earlier one, held or pending, and is not refused as reserved. A repeated call naming an earlier revision is refused as stale, for a held and for a pending earlier offer.
+- A held offer: reserves nothing; is absent from the offered session's `list_tasks` and can't be accepted or declined by it; approval makes the checks again; never approves the pair; expires. Limits: the tenth pending offer by approval of a held one succeeds and the eleventh is refused; a held offer takes no pending room. The third held offer under a designation is recorded and the fourth is refused; a held offer that is approved, declined, withdrawn or expired frees its room; held offers under another designation don't count. A repeated offer of the same task to the same session returns the earlier one, held or pending, and is not refused as reserved. A repeated call naming an earlier revision is refused as stale, for a held and for a pending earlier offer.
 - Competing offers: the owner offers a task that has a held offer; a held offer approved while another is pending; every open offer on a task ending when a claim is created.
 - Contact inside the transaction: a session that becomes subordinate between the eligibility reading and the write, on creation and on a held offer's approval; a hierarchy that can't be read; a cross-project messaging direction the owner allowed, which must still refuse the offer.
 - Settlement survives refusal: an ineligible offer stays ended when the competing claim is then refused by its session cap.
@@ -257,7 +257,8 @@ Three small ones, found while specifying and by the last design review. None cha
 | §6, the progress report's fields | Listed "the blocking task, if any" | Removed. The blocking task is §5's own argument to `report_progress`, delivered by M4, so it isn't stored twice |
 | §7, what a routing-level verdict means | Said later qualification lets verdicts count | Says it applies to verdicts given after the qualification. Earlier ones keep their recorded trust |
 | Milestones, M5's dependencies | "M1 and M3; M4 too if D5 is answered no" | "M1 and M3". D5 was answered yes |
+| §4, limits, and the defaults | A leader has at most ten pending offers | And at most three held offers: the owner's decision of 12 December, after this specification asked |
 
-## One question left for the owner
+## Decided after the first review: a limit on held offers
 
-- **Should held offers have a limit of their own?** The design limits a leader to ten pending offers and says nothing of held ones, which exist only where first-contact approval is on and the owner hasn't approved the pair. As specified they have no limit beyond the write rate, one open offer per leader, task and session, and their expiry. A limit of three, the same as a session's waiting claim requests, would keep a leader from filling the board. It is not specified here because it would be a new restriction. M4 can be built either way.
+- **A leader has at most three held offers.** (Decided by the owner, 12 December 2026.) The design limited a leader to ten pending offers and said nothing of held ones, which exist only where first-contact approval is on and the owner hasn't approved the pair. This specification first left them without a limit of their own and asked. The limit is `heldOffersPerLeader`, 3 by default: the same number as a session's waiting claim requests, so a leader can't fill the owner's board with offers that wait for approval. It is counted under the designation, as the pending limit is, and is written into the settings, check 8 and the tests above, and into the design's section 4 and its defaults.

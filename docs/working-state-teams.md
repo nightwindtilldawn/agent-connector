@@ -119,7 +119,7 @@ Today `assignee` is the owner's description and gives no one anything. That stay
   - a held offer the owner doesn't answer expires as a claim request does.
 - **Refusals reveal nothing.** A refusal reads the same for an unknown session, a hidden one and an ineligible one.
 - **The owner's own offers** need only the listing, revocation and placement checks.
-- **Limits.** A leader has at most ten pending offers.
+- **Limits.** A leader has at most ten pending offers, and at most three held offers.
 
 ## 5. Dependency coordination
 
@@ -225,6 +225,7 @@ Each new tool is declared per integration and available only through the authent
 | An offer expires after | 24 hours |
 | A held offer waits for the owner for | 24 hours, as a claim request does |
 | Pending offers per leader | 10 |
+| Held offers per leader | 3 |
 | Review separation | Different session |
 | A review lapses after | 24 hours |
 | Verdicts per proposal | 3 that can count toward a required review, and 3 that can't |
@@ -280,5 +281,6 @@ The owner approved every recommended decision, with these clarifications. Each i
 | D8b | Such a verdict counts toward a required review only by the owner's setting | Only through explicit project-level opt-in by the owner | 7 |
 | Leaders | A leader needs corroborated identity | Eligibility stays capability-based and provider-independent. Codex and Grok are not permanently excluded: their qualification requirements are recorded, and the current trust boundary is not weakened | 2 |
 | D9 | A leader's offer passes messaging's rules, including first-contact approval | Reuse the existing first-contact and authorization rules, with no unnecessary inference calls and no billing dependency | 4 |
+| Held offers | A leader has at most three held offers | Decided the same day, after the M4 specification asked whether held offers should have a limit of their own | 4 |
 
 The owner also directed: Stage 8B, Dreaming and speculative orchestration are not built; billing, R1 and Shared Working State stay separate workstreams; and merge approval is requested separately for each pull request.
