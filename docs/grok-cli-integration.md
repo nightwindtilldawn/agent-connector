@@ -276,7 +276,7 @@ Section 3 records what was actually verified, including which HTTP host was used
 
 | Criterion | Kind |
 |---|---|
-| Install, then open fresh TUI sessions; sessions open before installation show "Open a new session" — built and covered by automated tests (`test/grok-review.test.ts`, `test/grok.test.ts`); the footer was returned for a real pre-installation TUI on December 12 | A, L |
+| Install, then open fresh TUI sessions; sessions open before installation show "Open a new session" — built and covered by automated tests (`test/grok-review.test.ts`, `test/grok.test.ts`); the built workbench displayed the footer for a real pre-installation TUI on December 12 | A, L |
 | `whoami` through the real connector from two simultaneous TUI sessions: distinct, correct principals, workspaces and grants | L |
 | Concurrent HTTP requests from different sessions stay isolated (no shared current-session state) | A, L |
 | Wrong-session and wrong-relay grants refused; an MCP transport session that switches harness session ids is refused and its grant revoked | A |
@@ -292,12 +292,13 @@ Section 3 records what was actually verified, including which HTTP host was used
 
 **December 12 follow-up.** A signed 1.0.106 TUI started before installation in a temporary home with a dummy key.
 The installer used disposable TLS material. The real registry row passed eligibility and the workbench footer
-returned “Open a new session to use Agent Connector · Grok CLI”. This was a check of the footer returned to the UI.
+returned “Open a new session to use Agent Connector · Grok CLI”. A second terminal used a local scripted model for
+a generated transcript. The built workbench indexed the transcript and displayed this footer in an isolated Electron window.
 The presence check saw the running TUI and excluded two separate fixture rows with live Windows process evidence,
 one with an earlier timestamp and one pointing to an unrelated Node process. Actual OS PID recycling was not forced.
 The terminal exited cleanly. Its temporary profile, bearer and key were removed.
 
-**Open release checks.** The rendered footer, a default first-contact send from the CLI to a live recipient,
+**Open release checks.** A default first-contact send from the CLI to a live recipient,
 the daemon route and workers (E11), and the real Auto-review decision for `send_message` (E14) still need acceptance.
 The managed ACP loopback test exercises a separate integration. Keep these CLI routes unqualified.
 

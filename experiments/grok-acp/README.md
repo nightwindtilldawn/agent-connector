@@ -42,6 +42,8 @@ One model turn means a model response, including a response asking for tool call
 
 **Billing compatibility.** The enrolled adapter identifies provider `grok` and supplies fresh included-only proof to the billing guard. A supervised file, a weekly percentage alone or an unlimited fallback cannot serve as proof. A registry enforcing billing also disables the standalone supervised exception. Six synthetic checks against the separate billing guard at `5689cd4` admitted included delivery and reply, rejected unverified and supervised-only evidence for both, and generated six audit entries. That branch has Subscription Only, Strict and Monitored. It has no Provider Managed contract. Paid Provider Managed execution remains unqualified and disabled. No paid meter, ceiling or wallet assumption is supplied. Recheck the combined registry and authorization paths when the billing branch integrates these changes.
 
+**Desktop check.** The built page ran in a hidden Electron 45.5.0 window against a disposable workbench. Both light and dark themes rendered four editable values with the defaults and no horizontal overflow. The number input rejected 21 turns and the engine persisted a change to four.
+
 **Windows acceptance.** Run the following from this worktree with the absolute path to the qualified binary. The interactive signed-in checks below submit no model prompts.
 
 - `node experiments/grok-acp/peer-smoke.mjs --discovery <exe>` verified the pinned 2.0.15 handshake, selected model, MCP discovery, Premium refusal, confirmed process shutdown, fresh session ID on reopen and reuse in the same folder.

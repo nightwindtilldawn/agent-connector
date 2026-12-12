@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { findExecutable } from "../src/quotas.ts";
 import { codexExecutable } from "../src/agents/codex-hook-review.ts";
 
 test("the Codex app's program is found again after an update removes the folder it was in", { skip: process.platform !== "win32" }, (t) => {
@@ -37,9 +38,9 @@ test("the Codex app's program is found again after an update removes the folder 
   assert.equal(codexExecutable("C:\\tools\\codex.exe", where(after)), "C:\\tools\\codex.exe");
 });
 
-import { findExecutable } from "../src/quotas.ts";
 test("the executable cache follows a replacement on PATH", { skip: process.platform !== "win32" }, (t) => {
-  const root = mkdtempSync(join(tmpdir(), "ac-where-")),
+  // Windows CI can supply an 8.3 TEMP alias while where.exe returns its full name.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-where-"))),
     old = process.env.PATH;
   t.after(() => {
     process.env.PATH = old;
@@ -53,7 +54,7 @@ test("the executable cache follows a replacement on PATH", { skip: process.platf
   writeFileSync(join(a, name + ".exe"), "");
   writeFileSync(join(b, name + ".exe"), "");
   process.env.PATH = [a, b, old].join(";");
-  assert.equal(findExecutable(name), join(a, name + ".exe"));
+  assert.equal(realpathSync.native(findExecutable(name)!), join(a, name + ".exe"));
   rmSync(a, { recursive: true });
-  assert.equal(findExecutable(name), join(b, name + ".exe"));
+  assert.equal(realpathSync.native(findExecutable(name)!), join(b, name + ".exe"));
 });
