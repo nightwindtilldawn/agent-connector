@@ -826,7 +826,8 @@ export const MIGRATIONS: Migration[] = [
       // A project's versions are numbered from 1 in order, and a number is never used twice: a new row must be the
       // next number, and the newest row is never deleted, so the next number only ever grows. A version's project,
       // number, schema, text, length and creation time never change. A new version has not been served; its first
-      // served time is set once, and its last served time never moves back. The table has no rowid, so no replacing
+      // served time is set once, and its last served time never moves back. `last_served_at` is kept to the minute:
+      // the engine writes it again only once the recorded time is a minute old. The table has no rowid, so no replacing
       // write can remove a row by one. `chars` is the text's length as the limit counts it (UTF-16 units, which
       // SQLite's length() doesn't count). Comparisons are NULL-safe, because a condition that is NULL doesn't refuse.
       db.exec(`

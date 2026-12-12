@@ -4,7 +4,13 @@
 //
 // The rule the steps keep: nothing the owner typed is dropped except by the owner. While a save is on its way the
 // text can't be changed, so the answer is always about the text on the page. A refused save leaves the text as it is.
-import { GUIDELINES_MAX_CHARS, type GuidelinesProjectSummary, type GuidelinesVersionView } from "../../src/api-types.ts";
+import {
+  GUIDELINES_MAX_CHARS,
+  GUIDELINES_SCHEMA,
+  type GuidelinesList,
+  type GuidelinesProjectSummary,
+  type GuidelinesVersionView,
+} from "../../src/api-types.ts";
 
 /** The owner's unsaved text, with the version it was started from (0 when the project had none). */
 export interface GuidelinesDraft {
@@ -109,16 +115,117 @@ export function editorStep(state: EditorState, event: EditorEvent, current: Guid
   }
 }
 
-/** When a version was handed to agents. It says served, never read: nothing records what an agent did with it. */
+/**
+ * When a version was handed to agents. It says served, never read: nothing records what an agent did with it. And it
+ * says of the last time that it is recorded to the minute, which is how the engine keeps it (SERVED_TIMES_NOTE).
+ */
 export function servedLine(v: Pick<GuidelinesVersionView, "firstServedAt" | "lastServedAt">, ago: (at: number) => string): string {
   if (v.firstServedAt === null || v.lastServedAt === null) return "Not served to an agent yet.";
-  return `Last served to an agent ${ago(v.lastServedAt)}; first served ${ago(v.firstServedAt)}.`;
+  return `Last served to an agent ${ago(v.lastServedAt)} (recorded to the minute); first served ${ago(v.firstServedAt)}.`;
+}
+
+/** What the page says of those times when the owner points at them. */
+export const SERVED_TIMES_NOTE =
+  "The last time is recorded to the minute: when an agent is served again within a minute of the recorded time, that time stays as it is.";
+
+/**
+ * Whether the board must keep a project's editor on the page whatever its lists say. It must while the editor holds a
+ * draft, which only the owner ends, by saving or discarding it, and while a save is on its way. And it must for the
+ * moment after a save, while the editor knows a version (`current`) newer than the one the list has shown (`listed`,
+ * 0 for none): once the list shows it, the project is listed as one that has guidelines, and this lets go.
+ */
+export function holdsEditor(current: GuidelinesVersionView | null, state: EditorState, listed: number): boolean {
+  return state.draft !== null || state.saving !== null || (current !== null && current.version > listed);
+}
+
+/** The projects whose editors are held, after one editor says whether it is. The same set when nothing changed. */
+export function heldAfter(held: ReadonlySet<string>, project: string, holds: boolean): ReadonlySet<string> {
+  if (held.has(project) === holds) return held;
+  const next = new Set(held);
+  if (holds) next.add(project);
+  else next.delete(project);
+  return next;
 }
 
 /**
- * The projects the board shows a guidelines editor for: those on the board, and those that have guidelines saved,
- * which stay reachable when their last task has moved away. Each once, in order.
+ * The projects the board shows a guidelines editor for. Each once, in order:
+ * - those on the board;
+ * - those that have guidelines saved, which stay reachable when their last task has moved away;
+ * - those whose editor is held (`held`, by holdsEditor), which stay until the owner saves or discards the draft.
+ *   Without this, a first draft for a project with nothing saved would vanish with its editor when the project's
+ *   last task moved.
  */
-export function guidelineProjects(onBoard: readonly string[], saved: readonly GuidelinesProjectSummary[]): string[] {
-  return [...new Set([...onBoard, ...saved.map((s) => s.project)])].sort();
+export function guidelineProjects(onBoard: readonly string[], saved: readonly GuidelinesProjectSummary[], held: Iterable<string> = []): string[] {
+  return [...new Set([...onBoard, ...saved.map((s) => s.project), ...held])].sort();
+}
+
+// ---- the list, and an engine that has none ----
+//
+// The page is served from disk, so a rebuilt page can meet an engine that was started before guidelines existed. That
+// engine answers the list's route with "not found". The page then says so once, in a plain line where the editors
+// would be, and the rest of the board works as before. Any other failure is shown as the error it is.
+
+/** What the owner reads in place of the editors when the running engine has no guidelines. */
+export const GUIDELINES_UNAVAILABLE =
+  "Guidelines aren't available yet: this page is newer than the running Agent Connector. Restart Agent Connector to write guidelines.";
+
+/** What the page knows of the guidelines list: the last list it read, and what is wrong with reading it now, if anything. */
+export interface GuidelinesListState {
+  list: GuidelinesList | null;
+  /** "unavailable": the engine has no such route. "failed": any other failure, or an answer that isn't a list. */
+  problem: "unavailable" | "failed" | null;
+}
+
+/** Before the first answer. */
+export const LIST_UNREAD: GuidelinesListState = { list: null, problem: null };
+
+/** How one read of the list ended: with the engine's answer, or with what the page's reader threw. */
+export type GuidelinesListRead = { answer: unknown } | { cause: unknown };
+
+/** Whether an answer is a list this page can show: checked here, so nothing it holds can throw when drawn. */
+function isList(answer: unknown): answer is GuidelinesList {
+  if (!answer || typeof answer !== "object") return false;
+  const { schema, projects } = answer as { schema?: unknown; projects?: unknown };
+  return (
+    schema === GUIDELINES_SCHEMA &&
+    Array.isArray(projects) &&
+    projects.every((p) => p && typeof p === "object" && typeof p.project === "string" && typeof p.version === "number")
+  );
+}
+
+/**
+ * The state after one read of the list. An answer that is a list replaces the last one and clears the problem. "Not
+ * found" (the reader's error with status 404) means the engine has no guidelines: every such answer gives the same
+ * state back, so a board that refreshes often says it once and draws nothing again. Anything else is a failure: a
+ * server error, no connection, or an answer that isn't a list. A list read before a problem is kept, so the editors
+ * open on the page stay, with whatever the owner typed in them.
+ */
+export function listAfter(state: GuidelinesListState, read: GuidelinesListRead): GuidelinesListState {
+  if ("answer" in read) return isList(read.answer) ? { list: read.answer, problem: null } : { list: state.list, problem: "failed" };
+  const { cause } = read;
+  const status = cause && typeof cause === "object" ? (cause as { status?: unknown }).status : undefined;
+  const problem = status === 404 ? "unavailable" : "failed";
+  return state.problem === problem ? state : { list: state.list, problem };
+}
+
+/** What the board shows for guidelines. */
+export interface GuidelinesPanel {
+  /** A plain line where the editors would be: the running engine has no guidelines. Not an error. */
+  unavailable: string | null;
+  /** A read that failed for any other reason, shown as an error. */
+  error: string | null;
+  /** The projects to show an editor for. None until a list was read. */
+  projects: string[];
+}
+
+export function guidelinesPanel(state: GuidelinesListState, onBoard: readonly string[], held: Iterable<string> = []): GuidelinesPanel {
+  const { list, problem } = state;
+  return {
+    unavailable: problem === "unavailable" ? GUIDELINES_UNAVAILABLE : null,
+    error:
+      problem === "failed"
+        ? `Couldn’t load the guidelines${list ? ", so what is shown here may be out of date" : ""}. Check the engine connection and try again.`
+        : null,
+    projects: list ? guidelineProjects(onBoard, list.projects, held) : [],
+  };
 }

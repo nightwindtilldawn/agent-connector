@@ -34,8 +34,10 @@ export { GUIDELINES_MAX_CHARS, GUIDELINES_SCHEMA };
 const VERSIONS_LISTED = 50;
 
 /**
- * How exactly "last served" is kept. A version's first serving is always written; after that the time is written
- * again only once the recorded one is this old, so an agent that reads often causes no write for each read.
+ * How exactly "last served" is kept: to the minute. A version's first serving is always written, at its own time.
+ * After that the time is written again only once the recorded one is this old, so an agent that reads often causes no
+ * write for each read. The recorded last time is therefore a real serving, and the latest one happened at most this
+ * long after it. The owner's page says so where it shows the time (web/src/guidelines-view.ts).
  */
 export const SERVED_RESOLUTION_MS = 60_000;
 
@@ -115,6 +117,23 @@ const summaryOf = (r: Row): GuidelinesVersionSummary => ({
   ...(!readable(r) && { unreadable: true as const }),
 });
 
+/** A project's current version as the list reads it: no text, only two measures of it that SQLite takes in place. */
+interface ListedRow extends Omit<Row, "text"> {
+  /** The text's size in bytes. */
+  bytes: number;
+  /** Its characters as SQLite counts them (up to a NUL, and one for a character pair); null when it is too big to count. */
+  points: number | null;
+}
+
+/**
+ * The list's check of a stored row, made without loading its text: its schema, a recorded length within the limit,
+ * and a text whose size is one a text of that length can have (at least a byte and at most three for each character
+ * the limit counts, and no more characters than recorded). Every version this Agent Connector wrote passes. It is not
+ * the exact comparison: that needs the text, and is made wherever the text is read (`readable`, in view and serve).
+ */
+const plausible = (r: ListedRow) =>
+  r.schema === GUIDELINES_SCHEMA && r.chars <= GUIDELINES_MAX_CHARS && r.bytes >= r.chars && r.bytes <= 3 * r.chars && r.points !== null && r.points <= r.chars;
+
 /** A project's id exactly as the board gave it: checked, never trimmed and never resolved again. */
 function projectId(project: unknown): string {
   if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new GuidelinesError("invalid", "A project is required.");
@@ -149,16 +168,28 @@ export class WorkGuidelines {
 
   /**
    * Every project that has guidelines saved, with its current version and no text: what the board lists, so a
-   * project's guidelines stay reachable when it has no task left. In project order.
+   * project's guidelines stay reachable when it has no task left. In project order. The board reads this at every
+   * change, so no text is loaded: each project's newest version is found by its key, and its text is only measured.
    */
   projects(): GuidelinesProjectSummary[] {
     const rows = this.db
       .prepare(
-        `SELECT ${COLUMNS} FROM work_guidelines AS g
-         WHERE version = (SELECT max(version) FROM work_guidelines WHERE project = g.project) ORDER BY project`,
+        `SELECT g.project, g.version, g.schema, g.chars, g.created_at, g.first_served_at, g.last_served_at,
+                octet_length(g.text) AS bytes, CASE WHEN octet_length(g.text) <= ? THEN length(g.text) END AS points
+         FROM (SELECT project, max(version) AS version FROM work_guidelines GROUP BY project) AS newest
+         JOIN work_guidelines AS g ON g.project = newest.project AND g.version = newest.version
+         ORDER BY g.project`,
       )
-      .all() as unknown as Row[];
-    return rows.map((r) => ({ project: r.project, ...summaryOf(r), firstServedAt: r.first_served_at, lastServedAt: r.last_served_at }));
+      .all(3 * GUIDELINES_MAX_CHARS) as unknown as ListedRow[];
+    return rows.map((r) => ({
+      project: r.project,
+      version: r.version,
+      createdAt: r.created_at,
+      length: r.chars,
+      firstServedAt: r.first_served_at,
+      lastServedAt: r.last_served_at,
+      ...(!plausible(r) && { unreadable: true as const }),
+    }));
   }
 
   /**
@@ -215,6 +246,11 @@ export class WorkGuidelines {
    * version records when, in a write of its own, and only when there is something to record: its first serving, or a
    * latest one at least SERVED_RESOLUTION_MS after the one on record. This is a read: it is charged to no rate
    * budget, and writes no task event.
+   *
+   * The project's Off, Ask or Allow setting is not read here, on purpose. Off stops agents' writes: a session in a
+   * project that is Off still lists its tasks (docs/working-state-claiming.md), and reads its guidelines the same
+   * way, under the checks of any read: access and placement (docs/working-state-teams.md §8). Reading the setting
+   * would also make this module depend on policy, for a decision policy doesn't make.
    */
   serve(reader: GuidelinesReader): ServedGuidelines {
     const at = this.clock();

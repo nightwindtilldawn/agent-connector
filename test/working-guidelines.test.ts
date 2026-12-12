@@ -4,6 +4,7 @@
 // task-record modules can't import the guidelines module, and one scenario of claims, requests, reports, proposals
 // and owner decisions comes out the same with guidelines absent, present, changed, or written to look like settings.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,7 +38,22 @@ import { workingStateTools } from "../src/working-claims-tools.ts";
 import { GuidelinesError, SERVED_RESOLUTION_MS, WorkGuidelines } from "../src/working-guidelines.ts";
 import { GUIDELINES_ARE_ADVICE, guidelinesTool } from "../src/working-guidelines-tools.ts";
 import { WorkingState } from "../src/working-state.ts";
-import { EDITOR_IDLE, type EditorState, editorStep, guidelineProjects, guidelinesEditor, servedLine } from "../web/src/guidelines-view.ts";
+import {
+  EDITOR_IDLE,
+  type EditorState,
+  editorStep,
+  GUIDELINES_UNAVAILABLE,
+  guidelineProjects,
+  guidelinesEditor,
+  guidelinesPanel,
+  heldAfter,
+  holdsEditor,
+  LIST_UNREAD,
+  listAfter,
+  SERVED_TIMES_NOTE,
+  servedLine,
+} from "../web/src/guidelines-view.ts";
+import { ApiReadError } from "../web/src/api.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\project";
@@ -761,6 +777,88 @@ test("reading guidelines is a read: charged to no rate budget, with no request r
   }
 });
 
+test("a project set to Off still serves its guidelines: Off stops agents' writes, and a read follows access and placement", async () => {
+  // The approved design (docs/working-state-teams.md §8): a guidelines read applies the caller's current access and
+  // placement. The project's setting is not among its checks, as it isn't for list_tasks: under Off agents still list
+  // their project's tasks, and only their writes stop (docs/working-state-claiming.md).
+  const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-off-"));
+  const db = openDb(join(dir, "ledger.db"));
+  try {
+    const now = 1_000_000;
+    const access = new AgentAccess(db);
+    const placement = new Map<string, string>([["ws-one", P]]);
+    const projectOf = (workspace: string | null) => (workspace ? (placement.get(workspace) ?? null) : null);
+    const ws = new WorkingState(db);
+    const claims = new WorkClaims(db, ws, { access, projectOf, clock: () => now });
+    const guidelines = new WorkGuidelines(db, { access, projectOf, clock: () => now });
+    const tools = new Map([...workingStateTools(claims, guidelines), guidelinesTool(guidelines)].map((t) => [t.name, t]));
+    let calls = 0;
+    const run = async (tool: string, principal: AgentSessionPrincipal, args: Record<string, unknown> = {}) =>
+      (await (tools.get(tool) as AgentTool).run(callOf(principal, `k${++calls}`, { args }))) as Record<string, unknown>;
+    const settingsStored = () => countOf(db, "SELECT count(*) AS n FROM work_project_settings");
+    ws.create([{ id: "a", title: "Task a", objective: "Do a.", acceptance: ["a works"], project: P }], now);
+    const one = principalOf("one", "ws-one", "corroborated");
+    guidelines.save(P, "Advice while agents are Off.", 0);
+    const answer = (version: number, text: string) => ({
+      schema: GUIDELINES_SCHEMA,
+      project: P,
+      version,
+      text,
+      writtenAt: new Date(now).toISOString(),
+      note: GUIDELINES_ARE_ADVICE,
+    });
+
+    /** What a placed session with access gets while its project is Off: its tasks, its guidelines, and no claim. */
+    const underOff = async (when: string, version: number, text: string) => {
+      assert.equal(claims.settings(P).mode, "off", when);
+      const listed = await run("list_tasks", one);
+      assert.deepEqual(
+        [listed.project, listed.agentClaims, (listed.tasks as Array<{ id: string }>).map((t) => t.id), listed.guidelinesVersion],
+        [P, "off", ["a"], version],
+        when,
+      );
+      assert.deepEqual(await run("get_guidelines", one), answer(version, text), when);
+      const claim = await run("claim_task", one, { task: "a" });
+      assert.deepEqual([claim.ok, claim.code], [false, "project-off"], when);
+    };
+
+    // No setting stored: Off is the default.
+    assert.equal(settingsStored(), 0);
+    await underOff("with no setting stored", 1, "Advice while agents are Off.");
+    assert.equal(settingsStored(), 0, "reading stores no setting");
+    // A serving under Off is recorded like any other.
+    assert.deepEqual((({ firstServedAt, lastServedAt }) => [firstServedAt, lastServedAt])(guidelines.view(P).current as GuidelinesVersionView), [now, now]);
+
+    // Off set by the owner.
+    claims.setSettings(P, { mode: "off" });
+    assert.equal(settingsStored(), 1);
+    await underOff("with Off set by the owner", 1, "Advice while agents are Off.");
+
+    // Allow: the same read, and now the claim is made.
+    claims.setSettings(P, { mode: "allow" });
+    const listed = await run("list_tasks", one);
+    assert.deepEqual([listed.project, listed.agentClaims, listed.guidelinesVersion], [P, "allow", 1]);
+    assert.deepEqual(await run("get_guidelines", one), answer(1, "Advice while agents are Off."));
+    const claimed = await run("claim_task", one, { task: "a" });
+    assert.deepEqual([claimed.ok, claimed.state], [true, "active"]);
+
+    // Off again, after a new version: the claim Allow gave is ended, and the read goes on as before.
+    guidelines.save(P, "Advice after Allow.", 1);
+    claims.setSettings(P, { mode: "off" });
+    await underOff("with Off after Allow", 2, "Advice after Allow.");
+
+    // Off lifts none of a read's own checks: a session placed nowhere, and one whose access is revoked, get nothing.
+    assert.deepEqual(await run("get_guidelines", principalOf("two", "ws-nowhere", "corroborated")), EMPTY);
+    access.revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, now);
+    assert.deepEqual(await run("get_guidelines", one), EMPTY);
+    const hidden = await run("list_tasks", one);
+    assert.deepEqual([hidden.project, hidden.guidelinesVersion], [null, null]);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ---- stored rows are checked when read ----
 
 test("a stored row this Agent Connector didn't write is served to no agent, and shown to the owner as unreadable", async () => {
@@ -870,10 +968,58 @@ test("the owner's list names every project that has guidelines, with its current
     assert.equal(JSON.stringify(s.guidelines.projects()).includes("LIST-TEXT"), false);
     // Listing serves nothing and changes nothing.
     assert.deepEqual(s.guidelines.projects(), expected);
+    // The list is read at every change of the board, so it loads no text: one statement, with one row for each
+    // project, and no value in any row is a text or as long as one.
+    const prepare = s.db.prepare.bind(s.db);
+    const statements: string[] = [];
+    const loaded: Array<Record<string, unknown>> = [];
+    s.db.prepare = ((sql: string) => {
+      const statement = prepare(sql);
+      statements.push(sql);
+      return {
+        all: (...args: Array<string | number>) => {
+          const rows = statement.all(...args) as Array<Record<string, unknown>>;
+          loaded.push(...rows);
+          return rows;
+        },
+      };
+    }) as unknown as typeof s.db.prepare;
+    try {
+      assert.deepEqual(s.guidelines.projects(), expected);
+    } finally {
+      s.db.prepare = prepare;
+    }
+    assert.equal(statements.length, 1);
+    assert.equal(loaded.length, 3);
+    for (const row of loaded) {
+      assert.equal("text" in row, false);
+      for (const value of Object.values(row)) assert.ok(typeof value !== "string" || !value.includes("LIST-TEXT"));
+    }
     // One entry per project however many versions it has, before and after retention removes the earlier ones.
     s.tick(UNLINKED_RETENTION_MS);
     assert.equal(s.guidelines.sweep(), 1);
     assert.deepEqual(s.guidelines.projects(), expected);
+
+    // Every text a save can store is listed as readable, measured without being loaded: at the limit, in characters
+    // of one, two, three and four bytes, with a NUL inside, and empty.
+    const shapes = ["x", "é", "中", "🙂", "a\u0000b"].map((unit) => unit.repeat(Math.floor(GUIDELINES_MAX_CHARS / unit.length)));
+    for (const [i, text] of [...shapes, ""].entries()) {
+      const project = `C:\\work\\shape-${i}`;
+      s.guidelines.save(project, text, 0);
+      const listed = s.guidelines.projects().find((p) => p.project === project);
+      assert.deepEqual(listed, { project, version: 1, createdAt: s.now(), length: text.length, firstServedAt: null, lastServedAt: null }, `shape ${i}`);
+      assert.equal("unreadable" in (s.guidelines.view(project).current as object), false, `shape ${i}`);
+    }
+    // What the list can't tell without the text, the project's own view does: a text whose size fits its recorded
+    // length, though its length is another. The list shows it as any version; the view marks it, and no agent gets it.
+    const odd = "C:\\work\\odd";
+    s.placement.set("ws-odd", odd);
+    s.db
+      .prepare("INSERT INTO work_guidelines(project, version, schema, text, chars, created_at) VALUES (?, 1, ?, ?, ?, ?)")
+      .run(odd, GUIDELINES_SCHEMA, "éé", 3, s.now());
+    assert.equal("unreadable" in (s.guidelines.projects().find((p) => p.project === odd) as object), false);
+    assert.equal(s.guidelines.view(odd).current?.unreadable, true);
+    assert.deepEqual((({ version, text }) => [version, text])(s.guidelines.serve(s.reader("odd", "ws-odd"))), [null, null]);
   } finally {
     s.done();
   }
@@ -1022,16 +1168,67 @@ function withStableIds<T>(value: T): T {
   ) as T;
 }
 
-/** Every row of every table except the guidelines' own, and except the audit entries of the guidelines' own saves. */
+/** A write tool's operation and the arguments it records, as its record's digest takes them (src/working-claims-tools.ts). */
+const RECORDED: Record<string, [operation: string, fields: string[]]> = {
+  claim_task: ["claim", ["task"]],
+  report_progress: ["report", ["claim", "note", "progress", "blocker", "proposal"]],
+  release_task: ["release", ["claim", "reason"]],
+};
+
+/** A value with every object's keys in order, so its JSON is one text whatever order the keys were given in. */
+function keySorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(keySorted);
+  if (!value || typeof value !== "object") return value;
+  const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return Object.fromEntries(entries.map(([key, inner]) => [key, keySorted(inner)]));
+}
+
+/** The digest a write's request record must hold: of its operation and its arguments, and of nothing else. */
+function digestOf(tool: string, args: Record<string, unknown>): string {
+  const [operation, fields] = RECORDED[tool];
+  const recorded = Object.fromEntries(fields.map((field) => [field, args[field]]));
+  return createHash("sha256")
+    .update(JSON.stringify(keySorted([operation, recorded])))
+    .digest("hex");
+}
+
+/**
+ * Everything a ledger stores outside the guidelines' own table, for comparing one run of the scenario with another.
+ * Every table is compared, with every row and every column, in the order written. These are the exceptions, each with
+ * its reason, and there are no others:
+ *
+ * 1. The table `work_guidelines`. It is what the variants differ in, by design. The second test below checks what
+ *    each variant left there.
+ * 2. Audit entries with the action `work-guidelines-save`. They are the guidelines' own record of the owner's saves,
+ *    one for each save, so how many there are follows the variant. Every other audit entry is compared.
+ * 3. The `id` column of `audit_log`. It numbers all audit entries in one sequence, so the guidelines' entries move the
+ *    numbers of every entry after them. The entries are still compared in the order written, with all other columns.
+ * 4. The `digest` column of `work_agent_requests`. A digest covers the call's arguments, and those hold claim ids
+ *    that are random in each run, so no two runs have the same digests. In its place, each run checks every stored
+ *    digest against the operation and arguments its call really had (`digestOf`, at the end of decisionsUnder), and
+ *    those calls are compared between runs in the log. A digest that took in anything else, such as the guidelines
+ *    version, fails that check in every run that has guidelines.
+ * 5. Random ids are compared by where each first appears, not by value (withStableIds), and the rows of a table
+ *    without a rowid are put in an order that doesn't depend on those values. Two runs never share an id.
+ * 6. The rows a new ledger already holds are compared by how many of them are gone, not by content (storedSince):
+ *    some are random in every ledger, such as its accounting key. Every row a run added is compared in full.
+ *
+ * SQLite's own `sqlite_sequence` is compared as well: the counters of the tables whose rows are numbered for good.
+ *
+ * Outside the stored rows, two things an agent is answered stay out of the log, because they are the guidelines
+ * themselves: the `guidelinesVersion` of a list_tasks answer, and the whole answer of get_guidelines. Both are kept
+ * apart (versionsListed, textsServed), and the second test below checks them.
+ */
 function everythingElse(db: Db) {
   const out: Record<string, unknown[]> = {};
-  const names = tableNames(db).filter((name) => name !== "work_guidelines");
+  const names = [...tableNames(db).filter((name) => name !== "work_guidelines"), "sqlite_sequence"];
   // Tables with a rowid first, in the order their rows were written. Where a random id is first written there orders
   // the rows of a table that has nothing else to order them by (a list of ids alone).
   const ordered = new Map<string, Array<Record<string, unknown>>>();
   for (const name of names) {
     try {
-      ordered.set(name, db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all() as Array<Record<string, unknown>>);
+      const order = name === "sqlite_sequence" ? "name" : "rowid";
+      ordered.set(name, db.prepare(`SELECT * FROM "${name}" ORDER BY ${order}`).all() as Array<Record<string, unknown>>);
     } catch {
       // No rowid: ordered below.
     }
@@ -1051,8 +1248,9 @@ function everythingElse(db: Db) {
         masked(a) < masked(b) ? -1 : masked(a) > masked(b) ? 1 : firstWritten(a) - firstWritten(b),
       );
     }
+    // Exceptions 2 and 3.
     if (name === "audit_log") rows = rows.filter((r) => r.action !== "work-guidelines-save").map(({ id: _id, ...rest }) => rest);
-    // A request's digest covers its arguments, which hold this run's random claim ids.
+    // Exception 4: a request's digest covers its arguments, which hold this run's random claim ids.
     if (name === "work_agent_requests") rows = rows.map(({ digest: _digest, ...rest }) => rest);
     out[name] = rows.map((r) => ({ ...r }));
   }
@@ -1123,6 +1321,8 @@ async function decisionsUnder(v: Variant) {
     };
 
     const log: Array<[string, unknown]> = [];
+    /** Every write call by its session and relay key, as first made: what its request record must be the digest of. */
+    const sent = new Map<string, { tool: string; args: Record<string, unknown> }>();
     /** The versions list_tasks showed, and the texts get_guidelines served: what differs between variants, by design. */
     const versionsListed = new Set<number | null>();
     const textsServed = new Set<string | null>();
@@ -1134,6 +1334,7 @@ async function decisionsUnder(v: Variant) {
     const agent = async (session: string, tool: string, args: Record<string, unknown> = {}, extra: Partial<ToolCall> = {}): Promise<Out> => {
       const out = (await (tools.get(tool) as AgentTool).run(callOf(sessions[session], `r${++requests}`, { args, ...extra }))) as Out;
       if (tool !== "list_tasks") {
+        sent.set(`claude:${session} r${requests}`, { tool, args });
         log.push([`${session} ${tool} ${JSON.stringify(args)}`, out]);
         return out;
       }
@@ -1326,9 +1527,16 @@ async function decisionsUnder(v: Variant) {
     await agent("two", "release_task", { claim: allowB.claim, reason: "Picking something else." });
     const againB = await agent("one", "claim_task", { task: "b" });
     assert.equal(againB.state, "active", v.name);
-    // The same relay key again replays; with other arguments it is refused.
+    // The same relay key again replays its outcome, whatever happened to the guidelines between the call and its
+    // replay: at this pause the owner saves (in the variants that save at every pause), every session reads, and one
+    // read carries this very key. With other arguments the key is refused.
     const replayKey = `r${requests}`;
-    log.push(["one replays", await (tools.get("claim_task") as AgentTool).run(callOf(sessions.one, replayKey, { args: { task: "b" } }))]);
+    const versionAtCall = guidelines?.currentVersion(P) ?? null;
+    await pause();
+    const replayedAcross = [versionAtCall, guidelines?.currentVersion(P) ?? null];
+    const replayed = await (tools.get("claim_task") as AgentTool).run(callOf(sessions.one, replayKey, { args: { task: "b" } }));
+    assert.deepEqual(replayed, againB, `${v.name}: the replay`);
+    log.push(["one replays", replayed]);
     log.push(["one reuses a key", await (tools.get("claim_task") as AgentTool).run(callOf(sessions.one, replayKey, { args: { task: "f" } }))]);
     // A call whose grant ended.
     await agent("two", "claim_task", { task: "f" }, { transportCurrent: () => false });
@@ -1406,6 +1614,25 @@ async function decisionsUnder(v: Variant) {
     await everyoneLists();
     await pause();
 
+    // Every request record holds the digest of the operation and arguments its call really had, and of nothing else:
+    // not of the guidelines' version, nor of anything read or saved around it. One record for each write call made.
+    const records = db.prepare("SELECT session, request, operation, digest FROM work_agent_requests").all() as unknown as Array<{
+      session: string;
+      request: string;
+      operation: string;
+      digest: string;
+    }>;
+    for (const record of records) {
+      const call = sent.get(`${record.session} ${record.request}`);
+      assert.ok(call, `${v.name}: a request record for ${record.session} ${record.request}, which no write call made`);
+      assert.deepEqual(
+        [record.operation, record.digest],
+        [RECORDED[call.tool][0], digestOf(call.tool, call.args)],
+        `${v.name}: the record of ${record.session} ${record.request}`,
+      );
+    }
+    assert.equal(records.length, sent.size, `${v.name}: one request record for each write call`);
+
     const board = claims.board();
     const decided = withStableIds({
       log,
@@ -1418,7 +1645,7 @@ async function decisionsUnder(v: Variant) {
     });
     const saved = guidelines ? countOf(db, "SELECT count(*) AS n FROM work_guidelines") : 0;
     const servedVersions = guidelines ? countOf(db, "SELECT count(*) AS n FROM work_guidelines WHERE first_served_at IS NOT NULL") : 0;
-    return { decided, pauses, saved, servedVersions, versionsListed, textsServed };
+    return { decided, pauses, saved, servedVersions, versionsListed, textsServed, digestsChecked: records.length, replayedAcross };
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1484,6 +1711,14 @@ test("every working-state decision is the same with guidelines absent, present, 
   assert.deepEqual([...new Set(designationEvents.map((e) => e.action))].sort(), ["designate", "designation-end", "designation-remove"]);
   assert.ok(JSON.stringify(baseline.decided.board).includes('"designations":[{'));
   assert.deepEqual([baseline.saved, [...baseline.versionsListed]], [0, [null]]);
+  // Request records of every write operation were checked against their calls, and the counters were compared.
+  assert.ok(baseline.digestsChecked > 40);
+  const operations = (baseline.decided.stored.work_agent_requests.added as Array<{ operation: string }>).map((r) => r.operation);
+  assert.deepEqual([...new Set(operations)].sort(), ["claim", "release", "report"]);
+  assert.deepEqual(
+    (baseline.decided.stored.sqlite_sequence.added as Array<{ name: string }>).map((r) => r.name),
+    ["work_agent_writes", "work_events"],
+  );
   // The same scenario twice gives the same record: a difference below would come from the guidelines and nothing else.
   assert.deepEqual((await decisionsUnder(without)).decided, baseline.decided);
   // And the comparison sees a real change: with one limit really set by the owner, the record differs.
@@ -1494,6 +1729,7 @@ test("every working-state decision is the same with guidelines absent, present, 
     const run = await runOf(v);
     assert.deepEqual(run.decided, baseline.decided, v.name);
     assert.equal(run.pauses, baseline.pauses, v.name);
+    assert.equal(run.digestsChecked, baseline.digestsChecked, v.name);
   }
 });
 
@@ -1514,6 +1750,18 @@ test("the variants that scenario ran under really differed: texts were saved, se
   // Written to look like settings: every one of those texts was served to an agent as data.
   for (const text of LOOKS_LIKE_SETTINGS) assert.ok(lookalike.textsServed.has(text), text);
   assert.equal(lookalike.servedVersions, lookalike.saved);
+  // The replayed call: with no guidelines, or the same ones, between the call and its replay; and, in the two variants
+  // that save at every pause, with a new version saved in between. The replay was the same in all (asserted in the run).
+  assert.deepEqual(
+    [none.replayedAcross, unused.replayedAcross, unread.replayedAcross, present.replayedAcross],
+    [
+      [null, null],
+      [null, null],
+      [1, 1],
+      [1, 1],
+    ],
+  );
+  for (const run of [changing, lookalike]) assert.equal(run.replayedAcross[1], (run.replayedAcross[0] as number) + 1);
 });
 
 // ---- nothing that decides can read them ----
@@ -1907,6 +2155,86 @@ test("the workbench reads and saves a project's guidelines; a stale, oversized o
   }
 });
 
+test("a save tells open pages once, as the engine wires it; a refused save and a read tell them nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-notify-"));
+  const db = openDb(join(dir, "ledger.db"));
+  const port = await freePort();
+  const engine = new Engine(db, []);
+  let engineChanges = 0;
+  engine.on("change", () => {
+    engineChanges++;
+  });
+  // As src/main.ts builds it: the store's changes are the engine's, which the server sends to every open page.
+  const workGuidelines = new WorkGuidelines(db, {
+    access: new AgentAccess(db),
+    projectOf: (workspace) => (workspace ? P : null),
+    onChange: () => engine.emit("change"),
+  });
+  const server = startServer({
+    db,
+    engine,
+    requests: new Requests(),
+    webDir: join(dir, "web"),
+    dataDir: dir,
+    port,
+    integrations: new Integrations(),
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+    workGuidelines,
+  });
+  await new Promise((ok) => server.once("listening", ok));
+  const base = `http://127.0.0.1:${port}`;
+  const route = `${base}/api/v1/working-state/guidelines`;
+  const post = (path: string, body: unknown) =>
+    fetch(`${base}${path}`, wb({ method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body) }));
+  const save = (text: string, expectedVersion: number) => post("/api/v1/working-state/guidelines", { project: P, text, expectedVersion });
+  /**
+   * How many times an open page is told of a change while `act` runs. The page's stream is opened first; after `act`
+   * the server ends every stream (signing browsers out does, and tells them nothing), so all of it has been read.
+   */
+  const told = async (act: () => Promise<void>): Promise<number> => {
+    const stream = await fetch(`${base}/api/stream`, wb());
+    assert.equal(stream.status, 200);
+    await act();
+    assert.equal((await post("/api/v1/messaging/sign-out-browsers", { confirmed: true })).status, 200);
+    return (await stream.text()).split("event: change").length - 1;
+  };
+  try {
+    assert.equal(await told(async () => {}), 0);
+    // One save: told once.
+    assert.equal(
+      await told(async () => {
+        assert.equal((await save("Keep commits small.", 0)).status, 200);
+      }),
+      1,
+    );
+    assert.equal(engineChanges, 1);
+    // Refused saves and reads: told nothing.
+    assert.equal(
+      await told(async () => {
+        assert.equal((await save("late", 0)).status, 409);
+        assert.equal((await save("x".repeat(GUIDELINES_MAX_CHARS + 1), 1)).status, 409);
+        assert.equal((await fetch(route, wb())).status, 200);
+        assert.equal((await fetch(`${route}?${new URLSearchParams({ project: P })}`, wb())).status, 200);
+      }),
+      0,
+    );
+    // Three saves: told three times.
+    assert.equal(
+      await told(async () => {
+        for (const version of [1, 2, 3]) assert.equal((await save(`Revision ${version}.`, version)).status, 200);
+      }),
+      3,
+    );
+    assert.equal(engineChanges, 4);
+    assert.equal(countOf(db, "SELECT count(*) AS n FROM work_guidelines"), 4);
+  } finally {
+    await new Promise((ok) => server.close(ok));
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ---- the board's editor ----
 
 const saved = (version: number, text: string): GuidelinesVersionView => ({ version, text, createdAt: 1, firstServedAt: null, lastServedAt: null });
@@ -1967,7 +2295,13 @@ test("the editor offers a save only for a changed text within the limit, started
 
   const ago = (at: number) => `at ${at}`;
   assert.equal(servedLine(saved(1, "x"), ago), "Not served to an agent yet.");
-  assert.equal(servedLine({ ...saved(1, "x"), firstServedAt: 5, lastServedAt: 9 }, ago), "Last served to an agent at 9; first served at 5.");
+  // The last time is recorded to the minute, and the page says so: in the line, and at more length beside it.
+  assert.equal(
+    servedLine({ ...saved(1, "x"), firstServedAt: 5, lastServedAt: 9 }, ago),
+    "Last served to an agent at 9 (recorded to the minute); first served at 5.",
+  );
+  assert.match(SERVED_TIMES_NOTE, /recorded to the minute/);
+  assert.equal(SERVED_RESOLUTION_MS, 60_000);
   // Served, never read: the page claims no more than the record holds.
   assert.equal(/\bread\b/i.test(servedLine({ ...saved(1, "x"), firstServedAt: 5, lastServedAt: 9 }, ago)), false);
 });
@@ -2066,4 +2400,217 @@ test("the board shows an editor for each of its projects and for each project th
   // A project whose last task moved away is still there, and one in both is there once.
   assert.deepEqual(guidelineProjects(["C:\\b"], [summary("C:\\c"), summary("C:\\b"), summary("C:\\a")]), ["C:\\a", "C:\\b", "C:\\c"]);
   assert.deepEqual(guidelineProjects([], [summary("C:\\gone")]), ["C:\\gone"]);
+  // And one whose editor is held, though it is on neither list; in all three, once.
+  assert.deepEqual(guidelineProjects(["C:\\b"], [summary("C:\\c")], new Set(["C:\\a"])), ["C:\\a", "C:\\b", "C:\\c"]);
+  assert.deepEqual(guidelineProjects(["C:\\a"], [summary("C:\\a")], ["C:\\a"]), ["C:\\a"]);
+});
+
+test("an unsaved first draft keeps its project's editor on the page when the project leaves the board, until it is saved or discarded", () => {
+  const MOVING = "C:\\work\\moving";
+  const ELSEWHERE = "C:\\work\\elsewhere";
+  const summary = (project: string, version: number): GuidelinesProjectSummary => ({
+    project,
+    version,
+    createdAt: 1,
+    length: 14,
+    firstServedAt: null,
+    lastServedAt: null,
+  });
+  // The page as BoardGuidelines.tsx keeps it: the board's projects, the guidelines list, the editors held, and one
+  // project's editor, which tells the list after each change whether it must be kept.
+  let onBoard = [MOVING];
+  let listed: GuidelinesProjectSummary[] = [];
+  let held: ReadonlySet<string> = new Set();
+  let state: EditorState = EDITOR_IDLE;
+  let current: GuidelinesVersionView | null = null;
+  const report = () => {
+    held = heldAfter(held, MOVING, holdsEditor(current, state, listed.find((p) => p.project === MOVING)?.version ?? 0));
+  };
+  const shown = () => guidelineProjects(onBoard, listed, held);
+
+  // One task in the project, no guidelines saved, no setting stored: it is on the board, and on no other list.
+  report();
+  assert.deepEqual([shown(), [...held]], [[MOVING], []]);
+  // The owner starts a first draft.
+  state = editorStep(state, { type: "typed", text: "My first draft" }, current);
+  report();
+  assert.deepEqual([...held], [MOVING]);
+  // The task moves to another project, and the board refreshes: this project is now on neither list.
+  onBoard = [ELSEWHERE];
+  assert.deepEqual(guidelineProjects(onBoard, listed), [ELSEWHERE], "the two lists alone would drop the editor, and the draft with it");
+  assert.deepEqual(shown(), [ELSEWHERE, MOVING]);
+  assert.equal(guidelinesEditor(current, state).text, "My first draft");
+  // Later refreshes change nothing, and the owner goes on typing.
+  report();
+  state = editorStep(state, { type: "typed", text: "My first draft, finished" }, current);
+  report();
+  assert.deepEqual(shown(), [ELSEWHERE, MOVING]);
+  // A draft typed back to nothing is still the owner's to discard.
+  assert.equal(holdsEditor(null, editorStep(state, { type: "typed", text: "" }, current), 0), true);
+
+  // Discarded: the editor is let go, and the project leaves the page.
+  const discarded = editorStep(state, { type: "discard" }, current);
+  assert.equal(holdsEditor(current, discarded, 0), false);
+  assert.deepEqual(guidelineProjects(onBoard, listed, heldAfter(held, MOVING, false)), [ELSEWHERE]);
+
+  // Or saved. While the save is on its way, and after a refusal, the editor stays with the text.
+  state = editorStep(state, { type: "save" }, current);
+  report();
+  assert.deepEqual(shown(), [ELSEWHERE, MOVING]);
+  state = editorStep(state, { type: "refused", message: "The engine didn't answer." }, current);
+  report();
+  assert.deepEqual([shown(), guidelinesEditor(current, state).text], [[ELSEWHERE, MOVING], "My first draft, finished"]);
+  state = editorStep(state, { type: "save" }, current);
+  current = saved(1, "My first draft, finished");
+  state = editorStep(state, { type: "saved", version: 1 }, current);
+  assert.deepEqual(state, EDITOR_IDLE);
+  // Saved, and the list hasn't shown the new version yet: the editor is kept for that moment too.
+  report();
+  assert.deepEqual([shown(), [...held]], [[ELSEWHERE, MOVING], [MOVING]]);
+  // The list shows it: the project is now one that has guidelines, and the hold is let go.
+  listed = [summary(MOVING, 1)];
+  report();
+  assert.deepEqual([shown(), [...held]], [[ELSEWHERE, MOVING], []]);
+
+  // An editor that holds nothing isn't kept: a project with nothing typed leaves with its last task.
+  assert.equal(holdsEditor(null, EDITOR_IDLE, 0), false);
+  assert.equal(holdsEditor(saved(2, "Saved"), EDITOR_IDLE, 2), false);
+  // Telling the list what it already knows gives the same set back, so the page isn't drawn again for it.
+  const one = heldAfter(new Set<string>(), MOVING, true);
+  assert.equal(heldAfter(one, MOVING, true), one);
+  assert.equal(heldAfter(held, MOVING, false), held);
+  assert.deepEqual([...heldAfter(one, ELSEWHERE, true)].sort(), [ELSEWHERE, MOVING]);
+  assert.deepEqual([...heldAfter(one, MOVING, false)], []);
+});
+
+// ---- a page newer than the engine it talks to ----
+
+test("an engine without guidelines answers the list's route as not found, and saves nothing", async () => {
+  // The older engine, as far as this route goes: a server that was given no guidelines store.
+  const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-older-"));
+  const db = openDb(join(dir, "ledger.db"));
+  const port = await freePort();
+  const server = startServer({
+    db,
+    engine: new Engine(db, []),
+    requests: new Requests(),
+    webDir: join(dir, "web"),
+    dataDir: dir,
+    port,
+    integrations: new Integrations(),
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
+  await new Promise((ok) => server.once("listening", ok));
+  const base = `http://127.0.0.1:${port}`;
+  const route = `${base}/api/v1/working-state/guidelines`;
+  try {
+    const list = await fetch(route, wb());
+    assert.equal(list.status, 404);
+    // What the page makes of that answer: the plain line, and no error.
+    const panel = guidelinesPanel(listAfter(LIST_UNREAD, { cause: new ApiReadError(route, list.status) }), [P]);
+    assert.deepEqual(panel, { unavailable: GUIDELINES_UNAVAILABLE, error: null, projects: [] });
+    assert.equal((await fetch(`${route}?${new URLSearchParams({ project: P })}`, wb())).status, 404);
+    const save = await fetch(
+      route,
+      wb({
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({ project: P, text: "x", expectedVersion: 0 }),
+      }),
+    );
+    assert.equal(save.status, 404);
+    assert.equal(countOf(db, "SELECT count(*) AS n FROM work_guidelines"), 0);
+  } finally {
+    await new Promise((ok) => server.close(ok));
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("against an engine from before guidelines the board says so in one plain line; any other failure is still shown as an error", () => {
+  // The page is served from disk, so a rebuilt page can meet an engine started before guidelines existed. That engine
+  // answers the list's route with "not found", which the page's reader throws as an ApiReadError.
+  const PATH = "/api/v1/working-state/guidelines";
+  const summary = (project: string): GuidelinesProjectSummary => ({ project, version: 1, createdAt: 1, length: 3, firstServedAt: null, lastServedAt: null });
+  const onBoard = ["C:\\work\\a"];
+  const COULD_NOT = "Couldn’t load the guidelines. Check the engine connection and try again.";
+
+  // Before the first answer the board shows nothing for guidelines.
+  assert.deepEqual(guidelinesPanel(LIST_UNREAD, onBoard), { unavailable: null, error: null, projects: [] });
+
+  // Not found: one plain line where the editors would be, no error, and no editor for any project of the board.
+  const absent = listAfter(LIST_UNREAD, { cause: new ApiReadError(PATH, 404) });
+  assert.deepEqual(absent, { list: null, problem: "unavailable" });
+  assert.deepEqual(guidelinesPanel(absent, onBoard), {
+    unavailable: "Guidelines aren't available yet: this page is newer than the running Agent Connector. Restart Agent Connector to write guidelines.",
+    error: null,
+    projects: [],
+  });
+  assert.equal(GUIDELINES_UNAVAILABLE, guidelinesPanel(absent, onBoard).unavailable);
+  // The board asks again at every refresh and is answered the same: the very same state, so nothing is drawn again.
+  for (let refresh = 0; refresh < 5; refresh++) assert.equal(listAfter(absent, { cause: new ApiReadError(PATH, 404) }), absent);
+  // Once a current engine answers, the line goes and the editors are there.
+  const ready = listAfter(absent, { answer: { schema: GUIDELINES_SCHEMA, projects: [summary("C:\\work\\z")] } });
+  assert.deepEqual(guidelinesPanel(ready, onBoard), { unavailable: null, error: null, projects: ["C:\\work\\a", "C:\\work\\z"] });
+
+  // A real error is an error: a server failure, a refusal, no connection, an answer that can't be parsed.
+  const failures: unknown[] = [
+    new ApiReadError(PATH, 500),
+    new ApiReadError(PATH, 503),
+    new ApiReadError(PATH, 403),
+    new TypeError("Failed to fetch"),
+    new SyntaxError("Unexpected token '<'"),
+    // Only the read's status says "not found": a message that mentions 404 doesn't.
+    new Error(`${PATH}: 404`),
+    "a thrown string",
+    null,
+    undefined,
+  ];
+  for (const cause of failures) {
+    const failed = listAfter(LIST_UNREAD, { cause });
+    assert.deepEqual(failed, { list: null, problem: "failed" }, String(cause));
+    assert.deepEqual(guidelinesPanel(failed, onBoard), { unavailable: null, error: COULD_NOT, projects: [] }, String(cause));
+    assert.equal(listAfter(failed, { cause }), failed, "a failure that goes on is the same state");
+  }
+  // After a list was read, a failure keeps it: the editors stay, a held draft among them, and the error says the
+  // page may be out of date.
+  const stale = listAfter(ready, { cause: new ApiReadError(PATH, 500) });
+  assert.deepEqual(guidelinesPanel(stale, onBoard, ["C:\\work\\held"]), {
+    unavailable: null,
+    error: "Couldn’t load the guidelines, so what is shown here may be out of date. Check the engine connection and try again.",
+    projects: ["C:\\work\\a", "C:\\work\\held", "C:\\work\\z"],
+  });
+  assert.deepEqual(guidelinesPanel(listAfter(stale, { answer: { schema: GUIDELINES_SCHEMA, projects: [] } }), onBoard), {
+    unavailable: null,
+    error: null,
+    projects: ["C:\\work\\a"],
+  });
+  // An engine without guidelines met after a list was read: the line, and the open editors stay with their text.
+  const downgraded = guidelinesPanel(listAfter(ready, { cause: new ApiReadError(PATH, 404) }), onBoard);
+  assert.deepEqual([downgraded.unavailable, downgraded.error, downgraded.projects], [GUIDELINES_UNAVAILABLE, null, ["C:\\work\\a", "C:\\work\\z"]]);
+  // A problem changing kind is a new state.
+  assert.deepEqual(listAfter(absent, { cause: new ApiReadError(PATH, 500) }), { list: null, problem: "failed" });
+
+  // An answer that isn't a list this page can show is a failure too, and nothing in it reaches the page to throw.
+  const notLists: unknown[] = [
+    null,
+    undefined,
+    "<!doctype html>",
+    5,
+    [],
+    {},
+    { schema: GUIDELINES_SCHEMA },
+    { schema: GUIDELINES_SCHEMA, projects: "none" },
+    { schema: GUIDELINES_SCHEMA, projects: [null] },
+    { schema: GUIDELINES_SCHEMA, projects: [{ project: 5, version: 1 }] },
+    { schema: GUIDELINES_SCHEMA, projects: [{ project: "C:\\work\\a" }] },
+    { schema: "guidelines/2", projects: [] },
+  ];
+  for (const answer of notLists)
+    assert.deepEqual(
+      guidelinesPanel(listAfter(LIST_UNREAD, { answer }), onBoard),
+      { unavailable: null, error: COULD_NOT, projects: [] },
+      JSON.stringify(answer),
+    );
 });

@@ -528,8 +528,8 @@ export function startServer({
               }
               const body = await readBody(req);
               // The exact project id the owner chose on the board: never resolved again, which could pick another project.
+              // The store tells open pages of a save itself, once (its onChange, src/main.ts): no notify() here.
               const result = workGuidelines.save(body?.project, body?.text, body?.expectedVersion);
-              notify();
               return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof GuidelinesError) return json(res, 409, { error: error.message });

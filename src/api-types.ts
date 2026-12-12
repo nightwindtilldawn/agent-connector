@@ -284,7 +284,10 @@ export interface GuidelinesVersionView {
   /** The owner's words, exactly as saved. Empty means "no guidance now". */
   text: string;
   createdAt: number;
-  /** When this version was first and last handed to an agent. Served, not read; nothing is kept per session. */
+  /**
+   * When this version was first and last handed to an agent. Served, not read; nothing is kept per session. The first
+   * time is exact. The last is recorded to the minute: a serving within a minute of the recorded one doesn't move it.
+   */
   firstServedAt: number | null;
   lastServedAt: number | null;
   /**
@@ -312,7 +315,11 @@ export interface GuidelinesView {
   versions: GuidelinesVersionSummary[];
 }
 
-/** A project's current version, without its text: what the board lists for every project that has guidelines. */
+/**
+ * A project's current version, without its text: what the board lists for every project that has guidelines. Here
+ * `unreadable` is judged without loading the text (its schema, its recorded length, and its size against that length);
+ * the exact check is made when the text is read, so the project's own view has the last word.
+ */
 export interface GuidelinesProjectSummary extends GuidelinesVersionSummary {
   project: string;
   firstServedAt: number | null;
