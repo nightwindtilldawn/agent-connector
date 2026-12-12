@@ -43,7 +43,7 @@ import {
   type TaskInput,
   type TaskRecord,
 } from "./api-types.ts";
-import { actionTrust, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
+import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
 
 /** Per-project defaults (docs/working-state-claiming.md, "Configurable defaults"). The owner can change each. */
@@ -75,6 +75,8 @@ export const UNLINKED_RETENTION_MS = 90 * 24 * 60 * 60_000;
 const RATE_WINDOW_MS = 60_000;
 const NOTES_SHOWN = 5;
 const ENDED_SHOWN = 3;
+/** A designated session's later sighting is news for the board once its last recorded one is this old. */
+const SEEN_ANNOUNCED_AFTER_MS = 60_000;
 const ENGINE_ACTOR: Actor = { kind: "engine", component: "working-claims" };
 
 /** A refusal: nothing it names was changed. `code` is the reason recorded with its event. */
@@ -348,25 +350,34 @@ export class WorkClaims {
    * Records each role template in the ledger's catalogue (work_roles, migration 20), where storage holds every
    * designation to its role's row. A recorded role never changes: if a template no longer says what the ledger
    * recorded under its id, this engine doesn't start on that ledger, because a changed role needs a new id. A role
-   * the ledger knows and the registry no longer has stays recorded; nothing new can be designated with it.
+   * the ledger knows and the registry no longer has stays recorded: nothing new can be designated with it, but its
+   * live designations still hold what they grant. So this engine doesn't start either if one of its templates
+   * disagrees with any recorded role about whether an action they both grant is exclusive (storage refuses to record
+   * such a role too).
    */
   private recordRoles() {
-    for (const t of roleTemplates()) {
-      const actions = JSON.stringify(t.actions);
-      const exclusive = t.exclusive ? 1 : 0;
-      const stored = this.row<{ schema: string; label: string; actions: string; exclusive: number }>(
-        "SELECT schema, label, actions, exclusive FROM work_roles WHERE id = ?",
-        t.id,
-      );
-      if (!stored)
-        this.db
-          .prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, ?, ?, ?, ?)")
-          .run(t.id, t.schema, t.label, actions, exclusive);
-      else if (stored.schema !== t.schema || stored.label !== t.label || stored.actions !== actions || stored.exclusive !== exclusive)
+    const templates = roleTemplates();
+    const recorded = this.rows<{ id: string; schema: string; label: string; actions: string; exclusive: number }>("SELECT * FROM work_roles ORDER BY id");
+    const missing = templates.filter((t) => {
+      const stored = recorded.find((r) => r.id === t.id);
+      if (
+        stored &&
+        (stored.schema !== t.schema || stored.label !== t.label || stored.actions !== JSON.stringify(t.actions) || stored.exclusive !== (t.exclusive ? 1 : 0))
+      )
         throw new Error(
           `The ledger records the role "${t.id}" differently from this Agent Connector's template of it. A recorded role never changes: a changed role needs a new id.`,
         );
-    }
+      return !stored;
+    });
+    const conflict = exclusivityConflict([
+      ...recorded.map((r) => ({ id: r.id, actions: JSON.parse(r.actions) as string[], exclusive: r.exclusive === 1 })),
+      ...missing,
+    ]);
+    if (conflict) throw new Error(`${conflict} This Agent Connector's role templates don't fit the roles this ledger records.`);
+    for (const t of missing)
+      this.db
+        .prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, ?, ?, ?, ?)")
+        .run(t.id, t.schema, t.label, JSON.stringify(t.actions), t.exclusive ? 1 : 0);
   }
 
   // ---- the owner's settings ----
@@ -786,9 +797,11 @@ export class WorkClaims {
    * transaction, after settling what is due, as it stands then: the project not Off, the session's access not
    * revoked, the folder that was read placed in that project, the same session not already holding the role. So a
    * setting, a revocation or a project boundary that changes after the listing is read still refuses; a change in the
-   * integration's own listing after it is read is not seen. Designating an exclusive role ends the designation
-   * another session holds, in this transaction. The new row copies the role as the ledger's catalogue records it
-   * (storage refuses any other copy). It belongs to this session only: nothing copies or moves it to another.
+   * integration's own listing after it is read is not seen. An exclusive role's actions have one holder in a
+   * project: designating one ends, in this transaction, every live designation there that grants any of its actions,
+   * whatever role it was made from and whichever session holds it. The new row copies the role as the ledger's
+   * catalogue records it (storage refuses any other copy, and a second live holder of an exclusive action). It
+   * belongs to this session only: nothing copies or moves it to another.
    */
   async designate(project: unknown, session: unknown, role: unknown): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
@@ -817,9 +830,11 @@ export class WorkClaims {
       const replaced: string[] = [];
       if (template.exclusive)
         for (const d of this.rows<DesignationRow>(
-          "SELECT * FROM work_designations WHERE project = ? AND role = ? AND exclusive = 1 AND state = 'live'",
+          `SELECT d.* FROM work_designations d WHERE d.project = ? AND d.state = 'live'
+             AND EXISTS (SELECT 1 FROM json_each(d.actions) held WHERE held.atom IN (SELECT atom FROM json_each(?)))
+           ORDER BY d.created_at, d.id`,
           project,
-          template.id,
+          JSON.stringify(template.actions),
         )) {
           this.endDesignation(d, "replaced", { kind: "owner" }, at);
           replaced.push(d.id);
@@ -1324,8 +1339,9 @@ export class WorkClaims {
     );
     for (const d of mine) {
       this.db.prepare("UPDATE work_designations SET seen_at = ?, seen_trust = ? WHERE id = ? AND state = 'live'").run(at, trust, d.id);
-      // The board says whether the session can act from the trust seen here, so it hears of a first or a changed one.
-      if (d.seen_trust !== trust) this.changed = true;
+      // The board says whether the session can act from the trust seen here, so it hears of a first or a changed one;
+      // and of a sighting well after the last, so its "last seen" isn't stale for long, without a reload per call.
+      if (d.seen_trust !== trust || d.seen_at === null || at - d.seen_at >= SEEN_ANNOUNCED_AFTER_MS) this.changed = true;
     }
     return mine.map((d) => {
       const actions = grantedActions(d);

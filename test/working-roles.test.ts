@@ -19,7 +19,7 @@ import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { type AgentCaller, ClaimError, type ListedSession, type SessionNow, UNLINKED_RETENTION_MS, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
-import { actionTrust, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
+import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
@@ -183,6 +183,21 @@ test("the registries: role templates are role/1 data, an action names the trust 
   roles[0].exclusive = false;
   roleTemplate("leader")?.actions.push("review");
   assert.deepEqual([roleTemplate("leader")?.actions, roleTemplate("leader")?.exclusive], [["offer"], true]);
+});
+
+test("whether an action has one holder is the action's: roles that grant the same action agree on it, in the registry as anywhere", () => {
+  assert.equal(exclusivityConflict(roleTemplates()), null);
+  const role = (id: string, actions: string[], exclusive: boolean) => ({ id, actions, exclusive });
+  assert.equal(exclusivityConflict([]), null);
+  // Any number of roles may grant an action, exclusive or not, as long as they agree.
+  assert.equal(exclusivityConflict([role("a", ["offer"], true), role("b", ["offer"], true), role("c", ["review"], false), role("d", ["review"], false)]), null);
+  assert.equal(exclusivityConflict([role("a", ["offer", "plan"], true), role("b", ["plan"], true), role("c", [], false)]), null);
+  // A second role that grants an exclusive action without the limit, in either order,
+  assert.match(exclusivityConflict([role("a", ["offer"], true), role("b", ["offer"], false)]) ?? "", /"a" and "b" both grant "offer"/);
+  assert.match(exclusivityConflict([role("b", ["offer"], false), role("a", ["offer"], true)]) ?? "", /"b" and "a" both grant "offer"/);
+  // and a role that mixes an exclusive action with one many may hold, whichever flag it carries.
+  for (const exclusive of [true, false])
+    assert.notEqual(exclusivityConflict([role("a", ["offer"], true), role("c", ["review"], false), role("mixed", ["offer", "review"], exclusive)]), null);
 });
 
 test("no source file but the role registry names a role: the engine and the page decide from stored data", () => {
@@ -470,6 +485,60 @@ test("the sessions offered for a role are the ones the engine places in the proj
   } finally {
     s.done();
   }
+  // The list is only an offer. An agent may have no listing at all, or list only its recent sessions, while it can
+  // still say of any one session whether it is eligible: the owner names such a session, and designate decides.
+  const partial = setup();
+  try {
+    partial.claims.setSettings(P, { mode: "ask" });
+    partial.listed.push({ agent: "codex", sessionId: "recent", workspace: "ws-recent", title: "Recent" });
+    partial.placement.set("ws-recent", P);
+    partial.placement.set("ws-solo", P);
+    partial.placement.set("ws-old", P);
+    assert.deepEqual(
+      (await partial.claims.candidates(P)).map((c) => c.session),
+      ["codex:recent"],
+    );
+    // An agent whose source answers for one session and lists none, and a session older than its agent's listing.
+    const solo = await partial.claims.designate(P, "grok:solo", "reviewer");
+    const old = await partial.claims.designate(P, "codex:old", "leader");
+    assert.deepEqual([partial.row(solo.designation).state, partial.row(old.designation).session], ["live", "codex:old"]);
+    assert.deepEqual(
+      (await partial.claims.candidates(P)).map((c) => c.session),
+      ["codex:recent"],
+    );
+    // Named by hand, a session is checked exactly as one from the list: not placed here, placed nowhere, not listed
+    // by its agent, not confirmable now, revoked, or not a session key at all.
+    partial.placement.set("ws-elsewhere", OTHER);
+    partial.placement.set("ws-nowhere", null);
+    partial.listing.set("gone", "gone");
+    partial.listing.set("maybe", "unknown");
+    partial.access.revoke({ kind: "session", agent: "grok", sessionId: "barred" }, null, partial.now());
+    partial.placement.set("ws-barred", P);
+    const before = partial.count("SELECT count(*) AS n FROM work_designations");
+    for (const [session, code] of [
+      ["grok:elsewhere", "placement"],
+      ["grok:nowhere", "placement"],
+      ["grok:never-placed", "placement"],
+      ["grok:gone", "session-ineligible"],
+      ["grok:maybe", "session-unknown"],
+      ["grok:barred", "access-revoked"],
+      ["grok", "invalid"],
+      ["grok:has:colon", "invalid"],
+      ["grok:has space", "invalid"],
+      [":solo", "invalid"],
+    ])
+      assert.equal(codeOf(await refused(partial.claims.designate(P, session, "reviewer"))), code, session);
+    assert.equal(partial.count("SELECT count(*) AS n FROM work_designations"), before);
+    // The keys designate takes and the keys the list offers are the same ones: a listed session it would call
+    // invalid is not offered.
+    partial.listed.push({ agent: "grok", sessionId: "has:colon", workspace: "ws-solo", title: null });
+    assert.deepEqual(
+      (await partial.claims.candidates(P)).map((c) => c.session),
+      ["codex:recent"],
+    );
+  } finally {
+    partial.done();
+  }
   // An engine with no session listing offers none.
   const bare = setup({ sessionsListed: false });
   try {
@@ -585,51 +654,145 @@ test("storage: a designation grants exactly what its recorded role does, so no w
     );
     const first = await s.designate("one", "leader");
     const leader = { role: "leader", label: "Leader", actions: '["offer"]', exclusive: 1 };
-    // A second live leader, written as the role is recorded: the unique index refuses it.
-    assert.throws(() => rawDesignation(s, { id: "x1", session: "claude:two", ...leader }), /UNIQUE constraint failed/);
-    // The same, with the exclusive flag left off so the index would not see it: refused, because the flag is the
-    // role's, not the writer's.
-    for (const exclusive of [0, "0", 0.0, null])
-      assert.throws(
-        () => rawDesignation(s, { id: "x2", session: "claude:two", ...leader, exclusive: exclusive as number }),
-        /recorded role|NOT NULL/,
-        JSON.stringify(exclusive),
-      );
+    type Raw = Parameters<typeof rawDesignation>[1];
+    /**
+     * A write that doesn't copy its role's record is refused where the project has a leader (P) and where it has none
+     * (OTHER): there, no other rule could be what refused it.
+     */
+    const notAsRecorded = (d: Omit<Raw, "id" | "session">, note: string) => {
+      assert.throws(() => rawDesignation(s, { id: "x-other", session: "claude:two", ...d, project: OTHER }), /recorded role|NOT NULL/, note);
+      assert.throws(() => rawDesignation(s, { id: "x-here", session: "claude:two", ...d }), /recorded role|one live holder|NOT NULL/, note);
+    };
+    // A second live leader, written exactly as the role is recorded: refused, because the action has its holder.
+    assert.throws(() => rawDesignation(s, { id: "x1", session: "claude:two", ...leader }), /one live holder/);
+    // The same with the exclusive flag left off: refused, because the flag is the role's, not the writer's.
+    for (const exclusive of [0, "0", 0.0, null]) notAsRecorded({ ...leader, exclusive: exclusive as number }, JSON.stringify(exclusive));
     // With other actions, more or fewer, or the same ones written another way.
     for (const actions of ['["offer","review"]', '["review"]', "[]", '[ "offer" ]', '["offer"] ', '["offer","offer"]'])
-      assert.throws(() => rawDesignation(s, { id: "x3", session: "claude:two", ...leader, actions }), /recorded role/, actions);
+      notAsRecorded({ ...leader, actions }, actions);
     // Under another label or schema, or a role the catalogue doesn't have, in any spelling.
-    assert.throws(() => rawDesignation(s, { id: "x4", session: "claude:two", ...leader, label: "Reviewer" }), /recorded role/);
-    assert.throws(() => rawDesignation(s, { id: "x5", session: "claude:two", ...leader, schema: "role/2" }), /recorded role/);
-    for (const role of ["Leader", "leader ", "captain", ""])
-      assert.throws(() => rawDesignation(s, { id: "x6", session: "claude:two", ...leader, role, exclusive: 0 }), /recorded role/, role);
+    notAsRecorded({ ...leader, label: "Reviewer" }, "label");
+    notAsRecorded({ ...leader, schema: "role/2" }, "schema");
+    for (const role of ["Leader", "leader ", "captain", ""]) notAsRecorded({ ...leader, role, exclusive: 0 }, role);
     // A reviewer can't be written with the leader's action either.
-    assert.throws(
-      () => rawDesignation(s, { id: "x7", session: "claude:two", role: "reviewer", label: "Reviewer", actions: '["offer"]', exclusive: 0 }),
-      /recorded role/,
-    );
-    assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE project = ? AND state = 'live'", P), 1);
+    notAsRecorded({ role: "reviewer", label: "Reviewer", actions: '["offer"]', exclusive: 0 }, "reviewer");
+    assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE state = 'live'"), 1);
     assert.equal(s.row(first).state, "live");
-    // The same session and role twice is refused by its own index.
-    assert.throws(() => rawDesignation(s, { id: "x8", session: "claude:one", ...leader }), /UNIQUE constraint failed/);
-    // The rules read the recorded flag, never a role's name: a role the registry has never heard of is held to
-    // one live holder per project if it is recorded exclusive,
-    rawRole(s, "captain", "Captain", '["offer"]', 1);
-    rawRole(s, "mate", "Mate", '["offer"]', 0);
-    const captain = { role: "captain", label: "Captain", actions: '["offer"]', exclusive: 1 };
-    const mate = { role: "mate", label: "Mate", actions: '["offer"]', exclusive: 0 };
+    // Written as recorded, in the project with no leader, it is accepted: the guard refuses only what differs.
+    rawDesignation(s, { id: "x-ok", session: "claude:two", ...leader, project: OTHER });
+    assert.equal(s.row("x-ok").exclusive, 1);
+    // The same session and role twice: refused by the role's own index.
+    await s.designate("four", "reviewer");
+    assert.throws(
+      () => rawDesignation(s, { id: "x9", session: "claude:four", role: "reviewer", label: "Reviewer", actions: '["review"]', exclusive: 0 }),
+      /UNIQUE constraint failed/,
+    );
+  } finally {
+    s.done();
+  }
+});
+
+/** The sessions that would pass the designated-write check for `action` in `project` now, at the strongest identity. */
+const holdersOf = (s: ReturnType<typeof setup>, action: string, project = P) => {
+  const rows = s.db.prepare("SELECT id, session FROM work_designations WHERE project = ? ORDER BY session").all(project) as Array<{
+    id: string;
+    session: string;
+  }>;
+  const passing = rows.filter(({ id, session }) => {
+    const [agent, sessionId] = [session.slice(0, session.indexOf(":")), session.slice(session.indexOf(":") + 1)];
+    return refusal(() => grantFor(s, s.caller(sessionId, { agent, trust: "verified" }), project, id, action)) === null;
+  });
+  return [...new Set(passing.map((r) => r.session))];
+};
+
+test("an exclusive action has one holder in a project, whatever roles grant it: no other role id, recorded or designated, makes a second session that may offer", async () => {
+  const s = setup();
+  try {
+    s.claims.setSettings(P, { mode: "allow" });
+    s.claims.setSettings(OTHER, { mode: "allow" });
+    const first = await s.designate("one", "leader");
+    assert.deepEqual(holdersOf(s, "offer"), ["claude:one"]);
+    const offers = '["offer"]';
+    // A role under another id that grants the same action without the limit can't be recorded,
+    assert.throws(() => rawRole(s, "mate", "Mate", offers, 0), /agrees on whether it is exclusive/);
+    // nor one that mixes it with an action many may hold, whichever flag it carries,
+    for (const exclusive of [0, 1])
+      assert.throws(() => rawRole(s, "both", "Both", '["offer","review"]', exclusive), /agrees on whether it is exclusive/, String(exclusive));
+    assert.throws(() => rawRole(s, "both", "Both", '["review","offer"]', 0), /agrees on whether it is exclusive/);
+    // nor a second exclusive reviewer while reviewing is open to many.
+    assert.throws(() => rawRole(s, "chief-reviewer", "Chief reviewer", '["review"]', 1), /agrees on whether it is exclusive/);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_roles"), roleTemplates().length);
+    // A role under another id that grants it with the limit can be recorded: a revised template, or one retired since.
+    rawRole(s, "captain", "Captain", offers, 1);
+    rawRole(s, "admiral", "Admiral", '["offer","plan"]', 1);
+    const captain = { role: "captain", label: "Captain", actions: offers, exclusive: 1 };
+    const admiral = { role: "admiral", label: "Admiral", actions: '["offer","plan"]', exclusive: 1 };
+    // But no write gives a second session the action while the leader holds it, under either role,
+    for (const session of ["claude:two", "codex:x", "claude:one"]) {
+      assert.throws(() => rawDesignation(s, { id: "c-x", session, ...captain }), /one live holder/, session);
+      assert.throws(() => rawDesignation(s, { id: "a-x", session, ...admiral }), /one live holder/, session);
+      for (const verb of ["INSERT OR REPLACE", "INSERT OR IGNORE"])
+        assert.throws(
+          () =>
+            s.db
+              .prepare(
+                `${verb} INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
+                 VALUES ('c-y', ?, ?, 'claude', 'captain', 'Captain', 'role/1', '["offer"]', 1, 'live', 0)`,
+              )
+              .run(P, session),
+          /one live holder/,
+          `${verb} ${session}`,
+        );
+    }
+    // nor with the flag spelled another way, or left off.
+    for (const exclusive of ["1", 1.0, 0, "0"])
+      assert.throws(
+        () => rawDesignation(s, { id: "c-z", session: "claude:two", ...captain, exclusive: exclusive as number }),
+        /one live holder|recorded role/,
+        JSON.stringify(exclusive),
+      );
+    assert.deepEqual(holdersOf(s, "offer"), ["claude:one"]);
+    assert.equal(s.row(first).state, "live");
+    // Another project has its own holder, and a role that shares no action is beside the point.
+    rawDesignation(s, { id: "c-other", session: "claude:far", ...captain, project: OTHER });
+    assert.throws(() => rawDesignation(s, { id: "a-other", session: "claude:near", ...admiral, project: OTHER }), /one live holder/);
+    assert.deepEqual([holdersOf(s, "offer"), holdersOf(s, "offer", OTHER)], [["claude:one"], ["claude:far"]]);
+    await s.designate("two", "reviewer");
+    await s.designate("three", "reviewer");
+    assert.deepEqual(holdersOf(s, "review"), ["claude:three", "claude:two"]);
+    // Once the holder's designation has ended, the action is free, for any role that grants it: here an older role
+    // than the registry's holds it,
+    s.claims.removeDesignation(first);
+    assert.deepEqual(holdersOf(s, "offer"), []);
     rawDesignation(s, { id: "c1", session: "claude:two", ...captain });
-    assert.throws(() => rawDesignation(s, { id: "c2", session: "claude:three", ...captain }), /UNIQUE constraint failed/);
-    assert.throws(() => rawDesignation(s, { id: "c2", session: "claude:three", ...captain, exclusive: 0 }), /recorded role/);
-    // and one recorded without the flag is not.
-    rawDesignation(s, { id: "m1", session: "claude:two", ...mate });
-    rawDesignation(s, { id: "m2", session: "claude:three", ...mate });
-    // Another project has its own.
-    rawDesignation(s, { id: "c3", session: "claude:three", ...captain, project: OTHER });
-    // Once the holder's designation has ended, the role is free again.
-    s.db.prepare("UPDATE work_designations SET state = 'ended', reason = 'removed', ended_at = 1 WHERE id = 'c1'").run();
-    rawDesignation(s, { id: "c4", session: "claude:three", ...captain });
-    assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE role = 'captain' AND project = ? AND state = 'live'", P), 1);
+    assert.deepEqual(holdersOf(s, "offer"), ["claude:two"]);
+    assert.throws(() => rawDesignation(s, { id: "a1", session: "claude:three", ...admiral }), /one live holder/);
+    // and designating the leader replaces it, though it was made from another role id. One holder, before and after.
+    s.tick(5);
+    const second = await s.claims.designate(P, "claude:one", "leader");
+    assert.deepEqual(second.replaced, ["c1"]);
+    assert.deepEqual([s.row("c1").state, s.row("c1").reason, s.row("c1").ended_at], ["ended", "replaced", s.now()]);
+    assert.deepEqual(s.events("c1"), ["designation-end/ended/replaced/owner"]);
+    assert.deepEqual(holdersOf(s, "offer"), ["claude:one"]);
+    // The same when the older role's designation is the designated session's own: it is replaced, not kept beside.
+    s.claims.removeDesignation(second.designation);
+    rawDesignation(s, { id: "a2", session: "claude:three", ...admiral });
+    const third = await s.claims.designate(P, "claude:three", "leader");
+    assert.deepEqual(third.replaced, ["a2"]);
+    assert.deepEqual(holdersOf(s, "offer"), ["claude:three"]);
+    // Designating a role that isn't exclusive ends nothing, and the reviewers were never touched.
+    assert.deepEqual((await s.claims.designate(P, "claude:three", "reviewer").then(() => null, asRefusal))?.code, "designated");
+    assert.deepEqual((await s.claims.designate(P, "claude:one", "reviewer")).replaced, []);
+    assert.deepEqual(holdersOf(s, "review"), ["claude:one", "claude:three", "claude:two"]);
+    assert.deepEqual(holdersOf(s, "offer"), ["claude:three"]);
+    // Two leaders asked for at once, and a raw holder written between: still one.
+    const [a, b] = await Promise.all([s.claims.designate(P, "claude:one", "leader"), s.claims.designate(P, "claude:two", "leader")]);
+    assert.deepEqual([a.replaced, b.replaced], [[third.designation], [a.designation]]);
+    assert.deepEqual(holdersOf(s, "offer"), ["claude:two"]);
+    assert.equal(
+      s.count("SELECT count(*) AS n FROM work_designations d, json_each(d.actions) a WHERE d.project = ? AND d.state = 'live' AND a.atom = 'offer'", P),
+      1,
+    );
   } finally {
     s.done();
   }
@@ -648,15 +811,20 @@ test("storage: a recorded role never changes or goes, and its actions are non-em
     assert.throws(() => s.db.prepare("DELETE FROM work_roles").run(), /recorded role is kept/);
     for (const verb of ["INSERT", "INSERT OR REPLACE", "INSERT OR IGNORE", "REPLACE"])
       assert.throws(
-        () => s.db.prepare(`${verb} INTO work_roles(id, schema, label, actions, exclusive) VALUES ('leader', 'role/1', 'Leader', '["offer"]', 0)`).run(),
+        () => s.db.prepare(`${verb} INTO work_roles(id, schema, label, actions, exclusive) VALUES ('leader', 'role/1', 'Leader', '["offer"]', 1)`).run(),
         /recorded role never changes/,
         verb,
       );
+    // The same id with the flag taken off is refused twice over: the role is recorded, and its action is exclusive.
+    assert.throws(
+      () => s.db.prepare(`REPLACE INTO work_roles(id, schema, label, actions, exclusive) VALUES ('leader', 'role/1', 'Leader', '["offer"]', 0)`).run(),
+      /recorded role never changes|agrees on whether it is exclusive/,
+    );
     // What a role grants is a list of non-empty strings; the flag is 0 or 1; the id is a name.
-    for (const actions of ['["offer",7]', '[""]', '["offer",null]', '[["offer"]]', '[{"action":"offer"}]', '"offer"', '{"0":"offer"}', "offer", "7"])
+    for (const actions of ['["plan",7]', '[""]', '["plan",null]', '[["plan"]]', '[{"action":"plan"}]', '"plan"', '{"0":"plan"}', "plan", "7"])
       assert.throws(() => rawRole(s, "odd", "Odd", actions, 0), /non-empty strings|malformed JSON|CHECK constraint failed/, actions);
-    assert.throws(() => rawRole(s, "odd", "Odd", '["offer"]', 2), /CHECK constraint failed/);
-    assert.throws(() => rawRole(s, "", "Odd", '["offer"]', 0), /CHECK constraint failed/);
+    assert.throws(() => rawRole(s, "odd", "Odd", '["plan"]', 2), /CHECK constraint failed/);
+    assert.throws(() => rawRole(s, "", "Odd", '["plan"]', 0), /CHECK constraint failed/);
     assert.equal(JSON.stringify(s.db.prepare("SELECT * FROM work_roles ORDER BY id").all()), before);
     // A role that grants nothing is a role; it is still recorded once.
     rawRole(s, "observer", "Observer", "[]", 0);
@@ -690,7 +858,7 @@ test("the engine records its role templates in the ledger when it starts, and do
           r.exclusive,
         );
       }
-      db.prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES ('retired', 'role/1', 'Retired', '[\"offer\"]', 1)").run();
+      db.prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES ('retired', 'role/1', 'Retired', '[\"retired-action\"]', 1)").run();
       const engine = () => new WorkClaims(db, new WorkingState(db), { access: new AgentAccess(db), projectOf: () => null });
       engine();
       // Starting again on the same ledger records nothing twice, and a role the registry no longer has stays recorded.
@@ -714,6 +882,31 @@ test("the engine records its role templates in the ledger when it starts, and do
     { schema: "role/2" },
   ])
     assert.throws(() => start(changed), /records the role "leader" differently.*needs a new id/, JSON.stringify(changed));
+});
+
+test("the engine doesn't start on a ledger whose recorded roles disagree with its templates about whether an action is exclusive", () => {
+  const start = (id: string, actions: string, exclusive: number) => {
+    const dir = mkdtempSync(join(tmpdir(), "ac-roles-agree-"));
+    const db = openDb(join(dir, "ledger.db"));
+    try {
+      // A role an earlier engine recorded, which this one's registry no longer has.
+      db.prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, 'role/1', 'Earlier', ?, ?)").run(id, actions, exclusive);
+      new WorkClaims(db, new WorkingState(db), { access: new AgentAccess(db), projectOf: () => null });
+      return (db.prepare("SELECT count(*) AS n FROM work_roles").get() as { n: number }).n;
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  // It agrees with the templates, or shares no action with them: the engine starts and records its own beside it.
+  assert.equal(start("earlier-lead", '["offer"]', 1), roleTemplates().length + 1);
+  assert.equal(start("earlier-check", '["review"]', 0), roleTemplates().length + 1);
+  assert.equal(start("planner", '["plan"]', 0), roleTemplates().length + 1);
+  // It grants an action a template grants, with the other answer: its live designations would be a second holder of
+  // an exclusive action, or make an open action exclusive. Nothing is recorded, and the engine doesn't start.
+  assert.throws(() => start("earlier-lead", '["offer"]', 0), /both grant "offer".*agrees on whether it is exclusive.*don't fit the roles this ledger records/);
+  assert.throws(() => start("earlier-check", '["review"]', 1), /both grant "review".*agrees on whether it is exclusive/);
+  assert.throws(() => start("earlier-all", '["plan","offer"]', 0), /both grant "offer"/);
 });
 
 // ---- what ends a designation ----
@@ -1036,6 +1229,16 @@ test("list_tasks records when a designated session was last seen in the project 
     s.claims.view(s.caller("one", { trust: "corroborated" }));
     assert.equal(s.row(mine).seen_trust, "corroborated");
     assert.ok(s.changes() > quiet);
+    // The same trust a minute or more after the last recorded sighting is announced too, so an open board's "last
+    // seen" isn't stale for long; just short of a minute after that one, it isn't.
+    s.tick(60_000);
+    quiet = s.changes();
+    s.claims.view(s.caller("one", { trust: "corroborated" }));
+    assert.deepEqual([s.row(mine).seen_at, s.changes() > quiet], [s.now(), true]);
+    s.tick(59_999);
+    quiet = s.changes();
+    s.claims.view(s.caller("one", { trust: "corroborated" }));
+    assert.deepEqual([s.row(mine).seen_at, s.changes()], [s.now(), quiet]);
     // Seen elsewhere, or by a call that may not act, is not seen here.
     const seen = s.now();
     s.tick(10);

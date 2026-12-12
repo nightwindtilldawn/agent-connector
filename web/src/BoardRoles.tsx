@@ -2,20 +2,31 @@
 // was last seen, and whether it can act yet. A designation is a grant of fixed working-state actions to that one
 // session; it gives no other access and never passes to another session. Everything shown, role names included, is
 // what the engine stored: this page decides nothing, and the engine checks every designation the owner asks for.
-// The sessions offered for a role are the ones the engine itself places in the project now.
+//
+// The picker offers first the sessions the engine itself places in the project now. That list can't be complete (an
+// agent may not list its sessions, or only its recent ones), so the owner can also choose any other session the
+// workbench knows, or enter a session's key: the engine checks whichever is named when it is designated.
 import { useEffect, useState } from "react";
 import type { AgentWriteMode, Board, DesignationCandidate, DesignationView } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
-import { providerName } from "./settingsParts.tsx";
+import { providerName, SESSION_KEY } from "./settingsParts.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
-/** The start of a session's own id, enough to tell two sessions with one title apart. */
-const shortId = (key: string) => key.slice(key.indexOf(":") + 1, key.indexOf(":") + 9);
-
-const sessionName = (key: string, sessions: Map<string, Session>) => {
-  const s = sessions.get(key);
-  return s ? `${s.title || "Untitled session"} · ${providerName(s.agent)}` : "A session not in the list now";
-};
+/**
+ * For each session key shown, the start of its own id: at least 8 characters, and as many as it takes for no two of
+ * the ids shown to look alike. The full key goes in the element's title.
+ */
+function shortIds(keys: Iterable<string>): (key: string) => string {
+  const ids = new Map([...keys].map((key) => [key, key.slice(key.indexOf(":") + 1)]));
+  const distinct = new Set(ids.values()).size;
+  const longest = Math.max(0, ...[...ids.values()].map((id) => id.length));
+  let length = 8;
+  while (length < longest && new Set([...ids.values()].map((id) => id.slice(0, length))).size < distinct) length++;
+  return (key) => {
+    const id = ids.get(key) ?? key.slice(key.indexOf(":") + 1);
+    return id.length > length ? `${id.slice(0, length)}…` : id;
+  };
+}
 
 /** Why a live designation can't be used yet, as far as the engine has seen; null when it can, or nothing needs saying. */
 function cantActNote(d: DesignationView): string | null {
@@ -46,15 +57,17 @@ export function BoardRoles({
   project: string;
   mode: AgentWriteMode;
   board: Board;
-  /** The workbench's session list, only to name the sessions that hold a role. */
+  /** The workbench's session list: names the sessions that hold a role, and is the picker's second group. */
   sessions: Session[];
   changes: EventTarget;
   act: (run: () => Promise<unknown>) => void;
 }) {
   const [open, setOpen] = useState(false);
+  /** The session chosen from the list, or the key entered by hand: one or the other. */
   const [picked, setPicked] = useState("");
+  const [typed, setTyped] = useState("");
   const [role, setRole] = useState("");
-  /** The sessions the engine would let the owner designate here now; null until it has answered. */
+  /** The sessions the engine places in this project now; null until it has answered. */
   const [candidates, setCandidates] = useState<DesignationCandidate[] | null>(null);
   const [failed, setFailed] = useState(false);
   const offering = open && mode !== "off";
@@ -73,17 +86,35 @@ export function BoardRoles({
       },
     );
   }, [changes, project, offering]);
-  // A session picked earlier that the engine no longer offers is not designated: the choice is dropped.
-  const session = offering && candidates?.some((c) => c.session === picked) ? picked : "";
+  const placed = new Set((candidates ?? []).map((c) => c.session));
+  // Every other session the workbench knows that could be named: the engine decides when one is designated. A session
+  // working for another session is left out, because the engine never lets one take part; its key can still be entered.
+  const others = sessions.filter((s) => !placed.has(s.key) && !s.parentKey && SESSION_KEY.test(s.key));
+  const offered = new Set([...placed, ...others.map((s) => s.key)]);
+  // A session picked earlier that is no longer in the list is not designated: the choice is dropped.
+  const stillOffered = offering && offered.has(picked);
   useEffect(() => {
-    if (picked && candidates && !candidates.some((c) => c.session === picked)) setPicked("");
-  }, [picked, candidates]);
+    if (picked && offering && !stillOffered) setPicked("");
+  }, [picked, offering, stillOffered]);
+  const entered = typed.trim();
+  const session = entered ? (SESSION_KEY.test(entered) ? entered : "") : stillOffered ? picked : "";
   const byKey = new Map(sessions.map((s) => [s.key, s]));
   const mine = board.designations.filter((d) => d.project === project);
   const live = mine.filter((d) => d.state === "live");
   const ended = mine.filter((d) => d.state !== "live");
+  const short = shortIds([...offered, ...mine.map((d) => d.session)]);
+  const named = (key: string, title: string | null | undefined, agent: string) => `${title || "Untitled session"} · ${providerName(agent)} · ${short(key)}`;
+  /** A session that holds or held a role, by what the workbench knows of it now. */
+  const holderName = (key: string) => {
+    const s = byKey.get(key);
+    return s ? named(key, s.title, s.agent) : `A session not in the list now · ${short(key)}`;
+  };
   const chosenRole = board.roles.find((r) => r.id === role);
-  const holder = chosenRole?.exclusive ? live.find((d) => d.role === chosenRole.id && d.session !== session) : undefined;
+  // An exclusive role's actions have one holder in a project: giving it ends every live role here that grants one of
+  // them, whichever session holds it. (The same session's same role is refused instead, so it isn't listed.)
+  const replaced = chosenRole?.exclusive
+    ? live.filter((d) => d.actions.some((a) => chosenRole.actions.includes(a.action)) && !(d.session === session && d.role === chosenRole.id))
+    : [];
   return (
     <details className="board-roles" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
@@ -98,7 +129,7 @@ export function BoardRoles({
           const note = cantActNote(d);
           return (
             <li key={d.id}>
-              <strong>{d.label}</strong>: {sessionName(d.session, byKey)} <code>{d.session}</code>
+              <strong>{d.label}</strong>: <span title={d.session}>{holderName(d.session)}</span>
               <span className="muted">
                 {" "}
                 · designated {timeAgo(d.createdAt)}
@@ -124,26 +155,52 @@ export function BoardRoles({
             if (!session || !role) return;
             act(() => api.designate(project, session, role));
             setPicked("");
+            setTyped("");
           }}
         >
           <label>
             Session{" "}
-            <select value={session} onChange={(e) => setPicked(e.target.value)}>
-              <option value="">
-                {failed
-                  ? "Couldn’t load this project’s sessions"
-                  : candidates === null
-                    ? "Loading sessions…"
-                    : candidates.length
-                      ? "Choose a session…"
-                      : "No session in this project now"}
-              </option>
-              {(candidates ?? []).map((c) => (
-                <option key={c.session} value={c.session}>
-                  {`${c.title || "Untitled session"} · ${providerName(c.agent)} · ${shortId(c.session)}`}
-                </option>
-              ))}
+            <select
+              value={entered || !stillOffered ? "" : picked}
+              onChange={(e) => {
+                setPicked(e.target.value);
+                setTyped("");
+              }}
+            >
+              <option value="">Choose a session…</option>
+              <optgroup
+                label={failed ? "In this project now (couldn’t be loaded)" : candidates === null ? "In this project now (loading…)" : "In this project now"}
+              >
+                {(candidates ?? []).map((c) => (
+                  <option key={c.session} value={c.session} title={c.session}>
+                    {named(c.session, c.title, c.agent)}
+                  </option>
+                ))}
+                {candidates?.length === 0 && <option disabled>No session listed here now</option>}
+              </optgroup>
+              {others.length > 0 && (
+                <optgroup label="Other sessions (checked when you give the role)">
+                  {others.map((s) => (
+                    <option key={s.key} value={s.key} title={s.key}>
+                      {named(s.key, s.title, s.agent)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
+          </label>
+          <label>
+            or its key{" "}
+            <input
+              className="ms-input"
+              value={typed}
+              onChange={(e) => {
+                setTyped(e.target.value);
+                setPicked("");
+              }}
+              placeholder="agent:session id"
+              spellCheck={false}
+            />
           </label>
           <label>
             Role{" "}
@@ -159,10 +216,24 @@ export function BoardRoles({
           <button type="submit" className="set-button" disabled={!session || !role}>
             Give role
           </button>
+          {entered && !session && <span className="board-meta">Enter the key as agent:session id, for example claude:0a1b2c3d.</span>}
+          {session && !placed.has(session) && (
+            <span className="board-meta">
+              Agent Connector checks this session when you give the role: its agent must list it now, its access must not be revoked, and it must be in this
+              project. If it isn’t, nothing changes and you’re told why.
+            </span>
+          )}
           {chosenRole && (
             <span className="board-meta muted">
               {chosenRole.summary}
-              {holder && ` This ends the role ${sessionName(holder.session, byKey)} holds now.`}
+              {replaced.length > 0 && " This ends: "}
+              {replaced.map((d, i) => (
+                <span key={d.id} title={d.session}>
+                  {i > 0 && "; "}
+                  {d.label}, held by {holderName(d.session)}
+                </span>
+              ))}
+              {replaced.length > 0 && "."}
             </span>
           )}
         </form>
@@ -173,7 +244,7 @@ export function BoardRoles({
           <ul className="board-reported">
             {ended.map((d) => (
               <li key={d.id}>
-                {d.label}: {sessionName(d.session, byKey)} <code>{d.session}</code>
+                {d.label}: <span title={d.session}>{holderName(d.session)}</span>
                 <span className="muted">
                   {" "}
                   · ended ({(d.reason ?? "").replace("-", " ")}) {timeAgo(d.endedAt)}

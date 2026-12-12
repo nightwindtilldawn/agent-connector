@@ -693,8 +693,9 @@ export const MIGRATIONS: Migration[] = [
       // Storage enforces what no code path may skip (docs/working-state-teams.md §2 and §3): a designation is live
       // when it is made, in a project that isn't Off, for a session whose access isn't revoked, and grants exactly
       // what its role does; its id is never used again, even after it is deleted; what it grants, and to whom, never
-      // changes; ended is final; a session holds a role at most once per project; at most one live designation per
-      // project and role has the exclusive flag; a revocation, or a project's setting becoming Off, ends the live
+      // changes; ended is final; a session holds a role at most once per project; whether an action is exclusive is the
+      // same in every role ever recorded that grants it, and an exclusive action has at most one live holder in a
+      // project, whatever roles grant it; a revocation, or a project's setting becoming Off, ends the live
       // designations it covers inside its own statement, however it is written; a revocation can't be moved onto
       // another subject, nor a project's setting onto another project or deleted from under a live designation; and a
       // designation is never deleted while it is live or a kept task's event refers to it, nor its own events while it
@@ -713,6 +714,13 @@ export const MIGRATIONS: Migration[] = [
         CREATE TRIGGER work_roles_actions BEFORE INSERT ON work_roles
           WHEN EXISTS (SELECT 1 FROM json_each(NEW.actions) WHERE type IS NOT 'text' OR atom IS '')
           BEGIN SELECT RAISE(ABORT, 'A role''s actions are non-empty strings.'); END;
+        -- Exclusivity belongs to the action: no role is recorded that disagrees with a recorded role about an action
+        -- they both grant. So no role can be added to hold, beside its holder or without the limit, an action that
+        -- has one holder in a project, and a role can't mix such an action with one that many may hold.
+        CREATE TRIGGER work_roles_agree BEFORE INSERT ON work_roles
+          WHEN EXISTS (SELECT 1 FROM work_roles r, json_each(r.actions) granted
+            WHERE r.exclusive IS NOT NEW.exclusive AND granted.atom IN (SELECT atom FROM json_each(NEW.actions)))
+          BEGIN SELECT RAISE(ABORT, 'Every role that grants an action agrees on whether it is exclusive.'); END;
         CREATE TRIGGER work_roles_fixed BEFORE UPDATE ON work_roles
           BEGIN SELECT RAISE(ABORT, 'A recorded role never changes: a changed role needs a new id.'); END;
         CREATE TRIGGER work_roles_kept BEFORE DELETE ON work_roles
@@ -751,6 +759,13 @@ export const MIGRATIONS: Migration[] = [
           WHEN NOT EXISTS (SELECT 1 FROM work_roles r WHERE r.id IS NEW.role AND r.schema IS NEW.schema AND r.label IS NEW.label
             AND r.actions IS NEW.actions AND r.exclusive IS NEW.exclusive)
           BEGIN SELECT RAISE(ABORT, 'A designation grants exactly what its recorded role does.'); END;
+        -- One live holder of an exclusive action in a project, whatever role each designation was made from. What the
+        -- new designation grants, and whether that is exclusive, is read from its role's record, which it must copy.
+        CREATE TRIGGER work_designations_one_holder BEFORE INSERT ON work_designations
+          WHEN EXISTS (SELECT 1 FROM work_designations d, json_each(d.actions) held, work_roles r
+            WHERE r.id IS NEW.role AND d.project IS NEW.project AND d.state = 'live' AND (r.exclusive = 1 OR d.exclusive = 1)
+              AND held.atom IN (SELECT atom FROM json_each(r.actions)))
+          BEGIN SELECT RAISE(ABORT, 'An exclusive action has one live holder in a project.'); END;
         CREATE TRIGGER work_designations_project_on BEFORE INSERT ON work_designations
           WHEN coalesce((SELECT mode FROM work_project_settings WHERE project = NEW.project), 'off') = 'off'
           BEGIN SELECT RAISE(ABORT, 'A designation is made only in a project where agents aren''t Off.'); END;

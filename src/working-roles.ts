@@ -46,9 +46,31 @@ const ROLES: readonly RoleTemplate[] = [
   },
 ];
 
+/**
+ * Whether an action has one holder in a project belongs to the action, not to a role's name: every role that grants
+ * an action, in this registry and among those a ledger ever recorded, carries the same exclusive flag as every other
+ * role that grants it. So "one leader" means one session that may offer, whatever its role is called, and a role can't
+ * mix an exclusive action with one that isn't. Returns the first disagreement among `roles`, in words, or null.
+ */
+export function exclusivityConflict(roles: ReadonlyArray<{ id: string; actions: readonly string[]; exclusive: boolean }>): string | null {
+  const first = new Map<string, { id: string; exclusive: boolean }>();
+  for (const role of roles)
+    for (const action of role.actions) {
+      const earlier = first.get(action);
+      if (!earlier) first.set(action, role);
+      else if (earlier.exclusive !== role.exclusive)
+        return `The roles "${earlier.id}" and "${role.id}" both grant "${action}", and only one of them is exclusive. Every role that grants an action agrees on whether it is exclusive.`;
+    }
+  return null;
+}
+
 // A template that names an action the registry doesn't define would grant something no check can ever pass.
 for (const role of ROLES)
   for (const action of role.actions) if (!ACTIONS.some((a) => a.id === action)) throw new Error(`Role ${role.id} grants an unknown action: ${action}.`);
+{
+  const conflict = exclusivityConflict(ROLES);
+  if (conflict) throw new Error(conflict);
+}
 
 const copy = (role: RoleTemplate): RoleTemplate => ({ ...role, actions: [...role.actions] });
 
