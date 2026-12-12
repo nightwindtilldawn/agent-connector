@@ -11,7 +11,7 @@
 
 | From | What M4 and M5 use |
 |---|---|
-| M1 | `useDesignation(caller, project, designationId, action)`: the one check for a designated write, made inside that write's transaction. Storage ends a designation when its session or integration is revoked. `work_events.designation` |
+| M1 | `checkDesignation(caller, project, designationId, action)`: the one check for a designated write, made inside that write's transaction. Storage ends a designation when its session or integration is revoked. `work_events.designation` |
 | M3 | The completion report stored with a proposal (`work_proposals.report`), and its position-based criteria |
 | Increment 2 | `agentWrite` (identity, idempotency, rate, refusal records), `settleDue`, the claim-creation path, the owner's card decisions, `ownerEdited` |
 
@@ -73,7 +73,7 @@ The design: a reservation holds only while the offered session could still claim
 **A leader**, with `assign_task`: `{ designation, task, revision, to }`. Inside one agent write, in this order:
 
 1. the checks every agent write makes (identity, request id, rate);
-2. `useDesignation(caller, project, designation, "offer")`;
+2. `checkDesignation(caller, project, designation, "offer")`;
 3. the project's `offers` setting is `leader`, else refused as `owner-only`;
 4. the task is in the caller's view (else `not-in-view`) and at `revision` (else `stale-revision`). A call naming an earlier revision is refused here, whatever offers exist;
 5. **an open offer of this task to this session under this designation already exists:** the call returns that offer, marked as existing, and stops here. An open offer always names the task's current revision, since any owner edit ends it, so this returns only an offer made against the revision the call names. It comes before the next check, so a repeated call isn't refused as `reserved` by its own earlier offer;
@@ -182,7 +182,7 @@ Everything in a review is what the reviewer says. It is stored and shown as iner
 
 Checked when a review is taken, and again when its verdict is given, inside each transaction:
 
-1. `useDesignation(caller, project, designation, "review")`;
+1. `checkDesignation(caller, project, designation, "review")`;
 2. the caller's session has never held a claim on the task, in any state;
 3. the caller is in no known owning or subordinate relation with any session that has. The session hierarchy answers this from the ledger; if it can't answer now, the call is refused as `separation-unknown`;
 4. where `review_separation` is `integration`: the caller's integration differs from every holder's, compared for equality only.
