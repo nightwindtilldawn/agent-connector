@@ -15,7 +15,7 @@ import { premiumOnlyRefusal, stopManagedGrokChild } from "../src/grok-managed.ts
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations, toolAllowed } from "../src/messaging/integration.ts";
-import { Messenger } from "../src/messaging/messenger.ts";
+import { Messenger, PULL_UNKNOWN_FALLBACK_MS } from "../src/messaging/messenger.ts";
 import { DEFAULT_POLICY } from "../src/messaging/policy.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { planReports } from "../src/plan-reports.ts";
@@ -185,6 +185,61 @@ for (const mode of ["native", "pull", "revoked"] as const) {
       messenger.follow();
     }
     assert.equal(messenger.journal.get(answer.id!)?.state, mode === "native" ? "observed" : mode === "pull" ? "retrieved" : "denied");
+  });
+}
+
+for (const ending of ["closed", "closed and removed"] as const) {
+  test("a reply waiting for a managed turn is refused, and its text cleared, once the session is " + ending, async (t) => {
+    const f = await setup(t);
+    const grok = { ...f.session, kind: "agent-session" as const, trust: "corroborated" as const, evidence: [] };
+    const peer = { ...grok, agent: "peer", sessionId: "peer" };
+    const registry = new Integrations().register({
+      id: peer.agent,
+      tools: ["send_message"],
+      sessions: { eligibility: () => ({ ok: true, session: peer }) },
+      delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "observed" },
+    });
+    const remove = registry.enroll({ ...f.integration, tools: ["send_message", "get_replies"] });
+    const projects = new Projects(f.db);
+    assert.ok(projects.register(f.session.workspace!).ok);
+    const messenger = new Messenger(f.db, registry, { projects, access: new AgentAccess(f.db), policy: () => ({ ...DEFAULT_POLICY, enabled: true }) });
+    assert.ok("id" in (await f.integration.replies!.send(grok.sessionId, "Ask the peer.")));
+    const ask = await messenger.send({
+      from: grok,
+      to: peer,
+      presenter: grok.agent + ":" + grok.sessionId,
+      idempotencyKey: "ask",
+      text: "Request",
+      requireReply: true,
+    });
+    assert.equal((await messenger.approve(ask.id!)).state, "queued");
+    const answer = await messenger.send({
+      from: peer,
+      to: grok,
+      presenter: "peer:peer",
+      idempotencyKey: "answer",
+      text: "correlated answer",
+      replyTo: ask.id!,
+    });
+    assert.equal(answer.state, "retrievable", answer.reason);
+
+    // The session ends with the answer still waiting: the launcher's close, then (for a confirmed stop) its release.
+    await f.close();
+    if (ending === "closed and removed") remove();
+    await messenger.followPulls();
+    if (ending === "closed") {
+      // Still registered (its stop isn't confirmed yet): its turn can't be told, so the answer waits out the
+      // pull design's ten minutes before the same refusal.
+      assert.equal(messenger.journal.get(answer.id!)?.state, "retrievable");
+      await messenger.followPulls(Date.now() + PULL_UNKNOWN_FALLBACK_MS + 1);
+    }
+    const settled = messenger.journal.get(answer.id!)!;
+    assert.equal(settled.state, "denied", settled.reason ?? "");
+    assert.equal(settled.text, null, "nothing of the answer is kept for a session that can't take it");
+    assert.equal(f.prompts.length, 1, "nothing was sent to the closed session");
+    // A later answer to the same request is refused at once, and never waits.
+    const late = await messenger.send({ from: peer, to: grok, presenter: "peer:peer", idempotencyKey: "late", text: "late answer", replyTo: ask.id! });
+    assert.equal(late.state, "denied", late.reason);
   });
 }
 

@@ -42,6 +42,15 @@ The user's Grok configuration was restored from the installer's backup afterward
   its approval (one dispatch, still marked not to reply) and its decline are covered by an automated test in
   `test/messaging-core.test.ts`.
 
+**12 December 2026, on `claude/grok-managed-completion` (not merged).** The "Open a new session" guidance is built
+(§5.4, §7): the installer records when it first wrote its entry, and the workbench shows the guidance under an open
+session that predates it. Verified by automated tests; not yet seen live in a Grok TUI.
+
+**Two-way Grok is a separate integration.** Managed Grok Build (`grok-acp`), a session Agent Connector starts and
+owns over native ACP, is merged (PR #113, #115, #116) and recorded in
+[experiments/grok-acp/README.md](../experiments/grok-acp/README.md). This document stays about the Grok CLI sender.
+Nothing here makes an ordinary Grok CLI session a recipient.
+
 ## 1. Objective and scope
 
 Upgrade **Grok CLI** from a view-only integration (sessions, conversations, usage) to a **sender-capable
@@ -62,8 +71,8 @@ Each surface is qualified on its own; **no session identifier is assumed to be v
 | Surface | What it is | Status in Agent Connector |
 |---|---|---|
 | **Grok CLI** (ordinary TUI sessions) | the `grok` program in a terminal (1.0.98 tested); sessions under `~/.grok/sessions/`, open ones listed in `~/.grok/active_sessions.json` | session discovery and routing-level binding on the integration branch |
-| **ACP-hosted Grok sessions** | sessions run by `grok agent stdio|serve|leader` for an ACP client | not integrated; reported not to appear in the open-session registry (§4) |
-| **Grok Build** | see the note below | not integrated |
+| **ACP-hosted Grok sessions** | sessions run by `grok agent stdio|serve|leader` for an ACP client | one owned by Agent Connector is the separate **Managed Grok Build** integration (`grok-acp`, [its record](../experiments/grok-acp/README.md)); someone else's ACP-hosted session stays not integrated, and doesn't appear in the open-session registry (§4) |
+| **Grok Build** | see the note below | the SDK and remote sessions: not integrated. The pinned Grok Build 2.0.15 program is what Managed Grok Build runs |
 | **Grok Bot** | a separate product with its own cache (`src/agents/grok-bot.ts`) | view-only; its routines and webhooks are a separate future surface |
 
 **Naming conflict to resolve.** Grok's own documentation on this machine calls the `grok` CLI itself "Grok Build"
@@ -230,7 +239,12 @@ Tracked separately, never collapsed into one "connected" flag (a generic model, 
 
 **New configuration needs a new session** (E6). An integration can declare that installed configuration takes
 effect only in sessions opened afterwards; sessions open before installation are shown as such, never closed or
-restarted by Agent Connector. Suggested wording: "Open a new session to use Agent Connector", "Awaiting first
+restarted by Agent Connector. *Built for Grok CLI:* `install` records when it first wrote its entry in each Grok
+config file (`installedAt` in `grok-installation.json`), keeps that time when it installs over the same entry
+(a rewritten one included), and starts a new one for a new URL or after a removal. The integration compares it
+with the registry's `opened_at`, and the workbench shows "Open a new session to use Agent Connector" under a
+session opened earlier. An installation whose time isn't known (made before this, or with the record gone) says
+nothing, and so does an entry taken out of the config by hand while its record remains. Suggested wording: "Open a new session to use Agent Connector", "Awaiting first
 connector call", "Outgoing messaging available", "Incoming messaging unavailable".
 
 ### 5.5 Sender-only messaging (P)
@@ -262,7 +276,7 @@ Section 3 records what was actually verified, including which HTTP host was used
 
 | Criterion | Kind |
 |---|---|
-| Install, then open fresh TUI sessions; sessions open before installation show "Open a new session" — **unmet**: not built; live, such a session only can't reach the tools | L |
+| Install, then open fresh TUI sessions; sessions open before installation show "Open a new session" — built and covered by automated tests (`test/grok-review.test.ts`, `test/grok.test.ts`); the live look in a TUI is still open | A, L |
 | `whoami` through the real connector from two simultaneous TUI sessions: distinct, correct principals, workspaces and grants | L |
 | Concurrent HTTP requests from different sessions stay isolated (no shared current-session state) | A, L |
 | Wrong-session and wrong-relay grants refused; an MCP transport session that switches harness session ids is refused and its grant revoked | A |
@@ -276,11 +290,11 @@ Section 3 records what was actually verified, including which HTTP host was used
 | A `require_reply: true` message from Grok refused for lack of a return channel; no dispatch and the exchange budget unchanged | A, L |
 | Existing Claude Code and Codex integrations, and workbench replies, unchanged | A, L |
 
-**Still open (10 December 2026).** Unmet release criterion: "Open a new session" guidance for sessions opened
-before installation (not built). Live: a Grok send that meets the default first-contact approval with a live
-recipient (automated coverage only); the daemon route and Grok workers (E11); whether Auto-review passes
-`send_message` (E14). The
-PID-reuse rule for view-only presence (G0) is covered by automated tests only.
+**Still open (12 December 2026).** No release criterion is unbuilt. Live checks not yet made, each needing an
+interactive Grok TUI: the "Open a new session" footer seen under a real pre-installation session; a Grok send that
+meets the default first-contact approval with a live recipient (automated coverage only); the daemon route and Grok
+workers (E11); whether Auto-review passes `send_message` (E14). The PID-reuse rule for view-only presence (G0) is
+covered by automated tests only.
 
 ## 8. Dependencies and coordination with Stage 7
 
@@ -314,7 +328,8 @@ capability, not a level.
   recovery.
 - **Push delivery into Grok sessions:** no documented way exists for an open TUI session.
 - **ACP-managed runtime:** sessions Agent Connector owns through `grok agent` (no concurrent writers to a session
-  someone else owns); Stage 9 relevance.
+  someone else owns); Stage 9 relevance. *Since built as its own integration, Managed Grok Build*
+  ([record](../experiments/grok-acp/README.md)); it is how Grok receives, and it isn't part of this adapter.
 - **Grok Build SDK**, **Grok Bot** routines and webhooks: separate surfaces (§2).
 - **An Agent Connector participation skill:** guidance for discovery, sending, replying, inboxes and memory. It may
   guide; it never owns routing, authorization, budgets or verification.
@@ -399,6 +414,9 @@ Keep keys, receipts, session IDs and probe configuration outside the repository.
 
 ## Revision history
 
+- **Revision 9 (2026-12-12, Claude Code).** The "Open a new session" guidance is built (§5.4) and its criterion
+  moved from unmet to covered by automated tests (§7). §2 and §9 point to Managed Grok Build, the separate two-way
+  integration merged on 11 December. The live checks that remain are listed under §7.
 - **Revision 8 (2026-12-10, Claude Code).** Live checks on `4c62e0d`: pre-installation session, native approval
   (Auto-review default, E14), engine-restart rebind, shell route (E11). Grok's `config.toml` rewrite (E15) and the
   installer's record-backed recognition of the unmarked entry. The "Open a new session" criterion is kept and
