@@ -7,7 +7,7 @@ import { ProcessEvidence } from "../src/live.ts";
 import { setupGrokTls } from "./grok-tls-fixture.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installationFile, manageGrok } from "../src/grok-install.ts";
+import { grokInstalledAt, installationFile, manageGrok } from "../src/grok-install.ts";
 import { grokExecutable } from "../src/agents/grok-presence.ts";
 import { grokIntegration } from "../src/messaging/integrations/grok.ts";
 
@@ -231,6 +231,89 @@ test("one data folder installed into several Grok homes: each home's record and 
   assert.equal(run("status", homeA), "not installed");
   assert.equal(existsSync(keyFile), false);
   assert.equal(existsSync(installationFile(dir)), false);
+});
+
+test("the Grok installation record keeps the time an entry was first written", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grok-installed-at-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = join(dir, "home");
+  mkdirSync(home);
+  const file = join(home, "config.toml");
+  const keyFile = join(dir, "grok-mcp-tls-key");
+  await setupGrokTls(t, dir);
+  const run = (action: string, now: number, port = 54025) => manageGrok(action, undefined, home, dir, port, now);
+  const url = (port: number) => `https://127.0.0.1:${port}/mcp/grok`;
+  const record = (entry: object) => writeFileSync(installationFile(dir), JSON.stringify({ schema: "grok-installation/1", installations: [entry] }));
+  assert.equal(grokInstalledAt(home, dir), undefined, "nothing is installed");
+  assert.match(run("install", 1000)!, /open a new Grok session/);
+  assert.equal(grokInstalledAt(home, dir), 1000);
+  // Installing over the same entry keeps its first time: sessions opened since then loaded it.
+  run("install", 2000);
+  assert.equal(grokInstalledAt(home, dir), 1000);
+  // Grok's rewrite drops the markers (E15). The adopted entry is the same installation.
+  writeFileSync(
+    file,
+    `[mcp_servers.agent_connector]\nurl = "${url(54025)}"\nbearer_token_file = '${keyFile}'\n\n[mcp_servers.agent_connector.headers]\nx-mcp-session-id = "{{session_id}}"\n`,
+  );
+  assert.match(run("status", 0)!, /rewrote/);
+  run("install", 3000);
+  assert.equal(grokInstalledAt(home, dir), 1000);
+  // Another URL is a new entry for every session that is open.
+  run("install", 4000, 54026);
+  assert.equal(grokInstalledAt(home, dir), 4000);
+  // Removed and installed again: a new time. So is an entry whose block was taken out of the file by hand.
+  run("remove", 5000, 54026);
+  assert.equal(grokInstalledAt(home, dir), undefined);
+  run("install", 6000, 54026);
+  assert.equal(grokInstalledAt(home, dir), 6000);
+  writeFileSync(file, "");
+  run("install", 7000, 54026);
+  assert.equal(grokInstalledAt(home, dir), 7000);
+  // A record from before this field says nothing, and installing over its entry doesn't invent a time.
+  record({ config: realpathSync.native(file), url: url(54026) });
+  assert.equal(grokInstalledAt(home, dir), undefined);
+  run("install", 8000, 54026);
+  assert.equal(grokInstalledAt(home, dir), undefined);
+  // Another home's installation says nothing about this one.
+  assert.equal(grokInstalledAt(join(dir, "elsewhere"), dir), undefined);
+  // A time that isn't one makes the record unreadable, as any other damage does: nothing is guessed or changed.
+  record({ config: realpathSync.native(file), url: url(54026), installedAt: "yesterday" });
+  assert.equal(grokInstalledAt(home, dir), undefined);
+  assert.throws(() => run("install", 9000, 54026), /Can't read the Grok installation record/);
+});
+
+test("an open Grok session from before the installation is told to open a new one", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grok-lifecycle-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [earlier, later] = ["aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002"];
+  const rows = [
+    { pid: 1, session_id: earlier, cwd: dir, opened_at: new Date(5000).toISOString() },
+    { pid: 2, session_id: later, cwd: dir, opened_at: new Date(7000).toISOString() },
+  ];
+  writeFileSync(join(dir, "active_sessions.json"), JSON.stringify(rows));
+  const footerWith = (installedAt: number | undefined) => {
+    const footer = grokIntegration(
+      () => dir,
+      dir,
+      undefined,
+      () => join(dir, "grok.exe"),
+      () => installedAt,
+    ).workbench!.footer!;
+    return (sessionId: string, state = "idle") => footer({ sessionId, state } as Parameters<typeof footer>[0]);
+  };
+  const installed = footerWith(6000);
+  const old = installed(earlier);
+  assert.equal(old?.kind, "readonly");
+  assert.match(old!.title, /^Open a new session to use Agent Connector/);
+  assert.ok(old?.kind === "readonly" && old.help?.some((part) => typeof part === "object" && part.code === "grok"));
+  assert.equal(installed(later), undefined, "a session opened after the installation loaded the server");
+  assert.equal(installed(earlier, "closed")?.kind, "ended", "an ended session keeps its own footer");
+  assert.equal(installed("aaaaaaaa-0000-4000-8000-000000000009"), undefined, "a session the registry doesn't list");
+  // Not installed, or installed at a time that isn't known: nothing is said about a session's age.
+  assert.equal(footerWith(undefined)(earlier), undefined);
+  // No registry to read: nothing is said, and nothing throws.
+  rmSync(join(dir, "active_sessions.json"));
+  assert.equal(footerWith(6000)(earlier), undefined);
 });
 
 test("bounded slow process checks serve twelve independent Grok sessions and retry temporary discovery failures", async (t) => {
