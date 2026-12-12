@@ -20,7 +20,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - A designation is a stored set of working-state actions for that one session. It grants no access to files,
     memory, messaging, tools or other agents, and claiming, reporting and releasing work the same with or without one.
   - It never passes to another session: not to a new session of the same agent, and not to one that session starts.
-  - A project has at most one leader. Designating another ends the first in the same step.
+  - A project has at most one leader. Designating another ends the first in the same step. The rule is about the
+    authority, not the name: whatever a role is called, a project has one holder of an action a role holds
+    exclusively.
   - Ended is final. Removing it, revoking the session's or its integration's access, or setting the project to Off
     ends it, and restoring access or turning the project back on revives nothing: the owner designates again.
   - Each action needs a level of identity trust, not a named agent: offering needs an identity the engine confirmed
@@ -28,12 +30,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - `list_tasks` shows a session its own designations in its current project, each with its id and whether its
     actions are usable now, and records when the session last listed its tasks.
   - The session picker offers the sessions the engine itself places in the project now, so a session in a linked
-    worktree is offered and one in a nested project is not.
+    worktree is offered and one in a nested project is not. The owner can also pick any other session the
+    workbench knows, or type a session key: Agent Connector checks the session when the role is given, and nothing
+    changes if the check fails.
   - Roles and actions are registries (`src/working-roles.ts`). Each role is recorded once in storage and can't be
     redefined: a changed role needs a new id, and the engine won't start on a mismatch. Storage refuses, whatever
-    code runs: a designation that grants anything but what its recorded role does, a second live leader, a changed
-    or revived designation, and a reused id, even after the designation is deleted. A revocation, or a project
-    becoming Off, ends the designations it covers inside its own statement, however it is written (migration 20).
+    code runs: a designation that grants anything but what its recorded role does, a second live holder of an
+    exclusive action under any role, a changed or revived designation, and a reused id, even after the designation
+    is deleted. A revocation, or a project becoming Off, ends the designations it covers inside its own statement,
+    however it is written (migration 20).
 
 - **R1 measurement components, not yet run.** The pure parts of the R1 runner, in `experiments/delivery-experiment/`:
   - the delivery-outcome classifier, which classifies a receiver from content-free delivery records alone;
