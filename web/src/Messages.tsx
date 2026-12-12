@@ -24,7 +24,7 @@ const labels: Record<MessageState, string> = {
 const evidence: Record<MessageState, string> = {
   held: "Waiting for first-contact approval.",
   accepted: "Accepted for handoff. No receipt yet.",
-  retrievable: "A reply waiting for the requesting session to pick it up with get_replies while its turn runs. It goes as a message once the turn is over.",
+  retrievable: "Waiting for the requesting session. Pull replies can be picked up during its turn. Pending replies go to the session when its turn ends.",
   retrieved: "Handed to the requesting session by get_replies. It isn't also delivered as a message.",
   queued: "Queued for the recipient. Runtime confirmation is pending.",
   observed: "The recipient runtime recorded this message.",

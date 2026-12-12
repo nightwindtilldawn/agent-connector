@@ -88,8 +88,16 @@ function Permission({ request, busy, send }: Props) {
           )}
           <span className="spacer" />
           {request.alwaysRule && (
-            <button disabled={busy} onClick={() => send({ kind: "always" })} title={`Adds the rule ${request.alwaysRule}`}>
-              Always allow <code>{request.alwaysRule}</code>
+            <button
+              disabled={busy}
+              onClick={() => send({ kind: "always" })}
+              title={
+                request.sessionRead
+                  ? "Desktop only. Covers later requests from any sender in this session. Expires on close."
+                  : `Adds the rule ${request.alwaysRule}`
+              }
+            >
+              {request.sessionRead ? "Allow" : "Always allow"} <code>{request.alwaysRule}</code>
             </button>
           )}
           <button disabled={busy} className="primary" onClick={() => send({ kind: "allow" })}>

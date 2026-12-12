@@ -8,7 +8,9 @@ import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
 import { openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
-import { startManagedGrok } from "./grok-managed.ts";
+import { GROK_LAUNCH, grokLaunchExecutable, startManagedGrok } from "./grok-managed.ts";
+import { LimitStore } from "./session-limits.ts";
+import { SessionLauncher } from "./session-launcher.ts";
 import { drainEngineTasks, installEngineShutdown } from "./engine-shutdown.ts";
 import { startServer } from "./server.ts";
 import { runningEngine } from "./server-file.ts";
@@ -164,7 +166,25 @@ const quotas = new Quotas(
 // The port first: an engine that can't have it (one is already running) stops
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
+// Sessions the owner can open from Settings: a launcher per integration that has one, the page asks for the list.
+const grokLauncher = new SessionLauncher(
+  GROK_LAUNCH,
+  (workspace, limits) =>
+    startManagedGrok({
+      limits,
+      workspace,
+      executable: grokLaunchExecutable(),
+      dataDir: config.dataDir,
+      db,
+      integrations,
+      requests,
+      changed: () => engine.emit("change"),
+    }),
+  new LimitStore(join(config.dataDir, "session-limits.json")),
+);
+const launchers = process.platform === "win32" ? [grokLauncher] : [];
 const server = startServer({
+  launchers,
   boundServer: endpoint,
   externalShutdown: true,
   startClaudeReads: deployment ? () => (reads = createWorkbenchClaudeReads({ db, dataDir: config.dataDir, tools, access, deployment })) : undefined,
@@ -190,25 +210,17 @@ process.once("exit", () => directoryLock.close());
 // its agent asks in its own window. The exit handler then removes server.json,
 // only while it's still this process's. Run on its own (npm start), there is
 // no channel and none of this happens.
+// Opened at start as well, when the environment names a workspace and an executable (qualification runs).
 const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
-const grokExecutable = process.env.AGENT_CONNECTOR_GROK_ACP_EXE;
-const managedGrok =
-  grokWorkspace && grokExecutable
-    ? startManagedGrok({
-        workspace: grokWorkspace,
-        executable: grokExecutable,
-        dataDir: config.dataDir,
-        db,
-        integrations,
-        requests,
-        changed: () => engine.emit("change"),
-      })
-    : undefined;
-void managedGrok?.ready.catch((error) => console.error("[managed Grok]", error.message));
+if (launchers.length && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
+  void grokLauncher.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
+}
 installEngineShutdown(server, () =>
   drainEngineTasks(
     () => reads?.shutdown(),
-    () => managedGrok?.stop(),
+    async () => {
+      await Promise.all(launchers.map((launcher) => launcher.close()));
+    },
   ),
 );
 console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);

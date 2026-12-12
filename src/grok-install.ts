@@ -86,6 +86,12 @@ export const installationFile = (dir: string) => join(dir, "grok-installation.js
 export interface Installation {
   config: string;
   url: string;
+  /**
+   * When install first wrote this entry into that file (ms). Grok loads its MCP servers when a session starts (E6),
+   * so a session opened earlier never loaded this one. Absent when that time isn't known (an entry from before this
+   * field, or one adopted without it): then nothing is said about a session's age.
+   */
+  installedAt?: number;
 }
 /**
  * The canonical identity of a config file. For a file (or folders) that doesn't exist now, its nearest existing
@@ -114,10 +120,28 @@ function readInstallations(dir: string): { installations: Installation[] } | { u
   }
   try {
     const v = JSON.parse(text);
-    const valid = (i: unknown) => !!i && typeof (i as Installation).config === "string" && typeof (i as Installation).url === "string";
+    const valid = (i: unknown) =>
+      !!i &&
+      typeof (i as Installation).config === "string" &&
+      typeof (i as Installation).url === "string" &&
+      ((i as Installation).installedAt === undefined || Number.isSafeInteger((i as Installation).installedAt));
     if (v?.schema === "grok-installation/1" && Array.isArray(v.installations) && v.installations.every(valid)) return { installations: v.installations };
   } catch {}
   return { unreadable: "it isn't a grok-installation/1 record" };
+}
+/**
+ * When this data folder's entry was first written into that Grok home's config, for telling which open sessions
+ * predate it. Undefined when there is no installation there, its time isn't known, or the record can't be read.
+ */
+export function grokInstalledAt(home = config.grokHome, dir = config.dataDir): number | undefined {
+  try {
+    const read = readInstallations(dir);
+    if ("unreadable" in read || !read.installations.length) return undefined;
+    const here = fileIdentity(join(home, "config.toml"));
+    return read.installations.find((i) => i.config === here)?.installedAt;
+  } catch {
+    return undefined;
+  }
 }
 function writeInstallations(dir: string, installations: Installation[]) {
   const target = installationFile(dir);
@@ -127,7 +151,7 @@ function writeInstallations(dir: string, installations: Installation[]) {
   renameSync(tmp, target);
 }
 
-export function manageGrok(action: string, _legacyId?: string, home = config.grokHome, dir = config.dataDir, port = config.relayPort) {
+export function manageGrok(action: string, _legacyId?: string, home = config.grokHome, dir = config.dataDir, port = config.relayPort, now = Date.now()) {
   const key = grokKeyFile(dir),
     file = join(home, "config.toml");
   if (action !== "status") mkdirSync(dir, { recursive: true });
@@ -186,6 +210,8 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
     const rewritten = owned ? withoutRewrittenEntry(current, parsed, parseConfig) : null;
     const base = rewritten ?? (pos < 0 ? current : current.slice(0, pos) + current.slice(stop + end.length).replace(/^\r?\n/, ""));
     const installed = pos >= 0 || rewritten !== null;
+    // The URL of the entry that was in the file before this run, when it is ours.
+    let installedUrl = owned ? shapedUrl : null;
     const unprovenHelp = `${file} has an [mcp_servers.agent_connector] entry without the installer's markers, and this data folder has no record of installing it. Remove that entry (and its headers table) by hand, then run install.`;
     const unmanaged = parseConfig(base);
     let legacy = false;
@@ -202,6 +228,7 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
       )
         throw Error("Unrecognized managed Grok configuration");
       if (!legacy && !entry.url.startsWith("https://")) throw Error("Unsafe Grok credential URL");
+      installedUrl = entry.url;
       const expected = block.replace(JSON.stringify(key), JSON.stringify(legacy ? oldKey : key)).replace(`https://127.0.0.1:${port}/mcp/grok`, entry.url);
       if (current.slice(pos, stop + end.length).replace(/\r\n/g, "\n") !== expected) throw Error("Edited managed Grok configuration");
       const rebuilt = parseConfig(base + "\n" + expected);
@@ -277,7 +304,15 @@ export function manageGrok(action: string, _legacyId?: string, home = config.gro
     // What lets a later run recognize this entry if Grok rewrites the file without the markers.
     if (action === "install") {
       const identity = fileIdentity(file);
-      writeInstallations(dir, [...elsewhere.filter((i) => i.config !== identity), { config: identity, url: `https://127.0.0.1:${port}/mcp/grok` }]);
+      const url = `https://127.0.0.1:${port}/mcp/grok`;
+      // Installing over the same entry keeps its first time (unknown stays unknown: open sessions may have loaded
+      // it). A new entry, or a new URL, starts now: no session open before this has it.
+      const installedAt = installedUrl === url ? recorded.find((i) => (i.config === identity || i.config === here) && i.url === url)?.installedAt : now;
+      writeInstallations(dir, [
+        ...elsewhere.filter((i) => i.config !== identity),
+        { config: identity, url, ...(installedAt !== undefined && { installedAt }) },
+      ]);
+      return "Installed. Grok loads tool servers when a session starts: open a new Grok session to use Agent Connector. Sessions already open stay view-only.";
     }
   } finally {
     homeLock?.close();

@@ -35,8 +35,17 @@ versioned events and the audit log.
 
 The milestone table records the implementation and release history. [Stage 7 milestones](stage-7-design.md#11-milestones)
 
-**Grok CLI as a sender:** the identity foundation shipped in v0.5.0. One-way sending passed the three live sender checks on the development branch.
+**Grok CLI as a sender:** the identity foundation shipped in v0.5.0. One-way sending is merged and unreleased (PR #95
+to #98, 10 December): it passed the three live sender checks, and a session opened before the installation is now told
+to open a new one. Still open: a live first contact with a real recipient, the daemon route and Grok workers.
 [grok-cli-integration.md](grok-cli-integration.md). Sender qualification is separate from the released Stage 7 scope.
+
+**Managed Grok Build, two-way:** a Grok session the engine starts and owns over native ACP, so Grok can receive and
+answer as well as send. Merged and unreleased (PR #113, #115, #116, 11 December), opt-in and Windows only. On the
+branch `claude/grok-managed-completion`, not merged: opening, reusing and closing it from Settings, replies that wait
+for a busy turn (from PR #118), configurable review limits, session file grants and a non-pausing deadline.
+The pinned client passed a scripted loopback round trip. Hosted acceptance still needs verifiable spending
+controls. The billing guard was tested separately. Independent review and owner approval remain open. [Managed Grok Build](../experiments/grok-acp/README.md)
 
 ## Stage 8: shared memory and Dreaming
 

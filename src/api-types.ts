@@ -79,6 +79,28 @@ export interface KnowledgeRevision {
   observedAt: number;
 }
 
+/** A kind of session the engine can start and own for the owner (src/session-launcher.ts). */
+/** How far one prompt to a launched session may run (src/session-limits.ts). Times in milliseconds. */
+export interface SessionLimits {
+  modelTurns: number;
+  turnMs: number;
+  approvalMs: number;
+  windowMs: number;
+}
+
+export interface LauncherInfo {
+  /** The integration whose session this starts; the page takes the agent's mark from it. */
+  id: string;
+  name: string;
+  /** What the owner should know before opening one. */
+  help: string;
+}
+
+export interface LauncherView extends LauncherInfo {
+  limits?: { values: SessionLimits; defaults: SessionLimits; bounds: { [K in keyof SessionLimits]: readonly [number, number] }; editable: boolean };
+  session: { workspace: string; key: string | null; state: "starting" | "open" | "closed" } | null;
+}
+
 export type ReplyFooter =
   | { kind: "composer"; queuesWhileWorking?: boolean; takenNote?: string }
   | { kind: "ended"; title: string; resumeCli: string }
@@ -158,6 +180,7 @@ export interface RequestView {
   plan?: string;
   /** The rule "Always allow" would add, as Claude Code writes it, e.g. Bash(npm test:*). */
   alwaysRule?: string;
+  sessionRead?: boolean;
   /** Codex: the turn, and the tool call when the hook names it, for noticing an answer given in Codex. */
   turnId?: string;
   callId?: string;

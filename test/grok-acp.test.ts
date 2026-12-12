@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
+import { linkSync, renameSync, unlinkSync, realpathSync, mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -11,18 +11,25 @@ import { Requests } from "../src/requests.ts";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { drainEngineTasks } from "../src/engine-shutdown.ts";
-import { premiumOnlyRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
+import { managedBilling, premiumOnlyRefusal, stopManagedGrokChild } from "../src/grok-managed.ts";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations, toolAllowed } from "../src/messaging/integration.ts";
-import { Messenger } from "../src/messaging/messenger.ts";
+import { Messenger, PULL_UNKNOWN_FALLBACK_MS } from "../src/messaging/messenger.ts";
 import { DEFAULT_POLICY } from "../src/messaging/policy.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { planReports } from "../src/plan-reports.ts";
 
 const REMOTE = "vendor-session";
 
-async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promise<PremiumCheck>) {
+async function setup(
+  t: TestContext,
+  timeout?: number,
+  beforeTurn?: () => Promise<PremiumCheck>,
+  ownerDecisionMs?: number,
+  windowMs?: number,
+  modelTurns?: number,
+) {
   const workspace = mkdtempSync(join(tmpdir(), "acp-test-"));
   const db = openDb(":memory:");
   t.after(() => {
@@ -52,7 +59,18 @@ async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promis
     }
   });
   const requests = new Requests();
-  const { integration, close } = await managedGrokSession({ input, output, workspace, db, requests, beforeTurn, turnTimeoutMs: timeout });
+  const { integration, close } = await managedGrokSession({
+    input,
+    output,
+    workspace,
+    db,
+    requests,
+    beforeTurn,
+    turnTimeoutMs: timeout,
+    ownerDecisionMs,
+    windowMs,
+    modelTurns,
+  });
   t.after(close);
   const [session] = await integration.sessions!.list!();
   assert.notEqual(session.sessionId, REMOTE);
@@ -132,6 +150,171 @@ test("managed ACP uses Messenger first-contact, owner hierarchy and delivery rec
   assert.equal(messenger.journal.get(held.id!)!.state, "observed");
   assert.equal(f.integration.delivery!.availability(to.sessionId).ok, true);
 });
+
+for (const mode of ["native", "pull", "revoked", "fallback race", "recovered", "still blocked", "usage blocked"] as const) {
+  test("Grok initiates a reply-required exchange from an active Workbench turn: " + mode, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    let refusal: string | undefined;
+    let checking: Promise<void> | undefined;
+    const f = await setup(t, 600_000, async () => {
+      await checking;
+      return refusal;
+    });
+    const workspace = f.session.workspace!;
+    const grok = { ...f.session, kind: "agent-session" as const, trust: "corroborated" as const, evidence: [] };
+    const peer = { ...grok, agent: "peer", sessionId: "peer" };
+    let duringGather: (() => void) | undefined;
+    const registry = new Integrations().register({ ...f.integration, tools: ["send_message", "get_replies"] }).register({
+      id: peer.agent,
+      tools: ["send_message"],
+      sessions: {
+        eligibility: () => {
+          duringGather?.();
+          return { ok: true, session: peer };
+        },
+      },
+      delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "observed" },
+    });
+    const projects = new Projects(f.db);
+    assert.ok(projects.register(workspace).ok);
+    let enabled = true;
+    const messenger = new Messenger(f.db, registry, { projects, access: new AgentAccess(f.db), policy: () => ({ ...DEFAULT_POLICY, enabled }) });
+    const ownerTurn = await f.integration.replies!.send(grok.sessionId, "Ask the peer.");
+    assert.ok("id" in ownerTurn);
+    t.mock.timers.tick(61_000);
+    assert.equal(f.integration.delivery!.deferReply!(grok.sessionId), true);
+    const ask = await messenger.send({
+      from: grok,
+      to: peer,
+      presenter: grok.agent + ":" + grok.sessionId,
+      idempotencyKey: "ask",
+      text: "Request",
+      requireReply: true,
+      replyDelivery: mode === "pull" ? "pull" : undefined,
+    });
+    assert.equal(ask.state, "held", ask.reason);
+    assert.equal((await messenger.approve(ask.id!)).state, "queued");
+    const send = (id: string, replyTo?: string) => messenger.send({ from: peer, to: grok, presenter: "peer:peer", idempotencyKey: id, text: id, replyTo });
+    assert.equal((await send("unrelated")).state, "denied");
+    t.mock.timers.tick(61_000);
+    const answer = await send("correlated answer", ask.id!);
+    assert.equal(answer.state, "retrievable", answer.reason);
+    assert.equal((await send("correlated answer", ask.id!)).id, answer.id);
+    await messenger.followPulls();
+    assert.equal(f.prompts.length, 1);
+    const pulled = await messenger.getReplies({ caller: grok, messageId: ask.id });
+    if (mode === "pull") assert.match(pulled.replies[0]?.text ?? "", /correlated answer/);
+    else assert.equal(pulled.replies[0]?.text, undefined);
+    if (mode === "revoked") enabled = false;
+    f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
+    await setImmediate();
+    const previousRefusal = mode === "recovered" || mode === "still blocked";
+    if (previousRefusal) {
+      refusal = PREPAID_REASON;
+      assert.deepEqual(await f.integration.replies!.send(grok.sessionId, "Offline preflight"), { error: PREPAID_REASON });
+      t.mock.timers.tick(61_000);
+      if (mode === "recovered") refusal = undefined;
+    }
+    if (mode === "fallback race" || previousRefusal) {
+      // A new prompt starts during Messenger.gather, after turnOf saw idle.
+      // Its usage check is still pending when fallBack tries to claim the reply.
+      const gate = Promise.withResolvers<void>();
+      checking = gate.promise;
+      let next: ReturnType<NonNullable<typeof f.integration.replies>["send"]> | undefined;
+      duringGather = () => {
+        duringGather = undefined;
+        next = f.integration.replies!.send(grok.sessionId, "Intervening prompt");
+      };
+      await messenger.followPulls();
+      assert.ok(next);
+      const waiting = messenger.journal.get(answer.id!);
+      assert.equal(waiting?.state, "retrievable");
+      assert.equal(waiting?.text, "correlated answer");
+      gate.resolve();
+      if (mode === "still blocked") {
+        assert.deepEqual(await next, { error: PREPAID_REASON });
+        assert.equal(f.integration.delivery!.deferReply!(grok.sessionId), false);
+      } else {
+        assert.ok("id" in (await next));
+        f.send({ id: f.prompts[1].id, result: { stopReason: "end_turn" } });
+      }
+      await setImmediate();
+    }
+    if (mode === "usage blocked") refusal = PREPAID_REASON;
+    await messenger.followPulls();
+    await messenger.followPulls();
+    const intervened = mode === "fallback race" || mode === "recovered";
+    const native = mode === "native" || intervened;
+    assert.equal(f.prompts.length, intervened ? 3 : native ? 2 : 1);
+    if (native) {
+      const last = f.prompts.at(-1)!;
+      assert.match(last.params.prompt[0].text, /correlated answer/);
+      f.send({ id: last.id, result: { stopReason: "end_turn" } });
+      await setImmediate();
+      messenger.follow();
+    }
+    const outcome = messenger.journal.get(answer.id!)!;
+    if (mode === "usage blocked" || mode === "still blocked") {
+      assert.ok(["denied", "failed"].includes(outcome.state), outcome.state);
+      assert.match(outcome.reason ?? "", /additional spending/);
+    } else assert.equal(outcome.state, native ? "observed" : mode === "pull" ? "retrieved" : "denied");
+  });
+}
+
+for (const ending of ["closed", "closed and removed"] as const) {
+  test("a reply waiting for a managed turn is refused, and its text cleared, once the session is " + ending, async (t) => {
+    const f = await setup(t);
+    const grok = { ...f.session, kind: "agent-session" as const, trust: "corroborated" as const, evidence: [] };
+    const peer = { ...grok, agent: "peer", sessionId: "peer" };
+    const registry = new Integrations().register({
+      id: peer.agent,
+      tools: ["send_message"],
+      sessions: { eligibility: () => ({ ok: true, session: peer }) },
+      delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "observed" },
+    });
+    const remove = registry.enroll({ ...f.integration, tools: ["send_message", "get_replies"] });
+    const projects = new Projects(f.db);
+    assert.ok(projects.register(f.session.workspace!).ok);
+    const messenger = new Messenger(f.db, registry, { projects, access: new AgentAccess(f.db), policy: () => ({ ...DEFAULT_POLICY, enabled: true }) });
+    assert.ok("id" in (await f.integration.replies!.send(grok.sessionId, "Ask the peer.")));
+    const ask = await messenger.send({
+      from: grok,
+      to: peer,
+      presenter: grok.agent + ":" + grok.sessionId,
+      idempotencyKey: "ask",
+      text: "Request",
+      requireReply: true,
+    });
+    assert.equal((await messenger.approve(ask.id!)).state, "queued");
+    const answer = await messenger.send({
+      from: peer,
+      to: grok,
+      presenter: "peer:peer",
+      idempotencyKey: "answer",
+      text: "correlated answer",
+      replyTo: ask.id!,
+    });
+    assert.equal(answer.state, "retrievable", answer.reason);
+
+    // The session ends with the answer still waiting: the launcher's close, then (for a confirmed stop) its release.
+    await f.close();
+    if (ending === "closed and removed") remove();
+    await messenger.followPulls();
+    if (ending === "closed") {
+      // Still registered (its stop isn't confirmed yet): its turn can't be told, so the answer waits out the
+      // pull design's ten minutes before the same refusal.
+      assert.equal(messenger.journal.get(answer.id!)?.state, "retrievable");
+      await messenger.followPulls(Date.now() + PULL_UNKNOWN_FALLBACK_MS + 1);
+    }
+    const settled = messenger.journal.get(answer.id!)!;
+    assert.equal(settled.state, "denied", settled.reason ?? "");
+    assert.equal(settled.text, null, "nothing of the answer is kept for a session that can't take it");
+    assert.equal(f.prompts.length, 1, "nothing was sent to the closed session");
+    // A later answer to the same request is refused at once, and never waits.
+    const late = await messenger.send({ from: peer, to: grok, presenter: "peer:peer", idempotencyKey: "late", text: "late answer", replyTo: ask.id! });
+    assert.equal(late.state, "denied", late.reason);
+  });
+}
 
 test("managed ACP scopes plans to its turn and declines native host permissions", async (t) => {
   const f = await setup(t);
@@ -246,6 +429,43 @@ test("workbench messages, transcript, one-time approvals and stop belong to the 
   assert.equal(f.requests.list().length, 0);
   assert.equal(agent.interrupt!.status(id, stop.id)?.state, "stopped");
   assert.equal(agent.workbench!.list!(1, id)[0].state, "idle");
+});
+
+test("the turn's time limit stops while an approval card waits for the owner, and an unanswered card is declined", async (t) => {
+  const permit = (f: Awaited<ReturnType<typeof setup>>, n: number) =>
+    f.send({
+      id: n,
+      method: "session/request_permission",
+      params: { sessionId: REMOTE, toolCall: { title: "generated", rawInput: { sample: true } }, options: [{ kind: "allow_once", optionId: "once" }] },
+    });
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+  // The owner takes longer than the whole turn limit: the session is still there, and the answer reaches the agent.
+  const f = await setup(t, 80, undefined, 60_000);
+  const id = f.session.sessionId;
+  await f.integration.delivery!.dispatch(id, { id: "one", text: "hello" }, { mayWake: false });
+  permit(f, 501);
+  await pause(250);
+  assert.equal((await f.integration.sessions!.eligibility(id)).ok, true, "the session outlives the turn limit while the owner decides");
+  assert.equal(f.integration.workbench!.list!(1, id)[0].state, "waiting");
+  assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "allow" }), undefined);
+  assert.deepEqual(f.hostAnswers.at(-1), { jsonrpc: "2.0", id: 501, result: { outcome: { outcome: "selected", optionId: "once" } } });
+  // The rest of the limit runs again once the answer is in: an agent that never finishes still ends the session.
+  await t.waitFor(async () => assert.equal((await f.integration.sessions!.eligibility(id)).ok, false));
+
+  // Nobody answers: the card is withdrawn, the agent is told it was declined, and the turn goes on to its end.
+  const g = await setup(t, 5000, undefined, 60);
+  const other = g.session.sessionId;
+  await g.integration.delivery!.dispatch(other, { id: "two", text: "hello" }, { mayWake: false });
+  permit(g, 502);
+  assert.equal(g.requests.list().length, 1);
+  await t.waitFor(() => assert.equal(g.requests.list().length, 0));
+  assert.deepEqual(g.hostAnswers.at(-1), { jsonrpc: "2.0", id: 502, result: { outcome: { outcome: "cancelled" } } });
+  assert.equal(g.integration.workbench!.list!(1, other)[0].state, "running");
+  g.send({ id: g.prompts[0].id, result: { stopReason: "end_turn" } });
+  await setImmediate();
+  assert.equal(g.integration.delivery!.observe(other, { id: "two", receipt: "two", sentAt: Date.now() }), "observed");
+  assert.equal(g.integration.delivery!.availability(other).ok, true);
 });
 
 test("Premium-only turns require an available weekly pool and an explicit block on additional usage", async (t) => {
@@ -363,6 +583,7 @@ test("a supervised prepaid confirmation releases only one matching governed Code
   assert.equal(f.prompts.length, 0);
   const queued = await messenger.approve(held.id!);
   assert.equal(queued.state, "queued", queued.reason);
+  assert.equal(f.integration.delivery!.deferReply!(id), false);
   assert.equal(f.prompts.length, 1);
   f.send({
     id: 71,
@@ -404,4 +625,186 @@ test("owner prepaid launch confirmation is time-limited and claimed once across 
   assert.equal(await claimPrepaidConfirmation(dir, false), undefined);
   const claims = await Promise.all([claimPrepaidConfirmation(dir, true), claimPrepaidConfirmation(dir, true)]);
   assert.deepEqual(claims.filter(Boolean), [{ codexSession: confirmation.codexSession, text: confirmation.text, expiresAt: confirmation.expiresAt }]);
+});
+
+function permissionFor(f: Awaited<ReturnType<typeof setup>>, n: number, file: string) {
+  const tool = { version: 1, name: "read_file", namespace: "grok_build", kind: "read", read_only: true };
+  const toolCallId = "call_" + n;
+  f.send({
+    method: "session/update",
+    params: {
+      sessionId: REMOTE,
+      _meta: f.prompts.at(-1)!.params._meta,
+      update: { sessionUpdate: "tool_call", toolCallId, title: "read_file", rawInput: { target_file: file }, _meta: { "x.ai/tool": tool } },
+    },
+  });
+  f.send({
+    id: n,
+    method: "session/request_permission",
+    params: {
+      sessionId: REMOTE,
+      toolCall: {
+        toolCallId,
+        title: "Read `" + file + "`",
+        kind: "read",
+        rawInput: { variant: "ReadFile", target_file: file },
+        _meta: { "x.ai/tool": { ...tool, input: { path: file } }, "x.ai/requestingSessionId": REMOTE },
+      },
+      options: [
+        { kind: "allow_always", optionId: "unsafe" },
+        { kind: "allow_once", optionId: "one" },
+      ],
+    },
+  });
+}
+test("an exact native read grant lasts for this session only, rechecks file identity and never installs a provider rule", async (t) => {
+  const f = await setup(t);
+  const root = realpathSync.native(f.session.workspace!);
+  const file = join(root, "guide.txt"),
+    other = join(root, "fixture.txt");
+  writeFileSync(file, "generated only");
+  try {
+    await f.integration.replies!.send(f.session.sessionId, "review");
+    permissionFor(f, 21, file);
+    const [card] = f.requests.list();
+    assert.ok(card.sessionRead);
+    // Replacing the file while the card is open cannot grant the replacement.
+    renameSync(file, other);
+    writeFileSync(file, "replacement");
+    assert.ok(f.requests.decide(card.id, { kind: "always" }));
+    f.requests.settle(card.id);
+    unlinkSync(file);
+    renameSync(other, file);
+    permissionFor(f, 25, file);
+    const fresh = f.requests.list()[0];
+    assert.equal(f.requests.decide(fresh.id, { kind: "always" }), undefined);
+    assert.ok(f.requests.decide(fresh.id, { kind: "always" }));
+    f.send({ id: f.prompts[0].id, result: { stopReason: "end_turn" } });
+    await setImmediate();
+    await f.integration.replies!.send(f.session.sessionId, "again");
+    permissionFor(f, 22, file);
+    assert.equal(f.requests.list().length, 0);
+    assert.deepEqual(f.hostAnswers.at(-1), { id: 22, jsonrpc: "2.0", result: { outcome: { outcome: "selected", optionId: "one" } } });
+    linkSync(file, other);
+    permissionFor(f, 23, file);
+    const blocked = f.requests.list()[0];
+    assert.equal(blocked.alwaysRule, undefined);
+    assert.ok(f.requests.decide(blocked.id, { kind: "always" }));
+    f.requests.settle(blocked.id);
+    unlinkSync(other);
+    for (const path of [join(root, "..", "outside"), file + ":hidden", file + "\\..\\guide.txt", join(root, ".env")]) {
+      permissionFor(f, 24, path);
+      const [manual] = f.requests.list();
+      assert.ok(manual && !manual.alwaysRule);
+      f.requests.settle(manual.id);
+    }
+  } finally {
+    try {
+      unlinkSync(other);
+    } catch {}
+    unlinkSync(file);
+  }
+});
+
+test("a second approval pauses only the remaining working time and cannot extend the wall deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  for (const clock of ["working", "overall"]) {
+    const f = await setup(t, 100, undefined, 200, clock === "working" ? 500 : 210);
+    const tick = (ms: number) => t.mock.timers.tick(ms);
+    await f.integration.replies!.send(f.session.sessionId, "review");
+    for (const id of [51, 52]) {
+      tick(40);
+      permissionFor(f, id, "manual");
+      tick(60);
+      assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "allow" }), undefined);
+    }
+    tick(clock === "working" ? 19 : 9);
+    assert.equal(f.integration.workbench!.list!(1)[0].state, "running");
+    tick(1);
+    assert.equal(f.integration.workbench!.list!(1)[0].state, "closed");
+    assert.equal((f.hostAnswers.at(-1) as { method: string }).method, "session/cancel");
+    assert.equal(f.requests.list().length, 0);
+    await setImmediate();
+  }
+});
+
+test("a prompt wall deadline spans owner waits, withdraws cards and cancels the session", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const f = await setup(t, 500, undefined, 1000, 600);
+  await f.integration.replies!.send(f.session.sessionId, "review");
+  t.mock.timers.tick(300);
+  permissionFor(f, 33, "unknown");
+  const [card] = f.requests.list();
+  t.mock.timers.tick(301);
+  assert.ok(f.requests.decide(card.id, { kind: "allow" }));
+  assert.equal((f.hostAnswers.at(-1) as any).method, "session/cancel");
+  assert.equal(f.integration.delivery!.availability(f.session.sessionId).ok, false);
+});
+test("a stalled provider check cannot outlive the prompt window or dispatch late", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  let checks = 0,
+    finish!: () => void;
+  const f = await setup(
+    t,
+    500,
+    async () => {
+      if (checks++) await new Promise<void>((resolve) => (finish = resolve));
+      return undefined;
+    },
+    1000,
+    600,
+  );
+  const sending = f.integration.replies!.send(f.session.sessionId, "review");
+  await setImmediate();
+  t.mock.timers.tick(601);
+  assert.ok("error" in (await sending));
+  finish();
+  await setImmediate();
+  assert.equal(f.prompts.length, 0);
+});
+test("a reported intermediate response at the configured threshold cancels only its own session", async (t) => {
+  const f = await setup(t, 5000, undefined, 1000, 10000, 2);
+  await f.integration.replies!.send(f.session.sessionId, "review");
+  const completed = (sessionId: string) =>
+    f.send({ method: "_x.ai/session_notification", params: { sessionId, update: { sessionUpdate: "response_completed" } } });
+  completed("another");
+  completed(REMOTE);
+  assert.equal(f.hostAnswers.length, 0);
+  completed(REMOTE);
+  assert.equal((f.hostAnswers.at(-1) as any).method, "session/cancel");
+  assert.equal(f.integration.workbench!.list!(1)[0].state, "closed");
+});
+test("managed billing refuses missing readings, overage, and supervised exceptions", async () => {
+  for (const check of [
+    async () => {
+      throw Error();
+    },
+    async () => PREPAID_REASON,
+    async () => ({ codexSession: "id", text: "generated", expiresAt: Date.now() + 3000 }),
+  ])
+    assert.deepEqual(await managedBilling(check).verify(), { source: "unknown" });
+  assert.deepEqual(await managedBilling(async () => undefined).verify(), { source: "subscription", paidFallback: false });
+});
+
+test("Grok workbench counts a completed prompt once and keeps cached input separate", async (t) => {
+  const f = await setup(t);
+  await f.integration.replies!.send(f.session.sessionId, "review");
+  const report = (id: string, inputTokens: number) =>
+    f.send({
+      method: "_x.ai/session_notification",
+      params: {
+        sessionId: REMOTE,
+        update: {
+          sessionUpdate: "turn_completed",
+          prompt_id: id,
+          usage: { modelCalls: 2, inputTokens, outputTokens: 10, cachedReadTokens: 5, cacheCreationTokens: 2, reasoningTokens: 3 },
+        },
+      },
+    });
+  const prompt = f.prompts[0].params._meta.promptId;
+  report("wrong", 100);
+  report(prompt, 1);
+  report(prompt, 20);
+  report(prompt, 20);
+  assert.deepEqual(f.integration.workbench!.list!(1)[0].tokens, { calls: 2, input: 13, output: 10, reasoning: 3, cacheRead: 5, cacheWrite: 2, total: 30 });
 });

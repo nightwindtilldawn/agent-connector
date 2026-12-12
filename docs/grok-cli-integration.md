@@ -34,13 +34,22 @@ The user's Grok configuration was restored from the installer's backup afterward
 - *Engine restart:* after the engine was stopped and started again, the same session's next `whoami` bound a
   new grant and returned the same session ID, workspace and routing trust.
 - *Process model:* each window was a single `grok.exe` with no child processes, i.e. the shell route (E11).
-  The daemon route and Grok workers remain unqualified.
+  At that point the daemon and worker routes were unqualified. See the December 12 follow-up in §7.
 - *Configuration rewrite:* switching mode made Grok rewrite `config.toml`. The rewrite kept our server but
   dropped the installer's markers (E15), so `remove` left the entry behind. The installer now recognizes such
   an entry when its installation record vouches for it (§6).
 - *First contact:* the user chose not to open a live Codex recipient. A sender-only agent's held first contact,
   its approval (one dispatch, still marked not to reply) and its decline are covered by an automated test in
   `test/messaging-core.test.ts`.
+
+**12 December 2026, on `claude/grok-managed-completion` (not merged).** The "Open a new session" guidance is built
+(§5.4, §7): the installer records when it first wrote its entry, and the workbench shows the guidance under an open
+session that predates it. Verified by automated tests; not yet seen live in a Grok TUI.
+
+**Two-way Grok is a separate integration.** Managed Grok Build (`grok-acp`), a session Agent Connector starts and
+owns over native ACP, is merged (PR #113, #115, #116) and recorded in
+[experiments/grok-acp/README.md](../experiments/grok-acp/README.md). This document stays about the Grok CLI sender.
+Nothing here makes an ordinary Grok CLI session a recipient.
 
 ## 1. Objective and scope
 
@@ -62,8 +71,8 @@ Each surface is qualified on its own; **no session identifier is assumed to be v
 | Surface | What it is | Status in Agent Connector |
 |---|---|---|
 | **Grok CLI** (ordinary TUI sessions) | the `grok` program in a terminal (1.0.98 tested); sessions under `~/.grok/sessions/`, open ones listed in `~/.grok/active_sessions.json` | session discovery and routing-level binding on the integration branch |
-| **ACP-hosted Grok sessions** | sessions run by `grok agent stdio|serve|leader` for an ACP client | not integrated; reported not to appear in the open-session registry (§4) |
-| **Grok Build** | see the note below | not integrated |
+| **ACP-hosted Grok sessions** | sessions run by `grok agent stdio|serve|leader` for an ACP client | one owned by Agent Connector is the separate **Managed Grok Build** integration (`grok-acp`, [its record](../experiments/grok-acp/README.md)); someone else's ACP-hosted session stays not integrated, and doesn't appear in the open-session registry (§4) |
+| **Grok Build** | see the note below | the SDK and remote sessions: not integrated. The pinned Grok Build 2.0.15 program is what Managed Grok Build runs |
 | **Grok Bot** | a separate product with its own cache (`src/agents/grok-bot.ts`) | view-only; its routines and webhooks are a separate future surface |
 
 **Naming conflict to resolve.** Grok's own documentation on this machine calls the `grok` CLI itself "Grok Build"
@@ -124,7 +133,7 @@ documentation (`~/.grok/docs/user-guide/`); **P** = proposed, unimplemented; **F
 | E8 | The pre-integration Grok open-session check accepted a registry entry whose pid now belongs to an unrelated live process | I (§3) |
 | E9 | `headers_helper` runs a command at each connect (and reconnect) to produce request headers, so a credential needn't be written into Grok's config; managed MCP restrictions, and Linux network-restricted sandboxes, stop helpers from running (the server then gets static headers only) | D (`07-mcp-servers.md` "Headers from a command") |
 | E10 | A client may choose its own session id (`-s`); generated ids are UUIDv7 | D (`17-sessions.md`) |
-| E11 | Grok has two process models: the shell route (a process per window) and the daemon route (a shared background service). Sessions opened from a terminal on this machine used the shell route: one `grok.exe` per window, no child processes | D; shell route **L**; daemon route **U** |
+| E11 | Grok has two process models: the shell route (a process per window) and the daemon route (a shared background service). Sessions opened from a terminal on this machine used the shell route: one `grok.exe` per window, no child processes | D; shell route **L**, two local leader windows **L** (§7), cloud worker **U** |
 | E12 | Grok also loads MCP servers from Claude's and Cursor's configuration by default | D (`07-mcp-servers.md`, "Compatibility") |
 | E13 | Agent Connector's relay connections are attributed to their process with the TCP table (used for Claude Code) | I (`src/messaging/process-tree.ts`) |
 | E14 | A TUI session starts in Auto-review mode unless a flag or setting says otherwise. Its classifier ran `whoami` without a prompt; Normal (ask) mode prompted before the call. Whether Auto-review also passes `send_message` wasn't tested. Agent Connector's own policy (first contact, budgets, revocation) applies either way | D (`22-permissions-and-safety.md`); **L** |
@@ -132,7 +141,7 @@ documentation (`~/.grok/docs/user-guide/`); **P** = proposed, unimplemented; **F
 
 The probe results establish outgoing HTTP MCP transport. The subsequent connector test in §3 confirms
 routing-level binding for two concurrent ordinary TUIs. The session header is client-asserted. Live
-authorization of agent-to-agent sends and qualification of the daemon process model remain open.
+Auto-review remains open. Cloud workers are outside the local release scope. See §7 for the local leader check.
 
 ## 5. Design
 
@@ -190,8 +199,9 @@ interface already allows that (§3).
   5. the user hasn't revoked this session's or Grok's access (§5.3).
   A confirmed identity mismatch invalidates the grant. Missing evidence denies the current call and permits
   a retry with the existing grant. The adapter shares in-flight reads. See §11 for the shared provider dependency.
-- **Not eligible by design, for now:** ACP-hosted sessions, which don't appear in the registry (E5); the daemon
-  route until it's qualified (E11); remote sessions.
+- The two tested local leader windows had separate registry rows and passed these checks. The shared service
+  itself has no session grant. ACP and remote or private worker sessions without a matching local row have no
+  eligible CLI route. A worker that presents another window's identity remains outside this qualification.
 - View-only presence uses the registry and PID liveness, then drops a row once the shared process evidence
   shows the pid now belongs to a newer process or another executable, or Windows won't report it (G0). The image
   is Grok's when it is named `grok(.exe)` or is the configured executable. A dropped row stays hidden while its
@@ -230,7 +240,12 @@ Tracked separately, never collapsed into one "connected" flag (a generic model, 
 
 **New configuration needs a new session** (E6). An integration can declare that installed configuration takes
 effect only in sessions opened afterwards; sessions open before installation are shown as such, never closed or
-restarted by Agent Connector. Suggested wording: "Open a new session to use Agent Connector", "Awaiting first
+restarted by Agent Connector. *Built for Grok CLI:* `install` records when it first wrote its entry in each Grok
+config file (`installedAt` in `grok-installation.json`), keeps that time when it installs over the same entry
+(a rewritten one included), and starts a new one for a new URL or after a removal. The integration compares it
+with the registry's `opened_at`, and the workbench shows "Open a new session to use Agent Connector" under a
+session opened earlier. An installation whose time isn't known (made before this, or with the record gone) says
+nothing, and so does an entry taken out of the config by hand while its record remains. Suggested wording: "Open a new session to use Agent Connector", "Awaiting first
 connector call", "Outgoing messaging available", "Incoming messaging unavailable".
 
 ### 5.5 Sender-only messaging (P)
@@ -262,7 +277,7 @@ Section 3 records what was actually verified, including which HTTP host was used
 
 | Criterion | Kind |
 |---|---|
-| Install, then open fresh TUI sessions; sessions open before installation show "Open a new session" — **unmet**: not built; live, such a session only can't reach the tools | L |
+| Install, then open fresh TUI sessions; sessions open before installation show "Open a new session" — built and covered by automated tests (`test/grok-review.test.ts`, `test/grok.test.ts`); the built workbench displayed the footer for a real pre-installation TUI on December 12 | A, L |
 | `whoami` through the real connector from two simultaneous TUI sessions: distinct, correct principals, workspaces and grants | L |
 | Concurrent HTTP requests from different sessions stay isolated (no shared current-session state) | A, L |
 | Wrong-session and wrong-relay grants refused; an MCP transport session that switches harness session ids is refused and its grant revoked | A |
@@ -276,11 +291,35 @@ Section 3 records what was actually verified, including which HTTP host was used
 | A `require_reply: true` message from Grok refused for lack of a return channel; no dispatch and the exchange budget unchanged | A, L |
 | Existing Claude Code and Codex integrations, and workbench replies, unchanged | A, L |
 
-**Still open (10 December 2026).** Unmet release criterion: "Open a new session" guidance for sessions opened
-before installation (not built). Live: a Grok send that meets the default first-contact approval with a live
-recipient (automated coverage only); the daemon route and Grok workers (E11); whether Auto-review passes
-`send_message` (E14). The
-PID-reuse rule for view-only presence (G0) is covered by automated tests only.
+**December 12 follow-up.** A signed 1.0.106 TUI started before installation in a temporary home with a dummy key.
+The installer used disposable TLS material. The real registry row passed eligibility and the workbench footer
+returned “Open a new session to use Agent Connector · Grok CLI”. A second terminal used a local scripted model for
+a generated transcript. The built workbench indexed the transcript and displayed this footer in an isolated Electron window.
+The presence check saw the running TUI and excluded two separate fixture rows with live Windows process evidence,
+one with an earlier timestamp and one pointing to an unrelated Node process. Actual OS PID recycling was not forced.
+The terminal exited cleanly. Its temporary profile, bearer and key were removed.
+
+**Foreground first contact.** Grok CLI 1.0.106 sent a generated one-way message through the real TLS relay to a
+separate, pinned Grok Build 2.0.15 process. Each process used a scripted model on localhost. The CLI asked for
+native permission. After a one-time grant, Connector held the message under default first-contact policy. The
+fixture approved that exact message, which reached queued and then observed. Neither client used hosted inference.
+
+**Shared service (E11, Windows, CLI 1.0.106).** Two terminal windows used `--leader`, the same private
+`--leader-socket`, a disposable profile, separate project folders, a process-scoped test CA and a scripted
+localhost model. The leader log recorded prompt handling for both session IDs. Both native `whoami` calls through the
+HTTPS relay required a one-time choice. Each returned the matching registry ID, ledger workspace and project.
+The two identities had routing trust. Rechecking a grant against the other window's header failed, as did
+a workspace mismatch. Closing the second window left just the first eligible. Closing the first invalidated
+both, and the shared process exited. The check qualifies routing for these local windows only. The header
+remains a client assertion. It provides no evidence that a particular worker originated a request.
+
+**Remote workers deferred.** Ordinary local collaboration does not require a cloud worker. Connector has no worker launcher or remote routing grant. Keep worker registration disabled and do not share local relay credentials with workers. The isolated `worker status` reported no worker. On this build `worker start` registers the
+machine with Cursor Cloud Agents and can offer a repository for remote work. No machine was registered, no
+repository was offered and no job was claimed. A fixture rejects a missing worker ID even when a workspace
+is indexed. Require separate approval and a disposable worker environment before testing a real claim.
+
+**Still open.** A hosted Auto-review decision on `send_message` (E14) is also outstanding. One-time choices and local model
+responses cannot establish what the hosted classifier would decide.
 
 ## 8. Dependencies and coordination with Stage 7
 
@@ -314,7 +353,8 @@ capability, not a level.
   recovery.
 - **Push delivery into Grok sessions:** no documented way exists for an open TUI session.
 - **ACP-managed runtime:** sessions Agent Connector owns through `grok agent` (no concurrent writers to a session
-  someone else owns); Stage 9 relevance.
+  someone else owns); Stage 9 relevance. *Since built as its own integration, Managed Grok Build*
+  ([record](../experiments/grok-acp/README.md)); it is how Grok receives, and it isn't part of this adapter.
 - **Grok Build SDK**, **Grok Bot** routines and webhooks: separate surfaces (§2).
 - **An Agent Connector participation skill:** guidance for discovery, sending, replying, inboxes and memory. It may
   guide; it never owns routing, authorization, budgets or verification.
@@ -399,6 +439,9 @@ Keep keys, receipts, session IDs and probe configuration outside the repository.
 
 ## Revision history
 
+- **Revision 9 (2026-12-12, Claude Code).** The "Open a new session" guidance is built (§5.4) and its criterion
+  moved from unmet to covered by automated tests (§7). §2 and §9 point to Managed Grok Build, the separate two-way
+  integration merged on 11 December. The live checks that remain are listed under §7.
 - **Revision 8 (2026-12-10, Claude Code).** Live checks on `4c62e0d`: pre-installation session, native approval
   (Auto-review default, E14), engine-restart rebind, shell route (E11). Grok's `config.toml` rewrite (E15) and the
   installer's record-backed recognition of the unmarked entry. The "Open a new session" criterion is kept and

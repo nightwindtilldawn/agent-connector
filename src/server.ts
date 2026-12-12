@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import { publishServerFile, removeServerFile } from "./server-file.ts";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize, resolve, sep } from "node:path";
+import { extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { pluginInstalledAsync } from "./plugin-install.ts";
 import { dshPatchPath, dshPluginState } from "./dsh-plugin-install.ts";
 import type { Db } from "./db.ts";
@@ -27,6 +27,8 @@ import { HOOK_AGENTS, hookStatus, installHook, removeHook, type HookAgent } from
 import { codexReviewerIsUser, parseCodexRequest } from "./agents/codex-requests.ts";
 import { TranscriptWatch } from "./agents/claude-settled.ts";
 import type { Integrations } from "./messaging/integration.ts";
+import { AuditLog } from "./messaging/audit.ts";
+import type { SessionLauncher } from "./session-launcher.ts";
 import type { Quotas } from "./quotas.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
@@ -146,6 +148,8 @@ export interface ServerOptions {
   /** A prebuilt controller for isolated hosts with their own ledger. */
   claudeReadPilot?: ClaudeReadPilot;
   /** The persistent read store takes ownership of its grants only after this engine binds its port. */
+  /** The sessions the owner can open from Settings, by integration (src/session-launcher.ts). */
+  launchers?: SessionLauncher[];
   startClaudeReads?: () => { claudeReadPilot: ClaudeReadPilot; memoryIntegration: NonNullable<AgentApiDeps["memoryIntegration"]> };
   db: Db;
   engine: Engine;
@@ -179,6 +183,7 @@ export function startServer({
   externalShutdown = false,
   claudeReadPilot,
   startClaudeReads,
+  launchers = [],
   db,
   engine,
   requests,
@@ -306,6 +311,7 @@ export function startServer({
     if (!hosts.has(req.headers.host ?? "")) return json(res, 403, { error: "unknown host" });
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
+    let desktopOwner = false;
     const method = req.method ?? "GET";
     try {
       if (path.startsWith("/api/")) {
@@ -357,6 +363,7 @@ export function startServer({
         if (audience === "workbench") {
           const checked = auth.check(req, path === "/api/stream" ? url.searchParams.get("bind") : null);
           if (!checked.ok) return json(res, checked.status, { error: checked.error, signIn: checked.status === 401 });
+          desktopOwner = checked.via === "app";
           if (checked.renew) res.setHeader("set-cookie", auth.cookie(checked.renew));
           // Pairing codes come only from the key's holder (the app, npm run open): a page session can't mint more.
           if (method === "POST" && path === "/api/v1/workbench/pair-codes") {
@@ -364,6 +371,18 @@ export function startServer({
             return json(res, 200, auth.issuePairCode());
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
+          if (method === "GET" && path === "/api/v1/workbench/launchers") return json(res, 200, { launchers: launchers.map((l) => l.view(desktopOwner)) });
+          if (method === "POST" && path === "/api/v1/workbench/launchers/limits") {
+            if (!desktopOwner) return json(res, 403, { error: "Change review limits in the desktop app." });
+            const { id, limits } = await readBody(req);
+            const launcher = launchers.find((l) => l.info.id === id);
+            if (!launcher) return json(res, 404, { error: "Unknown launcher." });
+            const error = launcher.setLimits(limits);
+            if (error) return json(res, 400, { error });
+            new AuditLog(db).record({ kind: "user" }, "session-limits", launcher.info.id, "updated", JSON.stringify(limits));
+            notify();
+            return json(res, 200, { ok: true });
+          }
           if (path === "/api/v1/knowledge/claude-task") {
             if (!claudeReadPilot) return method === "GET" ? json(res, 200, { available: false }) : json(res, 403, { error: "Claude memory is disabled." });
             try {
@@ -656,10 +675,28 @@ export function startServer({
 
       // --- the user's actions ---
       if (method === "POST") {
+        if (path === "/api/v1/workbench/launchers") {
+          const { id, action, workspace } = await readBody(req);
+          const launcher = launchers.find((l) => l.info.id === id);
+          if (!launcher) return json(res, 404, { error: "This engine can't open that kind of session." });
+          if (action !== "open" && action !== "close") return json(res, 400, { error: "Expected open or close." });
+          if (action === "open" && (typeof workspace !== "string" || !isAbsolute(workspace)))
+            return json(res, 400, { error: "Enter the full path to a local workspace." });
+          try {
+            if (action === "close") await launcher.close();
+            return json(res, 200, action === "open" ? { key: await launcher.open(workspace as string) } : {});
+          } catch (error) {
+            return json(res, 409, { error: (error as Error).message });
+          } finally {
+            notify();
+          }
+        }
         const decide = /^\/api\/requests\/([\w-]+)\/decision$/.exec(path);
         if (decide) {
           const body = await readBody(req);
           if (!isDecision(body)) return json(res, 400, { error: "Invalid request decision." });
+          if (body.kind === "always" && requests.get(decide[1])?.sessionRead && !desktopOwner)
+            return json(res, 403, { error: "Allow session reads in the desktop app." });
           const error = requests.decide(decide[1], body);
           return error ? json(res, 409, { error }) : json(res, 200, { ok: true });
         }

@@ -284,6 +284,11 @@ export const api = {
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
+  launchers: () => get<{ launchers: import("../../src/api-types.ts").LauncherView[] }>("/api/v1/workbench/launchers"),
+  saveLauncherLimits: (id: string, limits: import("../../src/api-types.ts").SessionLimits) =>
+    post<object>("/api/v1/workbench/launchers/limits", { id, limits }),
+  openLaunched: (id: string, workspace: string) => post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "open", workspace }),
+  closeLaunched: (id: string) => post<object>("/api/v1/workbench/launchers", { id, action: "close" }),
   sessions: () => get<Session[]>("/api/sessions"),
   session: async (key: string, signal: AbortSignal): Promise<Session | null> => {
     const res = await fetch(`/api/sessions/${encodeURIComponent(key)}`, { signal, headers: authHeaders() });
@@ -380,6 +385,7 @@ export const AGENTS: Record<string, AgentInfo> = {
     color: "#4285f4",
     statsNote: "Counted from Antigravity's own record of each response. Conversations kept in its older, encrypted format can't be read and aren't counted.",
   },
+  "grok-acp": { name: "Grok Build", short: "Grok", color: "#9ca3af", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
 

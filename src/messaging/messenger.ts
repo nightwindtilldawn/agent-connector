@@ -16,10 +16,9 @@
 //      every reservation back and journals `denied`;
 //   5. otherwise `accepted`, participants and the audit entry; COMMIT;
 //   6. outside the transaction: dispatch; `queued`, `failed` or `uncertain`.
-//      A direct reply to a request sent with reply_delivery "pull" whose sender
-//      is mid-turn is set `retrievable` instead, and leaves that state by
-//      exactly one path: get_replies, or the native fallback once the turn is
-//      over (docs/pull-replies-design.md).
+//      A pull reply or a native reply waiting for its recipient's turn to end is
+//      journaled as `retrievable`. Only pull requests permit tool pickup.
+//      Remaining replies use guarded native delivery (docs/pull-replies-design.md).
 //
 // Routing, authorization (guards.ts) and limits (limiters.ts) stay separate;
 // this module only composes them. It knows no agent by name.
@@ -571,8 +570,8 @@ export class Messenger extends EventEmitter {
       const before = this.exchanges.get(exchangeId);
       let accepted: JournalMessage | undefined;
       const refused = this.reserveAll(req.from, exchangeId, policy, now, () => {
-        // A direct reply to a pull request is written retrievable at once, so no crash can strand it (§2.3).
-        accepted = this.journal.insert({ ...base, text: req.text, state: this.isPullReply(replyTo, to) ? "retrievable" : "accepted" });
+        // Journal waiting replies before any handoff so a restart cannot duplicate delivery.
+        accepted = this.journal.insert({ ...base, text: req.text, state: this.waitForReplyDelivery(replyTo, to) ? "retrievable" : "accepted" });
         this.recordParticipants(exchangeId, req.from, to);
         this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", null, now);
       });
@@ -622,11 +621,12 @@ export class Messenger extends EventEmitter {
 
   /**
    * The branch point, read inside every accepting transaction (a send, the user's release, Send again): a direct
-   * reply to a pull request, addressed to the request's sender, is accepted as `retrievable` rather than `accepted`.
+   * reply to the request's sender waits in the journal for pull pickup or for an available native turn.
    */
-  private isPullReply(replyTo: string | null, to: Endpoint): boolean {
+  private waitForReplyDelivery(replyTo: string | null, to: Endpoint): boolean {
     const parent = replyTo ? this.journal.get(replyTo) : undefined;
-    return !!parent && parent.replyDelivery === "pull" && parent.from.kind === "agent-session" && sessionKey(parent.from) === sessionKey(to);
+    if (!parent || parent.from.kind !== "agent-session" || sessionKey(parent.from) !== sessionKey(to)) return false;
+    return parent.replyDelivery === "pull" || this.integrations.get(to.agent)?.delivery?.deferReply?.(to.sessionId) === true;
   }
 
   /**
@@ -746,6 +746,8 @@ export class Messenger extends EventEmitter {
         this.journal.setState(id, "failed", { reason: "Its content was cleared before it could be delivered.", from: ["retrievable"] }, now);
         return true;
       }
+      // A new turn may have started while we gathered current permissions.
+      if (this.integrations.get(current.to.agent)?.delivery?.deferReply?.(current.to.sessionId)) return false;
       const v = this.verdictNow(current, gathered, "native", now);
       if ("unavailable" in v) return false;
       if (!v.ok) {
@@ -773,6 +775,7 @@ export class Messenger extends EventEmitter {
     id: string,
     gathered: Gathered | Unavailable | undefined,
     caller: Principal,
+    canPickUp: boolean,
     now: number,
     changed: string[],
   ): { reply?: PulledReply; fresh?: true } {
@@ -780,6 +783,7 @@ export class Messenger extends EventEmitter {
     if (!m) return {};
     const later = { reply: { id, state: m.state, note: "This reply couldn't be checked now. Try again shortly." } };
     if (m.state === "retrievable") {
+      if (!canPickUp) return { reply: { id, state: m.state, note: "Waiting for native delivery after your turn ends." } };
       if (!gathered || isUnavailable(gathered)) return later;
       const v = this.verdictNow(m, gathered, "pull", now);
       if ("unavailable" in v) return later;
@@ -863,13 +867,16 @@ export class Messenger extends EventEmitter {
     // a purge or revocation removes meanwhile is handed over from an older copy.
     const rows = this.journal.repliesTo(parent, LISTED);
     const facts = new Map<string, Gathered | Unavailable>();
-    for (const row of rows) if (row.state === "retrievable" || row.state === "retrieved") facts.set(row.id, await this.gather(row));
+    const canPickUp = parent.replyDelivery === "pull";
+    if (canPickUp) {
+      for (const row of rows) if (row.state === "retrievable" || row.state === "retrieved") facts.set(row.id, await this.gather(row));
+    }
     const changed: string[] = [];
     let fresh = 0;
     const replies = this.transaction(() => {
       const out: PulledReply[] = [];
       for (const row of rows) {
-        const r = this.handOver(row.id, facts.get(row.id), caller, now, changed);
+        const r = this.handOver(row.id, facts.get(row.id), caller, canPickUp, now, changed);
         if (r.fresh) fresh++;
         if (r.reply) out.push(r.reply);
       }
@@ -878,7 +885,7 @@ export class Messenger extends EventEmitter {
     for (const id of changed) this.emitState(this.journal.get(id)!);
     const listing = JSON.stringify(replies.map((r) => [r.id, r.state]));
     // Nothing new, and nothing still waiting to be handed over (one that couldn't be checked now isn't "nothing").
-    const waiting = replies.some((r) => r.state === "retrievable");
+    const waiting = canPickUp && replies.some((r) => r.state === "retrievable");
     poll.empty = fresh > 0 || waiting || listing !== poll.listing ? 0 : poll.empty + 1;
     poll.listing = listing;
     const request = { id: parent.id, state: this.journal.get(parent.id)!.state };
@@ -998,7 +1005,7 @@ export class Messenger extends EventEmitter {
       if (verdict.kind === "hold") return { message: m, changed: false }; // still waiting on something only the user can give
       const before = this.exchanges.get(m.exchangeId);
       const refused = this.reserveAll(m.from, m.exchangeId, policy, now, () => {
-        this.journal.setState(id, this.isPullReply(m.replyTo, m.to) ? "retrievable" : "accepted", { clearReason: true, from: ["held"] }, now);
+        this.journal.setState(id, this.waitForReplyDelivery(m.replyTo, m.to) ? "retrievable" : "accepted", { clearReason: true, from: ["held"] }, now);
         this.recordParticipants(m.exchangeId, m.from, m.to);
         this.audit.record(user, "release", id, "accepted", null, now);
       });
