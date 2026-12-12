@@ -1,7 +1,7 @@
 {
   "schema": "claiming-acceptance/2",
   "revision": "8fb276de18fb7b456e07ffa5c06b6265a48900a1",
-  "at": "2026-12-12T06:24:12.054Z",
+  "at": "2026-12-12T06:35:03.653Z",
   "checks": [
     {
       "name": "Codex's included allowance is available before it runs",
@@ -15,17 +15,17 @@
       "name": "sessions are identified as themselves, on subscription sign-in",
       "pass": true,
       "detail": {
+        "B": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
         "A": {
           "authSource": "none",
           "model": "claude-haiku-5-5",
           "self": true
         },
         "X": {
-          "authSource": "none",
-          "model": "claude-haiku-5-5",
-          "self": true
-        },
-        "B": {
           "authSource": "none",
           "model": "claude-haiku-5-5",
           "self": true
@@ -128,7 +128,7 @@
       "name": "two sessions claiming six tasks at once leave one holder each",
       "pass": true,
       "detail": {
-        "holders": "BBBBBB",
+        "holders": "BAABBB",
         "attemptsPerTask": [
           2,
           2,
@@ -138,12 +138,12 @@
           2
         ],
         "gapMs": [
-          263,
-          237,
-          266,
-          265,
-          264,
-          232
+          30,
+          15,
+          5,
+          16,
+          23,
+          6
         ]
       }
     },
@@ -157,12 +157,12 @@
             "holder"
           ],
           [
-            "refused",
-            "holder"
+            "holder",
+            "refused"
           ],
           [
-            "refused",
-            "holder"
+            "holder",
+            "refused"
           ],
           [
             "refused",
@@ -410,17 +410,17 @@
     "usedPercent": 2
   },
   "sessions": {
+    "B": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
     "A": {
       "authSource": "none",
       "model": "claude-haiku-5-5",
       "self": true
     },
     "X": {
-      "authSource": "none",
-      "model": "claude-haiku-5-5",
-      "self": true
-    },
-    "B": {
       "authSource": "none",
       "model": "claude-haiku-5-5",
       "self": true

@@ -14,7 +14,7 @@ The check runs a private engine from a clean checkout, with real Claude Code and
 
 ## What it doesn't show
 
-- The two sessions' claims on a task were decided about a quarter of a second apart in this run, and 6 to 29 milliseconds apart in runs 6 and 8. The engine takes one at a time, so this isn't a test of two writers on the database. The unit tests check contention in sequence. Storage refuses a second live claim on a task, whatever the timing.
+- The two sessions' claims on a task were decided 5 to 30 milliseconds apart in this run. The engine takes one at a time, so this isn't a test of two writers on the database. The unit tests check contention in sequence. Storage refuses a second live claim on a task, whatever the timing.
 - Most calls were scripted: a small model was told which tool to call. In one turn it chose the tools by itself.
 - The inactivity check used a one-minute limit, not the default day.
 - The paid-overage check covers the Claude Code sessions, which report it. For Codex, the run starts only if its plan's included allowance is available and under 70% used.
@@ -29,7 +29,8 @@ All are at the same revision. None showed a fault in claiming.
 | [5](evidence/earlier-5.json) | 35 of 35 | The merge relied on this run. Codex's review of this record then found that some checks could pass without showing what they named. Successful claims were counted but not matched to their holders, and a closed session wasn't shown to be closed. |
 | [6](evidence/earlier-6.json) | 34 of 35 | Stricter checks. The shell wait was blocked, so Codex used up its tries before the engine had listed its session. |
 | [7](evidence/earlier-7.json) | Stopped after 7 | The script hadn't told the model that the owner had approved its claim, so it declined to write on it. |
-| [8](evidence/earlier-8.json) | Stopped after 28 | The script looked for Codex's session in the wrong column. |
+| [8](evidence/earlier-8.json) | Stopped after 28 | It timed out waiting for the engine to list Codex's session. The script's lookup was then corrected, and run 9 passed that step. |
+| [9](evidence/earlier-9.json) | 36 of 36 | Review then asked for a stricter allowance check, and for a released task's new claim to be matched to its holder. |
 
 Runs 1 to 3 were made while the script was being written, and aren't kept here.
 

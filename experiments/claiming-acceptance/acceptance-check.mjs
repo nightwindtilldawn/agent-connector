@@ -134,7 +134,7 @@ let failed;
 try {
   evidence.build = execFileSync(exe, ["--version"], { encoding: "utf8" }).trim(); evidence.codexBuild = execFileSync(codexExe, ["--version"], { encoding: "utf8" }).trim();
   evidence.codexAllowance = await codexAllowance();
-  check("Codex's included allowance is available before it runs", evidence.codexAllowance.ordinaryUsageAllowed === true && evidence.codexAllowance.usedPercent < 70, evidence.codexAllowance);
+  check("Codex's included allowance is available before it runs", evidence.codexAllowance.ordinaryUsageAllowed === true && Number.isFinite(evidence.codexAllowance.usedPercent) && evidence.codexAllowance.usedPercent >= 0 && evidence.codexAllowance.usedPercent < 70, evidence.codexAllowance);
   if (!evidence.checks[0].pass) throw Error("Codex's included allowance isn't available.");
   await startEngine();
   await ok("/api/v1/messaging/policy", { enabled: true });
@@ -191,7 +191,7 @@ try {
   check("the holder can release", r.ok === true && claimRow(mine.id).state === "released", brief(r));
   await late(holder, "late writes after release are refused", mine.id);
   r = await other.call("claim_task", { task: "r1" });
-  check("a released task can be claimed by another session, under a new claim", r.state === "active" && r.claim !== mine.id, brief(r));
+  check("a released task can be claimed by another session, under a new claim", r.state === "active" && r.claim !== mine.id && active("r1").length === 1 && active("r1")[0].id === r.claim && active("r1")[0].session === other.key, brief(r));
   await late(holder, "the former holder can't write once another session holds it", mine.id);
 
   let live = active("r2")[0]; const r2 = live.session === A.key ? A : B;
