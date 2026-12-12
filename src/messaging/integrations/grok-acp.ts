@@ -21,6 +21,8 @@ const FRAME_LIMIT = 256 * 1024;
 const RECENT_RECEIPTS = 128;
 const CLOSED = "The managed Grok session is closed.";
 const BUSY = "The managed Grok session is in a turn.";
+/** How long an approval card may wait for the owner before the agent is told it was declined. */
+const OWNER_DECISION_MS = 10 * 60_000;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -172,6 +174,7 @@ export async function managedGrokSession(options: {
   workspace: string;
   db: Db;
   turnTimeoutMs?: number;
+  ownerDecisionMs?: number;
   requests?: Requests;
   relay?: { child: ChildProcessWithoutNullStreams; dataDir: string };
   register?: (integration: AgentIntegration) => void;
@@ -246,7 +249,10 @@ export async function managedGrokSession(options: {
 
   let permission: string | undefined;
   let resumeExecution: (() => void) | undefined;
+  let decisionTimer: ReturnType<typeof setTimeout> | undefined;
   const resume = () => {
+    clearTimeout(decisionTimer);
+    decisionTimer = undefined;
     resumeExecution?.();
     resumeExecution = undefined;
   };
@@ -285,9 +291,14 @@ export async function managedGrokSession(options: {
     if (call.rawInput === undefined && call.content === undefined) return false;
     const detail = JSON.stringify(call.rawInput ?? call.content ?? {});
     if (detail.length > 8000 || call.title.length > 256) return false;
+    // The turn's time limit bounds the agent's work, not the owner's decision. It stops while a card waits and the
+    // rest of it resumes with the answer. A card nobody answers is withdrawn and the agent is told it was declined,
+    // so the session stays usable. A supervised confirmation keeps its own, earlier deadline.
     const ownerWaitUntil = active.ownerWaitUntil;
-    if (ownerWaitUntil !== undefined) resumeExecution = pipe.waitForOwner(ownerWaitUntil);
-    permission = options.requests.add(
+    const decisionMs = options.ownerDecisionMs ?? OWNER_DECISION_MS;
+    resumeExecution = pipe.waitForOwner(ownerWaitUntil ?? Date.now() + decisionMs + 5000);
+    const requests = options.requests;
+    const card = requests.add(
       AGENT,
       {
         kind: "permission",
@@ -317,6 +328,11 @@ export async function managedGrokSession(options: {
             ? { outcome: { outcome: "cancelled" } }
             : undefined,
     );
+    permission = card;
+    if (ownerWaitUntil === undefined)
+      decisionTimer = setTimeout(() => {
+        if (permission === card) requests.settle(card);
+      }, decisionMs);
     return true;
   };
 

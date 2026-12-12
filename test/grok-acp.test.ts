@@ -22,7 +22,7 @@ import { planReports } from "../src/plan-reports.ts";
 
 const REMOTE = "vendor-session";
 
-async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promise<PremiumCheck>) {
+async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promise<PremiumCheck>, ownerDecisionMs?: number) {
   const workspace = mkdtempSync(join(tmpdir(), "acp-test-"));
   const db = openDb(":memory:");
   t.after(() => {
@@ -52,7 +52,7 @@ async function setup(t: TestContext, timeout?: number, beforeTurn?: () => Promis
     }
   });
   const requests = new Requests();
-  const { integration, close } = await managedGrokSession({ input, output, workspace, db, requests, beforeTurn, turnTimeoutMs: timeout });
+  const { integration, close } = await managedGrokSession({ input, output, workspace, db, requests, beforeTurn, turnTimeoutMs: timeout, ownerDecisionMs });
   t.after(close);
   const [session] = await integration.sessions!.list!();
   assert.notEqual(session.sessionId, REMOTE);
@@ -301,6 +301,43 @@ test("workbench messages, transcript, one-time approvals and stop belong to the 
   assert.equal(f.requests.list().length, 0);
   assert.equal(agent.interrupt!.status(id, stop.id)?.state, "stopped");
   assert.equal(agent.workbench!.list!(1, id)[0].state, "idle");
+});
+
+test("the turn's time limit stops while an approval card waits for the owner, and an unanswered card is declined", async (t) => {
+  const permit = (f: Awaited<ReturnType<typeof setup>>, n: number) =>
+    f.send({
+      id: n,
+      method: "session/request_permission",
+      params: { sessionId: REMOTE, toolCall: { title: "generated", rawInput: { sample: true } }, options: [{ kind: "allow_once", optionId: "once" }] },
+    });
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+  // The owner takes longer than the whole turn limit: the session is still there, and the answer reaches the agent.
+  const f = await setup(t, 80, undefined, 60_000);
+  const id = f.session.sessionId;
+  await f.integration.delivery!.dispatch(id, { id: "one", text: "hello" }, { mayWake: false });
+  permit(f, 501);
+  await pause(250);
+  assert.equal((await f.integration.sessions!.eligibility(id)).ok, true, "the session outlives the turn limit while the owner decides");
+  assert.equal(f.integration.workbench!.list!(1, id)[0].state, "waiting");
+  assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "allow" }), undefined);
+  assert.deepEqual(f.hostAnswers.at(-1), { jsonrpc: "2.0", id: 501, result: { outcome: { outcome: "selected", optionId: "once" } } });
+  // The rest of the limit runs again once the answer is in: an agent that never finishes still ends the session.
+  await t.waitFor(async () => assert.equal((await f.integration.sessions!.eligibility(id)).ok, false));
+
+  // Nobody answers: the card is withdrawn, the agent is told it was declined, and the turn goes on to its end.
+  const g = await setup(t, 5000, undefined, 60);
+  const other = g.session.sessionId;
+  await g.integration.delivery!.dispatch(other, { id: "two", text: "hello" }, { mayWake: false });
+  permit(g, 502);
+  assert.equal(g.requests.list().length, 1);
+  await t.waitFor(() => assert.equal(g.requests.list().length, 0));
+  assert.deepEqual(g.hostAnswers.at(-1), { jsonrpc: "2.0", id: 502, result: { outcome: { outcome: "cancelled" } } });
+  assert.equal(g.integration.workbench!.list!(1, other)[0].state, "running");
+  g.send({ id: g.prompts[0].id, result: { stopReason: "end_turn" } });
+  await setImmediate();
+  assert.equal(g.integration.delivery!.observe(other, { id: "two", receipt: "two", sentAt: Date.now() }), "observed");
+  assert.equal(g.integration.delivery!.availability(other).ok, true);
 });
 
 test("Premium-only turns require an available weekly pool and an explicit block on additional usage", async (t) => {
