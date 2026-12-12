@@ -993,12 +993,17 @@ test("revoking the session or its integration ends the designation in the revoca
 });
 
 /**
- * A ledger where a revocation has every kind of thing to do. Session one: a leader designation, a claim past its lapse
- * time with a pending proposal (task a), a claim not yet due (b), a request past its expiry (c) and one still waiting
- * (d). Session two, of the same agent: a reviewer designation, a claim past its lapse time (e) and a waiting request
- * (f). Another agent's session: a reviewer designation and a claim not yet due (g). Nothing has settled what is due.
+ * A ledger where a revocation has every kind of thing to do. Session one: a leader and a reviewer designation, a claim
+ * past its lapse time with a pending proposal (task a), a claim not yet due, also with one (b), a request past its
+ * expiry (c) and one still waiting (d). Session two, of the same agent: a reviewer designation, a claim past its lapse
+ * time (e) and a waiting request (f). Another agent's session: a reviewer designation and a claim not yet due (g).
+ * Nothing has settled what is due.
+ *
+ * With `reversed`, the ledger then reads every select that has no ORDER BY backwards (SQLite's own switch for finding
+ * code that leans on an order nothing promises), so what is asserted of the revocation's records can't depend on the
+ * order rows happen to come in.
  */
-async function revocationScene() {
+async function revocationScene(reversed: boolean) {
   const s = setup();
   const HOUR = 60 * 60_000;
   s.ws.create(["a", "b", "c", "d", "e", "f", "g"].map((id) => task(id)));
@@ -1006,6 +1011,7 @@ async function revocationScene() {
   const labels = new Map<string, string>();
   for (const [session, role] of [
     ["one", "leader"],
+    ["one", "reviewer"],
     ["two", "reviewer"],
     ["codex:x", "reviewer"],
   ])
@@ -1015,14 +1021,15 @@ async function revocationScene() {
   const x = () => s.caller("x", { agent: "codex" });
   const request = (caller: AgentCaller, id: string) => (s.claims.claim(caller, id) as unknown as { request: string }).request;
   const claimed = async (caller: AgentCaller, id: string) => (await s.claims.decideRequest(request(caller, id), true)).claim as string;
+  const propose = (claim: string) =>
+    assert.equal(s.claims.report(one(), { claim, proposal: { revision: 1, evidence: [{ label: "PR", ref: "#1" }] } }).ok, true);
   // Early: what will be due when the revocation comes.
-  const overdue = await claimed(one(), "a");
-  assert.equal(s.claims.report(one(), { claim: overdue, proposal: { revision: 1, evidence: [{ label: "PR", ref: "#1" }] } }).ok, true);
+  propose(await claimed(one(), "a"));
   request(one(), "c");
   await claimed(two(), "e");
   s.tick(13 * HOUR);
   // Later: what won't be.
-  await claimed(one(), "b");
+  propose(await claimed(one(), "b"));
   request(one(), "d");
   request(two(), "f");
   await claimed(x(), "g");
@@ -1031,8 +1038,12 @@ async function revocationScene() {
     events: s.count("SELECT coalesce(max(seq), 0) AS n FROM work_events"),
     audit: s.count("SELECT coalesce(max(id), 0) AS n FROM audit_log"),
   };
+  if (reversed) {
+    s.db.exec("PRAGMA reverse_unordered_selects = ON");
+    assert.deepEqual({ ...s.db.prepare("PRAGMA reverse_unordered_selects").get() }, { reverse_unordered_selects: 1 });
+  }
   const subject = (id: string | null) => labels.get(id ?? "") ?? id;
-  /** What the revocation recorded, in order: "action/outcome/reason/actor kind subject". */
+  /** What the revocation recorded, in the order it was written: "action/outcome/reason/actor kind subject". */
   const recorded = () => ({
     events: (
       s.db.prepare("SELECT action, outcome, reason, actor, task, designation FROM work_events WHERE seq > ? ORDER BY seq").all(marks.events) as Array<{
@@ -1066,146 +1077,228 @@ async function revocationScene() {
   });
   return { s, recorded };
 }
-/** The audit entries a list of events must have beside it, one for one and in the same order. */
-const auditOf = (events: string[]) => events.map((e) => `work-${e}`.replace("/engine ", "/system ").replace("/owner ", "/user "));
+/** Each of these tests runs as SQLite happens to read unordered rows, and again with those reads reversed. */
+const READ_ORDERS = [false, true];
+
+/**
+ * The order a revocation's records are promised in. A step is what one statement writes, or one pass over rows read in
+ * no order: the steps come one after another, and inside a step the units come in any order, because nothing orders
+ * the rows they are written for. A unit is one record, or several the engine writes together for one row, in order.
+ */
+type Step = Array<string | string[]>;
+const unitsOf = (step: Step) => step.map((unit) => (typeof unit === "string" ? [unit] : unit));
+const byContent = (a: string[], b: string[]) => (a.join("\n") < b.join("\n") ? -1 : a.join("\n") > b.join("\n") ? 1 : 0);
+/** The steps' records, with each step's units put in the order of their content. */
+const inSteps = (steps: Step[]) => steps.flatMap((step) => unitsOf(step).sort(byContent).flat());
+/**
+ * `lines` with each step's units put in the order of their content, if `lines` is exactly those steps one after
+ * another, whatever the order inside each. Otherwise `lines` as they are, so a failed comparison shows what was recorded.
+ */
+function bySteps(lines: string[], steps: Step[]): string[] {
+  const out: string[] = [];
+  let at = 0;
+  for (const step of steps) {
+    const left = unitsOf(step);
+    const found: string[][] = [];
+    while (left.length) {
+      const next = left.findIndex((unit) => unit.every((line, i) => lines[at + i] === line));
+      if (next < 0) return lines;
+      found.push(left[next]);
+      at += left[next].length;
+      left.splice(next, 1);
+    }
+    out.push(...found.sort(byContent).flat());
+  }
+  return at === lines.length ? out : lines;
+}
+/** The audit entry beside an event. */
+const auditOf = (event: string) => `work-${event}`.replace("/engine ", "/system ").replace("/owner ", "/user ");
 /** The order of a record's kinds: what was due (the engine's act), what the revocation ended (the owner's), the designations. */
 const phases = (events: string[]) => {
   const phase = events.map((e) => (e.startsWith("designation-end/") ? "designations" : e.includes("/engine ") ? "due" : "revoked"));
   return phase.filter((p, i) => p !== phase[i - 1]);
 };
+/** The revocation recorded exactly `steps`, as events and as audit entries, each at its time, and its three phases in order. */
+function assertRevocationRecorded(s: ReturnType<typeof setup>, recorded: { events: string[]; audit: string[] }, steps: Step[], note: string) {
+  assert.deepEqual(bySteps(recorded.events, steps), inSteps(steps), note);
+  const audited = steps.map((step) => unitsOf(step).map((unit) => unit.map(auditOf)));
+  assert.deepEqual(bySteps(recorded.audit, audited), inSteps(audited), note);
+  assert.deepEqual(phases(recorded.events), ["due", "revoked", "designations"], note);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE at = ?", s.now()), inSteps(steps).length, note);
+  assert.equal(s.count("SELECT count(*) AS n FROM audit_log WHERE at = ?", s.now()), inSteps(steps).length, note);
+}
+
+test("the order asserted of a revocation's records: steps in order, the records of one step in any order, and nothing else", () => {
+  const steps: Step[] = [["x"], [["a1", "a2"], "b"], ["c", "d"]];
+  assert.deepEqual(inSteps(steps), ["x", "a1", "a2", "b", "c", "d"]);
+  for (const fits of [
+    ["x", "a1", "a2", "b", "c", "d"],
+    ["x", "b", "a1", "a2", "d", "c"],
+  ])
+    assert.deepEqual(bySteps(fits, steps), inSteps(steps));
+  for (const differs of [
+    ["a1", "a2", "b", "x", "c", "d"], // a step out of its place
+    ["x", "a2", "a1", "b", "c", "d"], // a unit's own order turned round
+    ["x", "a1", "b", "a2", "c", "d"], // a unit split by another
+    ["x", "a1", "a2", "c", "b", "d"], // a record in another step
+    ["x", "a1", "a2", "b", "c"], // one missing
+    ["x", "a1", "a2", "b", "c", "d", "d"], // one more
+    ["x", "a1", "a2", "b", "c", "c"], // one twice, another missing
+  ])
+    assert.deepEqual(bySteps(differs, steps), differs);
+});
 
 test("a revocation recorded outside the engine records what was due first, then what it ends, then the designations, in one trigger", async () => {
-  const oneRevoked = [
-    "claim-request-close/expired/expired/engine c",
-    "proposal-close/stale/claim-lapsed/engine a",
-    "claim-end/lapsed/no-progress/engine a",
-    "claim-end/revoked/access-revoked/owner b",
-    "claim-request-close/stale/access-revoked/owner d",
-    "designation-end/ended/revoked/owner one's leader",
+  // The trigger's statements, in their order. Each writes its rows in whatever order it reads them, so the rows of
+  // one statement are compared without their order; a proposal's close is an earlier statement than its claim's end.
+  const sessionOne: Step[] = [
+    ["claim-request-close/expired/expired/engine c"],
+    ["proposal-close/stale/claim-lapsed/engine a"],
+    ["claim-end/lapsed/no-progress/engine a"],
+    ["proposal-close/stale/claim-revoked/owner b"],
+    ["claim-end/revoked/access-revoked/owner b"],
+    ["claim-request-close/stale/access-revoked/owner d"],
+    ["designation-end/ended/revoked/owner one's leader", "designation-end/ended/revoked/owner one's reviewer"],
   ];
-  const untouched = { "claim e": "active", "request f": "pending", "two's reviewer": "live", "claim g": "active", "codex:x's reviewer": "live" };
   const oneEnded = {
     "claim a": "lapsed",
     "proposal a": "stale",
     "claim b": "revoked",
+    "proposal b": "stale",
     "request c": "expired",
     "request d": "stale",
     "one's leader": "ended revoked",
+    "one's reviewer": "ended revoked",
   };
-  // A revocation by another AgentAccess on the ledger, which has no observer to settle what is due first, and one
-  // written straight to the table: the trigger alone orders everything, the same way.
-  for (const how of ["another AgentAccess", "a raw INSERT"]) {
-    const { s, recorded } = await revocationScene();
-    try {
-      if (how === "a raw INSERT")
-        s.db.prepare("INSERT INTO agent_access_revocations (subject, revoked_at, reason) VALUES ('session:claude:one', ?, NULL)").run(s.now());
-      else assert.equal(new AgentAccess(s.db).revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now()), true);
-      const { events, audit, states } = recorded();
-      assert.deepEqual(events, oneRevoked, how);
-      assert.deepEqual(audit, auditOf(oneRevoked), how);
-      assert.deepEqual(phases(events), ["due", "revoked", "designations"], how);
-      assert.deepEqual(states, { ...oneEnded, ...untouched }, how);
-      // Every record carries the revocation's time.
-      assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE at = ?", s.now()), oneRevoked.length, how);
-    } finally {
-      s.done();
+  const untouched = { "claim e": "active", "request f": "pending", "two's reviewer": "live", "claim g": "active", "codex:x's reviewer": "live" };
+  for (const reversed of READ_ORDERS) {
+    // A revocation by another AgentAccess on the ledger, which has no observer to settle what is due first, and one
+    // written straight to the table: the trigger alone orders everything, the same way.
+    for (const how of ["another AgentAccess", "a raw INSERT"]) {
+      const note = `${how}${reversed ? ", unordered reads reversed" : ""}`;
+      const { s, recorded } = await revocationScene(reversed);
+      try {
+        if (how === "a raw INSERT")
+          s.db.prepare("INSERT INTO agent_access_revocations (subject, revoked_at, reason) VALUES ('session:claude:one', ?, NULL)").run(s.now());
+        else assert.equal(new AgentAccess(s.db).revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now()), true);
+        assertRevocationRecorded(s, recorded(), sessionOne, note);
+        assert.deepEqual(recorded().states, { ...oneEnded, ...untouched }, note);
+      } finally {
+        s.done();
+      }
     }
-  }
-  // An integration's revocation, recorded the same way, covers both of its sessions: still everything due first,
-  // for both, then everything revoked, for both, then both designations. The other agent's session is untouched.
-  {
-    const { s, recorded } = await revocationScene();
-    try {
-      assert.equal(new AgentAccess(s.db).revoke({ kind: "integration", integration: "claude" }, null, s.now()), true);
-      const { events, audit, states } = recorded();
-      const both = [
-        "claim-request-close/expired/expired/engine c",
-        "proposal-close/stale/claim-lapsed/engine a",
-        "claim-end/lapsed/no-progress/engine a",
-        "claim-end/lapsed/no-progress/engine e",
-        "claim-end/revoked/access-revoked/owner b",
-        "claim-request-close/stale/access-revoked/owner d",
-        "claim-request-close/stale/access-revoked/owner f",
-        "designation-end/ended/revoked/owner one's leader",
-        "designation-end/ended/revoked/owner two's reviewer",
-      ];
-      assert.deepEqual(events, both);
-      assert.deepEqual(audit, auditOf(both));
-      assert.deepEqual(phases(events), ["due", "revoked", "designations"]);
-      assert.deepEqual(states, {
-        ...oneEnded,
-        "claim e": "lapsed",
-        "request f": "stale",
-        "two's reviewer": "ended revoked",
-        "claim g": "active",
-        "codex:x's reviewer": "live",
-      });
-    } finally {
-      s.done();
+    // An integration's revocation, recorded the same way, covers both of its sessions: still everything due first,
+    // for both, then everything revoked, for both, then every designation. The other agent's session is untouched.
+    {
+      const note = `an integration${reversed ? ", unordered reads reversed" : ""}`;
+      const { s, recorded } = await revocationScene(reversed);
+      try {
+        assert.equal(new AgentAccess(s.db).revoke({ kind: "integration", integration: "claude" }, null, s.now()), true);
+        assertRevocationRecorded(
+          s,
+          recorded(),
+          [
+            ["claim-request-close/expired/expired/engine c"],
+            ["proposal-close/stale/claim-lapsed/engine a"],
+            ["claim-end/lapsed/no-progress/engine a", "claim-end/lapsed/no-progress/engine e"],
+            ["proposal-close/stale/claim-revoked/owner b"],
+            ["claim-end/revoked/access-revoked/owner b"],
+            ["claim-request-close/stale/access-revoked/owner d", "claim-request-close/stale/access-revoked/owner f"],
+            [
+              "designation-end/ended/revoked/owner one's leader",
+              "designation-end/ended/revoked/owner one's reviewer",
+              "designation-end/ended/revoked/owner two's reviewer",
+            ],
+          ],
+          note,
+        );
+        assert.deepEqual(
+          recorded().states,
+          { ...oneEnded, "claim e": "lapsed", "request f": "stale", "two's reviewer": "ended revoked", "claim g": "active", "codex:x's reviewer": "live" },
+          note,
+        );
+      } finally {
+        s.done();
+      }
     }
   }
 });
 
 test("a revocation through the engine records the same order: what was due, what the revocation ends, then the designations", async () => {
   // The engine's own path settles what is due before the revocation is written, as every decision does: for every
-  // session, not only the revoked one's; claims before requests; a claim's end before its proposal's. The trigger then
-  // finds only what the revocation itself ends. So within what was due the two paths differ in order, as they did in
-  // increment 2, and the kinds of record come in the same order: due, revoked, designations.
-  {
-    const { s, recorded } = await revocationScene();
-    try {
-      s.access.revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now());
-      const { events, audit, states } = recorded();
-      const expected = [
-        "claim-end/lapsed/no-progress/engine a",
-        "proposal-close/stale/claim-lapsed/engine a",
-        "claim-end/lapsed/no-progress/engine e",
-        "claim-request-close/expired/expired/engine c",
-        "claim-end/revoked/access-revoked/owner b",
-        "claim-request-close/stale/access-revoked/owner d",
-        "designation-end/ended/revoked/owner one's leader",
-      ];
-      assert.deepEqual(events, expected);
-      assert.deepEqual(audit, auditOf(expected));
-      assert.deepEqual(phases(events), ["due", "revoked", "designations"]);
-      assert.deepEqual(states, {
-        "claim a": "lapsed",
-        "proposal a": "stale",
-        "claim b": "revoked",
-        "request c": "expired",
-        "request d": "stale",
-        "one's leader": "ended revoked",
-        "claim e": "lapsed",
-        "request f": "pending",
-        "two's reviewer": "live",
-        "claim g": "active",
-        "codex:x's reviewer": "live",
-      });
-    } finally {
-      s.done();
+  // session, not only the revoked one's; claims before requests; a claim's end and then its proposal's close, claim by
+  // claim, in whatever order it reads the claims. The trigger then finds only what the revocation itself ends. So
+  // within what was due the two paths differ in order, as they did in increment 2, and the kinds of record come in the
+  // same order: due, revoked, designations.
+  const due: Step[] = [
+    [["claim-end/lapsed/no-progress/engine a", "proposal-close/stale/claim-lapsed/engine a"], "claim-end/lapsed/no-progress/engine e"],
+    ["claim-request-close/expired/expired/engine c"],
+  ];
+  for (const reversed of READ_ORDERS) {
+    {
+      const note = `a session${reversed ? ", unordered reads reversed" : ""}`;
+      const { s, recorded } = await revocationScene(reversed);
+      try {
+        s.access.revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now());
+        assertRevocationRecorded(
+          s,
+          recorded(),
+          [
+            ...due,
+            ["proposal-close/stale/claim-revoked/owner b"],
+            ["claim-end/revoked/access-revoked/owner b"],
+            ["claim-request-close/stale/access-revoked/owner d"],
+            ["designation-end/ended/revoked/owner one's leader", "designation-end/ended/revoked/owner one's reviewer"],
+          ],
+          note,
+        );
+        assert.deepEqual(
+          recorded().states,
+          {
+            "claim a": "lapsed",
+            "proposal a": "stale",
+            "claim b": "revoked",
+            "proposal b": "stale",
+            "request c": "expired",
+            "request d": "stale",
+            "one's leader": "ended revoked",
+            "one's reviewer": "ended revoked",
+            "claim e": "lapsed",
+            "request f": "pending",
+            "two's reviewer": "live",
+            "claim g": "active",
+            "codex:x's reviewer": "live",
+          },
+          note,
+        );
+      } finally {
+        s.done();
+      }
     }
-  }
-  {
-    const { s, recorded } = await revocationScene();
-    try {
-      s.access.revoke({ kind: "integration", integration: "claude" }, null, s.now());
-      const { events, audit } = recorded();
-      const expected = [
-        "claim-end/lapsed/no-progress/engine a",
-        "proposal-close/stale/claim-lapsed/engine a",
-        "claim-end/lapsed/no-progress/engine e",
-        "claim-request-close/expired/expired/engine c",
-        "claim-end/revoked/access-revoked/owner b",
-        "claim-request-close/stale/access-revoked/owner d",
-        "claim-request-close/stale/access-revoked/owner f",
-        "designation-end/ended/revoked/owner one's leader",
-        "designation-end/ended/revoked/owner two's reviewer",
-      ];
-      assert.deepEqual(events, expected);
-      assert.deepEqual(audit, auditOf(expected));
-      assert.deepEqual(phases(events), ["due", "revoked", "designations"]);
-    } finally {
-      s.done();
+    {
+      const note = `an integration${reversed ? ", unordered reads reversed" : ""}`;
+      const { s, recorded } = await revocationScene(reversed);
+      try {
+        s.access.revoke({ kind: "integration", integration: "claude" }, null, s.now());
+        assertRevocationRecorded(
+          s,
+          recorded(),
+          [
+            ...due,
+            ["proposal-close/stale/claim-revoked/owner b"],
+            ["claim-end/revoked/access-revoked/owner b"],
+            ["claim-request-close/stale/access-revoked/owner d", "claim-request-close/stale/access-revoked/owner f"],
+            [
+              "designation-end/ended/revoked/owner one's leader",
+              "designation-end/ended/revoked/owner one's reviewer",
+              "designation-end/ended/revoked/owner two's reviewer",
+            ],
+          ],
+          note,
+        );
+      } finally {
+        s.done();
+      }
     }
   }
 });
