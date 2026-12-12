@@ -165,6 +165,8 @@ The same opt-in personal profile applies through Stage 9. OS containment, separa
 - a read-only planning board;
 - then authorized task claiming, progress updates and autonomous coordination.
 
+Next, with its design approved by the owner on 12 December and nothing built yet: [roles, assignment, reports, review and guidelines](working-state-teams.md). It has five milestones, and none depends on Stage 8B, Dreaming or R1.
+
 Task records describe work and never authorize it. [Memory delivery](memory-delivery-recommendation.md)
 
 Several agent sessions collaborate on structured tasks rather than unrestricted messaging alone. Leader-led
