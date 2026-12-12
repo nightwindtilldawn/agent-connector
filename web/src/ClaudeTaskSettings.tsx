@@ -107,10 +107,14 @@ export function ClaudeTaskSettings({
   return (
     <section className="claude-task">
       <h4>Claude memory task</h4>
-      <p>
-        One fresh Claude session can search and read the selected collection for up to {state.taskMs / 1000} seconds. The task prompt and retrieved records can
-        reach Anthropic. Revocation stops subsequent reads. Same-account processes can access local data.
-      </p>
+      {state.billingBlocked ? (
+        <p>Claude tasks are disabled because the current connection cannot verify billing before starting. See Usage &amp; Billing.</p>
+      ) : (
+        <p>
+          One fresh Claude session can search and read the selected collection for up to {state.taskMs / 1000} seconds. The task prompt and retrieved records
+          can reach Anthropic. Revocation stops subsequent reads. Same-account processes can access local data.
+        </p>
+      )}
       {profile !== launchProfile ? (
         <button type="button" disabled={pending} onClick={() => change({ action: "trust" })}>
           Trust this Claude configuration
@@ -193,7 +197,7 @@ export function ClaudeTaskSettings({
                 <small>Claude can cite exact spans of shared records. Observations stay unverified and change no record.</small>
               </label>
             )}
-            <button type="button" disabled={pending || !!active || !prompt.trim() || !epoch} onClick={run}>
+            <button type="button" disabled={state.billingBlocked || pending || !!active || !prompt.trim() || !epoch} onClick={run}>
               Authorize and run this task
             </button>
             {answer && <p aria-label="Claude task result">{answer}</p>}

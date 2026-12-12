@@ -2,7 +2,7 @@
 // every metered model call. Node's built-in SQLite, so nothing to compile.
 import { DatabaseSync } from "node:sqlite";
 import { migrate } from "./migrations.ts";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 export type Db = DatabaseSync;
@@ -13,6 +13,22 @@ const JOURNAL_LIMIT = 1024 * 1024;
 const PAGE_SIZE = 4096;
 /** What each turn changed is kept this long; its conversation and tokens stay. */
 export const TURN_CHANGES_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Called under the engine directory lock, before openDb can migrate a working ledger. */
+export function needsBillingUpgrade(file: string): boolean {
+  if (!existsSync(file)) return false;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
+    if (version >= 23) return false;
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('billing_policy','billing_tasks')").get()) {
+      throw new Error("Incompatible experimental billing ledger. Keep it separate and restore the working ledger before upgrading.");
+    }
+    return version > 0 || !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table'").get();
+  } finally {
+    db.close();
+  }
+}
 
 export function openDb(file: string): Db {
   if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });

@@ -212,8 +212,8 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     assert.deepEqual(config.values, DEFAULT_LIMITS);
     const limitPath = "/api/v1/workbench/launchers/limits";
     const saveBody = JSON.stringify({ id: "fake", limits: { ...DEFAULT_LIMITS, modelTurns: 3 } });
-    const save = () => raw(port, "POST", limitPath, { ...key, origin: "http://127.0.0.1:" + port }, saveBody);
-    assert.equal((await save()).status, 200);
+    const saveLimits = () => raw(port, "POST", limitPath, { ...key, origin: "http://127.0.0.1:" + port }, saveBody);
+    assert.equal((await saveLimits()).status, 200);
     assert.equal((await launchable())[0].limits.values.modelTurns, 3);
     assert.equal((await launch({ id: "grok-acp", action: "open", workspace: root })).status, 404, "a kind this engine has no launcher for");
     assert.equal((await launch({ id: "fake", action: "open", workspace: "relative" })).status, 400);
@@ -224,7 +224,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const opened = await launch({ id: "fake", action: "open", workspace: root });
     assert.deepEqual([opened.status, JSON.parse(opened.body)], [200, { key: "fake:1" }]);
     assert.deepEqual((await launchable())[0].session.state, "open");
-    assert.equal((await save()).status, 400);
+    assert.equal((await saveLimits()).status, 400);
     assert.equal((await launch({ id: "fake", action: "close" })).status, 200);
     assert.deepEqual([launched, (await launchable())[0].session], [false, null]);
 
@@ -235,6 +235,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
 
     // Every workbench route, read or write, refuses a caller with no credential. /api/token is gone.
     const reads = [
+      "/api/v1/billing",
       "/api/token",
       "/api/sessions",
       "/api/sessions/claude%3As1",
@@ -269,6 +270,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const writes = [
       limitPath,
       "/api/v1/workbench/launchers",
+      "/api/v1/billing",
       "/api/v1/knowledge/search",
       "/api/v1/knowledge/candidates",
       "/api/v1/working-state/tasks",
@@ -307,6 +309,16 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     assert.equal((await raw(port, "GET", "/api/token", key)).status, 404, "no route hands out a credential");
     assert.equal((await raw(port, "GET", "/api/v1/knowledge/enrollment", key)).status, 200);
 
+    const policyPath = "/api/v1/billing";
+    const initial = JSON.parse((await raw(port, "GET", policyPath, key)).body);
+    assert.equal(initial.rule.mode, "subscription");
+    assert.equal(initial.editable, true);
+    const off = { provider: null, revision: 0, rule: { ...initial.rule, mode: "strict" } };
+    const save = (body: object) => raw(port, "POST", policyPath, { ...key, ...origin }, JSON.stringify(body));
+    assert.equal((await save({ revision: 0, subscriptionOnly: false, issuedBy: "owner" })).status, 409);
+    assert.equal(JSON.parse((await save(off)).body).rule.mode, "strict");
+    assert.equal((await save(off)).status, 409);
+    assert.equal(JSON.parse((await save({ revision: 1, provider: null, rule: initial.rule })).body).rule.mode, "subscription");
     // Agent, grant and hook credentials, however presented, are not workbench credentials.
     const impostors: Record<string, string>[] = [
       { "x-agent-key": agentKey },
@@ -318,7 +330,9 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       { authorization: `Bearer ${appBearer(workbenchKey, { ...info, pid: process.pid + 1 })}` }, // another engine run's
       { authorization: `Bearer ${appBearer(workbenchKey, { ...info, instance: "0".repeat(32) })}` }, // an earlier run with this pid
     ];
+    const change = JSON.stringify({ ...off, revision: 2 });
     for (const headers of impostors) {
+      assert.equal((await raw(port, "POST", "/api/v1/billing", { ...headers, ...origin }, change)).status, 401);
       assert.equal((await raw(port, "POST", "/api/v1/knowledge/search", { ...headers, ...origin }, JSON.stringify({ query: "fixture" }))).status, 401);
       assert.equal((await raw(port, "GET", "/api/requests", headers)).status, 401, JSON.stringify(Object.keys(headers)));
       assert.equal((await raw(port, "POST", "/api/v1/workbench/pair-codes", { ...headers, ...origin })).status, 401);
@@ -436,6 +450,9 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const cookie = { cookie: setCookie.split(";")[0] };
     const page = { ...cookie, "x-workbench-bind": bind };
     assert.equal((await raw(port, "POST", limitPath, { ...page, ...origin }, saveBody)).status, 403);
+    assert.equal(JSON.parse((await raw(port, "GET", policyPath, page)).body).editable, false);
+    assert.equal((await raw(port, "POST", policyPath, { ...page, ...origin }, change)).status, 403);
+    assert.equal(JSON.parse((await raw(port, "GET", policyPath, key)).body).rule.mode, "subscription");
 
     // Review finding 1: the browser sends this cookie to any server on 127.0.0.1, whatever its port. Replayed
     // without the page's bind value (which lives in that port's own storage), or with another, it's worthless.

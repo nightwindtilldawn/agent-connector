@@ -878,6 +878,36 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 23,
+    description: "Owner billing rules and Connector-managed task charges",
+    up(db) {
+      db.exec(`
+        CREATE TABLE billing_policy (
+          provider TEXT PRIMARY KEY NOT NULL,
+          revision INTEGER NOT NULL,
+          settings TEXT NOT NULL
+        ) STRICT;
+        INSERT INTO billing_policy VALUES ('',0,'{"mode":"subscription","monthlyCents":0,"taskCents":0,"stopPercent":80,"sources":[]}');
+        CREATE TABLE billing_tasks (
+          id TEXT PRIMARY KEY NOT NULL,
+          provider TEXT NOT NULL,
+          integration TEXT NOT NULL,
+          source TEXT NOT NULL CHECK(source IN ('credits','overage','api')),
+          month TEXT NOT NULL,
+          mode TEXT NOT NULL CHECK(mode IN ('strict','monitored')),
+          reserved INTEGER NOT NULL CHECK(reserved>0),
+          stop_at INTEGER NOT NULL CHECK(stop_at>0),
+          opened INTEGER NOT NULL,
+          observed INTEGER NOT NULL,
+          estimate INTEGER NOT NULL DEFAULT 0 CHECK(estimate>=0),
+          stopping INTEGER NOT NULL DEFAULT 0 CHECK(stopping IN (0,1)),
+          charged INTEGER CHECK(charged>=0)
+        ) STRICT;
+        CREATE INDEX billing_totals ON billing_tasks(provider,month,charged);
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

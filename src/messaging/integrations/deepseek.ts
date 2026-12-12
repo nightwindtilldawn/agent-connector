@@ -7,6 +7,7 @@ export function deepseekIntegration(channel?: ClaudeChannel): AgentIntegration {
   return {
     id: "deepseek",
     name: "DeepSeek Harness",
+    billing: { note: "Platform balances are for display. This channel cannot enforce a spending limit or verify local inference." },
     replies: channel && channelReplies(channel),
     delivery: channel && channelDelivery(channel, "DeepSeek Harness"),
     workbench: {

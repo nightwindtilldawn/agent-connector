@@ -120,8 +120,9 @@ function Questions({ request, busy, send }: Props) {
   const complete = request.questions.every((q) => (picked[q.question]?.length ?? 0) > 0 || custom[q.question]?.trim());
   return (
     <>
+      {request.answerBlocked && <p role="status">{request.answerBlocked}</p>}
       {request.questions.map((q) => (
-        <fieldset key={q.question} className="question">
+        <fieldset key={q.question} className="question" disabled={!!request.answerBlocked}>
           <legend>
             {q.header && <span className="q-header">{q.header}</span>} {q.question}
           </legend>
@@ -154,7 +155,7 @@ function Questions({ request, busy, send }: Props) {
         </button>
         <span className="spacer" />
         <button
-          disabled={busy || !complete}
+          disabled={busy || !!request.answerBlocked || !complete}
           className="primary"
           onClick={() =>
             send({

@@ -194,6 +194,10 @@ export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
 export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
   name: "Claude Code",
+  billing: {
+    providerManaged: true,
+    note: "Provider Managed covers plugin messages and replies. Stop affects the active session turn. Memory tasks remain blocked.",
+  },
   tools: [
     "whoami",
     "list_sessions",

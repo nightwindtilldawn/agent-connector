@@ -1,3 +1,4 @@
+import { Billing } from "../billing.ts";
 import type { Db } from "../db.ts";
 import type { AgentAccess } from "../messaging/access.ts";
 import type { AgentTools } from "../messaging/agent-tools.ts";
@@ -6,14 +7,13 @@ import type { ClaudeReadDeployment } from "./claude-read-deployment.ts";
 import { ClaudeReadPilot, PILOT_AUDIENCE, registerClaudeMemoryReads } from "./claude-read-pilot.ts";
 import {
   createLoopbackWorkbenchClaudeTaskLauncher,
-  createWorkbenchClaudeTaskLauncher,
   LOOPBACK_WORKBENCH_OBSERVE_PROFILE,
   LOOPBACK_WORKBENCH_READ_PROFILE,
   NATIVE_TASK_DEADLINE_MS,
   WORKBENCH_CLAUDE_OBSERVE_PROFILE,
   WORKBENCH_CLAUDE_READ_PROFILE,
 } from "./claude-task-launcher.ts";
-import { KnowledgeEnrollment } from "./enrollment.ts";
+import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { ClaudeTaskReads } from "./task-reads.ts";
 
 /** Called after acquiring the engine port. The offline recipient is supplied only by the generated-data harness.
@@ -41,7 +41,13 @@ export function createWorkbenchClaudeReads(
   };
   const shutdown = new AbortController();
   const host = { dataDir, admission, currentProject, shutdownSignal: shutdown.signal };
-  const launch = offline ? createLoopbackWorkbenchClaudeTaskLauncher({ ...host, ...offline }) : createWorkbenchClaudeTaskLauncher({ ...host, observations });
+  const launch = offline
+    ? createLoopbackWorkbenchClaudeTaskLauncher({ ...host, ...offline })
+    : // The qualified native profile cannot prove extra usage is disabled before
+      // bootstrap. Keep trust withdrawal and the generated-data fixture available.
+      async () => {
+        throw new EnrollmentError(new Billing(db).refuse("claude", "task"));
+      };
   const profile = offline
     ? observations
       ? LOOPBACK_WORKBENCH_OBSERVE_PROFILE
@@ -61,6 +67,7 @@ export function createWorkbenchClaudeReads(
   );
   return {
     claudeReadPilot,
+    billingBlocked: !offline,
     memoryIntegration: admission.integration(),
     admission,
     shutdown() {

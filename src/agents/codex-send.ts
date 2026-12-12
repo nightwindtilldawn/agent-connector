@@ -13,6 +13,11 @@ import { codexExecutable } from "./codex-hook-review.ts";
 import { openLink } from "../open-app.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 
+export const codexQueueBilling = {
+  providerManaged: true,
+  note: "Provider Managed covers native delivery, replies and queued answers. A queued turn may run later with no targeted stop or charge report.",
+} as const;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**

@@ -7,6 +7,7 @@ export function antigravityIntegration(channel?: ClaudeChannel): AgentIntegratio
   return {
     id: "antigravity",
     name: "Antigravity Desktop",
+    billing: { note: "Quota readings do not verify the active session’s AI credit overage setting or identify its charges." },
     replies: channel && channelReplies(channel),
     delivery: channel && { ...channelDelivery(channel, "Antigravity"), maxChars: 8000 },
     workbench: {

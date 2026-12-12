@@ -123,11 +123,53 @@ test("cards follow the log: shown, answered here, answered in Codex, skipped, fa
   engine.discover();
   engine.poll();
   const requests = new Requests();
+  // The production queue must report billing refusal synchronously and leave the card open. Dismissal never queues a turn.
+  const native = new Requests();
+  new CodexQuestions(db, native).tick(now);
+  assert.match(native.list()[0].answerBlocked!, /queue a new turn/);
+  const id = native.list()[0].id;
+  assert.match(native.decide(id, { kind: "answer", answers: { "Create hi.txt?": { selected: ["Yes"] } } })!, /Billing/);
+  assert.equal(native.list()[0].id, id);
+  assert.equal(native.decide(id, { kind: "deny" }), undefined);
+  assert.equal(native.list().length, 0);
   const sent: Array<{ thread: string; text: string }> = [];
   let fail = false;
-  const questions = new CodexQuestions(db, requests, async (thread, text) => {
-    sent.push({ thread, text });
-    return fail ? { error: "Codex didn't answer." } : { messageId: "m" };
+  const injected = new Requests();
+  new CodexQuestions(db, injected, { send: async () => assert.fail("Absent billing proof") }).tick(now);
+  assert.match(injected.decide(injected.list()[0].id, { kind: "answer", answers: { "Create hi.txt?": { selected: ["Yes"] } } })!, /Billing/);
+  const { Billing } = await import("../src/billing.ts");
+  const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
+  const policy = new Billing(db),
+    all = workbenchIntegrations(db).all();
+  const queued = new Requests();
+  let replies = 0;
+  const fixture = new CodexQuestions(db, queued, {
+    send: async () => {
+      replies++;
+      return {};
+    },
+  });
+  const answer = { kind: "answer" as const, answers: { "Create hi.txt?": { selected: ["Yes"] } } };
+  fixture.tick(now);
+  assert.ok(queued.list()[0].answerBlocked);
+  const accept = (revision: number) =>
+    policy.change({ kind: "user" }, { revision, provider: "codex", rule: { ...policy.view(all).rule, mode: "provider" }, acceptProviderBilling: true }, all);
+  assert.equal(accept(0), undefined);
+  fixture.tick(now);
+  assert.equal(queued.list()[0].answerBlocked, undefined);
+  assert.equal(policy.change({ kind: "user" }, { revision: 1, provider: "codex", rule: null }, all), undefined);
+  assert.match(queued.decide(queued.list()[0].id, answer)!, /Billing/);
+  assert.equal(replies, 0);
+  assert.equal(accept(2), undefined);
+  assert.equal(queued.decide(queued.list()[0].id, answer), undefined);
+  assert.equal(replies, 1);
+  assert.equal(policy.change({ kind: "user" }, { revision: 3, provider: "codex", rule: null }, all), undefined);
+  const questions = new CodexQuestions(db, requests, {
+    verify: () => ({ source: "subscription", paidFallback: false }),
+    send: async (thread, text) => {
+      sent.push({ thread, text });
+      return fail ? { error: "Codex didn't answer." } : { messageId: "m" };
+    },
   });
 
   questions.tick(now);
@@ -193,18 +235,13 @@ test("a log that can't be read is tried again on the next check, not taken as no
   const requests = new Requests();
   const mine = () => requests.list().filter((r) => r.sessionId === thread); // the earlier test's log is in the folder too
   let failNext = true;
-  const questions = new CodexQuestions(
-    db,
-    requests,
-    async () => ({ messageId: "m" }),
-    (f) => {
-      if (failNext && f === file) {
-        failNext = false;
-        throw Object.assign(new Error("busy"), { code: "EBUSY" });
-      }
-      return openQuestions(readFileSync(f, "utf8"));
-    },
-  );
+  const questions = new CodexQuestions(db, requests, { send: async () => ({ messageId: "m" }) }, (f) => {
+    if (failNext && f === file) {
+      failNext = false;
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    }
+    return openQuestions(readFileSync(f, "utf8"));
+  });
   const { error } = console;
   const logged: string[] = [];
   console.error = (...a: unknown[]) => logged.push(a.join(" "));

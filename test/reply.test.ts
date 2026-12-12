@@ -103,7 +103,13 @@ test("the reply endpoint needs the key, checks the session, and reports status",
     webDir: join(root, "web"),
     dataDir: join(root, "data"),
     port,
-    integrations: (await import("../src/messaging/integrations/index.ts")).workbenchIntegrations(db, { claude: channel }),
+    // A synthetic, verified recipient exercises the transport. Real queued sessions lack this proof.
+    integrations: new Integrations({ billing: new (await import("../src/billing.ts")).Billing(db) })
+      .register({
+        ...(await import("../src/messaging/integrations/claude.ts")).claudeIntegration(channel),
+        billing: { verify: () => ({ source: "subscription", paidFallback: false }) },
+      })
+      .register((await import("../src/messaging/integrations/codex.ts")).codexIntegration(db)),
     workbenchKey: WORKBENCH_KEY,
     instance: WORKBENCH_INSTANCE,
   });

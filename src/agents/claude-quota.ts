@@ -123,7 +123,7 @@ export async function claudeFromEngine(command: string[]): Promise<QuotaReading>
   try {
     const before = readClaudeJson().oauthAccount?.accountUuid;
     engine.send({ type: "control_request", request_id: "agent-connector-usage", request: { subtype: "get_usage", skip_behaviors: true } });
-    const m = await engine.next((x) => x?.type === "control_response", Date.now() + 40_000);
+    const m = await engine.next((x) => x?.type === "control_response" && x.response?.request_id === "agent-connector-usage", Date.now() + 40_000);
     if (!m) throw new Error(`Claude Code engine gave no usage answer${engine.stderr() ? `: ${engine.stderr().slice(0, 200)}` : " within 40 s"}`);
     if (m.response?.subtype === "error") throw new Error(`Claude Code engine: ${m.response.error ?? "unknown error"}`);
     const payload = m.response?.response;
@@ -135,7 +135,20 @@ export async function claudeFromEngine(command: string[]): Promise<QuotaReading>
     }
     const windows = claudeWindows(payload.rate_limits);
     if (!windows) throw new Error("Couldn't read the Claude quota this time; trying again shortly.");
-    return { ...base, account: account(after, payload.subscription_type), windows, observedAt: Date.now() };
+    // No cached plan or log fallback supplies task billing evidence.
+    const extra = payload.rate_limits?.extra_usage?.is_enabled;
+    return {
+      ...base,
+      account: account(after, payload.subscription_type),
+      windows,
+      observedAt: Date.now(),
+      accountSignal:
+        m.response.subtype === "success" && typeof before === "string" && before.length > 0 && typeof extra === "boolean"
+          ? extra
+            ? "extraOn"
+            : "extraOff"
+          : undefined,
+    };
   } finally {
     engine.close();
   }

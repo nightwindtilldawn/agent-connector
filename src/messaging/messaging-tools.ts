@@ -58,6 +58,7 @@ export function listSessionsTool(deps: MessagingToolDeps): AgentTool {
         const available = delivery.availability(s.sessionId, { from: call.principal });
         if (!available.ok) return no(available.reason);
         if (available.needsWake) return no("The session isn't open, and agent messages don't wake sessions.");
+        if (delivery.nativeBlocked) return no(delivery.nativeBlocked);
         return { ...base, canReceive: true };
       });
       return { messaging: { enabled }, sessions };
@@ -78,7 +79,7 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
   return {
     name: "send_message",
     description:
-      'Sends a message to another agent session through Agent Connector. `to` is a session id from list_sessions ("<agent>:<session id>"); to answer a message you received, pass its id as `reply_to` (then `to` may be left out). Set `require_reply` to ask for an answer. Returns at once: queued (handed over), held (the user is asked first), or denied with the reason. Any answer arrives later as a message, once your turn ends. Set `reply_delivery: "pull"` only if you will keep working in this turn and check for the answer with get_replies; an answer that comes after your turn ends still arrives as your next message.',
+      'Sends a message to another agent session through Agent Connector. `to` is a session id from list_sessions ("<agent>:<session id>"); to answer a message you received, pass its id as `reply_to` (then `to` may be left out). Set `require_reply` to ask for an answer. Returns at once: queued (handed over), held (the user is asked first), or denied with the reason. Set `reply_delivery: "pull"` to collect answers with get_replies. Billing restrictions can prevent native delivery even after your turn ends.',
     inputSchema: {
       type: "object",
       properties: {
@@ -90,7 +91,7 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
           type: "string",
           enum: ["native", "pull"],
           description:
-            'How answers to this message come back. "native" (default): as your next message after your turn. "pull": while your turn runs, answers wait for get_replies; after it, they arrive as your next message.',
+            'How answers to this message come back. "native" (default) requests a new turn. "pull" waits for get_replies. Native fallback after your turn requires billing support.',
         },
       },
       required: ["text"],
@@ -133,7 +134,7 @@ export function getRepliesTool(deps: MessagingToolDeps): AgentTool {
   return {
     name: "get_replies",
     description:
-      'Checks, without waiting, for replies to a message this session sent with reply_delivery "pull", and hands over any that are waiting (they won\'t also arrive as messages). Call it at meaningful points in your work, never in a sleep loop. If nothing has come and you are genuinely blocked, end your turn: a reply that comes after your turn ends arrives as your next message. If the answer says stop, stop checking.',
+      'Checks, without waiting, for replies to a message this session sent with reply_delivery "pull", and hands over any that are waiting (they won\'t also arrive as messages). Call it at meaningful points in your work, never in a sleep loop. If nothing has come and you are genuinely blocked, end your turn. Where native billing is unsupported, later replies wait for a future get_replies call in this session. If the answer says stop, stop checking.',
     inputSchema: {
       type: "object",
       properties: { message_id: { type: "string", description: "The id of the message you sent (m-…), as send_message returned it." } },

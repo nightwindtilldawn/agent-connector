@@ -114,6 +114,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   surface is absent. Version 2 and every threshold and outcome rule are unchanged.
   [Protocol, version 3](docs/delivery-experiment-protocol-v3.md)
 
+- **Settings → Usage & Billing.** Desktop owners can set global defaults and provider overrides. Subscription Only is on by default. Strict Budget requires a guaranteed ceiling. Monitored Budget requires risk acceptance and can overspend. The engine reserves funds, monitors usage, requests cancellation and reconciles final receipts for compatible adapters. No shipped paid adapter qualifies for either budget. Provider Managed requires separate desktop owner consent for each supported provider. Codex and Claude Code queues can then incur charges without Connector spending controls. Hosted Grok remains disabled. Existing ledgers require a desktop upgrade decision before native delivery changes. [Upgrade and configuration](docs/subscription-only.md)
 - **Managed Grok Build: session management and offline qualification.** Opt-in, Windows
   only. It runs the pinned Grok Build 2.0.15 over native ACP with a dedicated signed-in profile, and uses the same
   integration registry, first-contact approval, journal, plans and Stop as every other agent. PRs #113, #115 and #116 originally shipped on the development
@@ -224,6 +225,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - `experiments/run-plan-survey/survey.ts` counts what the Plan panel would show for the owner's recent Claude Code and Codex sessions. It prints numbers only.
 
 ### Changed
+
+- **Compatibility warning for Usage & Billing.** The default and both budget modes block unverified queues. Provider Managed covers only explicitly supported queues, including Codex question answers. Claude memory tasks and hosted Grok turns remain blocked.
 
 - Claude tasks tolerate 2.1.341's content-free `thinking_tokens` progress event inside a turn, in its exact shape only. A refused task now logs its closed phase, failed predicate and event category, with no content (merged in PR #102, 2026-12-10).
 - Measured live Claude working-directory changes and project remapping using synthetic reads. The session registry stayed at the launch folder during a Bash round trip. [Workspace qualification](docs/stage-8a-live-workspace.md)

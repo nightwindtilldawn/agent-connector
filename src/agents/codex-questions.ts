@@ -10,11 +10,12 @@
 // from that message. A reply is queued as the thread's next message
 // (`thread/queue/add`), so a turn still running takes it once it ends.
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { Billing } from "../billing.ts";
 import type { Db } from "../db.ts";
 import type { Requests } from "../requests.ts";
 import type { Decision, ParsedRequest } from "./claude-requests.ts";
 import { codexIsArchived, codexIsReviewer, userWords } from "./codex.ts";
-import { codexEnqueue } from "./codex-send.ts";
+import { codexEnqueue, codexQueueBilling } from "./codex-send.ts";
 import { logOnce, recovered } from "../log-once.ts";
 
 const TOOL = "request_user_input_async";
@@ -170,13 +171,17 @@ export class CodexQuestions {
   private db: Db;
   private requests: Requests;
   private send: Send;
+  private readonly billing: Billing;
+  private readonly verify?: (thread: string) => { source: "subscription"; paidFallback: false } | undefined;
   private readLog: (file: string) => CodexAsk[];
 
   /** `send` and `readLog` are Codex's queue and the log's tail; tests pass their own. */
-  constructor(db: Db, requests: Requests, send: Send = (thread, text) => codexEnqueue(thread, text), readLog = (file: string) => openQuestions(tail(file))) {
+  constructor(db: Db, requests: Requests, queue?: { send: Send; verify?: CodexQuestions["verify"] }, readLog = (file: string) => openQuestions(tail(file))) {
     this.db = db;
     this.requests = requests;
-    this.send = send;
+    this.send = queue?.send ?? codexEnqueue;
+    this.verify = queue?.verify;
+    this.billing = new Billing(db);
     this.readLog = readLog;
   }
 
@@ -193,10 +198,33 @@ export class CodexQuestions {
         open.set(`${row.session_id}:${ask.callId}`, { row, ask });
       }
     }
+    const blocked = !this.verify && !this.billing.providerReady("codex", codexQueueBilling);
     for (const [key, { row, ask }] of open) {
-      if (this.shown.has(key) || this.sent.has(key)) continue;
+      const shown = this.shown.get(key);
+      if (shown) {
+        const request = this.requests.get(shown);
+        if (!request || !!request.answerBlocked === blocked) continue;
+        this.requests.withdraw(shown);
+      }
+      if (this.sent.has(key)) continue;
       const parsed = questionCard(row.session_id, row.cwd ?? undefined, ask);
-      const card = this.requests.add("codex", parsed, (output) => this.answered(key, row.session_id, parsed, output), codexQuestionResponse);
+      if (blocked) parsed.answerBlocked = "Sending an answer would queue a new turn with unverified billing. You can still dismiss this card.";
+      const card = this.requests.add(
+        "codex",
+        parsed,
+        (output) => this.answered(key, row.session_id, parsed, output),
+        codexQuestionResponse,
+        (output) => {
+          if ("skip" in output) return;
+          try {
+            return this.verify
+              ? this.billing.refuse("codex", "question", this.verify(row.session_id))
+              : this.billing.admitQueue("codex", "question", codexQueueBilling);
+          } catch {
+            return "Billing could not be checked. No answer was queued.";
+          }
+        },
+      );
       this.shown.set(key, card);
       console.log(`[requests] waiting: codex question "${ask.questions[0].title.slice(0, 60)}" (session ${row.session_id.slice(0, 16)})`);
     }

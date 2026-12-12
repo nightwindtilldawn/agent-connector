@@ -239,6 +239,8 @@ export const messaging = {
 };
 
 export const api = {
+  billing: (signal?: AbortSignal) => get<import("../../src/billing-types.ts").BillingView>("/api/v1/billing", signal),
+  changeBilling: (body: import("../../src/billing-types.ts").BillingChange) => post<import("../../src/billing-types.ts").BillingView>("/api/v1/billing", body),
   claudeTaskView: (enrollment: string | null, items: string[], signal?: AbortSignal) => {
     const query = new URLSearchParams();
     if (enrollment) query.set("enrollment", enrollment);

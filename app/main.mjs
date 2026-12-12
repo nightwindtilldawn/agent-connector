@@ -405,6 +405,22 @@ function main() {
     return info;
   }
 
+  let upgradeDeferred = false;
+  function confirmBillingUpgrade() {
+    upgradeDeferred =
+      dialog.showMessageBoxSync({
+        type: "warning",
+        title: NAME,
+        message: "Upgrading will pause native messages, replies and queued answers.",
+        detail:
+          "Subscription Only blocks unverified turns. After upgrading, only Codex and Claude Code queues can be restored in Settings → Usage & Billing, each with separate Provider Managed consent and no Connector spending limit. DeepSeek and Antigravity sends, Claude memory tasks and hosted Grok remain unavailable.\n\nBack up your data first. Older versions cannot open the upgraded ledger. Choose Defer to leave the ledger unchanged and continue with your previous version.",
+        buttons: ["Defer", "Upgrade with Subscription Only"],
+        defaultId: 0,
+        cancelId: 0,
+      }) !== 1;
+    return !upgradeDeferred;
+  }
+
   async function findOrStart() {
     const running = await runningEngine(dataDir);
     if (running) {
@@ -412,7 +428,7 @@ function main() {
       return running;
     }
     const node = findNode();
-    owned = await startEngine({ projectDir, node: node.file });
+    owned = await startEngine({ projectDir, node: node.file, confirmBillingUpgrade });
     watch(owned);
     console.log(`[app] started the engine (pid ${owned.info.pid}, port ${owned.info.port}, ${node.version})`);
     return owned.info;
@@ -465,6 +481,7 @@ function main() {
     try {
       info = await connect();
     } catch (error) {
+      if (upgradeDeferred) return app.exit(0);
       dialog.showErrorBox(`${NAME} couldn't start`, error.message);
       app.exit(1);
       return;

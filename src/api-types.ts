@@ -11,6 +11,7 @@ export type ClaudeTaskView =
   | { available: false }
   | {
       available: true;
+      billingBlocked?: boolean;
       launchProfile: string;
       taskMs: number;
       profile: string | null;
@@ -177,6 +178,7 @@ export interface RequestView {
   summary: string;
   detail?: string;
   questions: Question[];
+  answerBlocked?: string;
   plan?: string;
   /** The rule "Always allow" would add, as Claude Code writes it, e.g. Bash(npm test:*). */
   alwaysRule?: string;
