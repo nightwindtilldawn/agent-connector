@@ -61,9 +61,10 @@ If the engine can't be reached or answers unexpectedly, nothing starts.
 The two never share records, so a rehearsal can't spend or stand in for a formal use. A rehearsal use carries a fresh
 id, because a rehearsal may be repeated, with a new approval each time.
 
-**Why one request may name several probes.** R1 has 17 probes for each harness. One approval each would be over 30
+**Why one request may name several probes.** R1 has up to 19 probes for each harness. One approval each would be over 30
 nearly identical decisions, and people stop reading those. The owner sees the full list, each probe still runs once,
-and the first failure ends the request. A case attempt always has its own approval.
+and the first failure ends the request. Probes that don't fit in the 4 hours need a new request. A case attempt always has
+its own approval.
 
 A third operation would be one more registry entry. Nothing here is built for one that doesn't exist.
 
