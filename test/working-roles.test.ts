@@ -28,8 +28,7 @@ const OTHER = "C:\\work\\other";
 /** This milestone's migration. The number is provisional: this is the one place to change it. */
 const DESIGNATIONS_MIGRATION = 20;
 /** The designated-write check, called the way a write will call it. */
-// biome-ignore lint/correctness/useHookAtTopLevel: WorkClaims.useDesignation is an engine check, not a React hook; the rule goes by the name.
-const grantFor = (claims: WorkClaims, ...args: Parameters<WorkClaims["useDesignation"]>) => claims.useDesignation(...args);
+const grantFor = (claims: WorkClaims, ...args: Parameters<WorkClaims["checkDesignation"]>) => claims.checkDesignation(...args);
 
 /** What a session's integration reports now: its folder, that it isn't listed, or that it can't be told. */
 type Listing = "gone" | "unknown" | { workspace: string | null };
@@ -704,7 +703,7 @@ test("list_tasks records when a designated session was last seen in the project 
   }
 });
 
-test("useDesignation: the call names its designation, and a stale, unknown, ended or foreign id gets one identical refusal", async () => {
+test("checkDesignation: the call names its designation, and a stale, unknown, ended or foreign id gets one identical refusal", async () => {
   const s = setup();
   try {
     s.claims.setSettings(P, { mode: "ask" });
@@ -745,7 +744,7 @@ test("useDesignation: the call names its designation, and a stale, unknown, ende
   }
 });
 
-test("useDesignation: only a stored action, at the trust it needs at this call; a designation alone never satisfies the trust; Off refuses", async () => {
+test("checkDesignation: only a stored action, at the trust it needs at this call; a designation alone never satisfies the trust; Off refuses", async () => {
   const s = setup();
   try {
     s.claims.setSettings(P, { mode: "allow" });

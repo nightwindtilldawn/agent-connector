@@ -153,7 +153,7 @@ export interface AgentDesignation {
   actions: Array<{ action: string; usable: boolean; needs?: string }>;
 }
 
-/** What a designated write may rely on, once useDesignation has passed: the designation it names and records. */
+/** What a designated write may rely on, once checkDesignation has passed: the designation it names and records. */
 export interface DesignationGrant {
   id: string;
   project: string;
@@ -789,7 +789,7 @@ export class WorkClaims {
    * claim. A designation is never looked up for the caller: a call naming an ended one is refused even while the same
    * session holds a newer one, and reads list_tasks again. Returns what the write records.
    */
-  useDesignation(caller: AgentCaller, project: string | null, designationId: unknown, action: string): DesignationGrant {
+  checkDesignation(caller: AgentCaller, project: string | null, designationId: unknown, action: string): DesignationGrant {
     const allowed = this.deps.access.check(caller.principal, caller.integration);
     if (!allowed.ok) throw new ClaimError("access-revoked", allowed.reason);
     if (project && this.settings(project).mode === "off") throw projectOff();

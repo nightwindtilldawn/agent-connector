@@ -40,7 +40,7 @@ export function workingStateTools(claims: WorkClaims): AgentTool[] {
     {
       name: "list_tasks",
       description:
-        "Lists the planning board's tasks in your own project: status, dependencies, acceptance criteria, and whether a task is claimed. Says whether agents may claim tasks here, and shows the designations the owner gave this session in this project, each with its id and whether its actions are usable now. A designation belongs to this session only and grants no other access. Changes nothing.",
+        "Lists the planning board's tasks in your own project: status, dependencies, acceptance criteria, and whether a task is claimed. Says whether agents may claim tasks here, and shows the designations the owner gave this session in this project, each with its id and whether its actions are usable now. A designation belongs to this session only and grants no other access. Changes no task or claim; the owner sees when a designated session last listed its tasks.",
       guidance: "To find work the owner planned for this project, call list_tasks; claim a ready task with claim_task before working on it.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       requiredTrust: "routing",
