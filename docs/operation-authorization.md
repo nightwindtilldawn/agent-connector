@@ -1,7 +1,8 @@
 # Owner authorization of operations
 
 **Status:** the engine, routes and board are built (`src/operations.ts`, `src/operation-registry.ts`, migration 19).
-Codex, the independent reviewer, approved the code at `d5ec5da`. No runner uses it yet. The owner approved the direction on 12 December
+Codex, the independent reviewer, approved the code at `d5ec5da`. The engine, routes and board were
+[accepted at runtime](../experiments/operation-acceptance/README.md) at `353b558`, with no agent session or model run. No runner uses it yet. The owner approved the direction on 12 December
 2026: the planning board is where the owner authorizes an operation, and the engine's ledger holds the record and
 enforces it.
 
@@ -125,4 +126,6 @@ that can be traced. It separates credentials. It doesn't prove that a person cli
 - Engine tests for each rule, including concurrent steps, replay, clock changes, and direct writes against the triggers.
 - Route tests: each credential on each route. A browser session can't approve, and agents are refused everywhere.
 - A rehearsal approval is refused for a formal use, and the other way round.
-- A runtime check with the real engine, the board in a browser and the real runner, using a rehearsal request.
+- A runtime check with the real engine and the board, as the desktop app and as a browser: accepted on 12 December 2026
+  ([evidence](../experiments/operation-acceptance/README.md)). It ran no agent and used no runner.
+- The same check with the real runner, using a rehearsal request: not done. The runner isn't independently approved.

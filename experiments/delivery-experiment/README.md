@@ -9,13 +9,11 @@ These are the parts of the R1 runner that can be built and checked without runni
 
 **Genuine execution has more requirements.** It needs a separately reviewed launcher entry point. The existing subscription restriction and the purchased-credit refusal stay unchanged. Nothing in this folder grants a launcher anything.
 
-## Open decision
+## How a genuine run is authorized
 
-**Owner binding of the execution authorization: to be decided by the owner before any genuine run.**
+**Decided by the owner on 12 December 2026: the owner approves each run on the planning board, and the engine's ledger holds the record and enforces it.** [Owner authorization of operations](../../docs/operation-authorization.md) has the design and its limits. The engine, its routes and the board are merged and [accepted at runtime](../operation-acceptance/README.md).
 
-The gate can check a record's form, protocol, window and scope, and keep its own reservation history in a fixed place. It can't establish from code alone that the owner wrote the record. How a record is bound to the owner is the owner's decision, and no mechanism is proposed here.
-
-Until a binding is configured, the production gate refuses every use, so no permit for a genuine run can exist. `OWNER_BINDING` in `preparation/authorization.ts` is `null`.
+Nothing in this folder uses that yet. The gate in `preparation/authorization.ts` is the earlier mechanism, a record file the owner keeps outside the checkout, which the board replaces. Its production form still refuses every use (`OWNER_BINDING` is `null`), so no permit for a genuine run can exist from merged code. The runner that asks the board isn't merged and isn't independently approved.
 
 ## Three phases, kept apart
 
@@ -58,7 +56,7 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
 
   Anything missing or unverified leaves all four snapshot probes required on that harness.
 - **`authorization.ts`** is the owner's execution-authorization gate.
-  - **Production gate.** `productionGate()` takes no caller input but the use. It derives the record's path, its state folder, the repository root and the clock itself, from fixed locations. A caller can't point it at another record, or reset its reservation history by naming another folder. It refuses everything until the owner binding is configured (see the open decision above).
+  - **Production gate.** `productionGate()` takes no caller input but the use. It derives the record's path, its state folder, the repository root and the clock itself, from fixed locations. A caller can't point it at another record, or reset its reservation history by naming another folder. It refuses everything until the owner binding is configured, and none is: the planning board replaces this mechanism (see "How a genuine run is authorized" above).
   - **Test gate.** `testGate(config)` is a separate constructor with injected locations and clock, for synthetic tests. Its permits are test permits, which execution refuses. A test checks that no other module in this folder refers to it.
   - **Provenance.** Production provenance is module-private. Only `productionGate()` makes a production gate, and a gate built through an instance's constructor is a test gate. The owner binding is enforced at issuance and again in `requireAuthorized`.
   - **The checkout boundary.** A path is outside the checkout only when its relative path climbs out by an exact `..` component, or is on another drive.

@@ -28,7 +28,7 @@ const qual = join(process.env.LOCALAPPDATA, "AgentConnectorQualification");
 const base = Object.fromEntries(["SystemRoot", "PATH", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ComSpec", "PATHEXT", "windir"].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
 const env = {
   ...base, CLAUDE_CONFIG_DIR: join(qual, "ClaudeSubscription", "config"), CODEX_HOME: join(qual, "CodexSubscription"), DISABLE_AUTOUPDATER: "1",
-  GROK_HOME: join(root, "empty"), DSH_HOME: join(root, "empty"), AGENT_CONNECTOR_DATA: data, AGENT_CONNECTOR_PORT: "4391", AGENT_CONNECTOR_RELAY_PORT: "4392", AGENT_CONNECTOR_NO_CODEX_TRUST: "1",
+  GROK_HOME: join(root, "empty"), DSH_HOME: join(root, "empty"), GROK_BOT_DIR: join(root, "empty"), ANTIGRAVITY_HOME: join(root, "empty"), ANTIGRAVITY_CONFIG_DIR: join(root, "empty"), AGENT_CONNECTOR_DATA: data, AGENT_CONNECTOR_PORT: "4391", AGENT_CONNECTOR_RELAY_PORT: "4392", AGENT_CONNECTOR_NO_CODEX_TRUST: "1",
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (what, f, ms = 30000) => { const t = Date.now(); for (;;) { const v = await f(); if (v) return v; if (Date.now() - t > ms) throw Error("Timed out: " + what); await sleep(250); } };

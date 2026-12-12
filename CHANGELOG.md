@@ -40,8 +40,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   step in the ledger. An approval covers exactly what was shown, ends by itself, can be revoked, and lets each step run
   once. Only the desktop app can approve; a browser can decline or revoke. No agent tool can touch any of it. The first
   two operations are Experiment R1's formal run and its rehearsal; nothing uses them yet. It separates
-  credentials, and doesn't stop a program running as the same Windows user. Independently reviewed. Database
-  migration 19. [Design and limits](docs/operation-authorization.md)
+  credentials, and doesn't stop a program running as the same Windows user. Independently reviewed. The engine, its
+  routes and the board are [accepted at runtime](experiments/operation-acceptance/README.md), with no agent session or
+  model run; the check with the real runner isn't done. Database migration 19.
+  [Design and limits](docs/operation-authorization.md)
 
 - **Task claiming and progress for agents** (Shared Working State, increment 2; independently reviewed, and
   [accepted at runtime](experiments/claiming-acceptance/README.md) with real Claude Code and Codex sessions). Agents get `list_tasks`, `claim_task`, `report_progress` and
@@ -124,6 +126,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- The claiming acceptance script now points Antigravity's and Grok Bot's folders at empty ones too. Until then the
+  engine it starts could include the owner's sessions from those two folders in its session list, and copy
+  Antigravity's usage figures into its scratch ledger. No evidence file holds any of them. The script hasn't been run
+  since this change.
 - **The Plan panel no longer shows "No plan for this run yet" through ordinary work.** Checked against the owner's real sessions ([findings](docs/run-plan.md#why-it-showed-no-plan-for-this-run-yet)). The panel now reads Codex Desktop's running summary (`update_running_summary`), which Codex reports in most turns from inside batched `exec` calls. When the latest run hasn't reported a plan, the most recent earlier one is shown under a **From an earlier run** banner and never drawn as live. A finished Claude Code background task continues its run instead of starting a new one. Ended and interrupted runs say so, and their statuses read "when last reported". Batched TaskCreate results keep their tasks. Merged in PR #103, 2026-12-10.
 - The Electron knowledge check's Claude pilot mode no longer times out after sharing a record. It reselects the record until the list has refreshed (merged in PR #101, 2026-12-10).
 - A Grok CLI session left in Grok's registry after a crash no longer shows as open once Windows reuses its process
