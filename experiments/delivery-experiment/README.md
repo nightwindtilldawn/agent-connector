@@ -104,13 +104,13 @@ Nothing reads a threshold or limit from the environment, a flag or a file. Chang
     - a file-like path in the form the case archive permits: its last segment has an extension or a leading dot;
     - any other archive-form path, an ambiguous form such as `README`, `docs/notes` or `[24/7]`, only when the case's source inventory names it.
   - **What counts as prose** is decided by parsing the whole answer as GitHub-flavoured Markdown.
-    - These are left exactly as written: code spans and blocks, HTML, link reference definitions, images, autolinks, task checkboxes, and a link's brackets, destination, title and label.
+    - These are left exactly as written: code spans and blocks, HTML tags and blocks, the content of HTML code elements, link reference definitions, images, autolinks, task checkboxes, footnote references and labels, and a link's brackets, destination, title and label.
     - A link's text is prose. Brackets that only look like a link, such as `[docs/a.md][b]` with no definition of `b`, are prose too.
     - A backslash-escaped bracket is literal text, not a citation.
     - The parser only locates text. Rewrites are made in the original answer at its own offsets, and every other character is kept.
   - **Packet entry references** are the one exception: the engine counts them wherever they stand, code and links included, so the masker rewrites them there too. The engine's own count covers packet entry references only, never `[source@revision]` citations.
   - **Source inventory.** It is generated mechanically from the case packet's file list. It holds every path and its last segment, is the same for both arms, and is used only to recognize citations.
-  - Only the reference token changes. A quote inside a citation stays word for word, for the readers.
+  - Only the reference token changes. A quote inside a citation stays word for word, for the readers. One thing in it changes: a packet entry reference, which names nothing a reader could check and which only one arm can have.
   - Brackets that aren't citations are never changed: indexing such as `values[1.5]`, a checkbox, a Markdown link, code, and ordinary bracketed prose. A citation written inside such a bracket is still one.
   - Answers are shuffled by a recorded seed. Readers get only ids and masked text.
 - **`targets.ts`** computes T1 to T4 on valid pairs.

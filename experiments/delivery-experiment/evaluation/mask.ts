@@ -8,7 +8,7 @@
 // Then answers are shuffled across arms and cases, by a seed that is recorded.
 import { createHash } from "node:crypto";
 import type { Nodes } from "mdast";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import { fromMarkdown, type Token } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 import type { ReleasedEntry } from "../../../src/knowledge/task-reads.ts";
@@ -37,13 +37,15 @@ export { CITATION_GRAMMAR };
  *         citations, never to complete one.
  * Except for a packet entry reference, a citation is prose that stands on its own:
  *   - What is prose is decided by parsing the whole answer as GitHub-flavoured Markdown, never by its look. These are
- *     not prose: code spans and blocks, HTML, link reference definitions, images, autolinks, task-list checkboxes, and
- *     a link's own brackets, destination, title and label, where the answer defines the reference. A link's text is
- *     prose. Brackets that only resemble a link, such as [docs/a.md][b] with no definition of b, are prose.
- *   - It isn't directly after a word character or a closing bracket (values[docs/a.md], x[0][docs/a.md]), unless that
+ *     not prose: code spans and blocks, HTML tags and blocks, the content of HTML code elements, link reference
+ *     definitions, images, autolinks, task-list checkboxes, footnote references and labels, and a link's own brackets,
+ *     destination, title and label, where the answer defines the reference. A link's text is prose. Brackets that only resemble a link, such as [docs/a.md][b] with no definition of b, are prose.
+ *   - It isn't directly after an ASCII word character (scripts without spaces put one directly after a word) or a closing
+ *     bracket (values[docs/a.md], x[0][docs/a.md]), unless that
  *     bracket ends another citation ([docs/a.md@1][docs/b.md@2]), and neither of its brackets is backslash-escaped.
  * A bracket that isn't a citation is plain text, so a citation written inside it is still one. A citation's quote may
- * hold anything. Ordinary bracketed prose, numbers ([1.5]) and versions ([v2.0]) aren't sources, so they aren't changed.
+ * hold anything, and stays word for word. One thing in it changes: a packet entry reference, by the rule above, because
+ * it names nothing a reader could check and only one arm can have it. Ordinary bracketed prose, numbers ([1.5]) and versions ([v2.0]) aren't sources, so they aren't changed.
  * A missing revision is never inferred. The parser only locates text: rewrites are made in the original answer, at its
  * own offsets, and the answer is never rendered back from the parsed form.
  */
@@ -90,6 +92,8 @@ function isSource(token: string, inventory: SourceInventory): boolean {
 /** Positions only: the GFM extension's tree transforms are left out, because the nodes they make have none. */
 const gfmTree = gfmFromMarkdown().map(({ transforms: _transforms, ...extension }) => extension);
 const BOM = "\uFEFF";
+/** Elements whose content is literal code or input, written as tags around text the parser reads as prose. */
+const CODE_TAG = /<(\/?)(code|pre|samp|kbd|tt)(?=[\s/>])[^>]*>/gi;
 
 /**
  * Which of the answer's characters aren't prose, by offset. The parser reports offsets in UTF-16 code units, as
@@ -98,47 +102,67 @@ const BOM = "\uFEFF";
 function structure(input: string): Uint8Array {
   const marked = new Uint8Array(input.length);
   const shift = input.startsWith(BOM) ? 1 : 0;
+  const mark = (start: number, end: number) => marked.fill(1, start + shift, end + shift);
   const bounds = (node: Nodes): [number, number] => {
     const start = node.position?.start.offset,
       end = node.position?.end.offset;
     if (start === undefined || end === undefined) throw Error("A parsed node has no position.");
-    return [start + shift, end + shift];
+    return [start, end];
   };
-  const visit = (node: Nodes) => {
+  // The tree keeps neither a checkbox's place nor a footnote label's, so these are taken as the parser meets them.
+  const markToken = (token: Token): undefined => {
+    mark(token.start.offset, token.end.offset);
+  };
+  const tree = fromMarkdown(input, {
+    extensions: [gfm()],
+    mdastExtensions: [gfmTree, { enter: { taskListCheck: markToken, gfmFootnoteDefinitionLabel: markToken } }],
+  });
+  /** Open code tags, innermost last. An element that is never closed marks only its tag. */
+  const open: Array<{ name: string; at: number }> = [];
+  // In document order, and without recursion: an answer may nest as deeply as it likes.
+  const pending: Nodes[] = [tree];
+  for (let node = pending.pop(); node; node = pending.pop()) {
     const [start, end] = bounds(node);
     const children: readonly Nodes[] = "children" in node ? node.children : [];
     switch (node.type) {
+      case "html":
+        mark(start, end);
+        if (!node.value.startsWith("<!"))
+          for (const tag of node.value.matchAll(CODE_TAG)) {
+            const name = tag[2].toLowerCase();
+            if (!tag[1]) open.push({ name, at: start });
+            else {
+              const from = open.findLastIndex((o) => o.name === name);
+              if (from >= 0) mark(open.splice(from)[0].at, end);
+            }
+          }
+        continue;
       case "code":
       case "inlineCode":
-      case "html":
       case "definition":
       case "image":
       case "imageReference":
-        marked.fill(1, start, end);
-        return;
+      case "footnoteReference":
+        mark(start, end);
+        continue;
       case "link":
         // Written bare, an address can be a citation's own source or revision: [docs/a.md@v1.example].
-        if (input[start] !== "[") {
-          if (input[start] === "<" || !node.url.startsWith("mailto:")) marked.fill(1, start, end);
-          return;
+        if (input[start + shift] !== "[") {
+          if (input[start + shift] === "<" || !node.url.startsWith("mailto:")) mark(start, end);
+          continue;
         }
       // falls through
       case "linkReference": {
         // The text is prose; the rest of the link isn't.
         const from = children.length ? bounds(children[0])[0] : end;
         const to = children.length ? bounds(children[children.length - 1])[1] : end;
-        marked.fill(1, start, from);
-        marked.fill(1, to, end);
+        mark(start, from);
+        mark(to, end);
         break;
       }
-      case "listItem":
-        // A task's checkbox, between its marker and its text.
-        if (typeof node.checked === "boolean" && children.length) marked.fill(1, start, bounds(children[0])[0]);
-        break;
     }
-    for (const child of children) visit(child);
-  };
-  visit(fromMarkdown(input, { extensions: [gfm()], mdastExtensions: [gfmTree] }));
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+  }
   return marked;
 }
 
@@ -175,6 +199,11 @@ export type DeliveredEntries = readonly ReleasedEntry[];
 export function maskAnswer(input: string, entries: DeliveredEntries, inventory: SourceInventory): MaskedAnswer {
   if (inventory?.schema !== "r1-source-inventory/1") throw Error("Masking needs the case's source inventory.");
   const rewrites: MaskRewrite[] = [];
+  const delivered = (ref: string) => entries.find((e) => e.ref === ref);
+  const packetToken = (ref: string) => {
+    const entry = delivered(ref);
+    return entry ? `${entry.source}@${entry.revision}` : `${ref}@?`;
+  };
   const marked = structure(input);
   const citation = new RegExp(CITATION);
   let output = "";
@@ -206,9 +235,8 @@ export function maskAnswer(input: string, entries: DeliveredEntries, inventory: 
     let kind: MaskRewrite["kind"];
     let tail: string;
     if (ref !== undefined) {
-      const entry = entries.find((e) => e.ref === ref);
-      token = entry ? `${entry.source}@${entry.revision}` : `${ref}@?`;
-      kind = entry ? "packet" : "other";
+      token = packetToken(ref);
+      kind = delivered(ref) ? "packet" : "other";
       tail = refQuote ?? "";
     } else if (bare !== undefined) {
       token = `${bare}@?`;
@@ -220,7 +248,7 @@ export function maskAnswer(input: string, entries: DeliveredEntries, inventory: 
       kind = named ? "named" : "other";
       tail = quote ?? "";
     }
-    const to = `[${token}${tail}]`;
+    const to = `[${token}${tail.replace(new RegExp(PACKET, "g"), (_, inner: string) => `[${packetToken(inner)}]`)}]`;
     rewrites.push({ at: offset, from: whole, to, kind });
     output += input.slice(copied, offset) + to;
     copied = offset + whole.length;

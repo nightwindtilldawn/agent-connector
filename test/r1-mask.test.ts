@@ -282,3 +282,26 @@ test("R1 masking (review of 81feb9b): offsets are the original answer's, and eve
     assert.equal(out + text.slice(from), m.output);
   }
 });
+
+test("R1 masking (review of e821767): quotes, checkboxes, HTML code, footnote labels and depth", () => {
+  const mask = (text: string, inventory = inv) => maskAnswer(text, entries, inventory).output;
+  // A packet entry inside another citation's quote is still rewritten; nothing else in the quote is.
+  assert.equal(
+    mask(`[README "see [${ref1}] and [docs/notes]"] [${ref1} "x [${ref2}]"]`),
+    `[README@? "see [docs/a.md@rev-7] and [docs/notes]"] [docs/a.md@rev-7 "x [${ref2}@?]"]`,
+  );
+  // A checkbox, whatever follows it.
+  const x = sourceInventory(1, ["x", "README"]);
+  for (const after of ["**Done**", "`done`", "[done](/x)", "![d](/x)", "*done*", "~~done~~", "<b>done</b>", "done"])
+    for (const item of ["-", "2.", "> -", "- -"]) assert.equal(mask(`${item} [x] ${after} [README]`, x), `${item} [x] ${after} [README@?]`, item + after);
+  // HTML code elements, inline and over blocks; an unclosed one, and other elements, hide nothing.
+  for (const tag of ["code", "kbd", "samp", "tt", "pre", "CODE"])
+    assert.equal(mask(`Set <${tag} class="a">[server.tls]</${tag}> in [docs/a.md].`), `Set <${tag} class="a">[server.tls]</${tag}> in [docs/a.md@?].`);
+  assert.equal(mask("A <code>\n\n[server.tls]\n\n</code> [README]"), "A <code>\n\n[server.tls]\n\n</code> [README@?]");
+  assert.equal(mask("A <code>[README]"), "A <code>[README@?]");
+  assert.equal(mask("A <codec>[README]</codec> <b>[README]</b>"), "A <codec>[README@?]</codec> <b>[README@?]</b>");
+  // Footnote labels keep their association.
+  assert.equal(mask("Result[^team@].\n\n[^team@]: [README]"), "Result[^team@].\n\n[^team@]: [README@?]");
+  // Deep nesting is an answer like any other.
+  for (const deep of [">".repeat(10_000), "- ".repeat(300)]) assert.equal(mask(`${deep} [README]`), `${deep} [README@?]`);
+});
