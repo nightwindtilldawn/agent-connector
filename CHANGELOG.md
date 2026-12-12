@@ -13,6 +13,23 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Designations: the owner gives a session a role in a project** (Shared Working State, increment 3, milestone 1 of
+  [the approved design](docs/working-state-teams.md); implemented; independent review and runtime acceptance are pending and
+  will be reported apart). On the planning board the owner designates one session in one project as **Leader** or
+  **Reviewer**, and removes a designation. Nothing uses a designation yet: offers and reviews are later milestones.
+  - A designation is a stored set of working-state actions for that one session. It grants no access to files,
+    memory, messaging, tools or other agents, and claiming, reporting and releasing work the same with or without one.
+  - It never passes to another session: not to a new session of the same agent, and not to one that session starts.
+  - A project has at most one leader. Designating another ends the first in the same step.
+  - Ended is final. Removing it, revoking the session's or its integration's access, or setting the project to Off
+    ends it, and restoring access or turning the project back on revives nothing: the owner designates again.
+  - Each action needs a level of identity trust, not a named agent: offering needs an identity the engine confirmed
+    itself; reviewing doesn't. The board says when a designated session can't act yet and what it needs.
+  - `list_tasks` shows a session its own designations in its current project, each with its id and whether its
+    actions are usable now, and records when the session last listed its tasks.
+  - Roles and actions are registries (`src/working-roles.ts`). Storage refuses, whatever code runs: a second live
+    leader, a changed or revived designation, and a reused id (migration 20).
+
 - **R1 measurement components, not yet run.** The pure parts of the R1 runner, in `experiments/delivery-experiment/`:
   - the delivery-outcome classifier, which classifies a receiver from content-free delivery records alone;
   - the citation masker, with seeded shuffling. It parses each answer as Markdown to tell prose from code and links,
