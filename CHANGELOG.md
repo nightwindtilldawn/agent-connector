@@ -151,6 +151,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- **The Plan panel no longer shows "No plan for this run yet" through ordinary work.** Checked against the owner's real sessions ([findings](docs/run-plan.md#why-it-showed-no-plan-for-this-run-yet)). The panel now reads Codex Desktop's running summary (`update_running_summary`), which Codex reports in most turns from inside batched `exec` calls. When the latest run hasn't reported a plan, the most recent earlier one is shown under a **From an earlier run** banner and never drawn as live. A finished Claude Code background task continues its run instead of starting a new one. Ended and interrupted runs say so, and their statuses read "when last reported". Batched TaskCreate results keep their tasks. Merged in PR #103, 2026-12-10.
 - Messages to Codex stopped arriving after the Codex app updated itself, until the engine was restarted. The engine
   found Codex's program once per run, and the update removes the folder it was in, so every later handoff failed at
   once and was journaled as "uncertain: Codex didn't answer". Replies Codex collected with `get_replies` were not
@@ -161,7 +162,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - A managed Grok launch that failed during its handshake left its registration behind, so another launch was
   refused as "registered twice". The failed launch now removes its own registration (from PR #118).
 
-- **The Plan panel no longer shows "No plan for this run yet" through ordinary work.** Checked against the owner's real sessions ([findings](docs/run-plan.md#why-it-showed-no-plan-for-this-run-yet)). The panel now reads Codex Desktop's running summary (`update_running_summary`), which Codex reports in most turns from inside batched `exec` calls. When the latest run hasn't reported a plan, the most recent earlier one is shown under a **From an earlier run** banner and never drawn as live. A finished Claude Code background task continues its run instead of starting a new one. Ended and interrupted runs say so, and their statuses read "when last reported". Batched TaskCreate results keep their tasks. Merged in PR #103, 2026-12-10.
 - The Electron knowledge check's Claude pilot mode no longer times out after sharing a record. It reselects the record until the list has refreshed (merged in PR #101, 2026-12-10).
 - A Grok CLI session left in Grok's registry after a crash no longer shows as open once Windows reuses its process
   id for another program. Presence drops the row when the process started after the session opened or is neither

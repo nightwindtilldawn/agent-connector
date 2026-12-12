@@ -141,7 +141,7 @@ documentation (`~/.grok/docs/user-guide/`); **P** = proposed, unimplemented; **F
 
 The probe results establish outgoing HTTP MCP transport. The subsequent connector test in §3 confirms
 routing-level binding for two concurrent ordinary TUIs. The session header is client-asserted. Live
-authorization of agent-to-agent sends and qualification of private cloud workers remain open. See §7 for the local leader check.
+Auto-review remains open. Cloud workers are outside the local release scope. See §7 for the local leader check.
 
 ## 5. Design
 
@@ -313,11 +313,12 @@ a workspace mismatch. Closing the second window left just the first eligible. Cl
 both, and the shared process exited. The check qualifies routing for these local windows only. The header
 remains a client assertion. It provides no evidence that a particular worker originated a request.
 
-**Still open.** The isolated `worker status` reported no worker. On this build `worker start` registers the
+**Remote workers deferred.** Ordinary local collaboration does not require a cloud worker. Connector has no worker launcher or remote routing grant. Keep worker registration disabled and do not share local relay credentials with workers. The isolated `worker status` reported no worker. On this build `worker start` registers the
 machine with Cursor Cloud Agents and can offer a repository for remote work. No machine was registered, no
 repository was offered and no job was claimed. A fixture rejects a missing worker ID even when a workspace
 is indexed. Require separate approval and a disposable worker environment before testing a real claim.
-A hosted Auto-review decision on `send_message` (E14) is also outstanding. One-time choices and local model
+
+**Still open.** A hosted Auto-review decision on `send_message` (E14) is also outstanding. One-time choices and local model
 responses cannot establish what the hosted classifier would decide.
 
 ## 8. Dependencies and coordination with Stage 7
