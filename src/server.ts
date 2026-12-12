@@ -467,8 +467,9 @@ export function startServer({
           }
           // Shared Working State: task records only the owner writes, and their board. A record authorizes nothing.
           if (path === "/api/v1/working-state/board" && method === "GET") return json(res, 200, workClaims ? workClaims.board() : workingState.board());
-          // The owner's decisions on agents' claim requests, claims and completion proposals, and each project's setting.
-          if (workClaims && method === "POST" && /^\/api\/v1\/working-state\/(requests|claims|proposals|projects)$/.test(path)) {
+          // The owner's decisions on agents' claim requests, claims and completion proposals, each project's setting, and
+          // the sessions designated in a project.
+          if (workClaims && method === "POST" && /^\/api\/v1\/working-state\/(requests|claims|proposals|projects|designations)$/.test(path)) {
             try {
               const body = await readBody(req);
               let result: unknown;
@@ -481,6 +482,11 @@ export function startServer({
               } else if (path.endsWith("/proposals")) {
                 if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
                 result = workClaims.decideProposal(body.proposal, body.action === "confirm");
+              } else if (path.endsWith("/designations")) {
+                // The exact project id from the board, as for a setting; the session and role are checked by the decision.
+                if (body?.action === "designate") result = await workClaims.designate(body.project, body.session, body.role);
+                else if (body?.action === "remove") result = workClaims.removeDesignation(body.designation);
+                else return json(res, 400, { error: "Unsupported designation action." });
               } else {
                 // The exact project id the owner chose on the board: never resolved again, which could pick another project.
                 result = workClaims.setSettings(body?.project, { mode: body?.mode, acceptance: body?.acceptance, limits: body?.limits });
@@ -489,6 +495,16 @@ export function startServer({
               return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError || error instanceof TaskError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          // The sessions the owner could designate in a project now, by the engine's own placement of each.
+          if (workClaims && path === "/api/v1/working-state/designations/candidates" && method === "GET") {
+            try {
+              const project = url.searchParams.get("project");
+              return json(res, 200, { project, candidates: await workClaims.candidates(project) });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 400, { error: error.message });
               throw error;
             }
           }

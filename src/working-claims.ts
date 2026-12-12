@@ -8,11 +8,15 @@
 // transaction. Storage enforces what no code path may skip: at most one active claim per task, and an ended claim, a
 // decided request or a decided proposal never changes again (migration 18). Only an acceptance policy sets a task
 // done; this increment's one policy is the owner's confirmation.
+//
+// Increment 3 (docs/working-state-teams.md §2) adds designations: the owner's grant, to one session in one project,
+// of a fixed set of working-state actions. They are decided here too, in the same transactions, and grant nothing
+// that increment 2 checks: claiming, reporting and releasing are the same for a session with or without one.
 import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { RevocationObserver } from "./messaging/access.ts";
-import { type AgentSessionPrincipal, meetsTrust, type Principal, sessionKey } from "./messaging/principal.ts";
+import { type AgentSessionPrincipal, meetsTrust, type Principal, sessionKey, type TrustLevel } from "./messaging/principal.ts";
 import {
   ACCEPTANCE_POLICIES,
   AGENT_WRITE_MODES,
@@ -26,6 +30,10 @@ import {
   type ClaimRequestView,
   type ClaimState,
   type ClaimView,
+  type DesignationCandidate,
+  type DesignationEndReason,
+  type DesignationState,
+  type DesignationView,
   type EndedClaimView,
   type NoteView,
   type ProjectWorkSettings,
@@ -35,6 +43,7 @@ import {
   type TaskInput,
   type TaskRecord,
 } from "./api-types.ts";
+import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
 
 /** Per-project defaults (docs/working-state-claiming.md, "Configurable defaults"). The owner can change each. */
@@ -66,6 +75,8 @@ export const UNLINKED_RETENTION_MS = 90 * 24 * 60 * 60_000;
 const RATE_WINDOW_MS = 60_000;
 const NOTES_SHOWN = 5;
 const ENDED_SHOWN = 3;
+/** A designated session's sighting is recorded once the last recorded one is this old: "last seen" is kept to the minute. */
+const SEEN_RECORDED_AFTER_MS = 60_000;
 const ENGINE_ACTOR: Actor = { kind: "engine", component: "working-claims" };
 
 /** A refusal: nothing it names was changed. `code` is the reason recorded with its event. */
@@ -85,11 +96,28 @@ export interface ClaimDeps {
   };
   /** The project a session's folder is placed in now, by id, or null. Read at every decision, never cached. */
   projectOf: (workspace: string | null) => string | null;
-  /** The requester's session as its integration sees it now, for an owner's approval; null when it isn't eligible. */
-  sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<{ workspace: string | null } | null>;
+  /**
+   * A session as its integration sees it now, for an owner's approval or designation: its folder; null when it isn't
+   * eligible; or `unavailable` when that can't be told now, which is not a verdict on the session.
+   */
+  sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
+  /**
+   * The sessions the integrations list now, each with the folder its integration reports: what the owner's picker is
+   * drawn from. Sessions that take no part in messaging (subordinate ones) aren't among them.
+   */
+  sessionsListed?: () => Promise<ListedSession[]>;
   /** Called after a committed change the board shows. */
   onChange?: () => void;
   clock?: () => number;
+}
+
+export type SessionNow = { workspace: string | null } | { unavailable: true } | null;
+
+export interface ListedSession {
+  agent: string;
+  sessionId: string;
+  workspace: string | null;
+  title: string | null;
 }
 
 /**
@@ -128,6 +156,44 @@ export interface AgentTask {
   request: { id: string; expiresAt: string } | null;
   /** Completion evidence on the record. An entry an agent reported, and the owner confirmed, names its reporter. */
   evidence: Array<TaskEvidence & { reportedBy?: string }>;
+}
+
+/** One of the caller's own live designations, as list_tasks shows it. A designated call names its id. */
+export interface AgentDesignation {
+  id: string;
+  /** The role template it was made from, and its label. Labels only: what it grants is `actions`. */
+  role: string;
+  label: string;
+  /** Each action granted, whether this call's identity could use it now, and if not, what it needs. */
+  actions: Array<{ action: string; usable: boolean; needs?: string }>;
+}
+
+/** What a designated write may rely on, once checkDesignation has passed: the designation it names and records. */
+export interface DesignationGrant {
+  id: string;
+  project: string;
+  session: string;
+  actions: string[];
+}
+
+interface DesignationRow {
+  id: string;
+  project: string;
+  session: string;
+  integration: string;
+  role: string;
+  label: string;
+  schema: string;
+  /** JSON: the actions granted, fixed when the designation was made. */
+  actions: string;
+  exclusive: number;
+  state: DesignationState;
+  reason: DesignationEndReason | null;
+  decision: string | null;
+  created_at: number;
+  ended_at: number | null;
+  seen_at: number | null;
+  seen_trust: string | null;
 }
 
 interface ClaimRow {
@@ -190,6 +256,7 @@ interface WorkEvent {
   card?: string | null;
   proposal?: string | null;
   decision?: string | null;
+  designation?: string | null;
 }
 
 /** The owner fields a claim depends on: a request approved later must find them unchanged at every revision since. */
@@ -202,6 +269,50 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const notInView = () => new ClaimError("not-in-view", "No task with that id is in your view.");
 /** No claim, or one whose task has left the caller's view: the same answer. */
 const noClaim = () => new ClaimError("no-claim", "This session holds no claim with that id in your view.");
+/** No designation, an ended one, another session's or another project's: the same answer, which says nothing of any. */
+const noDesignation = () =>
+  new ClaimError("no-designation", "This session holds no live designation with that id in this project. Call list_tasks to see your designations.");
+const projectOff = () => new ClaimError("project-off", "Agents can't work on tasks in this project now.");
+/** A session as the owner names it: "<agent>:<session id>". */
+const SESSION_KEY = /^([\w-]{1,40}):([\w-]{1,128})$/;
+
+/**
+ * Why a call whose identity is at `trust` can't use `action` under a grant of `actions`, or null when it can. The one
+ * predicate behind the write check, what list_tasks tells a session and what the board tells the owner. It reads the
+ * stored actions and the action's required trust, never a role. A designation alone never satisfies the trust.
+ */
+function actionRefusal(actions: readonly string[], action: string, trust: TrustLevel): ClaimError | null {
+  const need = actionTrust(action);
+  if (!need || !actions.includes(action)) return new ClaimError("not-granted", "That designation doesn't grant this action.");
+  if (!meetsTrust(trust, need)) return new ClaimError("identity", `This action needs ${need} identity; this session has ${trust}.`);
+  return null;
+}
+
+/** A stored designation's actions as written, each as text, for showing one that can't be read as a grant. */
+function writtenActions(d: DesignationRow): string[] {
+  try {
+    const actions: unknown = JSON.parse(d.actions);
+    return Array.isArray(actions) ? actions.map((a) => (typeof a === "string" ? a : JSON.stringify(a))) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The actions a stored designation grants, or null when this engine can't read it as a grant: it was written under a
+ * schema other than this engine's, or its actions aren't a list of non-empty strings. Such a designation is never
+ * usable; nothing is guessed from it.
+ */
+function grantedActions(d: DesignationRow): string[] | null {
+  if (d.schema !== ROLE_SCHEMA) return null;
+  try {
+    const actions: unknown = JSON.parse(d.actions);
+    return Array.isArray(actions) && actions.every((a) => typeof a === "string" && a !== "") ? (actions as string[]) : null;
+  } catch {
+    return null;
+  }
+}
+const UNREADABLE_GRANT = "This designation can't be used as it is recorded. Ask the owner to designate this session again.";
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -232,6 +343,41 @@ export class WorkClaims {
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
     // Before a revocation is recorded, what is already due is applied; storage then ends what the revocation ends.
     deps.access.observeRevocations?.((_subject, at) => this.settleDue(at));
+    this.state.transaction(() => this.recordRoles());
+  }
+
+  /**
+   * Records each role template in the ledger's catalogue (work_roles, migration 20), where storage holds every
+   * designation to its role's row. A recorded role never changes: if a template no longer says what the ledger
+   * recorded under its id, this engine doesn't start on that ledger, because a changed role needs a new id. A role
+   * the ledger knows and the registry no longer has stays recorded: nothing new can be designated with it, but its
+   * live designations still hold what they grant. So this engine doesn't start either if one of its templates
+   * disagrees with any recorded role about whether an action they both grant is exclusive (storage refuses to record
+   * such a role too).
+   */
+  private recordRoles() {
+    const templates = roleTemplates();
+    const recorded = this.rows<{ id: string; schema: string; label: string; actions: string; exclusive: number }>("SELECT * FROM work_roles ORDER BY id");
+    const missing = templates.filter((t) => {
+      const stored = recorded.find((r) => r.id === t.id);
+      if (
+        stored &&
+        (stored.schema !== t.schema || stored.label !== t.label || stored.actions !== JSON.stringify(t.actions) || stored.exclusive !== (t.exclusive ? 1 : 0))
+      )
+        throw new Error(
+          `The ledger records the role "${t.id}" differently from this Agent Connector's template of it. A recorded role never changes: a changed role needs a new id.`,
+        );
+      return !stored;
+    });
+    const conflict = exclusivityConflict([
+      ...recorded.map((r) => ({ id: r.id, actions: JSON.parse(r.actions) as string[], exclusive: r.exclusive === 1 })),
+      ...missing,
+    ]);
+    if (conflict) throw new Error(`${conflict} This Agent Connector's role templates don't fit the roles this ledger records.`);
+    for (const t of missing)
+      this.db
+        .prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, ?, ?, ?, ?)")
+        .run(t.id, t.schema, t.label, JSON.stringify(t.actions), t.exclusive ? 1 : 0);
   }
 
   // ---- the owner's settings ----
@@ -248,7 +394,9 @@ export class WorkClaims {
    * The owner sets a project's agent setting, acceptance policy or limits, for that exact project id. What is due
    * under the limits in force is settled first. In the same transaction, turning a project Off ends its active claims
    * and closes its pending requests, and leaving Allow ends the claims Allow authorized (rules 3 and 8). Each change
-   * is the owner's decision event, and what it ends links to it.
+   * is the owner's decision event, and what it ends links to it. Turning a project Off also ends its live
+   * designations, before the setting is written: storage ends any that are live when a setting becomes Off, however
+   * it is written, and those ended here carry this decision.
    */
   setSettings(project: unknown, change: { mode?: unknown; acceptance?: unknown; limits?: unknown }): ProjectWorkSettings & { decision: string } {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
@@ -273,15 +421,18 @@ export class WorkClaims {
         }
       }
       const changed = Object.fromEntries(Object.entries(limits).filter(([k, v]) => v !== DEFAULT_CLAIM_LIMITS[k as keyof ClaimLimits]));
-      this.db
-        .prepare(`INSERT INTO work_project_settings(project, mode, acceptance, limits, updated_at) VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, acceptance = excluded.acceptance, limits = excluded.limits, updated_at = excluded.updated_at`)
-        .run(project, mode as string, acceptance as string, JSON.stringify(changed), at);
       const decision = randomUUID();
       this.db
         .prepare("INSERT INTO work_policy_decisions(id, project, old_mode, new_mode, at) VALUES (?, ?, ?, ?, ?)")
         .run(decision, project, current.mode, mode as string, at);
       this.event({ kind: "owner" }, { action: "policy", outcome: `${current.mode}->${mode as string}`, decision }, at);
+      if (mode === "off")
+        for (const d of this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project = ? AND state = 'live'", project))
+          this.endDesignation(d, "project-off", { kind: "owner" }, at, decision);
+      this.db
+        .prepare(`INSERT INTO work_project_settings(project, mode, acceptance, limits, updated_at) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, acceptance = excluded.acceptance, limits = excluded.limits, updated_at = excluded.updated_at`)
+        .run(project, mode as string, acceptance as string, JSON.stringify(changed), at);
       if (mode === "off") {
         for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE project = ? AND state = 'active'", project))
           this.endClaim(c, "policy-ended", "project-off", { kind: "owner" }, at, { decision });
@@ -298,14 +449,20 @@ export class WorkClaims {
   // ---- agent operations (src/working-claims-tools.ts) ----
 
   /** The caller's view of the board: its own project's tasks only, projected for it (rule 2), after settling what is due. */
-  view(caller: AgentCaller): { project: string | null; mode: AgentWriteMode; tasks: AgentTask[]; counts: Record<BoardColumn, number> } {
+  view(caller: AgentCaller): {
+    project: string | null;
+    mode: AgentWriteMode;
+    tasks: AgentTask[];
+    counts: Record<BoardColumn, number>;
+    designations: AgentDesignation[];
+  } {
     const counts = Object.fromEntries(BOARD_COLUMNS.map((c) => [c, 0])) as Record<BoardColumn, number>;
     const at = this.clock();
     return this.tx(() => {
       this.settleDue(at);
       const allowed = (!caller.current || caller.current()) && this.deps.access.check(caller.principal, caller.integration).ok;
       const project = allowed ? this.deps.projectOf(caller.principal.workspace) : null;
-      if (!project) return { project: null, mode: "off" as AgentWriteMode, tasks: [], counts };
+      if (!project) return { project: null, mode: "off" as AgentWriteMode, tasks: [], counts, designations: [] };
       const session = sessionKey(caller.principal);
       const all = this.state.tasks();
       const byId = new Map(all.map((t) => [t.id, t]));
@@ -345,7 +502,8 @@ export class WorkClaims {
           }),
         };
       });
-      return { project, mode: this.settings(project).mode, tasks, counts };
+      const mode = this.settings(project).mode;
+      return { project, mode, tasks, counts, designations: this.ownDesignations(caller, project, mode, at) };
     });
   }
 
@@ -520,8 +678,10 @@ export class WorkClaims {
   async decideRequest(cardId: unknown, approve: boolean): Promise<{ state: string; reason?: string; claim?: string }> {
     const first = typeof cardId === "string" ? this.row<CardRow>("SELECT * FROM work_claim_requests WHERE id = ?", cardId) : undefined;
     if (!first) throw new ClaimError("unknown", "There's no such claim request.");
-    const now =
+    const seen =
       approve && first.state === "pending" && this.deps.sessionNow ? await this.deps.sessionNow(JSON.parse(first.principal), first.integration) : undefined;
+    // As before: a requester whose session can't be confirmed now isn't eligible for this approval.
+    const now = seen && "unavailable" in seen ? null : seen;
     const at = this.clock();
     return this.tx(() => {
       this.settleDue(at);
@@ -628,6 +788,141 @@ export class WorkClaims {
     });
   }
 
+  // ---- designations: the owner's grants (docs/working-state-teams.md §2) ----
+
+  /**
+   * The owner designates one session, in one project, with a role template. The integration's listing of the session
+   * (that it is listed, and its folder) is read once, before the transaction, as an approval reads its requester
+   * (decideRequest): an integration can't be asked inside one. Everything else is decided inside the one
+   * transaction, after settling what is due, as it stands then: the project not Off, the session's access not
+   * revoked, the folder that was read placed in that project, the same session not already holding the role. So a
+   * setting, a revocation or a project boundary that changes after the listing is read still refuses; a change in the
+   * integration's own listing after it is read is not seen. An exclusive role's actions have one holder in a
+   * project: designating one ends, in this transaction, every live designation there that grants any of its actions,
+   * whatever role it was made from and whichever session holds it. The new row copies the role as the ledger's
+   * catalogue records it (storage refuses any other copy, and a second live holder of an exclusive action). It
+   * belongs to this session only: nothing copies or moves it to another.
+   */
+  async designate(project: unknown, session: unknown, role: unknown): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
+    if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
+    const named = typeof session === "string" ? SESSION_KEY.exec(session) : null;
+    if (!named) throw new ClaimError("invalid", 'Name the session as "<agent>:<session id>".');
+    const template = roleTemplate(role);
+    if (!template) throw new ClaimError("invalid", "There's no such role.");
+    // Only names the session, for its integration's listing and the access record: no trust is claimed or used.
+    const principal: AgentSessionPrincipal = { kind: "agent-session", agent: named[1], sessionId: named[2], workspace: null, evidence: [], trust: "routing" };
+    const integration = principal.agent;
+    const listed: SessionNow = this.deps.sessionNow ? await this.deps.sessionNow(principal, integration) : { unavailable: true };
+    const at = this.clock();
+    return this.tx(() => {
+      this.settleDue(at);
+      if (this.settings(project).mode === "off")
+        throw new ClaimError("project-off", "Agents are Off in this project. Set it to Ask or Allow before you designate a session.");
+      if (listed === null) throw new ClaimError("session-ineligible", "That session isn't listed by its agent now, so it can't be designated.");
+      // Not a verdict on the session: nothing is designated, and the owner is told why.
+      if ("unavailable" in listed) throw new ClaimError("session-unknown", "Agent Connector couldn't check that session now. Nothing changed. Try again.");
+      if (!this.deps.access.check(principal, integration).ok)
+        throw new ClaimError("access-revoked", "That session's access to Agent Connector is revoked. Restore it before you designate the session.");
+      if (this.deps.projectOf(listed.workspace) !== project) throw new ClaimError("placement", "That session isn't in this project now.");
+      const key = sessionKey(principal);
+      if (this.row("SELECT 1 FROM work_designations WHERE project = ? AND session = ? AND role = ? AND state = 'live'", project, key, template.id))
+        throw new ClaimError("designated", "That session already has this role in this project.");
+      const replaced: string[] = [];
+      if (template.exclusive)
+        for (const d of this.rows<DesignationRow>(
+          `SELECT d.* FROM work_designations d WHERE d.project = ? AND d.state = 'live'
+             AND EXISTS (SELECT 1 FROM json_each(d.actions) held WHERE held.atom IN (SELECT atom FROM json_each(?)))
+           ORDER BY d.created_at, d.id`,
+          project,
+          JSON.stringify(template.actions),
+        )) {
+          this.endDesignation(d, "replaced", { kind: "owner" }, at);
+          replaced.push(d.id);
+        }
+      const id = randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'live', ?)`,
+        )
+        .run(id, project, key, integration, template.id, template.label, template.schema, JSON.stringify(template.actions), template.exclusive ? 1 : 0, at);
+      this.event({ kind: "owner" }, { action: "designate", outcome: "live", designation: id }, at);
+      return { state: "live", designation: id, replaced };
+    });
+  }
+
+  /** The owner removes a designation. Ended is final: removing one that has ended records only the attempt. */
+  removeDesignation(designationId: unknown): { state: DesignationState; reason?: string } {
+    const at = this.clock();
+    return this.tx(() => {
+      this.settleDue(at);
+      const d = typeof designationId === "string" ? this.row<DesignationRow>("SELECT * FROM work_designations WHERE id = ?", designationId) : undefined;
+      if (!d) throw new ClaimError("unknown", "There's no such designation.");
+      if (d.state !== "live") {
+        this.event({ kind: "owner" }, { action: "designation-remove", outcome: "not-applied", reason: "designation-ended", designation: d.id }, at);
+        return { state: d.state, reason: "designation-ended" };
+      }
+      this.endDesignation(d, "removed", { kind: "owner" }, at);
+      return { state: "ended" };
+    });
+  }
+
+  /**
+   * The sessions the owner could designate in `project` now, for the picker: those the integrations list whose
+   * folder the engine places in that project (the placement designate itself decides by, so a session in a linked
+   * worktree of the project is among them and one in a nested project isn't), and whose access isn't revoked. Only a
+   * list to choose from: designate checks the one chosen again.
+   */
+  async candidates(project: unknown): Promise<DesignationCandidate[]> {
+    if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
+    const listed = this.deps.sessionsListed ? await this.deps.sessionsListed() : [];
+    const seen = new Set<string>();
+    const out: DesignationCandidate[] = [];
+    for (const s of listed) {
+      const principal: AgentSessionPrincipal = {
+        kind: "agent-session",
+        agent: s.agent,
+        sessionId: s.sessionId,
+        workspace: s.workspace,
+        evidence: [],
+        trust: "routing",
+      };
+      const session = sessionKey(principal);
+      if (seen.has(session) || !SESSION_KEY.test(session)) continue;
+      if (this.deps.projectOf(s.workspace) !== project || !this.deps.access.check(principal, s.agent).ok) continue;
+      seen.add(session);
+      out.push({ session, agent: s.agent, title: s.title });
+    }
+    return out;
+  }
+
+  /**
+   * The check every designated write makes, inside its own transaction, with the caller's placement as that write
+   * read it: the caller's access now; the project not Off; the designation the call *names* live, the caller's own,
+   * of that project and readable as a grant; the action among those it stored; and this call's identity meeting the
+   * trust the action needs. It does not check the call's grant: that is agentWrite's check, made once before the
+   * write's operation runs, as for a claim, so a designated write goes through agentWrite. A designation is never
+   * looked up for the caller: a call naming an ended one is refused even while the same session holds a newer one,
+   * and reads list_tasks again. Returns what the write records.
+   */
+  checkDesignation(caller: AgentCaller, project: string | null, designationId: unknown, action: string): DesignationGrant {
+    // A programming error, not a refusal: outside the write's transaction this answer could be stale when it is used.
+    if (!this.db.isTransaction) throw new Error("checkDesignation is called inside the designated write's transaction.");
+    const allowed = this.deps.access.check(caller.principal, caller.integration);
+    if (!allowed.ok) throw new ClaimError("access-revoked", allowed.reason);
+    if (project && this.settings(project).mode === "off") throw projectOff();
+    const d =
+      typeof designationId === "string"
+        ? this.row<DesignationRow>("SELECT * FROM work_designations WHERE id = ? AND session = ?", designationId, sessionKey(caller.principal))
+        : undefined;
+    if (d?.state !== "live" || !project || d.project !== project) throw noDesignation();
+    const actions = grantedActions(d);
+    if (!actions) throw noDesignation();
+    const refused = actionRefusal(actions, action, caller.principal.trust);
+    if (refused) throw refused;
+    return { id: d.id, project: d.project, session: d.session, actions };
+  }
+
   // ---- the owner's board ----
 
   /** The planning board, with each task's active claim, its newest notes, waiting requests, proposal and claim history. */
@@ -666,7 +961,7 @@ export class WorkClaims {
       };
     });
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
-    return { ...board, tasks, counts, projects };
+    return { ...board, tasks, counts, projects, roles: roleTemplates(), designations: this.boardDesignations() };
   }
 
   /** A task's agent, owner and engine events, newest first: who did what, and when (rule 12). */
@@ -686,11 +981,20 @@ export class WorkClaims {
       this.settleDue(at);
       this.db.prepare("DELETE FROM work_agent_writes WHERE at <= ?").run(at - RATE_WINDOW_MS);
       const cutoff = at - UNLINKED_RETENTION_MS;
-      this.db.prepare("DELETE FROM work_events WHERE task IS NULL AND decision IS NULL AND at <= ?").run(cutoff);
-      this.db.prepare("DELETE FROM work_agent_requests WHERE task IS NULL AND at <= ?").run(cutoff);
+      // A live designation is never removed. An ended one goes once it is past retention and no kept task's event
+      // refers to it, and its own events go with it: until then they are kept, whatever their age.
       this.db
         .prepare(
-          "DELETE FROM work_events WHERE task IS NULL AND decision IS NOT NULL AND at <= ? AND decision NOT IN (SELECT decision FROM work_events WHERE task IS NOT NULL AND decision IS NOT NULL)",
+          "DELETE FROM work_designations WHERE state = 'ended' AND ended_at <= ? AND id NOT IN (SELECT designation FROM work_events WHERE task IS NOT NULL AND designation IS NOT NULL)",
+        )
+        .run(cutoff);
+      this.db.prepare("DELETE FROM work_events WHERE task IS NULL AND designation IS NOT NULL AND designation NOT IN (SELECT id FROM work_designations)").run();
+      this.db.prepare("DELETE FROM work_events WHERE task IS NULL AND decision IS NULL AND designation IS NULL AND at <= ?").run(cutoff);
+      this.db.prepare("DELETE FROM work_agent_requests WHERE task IS NULL AND at <= ?").run(cutoff);
+      // A policy decision's events stay while a kept task's event, or a kept designation's, links to that decision.
+      this.db
+        .prepare(
+          "DELETE FROM work_events WHERE task IS NULL AND decision IS NOT NULL AND designation IS NULL AND at <= ? AND decision NOT IN (SELECT decision FROM work_events WHERE decision IS NOT NULL AND (task IS NOT NULL OR designation IS NOT NULL))",
         )
         .run(cutoff);
       this.db
@@ -1013,6 +1317,85 @@ export class WorkClaims {
     this.event(actor, { action: "proposal-close", outcome: state, reason, task: p.task, revision: p.revision, claim: p.claim, proposal: p.id, decision }, at);
   }
 
+  /** Ends a live designation. Storage refuses any later change to it: the owner designates again, which is a new id. */
+  private endDesignation(d: DesignationRow, reason: DesignationEndReason, actor: Actor, at: number, decision: string | null = null) {
+    this.db
+      .prepare("UPDATE work_designations SET state = 'ended', reason = ?, ended_at = ?, decision = ? WHERE id = ? AND state = 'live'")
+      .run(reason, at, decision, d.id);
+    this.event(actor, { action: "designation-end", outcome: "ended", reason, designation: d.id, decision }, at);
+  }
+
+  /**
+   * The caller's own live designations in the project it is placed in now, for list_tasks: nothing of any other
+   * session's, and none while it is placed elsewhere. Each action says whether this call could use it, by the
+   * predicate a designated write applies. The sighting is recorded for the owner, to the minute: the first one, any
+   * at a trust other than the one recorded, and otherwise one a minute or more after the recorded one. The board is
+   * told exactly when one is recorded, so the time it shows is never more than a minute behind however often the
+   * session lists its tasks, and it isn't reloaded for every call.
+   */
+  private ownDesignations(caller: AgentCaller, project: string, mode: AgentWriteMode, at: number): AgentDesignation[] {
+    const trust = caller.principal.trust;
+    const mine = this.rows<DesignationRow>(
+      "SELECT * FROM work_designations WHERE project = ? AND session = ? AND state = 'live' ORDER BY created_at, id",
+      project,
+      sessionKey(caller.principal),
+    );
+    for (const d of mine) {
+      // The board says whether the session can act from the trust recorded here, so a changed trust is recorded at once.
+      if (d.seen_at !== null && d.seen_trust === trust && at - d.seen_at < SEEN_RECORDED_AFTER_MS) continue;
+      this.db.prepare("UPDATE work_designations SET seen_at = ?, seen_trust = ? WHERE id = ? AND state = 'live'").run(at, trust, d.id);
+      this.changed = true;
+    }
+    return mine.map((d) => {
+      const actions = grantedActions(d);
+      return {
+        id: d.id,
+        role: d.role,
+        label: d.label,
+        actions: actions
+          ? actions.map((action) => {
+              const refused = mode === "off" ? projectOff() : actionRefusal(actions, action, trust);
+              return refused ? { action, usable: false, needs: refused.message } : { action, usable: true };
+            })
+          : writtenActions(d).map((action) => ({ action, usable: false, needs: UNREADABLE_GRANT })),
+      };
+    });
+  }
+
+  /** Every live designation, and each project's most recently ended few, so the owner sees what happened. */
+  private boardDesignations(): DesignationView[] {
+    const live = this.rows<DesignationRow>("SELECT * FROM work_designations WHERE state = 'live' ORDER BY project, created_at, id");
+    const ended = this.rows<DesignationRow>(
+      `SELECT * FROM (
+         SELECT *, row_number() OVER (PARTITION BY project ORDER BY ended_at DESC, created_at DESC, id) AS n FROM work_designations WHERE state = 'ended'
+       ) WHERE n <= ? ORDER BY project, n`,
+      ENDED_SHOWN,
+    );
+    return [...live, ...ended].map((d) => this.designationView(d));
+  }
+
+  private designationView(d: DesignationRow): DesignationView {
+    const actions = grantedActions(d);
+    // Whether the session could use each action at the trust last seen: unknown until it is seen, never once ended,
+    // and never for a designation this engine can't read as a grant.
+    const usable = (action: string) =>
+      d.state !== "live" || !actions ? false : d.seen_trust === null ? null : actionRefusal(actions, action, d.seen_trust as TrustLevel) === null;
+    return {
+      id: d.id,
+      project: d.project,
+      session: d.session,
+      role: d.role,
+      label: d.label,
+      actions: (actions ?? writtenActions(d)).map((action) => ({ action, requires: actions ? actionTrust(action) : null, usable: usable(action) })),
+      state: d.state,
+      reason: d.reason,
+      createdAt: d.created_at,
+      endedAt: d.ended_at,
+      lastSeenAt: d.seen_at,
+      lastTrust: d.seen_trust,
+    };
+  }
+
   /**
    * An owner edit, in its own transaction (rule 9): a direct done completes the active claim; otherwise cancellation,
    * a project move or a dependency added that isn't done supersedes it; any other change leaves the claim but makes
@@ -1042,8 +1425,8 @@ export class WorkClaims {
   private event(actor: Actor, e: WorkEvent, at: number) {
     this.db
       .prepare(
-        `INSERT INTO work_events(at, action, outcome, reason, actor, request, task, revision, claim, card, proposal, decision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work_events(at, action, outcome, reason, actor, request, task, revision, claim, card, proposal, decision, designation)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         at,
@@ -1058,6 +1441,7 @@ export class WorkClaims {
         e.card ?? null,
         e.proposal ?? null,
         e.decision ?? null,
+        e.designation ?? null,
       );
     if (e.outcome !== "refused" && e.outcome !== "not-applied") this.changed = true;
     const colon = actor.kind === "session" ? actor.session.indexOf(":") : -1;
@@ -1074,7 +1458,8 @@ export class WorkClaims {
               evidence: [],
               trust: actor.trust as AgentSessionPrincipal["trust"],
             };
-    this.audit.record(principal, `work-${e.action}`, e.task ?? null, e.outcome, e.reason ?? null, at);
+    // The audit entry's subject is the task, or, for a decision about a designation alone, the designation.
+    this.audit.record(principal, `work-${e.action}`, e.task ?? e.designation ?? null, e.outcome, e.reason ?? null, at);
   }
 
   private claimView(c: ClaimRow): ClaimView {

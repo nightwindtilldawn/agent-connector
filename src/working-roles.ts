@@ -1,0 +1,89 @@
+// Shared Working State, increment 3 (docs/working-state-teams.md §2): what the owner can grant a session, as two
+// registries. An action is one working-state operation a designation can grant, with the identity trust a call using
+// it needs. A role is a template the owner designates from: a label and a fixed set of actions.
+//
+// A designation copies its template's actions and exclusive flag when it is made (src/working-claims.ts), and the
+// engine decides every later question from that stored copy and from the action registry here. So this file is the
+// only place a role id is read, and adding a role is one entry in ROLES. A role grants no access to files, memory,
+// messaging, tools or other agents, and no rule here names an agent or an integration: an action needs a level of
+// trust, whoever supplies the evidence for it.
+import { ROLE_SCHEMA, type RoleTemplate } from "./api-types.ts";
+import type { TrustLevel } from "./messaging/principal.ts";
+
+export { ROLE_SCHEMA, type RoleTemplate };
+
+/** One working-state action a designation can grant. */
+export interface DesignatedAction {
+  id: string;
+  /** The identity trust a call using it needs, read from the trust the engine derived for that call. */
+  requiredTrust: TrustLevel;
+}
+
+const ACTIONS: readonly DesignatedAction[] = [
+  // Offer a Ready task to a session. An offer affects other sessions, so it needs an identity the engine derived itself.
+  { id: "offer", requiredTrust: "corroborated" },
+  // Review a completion proposal. A review advises the owner; whether it counts toward a required review is a
+  // project setting, not this level.
+  { id: "review", requiredTrust: "routing" },
+];
+
+const ROLES: readonly RoleTemplate[] = [
+  {
+    schema: ROLE_SCHEMA,
+    id: "leader",
+    label: "Leader",
+    summary: "Can offer a Ready task to a session. A project has at most one.",
+    actions: ["offer"],
+    exclusive: true,
+  },
+  {
+    schema: ROLE_SCHEMA,
+    id: "reviewer",
+    label: "Reviewer",
+    summary: "Can review a completion proposal. A review advises you; it decides nothing.",
+    actions: ["review"],
+    exclusive: false,
+  },
+];
+
+/**
+ * Whether an action has one holder in a project belongs to the action, not to a role's name: every role that grants
+ * an action, in this registry and among those a ledger ever recorded, carries the same exclusive flag as every other
+ * role that grants it. So "one leader" means one session that may offer, whatever its role is called, and a role can't
+ * mix an exclusive action with one that isn't. Returns the first disagreement among `roles`, in words, or null.
+ */
+export function exclusivityConflict(roles: ReadonlyArray<{ id: string; actions: readonly string[]; exclusive: boolean }>): string | null {
+  const first = new Map<string, { id: string; exclusive: boolean }>();
+  for (const role of roles)
+    for (const action of role.actions) {
+      const earlier = first.get(action);
+      if (!earlier) first.set(action, role);
+      else if (earlier.exclusive !== role.exclusive)
+        return `The roles "${earlier.id}" and "${role.id}" both grant "${action}", and only one of them is exclusive. Every role that grants an action agrees on whether it is exclusive.`;
+    }
+  return null;
+}
+
+// A template that names an action the registry doesn't define would grant something no check can ever pass.
+for (const role of ROLES)
+  for (const action of role.actions) if (!ACTIONS.some((a) => a.id === action)) throw new Error(`Role ${role.id} grants an unknown action: ${action}.`);
+{
+  const conflict = exclusivityConflict(ROLES);
+  if (conflict) throw new Error(conflict);
+}
+
+const copy = (role: RoleTemplate): RoleTemplate => ({ ...role, actions: [...role.actions] });
+
+/** The role templates, for the owner's picker. Copies: a caller can't change the registry. */
+export const roleTemplates = (): RoleTemplate[] => ROLES.map(copy);
+
+/** The template with this id, or null. The one lookup of a role id. */
+export function roleTemplate(id: unknown): RoleTemplate | null {
+  const role = typeof id === "string" ? ROLES.find((r) => r.id === id) : undefined;
+  return role ? copy(role) : null;
+}
+
+/** The trust a call using this action needs, or null when the engine defines no such action. */
+export function actionTrust(action: string): TrustLevel | null {
+  return ACTIONS.find((a) => a.id === action)?.requiredTrust ?? null;
+}

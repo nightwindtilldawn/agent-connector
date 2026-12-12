@@ -32,6 +32,7 @@ import { grokQuota } from "./agents/grok-quota.ts";
 import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { workbenchIntegrations } from "./messaging/integrations/index.ts";
+import { isUnavailable } from "./messaging/integration.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
@@ -114,11 +115,25 @@ const workClaims = new WorkClaims(db, workingState, {
   access,
   // Uncached: a decision reads the project boundary as it is now.
   projectOf: (workspace) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null),
-  // For the owner's approval of a request: the requester's session as its integration sees it now.
+  // For the owner's approval of a request, or designation of a session: the session as its integration sees it now.
+  // A check that couldn't be made now is reported as that, not as a verdict on the session.
   sessionNow: async (principal, integration) => {
     const sessions = integrations.get(integration)?.sessions;
     const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
-    return eligible?.ok ? { workspace: eligible.session.workspace } : null;
+    if (eligible?.ok) return { workspace: eligible.session.workspace };
+    return isUnavailable(eligible) ? { unavailable: true } : null;
+  },
+  // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
+  // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no
+  // subordinate session is listed. An integration that can't list now offers none; designate checks the one chosen.
+  sessionsListed: async () => {
+    const listed = [];
+    for (const integration of integrations.all()) {
+      try {
+        for (const s of (await integration.sessions?.list?.()) ?? []) if (s.agent === integration.id) listed.push(s);
+      } catch {}
+    }
+    return listed;
   },
   onChange: () => engine.emit("change"),
 });

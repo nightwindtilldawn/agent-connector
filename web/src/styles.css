@@ -1800,3 +1800,35 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
   padding-left: 18px;
   overflow-wrap: anywhere;
 }
+
+/* The owner's designations per project (docs/working-state-teams.md) */
+.board-roles {
+  margin: 0 0 12px;
+  max-width: 720px;
+  font-size: 12.5px;
+}
+.board-roles summary {
+  cursor: pointer;
+}
+.board-roles code {
+  font-size: 11px;
+  background: var(--code);
+  padding: 0 4px;
+  border-radius: 3px;
+}
+.board-roles > p {
+  margin: 4px 0;
+}
+.board-role-note {
+  font-weight: 600;
+}
+.board-role-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  margin: 6px 0;
+}
+.board-role-form select {
+  max-width: 320px;
+}

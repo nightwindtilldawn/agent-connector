@@ -5,7 +5,9 @@
 // and each project's agent setting.
 import { useEffect, useRef, useState } from "react";
 import type { AgentWriteMode, Board, BoardColumn, BoardTask } from "../../src/api-types.ts";
-import { api, ApiReadError, timeAgo } from "./api.ts";
+import { api, ApiReadError, type Session, timeAgo } from "./api.ts";
+import { BoardRoles } from "./BoardRoles.tsx";
+import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OperationApprovals } from "./OperationApprovals.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
@@ -17,7 +19,7 @@ const COLUMNS: Array<{ id: BoardColumn; label: string; help: string }> = [
   { id: "done", label: "Done", help: "" },
 ];
 
-export function BoardPage({ changes }: { changes: EventTarget }) {
+export function BoardPage({ changes, sessions }: { changes: EventTarget; sessions: Session[] }) {
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -103,7 +105,7 @@ export function BoardPage({ changes }: { changes: EventTarget }) {
               <select
                 value={modeOf(project)}
                 onChange={(e) => act(() => api.setProjectMode(project, e.target.value as AgentWriteMode))}
-                title="Off: agents can't claim, and live claims end. Ask: each claim waits for you. Allow: claims by corroborated sessions take effect at once; leaving Allow ends them."
+                title="Off: agents can't claim, and live claims end. Off also ends this project's roles, and turning it back on doesn't bring them back: you give them again. Ask: each claim waits for you. Allow: claims by corroborated sessions take effect at once; leaving Allow ends them."
               >
                 <option value="off">Off</option>
                 <option value="ask">Ask</option>
@@ -113,6 +115,13 @@ export function BoardPage({ changes }: { changes: EventTarget }) {
           ))}
         </div>
       )}
+      {/* A running engine older than this page has no roles to show: the rest of the board works as it did. */}
+      {board &&
+        rolesSupported(board) &&
+        projects.map((project) => (
+          <BoardRoles key={project} project={project} mode={modeOf(project)} board={board} sessions={sessions} changes={changes} act={act} />
+        ))}
+      {board && !rolesSupported(board) && projects.length > 0 && <p className="muted">{ROLES_NEED_RESTART}</p>}
       {board && board.tasks.length === 0 && (
         <p className="muted">
           No tasks yet. Import a <code>tasks/1</code> file to start the board.
