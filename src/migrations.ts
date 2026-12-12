@@ -862,6 +862,22 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 22,
+    description: "Shared Working State, increment 3: a structured report (report/1) on a progress note and on a completion proposal (src/working-reports.ts)",
+    up(db) {
+      // A report is kept with the note or proposal it came with, as the JSON the engine checked, and never changes
+      // (docs/working-state-teams.md §6). Notes are append-only already (migration 18). A proposal's report joins what
+      // its fixed-identity rule keeps, by a trigger of its own: migration 18's triggers stay as they are. Storage
+      // takes only a JSON object, so no stored report can fail to read. Rows written before this have no report.
+      db.exec(`
+        ALTER TABLE work_claim_notes ADD COLUMN report TEXT CHECK (report IS NULL OR (json_valid(report) AND json_type(report) = 'object'));
+        ALTER TABLE work_proposals ADD COLUMN report TEXT CHECK (report IS NULL OR (json_valid(report) AND json_type(report) = 'object'));
+        CREATE TRIGGER work_proposals_fixed_report BEFORE UPDATE OF report ON work_proposals
+          BEGIN SELECT RAISE(ABORT, 'A proposal''s report never changes.'); END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

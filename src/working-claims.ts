@@ -34,8 +34,10 @@ import {
   type DesignationEndReason,
   type DesignationState,
   type DesignationView,
+  type CompletionReport,
   type EndedClaimView,
   type NoteView,
+  type ProgressReport,
   type ProjectWorkSettings,
   type ProposalView,
   type ReportedEvidence,
@@ -44,6 +46,7 @@ import {
   type TaskRecord,
 } from "./api-types.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
+import { agentText, completionReport, progressReport, ReportError, storedReport } from "./working-reports.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
 
 /** Per-project defaults (docs/working-state-claiming.md, "Configurable defaults"). The owner can change each. */
@@ -238,6 +241,8 @@ interface ProposalRow {
   task: string;
   revision: number;
   evidence: string;
+  /** Its completion report as stored (report/1), or null. */
+  report: string | null;
   state: string;
   at: number;
   decided_at: number | null;
@@ -313,6 +318,19 @@ function grantedActions(d: DesignationRow): string[] | null {
   }
 }
 const UNREADABLE_GRANT = "This designation can't be used as it is recorded. Ask the owner to designate this session again.";
+
+/** A report's check, with its refusal as this module's: recorded and charged like any other refused write. */
+function checkedReport<T>(check: () => T): T {
+  try {
+    return check();
+  } catch (error) {
+    if (error instanceof ReportError) throw new ClaimError(error.code, error.message);
+    throw error;
+  }
+}
+
+/** A checked report as it is stored: the JSON its size was measured on, or null when the call carried none. */
+const stored = (report: ProgressReport | CompletionReport | null) => (report === null ? null : JSON.stringify(report));
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -568,13 +586,21 @@ export class WorkClaims {
   /**
    * A progress report on the caller's own active claim: a note, a progress change (in_progress, or blocked with a
    * blocker), a completion proposal bound to the revision the agent saw, or several at once (rules 9 and 11).
+   *
+   * The call may also carry a structured report (docs/working-state-teams.md §6): a progress report, stored with the
+   * note this call records, and a completion report inside the proposal, stored with it. Increment 2's rules still
+   * decide the write. A report is checked last, against the task as this transaction reads it, and before anything is
+   * written, so a refused report leaves no note, proposal or progress change. Nothing reads a report to decide anything.
    */
-  report(caller: AgentCaller, args: { claim?: unknown; note?: unknown; progress?: unknown; blocker?: unknown; proposal?: unknown }): AgentOutcome {
+  report(
+    caller: AgentCaller,
+    args: { claim?: unknown; note?: unknown; progress?: unknown; blocker?: unknown; proposal?: unknown; report?: unknown },
+  ): AgentOutcome {
     return this.agentWrite(caller, "report", args, (at, project) => {
       const { claim, task, settings } = this.holding(caller, project, args.claim);
       const limits = settings.limits;
       const note = args.note === undefined || args.note === null ? null : args.note;
-      if (note !== null && (typeof note !== "string" || !note.trim() || note.length > limits.noteChars))
+      if (note !== null && agentText(note, limits.noteChars, false) === null)
         throw new ClaimError("invalid", `A note is text of at most ${limits.noteChars} characters.`);
       const progress = args.progress ?? null;
       if (progress !== null && progress !== "in_progress" && progress !== "blocked") throw new ClaimError("invalid", "progress is in_progress or blocked.");
@@ -583,8 +609,9 @@ export class WorkClaims {
         throw new ClaimError("invalid", `Blocked progress needs a blocker of at most ${TASK_LIMITS.blocker} characters.`);
       if (progress !== "blocked" && blocker !== null) throw new ClaimError("invalid", "Only blocked progress has a blocker.");
       const proposal = args.proposal === undefined || args.proposal === null ? null : this.proposalInput(args.proposal, limits.evidencePerProposal);
-      if (note === null && progress === null && proposal === null)
-        throw new ClaimError("invalid", "Report a note, a progress change or a completion proposal.");
+      const reported = args.report === undefined || args.report === null ? null : args.report;
+      if (note === null && progress === null && proposal === null && reported === null)
+        throw new ClaimError("invalid", "Report a note, a progress change, a progress report or a completion proposal.");
       if (progress !== null && task.status !== "open")
         throw new ClaimError(
           "owner-status",
@@ -596,11 +623,15 @@ export class WorkClaims {
           `The task changed since you read it: it's at revision ${task.revision}. Read it again before proposing completion.`,
         );
       if (claim.notes >= limits.notesPerClaim) throw new ClaimError("note-cap", `This claim already has ${claim.notes} notes, the most it may.`);
+      // The proposal names the task's revision by now, so its report is checked against this revision's criteria.
+      const progressOf = reported === null ? null : checkedReport(() => progressReport(reported, task));
+      const completionOf =
+        proposal === null || proposal.report === null ? null : checkedReport(() => completionReport(proposal.report, proposal, task.acceptance));
       const seq = claim.notes + 1;
       const blockerText = progress === "blocked" ? (blocker as string).trim() : null;
       this.db
-        .prepare("INSERT INTO work_claim_notes(claim, seq, at, text, progress, blocker) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(claim.id, seq, at, note === null ? null : (note as string).trim(), progress as string | null, blockerText);
+        .prepare("INSERT INTO work_claim_notes(claim, seq, at, text, progress, blocker, report) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(claim.id, seq, at, note === null ? null : (note as string).trim(), progress as string | null, blockerText, stored(progressOf));
       this.db
         .prepare(
           `UPDATE work_claims SET notes = ?, renewed_at = ?, progress = coalesce(?, progress),
@@ -619,8 +650,8 @@ export class WorkClaims {
           this.closeProposal(p, "superseded", "newer-proposal", actor, at);
         proposalId = randomUUID();
         this.db
-          .prepare("INSERT INTO work_proposals(id, claim, task, revision, evidence, state, at) VALUES (?, ?, ?, ?, ?, 'pending', ?)")
-          .run(proposalId, claim.id, task.id, proposal.revision, JSON.stringify(proposal.evidence), at);
+          .prepare("INSERT INTO work_proposals(id, claim, task, revision, evidence, report, state, at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)")
+          .run(proposalId, claim.id, task.id, proposal.revision, JSON.stringify(proposal.evidence), stored(completionOf), at);
         this.event(
           actor,
           { action: "propose", outcome: "pending", request: caller.request, task: task.id, revision: task.revision, claim: claim.id, proposal: proposalId },
@@ -1231,17 +1262,18 @@ export class WorkClaims {
     return { claim, task, settings };
   }
 
-  private proposalInput(raw: unknown, max: number): { revision: number; evidence: TaskEvidence[] } {
+  /** A proposal as sent: its revision and evidence links, checked here, and its completion report, checked by `report`. */
+  private proposalInput(raw: unknown, max: number): { revision: number; evidence: TaskEvidence[]; report: unknown } {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ClaimError("invalid", "A proposal has the task revision you read and evidence links.");
-    const { revision, evidence, ...rest } = raw as Record<string, unknown>;
-    if (Object.keys(rest).length) throw new ClaimError("invalid", "A proposal has only a revision and evidence.");
+    const { revision, evidence, report, ...rest } = raw as Record<string, unknown>;
+    if (Object.keys(rest).length) throw new ClaimError("invalid", "A proposal has only a revision, evidence and a report.");
     if (!Number.isSafeInteger(revision) || (revision as number) < 1) throw new ClaimError("invalid", "A proposal names the task revision you read.");
     if (!Array.isArray(evidence) || evidence.length === 0 || evidence.length > max)
       throw new ClaimError("invalid", `Completion evidence is a list of 1 to ${max} links.`);
     const one = (v: unknown, field: string, maxChars: number) => {
-      if (typeof v !== "string" || !v.trim() || v.length > maxChars || /[\r\n]/.test(v))
-        throw new ClaimError("invalid", `Each evidence ${field} is one line of at most ${maxChars} characters.`);
-      return v.trim();
+      const text = agentText(v, maxChars, true);
+      if (text === null) throw new ClaimError("invalid", `Each evidence ${field} is one line of at most ${maxChars} characters.`);
+      return text;
     };
     return {
       revision: revision as number,
@@ -1251,6 +1283,7 @@ export class WorkClaims {
         if (Object.keys(more).length) throw new ClaimError("invalid", "Each evidence link has only a label and a ref.");
         return { label: one(label, "label", TASK_LIMITS.evidenceLabel), ref: one(ref, "ref", TASK_LIMITS.evidenceRef) };
       }),
+      report: report ?? null,
     };
   }
 
@@ -1481,13 +1514,20 @@ export class WorkClaims {
     return { id: r.id, task: r.task, session: r.session, trust: r.trust, revision: r.revision, createdAt: r.created_at, expiresAt: r.expires_at };
   }
 
+  /** A claim's newest notes, each with the progress report sent with it. */
   private notes(claim: string): NoteView[] {
-    return this.rows<NoteView>("SELECT seq, at, text, progress FROM work_claim_notes WHERE claim = ? ORDER BY seq DESC LIMIT ?", claim, NOTES_SHOWN);
+    return this.rows<Omit<NoteView, "report"> & { report: string | null }>(
+      "SELECT seq, at, text, progress, report FROM work_claim_notes WHERE claim = ? ORDER BY seq DESC LIMIT ?",
+      claim,
+      NOTES_SHOWN,
+    ).map((n) => ({ ...n, report: storedReport<ProgressReport>(n.report) }));
   }
 
+  /** A claim's pending proposal, with the completion report sent with it. */
   private pendingProposal(claim: string): ProposalView | null {
     const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim);
-    return p ? { id: p.id, claim: p.claim, revision: p.revision, at: p.at, evidence: JSON.parse(p.evidence) } : null;
+    if (!p) return null;
+    return { id: p.id, claim: p.claim, revision: p.revision, at: p.at, evidence: JSON.parse(p.evidence), report: storedReport<CompletionReport>(p.report) };
   }
 
   /** Evidence from proposals the owner confirmed on this task, with who reported it (rule 14). */
