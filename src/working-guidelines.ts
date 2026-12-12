@@ -10,8 +10,18 @@
 // (src/working-guidelines-tools.ts), under the checks of any read: the call's grant still current, the session's
 // access not revoked, and its placement read now. Each version records when it was first and last served to an
 // agent: served, never read, and nothing per session.
+//
+// A stored row is checked when it is read, not trusted: one of another schema, or whose text is over the limit or not
+// of its recorded length, is served to no agent, and the owner is shown that version as unreadable.
 import type { Db } from "./db.ts";
-import { GUIDELINES_MAX_CHARS, GUIDELINES_SCHEMA, type GuidelinesVersionView, type GuidelinesView } from "./api-types.ts";
+import {
+  GUIDELINES_MAX_CHARS,
+  GUIDELINES_SCHEMA,
+  type GuidelinesProjectSummary,
+  type GuidelinesVersionSummary,
+  type GuidelinesVersionView,
+  type GuidelinesView,
+} from "./api-types.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 // Two constants only: how long unlinked records are kept, and how long a project id may be. No decision is imported.
@@ -22,6 +32,12 @@ export { GUIDELINES_MAX_CHARS, GUIDELINES_SCHEMA };
 
 /** How many of a project's versions the owner's view lists. */
 const VERSIONS_LISTED = 50;
+
+/**
+ * How exactly "last served" is kept. A version's first serving is always written; after that the time is written
+ * again only once the recorded one is this old, so an agent that reads often causes no write for each read.
+ */
+export const SERVED_RESOLUTION_MS = 60_000;
 
 /** A refusal: nothing was saved. `code` says why, for callers that tell refusals apart. */
 export class GuidelinesError extends Error {
@@ -65,19 +81,38 @@ export interface ServedGuidelines {
 }
 
 interface Row {
+  project: string;
   version: number;
+  schema: string;
   text: string;
+  chars: number;
   created_at: number;
   first_served_at: number | null;
   last_served_at: number | null;
 }
 
+const COLUMNS = "project, version, schema, text, chars, created_at, first_served_at, last_served_at";
+
+/**
+ * Whether a stored row is a version this Agent Connector wrote: its schema, and a text within the limit and of the
+ * length recorded with it. Storage keeps a row from changing, but a row written some other way was never checked.
+ */
+const readable = (r: Row) => r.schema === GUIDELINES_SCHEMA && typeof r.text === "string" && r.chars <= GUIDELINES_MAX_CHARS && r.text.length === r.chars;
+
 const viewOf = (r: Row): GuidelinesVersionView => ({
   version: r.version,
-  text: r.text,
+  text: readable(r) ? r.text : "",
   createdAt: r.created_at,
   firstServedAt: r.first_served_at,
   lastServedAt: r.last_served_at,
+  ...(!readable(r) && { unreadable: true as const }),
+});
+
+const summaryOf = (r: Row): GuidelinesVersionSummary => ({
+  version: r.version,
+  createdAt: r.created_at,
+  length: r.chars,
+  ...(!readable(r) && { unreadable: true as const }),
 });
 
 /** A project's id exactly as the board gave it: checked, never trimmed and never resolved again. */
@@ -106,16 +141,24 @@ export class WorkGuidelines {
   /** A project's guidelines for the owner: the current version, and the newest versions kept, without their text. */
   view(project: unknown): GuidelinesView {
     const id = projectId(project);
-    const current = this.currentRow(id);
     const versions = this.db
-      .prepare("SELECT version, created_at, chars FROM work_guidelines WHERE project = ? ORDER BY version DESC LIMIT ?")
-      .all(id, VERSIONS_LISTED) as Array<{ version: number; created_at: number; chars: number }>;
-    return {
-      schema: GUIDELINES_SCHEMA,
-      project: id,
-      current: current ? viewOf(current) : null,
-      versions: versions.map((v) => ({ version: v.version, createdAt: v.created_at, length: v.chars })),
-    };
+      .prepare(`SELECT ${COLUMNS} FROM work_guidelines WHERE project = ? ORDER BY version DESC LIMIT ?`)
+      .all(id, VERSIONS_LISTED) as unknown as Row[];
+    return { schema: GUIDELINES_SCHEMA, project: id, current: versions.length ? viewOf(versions[0]) : null, versions: versions.map(summaryOf) };
+  }
+
+  /**
+   * Every project that has guidelines saved, with its current version and no text: what the board lists, so a
+   * project's guidelines stay reachable when it has no task left. In project order.
+   */
+  projects(): GuidelinesProjectSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT ${COLUMNS} FROM work_guidelines AS g
+         WHERE version = (SELECT max(version) FROM work_guidelines WHERE project = g.project) ORDER BY project`,
+      )
+      .all() as unknown as Row[];
+    return rows.map((r) => ({ project: r.project, ...summaryOf(r), firstServedAt: r.first_served_at, lastServedAt: r.last_served_at }));
   }
 
   /**
@@ -135,7 +178,7 @@ export class WorkGuidelines {
       throw new GuidelinesError("invalid", "expectedVersion is required: the version you were looking at, or 0 when there was none.");
     const at = this.clock();
     return this.tx(() => {
-      const current = this.currentVersion(id) ?? 0;
+      const current = this.currentRow(id)?.version ?? 0;
       if (current !== expectedVersion)
         throw new GuidelinesError(
           "stale",
@@ -153,38 +196,55 @@ export class WorkGuidelines {
 
   // ---- agents ----
 
-  /** A project's current version number, or null when it has none. A plain read: it serves nothing. */
+  /**
+   * The number of the version get_guidelines would serve for a project, or null when there is none: nothing saved, or
+   * a current version that can't be read. A plain read: it serves nothing.
+   */
   currentVersion(project: string): number | null {
-    const row = this.db.prepare("SELECT max(version) AS version FROM work_guidelines WHERE project = ?").get(project) as { version: number | null };
-    return row.version;
+    const row = this.currentRow(project);
+    return row && readable(row) ? row.version : null;
   }
 
   /**
    * The caller's own project's current guidelines, and nothing about any other project. The project is decided as
    * the claims decide it for list_tasks: the call's grant still current, the session's access not revoked, and its
    * placement read once, now. A caller for whom any of these fails gets the empty answer, as does one placed in no
-   * project. Serving a version records when: the first time, and the latest. This is a read: it is charged to no
-   * rate budget, and writes no task event.
+   * project. A project with nothing saved, or whose current version can't be read, is answered with no version.
+   *
+   * The checks and the version are read in one read transaction: one consistent view, and no write lock. Serving a
+   * version records when, in a write of its own, and only when there is something to record: its first serving, or a
+   * latest one at least SERVED_RESOLUTION_MS after the one on record. This is a read: it is charged to no rate
+   * budget, and writes no task event.
    */
   serve(reader: GuidelinesReader): ServedGuidelines {
     const at = this.clock();
-    return this.tx(() => {
+    const { project, row } = this.read(() => {
       const allowed = (!reader.current || reader.current()) && this.deps.access.check(reader.principal, reader.integration).ok;
       const project = allowed ? this.deps.projectOf(reader.principal.workspace) : null;
-      if (!project) return { schema: GUIDELINES_SCHEMA, project: null, version: null, text: null, writtenAt: null };
-      const row = this.currentRow(project);
-      if (!row) return { schema: GUIDELINES_SCHEMA, project, version: null, text: null, writtenAt: null };
+      return { project, row: project ? this.currentRow(project) : undefined };
+    });
+    if (!project) return { schema: GUIDELINES_SCHEMA, project: null, version: null, text: null, writtenAt: null };
+    if (!row || !readable(row)) return { schema: GUIDELINES_SCHEMA, project, version: null, text: null, writtenAt: null };
+    if (row.last_served_at === null || at - row.last_served_at >= SERVED_RESOLUTION_MS) this.recordServed(project, row.version, at);
+    return { schema: GUIDELINES_SCHEMA, project, version: row.version, text: row.text, writtenAt: new Date(row.created_at).toISOString() };
+  }
+
+  /** Writes that a version was served at `at`. A failure here fails the read: nothing is served unrecorded. */
+  private recordServed(project: string, version: number, at: number) {
+    this.tx(() => {
+      const before = this.db.prepare("SELECT first_served_at FROM work_guidelines WHERE project = ? AND version = ?").get(project, version) as
+        | { first_served_at: number | null }
+        | undefined;
+      if (!before) return; // removed since it was read: there is no record left to keep
       // The engine's clock may be set back: the first time stays, and the latest never moves earlier.
       this.db
         .prepare(
           `UPDATE work_guidelines SET first_served_at = coalesce(first_served_at, ?), last_served_at = max(coalesce(last_served_at, ?), ?)
            WHERE project = ? AND version = ?`,
         )
-        .run(at, at, at, project, row.version);
-      // The board hears of a version's first serving. Later ones only move a time it reads when it next looks, so
-      // an agent that reads often can't make every open page reload.
-      if (row.first_served_at === null) this.changed = true;
-      return { schema: GUIDELINES_SCHEMA, project, version: row.version, text: row.text, writtenAt: new Date(row.created_at).toISOString() };
+        .run(at, at, at, project, version);
+      // The board hears of a version's first serving. A later one only moves a time the board reads when it next looks.
+      if (before.first_served_at === null) this.changed = true;
     });
   }
 
@@ -212,10 +272,22 @@ export class WorkGuidelines {
     });
   }
 
+  /** A project's newest version as stored, readable or not. */
   private currentRow(project: string): Row | undefined {
-    return this.db
-      .prepare("SELECT version, text, created_at, first_served_at, last_served_at FROM work_guidelines WHERE project = ? ORDER BY version DESC LIMIT 1")
-      .get(project) as Row | undefined;
+    return this.db.prepare(`SELECT ${COLUMNS} FROM work_guidelines WHERE project = ? ORDER BY version DESC LIMIT 1`).get(project) as Row | undefined;
+  }
+
+  /** One read transaction: everything read inside is one consistent view of the ledger, and no write lock is taken. */
+  private read<T>(fn: () => T): T {
+    this.db.exec("BEGIN");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   /** One write transaction; the board hears of it once it commits a change it shows. */

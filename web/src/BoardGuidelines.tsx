@@ -1,106 +1,190 @@
-// A project's guidelines on the planning board (docs/working-state-teams.md §8): the owner's advice to the agents
-// working there, which they read with get_guidelines. Agent Connector enforces none of it. What it enforces is the
-// project's Off, Ask or Allow setting, which the board shows apart from this. The engine decides every save: the page
-// names the version the edit was started from, and a save against an older one is refused.
-import { useEffect, useState } from "react";
-import { GUIDELINES_MAX_CHARS, type GuidelinesView } from "../../src/api-types.ts";
-import { api, timeAgo } from "./api.ts";
-import { type GuidelinesDraft, guidelinesEditor, servedLine } from "./guidelines-view.ts";
+// Guidelines on the planning board (docs/working-state-teams.md §8): the owner's advice to the agents working in a
+// project, which they read with get_guidelines. Agent Connector enforces none of it. What it enforces is the project's
+// Off, Ask or Allow setting, which the board shows apart from this.
+//
+// One read keeps the list current: every project that has guidelines, without their text. An editor loads its
+// project's text only when it is opened. The engine decides every save: the page names the version the edit was
+// started from, and a save against an older one is refused. What the editor holds at each step of a save is
+// guidelines-view.ts, where it is tested.
+import { useEffect, useRef, useState } from "react";
+import { GUIDELINES_MAX_CHARS, type GuidelinesList, type GuidelinesProjectSummary, type GuidelinesView } from "../../src/api-types.ts";
+import { api, ApiReadError, timeAgo } from "./api.ts";
+import { EDITOR_IDLE, type EditorEvent, type EditorState, editorStep, guidelineProjects, guidelinesEditor, servedLine } from "./guidelines-view.ts";
 import { watchQuery } from "./watchQuery.ts";
 
-export function BoardGuidelines({ project, changes }: { project: string; changes: EventTarget }) {
+/** An editor for each of the board's projects, and for each project that has guidelines though no task is left in it. */
+export function BoardGuidelinesList({ projects, changes }: { projects: string[]; changes: EventTarget }) {
+  const [list, setList] = useState<GuidelinesList | null>(null);
+  const [failed, setFailed] = useState(false);
+  /** An engine from before guidelines has no such route: the board then shows nothing here. */
+  const [absent, setAbsent] = useState(false);
+
+  useEffect(
+    () =>
+      watchQuery(
+        changes,
+        (signal) => api.guidelinesList(signal),
+        (result) => {
+          setList(result);
+          setFailed(false);
+          setAbsent(false);
+        },
+        (cause) => (cause instanceof ApiReadError && cause.status === 404 ? setAbsent(true) : setFailed(true)),
+      ),
+    [changes],
+  );
+
+  if (absent) return null;
+  const all = guidelineProjects(projects, list?.projects ?? []);
+  if (!failed && (!list || all.length === 0)) return null;
+  return (
+    <div className="board-guidelines-list">
+      {failed && (
+        <p className="board-notice" role="status">
+          Couldn’t load the guidelines{list ? ", so what is shown here may be out of date" : ""}. Check the engine connection and try again.
+        </p>
+      )}
+      {list && all.map((project) => <BoardGuidelines key={project} project={project} summary={list.projects.find((p) => p.project === project) ?? null} />)}
+    </div>
+  );
+}
+
+function BoardGuidelines({ project, summary }: { project: string; summary: GuidelinesProjectSummary | null }) {
+  const [open, setOpen] = useState(false);
   const [view, setView] = useState<GuidelinesView | null>(null);
-  const [draft, setDraft] = useState<GuidelinesDraft | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retries, setRetries] = useState(0);
+  const [state, setState] = useState<EditorState>(EDITOR_IDLE);
+  /** A save is on its way. Kept outside the rendered state too, so a second click before the page redraws sends nothing. */
+  const sending = useRef(false);
 
-  useEffect(() => watchQuery(changes, (signal) => api.guidelines(project, signal), setView), [changes, project]);
+  // The text is read when the editor is opened, and again when the list says another version was saved.
+  const listed = summary?.version ?? 0;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `listed` and `retries` say when to read again
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    api.guidelines(project, controller.signal).then(
+      (result) => {
+        if (controller.signal.aborted) return;
+        setView(result);
+        setLoadFailed(false);
+      },
+      () => {
+        if (!controller.signal.aborted) setLoadFailed(true);
+      },
+    );
+    return () => controller.abort();
+  }, [open, project, listed, retries]);
 
-  // An engine from before guidelines has no such route: the board then shows nothing here.
-  if (!view) return null;
-  const current = view.current;
-  const editor = guidelinesEditor(current, draft);
+  const current = view?.current ?? null;
+  const editor = guidelinesEditor(current, state);
+  const step = (event: EditorEvent) => setState((s) => editorStep(s, event, current));
 
   async function save() {
-    setNotice(null);
-    setSaving(true);
+    if (!editor.canSave || sending.current) return;
+    sending.current = true;
+    step({ type: "save" });
     try {
       const { result } = await api.saveGuidelines(project, editor.text, editor.expectedVersion);
       const saved = { version: result.version, createdAt: result.createdAt, length: result.text.length };
       setView((v) => v && { ...v, current: result, versions: [saved, ...v.versions.filter((x) => x.version !== saved.version)] });
-      setDraft(null);
+      setState((s) => editorStep(s, { type: "saved", version: result.version }, result));
     } catch (cause) {
-      setNotice(`Not saved. ${cause instanceof Error ? cause.message : ""}`);
+      step({ type: "refused", message: cause instanceof Error ? cause.message : "" });
+      // If it was refused because another version was saved, reading again shows that, and offers the latest.
+      setRetries((n) => n + 1);
     } finally {
-      setSaving(false);
+      sending.current = false;
     }
   }
 
-  function discard() {
-    setDraft(null);
-    setNotice(null);
-  }
-
+  const version = current?.version ?? listed;
+  // The list is the fresher of the two for when a version was served.
+  const served = summary && summary.version === current?.version ? summary : current;
   return (
-    <details className="board-guidelines">
+    <details className="board-guidelines" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
         Guidelines for agents in <code>{project}</code>{" "}
         <span className="muted">
-          · {current ? `version ${current.version}` : "none saved"} · advice, not enforced{editor.changed ? " · unsaved changes" : ""}
+          · {version ? `version ${version}` : "none saved"} · advice, not enforced{editor.changed ? " · unsaved changes" : ""}
         </span>
       </summary>
       <p className="board-meta">
         Your advice to the agents working in this project, in your own words. They read it with <code>get_guidelines</code>. Agent Connector does not enforce
         it, and it permits nothing: what agents may do here is decided by the project’s Off, Ask or Allow setting and by your approvals.
       </p>
-      <div className="board-meta muted">
-        {current
-          ? `Version ${current.version}, saved ${timeAgo(current.createdAt)}. ${servedLine(current, timeAgo)}`
-          : "No guidelines are saved for this project."}
-      </div>
-      <textarea
-        aria-label={`Guidelines for agents in ${project}`}
-        value={editor.text}
-        onChange={(e) => setDraft({ text: e.target.value, base: editor.expectedVersion })}
-        placeholder="For example: how you want work reported, what to ask you about first, the conventions of this project."
-      />
-      <div className="board-actions">
-        <button type="button" className="set-button" disabled={!editor.canSave || saving} onClick={save}>
-          Save
-        </button>
-        {draft && (
-          <button type="button" className="set-button" disabled={saving} onClick={discard}>
-            {editor.stale ? "Discard my text and load the latest" : "Discard changes"}
+      {loadFailed && (
+        <p className="board-notice" role="status">
+          Couldn’t load this project’s guidelines{view ? ", so what is shown here may be out of date" : ""}. Check the engine connection.{" "}
+          <button type="button" className="set-button" onClick={() => setRetries((n) => n + 1)}>
+            Try again
           </button>
-        )}
-        <span className={editor.over ? "board-guidelines-over" : "muted"}>
-          {editor.count.toLocaleString()} of {GUIDELINES_MAX_CHARS.toLocaleString()} characters
-          {editor.over > 0 && `: ${editor.over.toLocaleString()} too many`}
-        </span>
-      </div>
-      {editor.changed && editor.text === "" && <p className="board-notice">Saving an empty text tells agents you give no guidance now.</p>}
-      {editor.stale && (
-        <p className="board-notice" role="status">
-          These guidelines were saved again since you started editing, so this text can’t be saved over them. Copy what you want to keep, then load the latest.
         </p>
       )}
-      {notice && (
-        <p className="board-notice" role="status">
-          {notice}
-        </p>
-      )}
-      {view.versions.length > 1 && (
-        <details>
-          <summary>Versions kept ({view.versions.length})</summary>
-          <ul className="board-reported">
-            {view.versions.map((v) => (
-              <li key={v.version}>
-                Version {v.version} · saved {timeAgo(v.createdAt)} · {v.length.toLocaleString()} characters
-                {v.version === current?.version && " · current"}
-              </li>
-            ))}
-          </ul>
-        </details>
+      {!view && !loadFailed && <p className="board-meta muted">Loading…</p>}
+      {view && (
+        <>
+          <div className="board-meta muted">
+            {current && served
+              ? `Version ${current.version}, saved ${timeAgo(current.createdAt)}. ${servedLine(served, timeAgo)}`
+              : "No guidelines are saved for this project."}
+          </div>
+          {current?.unreadable && (
+            <p className="board-notice" role="status">
+              Version {current.version} can’t be read: its record wasn’t written by this version of Agent Connector, or is damaged. Agents are given no
+              guidelines for this project. A text saved here replaces it.
+            </p>
+          )}
+          <textarea
+            aria-label={`Guidelines for agents in ${project}`}
+            value={editor.text}
+            readOnly={editor.saving}
+            aria-busy={editor.saving}
+            onChange={(e) => step({ type: "typed", text: e.target.value })}
+            placeholder="For example: how you want work reported, what to ask you about first, the conventions of this project."
+          />
+          <div className="board-actions">
+            <button type="button" className="set-button" disabled={!editor.canSave} onClick={save}>
+              {editor.saving ? "Saving…" : "Save"}
+            </button>
+            {state.draft && (
+              <button type="button" className="set-button" disabled={editor.saving} onClick={() => step({ type: "discard" })}>
+                {editor.stale ? "Discard my text and load the latest" : "Discard changes"}
+              </button>
+            )}
+            <span className={editor.over ? "board-guidelines-over" : "muted"}>
+              {editor.count.toLocaleString()} of {GUIDELINES_MAX_CHARS.toLocaleString()} characters
+              {editor.over > 0 && `: ${editor.over.toLocaleString()} too many`}
+            </span>
+          </div>
+          {editor.changed && editor.text === "" && <p className="board-notice">Saving an empty text tells agents you give no guidance now.</p>}
+          {editor.stale && (
+            <p className="board-notice" role="status">
+              These guidelines were saved again since you started editing, so this text can’t be saved over them. Copy what you want to keep, then load the
+              latest.
+            </p>
+          )}
+          {state.refused !== null && (
+            <p className="board-notice" role="status">
+              Not saved. {state.refused} Your text is still here.
+            </p>
+          )}
+          {view.versions.length > 1 && (
+            <details>
+              <summary>Versions kept ({view.versions.length})</summary>
+              <ul className="board-reported">
+                {view.versions.map((v) => (
+                  <li key={v.version}>
+                    Version {v.version} · saved {timeAgo(v.createdAt)} · {v.length.toLocaleString()} characters
+                    {v.unreadable && " · can’t be read"}
+                    {v.version === current?.version && " · current"}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </>
       )}
     </details>
   );

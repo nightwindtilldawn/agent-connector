@@ -42,7 +42,7 @@ import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts"
 import { OwnerCuration } from "./knowledge/curation.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import { ClaimError, WorkClaims } from "./working-claims.ts";
-import { GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
+import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
 import type { ClaudeReadPilot } from "./knowledge/claude-read-pilot.ts";
 import type { AccessSubject } from "./messaging/access.ts";
@@ -517,14 +517,14 @@ export function startServer({
             if (!task) return json(res, 400, { error: "Name the task." });
             return json(res, 200, { task, events: workClaims.events(task) });
           }
-          // The owner's guidelines for a project: advice agents may read, which the engine never enforces. Reading
-          // shows the current version; saving makes the next one, and names the version the owner was looking at.
+          // The owner's guidelines: advice agents may read, which the engine never enforces. Reading with no project
+          // lists every project that has some, without text; with one, it shows that project's current version.
+          // Saving makes the next version, and names the version the owner was looking at.
           if (workGuidelines && path === "/api/v1/working-state/guidelines" && (method === "GET" || method === "POST")) {
             try {
               if (method === "GET") {
-                const project = url.searchParams.get("project");
-                if (!project) return json(res, 400, { error: "Name the project." });
-                return json(res, 200, workGuidelines.view(project));
+                if (!url.searchParams.has("project")) return json(res, 200, { schema: GUIDELINES_SCHEMA, projects: workGuidelines.projects() });
+                return json(res, 200, workGuidelines.view(url.searchParams.get("project")));
               }
               const body = await readBody(req);
               // The exact project id the owner chose on the board: never resolved again, which could pick another project.

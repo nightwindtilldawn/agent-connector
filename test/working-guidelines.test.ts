@@ -9,7 +9,14 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { GUIDELINES_MAX_CHARS, GUIDELINES_SCHEMA, type GuidelinesVersionView, type GuidelinesView } from "../src/api-types.ts";
+import {
+  GUIDELINES_MAX_CHARS,
+  GUIDELINES_SCHEMA,
+  type GuidelinesList,
+  type GuidelinesProjectSummary,
+  type GuidelinesVersionView,
+  type GuidelinesView,
+} from "../src/api-types.ts";
 import type { ClaudeChannel } from "../src/claude-channel.ts";
 import { type Db, openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
@@ -25,12 +32,12 @@ import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/princip
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { UNLINKED_RETENTION_MS, WorkClaims } from "../src/working-claims.ts";
+import { ClaimError, UNLINKED_RETENTION_MS, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
-import { GuidelinesError, WorkGuidelines } from "../src/working-guidelines.ts";
+import { GuidelinesError, SERVED_RESOLUTION_MS, WorkGuidelines } from "../src/working-guidelines.ts";
 import { GUIDELINES_ARE_ADVICE, guidelinesTool } from "../src/working-guidelines-tools.ts";
 import { WorkingState } from "../src/working-state.ts";
-import { guidelinesEditor, servedLine } from "../web/src/guidelines-view.ts";
+import { EDITOR_IDLE, type EditorState, editorStep, guidelineProjects, guidelinesEditor, servedLine } from "../web/src/guidelines-view.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\project";
@@ -407,26 +414,27 @@ test("a version records when it was first and last served to an agent: per versi
   try {
     s.guidelines.save(P, "one", 0);
     assert.deepEqual([s.stored()[0].first_served_at, s.stored()[0].last_served_at], [null, null]);
-    // The owner looking at them, and list_tasks reading the number, serve nothing.
+    // The owner looking at them, the board's list, and list_tasks reading the number, serve nothing.
     s.guidelines.view(P);
+    s.guidelines.projects();
     s.guidelines.currentVersion(P);
     assert.deepEqual([s.stored()[0].first_served_at, s.stored()[0].last_served_at], [null, null]);
     const counts = rowCounts(s.db);
     s.tick(100);
     s.guidelines.serve(s.reader("one"));
     assert.deepEqual([s.stored()[0].first_served_at, s.stored()[0].last_served_at], [1_000_100, 1_000_100]);
-    s.tick(100);
+    s.tick(60_000);
     s.guidelines.serve(s.reader("two"));
-    s.tick(100);
+    s.tick(60_000);
     s.guidelines.serve(s.reader("one"));
     // The first time stays; the last moves. Two sessions and three reads left one pair of times.
-    assert.deepEqual([s.stored()[0].first_served_at, s.stored()[0].last_served_at], [1_000_100, 1_000_300]);
-    assert.deepEqual(s.guidelines.view(P).current, { version: 1, text: "one", createdAt: 1_000_000, firstServedAt: 1_000_100, lastServedAt: 1_000_300 });
+    assert.deepEqual([s.stored()[0].first_served_at, s.stored()[0].last_served_at], [1_000_100, 1_120_100]);
+    assert.deepEqual(s.guidelines.view(P).current, { version: 1, text: "one", createdAt: 1_000_000, firstServedAt: 1_000_100, lastServedAt: 1_120_100 });
     // The engine's clock set back: the last time doesn't move earlier.
-    s.tick(-250);
+    s.tick(-90_000);
     s.guidelines.serve(s.reader("one"));
-    assert.deepEqual([s.stored()[0].first_served_at, s.stored()[0].last_served_at], [1_000_100, 1_000_300]);
-    s.tick(250);
+    assert.deepEqual([s.stored()[0].first_served_at, s.stored()[0].last_served_at], [1_000_100, 1_120_100]);
+    s.tick(90_000);
     // Nothing per session anywhere: no row was added to any table, and the one table has no column for a session.
     assert.deepEqual(rowCounts(s.db), counts);
     assert.deepEqual(
@@ -441,13 +449,95 @@ test("a version records when it was first and last served to an agent: per versi
     assert.deepEqual(
       s.stored().map((r) => [r.version, r.first_served_at, r.last_served_at]),
       [
-        [1, 1_000_100, 1_000_300],
-        [2, 1_000_400, 1_000_400],
+        [1, 1_000_100, 1_120_100],
+        [2, 1_120_200, 1_120_200],
       ],
     );
     // The board hears of each save and of each version's first serving; a later serving only moves the time.
     assert.equal(s.changes(), 2 + 2);
   } finally {
+    s.done();
+  }
+});
+
+test("a read takes no write lock, and writes a served time only for a first serving or once the recorded one is a minute old", () => {
+  const s = setup();
+  const second = openDb(s.file);
+  try {
+    assert.equal(SERVED_RESOLUTION_MS, 60_000);
+    s.guidelines.save(P, "one", 0);
+    /** Rows this connection has changed so far: a read that writes nothing leaves it as it was. */
+    const written = () => Number((s.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n);
+    const times = () => [s.stored()[0].first_served_at, s.stored()[0].last_served_at];
+    const start = written();
+    const heard = s.changes();
+    // Fifty-nine reads inside a minute, from two sessions: one write, for the first serving.
+    for (let i = 0; i < 59; i++) {
+      s.tick(1000);
+      assert.equal(s.guidelines.serve(s.reader(i % 2 ? "one" : "two")).text, "one");
+      assert.equal(s.db.isTransaction, false);
+    }
+    assert.equal(written() - start, 1);
+    assert.deepEqual(times(), [1_001_000, 1_001_000]);
+    assert.equal(s.changes(), heard + 1, "the board hears of the first serving");
+    // One second short of a minute after the recorded serving: still nothing to write. At the minute: one write.
+    s.tick(1000);
+    s.guidelines.serve(s.reader("one"));
+    assert.equal(written() - start, 1);
+    s.tick(1000);
+    s.guidelines.serve(s.reader("one"));
+    assert.equal(written() - start, 2);
+    assert.deepEqual(times(), [1_001_000, 1_061_000]);
+    // The clock set back, then forward again inside the minute: no write, and neither time moves back.
+    s.tick(-45_000);
+    s.guidelines.serve(s.reader("two"));
+    s.tick(45_000 + 59_999);
+    s.guidelines.serve(s.reader("two"));
+    assert.equal(written() - start, 2);
+    assert.deepEqual(times(), [1_001_000, 1_061_000]);
+    s.tick(1);
+    s.guidelines.serve(s.reader("two"));
+    assert.equal(written() - start, 3);
+    assert.deepEqual(times(), [1_001_000, 1_121_000]);
+    assert.equal(s.changes(), heard + 1, "later servings tell the board nothing");
+
+    // While another connection holds the ledger's write lock, a read with nothing to record is answered in full.
+    second.exec("BEGIN IMMEDIATE");
+    try {
+      s.tick(30_000);
+      assert.equal(s.guidelines.serve(s.reader("one")).text, "one");
+      // A read that has a time to record can't write it. It fails, and serves nothing unrecorded.
+      s.tick(30_000);
+      assert.throws(() => s.guidelines.serve(s.reader("one")), /locked|busy/i);
+      assert.equal(s.db.isTransaction, false);
+    } finally {
+      second.exec("ROLLBACK");
+    }
+    assert.deepEqual(times(), [1_001_000, 1_121_000]);
+    assert.equal(s.guidelines.serve(s.reader("one")).text, "one");
+    assert.deepEqual(times(), [1_001_000, 1_181_000]);
+
+    // The checks and the version are one view of the ledger: a save committed elsewhere while a read is deciding
+    // is not mixed into it. That read serves the version it found, and records it.
+    const elsewhere = new WorkGuidelines(second, { ...s.deps, onChange: undefined });
+    s.hooks.onPlace = () => {
+      s.hooks.onPlace = undefined;
+      elsewhere.save(P, "two, saved during a read", 1);
+    };
+    s.tick(60_000);
+    const during = s.guidelines.serve(s.reader("one"));
+    assert.deepEqual([during.version, during.text], [1, "one"]);
+    assert.deepEqual(
+      s.stored().map((r) => [r.version, r.first_served_at, r.last_served_at]),
+      [
+        [1, 1_001_000, 1_241_000],
+        [2, null, null],
+      ],
+    );
+    // The next read finds the new version.
+    assert.deepEqual((({ version, text }) => [version, text])(s.guidelines.serve(s.reader("one"))), [2, "two, saved during a read"]);
+  } finally {
+    second.close();
     s.done();
   }
 });
@@ -671,6 +761,124 @@ test("reading guidelines is a read: charged to no rate budget, with no request r
   }
 });
 
+// ---- stored rows are checked when read ----
+
+test("a stored row this Agent Connector didn't write is served to no agent, and shown to the owner as unreadable", async () => {
+  const s = setup();
+  try {
+    const tool = guidelinesTool(s.guidelines);
+    const claims = new WorkClaims(s.db, new WorkingState(s.db), { access: s.access, projectOf: s.deps.projectOf, clock: s.now });
+    const list = workingStateTools(claims, s.guidelines)[0];
+    const SECRET = "TAMPERED-TEXT";
+    const cases: Array<[what: string, schema: string, text: string, chars: number]> = [
+      ["another schema", "guidelines/2", `${SECRET} from another schema.`, `${SECRET} from another schema.`.length],
+      ["no schema", "", SECRET, SECRET.length],
+      ["a text over the limit", GUIDELINES_SCHEMA, SECRET + "x".repeat(GUIDELINES_MAX_CHARS), SECRET.length + GUIDELINES_MAX_CHARS],
+      ["a text over the limit, recorded as within it", GUIDELINES_SCHEMA, SECRET + "x".repeat(GUIDELINES_MAX_CHARS), GUIDELINES_MAX_CHARS],
+      ["a text longer than its recorded length", GUIDELINES_SCHEMA, `${SECRET} and more`, 3],
+      ["a text shorter than its recorded length", GUIDELINES_SCHEMA, SECRET, 500],
+    ];
+    for (const [i, [what, schema, text, chars]] of cases.entries()) {
+      const project = `C:\\work\\bad-${i}`;
+      const workspace = `ws-bad-${i}`;
+      s.placement.set(workspace, project);
+      const call = (key: string) => callOf(s.principal(`bad${i}`, workspace), key);
+      s.guidelines.save(project, "A good first version.", 0);
+      // Written some other way than through a save: storage takes any next-numbered row.
+      s.db
+        .prepare("INSERT INTO work_guidelines(project, version, schema, text, chars, created_at) VALUES (?, 2, ?, ?, ?, ?)")
+        .run(project, schema, text, chars, s.now());
+      const heard = s.changes();
+      // The agent is told its project and nothing else: not this row, and not the earlier version in its place.
+      const answer = { schema: GUIDELINES_SCHEMA, project, version: null, text: null, writtenAt: null, note: GUIDELINES_ARE_ADVICE };
+      assert.deepEqual(await tool.run(call("k1")), answer, what);
+      assert.deepEqual(await tool.run(call("k2")), answer, what);
+      assert.equal(s.guidelines.currentVersion(project), null, what);
+      const listed = (await list.run(call("k3"))) as { project: string; guidelinesVersion: number | null };
+      assert.deepEqual([listed.project, listed.guidelinesVersion], [project, null], what);
+      // Nothing is marked served, and the board is told nothing.
+      assert.deepEqual(
+        s.stored(project).map((r) => [r.version, r.first_served_at, r.last_served_at]),
+        [
+          [1, null, null],
+          [2, null, null],
+        ],
+        what,
+      );
+      assert.equal(s.changes(), heard, what);
+      // The owner sees that the version is there and can't be read: not its text, and not as a valid version.
+      const view = s.guidelines.view(project);
+      assert.deepEqual(view.current, { version: 2, text: "", createdAt: s.now(), firstServedAt: null, lastServedAt: null, unreadable: true }, what);
+      assert.deepEqual(
+        view.versions,
+        [
+          { version: 2, createdAt: s.now(), length: chars, unreadable: true },
+          { version: 1, createdAt: s.now(), length: 21 },
+        ],
+        what,
+      );
+      const summary = s.guidelines.projects().find((p) => p.project === project);
+      assert.deepEqual(summary, { project, version: 2, createdAt: s.now(), length: chars, firstServedAt: null, lastServedAt: null, unreadable: true }, what);
+      assert.equal(JSON.stringify([view, summary]).includes(SECRET), false, what);
+      // The owner replaces it, naming the version shown. Agents are then served the new text.
+      assert.equal(refused(() => s.guidelines.save(project, "Replaced.", 1)).code, "stale", what);
+      assert.equal(s.guidelines.save(project, "Replaced.", 2).version, 3, what);
+      assert.deepEqual((({ version, text }) => [version, text])((await tool.run(call("k4"))) as { version: number; text: string }), [3, "Replaced."], what);
+      assert.equal(s.guidelines.currentVersion(project), 3, what);
+      // The unreadable one stays marked in the history, and was never served.
+      assert.deepEqual(
+        s.guidelines.view(project).versions.map((v) => [v.version, v.unreadable ?? false]),
+        [
+          [3, false],
+          [2, true],
+          [1, false],
+        ],
+        what,
+      );
+      assert.equal(s.stored(project)[1].first_served_at, null, what);
+    }
+    // A readable version is not marked: the field is absent, at the limit and for an empty text alike.
+    s.guidelines.save(P, "é".repeat(GUIDELINES_MAX_CHARS), 0);
+    assert.equal("unreadable" in (s.guidelines.view(P).current as object), false);
+    s.guidelines.save(P, "", 1);
+    assert.equal("unreadable" in (s.guidelines.view(P).current as object), false);
+    assert.equal("unreadable" in s.guidelines.view(P).versions[1], false);
+    assert.equal(s.guidelines.serve(s.reader("one")).text, "");
+  } finally {
+    s.done();
+  }
+});
+
+test("the owner's list names every project that has guidelines, with its current version and no text", () => {
+  const s = setup();
+  try {
+    assert.deepEqual(s.guidelines.projects(), []);
+    s.guidelines.save(P, "LIST-TEXT one", 0);
+    s.tick(10);
+    s.guidelines.save(P, "LIST-TEXT two!", 1);
+    s.guidelines.save(OTHER, "", 0);
+    // A project no task and no session is in: its guidelines are still listed, so the owner can reach them.
+    s.guidelines.save("C:\\work\\finished", "LIST-TEXT kept", 0);
+    s.tick(10);
+    s.guidelines.serve(s.reader("one"));
+    const expected: GuidelinesProjectSummary[] = [
+      { project: "C:\\work\\finished", version: 1, createdAt: 1_000_010, length: 14, firstServedAt: null, lastServedAt: null },
+      { project: OTHER, version: 1, createdAt: 1_000_010, length: 0, firstServedAt: null, lastServedAt: null },
+      { project: P, version: 2, createdAt: 1_000_010, length: 14, firstServedAt: 1_000_020, lastServedAt: 1_000_020 },
+    ];
+    assert.deepEqual(s.guidelines.projects(), expected);
+    assert.equal(JSON.stringify(s.guidelines.projects()).includes("LIST-TEXT"), false);
+    // Listing serves nothing and changes nothing.
+    assert.deepEqual(s.guidelines.projects(), expected);
+    // One entry per project however many versions it has, before and after retention removes the earlier ones.
+    s.tick(UNLINKED_RETENTION_MS);
+    assert.equal(s.guidelines.sweep(), 1);
+    assert.deepEqual(s.guidelines.projects(), expected);
+  } finally {
+    s.done();
+  }
+});
+
 // ---- list_tasks ----
 
 test("list_tasks carries the current guidelines version of the caller's project, and it changes with each save", async () => {
@@ -823,7 +1031,11 @@ function everythingElse(db: Db) {
     try {
       rows = db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all() as Array<Record<string, unknown>>;
     } catch {
-      rows = db.prepare(`SELECT * FROM "${name}"`).all() as Array<Record<string, unknown>>; // no rowid: in key order
+      // No rowid. Its key order may be the order of random ids, so its rows are ordered by everything else in them.
+      const masked = (r: Record<string, unknown>) => JSON.stringify(r).replace(UUID, "id");
+      rows = (db.prepare(`SELECT * FROM "${name}"`).all() as Array<Record<string, unknown>>).sort((a, b) =>
+        masked(a) < masked(b) ? -1 : masked(a) > masked(b) ? 1 : 0,
+      );
     }
     if (name === "audit_log") rows = rows.filter((r) => r.action !== "work-guidelines-save").map(({ id: _id, ...rest }) => rest);
     // A request's digest covers its arguments, which hold this run's random claim ids.
@@ -873,6 +1085,8 @@ async function decisionsUnder(v: Variant) {
     const claims = new WorkClaims(db, ws, {
       access,
       projectOf,
+      // What each session's integration reports now, for a designation: its folder; a session it doesn't list is null.
+      sessionNow: async (principal) => (principal.sessionId === "ghost" ? null : { workspace: `ws-${principal.sessionId}` }),
       onChange: () => {
         boardChanges++;
       },
@@ -919,6 +1133,45 @@ async function decisionsUnder(v: Variant) {
       const out = await act();
       log.push([`owner ${label}`, out]);
       return out;
+    };
+    /** A decision of the owner's that the engine refuses: what it was told, by code. */
+    const ownerRefused = async (label: string, act: () => unknown, code: string) => {
+      let out: unknown = "not refused";
+      try {
+        await act();
+      } catch (error) {
+        if (!(error instanceof ClaimError)) throw error;
+        out = { refused: error.code, message: error.message };
+      }
+      log.push([`owner ${label}`, out]);
+      assert.equal((out as { refused?: string }).refused, code, `${v.name}: ${label}`);
+    };
+    /** The owner designates a session. Each at its own moment, so the board's order of designations is by time. */
+    const designate = async (label: string, project: string, session: string, role: string) => {
+      tick(1);
+      const out = await owner(label, () => claims.designate(project, `claude:${session}`, role));
+      assert.equal(out.state, "live", `${v.name}: ${label}`);
+      return out;
+    };
+    /**
+     * The check a designated write makes, as such a write makes it: inside a transaction, with the caller's placement
+     * read there. `trust` is the identity the engine derived for that one call.
+     */
+    const check = (label: string, session: string, designation: unknown, action: string, expected: string, trust?: TrustLevel) => {
+      const principal = trust ? { ...sessions[session], trust } : sessions[session];
+      let out: { id?: string; refused?: string };
+      db.exec("BEGIN");
+      try {
+        out = claims.checkDesignation({ principal, integration: "claude", request: `c${log.length}` }, projectOf(principal.workspace), designation, action);
+      } catch (error) {
+        if (!(error instanceof ClaimError)) throw error;
+        out = { refused: error.code };
+        log.push([`${session} is refused ${label}`, { refused: error.code, message: error.message }]);
+      } finally {
+        db.exec("ROLLBACK");
+      }
+      if (!out.refused) log.push([`${session} may ${label}`, out]);
+      assert.equal(out.refused ?? "permitted", expected, `${v.name}: ${session} ${label}`);
     };
     const everyoneLists = async () => {
       for (const session of Object.keys(sessions)) await agent(session, "list_tasks");
@@ -967,6 +1220,44 @@ async function decisionsUnder(v: Variant) {
     await agent("one", "claim_task", { task: "c" }); // waits on a
     await agent("one", "claim_task", { task: "e" }); // another project's task: not in view
     await agent("lost", "claim_task", { task: "a" }); // a session in no project
+    await pause();
+
+    // Designations: the owner's grant of a role to one session in one project.
+    await ownerRefused("designates a leader in OTHER, where agents are Off", () => claims.designate(OTHER, "claude:far", "leader"), "project-off");
+    const leader1 = await designate("designates one as P's leader", P, "one", "leader");
+    const reviewer1 = await designate("designates three as a reviewer in P", P, "three", "reviewer");
+    await ownerRefused("designates one as leader a second time", () => claims.designate(P, "claude:one", "leader"), "designated");
+    await ownerRefused("designates far, which is placed in another project", () => claims.designate(P, "claude:far", "reviewer"), "placement");
+    await ownerRefused("designates lost, which is placed in no project", () => claims.designate(P, "claude:lost", "reviewer"), "placement");
+    await ownerRefused("designates a session its agent doesn't list", () => claims.designate(P, "claude:ghost", "reviewer"), "session-ineligible");
+    await ownerRefused("designates with a role that doesn't exist", () => claims.designate(P, "claude:two", "owner"), "invalid");
+    await pause();
+    // What each designated session is shown, and what its listing records for the owner: when, and at what trust.
+    await everyoneLists();
+    // The same session on a call with only routing identity: it is shown its designation, and that it can't offer now.
+    const weaker = (await (tools.get("list_tasks") as AgentTool).run(callOf({ ...sessions.one, trust: "routing" }, `r${++requests}`))) as Out;
+    const { guidelinesVersion: _version, ...weakerDecided } = weaker;
+    log.push(["one list_tasks, at routing identity", weakerDecided]);
+    await agent("one", "list_tasks");
+    check("offer, as leader", "one", leader1.designation, "offer", "permitted");
+    check("review, which a leader isn't granted", "one", leader1.designation, "review", "not-granted");
+    check("offer on a call with only routing identity", "one", leader1.designation, "offer", "identity", "routing");
+    check("review, as a reviewer with routing identity", "three", reviewer1.designation, "review", "permitted");
+    check("offer, which a reviewer isn't granted", "three", reviewer1.designation, "offer", "not-granted");
+    check("offer under another session's designation", "two", leader1.designation, "offer", "no-designation");
+    check("offer from a project where agents are Off", "far", leader1.designation, "offer", "project-off");
+    check("offer under an id that names nothing", "one", "no-such-designation", "offer", "no-designation");
+    await pause();
+    // A project has one leader: designating another replaces the first, whose id then grants nothing.
+    const leader2 = await designate("designates two as P's leader instead", P, "two", "leader");
+    assert.deepEqual(leader2.replaced, [leader1.designation], v.name);
+    check("offer under the replaced designation", "one", leader1.designation, "offer", "no-designation");
+    check("offer, as the new leader", "two", leader2.designation, "offer", "permitted");
+    const removed = await owner("removes three's reviewer designation", () => claims.removeDesignation(reviewer1.designation));
+    assert.equal(removed.state, "ended", v.name);
+    await owner("removes it again", () => claims.removeDesignation(reviewer1.designation));
+    await ownerRefused("removes a designation that never was", () => claims.removeDesignation("no-such-designation"), "unknown");
+    check("review under the removed designation", "three", reviewer1.designation, "review", "no-designation");
     await pause();
     const approved = await owner("approves one's request for a", () => claims.decideRequest(askA.request, true));
     assert.equal(approved.state, "approved", v.name);
@@ -1037,13 +1328,21 @@ async function decisionsUnder(v: Variant) {
     await everyoneLists();
     await pause();
 
-    // The owner revokes a session's access: its claim and its waiting request end.
+    // The owner revokes a session's access: its claim, its waiting request and its designation end.
+    const reviewer2 = await designate("designates three as a reviewer again", P, "three", "reviewer");
+    await agent("three", "list_tasks");
+    check("review, before its access is revoked", "three", reviewer2.designation, "review", "permitted");
     access.revoke({ kind: "session", agent: "claude", sessionId: "three" }, null, now);
+    check("review, with its access revoked", "three", reviewer2.designation, "review", "access-revoked");
+    await ownerRefused("designates a session whose access is revoked", () => claims.designate(P, "claude:three", "reviewer"), "access-revoked");
     await agent("three", "report_progress", { claim: approvedD.claim, note: "Still here?" });
     await agent("three", "list_tasks");
     await owner("revokes the ended claim", () => claims.revokeClaim(approvedD.claim));
     await owner("approves three's request for c", () => claims.decideRequest(askC.request, true));
     access.restore({ kind: "session", agent: "claude", sessionId: "three" });
+    // Restoring access revives nothing: the designation the revocation ended stays ended.
+    check("review, with access restored", "three", reviewer2.designation, "review", "no-designation");
+    await owner("removes the designation the revocation ended", () => claims.removeDesignation(reviewer2.designation));
     await pause();
     tick(61_000);
 
@@ -1077,8 +1376,17 @@ async function decisionsUnder(v: Variant) {
     await owner("sets OTHER to allow", () => claims.setSettings(OTHER, { mode: "allow" }));
     const farE = await agent("far", "claim_task", { task: "e" });
     assert.equal(farE.state, "active", v.name);
+    const farLeader = await designate("designates far as OTHER's leader, now that agents may work there", OTHER, "far", "leader");
     await pause();
+    await everyoneLists();
+    check("offer, still P's leader", "two", leader2.designation, "offer", "permitted");
+    check("offer in OTHER under P's designation", "far", leader2.designation, "offer", "no-designation");
     await owner("turns P off", () => claims.setSettings(P, { mode: "off" }));
+    // Off ended P's designations with everything else; OTHER's is untouched.
+    check("offer in a project turned Off", "two", leader2.designation, "offer", "project-off");
+    check("offer, as OTHER's leader", "far", farLeader.designation, "offer", "permitted");
+    await ownerRefused("designates in P after turning it Off", () => claims.designate(P, "claude:one", "reviewer"), "project-off");
+    await owner("removes the designation Off ended", () => claims.removeDesignation(leader2.designation));
     const last = await agent("one", "claim_task", { task: "d" });
     assert.equal(last.code, "project-off", v.name);
     await everyoneLists();
@@ -1131,11 +1439,36 @@ test("every working-state decision is the same with guidelines absent, present, 
     '"agentClaims":"allow"',
     '"agentClaims":"ask"',
     '"agentClaims":"off"',
+    // Designations: made, replaced, refused, checked, listed.
+    '"replaced":["id-',
+    '"refused":"project-off"',
+    '"refused":"designated"',
+    '"refused":"placement"',
+    '"refused":"session-ineligible"',
+    '"refused":"invalid"',
+    '"refused":"unknown"',
+    '"refused":"access-revoked"',
+    '"refused":"not-granted"',
+    '"refused":"identity"',
+    '"refused":"no-designation"',
+    '"reason":"designation-ended"',
+    '"role":"leader"',
+    '"role":"reviewer"',
+    '"usable":true',
+    '"usable":false',
   ])
     assert.ok(outcomes.includes(expected), `the scenario never produced ${expected}`);
   const ends = (baseline.decided.stored.work_claims.added as Array<{ state: string }>).map((c) => c.state);
   for (const state of ["completed", "released", "revoked", "policy-ended", "lapsed"]) assert.ok(ends.includes(state), `no claim ended as ${state}`);
   assert.ok(baseline.decided.stored.work_events.added.length > 60);
+  // Every way a designation ends, one still live, and what a designated session's listing recorded of it.
+  const designations = baseline.decided.stored.work_designations.added as Array<{ reason: string | null; seen_at: number | null; seen_trust: string | null }>;
+  assert.deepEqual([...new Set(designations.map((d) => String(d.reason)))].sort(), ["null", "project-off", "removed", "replaced", "revoked"]);
+  assert.deepEqual([...new Set(designations.map((d) => d.seen_trust))].sort(), ["corroborated", "routing"]);
+  assert.ok(designations.every((d) => typeof d.seen_at === "number"));
+  const designationEvents = (baseline.decided.stored.work_events.added as Array<{ action: string; designation: string | null }>).filter((e) => e.designation);
+  assert.deepEqual([...new Set(designationEvents.map((e) => e.action))].sort(), ["designate", "designation-end", "designation-remove"]);
+  assert.ok(JSON.stringify(baseline.decided.board).includes('"designations":[{'));
   assert.deepEqual([baseline.saved, [...baseline.versionsListed]], [0, [null]]);
   // The same scenario twice gives the same record: a difference below would come from the guidelines and nothing else.
   assert.deepEqual((await decisionsUnder(without)).decided, baseline.decided);
@@ -1170,8 +1503,16 @@ test("the variants that scenario ran under really differed: texts were saved, se
 });
 
 // ---- nothing that decides can read them ----
+//
+// What these two tests establish, and what they don't. They read the source as text. They find every import written
+// with a literal relative path (`from "./x.ts"`, `import("./x.ts")`), follow those from the two deciding modules
+// through everything they reach, and look for the guidelines table by its literal name. So they fail if a deciding
+// module, or anything it imports, comes to import the guidelines module or to name its table in the ordinary way.
+// They don't see an import whose path is computed, a module handed in as a value by the code that builds the engine,
+// or SQL whose table name is assembled at run time. Against those, the evidence is the scenario above: the same
+// decisions, events and stored rows whatever the guidelines say.
 
-/** A source file's imports of other source files, as absolute paths. */
+/** A source file's imports of other source files, as absolute paths: the literal relative ones only. */
 function importsOf(file: string): string[] {
   const source = readFileSync(file, "utf8");
   const found = [...source.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)].map((m) => resolve(dirname(file), m[1]));
@@ -1468,7 +1809,12 @@ test("the workbench reads and saves a project's guidelines; a stale, oversized o
     const none = await read(P);
     assert.equal(none.status, 200);
     assert.deepEqual(await none.json(), { schema: GUIDELINES_SCHEMA, project: P, current: null, versions: [] });
-    assert.equal((await fetch(route, wb())).status, 400);
+    // With no project: the list of projects that have guidelines. None yet.
+    const empty = await fetch(route, wb());
+    assert.equal(empty.status, 200);
+    assert.deepEqual(await empty.json(), { schema: GUIDELINES_SCHEMA, projects: [] });
+    // A project named as nothing is not a request for the list.
+    assert.equal((await fetch(`${route}?project=`, wb())).status, 409);
 
     const first = await save({ project: P, text: "Keep commits small.", expectedVersion: 0 });
     assert.equal(first.status, 200);
@@ -1504,6 +1850,17 @@ test("the workbench reads and saves a project's guidelines; a stale, oversized o
       ],
     );
     assert.equal(((await (await read(P.toUpperCase())).json()) as GuidelinesView).current?.text, "another spelling");
+    // The list: each project once, its current version, and no text.
+    const list = (await (await fetch(route, wb())).json()) as GuidelinesList;
+    assert.equal(list.schema, GUIDELINES_SCHEMA);
+    assert.deepEqual(
+      list.projects.map((p) => [p.project, p.version, p.length, p.firstServedAt]),
+      [
+        [P.toUpperCase(), 1, 16, null],
+        [P, 2, 0, null],
+      ],
+    );
+    assert.equal(JSON.stringify(list).includes("another spelling"), false);
     // What an agent was served shows in the owner's view.
     workGuidelines.serve({ principal: principalOf("one", "ws-one"), integration: "claude" });
     const served = (await (await read(P)).json()) as GuidelinesView;
@@ -1520,6 +1877,7 @@ test("the workbench reads and saves a project's guidelines; a stale, oversized o
       { "x-hook-key": "anything" },
     ];
     for (const headers of others) {
+      assert.equal((await fetch(route, { headers })).status, 401, JSON.stringify(headers));
       assert.equal((await fetch(`${route}?${new URLSearchParams({ project: P })}`, { headers })).status, 401, JSON.stringify(headers));
       assert.equal((await save({ project: P, text: "from an agent", expectedVersion: 2 }, { headers })).status, 401, JSON.stringify(headers));
     }
@@ -1537,48 +1895,161 @@ test("the workbench reads and saves a project's guidelines; a stale, oversized o
 
 // ---- the board's editor ----
 
+const saved = (version: number, text: string): GuidelinesVersionView => ({ version, text, createdAt: 1, firstServedAt: null, lastServedAt: null });
+const drafting = (text: string, base: number): EditorState => ({ ...EDITOR_IDLE, draft: { text, base } });
+
 test("the editor offers a save only for a changed text within the limit, started from the version now current", () => {
-  const v = (version: number, text: string): GuidelinesVersionView => ({ version, text, createdAt: 1, firstServedAt: null, lastServedAt: null });
   // Nothing saved, nothing typed.
-  assert.deepEqual(guidelinesEditor(null, null), { text: "", count: 0, over: 0, changed: false, stale: false, canSave: false, expectedVersion: 0 });
+  assert.deepEqual(guidelinesEditor(null, EDITOR_IDLE), {
+    text: "",
+    count: 0,
+    over: 0,
+    changed: false,
+    stale: false,
+    saving: false,
+    canSave: false,
+    expectedVersion: 0,
+  });
   // A first text names version 0.
-  assert.deepEqual(guidelinesEditor(null, { text: "Hello", base: 0 }), {
+  assert.deepEqual(guidelinesEditor(null, drafting("Hello", 0)), {
     text: "Hello",
     count: 5,
     over: 0,
     changed: true,
     stale: false,
+    saving: false,
     canSave: true,
     expectedVersion: 0,
   });
   // Showing the saved text; an edit names the version it started from.
-  assert.deepEqual(guidelinesEditor(v(3, "Saved"), null), {
+  assert.deepEqual(guidelinesEditor(saved(3, "Saved"), EDITOR_IDLE), {
     text: "Saved",
     count: 5,
     over: 0,
     changed: false,
     stale: false,
+    saving: false,
     canSave: false,
     expectedVersion: 3,
   });
-  assert.equal(guidelinesEditor(v(3, "Saved"), { text: "Saved!", base: 3 }).canSave, true);
-  assert.equal(guidelinesEditor(v(3, "Saved"), { text: "Saved!", base: 3 }).expectedVersion, 3);
+  assert.equal(guidelinesEditor(saved(3, "Saved"), drafting("Saved!", 3)).canSave, true);
+  assert.equal(guidelinesEditor(saved(3, "Saved"), drafting("Saved!", 3)).expectedVersion, 3);
   // Typed back to the saved text: nothing to save.
-  assert.equal(guidelinesEditor(v(3, "Saved"), { text: "Saved", base: 3 }).canSave, false);
+  assert.equal(guidelinesEditor(saved(3, "Saved"), drafting("Saved", 3)).canSave, false);
   // Clearing saved guidelines is a change the owner can save.
-  assert.deepEqual((({ canSave, count }) => [canSave, count])(guidelinesEditor(v(3, "Saved"), { text: "", base: 3 })), [true, 0]);
+  assert.deepEqual((({ canSave, count }) => [canSave, count])(guidelinesEditor(saved(3, "Saved"), drafting("", 3))), [true, 0]);
   // At the limit, and one over.
-  assert.equal(guidelinesEditor(null, { text: "x".repeat(GUIDELINES_MAX_CHARS), base: 0 }).canSave, true);
-  const over = guidelinesEditor(null, { text: "x".repeat(GUIDELINES_MAX_CHARS + 1), base: 0 });
+  assert.equal(guidelinesEditor(null, drafting("x".repeat(GUIDELINES_MAX_CHARS), 0)).canSave, true);
+  const over = guidelinesEditor(null, drafting("x".repeat(GUIDELINES_MAX_CHARS + 1), 0));
   assert.deepEqual([over.over, over.canSave, over.count], [1, false, GUIDELINES_MAX_CHARS + 1]);
   // Another version was saved while this draft was open: the page doesn't offer a save the engine would refuse,
   // and it still names the version the draft started from.
-  const stale = guidelinesEditor(v(4, "Saved elsewhere"), { text: "Mine", base: 3 });
+  const stale = guidelinesEditor(saved(4, "Saved elsewhere"), drafting("Mine", 3));
   assert.deepEqual([stale.stale, stale.canSave, stale.expectedVersion, stale.text], [true, false, 3, "Mine"]);
+  // A version that can't be read shows no text, and any text the owner types replaces it, an empty one included.
+  const unreadable: GuidelinesVersionView = { ...saved(2, ""), unreadable: true };
+  assert.deepEqual((({ text, canSave }) => [text, canSave])(guidelinesEditor(unreadable, EDITOR_IDLE)), ["", false]);
+  assert.deepEqual((({ canSave, expectedVersion }) => [canSave, expectedVersion])(guidelinesEditor(unreadable, drafting("", 2))), [true, 2]);
 
   const ago = (at: number) => `at ${at}`;
-  assert.equal(servedLine(v(1, "x"), ago), "Not served to an agent yet.");
-  assert.equal(servedLine({ ...v(1, "x"), firstServedAt: 5, lastServedAt: 9 }, ago), "Last served to an agent at 9; first served at 5.");
+  assert.equal(servedLine(saved(1, "x"), ago), "Not served to an agent yet.");
+  assert.equal(servedLine({ ...saved(1, "x"), firstServedAt: 5, lastServedAt: 9 }, ago), "Last served to an agent at 9; first served at 5.");
   // Served, never read: the page claims no more than the record holds.
-  assert.equal(/\bread\b/i.test(servedLine({ ...v(1, "x"), firstServedAt: 5, lastServedAt: 9 }, ago)), false);
+  assert.equal(/\bread\b/i.test(servedLine({ ...saved(1, "x"), firstServedAt: 5, lastServedAt: 9 }, ago)), false);
+});
+
+test("a save keeps what the owner typed: the text is fixed while the save is on its way, and the answer is about that text", () => {
+  // Typing starts a draft from the version on the page.
+  let state = editorStep(EDITOR_IDLE, { type: "typed", text: "Hel" }, null);
+  state = editorStep(state, { type: "typed", text: "Hello" }, null);
+  assert.deepEqual(state, { draft: { text: "Hello", base: 0 }, saving: null, refused: null });
+  // Save: the draft is sent, and stays on the page.
+  const sent = editorStep(state, { type: "save" }, null);
+  assert.deepEqual(sent, { draft: { text: "Hello", base: 0 }, saving: { text: "Hello", base: 0 }, refused: null });
+  const waiting = guidelinesEditor(null, sent);
+  assert.deepEqual([waiting.saving, waiting.canSave, waiting.text, waiting.expectedVersion], [true, false, "Hello", 0]);
+  // The answer is slow. Typing attempted meanwhile changes nothing, nor does a second Save or a Discard.
+  assert.equal(editorStep(sent, { type: "typed", text: "Hello, and something typed during the save" }, null), sent);
+  assert.equal(editorStep(sent, { type: "typed", text: "" }, null), sent);
+  assert.equal(editorStep(sent, { type: "save" }, null), sent);
+  assert.equal(editorStep(sent, { type: "discard" }, null), sent);
+  // Saved: the text on the page is the saved text, so nothing is left to keep, and nothing was dropped.
+  const done = editorStep(sent, { type: "saved", version: 1 }, saved(1, "Hello"));
+  assert.deepEqual(done, EDITOR_IDLE);
+  const after = guidelinesEditor(saved(1, "Hello"), done);
+  assert.deepEqual([after.text, after.changed, after.saving, after.canSave, after.expectedVersion], ["Hello", false, false, false, 1]);
+  // The next edit starts from the new version.
+  assert.deepEqual(editorStep(done, { type: "typed", text: "Hello again" }, saved(1, "Hello")).draft, { text: "Hello again", base: 1 });
+
+  // Were the page's text ever to differ from what was sent when the answer comes, it is kept, never dropped: it
+  // becomes an edit of the version just saved.
+  const differing: EditorState = { draft: { text: "Hello, world", base: 0 }, saving: { text: "Hello", base: 0 }, refused: null };
+  const kept = editorStep(differing, { type: "saved", version: 1 }, saved(1, "Hello"));
+  assert.deepEqual(kept, { draft: { text: "Hello, world", base: 1 }, saving: null, refused: null });
+  const keptView = guidelinesEditor(saved(1, "Hello"), kept);
+  assert.deepEqual([keptView.text, keptView.changed, keptView.stale, keptView.canSave, keptView.expectedVersion], ["Hello, world", true, false, true, 1]);
+
+  // An answer with no save on its way, and a Save with nothing to save, change nothing.
+  assert.equal(editorStep(state, { type: "saved", version: 9 }, null), state);
+  assert.equal(editorStep(state, { type: "refused", message: "late" }, null), state);
+  assert.equal(editorStep(EDITOR_IDLE, { type: "save" }, saved(1, "Hello")), EDITOR_IDLE);
+  const tooLong = drafting("x".repeat(GUIDELINES_MAX_CHARS + 1), 0);
+  assert.equal(editorStep(tooLong, { type: "save" }, null), tooLong);
+});
+
+test("a refused save leaves the owner's text as it was; a stale one stays unsaveable and offers the latest", () => {
+  // Refused for its content: the draft and its version are untouched, the reason is shown, and the owner can go on.
+  const current = saved(3, "Saved");
+  let state = editorStep(EDITOR_IDLE, { type: "typed", text: "Mine, carefully written" }, current);
+  state = editorStep(state, { type: "save" }, current);
+  assert.equal(guidelinesEditor(current, state).saving, true);
+  const refusedState = editorStep(state, { type: "refused", message: "The text has a broken character that can't be saved as written." }, current);
+  assert.deepEqual(refusedState, {
+    draft: { text: "Mine, carefully written", base: 3 },
+    saving: null,
+    refused: "The text has a broken character that can't be saved as written.",
+  });
+  const again = guidelinesEditor(current, refusedState);
+  assert.deepEqual([again.text, again.saving, again.canSave, again.stale, again.expectedVersion], ["Mine, carefully written", false, true, false, 3]);
+  // Editing on keeps the reason until the next Save, which clears it.
+  const edited = editorStep(refusedState, { type: "typed", text: "Mine, fixed" }, current);
+  assert.deepEqual(edited, { draft: { text: "Mine, fixed", base: 3 }, saving: null, refused: refusedState.refused });
+  assert.equal(editorStep(edited, { type: "save" }, current).refused, null);
+  // A save that never arrived is the same: the text stays.
+  assert.deepEqual(editorStep(state, { type: "refused", message: "" }, current).draft, { text: "Mine, carefully written", base: 3 });
+
+  // Refused as stale: another version was saved meanwhile. The page reads the project again and finds version 4.
+  const stale = editorStep(
+    state,
+    { type: "refused", message: "These guidelines changed since you opened them (they are at version 4). Reload them and try again." },
+    current,
+  );
+  const latest = saved(4, "Theirs");
+  const shown = guidelinesEditor(latest, stale);
+  // The owner's text is still on the page, it can't be saved over the newer version, and it still names version 3.
+  assert.deepEqual([shown.text, shown.stale, shown.canSave, shown.changed, shown.expectedVersion], ["Mine, carefully written", true, false, true, 3]);
+  // Typing more doesn't make it saveable: the draft keeps the version it was started from.
+  const more = editorStep(stale, { type: "typed", text: "Mine, with more" }, latest);
+  assert.deepEqual(more.draft, { text: "Mine, with more", base: 3 });
+  assert.equal(editorStep(more, { type: "save" }, latest), more);
+  // The owner's choice, and only the owner's: discard the text to load the latest.
+  const reloaded = editorStep(more, { type: "discard" }, latest);
+  assert.deepEqual(reloaded, EDITOR_IDLE);
+  const fresh = guidelinesEditor(latest, reloaded);
+  assert.deepEqual([fresh.text, fresh.stale, fresh.changed, fresh.expectedVersion], ["Theirs", false, false, 4]);
+  // And an edit from there saves against version 4.
+  const next = editorStep(editorStep(reloaded, { type: "typed", text: "Theirs and mine" }, latest), { type: "save" }, latest);
+  assert.deepEqual(next.saving, { text: "Theirs and mine", base: 4 });
+
+  // Another version arriving while nothing is on its way: the same stale state, with no save attempted.
+  assert.equal(guidelinesEditor(latest, drafting("Mine", 3)).stale, true);
+});
+
+test("the board shows an editor for each of its projects and for each project that has guidelines", () => {
+  const summary = (project: string): GuidelinesProjectSummary => ({ project, version: 1, createdAt: 1, length: 3, firstServedAt: null, lastServedAt: null });
+  assert.deepEqual(guidelineProjects([], []), []);
+  assert.deepEqual(guidelineProjects(["C:\\b", "C:\\a"], []), ["C:\\a", "C:\\b"]);
+  // A project whose last task moved away is still there, and one in both is there once.
+  assert.deepEqual(guidelineProjects(["C:\\b"], [summary("C:\\c"), summary("C:\\b"), summary("C:\\a")]), ["C:\\a", "C:\\b", "C:\\c"]);
+  assert.deepEqual(guidelineProjects([], [summary("C:\\gone")]), ["C:\\gone"]);
 });

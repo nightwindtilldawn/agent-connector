@@ -287,6 +287,20 @@ export interface GuidelinesVersionView {
   /** When this version was first and last handed to an agent. Served, not read; nothing is kept per session. */
   firstServedAt: number | null;
   lastServedAt: number | null;
+  /**
+   * The stored row isn't one this Agent Connector wrote: another schema, or a text over the limit or not of its
+   * recorded length. Its text is withheld (`text` is empty) and no agent is served it. Absent on a readable version.
+   */
+  unreadable?: true;
+}
+
+/** One kept version without its text. */
+export interface GuidelinesVersionSummary {
+  version: number;
+  createdAt: number;
+  /** The text's recorded length, in characters. */
+  length: number;
+  unreadable?: true;
 }
 
 /** A project's guidelines as the owner sees them: the current version, and the versions kept, without their text. */
@@ -295,7 +309,20 @@ export interface GuidelinesView {
   project: string;
   current: GuidelinesVersionView | null;
   /** The newest versions still kept, newest first, the current one included. */
-  versions: Array<{ version: number; createdAt: number; length: number }>;
+  versions: GuidelinesVersionSummary[];
+}
+
+/** A project's current version, without its text: what the board lists for every project that has guidelines. */
+export interface GuidelinesProjectSummary extends GuidelinesVersionSummary {
+  project: string;
+  firstServedAt: number | null;
+  lastServedAt: number | null;
+}
+
+/** Every project that has guidelines saved, by project id. */
+export interface GuidelinesList {
+  schema: typeof GUIDELINES_SCHEMA;
+  projects: GuidelinesProjectSummary[];
 }
 
 export type ClaimState = "active" | "released" | "lapsed" | "revoked" | "policy-ended" | "superseded" | "completed";
