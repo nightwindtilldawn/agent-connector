@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openDb } from "../src/db.ts";
-import { OPERATIONS } from "../src/operation-registry.ts";
+import { approvalMs, MAX_APPROVAL_MS, OPERATIONS, type Operation } from "../src/operation-registry.ts";
 import { OperationError, Operations, REQUEST_MS } from "../src/operations.ts";
 import { audienceOf } from "../src/workbench-auth.ts";
 
@@ -120,6 +120,28 @@ test("operations: the registry decides what can be asked, and the requester can'
     "every refusal is recorded",
   );
   t.done();
+});
+
+test("operations: an approval never lasts over four hours, however long its uses are", () => {
+  const HOUR = 60 * 60_000;
+  const MARGIN = 15 * 60_000;
+  assert.equal(MAX_APPROVAL_MS, 4 * HOUR);
+  // No registered use is long enough to reach the limit, so these lengths are made up.
+  const op: Operation = {
+    title: "Test",
+    summary: "",
+    billing: "",
+    binds: {},
+    maxUses: 5,
+    use: (name) => ({ steps: ["run"], ms: Number(name), label: name, group: "test" }),
+  };
+  const lasts = (...ms: number[]) => approvalMs(op, { uses: ms.map(String), binds: {} });
+  assert.equal(lasts(HOUR), HOUR + MARGIN, "under the limit: the use's own length and the margin");
+  assert.equal(lasts(4 * HOUR - MARGIN - 1), 4 * HOUR - 1);
+  assert.equal(lasts(4 * HOUR - MARGIN), 4 * HOUR, "exactly at the limit");
+  assert.equal(lasts(4 * HOUR - MARGIN + 1), 4 * HOUR, "a millisecond over is cut down");
+  assert.equal(lasts(24 * HOUR), 4 * HOUR);
+  assert.equal(lasts(2 * HOUR, 2 * HOUR + 1), 4 * HOUR, "several uses add up to the same limit");
 });
 
 test("operations: expiry, revocation and a clock set back all end an approval for good", () => {
