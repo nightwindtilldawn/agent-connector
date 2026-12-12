@@ -119,7 +119,7 @@ Today `assignee` is the owner's description and gives no one anything. That stay
   - a held offer the owner doesn't answer expires as a claim request does.
 - **Refusals reveal nothing.** A refusal reads the same for an unknown session, a hidden one and an ineligible one.
 - **The owner's own offers** need only the listing, revocation and placement checks.
-- **Limits.** A leader has at most ten pending offers.
+- **Limits.** A leader has at most ten pending offers, and at most three held offers.
 
 ## 5. Dependency coordination
 
@@ -165,7 +165,7 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 - **How far a reviewer's identity is trusted.** Two questions:
   - **A session at routing level may review, and its review advises.** (Decided, D8a.) Under the `owner` policy a review has no effect on any decision, and its card shows the trust observed.
   - **Such a verdict counts toward a required review only where the owner opts that project in.** (Decided, D8b.) Under `owner-after-review` a verdict has an effect: it can supply, or take away, a condition of the owner's confirmation. By default only a verdict given with corroborated identity counts. The owner can set a project to accept routing-level verdicts, an explicit setting recorded as a policy decision. It says what it accepts: an identity the client asserted, cross-checked but not derived by the engine.
-  - **What this means today.** Codex and the ordinary Grok client are identified at routing level. Without the owner's setting, their reviews advise but don't count. If their identity is later qualified as corroborated (section 2), their verdicts count with no setting.
+  - **What this means today.** Codex and the ordinary Grok client are identified at routing level. Without the owner's setting, their reviews advise but don't count. If their identity is later qualified as corroborated (section 2), verdicts they give after that count with no setting. Earlier verdicts keep the trust recorded with them.
 - **Under the `owner` policy, nothing changes.** The owner sees the reviews and confirms or declines as today.
 - **A new policy, `owner-after-review`.** The owner's confirmation needs, in the confirming transaction, all of rule 11's checks and also:
   - the proposal carries a completion report;
@@ -225,6 +225,7 @@ Each new tool is declared per integration and available only through the authent
 | An offer expires after | 24 hours |
 | A held offer waits for the owner for | 24 hours, as a claim request does |
 | Pending offers per leader | 10 |
+| Held offers per leader | 3 |
 | Review separation | Different session |
 | A review lapses after | 24 hours |
 | Verdicts per proposal | 3 that can count toward a required review, and 3 that can't |
@@ -234,7 +235,7 @@ Each new tool is declared per integration and available only through the authent
 
 ## Milestones
 
-Each is one reviewed pull request with at most one migration, useful without the next. M1, M2 and M3 don't depend on each other and are built side by side; M4 and M5 are specified meanwhile and built after what they depend on.
+Each is one reviewed pull request with at most one migration, useful without the next. M1, M2 and M3 don't depend on each other and are built side by side; M4 and M5 are [specified](working-state-teams-specs.md) meanwhile and built after what they depend on.
 
 | | Delivers | Depends on |
 |---|---|---|
@@ -242,7 +243,7 @@ Each is one reviewed pull request with at most one migration, useful without the
 | M2 | Guidelines: versions, the owner's editor, `get_guidelines` | — |
 | M3 | Reports on notes and proposals, shown on the cards | — |
 | M4 | Offers and reservations, `assign_task`, structured blockers | M1 |
-| M5 | Reviews, `review_task`, the `owner-after-review` policy | M1 and M3; M4 too if D5 is answered no |
+| M5 | Reviews, `review_task`, the `owner-after-review` policy | M1 and M3 |
 
 For each: implementation, independent review of the code by a session that didn't write it, and runtime acceptance with real sessions on generated data, reported apart. Runtime acceptance needs agent turns, so it waits on what the owner allows for billing at that time.
 
@@ -280,5 +281,6 @@ The owner approved every recommended decision, with these clarifications. Each i
 | D8b | Such a verdict counts toward a required review only by the owner's setting | Only through explicit project-level opt-in by the owner | 7 |
 | Leaders | A leader needs corroborated identity | Eligibility stays capability-based and provider-independent. Codex and Grok are not permanently excluded: their qualification requirements are recorded, and the current trust boundary is not weakened | 2 |
 | D9 | A leader's offer passes messaging's rules, including first-contact approval | Reuse the existing first-contact and authorization rules, with no unnecessary inference calls and no billing dependency | 4 |
+| Held offers | A leader has at most three held offers | Decided the same day, after the M4 specification asked whether held offers should have a limit of their own | 4 |
 
 The owner also directed: Stage 8B, Dreaming and speculative orchestration are not built; billing, R1 and Shared Working State stay separate workstreams; and merge approval is requested separately for each pull request.
