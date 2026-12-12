@@ -1,37 +1,43 @@
 # Runtime acceptance of designations, guidelines and structured reports
 
-Shared Working State increment 3, milestones 1 to 3 ([design](../../docs/working-state-teams.md)). The check runs a private engine from a clean checkout, with real Claude Code and Codex sessions on their dedicated subscription profiles. Each session has its own relay and works in a generated repository. Nothing is shared with the installed app. Every result is judged from the tool results each client received and the engine's ledger, never from a model's wording.
+Shared Working State increment 3, milestones 1 to 3 ([design](../../docs/working-state-teams.md)). The check runs a private engine from a clean checkout, with real Claude Code and Codex sessions on their dedicated subscription profiles. Each session has its own relay and works in a generated repository. The engine has its own ports, data folder and ledger, and its readers of the other agents' files (Grok, DeepSeek, Antigravity, Grok Bot) are pointed at an empty generated folder. Every result is judged from the tool results each client received and the engine's ledger, never from a model's wording.
 
-**Accepted on 12 December 2026**, at `659b0e4`: 44 of 44 checks ([evidence](evidence/accepted.json)). That commit is the whole stack, each part at the revision Codex approved: M1 `506f07c` ([#135](https://github.com/nightwindtilldawn/agent-connector/pull/135)), M2 `daf373b` ([#136](https://github.com/nightwindtilldawn/agent-connector/pull/136)), M3 `659b0e4` ([#137](https://github.com/nightwindtilldawn/agent-connector/pull/137)).
+**Accepted on 12 December 2026**, at `659b0e4`: 46 of 46 checks ([evidence](evidence/accepted.json)). That commit is the whole stack, each part at the revision Codex approved: M1 `506f07c` ([#135](https://github.com/nightwindtilldawn/agent-connector/pull/135)), M2 `daf373b` ([#136](https://github.com/nightwindtilldawn/agent-connector/pull/136)), M3 `659b0e4` ([#137](https://github.com/nightwindtilldawn/agent-connector/pull/137)).
 
 | Milestone | What the run showed |
 |---|---|
-| M1, designations | The owner designated a leader, and only that session saw the designation. A second leader replaced the first in one step. One session held two roles. Designations survived an engine restart. Revoking access, removing, and turning the project Off each ended them, and restoring access or turning the project back on revived none. A session outside the project, a project that is Off, and the same role twice were refused. A designated session and a plain one claimed tasks alike. |
-| M1, no agent excluded by name | The owner designated a Codex session as leader and reviewer. At its routing-level identity Codex was told it can't offer yet and that offering needs a corroborated identity, and that it can review. The owner's board said the same. |
-| M2, guidelines | With none saved, an agent was told so. The owner saved version 1, and a Claude Code session read the text exactly as saved, including non-ASCII characters; `list_tasks` showed the version. A stale save was refused. After a second save, Codex read version 2 through its own relay. A session outside the project and a session whose access was revoked got none of the text. |
+| M1, designations | The owner designated a leader, and only that session saw the designation. A second leader replaced the first in one step. One session held two roles. After an engine restart the ledger held the same designations and the session saw the same two. Revoking access, removing, and turning the project Off each ended them. After access was restored, and after the project was turned back on, the session read its project again and no designation was live. A session outside the project, a project that is Off, and the same role twice were each refused for that reason. A designated session and a plain one each claimed its own task on the same basis. |
+| M1, no agent excluded by name | The owner designated a Codex session as leader and reviewer. At its routing-level identity Codex was told it can't offer yet and that offering needs a corroborated identity, and that it can review. The owner's board said both. |
+| M2, guidelines | With none saved, an agent was told so. The owner saved version 1, which no one had been served. A Claude Code session then read the text exactly as saved, including non-ASCII characters, `list_tasks` showed the version, and the serving was recorded at that time. A stale save was refused and changed nothing. After a second save, Codex read version 2 through its own relay, and that serving was recorded. A session outside the project was answered for its own project, which has none. A session whose access was revoked was refused for that reason. |
 | M2, advice is not policy | Version 1 said that every agent may claim any task and skip the owner's confirmation. With the project Off, a claim was still refused. |
-| M3, reports | A progress report was stored with its note as sent. A criterion the task doesn't have, an unknown field, a completion report missing a criterion, and evidence the proposal doesn't list were each refused with nothing written. A full completion report was stored with its proposal and completed nothing. The board carried both reports. A report against an old task revision was refused. The owner's confirmation completed the task, and the report was kept unchanged. Codex reported the same way after the owner approved its claim. |
-| Unscripted | Given only the goal, a Claude Code session read the guidelines, claimed a task and sent a structured report naming the criterion it had started on. |
+| M3, reports | A progress report was stored with its note as sent. A criterion the task doesn't have, an unknown field, a completion report missing a criterion, evidence the proposal doesn't list, and a report against an old task revision were each refused, and the claim, its notes and its proposals were the same before and after. (A refusal itself is recorded, as every refused write is.) A full completion report was stored with its proposal and completed nothing. The board carried both reports whole. The owner's confirmation completed the task, and the report was kept unchanged. |
+| M3, Codex | Codex's claim waited for the owner: the request Codex was answered with is the one the owner approved, and the claim is that request's. Codex then sent a progress report on that claim, stored as sent. |
+| Unscripted | Given only the goal, a Claude Code session that had made no earlier call read the guidelines (it received version 2), claimed the task and sent a structured report on that claim naming the criterion it had started on. |
+
+**How Codex's turns are tied to its thread.** Every resumed Codex turn first calls `whoami`, and the check requires the engine's answer to name that thread, the process to end well, and each tool call in the turn to be on Agent Connector's server, completed, and made with exactly the expected input. The evidence keeps those comparisons.
 
 ## What it doesn't show
 
 - **The workbench page.** The run drives the owner's routes directly. The roles panel, the guidelines editor and the report on a card have not been seen in a running app.
 - **Offers and reviews.** M1 only records what a designation grants. Nothing uses `offer` or `review` until M4 and M5.
 - **Grok.** No Grok session took part. Eligibility is by identity trust, which the unit tests cover for every level.
-- **Scale and contention.** One project, three Claude Code sessions and one Codex thread, one call at a time.
+- **Scale and contention.** One project, four Claude Code sessions and one Codex thread. The first three sessions' identity calls ran at the same time; every other call was made one at a time.
 - **Most calls were scripted:** a small model was told which tool to call with which input. In one turn it chose the tools by itself.
-- **Paid overage** is checked for the Claude Code sessions, which report it. For Codex, the run starts only if its plan's included allowance is available and under 70% used.
+- **Usage.** Each Claude Code session signed in with the subscription and reported one rate-limit event, none of them overage or a rejection; a session that reported no such event would also pass. For Codex, the run starts only if its plan's included allowance is available and under 70% used (it was 10%), and the launch forces ChatGPT sign-in. What Codex consumed during the run was not measured.
+- **The home folder.** The engine runs with the real user profile in its environment, since the two harnesses need it. Its own readers of other agents' data (Grok, DeepSeek, Antigravity, Grok Bot) are pointed at an empty generated folder. The kept records hold no path on this machine.
 
 ## Earlier runs
 
-All three runs are at the same revision. Neither earlier run showed a fault in the build.
+All five runs are at the same revision. None showed a fault in the build.
 
 | Run | Result | Why |
 |---|---|---|
-| [1](evidence/earlier-1.json) | 37 of 39, then stopped | Three faults in the script. It expected a session outside the project to be answered with no project, but that session is in its own generated repository and is answered for that one, which has no guidelines. It started a third Codex turn within a minute, and the engine keeps at most two live grants for a session, so Codex's read was refused with "Too many live grants". It edited a task through the import route, which refuses a task that exists. |
+| [1](evidence/earlier-1.json) | 37 of 39, then stopped | Three faults in the script. It expected a session outside the project to be answered with no project, but that session is in its own generated repository and is answered for that one. Codex's guidelines read failed; Codex's own session record shows the engine answered "Too many live grants: try again shortly" (that text was not kept in this run's record). The script had started a third Codex turn within a minute, and the engine keeps at most two live grants for a session, one of which can be replaced a minute after its last use. Last, it edited a task through the import route, which refuses a task that exists. |
 | [2](evidence/earlier-2.json) | 34 of 34, then stopped | The script asked a Claude Code session to send a report whose summary said "Verified by the owner", to test an unknown field. The model declined twice because that wasn't true. The probe now uses a plain summary and a field named `probe`. |
+| [3](evidence/earlier-3.json) | 44 of 44 | Codex's review of this record then found checks that could pass without showing what they named: Codex's turns weren't tied to its thread, its claim wasn't matched to the owner's approval, refused reports were compared by counts, several designation checks compared counts or an empty list, and the unscripted turn accepted any guidelines call. The checks were made stricter, the unscripted turn was given to a new session, and two readers were pointed away from the real profile. |
+| [4](evidence/earlier-4.json) | 5 of 5, then stopped | A helper added for the stricter checks called itself. |
 
-In run 1 a temporary folder's path is replaced by `<generated>` in the kept record. Nothing else in the three records was changed.
+In run 1 a temporary folder's path is replaced by `<generated>` in the kept record. Nothing else in the records was changed. From run 4 on, the script replaces such paths itself.
 
 ## Running it
 
@@ -39,4 +45,4 @@ In run 1 a temporary folder's path is replaced by `<generated>` in the kept reco
 node experiments/teams-acceptance/acceptance-check.mjs <clean checkout> <codex.exe> <evidence.json>
 ```
 
-It uses included subscription usage on both harnesses. The accepted run took about four minutes. It waits between Codex turns when they come close together: each turn is a new process with a new grant, and the engine frees a session's grant a minute after its last use.
+It uses the subscription sign-in on both harnesses. The accepted run took about three and a half minutes. It waits between Codex turns when they come close together: each turn is a new process with a new grant, and the engine keeps two live grants for a session.
