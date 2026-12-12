@@ -14,8 +14,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Added
 
 - **Structured progress and completion reports** (Shared Working State, increment 3, milestone 3 of
-  [the approved design](docs/working-state-teams.md); implemented; independent review and runtime acceptance are
-  pending and will be reported apart). With `report_progress`, an agent may attach a structured report
+  [the approved design](docs/working-state-teams.md); independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md) on 12 December). With `report_progress`, an agent may attach a structured report
   (`report/1`) to a note or to a completion proposal, and the planning board shows it on the task's card, marked
   as agent-reported.
   - A progress report has a summary, the acceptance criteria touched (each in progress or met) and a next step.
@@ -40,8 +39,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     report and is otherwise unchanged.
   - When two acceptance criteria have the same text, the card names each by its position.
 - **Guidelines: the owner's advice to a project's agents, kept apart from policy** (Shared Working State, increment
-  3, milestone 2 of [the approved design](docs/working-state-teams.md); implemented; independent review and runtime
-  acceptance are pending and will be reported apart). On the planning board the owner writes guidelines for a
+  3, milestone 2 of [the approved design](docs/working-state-teams.md); independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md) on 12 December). On the planning board the owner writes guidelines for a
   project, up to 4,000 characters, and agents read them with a new tool, `get_guidelines`.
   - Guidelines change nothing Agent Connector decides. No authorization code reads them. A test runs claims,
     requests, reports, the owner's decisions and designations with guidelines absent, saved, changed mid-way and
@@ -65,8 +63,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - A project's current version is never removed. Earlier ones go 90 days after they were replaced (migration 21).
 
 - **Designations: the owner gives a session a role in a project** (Shared Working State, increment 3, milestone 1 of
-  [the approved design](docs/working-state-teams.md); implemented; independent review and runtime acceptance are pending and
-  will be reported apart). On the planning board the owner designates one session in one project as **Leader** or
+  [the approved design](docs/working-state-teams.md); independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md) on 12 December). On the planning board the owner designates one session in one project as **Leader** or
   **Reviewer**, and removes a designation. Nothing uses a designation yet: offers and reviews are later milestones.
   - A designation is a stored set of working-state actions for that one session. It grants no access to files,
     memory, messaging, tools or other agents, and claiming, reporting and releasing work the same with or without one.
