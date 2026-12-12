@@ -41,6 +41,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     however it is written. A revocation records what was already due first, then the claims and requests it ends,
     then the designations, in one trigger (migration 20).
   - The Off setting's explanation on the board says that Off also ends the project's roles for good.
+  - If the page is newer than the running Agent Connector, the roles panel stays out, with a line saying to restart;
+    the rest of the board works as before.
 
 - **R1 measurement components, not yet run.** The pure parts of the R1 runner, in `experiments/delivery-experiment/`:
   - the delivery-outcome classifier, which classifies a receiver from content-free delivery records alone;
