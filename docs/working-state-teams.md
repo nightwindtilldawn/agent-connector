@@ -3,7 +3,7 @@
 **Status: proposal, 12 December 2026. Nothing here is built. It needs the owner's decisions (marked **Owner decision**) before any implementation.** It builds on [task records and the planning board](working-state.md) and [claiming and progress](working-state-claiming.md), and moves toward [Stage 9, AI Coop](roadmap.md#stage-9-ai-coop).
 
 - **Independent of other work.** It needs nothing from Stage 8B, Dreaming, model-assisted retrieval or Experiment R1, and changes none of them.
-- **Review.** Two fresh Codex reviewers requested changes: ten blocking findings on `3b46993`, then three on `cc433b3` (the ids a caller must name, an offer's life across owner edits, and how far a reviewer's identity is trusted). This version answers each. Implementation, independent review of the code and runtime acceptance will be reported separately for each milestone, as for increment 2.
+- **Review.** Two fresh Codex reviewers requested changes: ten blocking findings on `3b46993`, then three on `cc433b3`. A third approved `dfb9fb4` as sound to put before the owner, with five notes for the milestones' own specifications. This version settles those five and changes nothing else. Implementation, independent review of the code and runtime acceptance will be reported separately for each milestone, as for increment 2.
 
 ## What already exists, and is reused
 
@@ -71,7 +71,7 @@ No new store, scheduler or orchestration layer is added. Every new write goes th
 
 Today `assignee` is the owner's description and gives no one anything. That stays. This adds a structured **offer**.
 
-- **An offer** names one Ready task, one session and the task's revision. It has its own id and carries no text. It is made by the owner on the board, or by the leader with `assign_task`.
+- **An offer** names one Ready task, one session and the task's revision. It has its own id and carries no text. It is made by the owner on the board, or by the leader with `assign_task`. The maker gives the revision it saw, and an offer against a revision the task has moved on from is refused.
 - **Valid for one revision.** Any owner edit of the task ends its pending offer, in the edit's transaction. So a pending offer always names the task's current revision, and the owner or leader offers again after an edit.
 - **An offer authorizes nothing.** It is never an approval. Under Ask, every claim still gets its own card, whoever made the offer. Under Allow, a claim still needs corroborated identity, or it asks. **Owner decision D4b:** letting the owner's own offer stand as approval for that one claim is not proposed. It would be a new kind of authorization and needs its own design.
 - **An offer reserves the task. Owner decision D4a.** While an offer is pending:
@@ -79,10 +79,11 @@ Today `assignee` is the owner's description and gives no one anything. That stay
   - a task has at most one pending offer, enforced by a partial unique index. A second offer is refused; the owner can withdraw any offer first.
 - **One predicate, both paths.** The reservation is checked where a claim is created, in the same `BEGIN IMMEDIATE` transaction that counts caps and allocates the slot. That one place serves both an Allow claim and the owner's approval of a card.
 - **Cards that were already pending.** A pending request reserves nothing (rule 5 of increment 2), and an offer doesn't close it. If the owner approves it while another session's offer is pending, the card closes as stale with the reason `reserved`, and no claim is created.
-- **Accepting names the offer.** The session calls `claim_task` with the offer's id. Every check increment 2 makes still runs, and the named offer must be pending and made to the caller. When the claim is created, that offer ends as `accepted` in the same transaction, and the claim records it.
+- **Accepting names the offer.** The session calls `claim_task` with the offer's id. Every check increment 2 makes still runs, and the named offer must be pending, made to the caller, and for the task the call names. When the claim is created, that offer ends as `accepted` in the same transaction, and the claim records it.
   - Under Ask, the call produces a card bound to that offer id. The owner's approval creates the claim and accepts the offer together.
   - **If the named offer ends first,** for any reason, the card closes as stale with the reason `offer-ended`, in the same transaction. A later offer, even to the same session for the same task, is never accepted by an earlier request.
 - **Claiming without naming it.** A session may still claim a task offered to it the ordinary way, or hold a card from before the offer. The reservation allows it, since it is the offered session. When that claim is created, the pending offer ends as `ended` with the reason `claimed`. It is not recorded as accepted.
+  - A session that already has a pending card for the task, and then calls `claim_task` naming the offer, gets its existing card back unchanged. The answer says the card isn't bound to the offer.
 - **Declining and withdrawing name the offer too.** `release_task` and `assign_task` take the exact offer id.
 - **An offer's expiry is fixed when it is made** (24 hours by default). No request, card or retry extends it. What is due is settled first, as in increment 2.
 - **An offer ends** as `accepted`, `declined` (the session, with `release_task`), `withdrawn` (its maker or the owner), `expired`, or `ended`. `ended` covers, each in the same transaction as its cause:
@@ -136,7 +137,8 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
 - **Taking a review** names the caller's designation id and the proposal id, and is one transaction. It checks the proposal is pending, its claim live and the task at the proposal's revision; the named designation and the eligibility above; and that the proposal has no other active review, enforced by a partial unique index. It creates the review with its own id, bound to that designation, and a lapse time (24 hours by default).
 - **Giving a verdict** names that review id. One transaction checks again: the review active, held by the caller and not past its lapse; the proposal still pending; the claim live; the revision unchanged; the review's own designation live; eligibility. Then the verdict is recorded with the identity trust observed at that moment, and is final.
 - **What ends an active review.** When its proposal leaves `pending` for any reason (superseded, stale, declined, confirmed), every active review on it ends as `stale` in the same transaction. Owner edits, the claim's end and revocation already make a proposal stale, so they end its reviews too. Revoking the reviewer or ending its designation ends its active reviews.
-- **More than one review.** After a verdict, another eligible session may take a further review, up to three per proposal.
+- **A review that lapses.** A review past its lapse time ends as `lapsed` when what is due is settled, which every decision does first. That frees the proposal for another review. A lapsed review counts toward no limit.
+- **More than one review.** After a verdict, another eligible session may take a further review. A proposal takes up to three verdicts given at the identity its project requires of a counting verdict, and separately up to three given below it. So advisory reviews can't use up the reviews a project requires.
 - **How far a reviewer's identity is trusted.** Two questions:
   - **Owner decision D8a:** may a session whose identity is only at routing level give a review at all? Recommended: yes. Under the `owner` policy a review has no effect on any decision, and its card shows the trust observed.
   - **Owner decision D8b:** may such a verdict count toward a review the project requires? Under `owner-after-review` a verdict does have an effect: it can supply, or take away, a condition of the owner's confirmation. Recommended: a verdict counts only if it was given with corroborated identity, unless the owner sets that project to accept routing-level verdicts. The setting says what it accepts: an identity the client asserted, cross-checked but not derived by the engine.
@@ -149,7 +151,7 @@ Notes stay free text. A note or a completion proposal may also carry a **report*
   - the review meets the project's separation setting as it is now.
 
   Removing a reviewer's designation later doesn't undo a verdict it gave while designated.
-- **Completion stays the owner's. Owner decision D6.** The owner can still decline any proposal, and can still set `done` directly, which is recorded as the owner's own act. A `changes-requested` verdict never closes a proposal by itself: the holder may replace its proposal, or the owner may decline it. Acceptance without the owner's confirmation is not proposed.
+- **Completion stays the owner's. Owner decision D6.** The owner can still decline any proposal, reviewed or not: the conditions above apply to confirming only. The owner can still set `done` directly, which is recorded as the owner's own act. A `changes-requested` verdict never closes a proposal by itself: the holder may replace its proposal, or the owner may decline it. Acceptance without the owner's confirmation is not proposed.
 - **Disagreement goes to the owner.** When two proposals in a row on one claim each end with a `changes-requested` verdict, the card is flagged. No agent settles it.
 - **A reviewer gets no access.** It sees the task, the report and the evidence links as inert text, through its own project view.
 
@@ -201,7 +203,7 @@ Each new tool is declared per integration and available only through the authent
 | Pending offers per leader | 10 |
 | Review separation | Different session |
 | A review lapses after | 24 hours |
-| Reviews per proposal | 3 |
+| Verdicts per proposal | 3 that can count toward a required review, and 3 that can't |
 | A verdict counts toward a required review | With corroborated identity |
 | Findings per review | 20 |
 | Guidelines length | 4,000 characters |
