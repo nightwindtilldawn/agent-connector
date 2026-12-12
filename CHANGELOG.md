@@ -141,6 +141,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
+- **Shared Working State, increment 3, proposed** (documented only, nothing built, not yet approved). Owner-designated
+  leaders and reviewers, roles from a registry, task offers that reserve a task, structured progress and completion
+  reports, independent peer review as a required input to the owner's confirmation, and versioned guidelines kept
+  apart from enforced policy. It depends on nothing in Stage 8B, Dreaming or Experiment R1.
+  [Roles, assignment, reports, review and guidelines](docs/working-state-teams.md)
+
 - **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
   built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to
   agents (MCP server instructions, Agent Skills, plugins, hooks, user-approved project instructions). The
