@@ -42,6 +42,8 @@ import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/m
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { workingStateTools } from "./working-claims-tools.ts";
+import { WorkGuidelines } from "./working-guidelines.ts";
+import { guidelinesTool } from "./working-guidelines-tools.ts";
 import { WorkingState } from "./working-state.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
@@ -111,10 +113,12 @@ const tools = new AgentTools()
 // (docs/working-state-claiming.md). The server's owner routes use the same instances, so an owner edit and its
 // effects on claims commit together.
 const workingState = new WorkingState(db);
+// Uncached: a decision reads the project boundary as it is now. The claims and the guidelines place a session with
+// this one function, so both see the same project for it.
+const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
 const workClaims = new WorkClaims(db, workingState, {
   access,
-  // Uncached: a decision reads the project boundary as it is now.
-  projectOf: (workspace) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null),
+  projectOf,
   // For the owner's approval of a request, or designation of a session: the session as its integration sees it now.
   // A check that couldn't be made now is reported as that, not as a verdict on the session.
   sessionNow: async (principal, integration) => {
@@ -137,7 +141,11 @@ const workClaims = new WorkClaims(db, workingState, {
   },
   onChange: () => engine.emit("change"),
 });
-for (const tool of workingStateTools(workClaims)) tools.register(tool);
+// Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:
+// the claims never read it, and list_tasks is given only a version number to show.
+const workGuidelines = new WorkGuidelines(db, { access, projectOf, onChange: () => engine.emit("change") });
+for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool);
+tools.register(guidelinesTool(workGuidelines));
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
 let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
@@ -146,6 +154,7 @@ setInterval(() => {
   grants.sweep();
   bindLimiter.sweep();
   workClaims.sweep();
+  workGuidelines.sweep();
 }, GRANT_SWEEP_MS).unref();
 let agentKey = ensureAgentKey(config.dataDir);
 const messaging = {
@@ -194,6 +203,7 @@ const server = startServer({
   messaging,
   workingState,
   workClaims,
+  workGuidelines,
   workbenchKey: ensureWorkbenchKey(config.dataDir),
 });
 process.once("exit", () => directoryLock.close());

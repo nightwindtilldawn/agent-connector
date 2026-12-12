@@ -1070,9 +1070,9 @@ test("shipped declarations keep tool permissions independent of reply channels",
   const db = openDb(":memory:");
   try {
     const messaging = ["whoami", "list_sessions", "send_message", "get_replies"];
-    // publish_plan (src/plan-reports.ts) and the task tools (src/working-claims-tools.ts) need an identity, as
-    // messaging does; neither is a reply channel.
-    const work = ["list_tasks", "claim_task", "report_progress", "release_task"];
+    // publish_plan (src/plan-reports.ts), the task tools (src/working-claims-tools.ts) and get_guidelines
+    // (src/working-guidelines-tools.ts) need an identity, as messaging does; none is a reply channel.
+    const work = ["list_tasks", "claim_task", "report_progress", "release_task", "get_guidelines"];
     assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...work]);
     assert.deepEqual(codexIntegration(db).tools, [...messaging, "publish_plan", ...work]);
     assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami", "list_sessions", "send_message", "publish_plan", ...work]);
@@ -1085,7 +1085,7 @@ test("shipped declarations keep tool permissions independent of reply channels",
       assert.ok(integration.delivery && integration.replies);
       assert.equal(integration.identity, undefined);
       assert.equal(integration.sessions, undefined);
-      for (const tool of [...messaging, "publish_plan", "list_tasks", "claim_task", "report_progress", "release_task"])
+      for (const tool of [...messaging, "publish_plan", "list_tasks", "claim_task", "report_progress", "release_task", "get_guidelines"])
         assert.equal(toolAllowed(integration, tool), false);
     }
   } finally {

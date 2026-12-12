@@ -1832,3 +1832,12 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .board-role-form select {
   max-width: 320px;
 }
+/* Guidelines on the planning board (BoardGuidelines.tsx): the owner's advice to agents, set apart from the enforced setting */
+.board-guidelines-list { display: flex; flex-direction: column; gap: 6px; margin: 0 0 12px; max-width: 760px; }
+.board-guidelines { border: 1px dashed var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; min-width: 0; }
+.board-guidelines summary { cursor: pointer; overflow-wrap: anywhere; }
+.board-guidelines code { font-size: 11px; background: var(--code); padding: 0 4px; border-radius: 3px; }
+.board-guidelines p { margin: 6px 0; }
+.board-guidelines textarea { display: block; box-sizing: border-box; width: 100%; min-height: 9em; margin: 6px 0; padding: 6px 8px; resize: vertical; font: inherit; color: var(--color-fg-primary); background: var(--color-bg-surface); border: 1px solid var(--color-border-control); border-radius: 6px; }
+.board-guidelines .board-actions { align-items: center; }
+.board-guidelines-over { color: var(--color-danger-fg); }

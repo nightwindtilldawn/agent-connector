@@ -13,6 +13,31 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Guidelines: the owner's advice to a project's agents, kept apart from policy** (Shared Working State, increment
+  3, milestone 2 of [the approved design](docs/working-state-teams.md); implemented; independent review and runtime
+  acceptance are pending and will be reported apart). On the planning board the owner writes guidelines for a
+  project, up to 4,000 characters, and agents read them with a new tool, `get_guidelines`.
+  - Guidelines change nothing Agent Connector decides. No authorization code reads them. A test runs claims,
+    requests, reports, the owner's decisions and designations with guidelines absent, saved, changed mid-way and
+    written to look like settings, and requires identical outcomes and stored rows. Another test checks that the
+    deciding modules have no static import of the guidelines module and name none of its tables.
+  - Each save is a new numbered version. A number is never reused and a version's text never changes. A save names
+    the version the owner was looking at, so one edit can't silently replace another.
+  - `get_guidelines` returns only the caller's own project's current text, as data, under the checks of any read:
+    current access and current placement. A caller with no project, or whose access is revoked, gets an empty answer.
+    `list_tasks` shows the current version number, so an agent can tell when the text changed.
+  - Each version records when it was first and last served to an agent. Nothing records that an agent read or
+    followed it, and nothing is kept per session.
+  - A project keeps its editor on the board while it has guidelines or an unsaved draft, even with no task left in
+    it. While a save is pending the text can't be edited, so nothing typed meanwhile is lost; a refused save keeps
+    the owner's text.
+  - Off stops agents' writes, not reads: a session placed in a project that is Off still reads its guidelines, as
+    it still lists its tasks. Who is served follows access and placement.
+  - The times a version was served are recorded to the minute, and the board says so.
+  - If the page is newer than the running Agent Connector, one line says to restart it in place of the editors.
+  - A stored version that isn't in the form this version writes is never served, and the board marks it unreadable.
+  - A project's current version is never removed. Earlier ones go 90 days after they were replaced (migration 21).
+
 - **Designations: the owner gives a session a role in a project** (Shared Working State, increment 3, milestone 1 of
   [the approved design](docs/working-state-teams.md); implemented; independent review and runtime acceptance are pending and
   will be reported apart). On the planning board the owner designates one session in one project as **Leader** or

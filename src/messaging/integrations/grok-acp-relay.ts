@@ -15,6 +15,7 @@ export const GROK_MANAGED_TOOLS = [
   "claim_task",
   "report_progress",
   "release_task",
+  "get_guidelines",
 ] as const;
 
 /** Each managed child receives only its relay's launch nonce. The engine separately checks the calling process. */

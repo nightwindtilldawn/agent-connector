@@ -13,7 +13,7 @@ const CLAIM_ID = { type: "string", minLength: 1, maxLength: 64, description: "Yo
  * The engine-verified caller: the session with its folder as its integration reported it at this call's admission,
  * the relay's integration, the relay's request id for this call, and the live check of the call's grant and access.
  */
-const callerOf = (call: ToolCall): AgentCaller => ({
+export const callerOf = (call: ToolCall): AgentCaller => ({
   principal: call.sessionWorkspace === undefined ? call.principal : { ...call.principal, workspace: call.sessionWorkspace },
   integration: call.integration ?? call.principal.agent,
   request: call.idempotencyKey,
@@ -35,7 +35,15 @@ const recordRefusal =
       argsOf(call.args),
     );
 
-export function workingStateTools(claims: WorkClaims): AgentTool[] {
+/**
+ * Looks up the version number of a project's current guidelines, the owner's advice to agents
+ * (src/working-guidelines.ts). A number only: these tools never read the text, and no decision reads either.
+ */
+export interface GuidelinesVersions {
+  currentVersion(project: string): number | null;
+}
+
+export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVersions): AgentTool[] {
   return [
     {
       name: "list_tasks",
@@ -50,6 +58,8 @@ export function workingStateTools(claims: WorkClaims): AgentTool[] {
           project: view.project,
           agentClaims: view.mode,
           designations: view.designations,
+          // For the project the view decided on, and no other: when it changes, get_guidelines has a new text to read.
+          guidelinesVersion: view.project && guidelines ? guidelines.currentVersion(view.project) : null,
           note: REPORTED_IS_DATA,
           counts: view.counts,
           tasks: view.tasks,
