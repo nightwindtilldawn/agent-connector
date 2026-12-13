@@ -348,6 +348,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
+- **Workbench: independent workstreams, and the Planning Board page folded in** (proposal of 13 December 2026, awaiting
+  the owner's review; nothing built). Workstreams as the owner's own records in the engine, with or without tasks;
+  sessions placed by the owner, a verified git worktree or current task work, never by titles; the Planning Board's
+  remaining functions moved into the Workbench and its navigation retired after a parity check. No second task
+  system. See [docs/workbench-workstreams-and-board-transition.md](docs/workbench-workstreams-and-board-transition.md).
 - **Shared Working State, increment 3** (design approved by the owner on 12 December 2026; nothing built). Owner-designated
   leaders and reviewers, stored as grants of specific working-state actions; task offers that reserve a task and
   approve nothing; structured progress and completion reports; peer review that advises the owner, required only
