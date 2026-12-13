@@ -1,7 +1,7 @@
 // The ledger: which files were read how far, the sessions they belong to and
 // every metered model call. Node's built-in SQLite, so nothing to compile.
 import { DatabaseSync } from "node:sqlite";
-import { migrate } from "./migrations.ts";
+import { migrate, type Migration } from "./migrations.ts";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -30,7 +30,8 @@ export function needsBillingUpgrade(file: string): boolean {
   }
 }
 
-export function openDb(file: string): Db {
+/** Opens the ledger and applies the migrations it hasn't had. `migrations` is for a test that needs an earlier ledger. */
+export function openDb(file: string, migrations?: Migration[]): Db {
   if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(`
@@ -88,7 +89,7 @@ export function openDb(file: string): Db {
     );
     CREATE INDEX IF NOT EXISTS turn_changes_session ON turn_changes(session);
   `);
-  migrate(db); // later schema changes, in order (src/migrations.ts)
+  migrate(db, migrations); // later schema changes, in order (src/migrations.ts)
   return db;
 }
 

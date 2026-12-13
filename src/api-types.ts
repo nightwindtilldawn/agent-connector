@@ -252,6 +252,14 @@ export interface BoardTask extends TaskRecord {
   endedClaims: EndedClaimView[];
   /** Evidence on the record that came from an agent's proposal the owner confirmed: who reported it. */
   reportedEvidence: ReportedEvidence[];
+  /** The task's open offers: the one pending, if any, and those held for the owner's approval of a first contact. */
+  offers: OfferView[];
+  /** The newest ended offers, with how each ended: kept as long as the task. */
+  endedOffers: OfferView[];
+  /** The session the task is reserved for: its pending offer's. Only that session's claim can be created meanwhile. */
+  reservedFor: string | null;
+  /** Tasks whose holders say they are blocked waiting on this one. Agent-reported; it changes no dependency. */
+  blocking: string[];
 }
 
 export interface EndedClaimView extends ClaimView {
@@ -277,6 +285,12 @@ export type AgentWriteMode = (typeof AGENT_WRITE_MODES)[number];
 /** Who accepts a completion proposal. This increment has one policy; a later one can add independent acceptance. */
 export const ACCEPTANCE_POLICIES = ["owner"] as const;
 export type AcceptancePolicy = (typeof ACCEPTANCE_POLICIES)[number];
+/**
+ * Who may offer a task to a session: the owner alone (the default), or also the session the owner designated to
+ * offer, the project's leader. The value names no role: what lets a session offer is the action its designation stored.
+ */
+export const OFFER_POLICIES = ["owner", "designated"] as const;
+export type OfferPolicy = (typeof OFFER_POLICIES)[number];
 
 /** Per-project defaults, each changeable by the owner. The per-task cap is fixed at one holder in this increment. */
 export interface ClaimLimits {
@@ -288,12 +302,19 @@ export interface ClaimLimits {
   notesPerClaim: number;
   evidencePerProposal: number;
   writesPerMinute: number;
+  /** A pending offer ends this long after it became pending. Nothing extends it. */
+  offerExpiresAfterMs: number;
+  /** Pending offers one leader designation may have at a time. */
+  pendingOffersPerLeader: number;
+  /** Offers one leader designation may have waiting for the owner's approval of a first contact. */
+  heldOffersPerLeader: number;
 }
 
 export interface ProjectWorkSettings {
   project: string;
   mode: AgentWriteMode;
   acceptance: AcceptancePolicy;
+  offers: OfferPolicy;
   limits: ClaimLimits;
 }
 
@@ -373,6 +394,10 @@ export interface ClaimView {
   progress: "in_progress" | "blocked";
   /** Agent-reported. */
   blocker: string | null;
+  /** The task the holder says it waits on, if it named one. Agent-reported; it changes no dependency. */
+  blockedOn: string | null;
+  /** The offer this claim accepted, if it named one. */
+  offer: string | null;
   acquiredAt: number;
   /** The claim lapses at this time unless the holder reports progress first. */
   lapsesAt: number;
@@ -388,6 +413,38 @@ export interface ClaimRequestView {
   revision: number;
   createdAt: number;
   expiresAt: number;
+  /** The offer this request is bound to, if it named one: approving it accepts that offer. */
+  offer: string | null;
+}
+
+/**
+ * An offer of one Ready task to one session (src/working-offers.ts, docs/working-state-teams.md §4). It carries no
+ * text and authorizes nothing: a claim on the task still needs what every claim needs. While it is pending the task is
+ * reserved for its session. A held offer waits for the owner's approval of a first contact, and reserves nothing.
+ */
+export type OfferState = "held" | "pending" | "accepted" | "declined" | "withdrawn" | "expired" | "ended";
+
+export interface OfferView {
+  id: string;
+  task: string;
+  /** The task revision it was made against. An open offer always names the task's current revision. */
+  revision: number;
+  /** The session it was made to, as "<agent>:<session id>". */
+  to: string;
+  /** The owner, or the designated session (a leader) with the designation it acted under. */
+  from: "owner" | { session: string; designation: string };
+  state: OfferState;
+  /** Why it ended, as a reason code. */
+  reason: string | null;
+  createdAt: number;
+  /** A held offer the owner doesn't answer expires at this time. */
+  heldUntil: number | null;
+  /** When it became pending. Its expiry runs from then. */
+  pendingAt: number | null;
+  expiresAt: number | null;
+  endedAt: number | null;
+  /** The claim that accepted it. */
+  claim: string | null;
 }
 
 /**
@@ -433,6 +490,8 @@ export interface NoteView {
   /** Agent-reported. */
   text: string | null;
   progress: "in_progress" | "blocked" | null;
+  /** The task the holder said it waits on, with blocked progress. Agent-reported. */
+  blockedOn: string | null;
   /** The agent's progress report with this note, if it sent one. Agent-reported. */
   report: ProgressReport | null;
 }

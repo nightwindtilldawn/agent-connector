@@ -278,6 +278,13 @@ export const api = {
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
   setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, mode }),
+  /** Who may offer a project's tasks, and the owner's own offers and decisions on them (docs/working-state-teams.md §4). */
+  setProjectOffers: (project: string, offers: import("../../src/api-types.ts").OfferPolicy) =>
+    post<{ ok: true }>("/api/v1/working-state/projects", { project, offers }),
+  offerTask: (task: string, revision: number, session: string) =>
+    post<{ ok: true; result: { state: string; offer: string } }>("/api/v1/working-state/offers", { action: "offer", task, revision, session }),
+  decideOffer: (offer: string, action: "approve" | "decline" | "withdraw") =>
+    post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/offers", { action, offer }),
   decideClaimRequest: (request: string, action: "approve" | "decline") =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/requests", { action, request }),
   revokeClaim: (claim: string) => post<{ ok: true }>("/api/v1/working-state/claims", { action: "revoke", claim }),

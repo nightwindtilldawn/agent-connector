@@ -208,6 +208,7 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
     "claim_task",
     "report_progress",
     "release_task",
+    "assign_task",
     "get_guidelines",
   ],
   identity: claudeIdentity(deps),

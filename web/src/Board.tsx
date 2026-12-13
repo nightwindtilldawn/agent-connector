@@ -2,11 +2,13 @@
 // agents' claims, requests, progress notes and completion proposals beside them. A task record describes work: its
 // assignee, status and evidence grant no agent anything and verify nothing. What agents wrote is shown as what they
 // reported, never as instructions, and links as inert text. The owner decides requests, claims and proposals here,
-// and each project's agent setting.
+// and each project's agent setting. Offers and blockers on a task (docs/working-state-teams.md §4-5) are shown the
+// same way: BoardOffers.tsx draws a task's offers and the owner's decisions on them.
 import { useEffect, useRef, useState } from "react";
 import type { AgentWriteMode, Board, BoardColumn, BoardTask } from "../../src/api-types.ts";
 import { api, ApiReadError, type Session, timeAgo } from "./api.ts";
 import { BoardGuidelinesList } from "./BoardGuidelines.tsx";
+import { OffersSetting, offersSupported, TaskOffers } from "./BoardOffers.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OperationApprovals } from "./OperationApprovals.tsx";
@@ -77,6 +79,8 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
   ].sort();
   const modeOf = (project: string) => board?.projects.find((p) => p.project === project)?.mode ?? "off";
   const cancelled = board?.tasks.filter((t) => t.column === "cancelled") ?? [];
+  // A running engine older than this page keeps no offers: nothing of them is drawn, and the rest works as it did.
+  const offers = board && offersSupported(board) ? { modeOf, sessions } : undefined;
   return (
     <div className="stats board">
       <div className="stats-head">
@@ -113,6 +117,7 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
                 <option value="ask">Ask</option>
                 <option value="allow">Allow</option>
               </select>
+              {offers && <OffersSetting project={project} settings={board?.projects.find((p) => p.project === project)} act={act} />}
             </label>
           ))}
         </div>
@@ -141,7 +146,7 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
                   {column.label} <span className="muted">{tasks.length}</span>
                 </h3>
                 {tasks.map((t) => (
-                  <TaskCard key={t.id} task={t} byId={byId} act={act} />
+                  <TaskCard key={t.id} task={t} byId={byId} act={act} offers={offers} />
                 ))}
               </section>
             );
@@ -152,7 +157,7 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
         <details className="board-cancelled">
           <summary>Cancelled ({cancelled.length})</summary>
           {cancelled.map((t) => (
-            <TaskCard key={t.id} task={t} byId={byId} act={act} />
+            <TaskCard key={t.id} task={t} byId={byId} act={act} offers={offers} />
           ))}
         </details>
       )}
@@ -160,7 +165,18 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
   );
 }
 
-function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, BoardTask>; act: (run: () => Promise<unknown>) => void }) {
+function TaskCard({
+  task,
+  byId,
+  act,
+  offers,
+}: {
+  task: BoardTask;
+  byId: Map<string, BoardTask>;
+  act: (run: () => Promise<unknown>) => void;
+  /** What the offers on a card need; absent when the running engine keeps none. */
+  offers?: { modeOf: (project: string) => AgentWriteMode; sessions: Session[] };
+}) {
   const { claim, proposal } = task;
   return (
     <article className="board-card">
@@ -180,6 +196,7 @@ function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, Boar
         <div key={r.id} className="board-claim">
           <div className="board-meta">
             Claim requested by <code>{r.session}</code> ({r.trust} identity) at revision {r.revision} · {timeAgo(r.createdAt)}
+            {r.offer && " · accepting the offer made to it"}
           </div>
           <div className="board-actions">
             <button type="button" className="set-button" onClick={() => act(() => api.decideClaimRequest(r.id, "approve"))}>
@@ -191,6 +208,7 @@ function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, Boar
           </div>
         </div>
       ))}
+      {offers && <TaskOffers task={task} mode={task.project ? offers.modeOf(task.project) : "off"} sessions={offers.sessions} act={act} />}
       {claim && (
         <div className="board-claim">
           <div className="board-meta">
@@ -198,6 +216,12 @@ function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, Boar
             {new Date(claim.lapsesAt).toLocaleString()}
           </div>
           {claim.progress === "blocked" && claim.blocker && <p className="board-blocker">Agent reports blocked: {claim.blocker}</p>}
+          {claim.blockedOn && (
+            <div className="board-meta">
+              The agent reports it is waiting on task <code title={byId.get(claim.blockedOn)?.title}>{claim.blockedOn}</code>. That is its report: it changes no
+              dependency.
+            </div>
+          )}
           <div className="board-actions">
             <button type="button" className="set-button" onClick={() => act(() => api.revokeClaim(claim.id))}>
               Revoke claim
@@ -255,6 +279,7 @@ function TaskCard({ task, byId, act }: { task: BoardTask; byId: Map<string, Boar
         </div>
       )}
       {task.dependents.length > 0 && <div className="board-meta">Needed by: {task.dependents.join(", ")}</div>}
+      {(task.blocking ?? []).length > 0 && <div className="board-meta">Agents report waiting on this task: {task.blocking.join(", ")}</div>}
       <details>
         <summary>Acceptance criteria ({task.acceptance.length})</summary>
         <ul>

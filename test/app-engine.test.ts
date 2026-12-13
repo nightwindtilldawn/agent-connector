@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { appBearer, findNode, readServerFile, readWorkbenchKey, runningEngine, startEngine, stopEngine } from "../app/engine.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { needsBillingUpgrade, openDb } from "../src/db.ts";
+import { MIGRATIONS, SCHEMA_VERSION } from "../src/migrations.ts";
 import { CLAUDE_READ_MARKER } from "../src/knowledge/claude-read-deployment.ts";
 import { PILOT_AUDIENCE } from "../src/knowledge/claude-read-pilot.ts";
 import { WORKBENCH_CLAUDE_READ_PROFILE } from "../src/knowledge/claude-task-launcher.ts";
@@ -119,8 +120,11 @@ test("desktop starts the ordinary engine with a scoped deployment and leaves tru
 test("billing upgrade can be deferred before migration, then installs only Subscription Only once", async () => {
   const dataDir = join(root, "upgrade");
   const file = join(dataDir, "ledger.db");
-  const db = openDb(file);
-  db.exec("DROP TABLE billing_tasks; DROP TABLE billing_policy; PRAGMA user_version=22");
+  // A ledger as the version before billing left it: every migration up to 22 and none after.
+  const db = openDb(
+    file,
+    MIGRATIONS.filter((m) => m.version <= 22),
+  );
   assert.ok(new Projects(db).register(root).ok);
   db.close();
   const before = readFileSync(file);
@@ -158,7 +162,7 @@ test("billing upgrade can be deferred before migration, then installs only Subsc
   }
   const upgraded = new DatabaseSync(file, { readOnly: true });
   try {
-    assert.equal(upgraded.prepare("PRAGMA user_version").get()?.user_version, 23);
+    assert.equal(upgraded.prepare("PRAGMA user_version").get()?.user_version, SCHEMA_VERSION);
     assert.equal(upgraded.prepare("SELECT count(*) AS n FROM agent_project_folders").get()?.n, 1);
     const rows = upgraded.prepare("SELECT * FROM billing_policy").all();
     assert.equal(rows.length, 1);
