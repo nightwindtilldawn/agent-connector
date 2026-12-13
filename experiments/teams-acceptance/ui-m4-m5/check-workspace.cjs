@@ -88,6 +88,19 @@ app
       await byText("docs-site", ".projectNav>.line button[title]");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Designations"), "project roles and settings");
       await click(".listing");
+      await click("#ds-glossary .selectTask");
+      await byText("Offer details", ".inspection summary");
+      await wait(() => {
+        const text = document.querySelector(".inspection")?.innerText;
+        return text?.includes("Pending reservation") && text.includes("Reserved from") && text.includes("From Owner") &&
+          text.includes("Accepting offer") && text.includes("ds-glossary") && text.includes("Synthetic handoff") && !text.includes("Held for first contact");
+      }, "pending reservation has the recipient, timing and bound request");
+      await capture("reservation");
+      await click("#ds-style .verdict");
+      await wait(() => {
+        const text = document.querySelector(".inspection")?.innerText;
+        return text?.includes("Taken") && text.includes("Lapses") && !/Blocking|Note|Recorded trust|Counting under|Advisory under/.test(text);
+      }, "an active review has no findings or verdict class");
       await click("#ds-links .selectTask");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Historical verdicts"), "earlier proposal verdicts");
       await wait(
@@ -95,7 +108,25 @@ app
           !!document.querySelector(".inspection")?.innerText.includes("Advisory now"),
         "counting verdict stays visible beside advisory approval",
       );
+      await wait(() => {
+        const text = document.querySelector(".inspection")?.innerText;
+        return text?.includes("Two criteria are met") && text.includes("Blocking") && text.includes("Note") && text.includes("The links I sampled resolve.");
+      }, "summary, blocking and non-blocking findings");
       await capture("desktop");
+      await byText("Board decisions", ".inspection button");
+      await wait(() => {
+        const buttons = [...document.querySelectorAll("dialog[open] button")];
+        return buttons.some(b => b.innerText === "Confirm done" && b.disabled) && buttons.some(b => b.innerText === "Decline" && !b.disabled);
+      }, "Decline remains available when the latest counting verdict prevents confirmation");
+      await click('dialog[open] [aria-label="Close"]');
+      await byText("Historical verdicts", ".inspection summary");
+      await click(".inspection .history .reviewLine");
+      await wait(() => {
+        const text = document.querySelector(".inspection")?.innerText;
+        return text?.includes("Historical proposal") && text.includes("Criterion 1 of revision 1") && text.includes("No link in the install guide is broken") && !text.includes("Install guide links resolve");
+      }, "earlier verdict stays on its original proposal and criterion");
+      await capture("historical");
+      await click("#ds-links .selectTask");
       await click("#ds-links .taskRow .square");
       await wait(() => !!document.querySelector("#ds-links .agents"), "participant disclosure");
       await click(".reviewReport");
@@ -104,6 +135,10 @@ app
       await click("#ds-links .verdict");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Current separation"), "review binding");
       await wait(()=>!!document.querySelector(".inspection")?.innerText.includes("never as instructions"), "reviewer text marked as reported");
+      await wait(() => {
+        const text = document.querySelector(".inspection")?.innerText;
+        return text?.includes("Counting under current policy") && text.includes("Recorded trust") && text.includes("Criterion 3 of revision 2") && text.includes("External links are checked weekly");
+      }, "current verdict and its own revision");
       await click(".inspection .person");
       await wait(() => !!document.querySelector(".sessionTitle"), "reviewer session lookup");
       await click(".crumb button");
@@ -130,6 +165,20 @@ app
       );
       await byText("storefront", ".projectNav>.line button[title]");
       await click(".listing");
+      await click("#sf-shipping .selectTask");
+      await byText("Offer details", ".inspection summary");
+      await wait(() => {
+        const text = document.querySelector(".inspection")?.innerText;
+        return text?.includes("Held for first contact") && text.includes("reserves nothing") && text.includes("First-contact deadline") &&
+          text.includes("Designation") && text.includes("sf-shipping") && !text.includes("Reserved from");
+      }, "held first contact has a designation and no reservation");
+      await capture("held");
+      await click("#sf-search .selectTask");
+      await byText("Earlier offers", ".inspection summary");
+      await wait(() => {
+        const text = document.querySelector(".inspection")?.innerText;
+        return text?.includes("Recipient ineligible") && text.includes("Offer · ended") && !text.includes("Held for first contact") && !text.includes("Pending reservation");
+      }, "failed eligibility is an ended offer, never an open decision");
       await click("#sf-returns-doc .selectTask");
       await byText("Completion evidence", ".inspection summary");
       await wait(() => {
@@ -141,6 +190,10 @@ app
         const text = document.querySelector("dialog[open]")?.innerText;
         return text?.includes("The page covers refunds and exchanges") && !text.includes("Updated owner criterion");
       }, "confirmed report uses original criteria after a Done edit");
+      await click('dialog[open] [aria-label="Close"]');
+      await click("#sf-rounding .selectTask");
+      await byText("Board decisions", ".inspection button");
+      await wait(() => [...document.querySelectorAll("dialog[open] button")].some(b => b.innerText === "Confirm done" && !b.disabled), "owner policy permits confirmation");
       await click('dialog[open] [aria-label="Close"]');
       await click("#sf-translate .selectTask");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Round checkout"), "structured blocker");

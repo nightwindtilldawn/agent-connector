@@ -25,6 +25,7 @@ import {
   type AgentWriteMode,
   type Board,
   type BoardColumn,
+  type BoardTask,
   type ClaimBasis,
   type ClaimLimits,
   type ClaimRequestView,
@@ -1490,7 +1491,7 @@ export class WorkClaims {
   // ---- the owner's board ----
 
   // Read this with the board so a decision cannot race a second request for its review history.
-  private taskContext(task: TaskRecord, readHistory: () => ReturnType<WorkingState["history"]>): TaskContext {
+  private taskContext(task: BoardTask, readHistory: () => ReturnType<WorkingState["history"]>): TaskContext {
     const listed = this.reviews.listed({ task: task.id }, 200);
     // A task can have reviews from before a project change. Share settings only within this read and project.
     const settings = new Map<string, ProjectWorkSettings>();
@@ -1513,14 +1514,33 @@ export class WorkClaims {
             task.id,
           )
         : undefined;
-    const revisions = last ? readHistory() : [];
+    // Include only earlier criteria referenced on this card. Keep one list per revision even if many
+    // reviewers refer to it. Nothing here is used for decisions or returned to agent callers.
+    const referenced = new Set<number>();
+    for (const r of [...history, ...task.earlierReviews]) {
+      if (r.revision !== task.revision && r.review?.findings.some((f) => f.criterion !== undefined)) referenced.add(r.revision);
+    }
+    for (const n of [...task.notes, ...task.endedClaims.flatMap((c) => c.notes)]) {
+      if (n.report?.criteria?.length && n.report.revision !== task.revision) referenced.add(n.report.revision);
+    }
+    const revisions = last || referenced.size ? readHistory() : [];
     const span = last ? task.revision - last.accepted_revision + 1 : 0;
     const continuous =
       span > 0 && revisions.length >= span && revisions.slice(0, span).every((h, i) => h.revision === task.revision - i && h.status === "done");
     const p = continuous ? last : null;
+    const criteriaByRevision: Record<number, string[]> = {};
+    let snapshot: string[] | null = null;
+    for (const h of revisions) {
+      if (h.revision !== p?.revision && !referenced.has(h.revision)) continue;
+      const list = h.body.acceptance;
+      if (!Array.isArray(list) || !list.every((c) => typeof c === "string")) continue;
+      if (h.revision === p?.revision) snapshot = list;
+      else criteriaByRevision[h.revision] = list;
+    }
     return {
       history,
       more: listed.more,
+      ...(Object.keys(criteriaByRevision).length && { criteriaByRevision }),
       confirmed: p
         ? {
             id: p.id,
@@ -1533,7 +1553,7 @@ export class WorkClaims {
             reportedBy: p.session,
             acceptedRevision: p.accepted_revision,
             confirmedAt: p.decided_at,
-            snapshot: revisions.find((h) => h.revision === p.revision)?.body.acceptance ?? null,
+            snapshot,
           }
         : null,
     };
@@ -1553,7 +1573,7 @@ export class WorkClaims {
       const offers = this.offers.open(t.id);
       let revisions: ReturnType<WorkingState["history"]> | undefined;
       const readHistory = () => (revisions ??= this.state.history(t.id));
-      return {
+      const card: BoardTask = {
         ...t,
         column,
         offers: offers.map((o) => this.offers.view(o)),
@@ -1585,8 +1605,9 @@ export class WorkClaims {
           }),
         ),
         reportedEvidence: this.reportedEvidence(t.id, readHistory),
-        ...(withContext && { context: this.taskContext(t, readHistory) }),
       };
+      if (withContext) card.context = this.taskContext(card, readHistory);
+      return card;
     });
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
     return { ...board, tasks, counts, projects, roles: roleTemplates(), designations: this.boardDesignations() };

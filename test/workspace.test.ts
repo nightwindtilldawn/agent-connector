@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Board, BoardTask, SessionView, ReviewView, RequestView } from "../src/api-types.ts";
 import { workspace, viewAt, sessionUrl, placementKey, latestReview, activityOf, needsOwner } from "../web/src/workspace.ts";
+import { criteriaAt, findingCriterion, matchesProposal, reportTarget, verdictBody } from "../web/src/report-view.ts";
 import { openDb } from "../src/db.ts";
 import { listSessions } from "../src/queries.ts";
 import { RECENT_MS } from "../src/live.ts";
@@ -178,4 +179,34 @@ test("the landing page follows board availability and explicit session and works
   assert.equal(viewAt(legacy, false), null);
   assert.equal(legacy.searchParams.get("theme"), "dark");
   for (const v of ["board", "stats", "messages"]) assert.equal(viewAt(new URL("?view=" + v, root), true), v);
+});
+
+test("a review body requires a verdict and the same task, proposal, claim and revision for current display", () => {
+  const r = review({
+    state: "approved",
+    counts: false,
+    review: { schema: "review/1", verdict: "approved", summary: "Checked", findings: [{ blocking: false, text: "Note", criterion: 0 }] },
+  });
+  const t = proposed([r]);
+  assert.equal(verdictBody(r), r.review);
+  assert.equal(verdictBody({ ...r, counts: null }), null);
+  for (const state of ["active", "lapsed", "stale", "ended", "changes-requested"] as const) assert.equal(verdictBody({ ...r, state }), null);
+  assert.equal(matchesProposal(t, t.proposal!, r), true);
+  for (const change of [{ task: "other" }, { revision: 1 }, { proposal: "old" }, { claim: "previous" }]) {
+    const stale = { ...r, ...change };
+    assert.equal(matchesProposal(t, t.proposal!, stale), false);
+    assert.equal(latestReview(workspace(board(proposed([stale])), [], [], layout).tasks[0]), undefined);
+  }
+});
+
+test("missing historical criteria never borrow text from today's task", () => {
+  const t = task({ revision: 4, acceptance: ["today"] });
+  const r = review({ revision: 2 });
+  assert.equal(criteriaAt(t, 4)?.[0], "today");
+  assert.equal(findingCriterion(t, r, 0), "Criterion 1 of revision 2 · text unavailable");
+  assert.deepEqual(reportTarget(t, 2).acceptance, []);
+  t.context = { confirmed: null, history: [r], more: false, criteriaByRevision: { 2: ["then"] } };
+  assert.equal(findingCriterion(t, r, 0), "Criterion 1 of revision 2 · then");
+  assert.match(findingCriterion(t, r, 1), /unavailable/);
+  assert.deepEqual(reportTarget(t, 2), { revision: 2, acceptance: ["then"] });
 });

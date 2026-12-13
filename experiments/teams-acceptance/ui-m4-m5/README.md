@@ -105,4 +105,11 @@ try {
 }
 ```
 
+The workspace checks also cover first contact, a pending reservation with a bound request, and a failed
+eligibility recheck. The reservation names the synthetic parent in the docs project so the engine can verify
+it during housekeeping. Review checks compare a superseded proposal with a later one after a change to
+criterion 1. The inspector and board decisions use the engine’s current classification. Confirm is disabled
+when the engine reports a missing requirement. Decline stays available. The December 12 observations above
+describe the earlier build.
+
 The optional flag adds two generated Codex rollout files to the temporary profile and seeds a confirmed proposal followed by an owner edit on the synthetic returns task. The hidden Electron check uses its own profile and the preview's pairing link, opens the actual owner controls without submitting a decision, saves a display grouping in that profile and writes screenshots under the scratch directory. It does not launch any agent. This tests the renderer and local contracts. It does not qualify provider execution.

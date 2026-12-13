@@ -246,6 +246,9 @@ export interface TaskContext {
         snapshot: string[] | null;
       })
     | null;
+  /** Historical acceptance lists referenced by displayed findings and progress reports, keyed by original revision.
+   * Absent entries have no readable snapshot. The confirmed proposal carries its own snapshot above. */
+  criteriaByRevision?: Record<number, string[]>;
   history: ReviewView[];
   more: boolean;
 }

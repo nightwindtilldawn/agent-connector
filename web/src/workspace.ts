@@ -1,6 +1,7 @@
 // Display-only joins. All identifiers come from the owner's board or session registry.
 // Never resolve membership by matching titles, folders, labels or Git remotes.
 import type { Board, BoardTask, ReviewView, TaskContext, SessionView, RequestView as PendingRequest } from "../../src/api-types.ts";
+import { matchesProposal } from "./report-view.ts";
 import { projectName } from "./api.ts";
 import { workingRows } from "./activity.ts";
 import { waitingRows } from "./waiting.ts";
@@ -22,7 +23,7 @@ export const placementKey = (t: BoardTask) => JSON.stringify([t.project, t.id, t
 export const active = (r: Review) => r.state === "active";
 export function current(t: Task, v: Review) {
   const p = t.proposal ?? t.confirmed;
-  return !!p && p.id === v.proposal && p.claim === v.claim && t.id === v.task && p.revision === v.revision;
+  return !!p && matchesProposal(t, p, v);
 }
 export const reviewClass = (r: Review) => (r.counts === null ? "No verdict" : r.counts ? "Counting" : "Advisory");
 export const reviewLabel = (r: Review) =>

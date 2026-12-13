@@ -19,6 +19,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   The owner board option `?context=workbench` adds `TaskContext` with review history and the confirmed report
   while the task stays Done. Session `executionUntil` expires activity indicators using registry observations or
   recent writes to an open turn. Agent permissions and storage are unchanged.
+  The inspector separates held offers, reservations and ended offers. Historical findings and progress reports
+  use saved criteria from their own revisions when available. Pending proposals can still be declined while
+  the engine reports unmet confirmation requirements.
 
 - **Independent reviews of completion proposals** (Shared Working State, increment 3, milestone 5 of
   [the approved design](docs/working-state-teams.md), built to [its specification](docs/working-state-teams-specs.md)).

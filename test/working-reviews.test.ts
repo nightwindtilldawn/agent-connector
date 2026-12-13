@@ -1887,3 +1887,38 @@ test("an approval the ledger holds is held to every rule a verdict is given unde
     s.done();
   }
 });
+
+test("only the owner's workspace reads earlier finding criteria, once per referenced revision and only from readable history", async () => {
+  const s = setup();
+  try {
+    s.open();
+    s.tasks("a");
+    const d = await s.reviewer("rev");
+    const a = s.propose("one", "a");
+    const id = ok(s.take(s.caller("rev"), d, a.proposal)).review as string;
+    ok(
+      s.verdict(
+        s.caller("rev"),
+        id,
+        "changes-requested",
+        [
+          { blocking: true, text: "See failure", criterion: 0 },
+          { blocking: false, text: "Note", criterion: 1 },
+        ],
+        "Checked",
+      ),
+    );
+    s.edit("a", { acceptance: ["Replaced", "Unrelated"] });
+    s.edit("a", { acceptance: ["Latest", "Current"] });
+    const card = () => s.claims.board(true).tasks.find((t) => t.id === "a")!;
+    assert.equal(s.onBoard("a").context, undefined);
+    assert.equal("context" in s.listed(s.caller("one"), "a"), false);
+    assert.deepEqual(card().context?.criteriaByRevision, { 1: ["a works", "a is documented"] });
+    assert.equal(card().context?.history[0].proposal, a.proposal);
+    s.db.prepare("UPDATE work_task_history SET schema = 'task/future' WHERE task = 'a' AND revision = 1").run();
+    assert.equal(card().context?.criteriaByRevision, undefined);
+    assert.equal(card().context?.history[0].review?.summary, "Checked");
+  } finally {
+    s.done();
+  }
+});

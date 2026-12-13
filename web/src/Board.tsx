@@ -13,6 +13,7 @@ import { ProposalReviews, ReviewSettings, reviewsSupported } from "./BoardReview
 import { BoardRoles } from "./BoardRoles.tsx";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OperationApprovals } from "./OperationApprovals.tsx";
+import { reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
@@ -239,7 +240,7 @@ export function TaskCard({
                   <li key={n.seq}>
                     <span className="muted">{timeAgo(n.at)}</span> {n.progress && `[${n.progress.replace("_", " ")}] `}
                     {n.text}
-                    {n.report && <ReportView task={task} progress={n.report} />}
+                    {n.report && <ReportView task={reportTarget(task, n.report.revision)} progress={n.report} />}
                   </li>
                 ))}
               </ul>
@@ -247,7 +248,9 @@ export function TaskCard({
           )}
           {proposal && (
             <div>
-              <div className="board-meta">The agent reports this task done, at revision {proposal.revision}, with this evidence:</div>
+              <div className="board-meta">
+                Proposal {proposal.id} · The agent reports this task done at revision {proposal.revision} with this evidence:
+              </div>
               <ul className="board-reported">
                 {proposal.evidence.map((e) => (
                   <li key={e.label + e.ref}>
@@ -255,10 +258,17 @@ export function TaskCard({
                   </li>
                 ))}
               </ul>
-              {proposal.report && <ReportView task={task} completion={proposal.report} evidence={proposal.evidence} />}
+              {proposal.report?.revision === proposal.revision && (
+                <ReportView task={reportTarget(task, proposal.revision)} completion={proposal.report} evidence={proposal.evidence} />
+              )}
               <ProposalReviews task={task} proposal={proposal} />
               <div className="board-actions">
-                <button type="button" className="set-button" onClick={() => act(() => api.decideProposal(proposal.id, "confirm"))}>
+                <button
+                  type="button"
+                  className="set-button"
+                  disabled={!!proposal.confirmationNeeds}
+                  onClick={() => act(() => api.decideProposal(proposal.id, "confirm"))}
+                >
                   Confirm done
                 </button>
                 <button type="button" className="set-button" onClick={() => act(() => api.decideProposal(proposal.id, "decline"))}>
@@ -309,7 +319,7 @@ export function TaskCard({
                       <li key={n.seq}>
                         <span className="muted">{timeAgo(n.at)}</span> {n.progress && `[${n.progress.replace("_", " ")}] `}
                         {n.text}
-                        {n.report && <ReportView task={task} progress={n.report} />}
+                        {n.report && <ReportView task={reportTarget(task, n.report.revision)} progress={n.report} />}
                       </li>
                     ))}
                   </ul>

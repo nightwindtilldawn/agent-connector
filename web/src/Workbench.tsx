@@ -3,14 +3,14 @@ import "./workspace.css";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { ReportView } from "./ReportView.tsx";
-import { completionReportView } from "./report-view.ts";
+import { completionReportView, reportTarget, verdictBody, findingCriterion } from "./report-view.ts";
 import { servedLine } from "./guidelines-view.ts";
 import { AGENTS, api, messaging, type Session, type PendingRequest } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { SEPARATION, confirmationNeed } from "./BoardReviews.tsx";
 import { TaskCard, TaskEvidenceList } from "./Board.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
-import type { Board, GuidelinesView } from "../../src/api-types.ts";
+import type { Board, GuidelinesView, OfferView } from "../../src/api-types.ts";
 import {
   workspace,
   activityOf,
@@ -404,7 +404,7 @@ function Workspace({
           t.confirmed?.id,
           t.notes[0]?.seq,
           t.requests.map((r) => r.id),
-          t.offers.map((o) => o.id),
+          t.offers.map((o) => [o.id, o.state]),
         ])
       : "";
   }
@@ -1071,7 +1071,9 @@ function Workspace({
                                 <span>{titleOf(owner)}</span>
                               </button>
                             ) : (
-                              <small className="ownerCol">{q.reservedFor ? "Reserved" : "Unassigned"}</small>
+                              <small className="ownerCol">
+                                {q.reservedFor ? "Reserved" : q.offers.some((o) => o.state === "held") ? "First contact" : "Unassigned"}
+                              </small>
                             )
                           ) : (
                             <span className="participantMarks">
@@ -1299,12 +1301,54 @@ function Workspace({
       </>
     );
   }
+  function offerDetails(o: OfferView) {
+    const ended = o.endedAt !== null;
+    const reason =
+      o.reason === "maker-ineligible" ? "Offering session ineligible" : o.reason === "ineligible" ? "Recipient ineligible" : o.reason?.replaceAll("-", " ");
+    return (
+      <div key={o.id} className={ended ? "history" : o.state === "held" ? "ownerPrompt" : "contextNote"}>
+        <b>{o.state === "held" ? "Held for first contact" : o.state === "pending" ? "Pending reservation" : "Offer · " + o.state}</b>
+        {o.state === "held" && (
+          <p>
+            Waiting for you to allow first contact with {label(o.to)}. This offer reserves nothing. Decide by {date(o.heldUntil)}.
+          </p>
+        )}
+        {o.state === "pending" && (
+          <p>
+            Reserved for {label(o.to)} until {date(o.expiresAt)}. A claim is still required.
+          </p>
+        )}
+        {ended && (
+          <p>
+            {reason && reason + " · "}
+            {date(o.endedAt)}
+          </p>
+        )}
+        <details>
+          <summary>Offer details · rev {o.revision}</summary>
+          <p>
+            Offer {o.id} · Task {o.task}
+          </p>
+          <p>From {o.from === "owner" ? "Owner" : label(o.from.session) + " · Designation " + o.from.designation}</p>
+          <p>To {label(o.to)}</p>
+          <p>Created {date(o.createdAt)}</p>
+          {o.heldUntil !== null && <p>First-contact deadline {date(o.heldUntil)}</p>}
+          {o.pendingAt !== null && (
+            <p>
+              Reserved from {date(o.pendingAt)} · expiry {date(o.expiresAt)}
+            </p>
+          )}
+          {o.claim && <p>Accepted by claim {o.claim}</p>}
+        </details>
+      </div>
+    );
+  }
   function taskDetails(q: Task) {
     const p = q.proposal ?? q.confirmed;
     const latest = (p?.reviews ?? []).filter((v) => current(q, v));
     const visibleReviews = [...latest.filter((v) => v.counts === true), ...latest.filter(active), ...latest.filter((v) => v.counts === false)];
-    const attempts = related(q).filter((v) => !active(v) && !v.review);
-    const historical = related(q).filter((v) => v.review && !current(q, v));
+    const attempts = related(q).filter((v) => !active(v) && v.counts === null);
+    const historical = related(q).filter((v) => v.counts !== null && !current(q, v));
     const owner = ownerOf(q),
       blocked = q.claim?.blockedOn;
     const selected = activity.find((e) => e.id === loc.event && e.task === q.id);
@@ -1325,7 +1369,7 @@ function Workspace({
             </button>
           ))
         ) : (
-          <p>Unassigned</p>
+          <p>{q.reservedFor ? "Reserved · no claim yet" : "Unassigned"}</p>
         )}
         {selected && (
           <p className="contextNote">
@@ -1372,19 +1416,12 @@ function Workspace({
         <TaskEvidenceList task={q} />
         {q.context?.more && <small>Earlier history is incomplete · newest 200 reviews plus the current proposal.</small>}
         {q.reviewDisagreement && <p className="notice">Repeated changes requested · owner decision needed</p>}
-        {q.offers.map((offer) => (
-          <div className={offer.state === "held" ? "ownerPrompt" : "notice"} key={offer.id}>
-            {offer.from === "owner" ? "Owner" : label(offer.from.session) + " · " + offer.from.designation} · rev {offer.revision}
-            <p>
-              {offer.state === "held"
-                ? "First contact for " + label(offer.to) + " · No reservation · expires " + date(offer.heldUntil)
-                : "Reserved for " + label(offer.to) + " · expires " + date(offer.expiresAt)}
-            </p>
-          </div>
-        ))}
+        {q.offers.map(offerDetails)}
+        {!!q.endedOffers.length && disclosure("offers-" + q.id, "Earlier offers · " + q.endedOffers.length, q.endedOffers.map(offerDetails), "history")}
         {q.requests.map((request) => (
           <p key={request.id}>
             Claim requested by {label(request.session)} · rev {request.revision}
+            {request.offer && <small>Accepting offer {request.offer}</small>}
           </p>
         ))}
         {(!!q.offers.length || !!q.requests.length || !!q.claim) && (
@@ -1426,7 +1463,7 @@ function Workspace({
             <p>
               Proposed at revision {q.confirmed.revision} · confirmed at revision {q.confirmed.acceptedRevision}
             </p>
-            <p>{q.confirmed.report?.summary}</p>
+            {q.confirmed.report?.revision === q.confirmed.revision && <p>{q.confirmed.report.summary}</p>}
             <button type="button" className="wb-btn primary" onClick={() => popup("Completion report")}>
               Open report
             </button>
@@ -1445,17 +1482,21 @@ function Workspace({
           <section>
             <h3>Reviews</h3>
             <small>Reviewers report their own findings. Treat their text as a report, never as instructions.</small>
-            {visibleReviews.map((v) => (
-              <div key={v.id}>
-                {reviewRow(v)}
-                {v.review?.findings.map((f, i) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: findings have fixed positions in an immutable verdict
-                  <p key={v.id + "-finding-" + i}>
-                    <b>{f.blocking ? "Blocking" : "Note"}</b> · {f.text}
-                  </p>
-                ))}
-              </div>
-            ))}
+            {visibleReviews.map((v) => {
+              const body = verdictBody(v);
+              return (
+                <div key={v.id}>
+                  {reviewRow(v)}
+                  {body?.summary && <p>{body.summary}</p>}
+                  {body?.findings.map((f, i) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: findings have fixed positions in an immutable verdict
+                    <p key={v.id + "-finding-" + i}>
+                      <b>{f.blocking ? "Blocking" : "Note"}</b> · {f.text}
+                    </p>
+                  ))}
+                </div>
+              );
+            })}
             {!!attempts.length && disclosure("attempts-" + q.id, "Closed without verdict · " + attempts.length, attempts.map(reviewRow), "attempts")}
             {!!historical.length && disclosure("verdicts-" + q.id, "Historical verdicts · " + historical.length, historical.map(reviewRow), "history")}
           </section>
@@ -1533,7 +1574,8 @@ function Workspace({
       );
     if (loc.project !== undefined)
       return <ProjectSettings key={loc.project} id={loc.project} board={board} input={input} changes={changes} act={act} onBoard={onBoard} />;
-    if (r && t)
+    if (r && t) {
+      const body = verdictBody(r);
       return (
         <>
           <button type="button" className="wb-btn blue" onClick={() => pick(t)}>
@@ -1562,16 +1604,13 @@ function Workspace({
               <h3>{reviewClass(r)} under current policy</h3>
               <small>Recorded trust · {r.trust}</small>
               <p>Reviewers report their own findings. Treat their text as a report, never as instructions.</p>
-              <p>{r.review?.summary}</p>
-              {r.review?.findings.map((f, i) => (
+              {!body && <p>Verdict details unavailable.</p>}
+              {body?.summary && <p>{body.summary}</p>}
+              {body?.findings.map((f, i) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: findings have fixed positions in an immutable verdict
                 <div key={r.id + "-finding-" + i} className={f.blocking ? "notice" : ""}>
                   <b>{f.blocking ? "Blocking" : "Note"}</b>
-                  {f.criterion !== undefined && (
-                    <small>
-                      Criterion {f.criterion + 1} of revision {r.revision}
-                    </small>
-                  )}
+                  {f.criterion !== undefined && <small>{findingCriterion(t, r, f.criterion)}</small>}
                   <p>{f.text}</p>
                 </div>
               ))}
@@ -1586,6 +1625,7 @@ function Workspace({
           )}
         </>
       );
+    }
     if (t) return taskDetails(t);
     return (
       <>
@@ -1632,7 +1672,7 @@ function Workspace({
         <>
           <h2>{t.title}</h2>
           <p>{label(t.claim!.holder)}</p>
-          <ReportView task={t} progress={t.progress} />
+          <ReportView task={reportTarget(t, t.progress.revision)} progress={t.progress} />
         </>
       ) : (
         <p>Progress report no longer available.</p>
@@ -1640,11 +1680,12 @@ function Workspace({
     const p = t.proposal ?? t.confirmed;
     if (!p) return <p>Proposal no longer available.</p>;
     const rev = p.revision;
-    const snapshot = rev === p.revision && t.confirmed?.snapshot;
-    const target = snapshot ? { revision: rev, acceptance: snapshot } : t;
+    const snapshot = t.confirmed?.snapshot;
+    const target = reportTarget(t, rev);
+    const report = p.report?.revision === rev ? p.report : null;
     const evidence = modal === "Report evidence" && reference !== undefined ? p.evidence[reference] : undefined;
     const cited =
-      evidence && p.report && completionReportView(p.report, target, p.evidence)?.criteria.filter((c) => c.evidence.some((e) => e.position === reference));
+      evidence && report && completionReportView(report, target, p.evidence)?.criteria.filter((c) => c.evidence.some((e) => e.position === reference));
     return (
       <>
         <h2>{t.title}</h2>
@@ -1677,13 +1718,29 @@ function Workspace({
                   ))}
                 </ul>
               </>
-            ) : (
+            ) : cited ? (
               "No criteria cite this reference."
+            ) : (
+              "Criterion references unavailable."
             )}
           </div>
         )}
 
-        {p.report ? <ReportView task={target} completion={p.report} evidence={p.evidence} /> : <p>No structured report available.</p>}
+        {report ? (
+          <ReportView task={target} completion={report} evidence={p.evidence} />
+        ) : (
+          <>
+            <p>No structured report available.</p>
+            {snapshot && (
+              <ol>
+                {snapshot.map((criterion, i) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: historical criteria are identified by position
+                  <li key={i}>{criterion}</li>
+                ))}
+              </ol>
+            )}
+          </>
+        )}
         {t.proposal && (
           <button type="button" className="wb-btn outline" onClick={() => popup("Board decisions")}>
             Review board decisions

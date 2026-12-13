@@ -533,6 +533,7 @@ test("an owner edit that commits first wins: a report written against the earlie
       code(s.claims.report(s.caller("one"), { claim: id, proposal: { revision: 2, evidence: EVIDENCE, report: completionAt(1) } })),
       "stale-revision",
     );
+    assert.deepEqual(s.claims.board(true).tasks.find((t) => t.id === "a")?.context?.criteriaByRevision, { 1: ACCEPTANCE });
     // At revision 2 the old report's third criterion no longer exists.
     assert.equal(code(s.claims.report(s.caller("one"), { claim: id, proposal: { revision: 2, evidence: EVIDENCE, report: completionAt(2) } })), "invalid");
     assert.deepEqual(kept(s, id), before);
@@ -690,6 +691,12 @@ test("nothing reads a report to decide: the owner confirms or declines as before
     edit(s.ws, "a", { title: "Renamed", acceptance: ["Edited since completion"] });
     const renamed = s.claims.board(true).tasks.find((t) => t.id === "a")!;
     assert.deepEqual(renamed.context?.confirmed, original);
+    s.db.prepare("UPDATE work_task_history SET schema='unknown' WHERE task='a' AND revision=1").run();
+    const unavailable = s.claims.board(true).tasks.find((t) => t.id === "a")!.context!.confirmed!;
+    assert.equal(unavailable.snapshot, null);
+    assert.deepEqual(unavailable.report, original?.report);
+    assert.deepEqual(unavailable.evidence, original?.evidence);
+    s.db.prepare("UPDATE work_task_history SET schema=? WHERE task='a' AND revision=1").run(renamed.schema);
     assert.equal(renamed.reportedEvidence[0].proposal, p.proposal);
     edit(s.ws, "a", { title: "Changed again" });
     assert.deepEqual(s.claims.board(true).tasks[0].context?.confirmed, original);

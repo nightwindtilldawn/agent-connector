@@ -417,7 +417,7 @@ export function App() {
               refusedNotices={shownRefused.map((r) => (
                 <div key={r.message.id} className="msg-feedback" role="alert">
                   Allowed, but not sent. {r.reason}{" "}
-                  <button className="msg-link" onClick={() => dismissRefusal(r.message.id)}>
+                  <button type="button" className="msg-link" onClick={() => dismissRefusal(r.message.id)}>
                     Dismiss
                   </button>
                 </div>
