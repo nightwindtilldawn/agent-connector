@@ -382,6 +382,7 @@ export function App() {
           input={!listed && current ? [...sessions, current] : sessions}
           requests={requests}
           aliases={arrangement.prefs.sessions}
+          setArchived={(key, hidden) => arrangement.setSession(key, { hidden })}
           session={selected ?? undefined}
           openSession={(key) => {
             setInspectorTab("Plan");
