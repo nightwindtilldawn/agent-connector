@@ -164,11 +164,15 @@ test("cards follow the log: shown, answered here, answered in Codex, skipped, fa
   assert.equal(queued.decide(queued.list()[0].id, answer), undefined);
   assert.equal(replies, 1);
   assert.equal(policy.change({ kind: "user" }, { revision: 3, provider: "codex", rule: null }, all), undefined);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(queued.cards()[0].delivery?.state, "uncertain");
+  // Separate the earlier billing probe from this independent send scenario.
+  db.exec("DELETE FROM codex_question_receipts");
   const questions = new CodexQuestions(db, requests, {
     verify: () => ({ source: "subscription", paidFallback: false }),
     send: async (thread, text) => {
       sent.push({ thread, text });
-      return fail ? { error: "Codex didn't answer." } : { messageId: "m" };
+      return fail ? { error: "Codex refused the submission." } : { messageId: "m" };
     },
   });
 
@@ -227,7 +231,10 @@ test("a log that can't be read is tried again on the next check, not taken as no
   mkdirSync(dir, { recursive: true });
   const thread = "019d0000-0000-7000-8000-00000000beef";
   const file = join(dir, `rollout-2026-11-30T07-00-00-${thread}.jsonl`);
-  writeFileSync(file, [meta(now - 5000, thread), ask(now - 4000, "call_r", [{ title: "Retry?", options: ["Yes", "No"] }])].join("\n") + "\n");
+  writeFileSync(
+    file,
+    [meta(now - 5000, thread), ask(now - 4000, "call_r", [{ title: "Retry?", options: ["Yes", "No"] }]).replace(THREAD, thread)].join("\n") + "\n",
+  );
   const db = openDb(":memory:");
   const engine = new Engine(db, [codex]);
   engine.discover();
@@ -262,4 +269,145 @@ test("the conversation shows a question reply as the questions and answers", () 
     '<send_user_message_question_reply>\n[{"questionItemId":"[\\"request_user_input_async\\",\\"c\\",0]","question":"Push it?","answer":"Yes"}]\n</send_user_message_question_reply>\n';
   const rows = codex.items!(JSON.parse(said(0, text)), 0);
   assert.equal(rows[0].text, "Push it?\n→ Yes");
+});
+
+const answer = { kind: "answer" as const, answers: { "Sample?": { selected: ["Blue"], custom: "ocean" } } };
+const fixture = () => {
+  const db = openDb(":memory:");
+  const file = join(mkdtempSync(join(root, "receipt-")), "thread.jsonl");
+  const now = Date.now();
+  writeFileSync(file, [meta(now - 1000), ask(now - 500, "call_sample", [{ title: "Sample?", options: ["Blue", "Red"] }])].join("\n") + "\n");
+  db.prepare("INSERT INTO sessions(key,agent,session_id,file,updated_at) VALUES (?,'codex',?,?,?)").run("codex:" + THREAD, THREAD, file, now);
+  const requests = new Requests();
+  const verify = () => ({ source: "subscription" as const, paidFallback: false as const });
+  return { db, file, now, requests, verify };
+};
+const received = (id: string, thread = THREAD) =>
+  L({ type: "event_msg", payload: { type: "item_completed", thread_id: thread, item: { type: "UserMessage", client_id: "agent-connector:" + id } } }) + "\n";
+const flush = () => new Promise((r) => setImmediate(r));
+
+test("a submitted answer survives reload, restart and a delayed native receipt, without a second send", async () => {
+  const { db, file, requests, verify, now } = fixture();
+  let sends = 0;
+  const gate = Promise.withResolvers<void>();
+  const q = new CodexQuestions(db, requests, {
+    verify,
+    send: async (thread, text, opts) => {
+      sends++;
+      assert.equal(thread, THREAD);
+      assert.match(text, /Blue, ocean/);
+      assert.equal(opts.beforeQueue?.(), undefined);
+      await gate.promise;
+      return { messageId: opts.messageId };
+    },
+  });
+  q.tick();
+  const id = requests.list()[0].id;
+  assert.equal(requests.decide(id, answer), undefined);
+  assert.match(requests.decide(id, answer)!, /no longer/);
+  assert.equal(requests.waitingSessions().size, 0);
+  assert.equal(requests.cards()[0].delivery?.state, "submitting");
+  assert.deepEqual(requests.cards()[0].delivery?.answers, answer.answers);
+  gate.resolve();
+  await flush();
+  assert.equal(requests.cards()[0].delivery?.state, "queued");
+  const fresh = new Requests();
+  const restarted = new CodexQuestions(db, fresh, {
+    verify,
+    send: async () => {
+      sends++;
+      return {};
+    },
+  });
+  restarted.tick();
+  assert.equal(fresh.list().length, 0);
+  assert.equal(fresh.cards()[0].delivery?.state, "queued");
+  assert.deepEqual(fresh.cards()[0].delivery?.answers, answer.answers);
+  appendFileSync(file, received(id, "other") + received("another") + L({ client_id: "agent-connector:" + id }) + "\n");
+  restarted.tick();
+  assert.equal(fresh.cards()[0].delivery?.state, "queued");
+  restarted.tick(now + 310000);
+  assert.equal(fresh.cards()[0].delivery?.state, "uncertain");
+  assert.match(fresh.decide(id, answer)!, /no longer/);
+  appendFileSync(file, received(id));
+  restarted.tick(now + 311000);
+  assert.equal(fresh.cards()[0].delivery?.state, "delivered");
+  restarted.tick(now + 350000);
+  assert.deepEqual(fresh.cards(), []);
+  assert.equal(sends, 1);
+  db.close();
+});
+
+test("a definite refusal preserves selections for explicit retry, an ambiguous handoff never retries", async () => {
+  const { db, requests, file, verify } = fixture();
+  let sends = 0;
+  const q = new CodexQuestions(db, requests, {
+    verify,
+    send: async () => (++sends === 1 ? { error: "refused" } : { error: "lost acknowledgement", uncertain: true }),
+  });
+  q.tick();
+  const id = requests.list()[0].id;
+  requests.decide(id, answer);
+  await flush();
+  const retry = requests.list()[0];
+  assert.notEqual(retry.id, id);
+  assert.equal(retry.delivery?.state, "failed");
+  assert.deepEqual(retry.delivery?.answers, answer.answers);
+  assert.match(requests.decide(id, answer)!, /no longer/);
+  assert.equal(requests.decide(retry.id, answer), undefined);
+  await flush();
+  assert.equal(requests.list().length, 0);
+  assert.equal(requests.cards()[0].delivery?.state, "uncertain");
+  appendFileSync(file, received(retry.id));
+  q.tick();
+  assert.equal(requests.cards()[0].delivery?.state, "delivered");
+  assert.equal(sends, 2);
+  db.close();
+});
+
+test("stale or invalid choices cannot enqueue even between polls or during queue initialization", async () => {
+  for (const during of [false, true]) {
+    const { db, requests, file, verify } = fixture();
+    const close = () => appendFileSync(file, said(Date.now(), "moved on") + "\n");
+    let sends = 0;
+    const q = new CodexQuestions(db, requests, {
+      verify,
+      send: async (_thread, _text, opts) => {
+        close();
+        const error = opts.beforeQueue?.();
+        if (error) return { error };
+        sends++;
+        return { messageId: opts.messageId };
+      },
+    });
+    q.tick();
+    const card = requests.list()[0];
+    for (const selected of [[], ["Red", "Blue"], ["not an option"]])
+      assert.match(requests.decide(card.id, { kind: "answer", answers: { "Sample?": { selected } } })!, /valid answer/);
+    if (!during) close();
+    const result = requests.decide(card.id, answer);
+    if (!during) assert.match(result!, /no longer/);
+    else assert.equal(result, undefined);
+    await flush();
+    q.tick();
+    assert.equal(sends, 0);
+    assert.equal(requests.list().length, 0);
+    db.close();
+  }
+});
+
+test("repeated question titles have independent answers bound to their native item index", () => {
+  const card = questionCard(THREAD, undefined, {
+    callId: "call",
+    at: 1,
+    questions: [
+      { title: "Label", options: [] },
+      { title: "Label", options: [] },
+    ],
+  });
+  const [a, b] = card.questions;
+  assert.notEqual(a.answerKey, b.answerKey);
+  const result = codexQuestionResponse(card, { kind: "answer", answers: { [a.answerKey!]: { custom: "First" }, [b.answerKey!]: { custom: "Second" } } });
+  assert.ok(result && "text" in result);
+  assert.equal(questionReplyText(result.text), "Label\n→ First\n\nLabel\n→ Second");
 });

@@ -13,6 +13,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Project first contact** (#150) adds optional project consent, per-pair Ask again and grouped pending messages. Ledger migration 27 starts with no project consents. Existing pair approvals remain in effect.
+  Only a live first hold announces a contact. Reloading or reconnecting restores outstanding decisions silently, including contacts opened while disconnected.
+  Clients must send the current held message’s `decisionKey` on both approve and decline. Refresh the held list after a 409.
+
+- **Workspace session archiving.** Archive a session from its sidebar row or conversation header and restore it from Archived sessions. The choice stays on this device and preserves conversation history, subagents and task links. Sessions already hidden in All sessions, including individually hidden subagents, now appear in Archived sessions and leave the Active list. Archiving does not stop running agents. Unassigned counts now align with the other sidebar badges.
+
 - **Task workspace** brings the planning board, independent reviews, native session trees and run plans together.
   The workspace opens by default when the board has tasks. Empty boards keep the session view.
   Group tasks into workstreams and milestones on this device. Use the existing board controls for decisions.

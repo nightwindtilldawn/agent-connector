@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { contacts, contactSignals, claimAnnouncement } from "./heldContacts.ts";
+import { useRef, useCallback, useEffect, useState } from "react";
 import {
   AGENTS,
   api,
@@ -127,7 +128,11 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [requests, setRequests] = useState<PendingRequest[]>([]);
   const [held, setHeld] = useState<HeldMessage[]>([]);
-  // Held messages the user allowed but the re-check refused: kept, with the reason, until dismissed.
+  const [signals] = useState(contactSignals);
+  const currentContacts = useRef(new Set<string>());
+  const [announcement, setAnnouncement] = useState("");
+  const grouped = contacts(held);
+  // Show the pair and message outcomes together after the hold leaves the list.
   const [refused, setRefused] = useState<Array<{ message: HeldMessage; reason: string }>>([]);
   const shownRefused = refused.filter((r) => !held.some((m) => m.id === r.message.id));
   const rememberRefusal = (message: HeldMessage, reason: string) =>
@@ -152,9 +157,18 @@ export function App() {
     () =>
       watchQuery(
         changes,
-        () => Promise.all([api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.held().catch(() => [])]),
-        ([s, t, r, h, m]) => {
-          setHeld(m);
+        () => Promise.all([signals.snapshot(), api.sessions(), api.summary(startOfToday()), api.requests(), api.hooks(), api.held().catch(() => null)]),
+        ([arrivals, s, t, r, h, m]) => {
+          if (m) {
+            signals.acknowledge(arrivals);
+            setHeld(m);
+            currentContacts.current = new Set(contacts(m).keys());
+            for (const id of arrivals)
+              if (currentContacts.current.has(id))
+                void claimAnnouncement(id).then((won) => {
+                  if (won && currentContacts.current.has(id)) setAnnouncement("A pair needs your approval. Message " + id + ".");
+                });
+          }
           setSessions(s);
           setToday(t);
           setRequests(r);
@@ -163,7 +177,7 @@ export function App() {
         },
         () => setError("Cannot reach the engine. Is it running?"),
       ),
-    [changes],
+    [changes, signals],
   );
 
   useEffect(
@@ -192,14 +206,14 @@ export function App() {
         timer = undefined;
         changes.dispatchEvent(new Event("change"));
       }, 500);
-    });
+    }, signals.receive);
     const clock = window.setInterval(() => tick((n) => n + 1), 30_000);
     return () => {
       unsubscribe();
       clearTimeout(timer);
       clearInterval(clock);
     };
-  }, [changes]);
+  }, [changes, signals]);
 
   const listed = sessions.find((s) => s.key === selected);
   const lookupKey = listed ? null : selected;
@@ -275,8 +289,22 @@ export function App() {
       {" "}
       {held.length + shownRefused.length > 0 && (
         <div className="pad held-messages">
-          {held.map((m) => (
-            <HeldMessageCard key={m.id} message={m} onRefused={(reason) => rememberRefusal(m, reason)} />
+          {Array.from(grouped, ([id, messages]) => (
+            <details key={id} className="card">
+              <summary style={{ cursor: "pointer" }}>
+                {"agent" in messages[0].from && (
+                  <>
+                    {messages[0].from.agentName} · {messages[0].from.sessionId.slice(0, 8)} ↔ {messages[0].to.agentName} ·{" "}
+                    {messages[0].to.sessionId.slice(0, 8)} ·{" "}
+                  </>
+                )}
+                {messages[0].pairApproved ? "Pair approved · Send or decline" : "This pair needs your approval"} · {messages.length}{" "}
+                {messages.length === 1 ? "message" : "messages"}
+              </summary>
+              {messages.map((m) => (
+                <HeldMessageCard key={m.id} message={m} onRefused={(reason) => rememberRefusal(m, reason)} />
+              ))}
+            </details>
           ))}
           {shownRefused.map((r) => (
             <HeldMessageCard key={r.message.id} message={r.message} refused={r.reason} onDismiss={() => dismissRefusal(r.message.id)} />
@@ -357,6 +385,9 @@ export function App() {
         onOpenMessages={() => openView("messages")}
         messagesOpen={view === "messages"}
       />
+      <span role="status" className="sr-only">
+        {announcement}
+      </span>
       <SettingsDialog
         onOpenSession={(key) => {
           closeSettings();
@@ -382,6 +413,7 @@ export function App() {
           input={!listed && current ? [...sessions, current] : sessions}
           requests={requests}
           aliases={arrangement.prefs.sessions}
+          setArchived={(key, hidden) => arrangement.setSession(key, { hidden })}
           session={selected ?? undefined}
           openSession={(key) => {
             setInspectorTab("Plan");
@@ -415,8 +447,8 @@ export function App() {
               aliases={arrangement.prefs.sessions}
               onRefused={rememberRefusal}
               refusedNotices={shownRefused.map((r) => (
-                <div key={r.message.id} className="msg-feedback" role="alert">
-                  Allowed, but not sent. {r.reason}{" "}
+                <div key={r.message.id} className="msg-feedback" role="status">
+                  {r.reason}{" "}
                   <button type="button" className="msg-link" onClick={() => dismissRefusal(r.message.id)}>
                     Dismiss
                   </button>

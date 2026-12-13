@@ -26,6 +26,9 @@ export type Verdict = { kind: "allow" } | { kind: "deny"; reason: string; detail
 
 /** What a guard decides on: the request, the policy and the facts gathered for it. */
 export interface DispatchFacts {
+  /** Only Messenger supplies this internal purpose. A delayed message may rely
+   * on its original revision, never on a newly created selection. */
+  contact?: { purpose: "message"; workspace?: string | null; prior?: string | null; grant?: string; basis?: string };
   from: Principal;
   to: { agent: string; sessionId: string };
   text: unknown;
@@ -228,8 +231,24 @@ export const pairApproval: Guard = {
   kind: "configurable",
   check(f, deps) {
     if (!agentSender(f.from) || !f.policy.firstContactApproval) return allow;
-    if (deps.projects.pairApproved(sessionKey(f.from), sessionKey(f.to))) return allow;
-    return hold("These two sessions haven't messaged each other before: the user is asked first.");
+    const a = sessionKey(f.from),
+      b = sessionKey(f.to);
+    const manual = () => hold("This pair needs approval. The user is asked first.");
+    if (deps.projects.manualRevision(a, b)) return manual();
+    if (deps.projects.pairApproved(a, b)) {
+      if (f.contact) f.contact.basis = "explicit pair";
+      return allow;
+    }
+    const c = f.contact;
+    if (c?.purpose === "message" && f.policy.enabled !== true) return deny("Agent messaging is turned off in Settings.");
+    if (c?.purpose !== "message" || !c.workspace || !f.recipient?.ok || c.prior === null) return manual();
+    if (deps.journal.heldBetween(f.from, f.to) || deps.journal.heldBetween(f.to, f.from)) return manual();
+    if (f.recipient.session.agent !== f.to.agent || f.recipient.session.sessionId !== f.to.sessionId) return manual();
+    const grant = deps.projects.consents.match(c.workspace, f.recipient.session.workspace);
+    if (!grant || (c.prior !== undefined && grant !== c.prior)) return manual();
+    c.grant = grant;
+    c.basis = "project " + grant;
+    return allow;
   },
 };
 

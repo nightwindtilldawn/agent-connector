@@ -973,3 +973,42 @@ test("pull: Codex's turn is read past a long turn's output, and from what was ap
   appendFileSync(file, noise.repeat(400));
   assert.equal(codexTurnOpen(file), false);
 });
+test("contact: pull and native fallback require the same revision or a current explicit pair", async () => {
+  for (const native of [true, false])
+    for (const mode of ["same", "regrant", "explicit", "manual"]) {
+      const t = setup({ firstContactApproval: true }),
+        c = t.projects.consents;
+      const add = () => assert.ok(c.add(c.preview(P1)!.confirmation));
+      add();
+      const parent = await t.request();
+      t.alpha.state.turn.a1 = true;
+      const reply = await t.send(B2, null, "answer", { replyTo: parent });
+      assert.equal(reply.state, "retrievable");
+      if (mode !== "same") c.remove(c.list()[0].revision);
+      if (mode === "regrant") add();
+      if (mode === "explicit" || mode === "manual") t.projects.approvePair("alpha:a1", "beta:b2");
+      if (mode === "manual") t.projects.revokePair("beta:b2", "alpha:a1");
+      if (native) {
+        t.alpha.state.turn.a1 = false;
+        await t.messenger.followPulls();
+      } else await t.pull(A1, parent);
+      const ok = mode === "same" || mode === "explicit";
+      assert.equal(t.get(reply.id!).state, ok ? (native ? "queued" : "retrieved") : "denied", mode);
+      assert.equal(t.alpha.dispatched.length, native && ok ? 1 : 0);
+    }
+});
+test("contact: a missing replier cannot use a stored project grant and does not imply withdrawal", async () => {
+  const t = setup({ firstContactApproval: true }),
+    c = t.projects.consents;
+  assert.ok(c.add(c.preview(P1)!.confirmation));
+  const parent = await t.request();
+  t.alpha.state.turn.a1 = true;
+  const reply = await t.send(B2, null, "answer", { replyTo: parent });
+  assert.equal(reply.state, "retrievable");
+  t.beta.integration.sessions!.eligibility = () => ({ ok: false, reason: "ended" });
+  await t.pull(A1, parent);
+  const denied = t.get(reply.id!);
+  assert.equal(denied.state, "denied");
+  assert.match(denied.reason!, /could not be verified/);
+  assert.equal(c.list().length, 1);
+});

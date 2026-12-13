@@ -6,7 +6,7 @@
 // the Harness (or its session ended), and its card goes too. While this runs,
 // app.json says the engine is watching, so a Harness host without a window
 // still waits for the page.
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Decision, ParsedRequest } from "./agents/claude-requests.ts";
 import type { Requests } from "./requests.ts";
@@ -79,12 +79,14 @@ export function parseAsk(ask: Ask): ParsedRequest | undefined {
       }))
       .filter((q) => q.question);
     if (!questions.length || questions.length !== (ask.questions ?? []).length) return undefined;
+    const repeated = new Set(questions.map((q) => q.question)).size !== questions.length;
     return {
       kind: "question",
+      canSkip: false,
       sessionId: ask.sessionId,
       toolName: "Question",
       summary: cap(questions[0].question, 300),
-      questions,
+      questions: repeated ? questions.map((q, i) => ({ ...q, answerKey: String(i) })) : questions,
       input: { ids: ask.questions!.map((q) => q.id) },
       suggestions: [],
     };
@@ -105,7 +107,7 @@ export function deepseekResponse(req: ParsedRequest, d: Decision): object | unde
   if (req.kind === "question" && d.kind === "answer") {
     const ids: string[] = req.input.ids ?? [];
     const answers = req.questions.map((q, i) => {
-      const a = d.answers?.[q.question] ?? {};
+      const a = d.answers?.[q.answerKey ?? q.question] ?? {};
       const custom = a.custom?.trim();
       return { id: ids[i], selected: a.selected ?? [], ...(custom ? { custom } : {}) };
     });
@@ -164,21 +166,24 @@ export class DeepSeekAsks {
         continue;
       }
       const answerFile = join(this.dir, "asks", `${id}.answer`);
+      if (existsSync(answerFile)) continue;
       const card = this.requests.add(
         "deepseek",
         parsed,
-        (output) => {
+        () => {
           this.shown.delete(id);
-          if (output) {
-            try {
-              this.write(answerFile, (output as { value: unknown }).value);
-              console.log(`[requests] answered deepseek ${parsed.toolName} "${parsed.summary.slice(0, 60)}"`);
-            } catch (error) {
-              console.error("[requests] could not leave DeepSeek's answer:", error);
-            }
-          }
         },
         deepseekResponse,
+        (output) => {
+          try {
+            const current = JSON.parse(readFileSync(join(this.dir, "asks", id + ".json"), "utf8"));
+            if (JSON.stringify(current) !== JSON.stringify(ask) || existsSync(answerFile)) return "This request is no longer waiting.";
+            this.write(answerFile, (output as { value: unknown }).value);
+            this.skipped.add(id); // The plugin may consume the answer before it removes the ask.
+          } catch {
+            return "Could not submit the response to DeepSeek. Check whether the request is still open.";
+          }
+        },
       );
       this.shown.set(id, card);
       console.log(`[requests] waiting: deepseek ${parsed.toolName} "${parsed.summary.slice(0, 60)}" (session ${parsed.sessionId.slice(0, 16)})`);

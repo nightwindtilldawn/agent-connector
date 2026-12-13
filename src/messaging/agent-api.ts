@@ -379,6 +379,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       res,
       200,
       messenger.journal.held().map((m) => ({
+        ...messenger.heldInfo(m),
         id: m.id,
         from: m.from.kind === "agent-session" ? { agent: m.from.agent, agentName: nameOf(m.from.agent), sessionId: m.from.sessionId } : { kind: m.from.kind },
         to: { agent: m.to.agent, agentName: nameOf(m.to.agent), sessionId: m.to.sessionId },
@@ -393,9 +394,20 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
   }
   const decision = HELD_DECISION.exec(path);
   if (method === "POST" && decision) {
-    const result = decision[2] === "approve" ? await messenger.approve(decision[1]) : messenger.decline(decision[1]);
+    const key = (await deps.readBody(req))?.decisionKey;
+    const held = messenger.journal.get(decision[1]);
+    if (held && (held.state !== "held" || key !== messenger.heldInfo(held).decisionKey)) {
+      json(res, 409, { error: "This decision has changed. Refresh before deciding." });
+      return true;
+    }
+    const result = decision[2] === "approve" ? await messenger.approve(decision[1], Date.now(), key) : messenger.decline(decision[1]);
+    const pairApproved = held && messenger.heldInfo(held).pairApproved;
     if (result.unavailable) res.setHeader("Retry-After", String(Math.max(1, Math.ceil((result.retryAfterMs ?? 1000) / 1000))));
-    json(res, result.unavailable ? 503 : result.id ? 200 : 404, result);
+    json(res, result.unavailable ? 503 : result.id ? 200 : 404, {
+      ...result,
+      pairApproved,
+      ...(result.unavailable ? { error: (pairApproved ? "Pair approved. " : "") + result.reason } : {}),
+    });
     return true;
   }
 

@@ -12,10 +12,11 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { Billing } from "../billing.ts";
 import type { Db } from "../db.ts";
+import type { RequestView } from "../api-types.ts";
 import type { Requests } from "../requests.ts";
 import type { Decision, ParsedRequest } from "./claude-requests.ts";
 import { codexIsArchived, codexIsReviewer, userWords } from "./codex.ts";
-import { codexEnqueue, codexQueueBilling } from "./codex-send.ts";
+import { clientIdOf, logHasClientId, codexEnqueue, codexQueueBilling } from "./codex-send.ts";
 import { logOnce, recovered } from "../log-once.ts";
 
 const TOOL = "request_user_input_async";
@@ -30,6 +31,7 @@ const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : unde
 
 export interface CodexAsk {
   callId: string;
+  thread?: string;
   turnId?: string;
   at: number;
   questions: Array<{ title: string; options: string[] }>;
@@ -51,6 +53,7 @@ function askOf(v: any): CodexAsk | undefined {
   const p = v?.payload ?? {};
   if (v?.type !== "event_msg" || p.type !== "item_completed" || p.item?.type !== "AgentMessage") return undefined;
   const item = p.item;
+  if (item.delivery !== "async") return undefined;
   const callId = str(item.id);
   if (!callId || !Array.isArray(item.questions) || !item.questions.length) return undefined;
   const questions: CodexAsk["questions"] = [];
@@ -67,7 +70,7 @@ function askOf(v: any): CodexAsk | undefined {
     questions.push({ title, options });
   }
   const at = Date.parse(v.timestamp);
-  return { callId, turnId: str(p.turn_id), at: Number.isFinite(at) ? at : 0, questions };
+  return { callId, thread: str(p.thread_id), turnId: str(p.turn_id), at: Number.isFinite(at) ? at : 0, questions };
 }
 
 /** The questions still waiting at the end of a log's text: those after the person's last message. */
@@ -110,6 +113,7 @@ function tail(file: string): string {
 
 /** The card for a question set. */
 export function questionCard(sessionId: string, cwd: string | undefined, ask: CodexAsk): ParsedRequest {
+  const repeated = new Set(ask.questions.map((a) => a.title)).size !== ask.questions.length;
   return {
     kind: "question",
     sessionId,
@@ -117,7 +121,12 @@ export function questionCard(sessionId: string, cwd: string | undefined, ask: Co
     toolName: "Question",
     // The questions are in the card body; the head says who asks, as Claude Code's cards do.
     summary: "Codex has a question",
-    questions: ask.questions.map((q) => ({ question: q.title, options: q.options.map((label) => ({ label })), multiSelect: false })),
+    questions: ask.questions.map((q, i) => ({
+      ...(repeated ? { answerKey: questionKey(ask.callId, i) } : {}),
+      question: q.title,
+      options: q.options.map((label) => ({ label })),
+      multiSelect: false,
+    })),
     input: { callId: ask.callId },
     suggestions: [],
     turnId: ask.turnId,
@@ -135,11 +144,11 @@ export function codexQuestionResponse(req: ParsedRequest, d: Decision): { text: 
   if (d.kind !== "answer") return undefined;
   const replies: Array<{ questionItemId: string; question: string; answer: string }> = [];
   req.questions.forEach((q, i) => {
-    const a = d.answers?.[q.question];
+    const a = d.answers?.[q.answerKey ?? q.question];
     const words = [...(a?.selected ?? []).filter((s) => q.options.some((o) => o.label === s)), ...(a?.custom?.trim() ? [a.custom.trim()] : [])];
     if (words.length) replies.push({ questionItemId: questionKey(req.callId!, i), question: q.question, answer: words.join(", ") });
   });
-  if (!replies.length) return undefined;
+  if (!replies.length || replies.length !== req.questions.length) return undefined;
   return { text: `${OPEN}\n${JSON.stringify(replies)}\n${CLOSE}` };
 }
 
@@ -157,17 +166,23 @@ export function questionReplyText(text: string): string | undefined {
   }
 }
 
-type Send = (thread: string, text: string) => Promise<{ error: string } | object>;
+type Send = (
+  thread: string,
+  text: string,
+  options: NonNullable<Parameters<typeof codexEnqueue>[4]>,
+) => Promise<{ error: string; uncertain?: boolean } | { messageId?: string }>;
+type Receipt = RequestView & { delivery: NonNullable<RequestView["delivery"]> };
+type Row = { session_id: string; file: string; cwd: string | null };
+type Stored = { thread: string; call: string; request: string; submitted: number; updated: number; card: string };
 
-/** Shows Codex's open questions as cards and sends the answers back. */
+/** One owner decision, one native client id. Recovery only observes the queue, never dispatches it. */
 export class CodexQuestions {
-  /** Each log's last reading, by size and time. */
   private read = new Map<string, { stamp: string; asks: CodexAsk[] }>();
-  /** sessionId:callId → card id, for questions shown now. */
   private shown = new Map<string, string>();
-  /** Questions answered here, until the log shows the answer (or a later message). */
-  private sent = new Set<string>();
-
+  private skipped = new Set<string>();
+  private sending = new Set<string>();
+  private visible = new Map<string, string>();
+  private observed = new Map<string, { stamp: string; at: number }>();
   private db: Db;
   private requests: Requests;
   private send: Send;
@@ -175,11 +190,10 @@ export class CodexQuestions {
   private readonly verify?: (thread: string) => { source: "subscription"; paidFallback: false } | undefined;
   private readLog: (file: string) => CodexAsk[];
 
-  /** `send` and `readLog` are Codex's queue and the log's tail; tests pass their own. */
   constructor(db: Db, requests: Requests, queue?: { send: Send; verify?: CodexQuestions["verify"] }, readLog = (file: string) => openQuestions(tail(file))) {
     this.db = db;
     this.requests = requests;
-    this.send = queue?.send ?? codexEnqueue;
+    this.send = queue?.send ?? ((thread, text, options) => codexEnqueue(thread, text, undefined, undefined, options));
     this.verify = queue?.verify;
     this.billing = new Billing(db);
     this.readLog = readLog;
@@ -188,76 +202,175 @@ export class CodexQuestions {
   tick(now = Date.now()) {
     const rows = this.db
       .prepare("SELECT session_id, file, cwd FROM sessions WHERE agent = 'codex' AND file IS NOT NULL AND updated_at > ?")
-      .all(now - MAX_AGE) as Array<{ session_id: string; file: string; cwd: string | null }>;
-    const open = new Map<string, { row: (typeof rows)[number]; ask: CodexAsk }>();
+      .all(now - MAX_AGE) as Row[];
+    const open = new Map<string, { row: Row; ask: CodexAsk }>();
+    const files = new Map<string, string>();
     for (const row of rows) {
-      // An archived thread is out of the person's list; a reviewer thread isn't a conversation.
       if (codexIsArchived(row.file) || codexIsReviewer(row.file)) continue;
+      files.set(row.session_id, row.file);
       for (const ask of this.asks(row.file)) {
-        if (now - ask.at > MAX_AGE) continue;
+        if (now - ask.at > MAX_AGE || ask.thread !== row.session_id) continue;
         open.set(`${row.session_id}:${ask.callId}`, { row, ask });
       }
     }
+    const receipts = this.reconcile(now, files, open);
     const blocked = !this.verify && !this.billing.providerReady("codex", codexQueueBilling);
     for (const [key, { row, ask }] of open) {
+      const previous = receipts.get(key);
+      if (this.skipped.has(key) || (previous && previous.delivery.state !== "failed")) {
+        const obsolete = this.shown.get(key);
+        if (obsolete) this.requests.settle(obsolete);
+        continue;
+      }
       const shown = this.shown.get(key);
       if (shown) {
         const request = this.requests.get(shown);
-        if (!request || !!request.answerBlocked === blocked) continue;
+        if (request && !!request.answerBlocked === blocked) continue;
         this.requests.withdraw(shown);
       }
-      if (this.sent.has(key)) continue;
       const parsed = questionCard(row.session_id, row.cwd ?? undefined, ask);
+      if (previous) parsed.delivery = { ...previous.delivery, retryable: true };
       if (blocked) parsed.answerBlocked = "Sending an answer would queue a new turn with unverified billing. You can still dismiss this card.";
+      let receipt: Receipt;
       const card = this.requests.add(
         "codex",
         parsed,
-        (output) => this.answered(key, row.session_id, parsed, output),
-        codexQuestionResponse,
         (output) => {
-          if ("skip" in output) return;
+          this.shown.delete(key);
+          if (!output) return;
+          if ("skip" in output) {
+            this.skipped.add(key);
+            if (previous) this.db.prepare("DELETE FROM codex_question_receipts WHERE request=?").run(previous.id);
+            return;
+          }
+          this.show(receipt);
+          this.dispatch(card, row, ask, (output as { text: string }).text);
+        },
+        codexQuestionResponse,
+        (output, decision) => {
+          if ("skip" in output || decision.kind !== "answer") return;
+          if (!this.current(row, ask)) return "This question is no longer current. No answer was queued.";
           try {
-            return this.verify
+            const refusal = this.verify
               ? this.billing.refuse("codex", "question", this.verify(row.session_id))
               : this.billing.admitQueue("codex", "question", codexQueueBilling);
+            if (refusal) return refusal;
           } catch {
             return "Billing could not be checked. No answer was queued.";
           }
+          // Reserve before crossing the async boundary, including before a possible engine restart.
+          const at = Date.now();
+          receipt = { ...this.requests.list().find((r) => r.id === card)!, delivery: { state: "submitting", answers: decision.answers } };
+          const changed = this.db
+            .prepare(`INSERT INTO codex_question_receipts(thread,call,request,submitted,updated,card)
+            VALUES (?,?,?,?,?,?) ON CONFLICT(thread,call) DO UPDATE SET request=excluded.request,submitted=excluded.submitted,
+            updated=excluded.updated,card=excluded.card WHERE request=?`)
+            .run(row.session_id, ask.callId, card, at, at, JSON.stringify(receipt), previous?.id ?? null).changes;
+          if (!changed) return "This question has already been submitted.";
         },
       );
       this.shown.set(key, card);
-      console.log(`[requests] waiting: codex question "${ask.questions[0].title.slice(0, 60)}" (session ${row.session_id.slice(0, 16)})`);
     }
-    // No longer open: answered in Codex, or the person wrote something else.
     for (const [key, card] of this.shown) {
       if (open.has(key)) continue;
       this.shown.delete(key);
-      if (this.requests.get(card)) {
-        console.log(`[requests] answered in Codex (or moved on): question ${key.slice(0, 16)}`);
-        this.requests.settle(card);
-      }
+      this.requests.settle(card);
     }
-    for (const key of this.sent) if (!open.has(key)) this.sent.delete(key);
+    for (const key of this.skipped) if (!open.has(key)) this.skipped.delete(key);
   }
 
-  private answered(key: string, thread: string, parsed: ParsedRequest, output: object | undefined) {
-    this.shown.delete(key);
-    if (!output) return; // settled elsewhere
-    this.sent.add(key);
-    if ("skip" in output) return; // dismissed here; Codex keeps it until the person writes again
-    this.send(thread, (output as { text: string }).text).then(
-      (result) => {
-        if ("error" in result) {
-          // Not delivered: show the question again on the next round.
-          console.error(`[requests] could not send the answer to Codex: ${(result as { error: string }).error}`);
-          this.sent.delete(key);
-        } else console.log(`[requests] answered codex question "${parsed.questions[0].question.slice(0, 60)}"`);
-      },
-      (error) => {
-        console.error("[requests] could not send the answer to Codex:", error);
-        this.sent.delete(key);
-      },
-    );
+  /** Re-read without the poll cache, at decision time and again just before queue/add. */
+  private current(row: Row, ask: CodexAsk) {
+    const file = this.db
+      .prepare("SELECT file FROM sessions WHERE key=? AND agent='codex' AND session_id=?")
+      .get("codex:" + row.session_id, row.session_id)?.file;
+    if (file !== row.file || codexIsArchived(file) || codexIsReviewer(file) || Date.now() - ask.at > MAX_AGE) return false;
+    try {
+      return this.readLog(file).some((a) => JSON.stringify(a) === JSON.stringify(ask));
+    } catch {
+      return false;
+    }
+  }
+
+  private show(card: Receipt) {
+    const state = card.delivery.state;
+    if (this.visible.get(card.id) === state) return;
+    this.visible.set(card.id, state);
+    this.requests.receipt(card.id, card);
+  }
+
+  private update(card: Receipt, state: Receipt["delivery"]["state"], now: number, reason?: string) {
+    const next = { ...card, delivery: { state, answers: card.delivery.answers, reason } };
+    this.db.prepare("UPDATE codex_question_receipts SET card=?, updated=? WHERE request=?").run(JSON.stringify(next), now, card.id);
+    return next;
+  }
+
+  private dispatch(id: string, row: Row, ask: CodexAsk, text: string) {
+    const messageId = clientIdOf(id);
+    this.sending.add(id);
+    const run = async () => {
+      try {
+        return await this.send(row.session_id, text, {
+          messageId,
+          mayWake: true,
+          beforeQueue: () => {
+            if (!this.current(row, ask)) return "This question was closed before submission.";
+            if (!this.verify && !this.billing.providerReady("codex", codexQueueBilling)) return "Billing changed before submission.";
+          },
+        });
+      } catch {
+        return { error: "Queue acceptance could not be verified.", uncertain: true };
+      }
+    };
+    void run()
+      .then((result) => {
+        this.sending.delete(id);
+        const stored = this.db.prepare("SELECT card FROM codex_question_receipts WHERE request=?").get(id);
+        if (!stored) return;
+        const card = JSON.parse(String(stored.card)) as Receipt;
+        if (card.delivery.state === "delivered") return;
+        if ("error" in result) this.update(card, result.uncertain ? "uncertain" : "failed", Date.now(), result.error);
+        else this.update(card, result.messageId === messageId ? "queued" : "uncertain", Date.now());
+        this.tick();
+      })
+      .catch((error) => console.error("[requests] Could not update the question receipt", error));
+  }
+
+  private reconcile(now: number, files: Map<string, string>, open: ReadonlyMap<string, unknown>) {
+    const out = new Map<string, Receipt>();
+    const visible = new Set<string>();
+    for (const row of this.db.prepare("SELECT * FROM codex_question_receipts").all() as Stored[]) {
+      const file = files.get(row.thread);
+      let card = JSON.parse(row.card) as Receipt;
+      const state = card.delivery.state;
+      if (now - row.submitted > MAX_AGE || (state === "delivered" && now - row.updated > 30_000)) {
+        this.db.prepare("DELETE FROM codex_question_receipts WHERE request=?").run(row.request);
+        continue;
+      }
+      if (state !== "delivered" && state !== "failed") {
+        const stamp = file && this.read.get(file)?.stamp;
+        const last = this.observed.get(card.id);
+        const check = stamp && (last?.stamp !== stamp || now - last.at >= 15_000);
+        if (file && check && logHasClientId(file, clientIdOf(card.id), undefined, row.thread)) {
+          card = this.update(card, "delivered", now);
+        } else if ((state === "submitting" && !this.sending.has(card.id)) || (state === "queued" && now - row.submitted > 5 * 60_000)) {
+          card = this.update(card, "uncertain", now);
+        }
+        if (check) this.observed.set(card.id, { stamp, at: now });
+      }
+      out.set(row.thread + ":" + row.call, card);
+      if (card.delivery.state !== "failed" || !open.has(row.thread + ":" + row.call)) {
+        this.show(card);
+        visible.add(card.id);
+      }
+    }
+    for (const id of this.visible.keys())
+      if (!visible.has(id)) {
+        this.requests.receipt(id);
+        this.visible.delete(id);
+        this.observed.delete(id);
+      }
+    return out;
   }
 
   private asks(file: string): CodexAsk[] {

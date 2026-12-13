@@ -4,7 +4,7 @@
 // saved explicitly, a page at a time, through the same policy route as before;
 // everything else goes through the existing messaging routes unchanged.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MessagingPolicy } from "../../src/messaging/workbench-types.ts";
+import type { MessagingPolicy, ContactPreview, ProjectConsent } from "../../src/messaging/workbench-types.ts";
 import { api, messaging, type Session } from "./api.ts";
 import { AccessPage, type Act, type PermissionData, PairsPage, ProjectsPage } from "./MessagingPermissions.tsx";
 import type { Subpage } from "./Settings.tsx";
@@ -69,16 +69,17 @@ const TITLES: Record<Exclude<Page, "overview">, string> = {
 };
 
 const read = async () => {
-  const [controls, projects, pairs, access, cleanup, sessions] = await Promise.all([
+  const [controls, projects, pairs, access, cleanup, contact, sessions] = await Promise.all([
     messaging.get<Controls>("policy"),
     messaging.get<Pick<PermissionData, "registered" | "directions">>("projects"),
     messaging.get<Pick<PermissionData, "pairs">>("pairs"),
     messaging.get<Pick<PermissionData, "revocations">>("access"),
     messaging.get<{ pending: number }>("cleanup"),
+    messaging.get<{ manual: PermissionData["manual"]; selections: ProjectConsent[] }>("contact"),
     // The workbench's own session list, to name the sessions a record holds; without it, records still show.
     api.sessions().catch(() => [] as Session[]),
   ]);
-  return { ...controls, ...projects, ...pairs, ...access, ...cleanup, sessions };
+  return { ...controls, ...projects, ...pairs, ...access, ...cleanup, ...contact, sessions };
 };
 type Data = Awaited<ReturnType<typeof read>>;
 
@@ -286,7 +287,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
         <SettingRow
           id="ms-first-contact"
           label="Require first-contact approval"
-          help="The first message between two sessions waits for you to allow it. Allowed pairs are listed under Session pairs."
+          help="Ask about each new pair unless you allow contact within a project. Manage individual exceptions under Session pairs."
         >
           <Switch
             checked={p.firstContactApproval}
@@ -299,6 +300,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
           />
         </SettingRow>
       </div>
+      <ContactSettings key={String(p.firstContactApproval)} enabled={p.firstContactApproval} selections={data.selections} act={act} busy={busy} />
       <Group id="ms-permissions" title="Permissions" help="Who may message whom. Checked again before every message.">
         <NavRow
           id="ms-open-projects"
@@ -519,5 +521,99 @@ function PolicyForm({
         </div>
       )}
     </form>
+  );
+}
+
+function ContactSettings({ enabled, selections, busy, act }: { enabled: boolean; selections: ProjectConsent[]; busy: boolean; act: Act }) {
+  const [path, setPath] = useState("");
+  const [preview, setPreview] = useState<ContactPreview | null>(null);
+  const [error, setError] = useState("");
+  const [checking, setChecking] = useState(false);
+  return (
+    <Group
+      id="ms-consent"
+      title="Allow first contact within selected projects"
+      help={
+        enabled
+          ? "Only ordinary messages qualify. Existing access, billing and exchange limits still apply."
+          : "Project consent and Ask again are inactive until you require first-contact approval. You can still remove a selection."
+      }
+    >
+      <ul className="ms-list">
+        {selections.map((p) => (
+          <li key={p.revision} className="ms-item ms-item-row">
+            <span style={{ overflowWrap: "anywhere" }}>
+              {p.kind === "git" ? "Git" : "Registered folder"} · {p.root}
+            </span>
+            <Confirm
+              label="Remove"
+              question="End project consent? Explicit pair approvals remain."
+              disabled={busy}
+              onConfirm={() => act("contact", { action: "remove", revision: p.revision }, "Project consent removed.")}
+            />
+          </li>
+        ))}
+      </ul>
+      {!preview ? (
+        <form
+          className="ms-add"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setChecking(true);
+            setError("");
+            try {
+              setPreview(await messaging.post<ContactPreview>("contact", { action: "preview", path }));
+            } catch (e) {
+              setError((e as Error).message);
+            } finally {
+              setChecking(false);
+            }
+          }}
+        >
+          <label htmlFor="ms-contact-path">Git or registered folder path</label>
+          <input id="ms-contact-path" className="ms-input" value={path} disabled={!enabled || busy || checking} onChange={(e) => setPath(e.target.value)} />
+          {error && <p role="alert">{error}</p>}
+          <div className="ms-actions">
+            <button className="ms-button" type="submit" disabled={!enabled || busy || checking || !path.trim()}>
+              Review project
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="ms-panel" style={{ overflowWrap: "anywhere" }}>
+          <p>
+            Allow eligible sessions in{" "}
+            <strong>
+              {preview.kind === "git" ? "Git" : "Registered folder"} · {preview.root}
+            </strong>{" "}
+            to message one another without asking about each new pair? This includes future top-level sessions, even ones started by an agent. You won’t get a
+            first-contact alert when they join.
+          </p>
+          <p>
+            New linked worktrees can join automatically. Removing a nested registration or Git boundary can bring sessions under this project. Messages may
+            start turns and incur charges under existing billing rules. This grants no task, tool or execution permissions.
+          </p>
+          <p>
+            Replacing the project root or shared Git metadata requires new consent. Temporary identity check failures suspend automatic consent until
+            verification succeeds. {preview.kind === "folder" && "Unregistering this folder ends consent. Registering it again requires new confirmation."}
+          </p>
+          <div className="ms-actions">
+            <button className="ms-button" disabled={busy} onClick={() => setPreview(null)}>
+              Cancel
+            </button>
+            <button
+              className="ms-button primary"
+              disabled={busy || !enabled}
+              onClick={async () => {
+                if (await act("contact", { action: "add", confirmed: true, confirmation: preview.confirmation }, "Project consent added.")) setPath("");
+                setPreview(null);
+              }}
+            >
+              Allow first contact
+            </button>
+          </div>
+        </div>
+      )}
+    </Group>
   );
 }

@@ -28,6 +28,9 @@
 // parent never reaches into a nested project through its own.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { randomUUID } from "node:crypto";
+import { AuditLog } from "./audit.ts";
+import { ProjectConsents, contactWrite } from "./project-consent.ts";
 import type { Db } from "../db.ts";
 
 export interface ProjectRef {
@@ -43,6 +46,7 @@ export interface Placement {
 }
 
 export interface FsDeps {
+  directoryId?: (path: string) => string | null;
   realpath?: (p: string) => string;
   isDir?: (p: string) => boolean | null;
   read?: (p: string) => string | null;
@@ -55,6 +59,14 @@ const defaultIsDir = (p: string) => {
     return st ? st.isDirectory() : null;
   } catch {
     return null;
+  }
+};
+const strictRead = (p: string) => {
+  try {
+    return readFileSync(p, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT" && basename(p) === "commondir") return null;
+    throw e;
   }
 };
 const defaultRead = (p: string) => {
@@ -95,7 +107,7 @@ export function within(child: string, root: string): boolean {
 const depth = (p: string) => p.split(/[\\/]+/).filter(Boolean).length;
 
 /** The git boundary of a canonical folder: its working tree's root and its project's root; null outside git. */
-export function gitBoundary(folder: string, deps: FsDeps = {}): { worktree: string; project: string } | null {
+export function gitBoundary(folder: string, deps: FsDeps = {}, strict = false): { worktree: string; project: string } | null {
   const realpath = deps.realpath ?? defaultRealpath;
   const isDir = deps.isDir ?? defaultIsDir;
   const read = deps.read ?? defaultRead;
@@ -114,6 +126,7 @@ export function gitBoundary(folder: string, deps: FsDeps = {}): { worktree: stri
         // A bare main repository is its common dir itself; otherwise the folder holding .git.
         if (commonDir) return { worktree: dir, project: basename(commonDir).toLowerCase() === ".git" ? dirname(commonDir) : commonDir };
       }
+      if (strict) throw Error("Git boundary unavailable");
       // An unreadable or broken .git file names no repository: keep looking above it.
     }
     if (dirname(dir) === dir) return null;
@@ -124,6 +137,7 @@ const RESOLVE_CACHE_MS = 10_000;
 const RESOLVE_CACHE_MAX = 500;
 
 export class Projects {
+  readonly consents: ProjectConsents;
   private readonly db: Db;
   private readonly deps: FsDeps;
   private readonly cache = new Map<string, { at: number; placement: Placement | null }>();
@@ -131,6 +145,7 @@ export class Projects {
   constructor(db: Db, deps: FsDeps = {}) {
     this.db = db;
     this.deps = deps;
+    this.consents = new ProjectConsents(db, this, deps.directoryId);
   }
 
   private canonical(p: unknown) {
@@ -153,7 +168,12 @@ export class Projects {
   unregister(folder: string): boolean {
     const roots = [...new Set([folder, this.canonical(folder)].filter((r): r is string => !!r))];
     let removed = false;
-    for (const root of roots) removed = Number(this.db.prepare("DELETE FROM agent_project_folders WHERE root = ?").run(root).changes) > 0 || removed;
+    contactWrite(this.db, () => {
+      for (const root of roots) {
+        this.consents.unregister(root);
+        removed = Number(this.db.prepare("DELETE FROM agent_project_folders WHERE root = ?").run(root).changes) > 0 || removed;
+      }
+    });
     this.cache.clear();
     return removed;
   }
@@ -183,16 +203,58 @@ export class Projects {
     return placement;
   }
 
-  placeUncached(folder: string): Placement | null {
+  // Consent must never fall through an unreadable nested boundary to an enclosing grant.
+  contactProject(folder: string): ProjectRef | null {
+    return this.contactPlacement(folder)?.project ?? null;
+  }
+
+  contactPlacement(folder: string): Placement | null {
+    try {
+      return this.placeUncached(folder, true);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Common metadata for an ordinary repository or a submodule with a gitdir file. */
+  commonDirectory(root: string): string | null {
+    try {
+      const dot = join(root, ".git");
+      if (this.isDir(dot) === true) return this.canonical(dot);
+      const pointer = (this.deps.read ?? defaultRead)(dot)?.match(/^gitdir:\s*(.+?)\s*$/m);
+      if (!pointer) return null;
+      const dir = this.canonical(resolve(root, pointer[1]));
+      if (!dir) return null;
+      const common = (this.deps.read ?? strictRead)(join(dir, "commondir"));
+      return common === null ? dir : this.canonical(resolve(dir, common.trim()));
+    } catch {
+      return null;
+    }
+  }
+
+  placeUncached(folder: string, strict = false): Placement | null {
     const workspace = this.canonical(folder);
     if (!workspace) return null;
     // The deepest registered folder containing it. A registration is canonicalized again when matched: one that no
     // longer resolves to itself (deleted, offline, replaced by a link) matches nothing.
     let registered: string | null = null;
     for (const { root } of this.registered()) {
-      if (within(workspace, root) && (!registered || depth(root) > depth(registered)) && this.canonical(root) === root) registered = root;
+      if (within(workspace, root) && (!registered || depth(root) > depth(registered))) {
+        if (this.canonical(root) === root) registered = root;
+        else if (strict) return null;
+      }
     }
-    const git = gitBoundary(workspace, this.deps);
+    const git = gitBoundary(
+      workspace,
+      strict
+        ? {
+            ...this.deps,
+            isDir: this.deps.isDir ?? ((p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() ?? null),
+            read: this.deps.read ?? strictRead,
+          }
+        : this.deps,
+      strict,
+    );
     if (git && (!registered || depth(git.worktree) > depth(registered))) return { workspace, project: { id: git.project, kind: "git" } };
     return { workspace, project: registered ? { id: registered, kind: "folder" } : null };
   }
@@ -251,13 +313,34 @@ export class Projects {
   approvePair(a: string, b: string, now = Date.now()): boolean {
     const pair = orderedPair(a, b);
     if (!pair) return false;
-    this.db.prepare("INSERT OR IGNORE INTO agent_pair_approvals (session_a, session_b, created_at) VALUES (?, ?, ?)").run(...pair, now);
-    return true;
+    return contactWrite(this.db, () => {
+      this.db.prepare("DELETE FROM agent_pair_manual WHERE session_a=? AND session_b=?").run(...pair);
+      this.db.prepare("INSERT OR IGNORE INTO agent_pair_approvals (session_a, session_b, created_at) VALUES (?, ?, ?)").run(...pair, now);
+      new AuditLog(this.db).record({ kind: "user" }, "approve-pair", pair.join(" "), "approved", null, now);
+      return true;
+    });
   }
 
-  revokePair(a: string, b: string): boolean {
+  revokePair(a: string, b: string, now = Date.now()): boolean {
     const pair = orderedPair(a, b);
-    return !!pair && Number(this.db.prepare("DELETE FROM agent_pair_approvals WHERE session_a = ? AND session_b = ?").run(...pair).changes) > 0;
+    if (!pair) return false;
+    return contactWrite(this.db, () => {
+      this.db.prepare("DELETE FROM agent_pair_approvals WHERE session_a=? AND session_b=?").run(...pair);
+      this.db.prepare("INSERT OR REPLACE INTO agent_pair_manual(session_a,session_b,created_at,revision) VALUES (?,?,?,?)").run(...pair, now, randomUUID());
+      new AuditLog(this.db).record({ kind: "user" }, "ask-again", pair.join(" "), "manual", null, now);
+      return true;
+    });
+  }
+
+  manualRevision(a: string, b: string): string | null {
+    const pair = orderedPair(a, b);
+    return pair
+      ? ((this.db.prepare("SELECT revision FROM agent_pair_manual WHERE session_a=? AND session_b=?").get(...pair)?.revision as string) ?? null)
+      : null;
+  }
+
+  manualPairs() {
+    return this.db.prepare("SELECT session_a AS a,session_b AS b,created_at AS createdAt FROM agent_pair_manual ORDER BY created_at").all();
   }
 
   pairApproved(a: string, b: string): boolean {

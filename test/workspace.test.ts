@@ -50,6 +50,75 @@ test("only a fresh integration signal animates a listed, unpaused session", () =
   assert.equal(v.liveLabel("other:recent"), "Unknown");
   assert.equal(v.liveLabel("other:missing"), "Unknown");
 });
+test("archiving keeps native branches together, preserves separate child choices and does not change assignments or reviews", () => {
+  const sessions = [
+    session("other:h", { executionUntil: 200 }),
+    session("other:sub", { parentKey: "other:h", executionUntil: 200 }),
+    session("other:r"),
+    session("other:loose"),
+    session("other:general", { project: "/app" }),
+  ];
+  const b = board(proposed([review()]));
+  const view = (...hidden: string[]) => workspace(b, sessions, [], layout, Object.fromEntries(hidden.map((k) => [k, { hidden: true }])), [], 100);
+  const v = view(...sessions.map((s) => s.key));
+  assert.deepEqual(
+    v.archived.map((s) => s.key),
+    ["other:h", "other:r", "other:loose", "other:general"],
+  );
+  assert.equal(v.archiveOwner.get("other:sub"), "other:h");
+  assert.equal(v.tree.parentOf.get("other:sub"), "other:h");
+  assert.deepEqual(v.activeSessions, []);
+  assert.deepEqual(v.members(v.tasks[0].stream), []);
+  assert.deepEqual(v.unassigned, []);
+  assert.deepEqual(v.general("/app"), []);
+  assert.equal(v.running("other:h"), true);
+  assert.equal(v.currentTask("other:h")?.id, "a");
+  assert.equal(v.reviewFor("other:r")?.id, "r");
+  const childOnly = view("other:sub");
+  assert.deepEqual(
+    childOnly.archived.map((s) => s.key),
+    ["other:sub"],
+  );
+  assert.deepEqual(
+    childOnly.activeSessions.map((s) => s.key),
+    ["other:h"],
+  );
+  const restored = view();
+  assert.deepEqual(restored.archived, []);
+  assert.deepEqual(
+    restored.members(restored.tasks[0].stream).map((s) => s.key),
+    ["other:h"],
+  );
+  assert.deepEqual(
+    restored.general("/app").map((s) => s.key),
+    ["other:general"],
+  );
+  assert.deepEqual(
+    restored.unassigned.map((s) => s.key),
+    ["other:loose"],
+  );
+});
+
+test("archiving only the middle of a native branch keeps its descendants together", () => {
+  const sessions = [
+    session("other:root", { executionUntil: 200 }),
+    session("other:middle", { parentKey: "other:root" }),
+    session("other:leaf", { parentKey: "other:middle", executionUntil: 200 }),
+  ];
+  const v = workspace(board(), sessions, [], layout, { "other:middle": { hidden: true } }, [], 100);
+  assert.deepEqual(
+    v.archived.map((s) => s.key),
+    ["other:middle"],
+  );
+  assert.equal(v.archiveOwner.get("other:root"), undefined);
+  assert.equal(v.archiveOwner.get("other:leaf"), "other:middle");
+  assert.deepEqual(
+    v.activeSessions.map((s) => s.key),
+    ["other:root"],
+  );
+  assert.equal(v.running("other:leaf"), true);
+});
+
 test("native parents and display links stay distinct from claims, reviewers, names and folders", () => {
   const t = proposed([review()]);
   const rows = [session("other:h"), session("other:r"), session("other:loose"), session("other:sub", { parentKey: "other:h" })];

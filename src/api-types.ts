@@ -158,6 +158,8 @@ export interface SessionView {
 export type RequestKind = "permission" | "question" | "plan";
 
 export interface Question {
+  /** Distinguishes repeated titles when the native provider identifies questions by position. */
+  answerKey?: string;
   question: string;
   header?: string;
   options: Array<{ label: string; description?: string }>;
@@ -166,6 +168,9 @@ export interface Question {
 
 /** A message between agents held for the user's first-contact approval (GET /api/v1/messages/held). */
 export interface HeldMessageView {
+  contactInterval?: string;
+  pairApproved?: boolean;
+  decisionKey?: string;
   id: string;
   from: { agent: string; agentName: string; sessionId: string } | { kind: string };
   to: { agent: string; agentName: string; sessionId: string };
@@ -188,6 +193,15 @@ export interface RequestView {
   detail?: string;
   questions: Question[];
   answerBlocked?: string;
+  /** A provider can require an answer and have no native skip action. */
+  canSkip?: boolean;
+  /** A submitted question stays visible while the native queue owns delivery. Only a definite failure permits a new decision. */
+  delivery?: {
+    state: "submitting" | "queued" | "delivered" | "uncertain" | "failed";
+    retryable?: boolean;
+    answers: Extract<Decision, { kind: "answer" }>["answers"];
+    reason?: string;
+  };
   plan?: string;
   /** The rule "Always allow" would add, as Claude Code writes it, e.g. Bash(npm test:*). */
   alwaysRule?: string;

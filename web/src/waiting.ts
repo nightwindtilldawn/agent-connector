@@ -61,6 +61,7 @@ export function waitingList(sessions: Session[], requests: PendingRequest[]): Wa
   const byKey = new Map<string, Waiting>();
   const seen = new Set<string>();
   for (const r of requests) {
+    if (r.delivery && !r.delivery.retryable) continue;
     if (seen.has(r.id)) continue; // the same request reported twice counts once
     seen.add(r.id);
     const key = `${r.agent}:${r.sessionId}`;

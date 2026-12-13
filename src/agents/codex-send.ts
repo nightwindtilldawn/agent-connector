@@ -62,13 +62,14 @@ export async function codexEnqueue(
    * delivery can be confirmed from Codex's own log). `mayWake: false`: don't ask the Codex app to wake a thread
    * no app has open (agent senders never wake sessions).
    */
-  opts: { messageId?: string; mayWake?: boolean } = {},
-): Promise<{ messageId: string; woke: boolean } | { error: string }> {
+  opts: { messageId?: string; mayWake?: boolean; beforeQueue?: () => string | undefined } = {},
+): Promise<{ messageId: string; woke: boolean } | { error: string; uncertain?: boolean }> {
   if (!UUID.test(thread)) return { error: "Not a Codex thread." };
   const discovered = command ? null : codexExecutable();
   const exe = command ?? (discovered ? [discovered] : null);
   if (!exe) return { error: "Codex isn't installed where Agent Connector can find it." };
   const messageId = opts.messageId ?? `agent-connector:${randomUUID()}`;
+  let submitted = false;
   const server = startJsonProcess(exe, ["app-server"], { env: { CODEX_HOME: config.codexHome } });
   try {
     const deadline = Date.now() + 20_000;
@@ -78,20 +79,34 @@ export async function codexEnqueue(
       method: "initialize",
       params: { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" }, capabilities: { experimentalApi: true } },
     });
-    if (!(await server.next((m) => m?.id === 1, deadline))) return { error: "Codex didn't answer." };
+    const init = await server.next((m) => m?.id === 1, deadline);
+    if (!init || init.error) return { error: "Codex could not initialize its queue." };
     server.send({ method: "initialized" });
+    const refusal = opts.beforeQueue?.();
+    if (refusal) return { error: refusal };
+    submitted = true;
     server.send({
       id: 2,
       method: "thread/queue/add",
       params: { threadId: thread, clientUserMessageId: messageId, input: [{ type: "text", text, text_elements: [] }] },
     });
     const reply = await server.next((m) => m?.id === 2, deadline);
-    if (!reply) return { error: "Codex didn't answer." };
+    if (!reply) return { error: "Codex didn't answer.", uncertain: true };
     if (reply.error) return { error: `Codex refused it: ${reply.error.message ?? JSON.stringify(reply.error)}` };
-    if (!reply.result?.queuedSubmission || typeof reply.result.queuedSubmission !== "object")
-      return { error: "Codex's answer was unclear; check the thread in Codex." };
+    const queued = reply.result?.queuedSubmission;
+    if (
+      !queued ||
+      typeof queued !== "object" ||
+      Array.isArray(queued) ||
+      typeof queued.id !== "string" ||
+      !queued.id.trim() ||
+      (queued.threadId != null && queued.threadId !== thread) ||
+      (queued.clientUserMessageId != null && queued.clientUserMessageId !== messageId) ||
+      (opts.beforeQueue && queued.clientUserMessageId !== messageId)
+    )
+      return { error: "Codex's answer was unclear; check the thread in Codex.", uncertain: true };
   } catch (error) {
-    return { error: `Codex couldn't be reached: ${(error as Error).message}` };
+    return { error: `Codex couldn't be reached: ${(error as Error).message}`, ...(submitted ? { uncertain: true } : {}) };
   } finally {
     server.close();
   }
@@ -100,6 +115,36 @@ export async function codexEnqueue(
   if (woke) wake(`codex://threads/wake/${thread}`);
   return { messageId, woke };
 }
+
+/** Whether the thread's log records `clientId` (Codex writes it as "client_id"). Reads the last `window` bytes. */
+export function logHasClientId(file: string, clientId: string, window = 8 * 1024 * 1024, thread?: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, "r");
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, window);
+    const buf = Buffer.alloc(length);
+    readSync(fd, buf, 0, length, size - length);
+    if (!thread) return buf.includes(`"client_id":"${clientId}"`);
+    // Owner answers require the completed user item in this thread. A copied string in a tool result is not a receipt.
+    if (!buf.includes(clientId)) return false;
+    for (const line of buf.toString("utf8").split("\n")) {
+      if (!line.includes(clientId)) continue;
+      try {
+        const { type, payload: p } = JSON.parse(line);
+        if (type === "event_msg" && p?.type === "item_completed" && p.thread_id === thread && p.item?.type === "UserMessage" && p.item.client_id === clientId)
+          return true;
+      } catch {} // partial line
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+export const clientIdOf = (messageId: string) => `agent-connector:${messageId}`;
 
 /** Words sent to Codex threads, and where they stand. */
 export class CodexOutbox {
