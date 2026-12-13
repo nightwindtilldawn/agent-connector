@@ -62,7 +62,7 @@ It uses the subscription sign-in on both harnesses. The accepted run took about 
 
 A second script, [`acceptance-check-m4-m5.mjs`](acceptance-check-m4-m5.mjs), with the setup and session helpers of the first: a private engine from a clean checkout on its own ports, data folder and ledger; five real Claude Code sessions and one Codex thread on their subscription profiles, each with its own relay, in generated repositories. Every result is judged from the tool results each client received and the engine's ledger.
 
-**Accepted on 12 December 2026**, at `6015bd6`: 48 of 48 checks ([evidence](evidence/m4-m5-accepted.json)). That commit is both milestones integrated: M4 ([#143](https://github.com/nightwindtilldawn/agent-connector/pull/143)) and M5 stacked on it ([#144](https://github.com/nightwindtilldawn/agent-connector/pull/144)), each with the fixes from Codex's review.
+**Accepted on 12 December 2026**, at `f0e1b87`: 48 of 48 checks ([evidence](evidence/m4-m5-accepted.json)). That commit is both milestones integrated, each at the revision Codex approved: M4 `3e0223e` ([#143](https://github.com/nightwindtilldawn/agent-connector/pull/143)) and M5 `f0e1b87`, stacked on it ([#144](https://github.com/nightwindtilldawn/agent-connector/pull/144)).
 
 | Milestone | What the run showed |
 |---|---|
@@ -87,14 +87,15 @@ A second script, [`acceptance-check-m4-m5.mjs`](acceptance-check-m4-m5.mjs), wit
 - **Grok**, and a corroborated Codex identity: Codex's verdict was at routing level, which is what its sessions have today.
 - **The board page.** The run drives the owner's routes. The review settings and the reviews on a proposal card were not viewed in a browser or in the desktop app.
 - **An upgrade.** The engine started on a new ledger. Migrations 24 and 25 on a ledger made by version 23 are covered by tests.
-- **Usage.** As above: subscription sign-in on both harnesses; Codex's allowance was checked before the run and what it consumed was not measured.
+- **Usage.** As above: subscription sign-in on both harnesses; Codex's allowance was checked before the run and what it consumed was not measured. The script observes sign-in and rate-limit events. It does not enforce that no paid overage can happen, and a session that reported no rate-limit event would also pass.
 
 ### Earlier runs
 
 | Run | At | Result | Why |
 |---|---|---|---|
 | [1](evidence/m4-m5-earlier-1.json) | `db5f8a7` | 6 of 7, then stopped | A fault in the script: it asked a session to accept an offer with `claim_task` naming only the offer. The tool needs the task too, and answered that the task wasn't in view. |
-| [2](evidence/m4-m5-earlier-2.json) | `ae16573` | 48 of 48 | A rehearsal, before the fixes from M4's review were integrated. Superseded by the accepted run on the integrated commit. |
+| [2](evidence/m4-m5-earlier-2.json) | `ae16573` | 48 of 48 | A rehearsal, before the fixes from M4's review were integrated. |
+| [3](evidence/m4-m5-earlier-3.json) | `6015bd6` | 48 of 48 | Both milestones integrated, before the last fix from M5's re-review (how a stored approval is read when the owner confirms). Superseded by the accepted run on the approved commit. |
 
 ```
 node experiments/teams-acceptance/acceptance-check-m4-m5.mjs <clean checkout> <codex.exe> <evidence.json>

@@ -1,26 +1,26 @@
 {
   "schema": "teams-acceptance-m4-m5/1",
-  "revision": "6015bd6cb00cfa0a9728f61bcb6d54ab80f23458",
-  "at": "2026-12-13T01:34:51.578Z",
+  "revision": "f0e1b8749fa435bdcfc234749c7a8cb6ad7c8a5e",
+  "at": "2026-12-13T01:43:30.988Z",
   "checks": [
     {
       "name": "Codex's included allowance is available before it runs",
       "pass": true,
       "detail": {
         "ordinaryUsageAllowed": true,
-        "usedPercent": 17
+        "usedPercent": 18
       }
     },
     {
       "name": "sessions are identified as themselves, on subscription sign-in",
       "pass": true,
       "detail": {
-        "A": {
+        "B": {
           "authSource": "none",
           "model": "claude-haiku-5-5",
           "self": true
         },
-        "L": {
+        "A": {
           "authSource": "none",
           "model": "claude-haiku-5-5",
           "self": true
@@ -30,7 +30,7 @@
           "model": "claude-haiku-5-5",
           "self": true
         },
-        "B": {
+        "L": {
           "authSource": "none",
           "model": "claude-haiku-5-5",
           "self": true
@@ -477,7 +477,7 @@
       "pass": true,
       "detail": {
         "offer": "expired",
-        "lateByMs": 18373
+        "lateByMs": 19059
       }
     },
     {
@@ -502,10 +502,10 @@
       "pass": true,
       "detail": {
         "rateLimitEvents": {
-          "A": 2,
-          "B": 2,
+          "A": 1,
+          "B": 1,
           "L": 1,
-          "R": 2,
+          "R": 1,
           "U": 1
         }
       }
@@ -515,15 +515,15 @@
   "codexBuild": "codex-cli 0.177.3",
   "codexAllowance": {
     "ordinaryUsageAllowed": true,
-    "usedPercent": 17
+    "usedPercent": 18
   },
   "sessions": {
-    "A": {
+    "B": {
       "authSource": "none",
       "model": "claude-haiku-5-5",
       "self": true
     },
-    "L": {
+    "A": {
       "authSource": "none",
       "model": "claude-haiku-5-5",
       "self": true
@@ -533,7 +533,7 @@
       "model": "claude-haiku-5-5",
       "self": true
     },
-    "B": {
+    "L": {
       "authSource": "none",
       "model": "claude-haiku-5-5",
       "self": true
