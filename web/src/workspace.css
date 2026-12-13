@@ -1397,6 +1397,13 @@
   }
 }
 
+.refBtn small{white-space:nowrap;flex:none}
+.refBtn span{min-width:0;overflow-wrap:anywhere}
+.verdict.advisory{color:var(--secondary)}
+.wb .taskMain{flex-wrap:wrap}
+.wb .taskMain .selectTask{min-width: min(120px,75%)}
+.wb .deps{max-width:100%;flex-wrap:wrap;white-space:normal;overflow-wrap:anywhere}
+.wb .taskName,.wb .blockerRef,.wb .taskKey{overflow-wrap:anywhere;white-space:normal}
 .workspaceConversation{display:flex;min-height:0;flex:1;flex-direction:column}
 .workspaceConversation .conversation{min-height:0;flex:1}
 .detailScroll form label{display:grid;margin:8px 0}

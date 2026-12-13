@@ -687,6 +687,10 @@ test("nothing reads a report to decide: the owner confirms or declines as before
     assert.equal(original?.report?.limitations, "Probably broken.");
     assert.equal(s.claims.board().tasks[0].context, undefined);
     assert.equal(JSON.stringify(s.claims.view(s.caller("one"))).includes("Probably broken"), false);
+    edit(s.ws, "a", { status: "open", acceptance: ["Changed after confirmation"] });
+    assert.equal(s.claims.board(true).tasks.find((t) => t.id === "a")?.context?.confirmed, null);
+    edit(s.ws, "a", { status: "done" });
+    assert.equal(s.claims.board(true).tasks.find((t) => t.id === "a")?.context?.confirmed, null);
     // A proposal with no report is confirmed as before: no policy asks for one.
     s.ws.create([task("b")]);
     const b = (s.claims.claim(s.caller("two"), "b") as unknown as { claim: string }).claim;

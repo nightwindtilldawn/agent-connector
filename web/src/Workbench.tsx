@@ -7,6 +7,7 @@ import { completionReportView } from "./report-view.ts";
 import { servedLine } from "./guidelines-view.ts";
 import { AGENTS, api, messaging, type Session, type PendingRequest } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
+import { confirmationNeed } from "./BoardReviews.tsx";
 import { TaskCard } from "./Board.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import type { Board, GuidelinesView } from "../../src/api-types.ts";
@@ -34,7 +35,7 @@ type Props = {
   aliases: Record<string, { name?: string; hidden?: boolean }>;
   session?: string;
   openSession: (key?: string) => void;
-  conversation: React.ReactNode;
+  conversation: (showExecution: boolean) => React.ReactNode;
   inspector: (assignment: React.ReactNode, onSource: () => void) => React.ReactNode;
   inbox: React.ReactNode;
   onBoard: () => void;
@@ -48,7 +49,11 @@ function preferences(): Layout {
     const data = JSON.parse(localStorage.getItem(storage) ?? "null");
     if (
       data?.sessions &&
+      typeof data.sessions === "object" &&
+      !Array.isArray(data.sessions) &&
       data.tasks &&
+      typeof data.tasks === "object" &&
+      !Array.isArray(data.tasks) &&
       Object.values(data.sessions).every((v) => typeof v === "string") &&
       Object.values(data.tasks).every((v: any) => typeof v?.stream === "string" && typeof v?.milestone === "string")
     )
@@ -332,14 +337,16 @@ function Workspace({
         displayStream(p) === stream &&
         (!reviewerGroup(stream).some((r) => r.reviewer === p.key) || currentTask(p.key)?.claim?.holder === p.key || tree.children.has(p.key)),
     );
-  const unassigned = tree.roots.filter((p) => !displayStream(p) && !p.archived && (!reviewFor(p.key) || tree.children.has(p.key)));
+  const unassigned = tree.roots.filter(
+    (p) => !displayStream(p) && !p.archived && (!reviewFor(p.key) || tree.children.has(p.key) || layout.sessions[p.key] === ""),
+  );
   const agent = (id: string) => personFor(id)?.agent ?? id.split(":")[0];
   const provider = (id: string) => AGENTS[agent(id)]?.short ?? agent(id);
   const face = (id: string) => <AgentLogo agent={agent(id)} label={provider(id)} size={16} />;
   function role(id: string) {
     if (tree.parentOf.has(id)) return "Native subagent";
     if (currentTask(id)?.claim?.holder === id) return "Claim holder";
-    if (reviewFor(id)) return "Independent reviewer";
+    if (reviewFor(id)?.state === "active") return "Independent reviewer";
     return board.designations.find((d) => d.session === id && d.project === project.id && d.state === "live")?.label ?? "Session";
   }
   const start: Place = { stream: streams.find((s) => scope(s.id).length && !complete(s.id))?.id ?? streams[0].id, view: "Plan" };
@@ -563,13 +570,12 @@ function Workspace({
     );
   }
   function person(id: string, detail?: string, forTask?: Task) {
-    const p = id;
     const showStatus = !forTask || currentTask(id) === forTask;
     return (
       <button
         key={id}
         data-id={id}
-        title={showStatus ? label(id) + " · " + role(id) + " · " + liveLabel(p) : label(id)}
+        title={showStatus ? label(id) + " · " + role(id) + " · " + liveLabel(id) : label(id)}
         className={"wb-btn person " + (session === id ? "chosen" : "")}
         onClick={() => chat(id)}
       >
@@ -585,7 +591,7 @@ function Workspace({
     const children = (tree.children.get(id) ?? []).filter((c) => !q || q.participants.includes(c.key));
     const key = "children-" + (typeof context === "string" ? context : context.id) + "-" + id;
     const open = !folded.includes(key);
-    const detail = q && (tree.parentOf.get(id) ? "Native subagent" : id === q.claim?.holder ? "Claim holder" : "Reported by");
+    const detail = q && (id === q.claim?.holder ? "Claim holder" : "Reported by");
     const branch = (name: React.ReactNode) => (
       <div className="branchLine" style={{ paddingInlineStart: depth * 18 }}>
         {children.length ? (
@@ -652,6 +658,7 @@ function Workspace({
     });
     return (
       <>
+        {rows.some((v) => taskById(v.task).context?.more) && <small>Earlier reviews omitted · latest 200 per task plus current proposal.</small>}
         {live.map((v) =>
           sessionRows ? (
             sessionLine(v.reviewer, v)
@@ -995,10 +1002,10 @@ function Workspace({
                             {blockedOn && (
                               <button
                                 className="wb-btn blockerRef"
-                                title={"Open " + blockedOn.toUpperCase() + " · " + taskById(blockedOn).title}
+                                title={"Open " + blockedOn + " · " + taskById(blockedOn).title}
                                 onClick={() => pick(taskById(blockedOn))}
                               >
-                                Blocked by {blockedOn.toUpperCase()}
+                                Blocked by {blockedOn}
                               </button>
                             )}
                             {dependencies.length > 0 && (
@@ -1007,7 +1014,7 @@ function Workspace({
                                 {dependencies.map((id) => {
                                   const dep = taskById(id);
                                   if (!dep) return <small key={id}>{id} unavailable</small>;
-                                  const hint = "Depends on " + id.toUpperCase() + " · " + dep.title + " (" + status(dep) + ")";
+                                  const hint = "Depends on " + id + " · " + dep.title + " (" + status(dep) + ")";
                                   return (
                                     <button
                                       className="wb-btn"
@@ -1025,11 +1032,12 @@ function Workspace({
                           </div>
                           {review ? (
                             <button
-                              className={"wb-btn verdict " + review.state}
+                              className={"wb-btn verdict " + (review.counts === false ? "advisory" : review.state)}
                               onClick={() => pick(q, review)}
-                              title={review.proposal + " · rev " + review.revision}
+                              title={review.proposal + " · rev " + review.revision + " · " + reviewClass(review)}
                             >
                               {reviewLabel(review)}
+                              {review.counts === false && " · Advisory"}
                             </button>
                           ) : (
                             <span />
@@ -1076,8 +1084,7 @@ function Workspace({
     );
   }
   function sessionLine(id: string, v?: Review, branch = (node: React.ReactNode) => node) {
-    const p = id,
-      task = v ? taskById(v.task) : currentTask(id);
+    const task = v ? taskById(v.task) : currentTask(id);
     return (
       <div key={v?.id ?? id} className={"sessionLine " + (r && r === v ? "chosen" : "")}>
         {branch(
@@ -1102,7 +1109,7 @@ function Workspace({
           <small>No current task</small>
         )}
         <span className="liveText">
-          {liveLabel(p)}
+          {liveLabel(id)}
           <StatusIndicator {...indicatorStatus({ session: id })} />
         </span>
       </div>
@@ -1195,7 +1202,7 @@ function Workspace({
               {provider(s.key)} · {liveLabel(s.key)}
             </small>
           </div>
-          <div className="workspaceConversation">{conversation}</div>{" "}
+          <div className="workspaceConversation">{conversation(running(s.key))}</div>{" "}
         </>
       );
     if (loc.project !== undefined)
@@ -1269,7 +1276,7 @@ function Workspace({
     const historical = related(q).filter((v) => v.review && !current(q, v));
     const owner = ownerOf(q),
       blocked = q.claim?.blockedOn;
-    const selected = activity.find((e) => e.id === loc.event);
+    const selected = activity.find((e) => e.id === loc.event && e.task === q.id);
     return (
       <>
         <div className="idLine">
@@ -1377,7 +1384,7 @@ function Workspace({
             <p>
               {q.proposal.confirmationNeeds === null
                 ? "Confirm completion or decline proposal " + q.proposal.id + "."
-                : "Confirmation blocked · " + q.proposal.confirmationNeeds + ". You can still decline."}
+                : "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds) + ". You can still decline."}
             </p>
             <button className="wb-btn outline reviewReport" onClick={() => popup("Completion report")}>
               Review report <I name="next" size={14} />

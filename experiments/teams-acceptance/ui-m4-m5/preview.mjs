@@ -85,6 +85,41 @@ try {
   writeFileSync(join(root, "seed.json"), JSON.stringify({ data, P }));
   process.stdout.write(execFileSync(process.execPath, [join(here, "seed.mjs"), join(root, "seed.json")], { cwd: repo, env, encoding: "utf8" }));
   if (process.argv.includes("--dry")) { console.log("DRY RUN DONE " + root); process.exit(0); }
+  // Optional synthetic native hierarchy for the production Workbench test only.
+  if (process.argv.includes("--workspace")) {
+    const dir = join(empty, "sessions");
+
+    mkdirSync(dir, { recursive: true });
+    const parent = "019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d74";
+    for (const id of [parent, parent.slice(0, -1) + "5"]) {
+      const timestamp = new Date().toISOString(),
+        title = id === parent ? "Synthetic handoff" : "Synthetic child";
+      const items = [];
+      const add = (type, payload) => items.push(JSON.stringify({ timestamp, type, payload }));
+      add("session_meta", {
+        id,
+        cwd: join(root, "docs-site"),
+        timestamp,
+        originator: "codex_cli_rs",
+        source: id === parent ? "cli" : { subagent: { thread_spawn: { parent_thread_id: parent, agent_nickname: "Synthetic child" } } },
+      });
+      add("event_msg", { type: "task_started", turn_id: "r" });
+      add("event_msg", { type: "user_message", message: title });
+      add("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: title }] });
+      add("response_item", {
+        type: "function_call",
+        name: "update_plan",
+        call_id: "p",
+        arguments: JSON.stringify({ plan: [{ step: "Verify sample", status: "in_progress" }] }),
+      });
+      add("response_item", { type: "function_call_output", call_id: "p", output: "Plan updated" });
+      add("event_msg", {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: 5, cached_input_tokens: 0, output_tokens: 2, reasoning_output_tokens: 0 } },
+      });
+      writeFileSync(join(dir, "rollout-2026-12-12T22-00-00-" + id + ".jsonl"), items.join("\n") + "\n");
+    }
+  }
   await startEngine();
   state();
   const after = await ok(W + "board");

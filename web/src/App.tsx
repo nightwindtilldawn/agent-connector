@@ -281,37 +281,39 @@ export function App() {
       )}
     </>
   );
-  const conversation = current ? (
-    <>
-      {excerpt && (
-        <div className="plan-source-notice" role="status">
-          {excerpt.items ? "Viewing the source event" : "The source event is unavailable."}{" "}
-          <button type="button" onClick={() => setSourceJump(null)}>
-            Return to latest
-          </button>
-        </div>
-      )}
-      <ConversationPane
-        key={current.key}
-        session={current}
-        items={excerpt?.items ?? (conv.key === current.key ? conv.items : [])}
-        cards={cards}
-        jump={jump}
-        onJumpHandled={excerpt ? undefined : clearJump}
-      />
-    </>
-  ) : selected ? (
-    <div className="pad">
-      <p className="muted" role="status">
-        {linked?.error ?? (cards.length ? "Waiting for session details…" : linked ? "This conversation is not available." : "Loading conversation…")}
-      </p>
-      {cards.map((card) => (
-        <RequestCard key={card.id} request={card} />
-      ))}
-    </div>
-  ) : (
-    <p className="muted pad">Pick a session.</p>
-  );
+  const conversation = (showExecution = true) =>
+    current ? (
+      <>
+        {excerpt && (
+          <div className="plan-source-notice" role="status">
+            {excerpt.items ? "Viewing the source event" : "The source event is unavailable."}{" "}
+            <button type="button" onClick={() => setSourceJump(null)}>
+              Return to latest
+            </button>
+          </div>
+        )}
+        <ConversationPane
+          showExecution={showExecution}
+          key={current.key}
+          session={current}
+          items={excerpt?.items ?? (conv.key === current.key ? conv.items : [])}
+          cards={cards}
+          jump={jump}
+          onJumpHandled={excerpt ? undefined : clearJump}
+        />
+      </>
+    ) : selected ? (
+      <div className="pad">
+        <p className="muted" role="status">
+          {linked?.error ?? (cards.length ? "Waiting for session details…" : linked ? "This conversation is not available." : "Loading conversation…")}
+        </p>
+        {cards.map((card) => (
+          <RequestCard key={card.id} request={card} />
+        ))}
+      </div>
+    ) : (
+      <p className="muted pad">Pick a session.</p>
+    );
   const inspector = (assignment?: React.ReactNode, onSource?: () => void) =>
     current ? (
       <RunInspector
@@ -438,7 +440,7 @@ export function App() {
                 ) : view === "board" ? (
                   <BoardPage changes={changes} sessions={sessions} />
                 ) : (
-                  conversation
+                  conversation()
                 )}
               </main>
 

@@ -89,6 +89,9 @@ const NEEDS: Record<string, string> = {
   "separation-unknown": "to know that the approving reviewer is separate from the sessions that held the task, which can’t be told now",
 };
 
+export function confirmationNeed(code: string) {
+  return NEEDS[code] ?? words(code);
+}
 function ReviewLine({ review, task }: { review: ReviewView; task: BoardTask }) {
   const said = review.review;
   if (!said)
@@ -148,7 +151,7 @@ export function ProposalReviews({ task, proposal }: { task: BoardTask; proposal:
       )}
       {proposal.confirmationNeeds && (
         <div className="board-meta" role="note">
-          Confirming needs {NEEDS[proposal.confirmationNeeds] ?? words(proposal.confirmationNeeds)}.
+          Confirming needs {confirmationNeed(proposal.confirmationNeeds)}.
         </div>
       )}
       {earlier.length > 0 && (
