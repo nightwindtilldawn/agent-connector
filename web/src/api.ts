@@ -281,6 +281,15 @@ export const api = {
   /** Who may offer a project's tasks, and the owner's own offers and decisions on them (docs/working-state-teams.md §4). */
   setProjectOffers: (project: string, offers: import("../../src/api-types.ts").OfferPolicy) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, offers }),
+  /** What a proposal's confirmation needs, and which reviews count toward it (docs/working-state-teams.md §7). */
+  setProjectReviews: (
+    project: string,
+    change: {
+      acceptance?: import("../../src/api-types.ts").AcceptancePolicy;
+      reviewSeparation?: import("../../src/api-types.ts").ReviewSeparation;
+      reviewTrust?: import("../../src/api-types.ts").ReviewTrust;
+    },
+  ) => post<{ ok: true }>("/api/v1/working-state/projects", { project, ...change }),
   offerTask: (task: string, revision: number, session: string) =>
     post<{ ok: true; result: { state: string; offer: string } }>("/api/v1/working-state/offers", { action: "offer", task, revision, session }),
   decideOffer: (offer: string, action: "approve" | "decline" | "withdraw") =>

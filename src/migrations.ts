@@ -184,12 +184,15 @@ const WORK_OFFER_ENDINGS = (() => {
   // The setting's own time, or the offer's if that is later: an end is never before its beginning.
   const settingAt = (o: string) => `max(NEW.updated_at, ${o}created_at)`;
   const off = end((o) => `${o}project = NEW.project`, settingAt, "ended", "project-off", "owner");
-  return `
+  /** What a revocation does to claims, requests and offers, in order: everything before its designations end. */
+  const whenRevoked = WORK_REVOCATION.dueClaims + due + end(to, revokedAt, "ended", "revoked", "owner") + WORK_REVOCATION.revokedClaims;
+  /** Migration 24's statements. This text is what ledgers at version 24 hold: it must not change. */
+  const sql = `
         DROP TRIGGER work_access_revoked;
         -- In order: what was already due (requests, claims, then offers); the revoked session's offers, each closing the
         -- request bound to it as stale for the reason offer-ended, with the offer on the record; then its claims and the
         -- requests still pending, which are those bound to no offer; then its designations.
-        ${WORK_REVOCATION.trigger(WORK_REVOCATION.dueClaims + due + end(to, revokedAt, "ended", "revoked", "owner") + WORK_REVOCATION.revokedClaims + WORK_DESIGNATION_ENDINGS.whenRevoked)}
+        ${WORK_REVOCATION.trigger(whenRevoked + WORK_DESIGNATION_ENDINGS.whenRevoked)}
         -- A designation's end is always the owner's act (removed, replaced, revoked, or the project turned Off). The
         -- engine's own path ends its offers first, with the same records; this is for every other way one can end.
         CREATE TRIGGER work_offers_designation_ended AFTER UPDATE OF state ON work_designations WHEN OLD.state = 'live' AND NEW.state = 'ended' BEGIN${end(
@@ -230,6 +233,75 @@ const WORK_OFFER_ENDINGS = (() => {
           "ended",
           "task-edited",
           "owner",
+        )}
+        END;`;
+  return { sql, whenRevoked };
+})();
+
+/**
+ * Migration 25's statements that end reviews in storage (docs/working-state-teams-specs.md, M5 "Storage"), inside the
+ * statement of their cause, however that statement is made. Each end writes the work_events row and audit_log entry
+ * the engine would. The engine's own paths end them first, with the actor and decision of the cause; these are for
+ * every other way. Nothing here revives a review: another review is a new id.
+ *
+ * A revocation: the one working-state revocation trigger is replaced again by one that does all it did and, before
+ * the subject's designations end, lapses the subject's reviews that were already due (the engine's act) and ends its
+ * other active reviews as revoked (the owner's act). The reviews of a proposal that the same revocation makes stale
+ * have by then ended as stale, by the proposal's own trigger.
+ */
+const WORK_REVIEW_ENDINGS = (() => {
+  const OWNER = `'{"kind":"owner"}'`;
+  const USER = `'{"kind":"user"}'`;
+  const ENGINE = `'{"kind":"engine","component":"working-claims"}'`;
+  const SYSTEM = `'{"kind":"system","component":"working-claims"}'`;
+  const who = { owner: [OWNER, USER], engine: [ENGINE, SYSTEM] } as const;
+  /** Ends the active reviews `which` selects, at `at`, as `state` for `reason` (SQL). Each takes the prefix of a review's columns. */
+  const end = (
+    which: (r: string) => string,
+    at: (r: string) => string,
+    state: "lapsed" | "stale" | "ended",
+    reason: string,
+    by: keyof typeof who,
+    decision = "NULL",
+  ) => {
+    const [actor, auditActor] = who[by];
+    const active = `FROM work_reviews r WHERE r.state = 'active' AND ${which("r.")}`;
+    return `
+          INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, proposal, review, designation, decision)
+            SELECT ${at("r.")}, 'review-end', '${state}', ${reason}, ${actor}, r.task, r.revision, r.proposal, r.id, r.designation, ${decision} ${active};
+          INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+            SELECT ${at("r.")}, ${auditActor}, 'work-review-end', r.task, '${state}', ${reason} ${active};
+          UPDATE work_reviews SET state = '${state}', reason = ${reason}, ended_at = ${at("")}, decision = ${decision}
+            WHERE state = 'active' AND ${which("")};`;
+  };
+  // A review matches a revocation by its reviewer, as a claim matches by its holder.
+  const reviewer = (r: string) =>
+    `NEW.subject IN ('session:' || ${r}session, 'integration:' || ${r}integration, 'integration:' || substr(${r}session, 1, instr(${r}session, ':') - 1))`;
+  // A cause's own time, or the review's if that is later: an end is never before its beginning.
+  const since = (time: string) => (r: string) => `max(${time}, ${r}taken_at)`;
+  const whenRevoked =
+    end((r) => `${reviewer(r)} AND ${r}lapses_at <= NEW.revoked_at`, since("NEW.revoked_at"), "lapsed", "'no-verdict'", "engine") +
+    end(reviewer, since("NEW.revoked_at"), "ended", "'revoked'", "owner");
+  return `
+        DROP TRIGGER work_access_revoked;
+        ${WORK_REVOCATION.trigger(WORK_OFFER_ENDINGS.whenRevoked + whenRevoked + WORK_DESIGNATION_ENDINGS.whenRevoked)}
+        -- A proposal that leaves pending, for any reason, takes its active reviews with it.
+        CREATE TRIGGER work_reviews_proposal_closed AFTER UPDATE OF state ON work_proposals WHEN OLD.state = 'pending' AND NEW.state IS NOT 'pending' BEGIN${end(
+          (r) => `${r}proposal = NEW.id`,
+          since("coalesce(NEW.decided_at, 0)"),
+          "stale",
+          "'proposal-' || NEW.state",
+          "engine",
+        )}
+        END;
+        -- A designation's end is always the owner's act: the reviews taken under it end with it.
+        CREATE TRIGGER work_reviews_designation_ended AFTER UPDATE OF state ON work_designations WHEN OLD.state = 'live' AND NEW.state = 'ended' BEGIN${end(
+          (r) => `${r}designation = NEW.id`,
+          since("NEW.ended_at"),
+          "ended",
+          "'designation-ended'",
+          "owner",
+          "NEW.decision",
         )}
         END;`;
 })();
@@ -1191,7 +1263,137 @@ export const MIGRATIONS: Migration[] = [
         ALTER TABLE work_project_settings ADD COLUMN offers TEXT NOT NULL DEFAULT 'owner' CHECK (offers IN ('owner', 'designated'));
         -- Every setting a policy decision changed, as {"<setting>": [old, new]}. Decisions recorded before have none.
         ALTER TABLE work_policy_decisions ADD COLUMN changes TEXT CHECK (changes IS NULL OR (json_valid(changes) AND json_type(changes) = 'object'));
-        ${WORK_OFFER_ENDINGS}
+        ${WORK_OFFER_ENDINGS.sql}
+      `);
+    },
+  },
+  {
+    version: 25,
+    description:
+      "Shared Working State, increment 3: reviews of completion proposals, and the review settings of a project (src/working-reviews.ts, src/working-claims.ts)",
+    up(db) {
+      // Shared Working State, increment 3, milestone 5 (docs/working-state-teams-specs.md, M5): reviews and the
+      // owner-after-review acceptance policy.
+      //
+      // The settings table is rebuilt, because its stored constraint admits only one acceptance policy and SQLite
+      // can't change a constraint in place. Every project's settings are copied as they are; the new columns take
+      // their defaults, which change nothing: reviews advise until the owner chooses the new policy. The triggers on
+      // the table are recreated from their own stored text, so they are what they were. Nothing is renamed, so no
+      // trigger elsewhere that reads the table is rewritten.
+      const triggers = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'work_project_settings' ORDER BY name").all() as Array<{
+        sql: string;
+      }>;
+      db.exec(`
+        CREATE TABLE work_project_settings_kept_rows AS SELECT project, mode, acceptance, limits, updated_at, offers FROM work_project_settings;
+        DROP TABLE work_project_settings;
+        CREATE TABLE work_project_settings (
+          project TEXT PRIMARY KEY,
+          mode TEXT NOT NULL CHECK (mode IN ('off', 'ask', 'allow')),
+          acceptance TEXT NOT NULL CHECK (acceptance IN ('owner', 'owner-after-review')),
+          limits TEXT NOT NULL,
+          updated_at INTEGER NOT NULL,
+          offers TEXT NOT NULL DEFAULT 'owner' CHECK (offers IN ('owner', 'designated')),
+          -- How separate a reviewer must be from every session that held the task, and the identity trust a verdict
+          -- needs to count toward a required review.
+          review_separation TEXT NOT NULL DEFAULT 'session' CHECK (review_separation IN ('session', 'integration')),
+          review_trust TEXT NOT NULL DEFAULT 'corroborated' CHECK (review_trust IN ('corroborated', 'routing'))
+        );
+        INSERT INTO work_project_settings(project, mode, acceptance, limits, updated_at, offers)
+          SELECT project, mode, acceptance, limits, updated_at, offers FROM work_project_settings_kept_rows;
+        DROP TABLE work_project_settings_kept_rows;
+      `);
+      for (const t of triggers) db.exec(t.sql);
+      // A review (design §7): one designated session's verdict on one completion proposal. Enforced here, as
+      // migration 18 does for claims: an id is never reused, identity columns never change, a final state never
+      // changes (so a verdict's findings and recorded trust never change), at most one active review per proposal,
+      // and a review is kept as long as its task and deleted with it. A review is taken only on a pending proposal
+      // of an active claim at the task's current revision, under the reviewer's own live designation that grants
+      // review, by a session that isn't revoked and never held the task. A verdict is given only while the proposal
+      // is still pending, and each proposal's verdicts are numbered in the order they were given. The stored review/1
+      // says the verdict its row's state says, and an approval carries no blocking finding: nothing reads a verdict
+      // from one and its findings from the other. work_review_ids keeps every id a review ever had, after the review
+      // is deleted with its task, so a later review can't take the id of an earlier one.
+      db.exec(`
+        CREATE TABLE work_review_ids (id TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TRIGGER work_review_ids_new BEFORE INSERT ON work_review_ids WHEN EXISTS (SELECT 1 FROM work_review_ids WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A review id is never reused.'); END;
+        CREATE TRIGGER work_review_ids_fixed BEFORE UPDATE ON work_review_ids
+          BEGIN SELECT RAISE(ABORT, 'A review id, once used, is kept.'); END;
+        CREATE TRIGGER work_review_ids_kept BEFORE DELETE ON work_review_ids
+          BEGIN SELECT RAISE(ABORT, 'A review id, once used, is kept.'); END;
+
+        CREATE TABLE work_reviews (
+          id TEXT PRIMARY KEY, proposal TEXT NOT NULL, claim TEXT NOT NULL, task TEXT NOT NULL, project TEXT NOT NULL, revision INTEGER NOT NULL,
+          session TEXT NOT NULL, integration TEXT NOT NULL, principal TEXT NOT NULL, designation TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('active', 'approved', 'changes-requested', 'lapsed', 'stale', 'ended')),
+          reason TEXT,
+          review TEXT CHECK (review IS NULL OR (json_valid(review) AND json_type(review) = 'object')), -- review/1, as the reviewer gave it
+          trust TEXT, -- the identity trust observed when the verdict was given
+          verdict_seq INTEGER, -- this verdict's place among its proposal's verdicts, from 1
+          taken_at INTEGER NOT NULL, lapses_at INTEGER NOT NULL, verdict_at INTEGER, ended_at INTEGER,
+          decision TEXT, -- the policy decision that ended it, if one did
+          CHECK ((state IN ('approved', 'changes-requested')) = (review IS NOT NULL)),
+          CHECK ((review IS NULL) = (trust IS NULL)),
+          CHECK ((review IS NULL) = (verdict_seq IS NULL)),
+          CHECK ((review IS NULL) = (verdict_at IS NULL)),
+          CHECK ((state IN ('lapsed', 'stale', 'ended')) = (ended_at IS NOT NULL)),
+          CHECK ((state IN ('lapsed', 'stale', 'ended')) = (reason IS NOT NULL)),
+          CHECK (decision IS NULL OR state IN ('lapsed', 'stale', 'ended'))
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX work_reviews_one_active ON work_reviews(proposal) WHERE state = 'active';
+        CREATE UNIQUE INDEX work_reviews_verdict_order ON work_reviews(proposal, verdict_seq) WHERE verdict_seq IS NOT NULL;
+        CREATE INDEX work_reviews_task ON work_reviews(task, state);
+        CREATE INDEX work_reviews_session ON work_reviews(session, state);
+        CREATE INDEX work_reviews_designation ON work_reviews(designation, state);
+
+        CREATE TRIGGER work_reviews_new_id BEFORE INSERT ON work_reviews
+          WHEN EXISTS (SELECT 1 FROM work_reviews WHERE id = NEW.id) OR EXISTS (SELECT 1 FROM work_review_ids WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A review id is never reused.'); END;
+        CREATE TRIGGER work_reviews_id_used AFTER INSERT ON work_reviews
+          BEGIN INSERT INTO work_review_ids(id) VALUES (NEW.id); END;
+        CREATE TRIGGER work_reviews_verdict_body BEFORE UPDATE OF state, review ON work_reviews
+          WHEN NEW.review IS NOT NULL AND (
+            json_extract(NEW.review, '$.schema') IS NOT 'review/1'
+            OR json_extract(NEW.review, '$.verdict') IS NOT NEW.state
+            OR json_type(NEW.review, '$.findings') IS NOT 'array'
+            OR EXISTS (SELECT 1 FROM json_each(NEW.review, '$.findings') WHERE json_type(value, '$.blocking') NOT IN ('true', 'false') OR json_type(value, '$.blocking') IS NULL)
+            OR (NEW.state = 'approved' AND EXISTS (SELECT 1 FROM json_each(NEW.review, '$.findings') WHERE json_type(value, '$.blocking') IS NOT 'false')))
+          BEGIN SELECT RAISE(ABORT, 'A stored verdict is a review/1 that says what its review''s state says, and an approval has no blocking finding.'); END;
+        CREATE TRIGGER work_reviews_new_active BEFORE INSERT ON work_reviews WHEN NEW.state IS NOT 'active'
+          BEGIN SELECT RAISE(ABORT, 'A review is active when it is taken.'); END;
+        CREATE TRIGGER work_reviews_proposal_pending BEFORE INSERT ON work_reviews
+          WHEN NOT EXISTS (SELECT 1 FROM work_proposals p JOIN work_claims c ON c.id = p.claim JOIN work_tasks t ON t.id = p.task
+            WHERE p.id IS NEW.proposal AND p.state = 'pending' AND p.claim IS NEW.claim AND p.task IS NEW.task AND p.revision IS NEW.revision
+              AND c.state = 'active' AND c.project IS NEW.project AND t.revision IS NEW.revision AND json_extract(t.body, '$.project') IS NEW.project)
+          BEGIN SELECT RAISE(ABORT, 'A review is taken on a pending proposal of an active claim, at the task''s current revision.'); END;
+        CREATE TRIGGER work_reviews_by_designation BEFORE INSERT ON work_reviews
+          WHEN NOT EXISTS (SELECT 1 FROM work_designations d WHERE d.id IS NEW.designation AND d.state = 'live' AND d.project IS NEW.project
+            AND d.session IS NEW.session AND EXISTS (SELECT 1 FROM json_each(d.actions) WHERE atom = 'review'))
+          BEGIN SELECT RAISE(ABORT, 'A review is taken under the reviewer''s own live designation that grants review.'); END;
+        CREATE TRIGGER work_reviews_not_revoked BEFORE INSERT ON work_reviews
+          WHEN EXISTS (SELECT 1 FROM agent_access_revocations WHERE subject IN
+            ('session:' || NEW.session, 'integration:' || NEW.integration, 'integration:' || substr(NEW.session, 1, instr(NEW.session, ':') - 1)))
+          BEGIN SELECT RAISE(ABORT, 'A review is taken only by a session whose access isn''t revoked.'); END;
+        CREATE TRIGGER work_reviews_not_a_holder BEFORE INSERT ON work_reviews
+          WHEN EXISTS (SELECT 1 FROM work_claims c WHERE c.task IS NEW.task AND c.session IS NEW.session)
+          BEGIN SELECT RAISE(ABORT, 'A session that held a task never reviews it.'); END;
+        CREATE TRIGGER work_reviews_final BEFORE UPDATE ON work_reviews WHEN OLD.state IS NOT 'active'
+          BEGIN SELECT RAISE(ABORT, 'A decided or ended review never changes.'); END;
+        CREATE TRIGGER work_reviews_fixed BEFORE UPDATE OF id, proposal, claim, task, project, revision, session, integration, principal, designation, taken_at, lapses_at ON work_reviews
+          BEGIN SELECT RAISE(ABORT, 'A review''s identity never changes.'); END;
+        CREATE TRIGGER work_reviews_verdict BEFORE UPDATE OF state ON work_reviews
+          WHEN NEW.state IN ('approved', 'changes-requested') AND (
+            (SELECT state FROM work_proposals WHERE id = NEW.proposal) IS NOT 'pending'
+            OR NEW.verdict_seq IS NOT 1 + (SELECT count(*) FROM work_reviews v WHERE v.proposal = NEW.proposal AND v.verdict_seq IS NOT NULL))
+          BEGIN SELECT RAISE(ABORT, 'A verdict is given on a pending proposal, and is the next of its proposal''s verdicts.'); END;
+        CREATE TRIGGER work_reviews_kept BEFORE DELETE ON work_reviews WHEN EXISTS (SELECT 1 FROM work_tasks WHERE id = OLD.task)
+          BEGIN SELECT RAISE(ABORT, 'A review is kept as long as its task.'); END;
+        CREATE TRIGGER work_tasks_cleanup_reviews AFTER DELETE ON work_tasks BEGIN
+          DELETE FROM work_reviews WHERE task = OLD.id;
+        END;
+        ALTER TABLE work_events ADD COLUMN review TEXT;
+        CREATE INDEX work_events_review ON work_events(review) WHERE review IS NOT NULL;
+        ${WORK_REVIEW_ENDINGS}
       `);
     },
   },

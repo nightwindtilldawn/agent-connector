@@ -1,0 +1,785 @@
+{
+  "schema": "teams-acceptance-m4-m5/1",
+  "revision": "f0e1b8749fa435bdcfc234749c7a8cb6ad7c8a5e",
+  "at": "2026-12-13T01:43:30.988Z",
+  "checks": [
+    {
+      "name": "Codex's included allowance is available before it runs",
+      "pass": true,
+      "detail": {
+        "ordinaryUsageAllowed": true,
+        "usedPercent": 18
+      }
+    },
+    {
+      "name": "sessions are identified as themselves, on subscription sign-in",
+      "pass": true,
+      "detail": {
+        "B": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "A": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "R": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "L": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        }
+      }
+    },
+    {
+      "name": "first-contact approval is on, as it is by default",
+      "pass": true,
+      "detail": {
+        "firstContact": true
+      }
+    },
+    {
+      "name": "M4: the owner's offer is pending at once and reserves the task for that session",
+      "pass": true,
+      "detail": {
+        "state": "pending",
+        "reserved": true
+      }
+    },
+    {
+      "name": "M4: the offered session sees the offer; another session sees only that the task is reserved",
+      "pass": true,
+      "detail": {
+        "offered": true,
+        "other": {
+          "offer": null,
+          "reserved": true
+        }
+      }
+    },
+    {
+      "name": "M4: under Ask another session's request can wait, and approving it while the task is reserved makes no claim",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "pending-approval",
+        "decided": {
+          "state": "stale",
+          "reason": "reserved"
+        }
+      }
+    },
+    {
+      "name": "M4: under Ask accepting an offer still waits for the owner: no claim yet, and the offer stays pending",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "pending-approval",
+        "offer": "pending"
+      }
+    },
+    {
+      "name": "M4: the owner's approval makes the claim and accepts the offer together",
+      "pass": true,
+      "detail": {
+        "decided": "approved",
+        "basis": "owner-approved",
+        "offer": "accepted"
+      }
+    },
+    {
+      "name": "M4: under Allow a claim of a task reserved for another session is refused",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "reserved"
+      }
+    },
+    {
+      "name": "M4: the offered session accepts by naming the offer, and holds the task at once",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "active",
+        "offer": "accepted"
+      }
+    },
+    {
+      "name": "M4: a session its agent doesn't list can't be offered a task",
+      "pass": true,
+      "detail": {
+        "status": 409,
+        "error": "That session isn't listed by its agent now, so it can't be offered a task."
+      }
+    },
+    {
+      "name": "M4: a designation that grants offering offers nothing while the project's offers are the owner's alone",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "owner-only"
+      }
+    },
+    {
+      "name": "M4: a first-contact offer by a designated session is held for the owner: it reserves nothing and the offered session doesn't see it",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "held",
+        "reserved": null,
+        "seenByOffered": null
+      }
+    },
+    {
+      "name": "M4: the owner lets it through: it is pending and seen, and no message contact was approved",
+      "pass": true,
+      "detail": {
+        "decided": "pending",
+        "seen": true,
+        "pairApprovals": 0
+      }
+    },
+    {
+      "name": "M4: three held offers is the most one designation may have: the fourth is refused",
+      "pass": true,
+      "detail": {
+        "held": [
+          "held",
+          "held",
+          "held"
+        ],
+        "fourth": {
+          "ok": false,
+          "code": "offer-cap"
+        }
+      }
+    },
+    {
+      "name": "M4: the owner declines a held offer, and the designated session withdraws its own",
+      "pass": true,
+      "detail": {
+        "declined": "declined",
+        "withdrawn": "withdrawn",
+        "decided": "declined"
+      }
+    },
+    {
+      "name": "M4: a held offer the owner lets through past the designation's pending limit ends instead, and reserves nothing",
+      "pass": true,
+      "detail": {
+        "state": "ended",
+        "reason": "offer-cap"
+      }
+    },
+    {
+      "name": "M4: the offered session declines, and the task is free again",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "declined",
+        "offer": "declined"
+      }
+    },
+    {
+      "name": "M4: an offer's expiry is fixed when it is made",
+      "pass": true,
+      "detail": {
+        "ms": 60000
+      }
+    },
+    {
+      "name": "M4: two sessions claiming one task at the same time: exactly one holds it",
+      "pass": true,
+      "detail": {
+        "results": [
+          {
+            "ok": false,
+            "code": "claimed"
+          },
+          {
+            "ok": true,
+            "state": "active"
+          }
+        ],
+        "active": 1
+      }
+    },
+    {
+      "name": "M4: a blocked session names the task it waits on, and the board links the two cards without changing either task",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "blockedOn": "o2",
+        "blocking": [
+          "o8"
+        ]
+      }
+    },
+    {
+      "name": "M5: a designated reviewer sees the proposal, its evidence and its report, and never who holds the task",
+      "pass": true,
+      "detail": {
+        "proposal": true,
+        "claim": {
+          "heldByAnotherSession": true
+        },
+        "namesHolder": false
+      }
+    },
+    {
+      "name": "M5: the session that holds a task can't review it, though it is designated to review",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "separation"
+      }
+    },
+    {
+      "name": "M5: a designation that grants offering grants no review",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "not-granted"
+      }
+    },
+    {
+      "name": "M5: the reviewer takes the review: active, bound to its designation, with a lapse time",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "wouldCount": true
+      }
+    },
+    {
+      "name": "M5: a second reviewer is refused while the first has the proposal",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "under-review"
+      }
+    },
+    {
+      "name": "M5: under owner-after-review the owner's confirmation needs an approving review: without one nothing changes",
+      "pass": true,
+      "detail": {
+        "state": "pending",
+        "reason": "needs-approving-review"
+      }
+    },
+    {
+      "name": "M5: the verdict is recorded with the identity trust observed, counts, and closes nothing",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "counts": true,
+        "trust": "corroborated",
+        "proposal": "pending",
+        "task": "open"
+      }
+    },
+    {
+      "name": "M5: the board shows the review with its reviewer, its trust, that it counts, and that it is a same-integration review",
+      "pass": true,
+      "detail": {
+        "counts": true,
+        "independence": "same-integration",
+        "integration": "claude"
+      }
+    },
+    {
+      "name": "M5: the holder reads what the reviewer said on its own proposal, and not who said it",
+      "pass": true,
+      "detail": {
+        "verdicts": 1,
+        "namesReviewer": false
+      }
+    },
+    {
+      "name": "M5: a verdict is final",
+      "pass": true,
+      "detail": {
+        "ok": false,
+        "code": "review-ended"
+      }
+    },
+    {
+      "name": "M5: a latest counting verdict that requests changes carries no confirmation",
+      "pass": true,
+      "detail": {
+        "state": "pending",
+        "reason": "needs-approving-review"
+      }
+    },
+    {
+      "name": "M5: the owner designates a Codex session to review",
+      "pass": true,
+      "detail": {
+        "status": 200,
+        "turn": {
+          "exit": 0,
+          "announcedThread": true,
+          "whoami": [
+            {
+              "server": "agent_connector",
+              "status": "completed",
+              "arguments": {}
+            }
+          ],
+          "isThread": true
+        }
+      }
+    },
+    {
+      "name": "M5: a Codex session takes the review and approves; at its routing-level identity the verdict is recorded as advice and doesn't count",
+      "pass": true,
+      "detail": {
+        "turn": {
+          "exit": 0,
+          "announcedThread": true,
+          "whoami": [
+            {
+              "server": "agent_connector",
+              "status": "completed",
+              "arguments": {}
+            }
+          ],
+          "isThread": true
+        },
+        "exact": true,
+        "results": [
+          {
+            "ok": true
+          },
+          {
+            "ok": true
+          }
+        ],
+        "counts": false,
+        "trust": "routing"
+      }
+    },
+    {
+      "name": "M5: the board shows it as advice, from another integration",
+      "pass": true,
+      "detail": {
+        "counts": false,
+        "independence": "cross-integration",
+        "integration": "codex",
+        "needs": "needs-approving-review"
+      }
+    },
+    {
+      "name": "M5: an approval that doesn't count can't replace a counting verdict that requests changes: the confirmation still needs a review",
+      "pass": true,
+      "detail": {
+        "state": "pending",
+        "reason": "needs-approving-review"
+      }
+    },
+    {
+      "name": "M5: only the owner's setting for this project makes routing-level reviews count, recorded as a policy decision; the verdict keeps the trust it was given with",
+      "pass": true,
+      "detail": {
+        "changes": {
+          "reviewTrust": [
+            "corroborated",
+            "routing"
+          ]
+        },
+        "counts": true,
+        "trust": "routing",
+        "needs": null
+      }
+    },
+    {
+      "name": "M5: the owner's confirmation, and nothing else, completes the task",
+      "pass": true,
+      "detail": {
+        "decided": "confirmed",
+        "task": "done",
+        "confirmedBy": [
+          "owner"
+        ]
+      }
+    },
+    {
+      "name": "M5: the owner edits the task: the proposal and its review are stale, and a verdict given afterwards is refused and recorded nowhere",
+      "pass": true,
+      "detail": {
+        "review": "stale",
+        "reason": "proposal-stale",
+        "ok": false,
+        "code": "review-ended"
+      }
+    },
+    {
+      "name": "M5: declining is never conditional: under owner-after-review the owner declines a proposal nobody reviewed",
+      "pass": true,
+      "detail": {
+        "state": "declined"
+      }
+    },
+    {
+      "name": "in one unscripted turn, a session given only the goal finds the proposal, takes the review and gives a verdict; the proposal still waits for the owner",
+      "pass": true,
+      "detail": {
+        "tools": [
+          "list_tasks",
+          "review_task",
+          "review_task"
+        ],
+        "took": true,
+        "gave": true,
+        "verdict": "changes-requested",
+        "findings": 2,
+        "task": "open"
+      }
+    },
+    {
+      "name": "the owner's pages read reviews by task and by reviewer session, each with its task, proposal, claim, reviewer and designation",
+      "pass": true,
+      "detail": {
+        "byTask": [
+          "approved",
+          "changes-requested"
+        ],
+        "bySession": [
+          "stale",
+          "changes-requested"
+        ]
+      }
+    },
+    {
+      "name": "revoking a session's access ends its open offer, its active review and its designation at once; a verdict it gave earlier stays",
+      "pass": true,
+      "detail": {
+        "offer": "ended/revoked",
+        "review": "ended/revoked",
+        "designation": "ended"
+      }
+    },
+    {
+      "name": "a revoked session's review call is refused for that reason, and takes no review",
+      "pass": true,
+      "detail": {
+        "calls": 1,
+        "said": "\"The user revoked this session's access to Agent Connector.\""
+      }
+    },
+    {
+      "name": "M4: an offer nobody answered expires at its fixed time and frees the task",
+      "pass": true,
+      "detail": {
+        "offer": "expired",
+        "lateByMs": 19059
+      }
+    },
+    {
+      "name": "nothing in the run sent a message, and no message contact was approved",
+      "pass": true,
+      "detail": {
+        "messages": 0,
+        "pairApprovals": 0
+      }
+    },
+    {
+      "name": "every done task was completed by the owner",
+      "pass": true,
+      "detail": {
+        "done": [
+          "r1"
+        ]
+      }
+    },
+    {
+      "name": "no Claude Code session reported paid overage or a rejected request, up to the end of its stream",
+      "pass": true,
+      "detail": {
+        "rateLimitEvents": {
+          "A": 1,
+          "B": 1,
+          "L": 1,
+          "R": 1,
+          "U": 1
+        }
+      }
+    }
+  ],
+  "build": "2.1.346 (Claude Code)",
+  "codexBuild": "codex-cli 0.177.3",
+  "codexAllowance": {
+    "ordinaryUsageAllowed": true,
+    "usedPercent": 18
+  },
+  "sessions": {
+    "B": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "A": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "R": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "L": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    }
+  },
+  "events": [
+    {
+      "action": "assign",
+      "outcome": "refused",
+      "reason": "offer-cap",
+      "n": 1
+    },
+    {
+      "action": "assign",
+      "outcome": "refused",
+      "reason": "owner-only",
+      "n": 1
+    },
+    {
+      "action": "claim",
+      "outcome": "active",
+      "reason": null,
+      "n": 6
+    },
+    {
+      "action": "claim",
+      "outcome": "refused",
+      "reason": "claimed",
+      "n": 1
+    },
+    {
+      "action": "claim",
+      "outcome": "refused",
+      "reason": "reserved",
+      "n": 1
+    },
+    {
+      "action": "claim-end",
+      "outcome": "completed",
+      "reason": "owner-confirmed",
+      "n": 1
+    },
+    {
+      "action": "claim-request",
+      "outcome": "pending",
+      "reason": null,
+      "n": 2
+    },
+    {
+      "action": "claim-request-close",
+      "outcome": "approved",
+      "reason": "owner-approved",
+      "n": 1
+    },
+    {
+      "action": "claim-request-close",
+      "outcome": "stale",
+      "reason": "reserved",
+      "n": 1
+    },
+    {
+      "action": "confirm",
+      "outcome": "not-applied",
+      "reason": "needs-approving-review",
+      "n": 3
+    },
+    {
+      "action": "designate",
+      "outcome": "live",
+      "reason": null,
+      "n": 6
+    },
+    {
+      "action": "designation-end",
+      "outcome": "ended",
+      "reason": "revoked",
+      "n": 1
+    },
+    {
+      "action": "offer",
+      "outcome": "held",
+      "reason": null,
+      "n": 4
+    },
+    {
+      "action": "offer",
+      "outcome": "pending",
+      "reason": null,
+      "n": 4
+    },
+    {
+      "action": "offer-approve",
+      "outcome": "pending",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "offer-end",
+      "outcome": "accepted",
+      "reason": "accepted",
+      "n": 2
+    },
+    {
+      "action": "offer-end",
+      "outcome": "declined",
+      "reason": "owner-declined",
+      "n": 1
+    },
+    {
+      "action": "offer-end",
+      "outcome": "declined",
+      "reason": "session-declined",
+      "n": 1
+    },
+    {
+      "action": "offer-end",
+      "outcome": "ended",
+      "reason": "offer-cap",
+      "n": 1
+    },
+    {
+      "action": "offer-end",
+      "outcome": "ended",
+      "reason": "revoked",
+      "n": 1
+    },
+    {
+      "action": "offer-end",
+      "outcome": "expired",
+      "reason": "expired",
+      "n": 1
+    },
+    {
+      "action": "offer-end",
+      "outcome": "withdrawn",
+      "reason": "maker-withdrew",
+      "n": 1
+    },
+    {
+      "action": "policy",
+      "outcome": "allow->allow",
+      "reason": null,
+      "n": 8
+    },
+    {
+      "action": "policy",
+      "outcome": "ask->allow",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "policy",
+      "outcome": "off->ask",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "proposal-close",
+      "outcome": "confirmed",
+      "reason": "owner-confirmed",
+      "n": 1
+    },
+    {
+      "action": "proposal-close",
+      "outcome": "declined",
+      "reason": "owner-declined",
+      "n": 1
+    },
+    {
+      "action": "proposal-close",
+      "outcome": "stale",
+      "reason": "task-edited",
+      "n": 1
+    },
+    {
+      "action": "propose",
+      "outcome": "pending",
+      "reason": null,
+      "n": 4
+    },
+    {
+      "action": "report",
+      "outcome": "blocked",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "report",
+      "outcome": "note",
+      "reason": null,
+      "n": 4
+    },
+    {
+      "action": "review",
+      "outcome": "refused",
+      "reason": "not-granted",
+      "n": 1
+    },
+    {
+      "action": "review",
+      "outcome": "refused",
+      "reason": "review-ended",
+      "n": 2
+    },
+    {
+      "action": "review",
+      "outcome": "refused",
+      "reason": "separation",
+      "n": 1
+    },
+    {
+      "action": "review",
+      "outcome": "refused",
+      "reason": "under-review",
+      "n": 1
+    },
+    {
+      "action": "review-end",
+      "outcome": "ended",
+      "reason": "revoked",
+      "n": 1
+    },
+    {
+      "action": "review-end",
+      "outcome": "stale",
+      "reason": "proposal-stale",
+      "n": 1
+    },
+    {
+      "action": "review-take",
+      "outcome": "active",
+      "reason": null,
+      "n": 5
+    },
+    {
+      "action": "review-verdict",
+      "outcome": "approved",
+      "reason": null,
+      "n": 1
+    },
+    {
+      "action": "review-verdict",
+      "outcome": "changes-requested",
+      "reason": null,
+      "n": 2
+    }
+  ],
+  "passed": true
+}

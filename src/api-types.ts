@@ -260,6 +260,13 @@ export interface BoardTask extends TaskRecord {
   reservedFor: string | null;
   /** Tasks whose holders say they are blocked waiting on this one. Agent-reported; it changes no dependency. */
   blocking: string[];
+  /** Verdicts on the active claim's earlier proposals, newest first: what reviewers said before the current one. */
+  earlierReviews: ReviewView[];
+  /**
+   * Two proposals in a row on the active claim each have `changes-requested` as their latest verdict: the reviewer
+   * and the holder disagree, and it is for the owner to settle. Worked out when the board is read; nothing is stored.
+   */
+  reviewDisagreement: boolean;
 }
 
 export interface EndedClaimView extends ClaimView {
@@ -283,8 +290,26 @@ export interface ReportedEvidence extends TaskEvidence {
 export const AGENT_WRITE_MODES = ["off", "ask", "allow"] as const;
 export type AgentWriteMode = (typeof AGENT_WRITE_MODES)[number];
 /** Who accepts a completion proposal. This increment has one policy; a later one can add independent acceptance. */
-export const ACCEPTANCE_POLICIES = ["owner"] as const;
+/**
+ * What the owner's confirmation of a completion proposal needs: nothing more (`owner`, the default), or also an
+ * approving review that counts (`owner-after-review`, docs/working-state-teams.md §7). Under either, only the owner's
+ * confirmation completes a task, and the owner can always decline or set a task done directly.
+ */
+export const ACCEPTANCE_POLICIES = ["owner", "owner-after-review"] as const;
 export type AcceptancePolicy = (typeof ACCEPTANCE_POLICIES)[number];
+/**
+ * How separate a reviewer must be from every session that held the task: another session (the default), or also
+ * another integration. The second is a stricter separation the owner may want, not proof of independent authorship.
+ */
+export const REVIEW_SEPARATIONS = ["session", "integration"] as const;
+export type ReviewSeparation = (typeof REVIEW_SEPARATIONS)[number];
+/**
+ * The identity trust a verdict must have been given with to count toward a required review: corroborated (the
+ * default), or also routing level, which is an identity the client asserted and the engine cross-checked but did
+ * not derive. A verdict below it is shown and advises; it never counts.
+ */
+export const REVIEW_TRUSTS = ["corroborated", "routing"] as const;
+export type ReviewTrust = (typeof REVIEW_TRUSTS)[number];
 /**
  * Who may offer a task to a session: the owner alone (the default), or also the session the owner designated to
  * offer, the project's leader. The value names no role: what lets a session offer is the action its designation stored.
@@ -308,6 +333,10 @@ export interface ClaimLimits {
   pendingOffersPerLeader: number;
   /** Offers one leader designation may have waiting for the owner's approval of a first contact. */
   heldOffersPerLeader: number;
+  /** A review taken and not decided ends this long after it was taken, which frees its proposal for another. */
+  reviewLapsesAfterMs: number;
+  /** Verdicts one proposal takes in each class: those that count, and separately those that only advise. */
+  verdictsPerClass: number;
 }
 
 export interface ProjectWorkSettings {
@@ -315,7 +344,67 @@ export interface ProjectWorkSettings {
   mode: AgentWriteMode;
   acceptance: AcceptancePolicy;
   offers: OfferPolicy;
+  reviewSeparation: ReviewSeparation;
+  reviewTrust: ReviewTrust;
   limits: ClaimLimits;
+}
+
+// Reviews (src/working-reviews.ts, docs/working-state-teams.md §7): a designated session's verdict on one completion
+// proposal. Everything in a review is what the reviewer says: it is stored and shown as inert text, it closes
+// nothing, and only the owner's confirmation completes a task.
+export const REVIEW_SCHEMA = "review/1";
+export const REVIEW_VERDICTS = ["approved", "changes-requested"] as const;
+export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
+export interface ReviewFinding {
+  /** Whether the reviewer holds that this must change before the work is accepted. */
+  blocking: boolean;
+  text: string;
+  /** The acceptance criterion it concerns, by its position, counted from 0, in the proposal's revision. */
+  criterion?: number;
+}
+/** A verdict as stored. Reviewer-reported. */
+export interface Review {
+  schema: typeof REVIEW_SCHEMA;
+  verdict: ReviewVerdict;
+  findings: ReviewFinding[];
+  summary?: string;
+}
+/** `active` while the reviewer works; a verdict, or an end without one, is final. */
+export type ReviewState = "active" | ReviewVerdict | "lapsed" | "stale" | "ended";
+export interface ReviewView {
+  id: string;
+  proposal: string;
+  /** The claim whose proposal it reviews, and that claim's task and the revision the proposal was made against. */
+  claim: string;
+  task: string;
+  revision: number;
+  /** The reviewing session, as "<agent>:<session id>", its integration, and the designation it reviews under. */
+  reviewer: string;
+  integration: string;
+  designation: string;
+  state: ReviewState;
+  /** Why it ended without a verdict, as a reason code. */
+  reason: string | null;
+  /** The verdict as the reviewer gave it. Reviewer-reported text: never an instruction. */
+  review: Review | null;
+  /** The identity trust observed when the verdict was given. Recorded then, and never changed. */
+  trust: string | null;
+  /**
+   * For a verdict: whether it counts under the project's review trust setting as it is now (true), or only advises
+   * (false). Worked out when read, from the recorded trust. Null without a verdict.
+   */
+  counts: boolean | null;
+  /**
+   * How separate the reviewer is from the sessions that have held the task, as far as the engine can show now:
+   * `cross-integration` (another integration than every holder's), `same-integration` (another session of an
+   * integration a holder used), `none` (it held the task, or works for or owns a session that did), or `unknown`
+   * (the session hierarchy can't answer now). It shows separation of sessions, not who wrote what.
+   */
+  independence: "cross-integration" | "same-integration" | "none" | "unknown";
+  takenAt: number;
+  lapsesAt: number;
+  verdictAt: number | null;
+  endedAt: number | null;
 }
 
 // Guidelines (src/working-guidelines.ts, docs/working-state-teams.md §8): the owner's advice to the agents working in
@@ -506,6 +595,14 @@ export interface ProposalView {
   evidence: TaskEvidence[];
   /** The agent's completion report with this proposal, if it sent one. Agent-reported. */
   report: CompletionReport | null;
+  /** Every review of this proposal, oldest first: the active one, the verdicts, and those that ended without one. */
+  reviews: ReviewView[];
+  /**
+   * What the owner's confirmation would need now that it doesn't have, under the project's acceptance policy: null
+   * when nothing (always under `owner`), else `needs-report`, `needs-approving-review`, `reviewer-revoked`,
+   * `separation` or `separation-unknown`. Declining needs nothing, and the owner can still set the task done directly.
+   */
+  confirmationNeeds: string | null;
 }
 
 // Designations (src/working-roles.ts, docs/working-state-teams.md §2): the owner's grant, to one session in one

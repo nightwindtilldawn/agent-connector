@@ -44,12 +44,19 @@ import {
   type ProjectWorkSettings,
   type ProposalView,
   type ReportedEvidence,
+  REVIEW_SEPARATIONS,
+  REVIEW_TRUSTS,
+  type Review,
+  type ReviewSeparation,
+  type ReviewView,
+  type ReviewTrust,
   type TaskEvidence,
   type TaskInput,
   type TaskRecord,
 } from "./api-types.ts";
 import { ClaimError } from "./working-errors.ts";
 import { type OfferContact, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
+import { storedReview, WorkReviews } from "./working-reviews.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
 import { agentText, completionReport, progressReport, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
@@ -67,6 +74,8 @@ export const DEFAULT_CLAIM_LIMITS: Readonly<ClaimLimits> = Object.freeze({
   offerExpiresAfterMs: 24 * 60 * 60_000,
   pendingOffersPerLeader: 10,
   heldOffersPerLeader: 3,
+  reviewLapsesAfterMs: 24 * 60 * 60_000,
+  verdictsPerClass: 3,
 });
 
 /** The bounds a changed limit must stay within. */
@@ -82,6 +91,8 @@ const LIMIT_BOUNDS: Record<keyof ClaimLimits, [number, number]> = {
   offerExpiresAfterMs: [60_000, 30 * 24 * 60 * 60_000],
   pendingOffersPerLeader: [1, 50],
   heldOffersPerLeader: [1, 50],
+  reviewLapsesAfterMs: [60_000, 30 * 24 * 60 * 60_000],
+  verdictsPerClass: [1, 20],
 };
 
 /** How long refusals with no task, and policy decisions no retained event links to, are kept. */
@@ -119,6 +130,12 @@ export interface ClaimDeps {
    * is let through.
    */
   contact?: OfferContact;
+  /**
+   * Whether two sessions are in an owning or subordinate relation, as the ledger's session hierarchy knows now
+   * (hierarchyRelation, src/working-reviews.ts): a reviewer must be in none with any session that held the task.
+   * `unknown` is not a verdict. Without it no review is let through.
+   */
+  related?: (a: string, b: string) => "none" | "related" | "unknown";
   /** Called after a committed change the board shows. */
   onChange?: () => void;
   clock?: () => number;
@@ -167,7 +184,18 @@ export interface AgentTask {
    * The caller's own active claim on it, or whether another session holds it. A holder that named the task it waits
    * on sees that id while the task is in its view, and otherwise only that it waits on one outside it.
    */
-  claim: { id: string; progress: string; lapsesAt: string; blockedOn?: string; blockedOnTaskOutsideView?: true } | { heldByAnotherSession: true } | null;
+  claim:
+    | {
+        id: string;
+        progress: string;
+        lapsesAt: string;
+        blockedOn?: string;
+        blockedOnTaskOutsideView?: true;
+        /** The caller's own completion proposal waiting for the owner, with the verdicts reviewers gave on it. Reviewer-reported text. */
+        proposal?: { id: string; revision: number; verdicts: Array<Review & { at: string }> };
+      }
+    | { heldByAnotherSession: true }
+    | null;
   /** The caller's own request waiting for the owner, if any. */
   request: { id: string; expiresAt: string } | null;
   /** Completion evidence on the record. An entry an agent reported, and the owner confirmed, names its reporter. */
@@ -176,6 +204,16 @@ export interface AgentTask {
   offer?: { id: string; from: "owner" | "designated"; expiresAt: string };
   /** The task has a pending offer to another session: only that session's claim can be created meanwhile. */
   reservedForAnotherSession?: true;
+  /**
+   * For a caller whose designation lets it review, a task it could review now: the completion proposal waiting, with
+   * its evidence links and report as the holder sent them (agent-reported text), the caller's own active review of
+   * it, or that another session is reviewing it. It never says who holds the task.
+   */
+  review?: {
+    proposal: { id: string; revision: number; evidence: TaskEvidence[]; report: CompletionReport | null };
+    mine?: { id: string; lapsesAt: string };
+    underReview?: true;
+  };
 }
 
 /** One of the caller's own live designations, as list_tasks shows it. A designated call names its id. */
@@ -188,6 +226,8 @@ export interface AgentDesignation {
   actions: Array<{ action: string; usable: boolean; needs?: string }>;
   /** The open offers made under it, if any, when it can offer now: each with the session it named, and when it ends unanswered. */
   offers?: Array<{ id: string; task: string; to: string; state: OfferState; expiresAt?: string; heldUntil?: string }>;
+  /** The reviews it has taken under it and not yet decided, if any, when it can review now. */
+  reviews?: Array<{ id: string; proposal: string; task: string; lapsesAt: string }>;
 }
 
 /** What a designated write may rely on, once checkDesignation has passed: the designation it names and records. */
@@ -288,6 +328,7 @@ export interface WorkEvent {
   decision?: string | null;
   designation?: string | null;
   offer?: string | null;
+  review?: string | null;
 }
 
 /** The owner fields a claim depends on: a request approved later must find them unchanged at every revision since. */
@@ -460,6 +501,7 @@ export class WorkClaims {
   private changed = false;
   /** Offers (milestone 4): decided inside this module's transactions, with this module's records. */
   private readonly offers: WorkOffers;
+  private readonly reviews: WorkReviews;
 
   constructor(db: Db, state: WorkingState, deps: ClaimDeps) {
     this.db = db;
@@ -484,6 +526,20 @@ export class WorkClaims {
       actorOf: (caller) => this.actorOf(caller),
       sessionNow: deps.sessionNow,
       contact: deps.contact,
+    });
+    this.reviews = new WorkReviews({
+      db,
+      event: (actor, e, at) => this.event(actor, e, at),
+      settings: (project) => this.settings(project),
+      task: (id) => this.state.task(id),
+      access: (principal, integration) => deps.access.check(principal, integration).ok,
+      admit: (caller) => {
+        const allowed = deps.access.check(caller.principal, caller.integration);
+        if (!allowed.ok) throw new ClaimError("access-revoked", allowed.reason);
+      },
+      checkDesignation: (caller, project, designation, action) => this.checkDesignation(caller, project, designation, action),
+      actorOf: (caller) => this.actorOf(caller),
+      related: deps.related,
     });
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
     // Before a revocation is recorded, what is already due is applied; storage then ends what the revocation ends.
@@ -528,11 +584,37 @@ export class WorkClaims {
   // ---- the owner's settings ----
 
   settings(project: string): ProjectWorkSettings {
-    const row = this.db.prepare("SELECT mode, acceptance, offers, limits FROM work_project_settings WHERE project = ?").get(project) as
-      | { mode: AgentWriteMode; acceptance: AcceptancePolicy; offers: OfferPolicy; limits: string }
+    const row = this.db
+      .prepare("SELECT mode, acceptance, offers, review_separation, review_trust, limits FROM work_project_settings WHERE project = ?")
+      .get(project) as
+      | {
+          mode: AgentWriteMode;
+          acceptance: AcceptancePolicy;
+          offers: OfferPolicy;
+          review_separation: ReviewSeparation;
+          review_trust: ReviewTrust;
+          limits: string;
+        }
       | undefined;
-    if (!row) return { project, mode: "off", acceptance: "owner", offers: "owner", limits: { ...DEFAULT_CLAIM_LIMITS } };
-    return { project, mode: row.mode, acceptance: row.acceptance, offers: row.offers, limits: { ...DEFAULT_CLAIM_LIMITS, ...JSON.parse(row.limits) } };
+    if (!row)
+      return {
+        project,
+        mode: "off",
+        acceptance: "owner",
+        offers: "owner",
+        reviewSeparation: "session",
+        reviewTrust: "corroborated",
+        limits: { ...DEFAULT_CLAIM_LIMITS },
+      };
+    return {
+      project,
+      mode: row.mode,
+      acceptance: row.acceptance,
+      offers: row.offers,
+      reviewSeparation: row.review_separation,
+      reviewTrust: row.review_trust,
+      limits: { ...DEFAULT_CLAIM_LIMITS, ...JSON.parse(row.limits) },
+    };
   }
 
   /**
@@ -544,10 +626,15 @@ export class WorkClaims {
    * it is written, and those ended here carry this decision. Its open offers end the same way, first; and when who
    * may offer returns to the owner alone, the open offers a leader made end. The decision records every setting it
    * changed, with its old and new value.
+   *
+   * The review settings (design §7) end nothing when they change. The acceptance policy says what the owner's own
+   * confirmation needs from then on; the separation and trust settings are read whenever a review is taken, a
+   * verdict is given or counted, and a proposal is confirmed, so every verdict's class follows the trust recorded
+   * with it at once, and none is discarded.
    */
   setSettings(
     project: unknown,
-    change: { mode?: unknown; acceptance?: unknown; offers?: unknown; limits?: unknown },
+    change: { mode?: unknown; acceptance?: unknown; offers?: unknown; reviewSeparation?: unknown; reviewTrust?: unknown; limits?: unknown },
   ): ProjectWorkSettings & { decision: string } {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const at = this.clock();
@@ -561,6 +648,12 @@ export class WorkClaims {
         throw new ClaimError("invalid", `acceptance must be one of ${ACCEPTANCE_POLICIES.join(", ")}.`);
       const offers = change.offers ?? current.offers;
       if (!(OFFER_POLICIES as readonly unknown[]).includes(offers)) throw new ClaimError("invalid", `offers must be one of ${OFFER_POLICIES.join(", ")}.`);
+      const reviewSeparation = change.reviewSeparation ?? current.reviewSeparation;
+      if (!(REVIEW_SEPARATIONS as readonly unknown[]).includes(reviewSeparation))
+        throw new ClaimError("invalid", `reviewSeparation must be one of ${REVIEW_SEPARATIONS.join(", ")}.`);
+      const reviewTrust = change.reviewTrust ?? current.reviewTrust;
+      if (!(REVIEW_TRUSTS as readonly unknown[]).includes(reviewTrust))
+        throw new ClaimError("invalid", `reviewTrust must be one of ${REVIEW_TRUSTS.join(", ")}.`);
       const limits = { ...current.limits };
       if (change.limits !== undefined) {
         if (!change.limits || typeof change.limits !== "object" || Array.isArray(change.limits)) throw new ClaimError("invalid", "limits must be an object.");
@@ -579,6 +672,8 @@ export class WorkClaims {
       if (mode !== current.mode) changes.mode = [current.mode, mode];
       if (acceptance !== current.acceptance) changes.acceptance = [current.acceptance, acceptance];
       if (offers !== current.offers) changes.offers = [current.offers, offers];
+      if (reviewSeparation !== current.reviewSeparation) changes.reviewSeparation = [current.reviewSeparation, reviewSeparation];
+      if (reviewTrust !== current.reviewTrust) changes.reviewTrust = [current.reviewTrust, reviewTrust];
       for (const key of Object.keys(limits) as Array<keyof ClaimLimits>)
         if (limits[key] !== current.limits[key]) changes[`limits.${key}`] = [current.limits[key], limits[key]];
       this.db
@@ -594,10 +689,11 @@ export class WorkClaims {
       } else if (offers === "owner" && current.offers !== "owner")
         this.offers.endWhere("project = ? AND maker = 'designated'", [project], "owner-only", { kind: "owner" }, at, decision);
       this.db
-        .prepare(`INSERT INTO work_project_settings(project, mode, acceptance, offers, limits, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, acceptance = excluded.acceptance, offers = excluded.offers, limits = excluded.limits,
-            updated_at = excluded.updated_at`)
-        .run(project, mode as string, acceptance as string, offers as string, JSON.stringify(changed), at);
+        .prepare(`INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, limits, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, acceptance = excluded.acceptance, offers = excluded.offers,
+            review_separation = excluded.review_separation, review_trust = excluded.review_trust, limits = excluded.limits, updated_at = excluded.updated_at`)
+        .run(project, mode as string, acceptance as string, offers as string, reviewSeparation as string, reviewTrust as string, JSON.stringify(changed), at);
       if (mode === "off") {
         for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE project = ? AND state = 'active'", project))
           this.endClaim(c, "policy-ended", "project-off", { kind: "owner" }, at, { decision });
@@ -639,6 +735,15 @@ export class WorkClaims {
       // A pending offer shows to the session it names, and to everyone else only as a reservation. A held offer shows
       // to neither: the owner hasn't let it through.
       const offered = this.offers.pendingIn(project);
+      const settings = this.settings(project);
+      // Whether this call could review now, under any of the caller's own live designations here: the write's own check.
+      const reviewing =
+        settings.mode !== "off" &&
+        this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project = ? AND session = ? AND state = 'live'", project, session).some((d) => {
+          const actions = grantedActions(d);
+          return actions !== null && actionRefusal(actions, "review", caller.principal.trust) === null;
+        });
+      const me = { session, integration: caller.integration };
       const tasks = visible.map((t): AgentTask => {
         const claim = active.get(t.id);
         const offer = offered.get(t.id);
@@ -668,17 +773,21 @@ export class WorkClaims {
                   lapsesAt: iso(claim.renewed_at + limits.lapseAfterMs),
                   ...(claim.blocked_on !== null &&
                     (inView.has(claim.blocked_on) ? { blockedOn: claim.blocked_on } : { blockedOnTaskOutsideView: true as const })),
+                  ...this.ownProposal(claim.id),
                 }
               : { heldByAnotherSession: true },
           request: card ? { id: card.id, expiresAt: iso(card.expires_at) } : null,
           evidence: t.evidence.map((e) => {
             const by = reported.find((r) => r.label === e.label && r.ref === e.ref);
-            return by ? { ...e, reportedBy: by.reportedBy } : e;
+            // A caller that can review now isn't told which other session reported a task's evidence: that session held
+            // the task, and may hold it again. The owner's board keeps the attribution.
+            return by && (!reviewing || by.reportedBy === session) ? { ...e, reportedBy: by.reportedBy } : e;
           }),
           ...(offer &&
             (offer.session === session
               ? { offer: { id: offer.id, from: offer.maker, expiresAt: iso(offer.expires_at as number) } }
               : { reservedForAnotherSession: true as const })),
+          ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
         };
       });
       const mode = this.settings(project).mode;
@@ -965,6 +1074,40 @@ export class WorkClaims {
   }
 
   /**
+   * review_task (docs/working-state-teams.md §7), in one of two forms, each one agent write. Naming a designation and
+   * a proposal takes a review of that proposal. Naming a review gives its verdict, which is final and closes nothing:
+   * the proposal stays pending, and only the owner confirms or declines it.
+   *
+   * A verdict refused only because its class is full ends its review, outside the refused operation, so the review
+   * stays ended and the proposal is free for another reviewer (WorkReviews.settleRoom).
+   */
+  review(
+    caller: AgentCaller,
+    args: { designation?: unknown; proposal?: unknown; review?: unknown; verdict?: unknown; findings?: unknown; summary?: unknown; unknownFields?: unknown },
+  ): AgentOutcome {
+    const giving = args.review !== undefined;
+    const malformed =
+      args.unknownFields !== undefined
+        ? "review_task takes a designation and a proposal, or a review with its verdict, findings and summary, and nothing else."
+        : giving && (args.designation !== undefined || args.proposal !== undefined)
+          ? "To give a verdict, name the review alone, with its verdict, findings and summary."
+          : !giving && (args.verdict !== undefined || args.findings !== undefined || args.summary !== undefined)
+            ? "To take a review, name your designation and the proposal alone. Give the verdict in a second call that names the review."
+            : null;
+    return this.agentWrite(
+      caller,
+      "review",
+      args,
+      (at, project) => {
+        if (malformed) throw new ClaimError("invalid", malformed);
+        return giving ? this.reviews.verdict(caller, project, args, at) : this.reviews.take(caller, project, args, at);
+      },
+      undefined,
+      (at, project) => (giving && !malformed ? this.reviews.settleRoom(caller, project, args, at) : null),
+    );
+  }
+
+  /**
    * The dispatcher refused an identified caller before the tool ran, because its access or eligibility no longer
    * holds, or because its identity doesn't meet the trust the tool needs (src/messaging/agent-api.ts). Like any
    * refusal it is recorded and charged, and its request id keeps the refusal, so a retry with it later gets the same
@@ -1102,11 +1245,13 @@ export class WorkClaims {
       };
       if (p.state !== "pending") return attempt(`proposal-${p.state}`);
       if (claim.state !== "active") return attempt(`claim-${claim.state}`);
-      if (this.settings(claim.project).acceptance !== "owner") return attempt("policy");
+      // Declining is never conditional: under either policy the owner can decline any pending proposal.
       if (!confirm) {
         this.closeProposal(p, "declined", "owner-declined", { kind: "owner" }, at);
         return { state: "declined" };
       }
+      const settings = this.settings(claim.project);
+      if (!(ACCEPTANCE_POLICIES as readonly string[]).includes(settings.acceptance)) return attempt("policy");
       const task = this.state.task(p.task);
       if (!task || task.revision !== p.revision) return attempt("task-changed");
       if (task.dependencies.some((d) => this.state.task(d)?.status !== "done")) return attempt("dependency-not-done");
@@ -1114,6 +1259,11 @@ export class WorkClaims {
       const seen = new Set(task.evidence.map((e) => `${e.label}\n${e.ref}`));
       const evidence = [...task.evidence, ...proposed.filter((e) => !seen.has(`${e.label}\n${e.ref}`))];
       if (evidence.length > TASK_LIMITS.evidence) return attempt("evidence-full");
+      // Under owner-after-review the confirmation also needs a completion report and, among the verdicts that count
+      // now, a latest one that approves, from a reviewer who isn't revoked and is still separate enough. Read here, in
+      // the confirming transaction. Under the owner policy reviews are shown and decide nothing.
+      const needs = this.reviews.confirmationNeeds(p, settings);
+      if (needs) return attempt(needs);
       // The proposal and claim close first, so the owner's edit below finds nothing left to end.
       this.closeProposal(p, "confirmed", "owner-confirmed", { kind: "owner" }, at, null, task.revision + 1);
       this.endClaim(claim, "completed", "owner-confirmed", { kind: "owner" }, at);
@@ -1362,7 +1512,13 @@ export class WorkClaims {
         claim: c ? this.claimView(c) : null,
         requests: cards.filter((r) => r.task === t.id).map((r) => this.cardView(r)),
         notes: c ? this.notes(c.id) : [],
-        proposal: c ? this.pendingProposal(c.id) : null,
+        proposal: c ? this.pendingProposal(c) : null,
+        earlierReviews: c
+          ? this.reviews
+              .earlier(c.id, this.row<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? AND state = 'pending'", c.id)?.id ?? null, ENDED_SHOWN * 2)
+              .map((r) => this.reviews.view(r))
+          : [],
+        reviewDisagreement: c ? this.reviews.disagreement(c.id) : false,
         endedClaims: this.rows<ClaimRow>(
           "SELECT * FROM work_claims WHERE task = ? AND state <> 'active' ORDER BY ended_at DESC, rowid DESC LIMIT ?",
           t.id,
@@ -1384,6 +1540,21 @@ export class WorkClaims {
   }
 
   /** A task's agent, owner and engine events, newest first: who did what, and when (rule 12). */
+  /**
+   * The owner's read of reviews by task or by reviewer session (one of the two), newest first, at most `limit` of
+   * them with whether there are more: each with its task,
+   * proposal, claim, reviewer, designation, verdict, recorded trust, and whether it counts and how separate its
+   * reviewer is as those are now. It decides nothing and shows an agent nothing.
+   */
+  reviewsOf(by: { task?: unknown; session?: unknown }, limit = 200): { reviews: ReviewView[]; more: boolean } {
+    const named = typeof by.task === "string" && by.task ? { task: by.task } : typeof by.session === "string" && by.session ? { session: by.session } : null;
+    if (!named || (by.task && by.session)) throw new ClaimError("invalid", "Name a task or a session, one of the two.");
+    // What is due is settled first, as for the board: a review past its lapse reads as lapsed here too.
+    this.sweep();
+    const found = this.reviews.listed(named, limit);
+    return { reviews: found.rows.map((r) => this.reviews.view(r)), more: found.more };
+  }
+
   events(task: string, limit = 200) {
     return this.rows<Record<string, unknown> & { actor: string }>("SELECT * FROM work_events WHERE task = ? ORDER BY seq DESC LIMIT ?", task, limit).map(
       (e) => ({ ...e, actor: JSON.parse(e.actor) }),
@@ -1447,6 +1618,8 @@ export class WorkClaims {
     }
     // Offers past their fixed expiry, and held offers the owner didn't answer: each end releases what it reserved.
     this.offers.settleDue(at);
+    // Reviews past their lapse time, and those of a reviewer whose access was revoked: each end frees its proposal.
+    this.reviews.settleDue(at);
   }
 
   /** The caller's Allow claims end when it calls without the corroborated trust Allow required (rule 8). */
@@ -1470,6 +1643,10 @@ export class WorkClaims {
    * `settle` is more of what is due, which only this call could read before its transaction: a reservation whose
    * session is no longer eligible. It runs with the rest of what is due, outside the operation's savepoint, so it
    * stays settled when the call is then refused for any reason.
+   *
+   * `fresh` runs for a call that is neither a replay, a conflict nor rate-limited, just before the operation and
+   * outside its savepoint. It may settle something this one call brings about and return the refusal the call then
+   * gets: what it settled stays settled, since the refusal rolls back only the operation.
    */
   private agentWrite(
     caller: AgentCaller,
@@ -1477,6 +1654,7 @@ export class WorkClaims {
     args: Record<string, unknown>,
     run: (at: number, project: string | null) => AgentOutcome,
     settle?: (at: number) => void,
+    fresh?: (at: number, project: string | null) => ClaimError | null,
   ): AgentOutcome {
     const at = this.clock();
     return this.tx(() => {
@@ -1502,6 +1680,8 @@ export class WorkClaims {
       const limits = project ? this.settings(project).limits : DEFAULT_CLAIM_LIMITS;
       if (call.recent >= limits.writesPerMinute)
         return call.refuse(new ClaimError("rate", "Too many task writes from this session in the last minute. Try again shortly."));
+      const settled = fresh?.(at, project);
+      if (settled) return call.refuse(settled);
       let outcome: AgentOutcome;
       this.db.exec("SAVEPOINT work_agent_write");
       try {
@@ -1575,7 +1755,7 @@ export class WorkClaims {
     project: string | null,
     operation: string,
     args: Record<string, unknown>,
-  ): { task: string | null; claim?: string; revision?: number; offer?: string; designation?: string } {
+  ): { task: string | null; claim?: string; revision?: number; offer?: string; designation?: string; proposal?: string; review?: string } {
     // An offer is attached only when the caller could know of it: one it made, or one made to it that was let
     // through. A held offer's id is never attached to a call by the session it names.
     const offered = (id: unknown) => {
@@ -1601,6 +1781,22 @@ export class WorkClaims {
       }
       if (typeof args.task !== "string" || !this.inView(project, args.task)) return { task: null, ...designation };
       return { task: args.task, revision: this.state.task(args.task)?.revision, ...designation };
+    }
+    if (operation === "review") {
+      // A verdict's call concerns the caller's own review; a take's, the proposal it names when its task is in view.
+      if (args.review !== undefined) {
+        const r = this.reviews.get(args.review);
+        if (!r || r.session !== session || !this.inView(project, r.task)) return { task: null };
+        return { task: r.task, revision: r.revision, proposal: r.proposal, review: r.id, designation: r.designation };
+      }
+      const own =
+        project && typeof args.designation === "string"
+          ? this.row<{ id: string }>("SELECT id FROM work_designations WHERE id = ? AND session = ? AND project = ?", args.designation, session, project)
+          : undefined;
+      const designation = own && { designation: own.id };
+      const p = typeof args.proposal === "string" ? this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", args.proposal) : undefined;
+      if (!p || !this.inView(project, p.task)) return { task: null, ...designation };
+      return { task: p.task, revision: p.revision, proposal: p.id, ...designation };
     }
     if (operation === "release" && args.offer !== undefined) {
       const offer = offered(args.offer);
@@ -1786,6 +1982,9 @@ export class WorkClaims {
     decision: string | null = null,
     acceptedRevision: number | null = null,
   ) {
+    // Its active reviews end first, as stale, by the same actor: a review is of a proposal that waits. Storage ends
+    // any still active in the statement below.
+    this.reviews.endWhere("proposal = ?", [p.id], "stale", `proposal-${state}`, actor, at, decision);
     this.db
       .prepare("UPDATE work_proposals SET state = ?, reason = ?, decided_at = ?, accepted_revision = ? WHERE id = ? AND state = 'pending'")
       .run(state, reason, at, acceptedRevision, p.id);
@@ -1797,6 +1996,8 @@ export class WorkClaims {
     // The open offers made under it end first, with the same actor and decision: storage ends any still open in the
     // statement below. Claims that came from its offers stay: a claim stands on its own authorization.
     this.offers.endWhere("designation = ?", [d.id], "designation-ended", actor, at, decision);
+    // So do the reviews taken under it and not yet decided. A verdict it gave while designated stays as given.
+    this.reviews.endWhere("designation = ?", [d.id], "ended", "designation-ended", actor, at, decision);
     this.db
       .prepare("UPDATE work_designations SET state = 'ended', reason = ?, ended_at = ?, decision = ? WHERE id = ? AND state = 'live'")
       .run(reason, at, decision, d.id);
@@ -1831,6 +2032,15 @@ export class WorkClaims {
         actions && mode !== "off" && actionRefusal(actions, "offer", trust) === null
           ? this.offers.madeUnder(d.id).map((o) => ({ id: o.id, task: o.task, to: o.session, state: o.state, ...this.offers.timesOf(o) }))
           : [];
+      // One that can review now shows the reviews it has taken and not yet decided.
+      const reviews =
+        actions && mode !== "off" && actionRefusal(actions, "review", trust) === null
+          ? this.reviews
+              .activeUnder(d.id)
+              // A review is its session's under the integration that took it: under another it isn't listed as its own.
+              .filter((r) => r.integration === caller.integration)
+              .map((r) => ({ id: r.id, proposal: r.proposal, task: r.task, lapsesAt: iso(r.lapses_at) }))
+          : [];
       return {
         id: d.id,
         role: d.role,
@@ -1842,6 +2052,7 @@ export class WorkClaims {
             })
           : writtenActions(d).map((action) => ({ action, usable: false, needs: UNREADABLE_GRANT })),
         ...(offers.length > 0 && { offers }),
+        ...(reviews.length > 0 && { reviews }),
       };
     });
   }
@@ -1911,8 +2122,8 @@ export class WorkClaims {
   private event(actor: Actor, e: WorkEvent, at: number) {
     this.db
       .prepare(
-        `INSERT INTO work_events(at, action, outcome, reason, actor, request, task, revision, claim, card, proposal, decision, designation, offer)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO work_events(at, action, outcome, reason, actor, request, task, revision, claim, card, proposal, decision, designation, offer, review)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         at,
@@ -1929,6 +2140,7 @@ export class WorkClaims {
         e.decision ?? null,
         e.designation ?? null,
         e.offer ?? null,
+        e.review ?? null,
       );
     if (e.outcome !== "refused" && e.outcome !== "not-applied") this.changed = true;
     const colon = actor.kind === "session" ? actor.session.indexOf(":") : -1;
@@ -1989,10 +2201,45 @@ export class WorkClaims {
   }
 
   /** A claim's pending proposal, with the completion report sent with it. */
-  private pendingProposal(claim: string): ProposalView | null {
-    const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim);
+  private pendingProposal(claim: ClaimRow): ProposalView | null {
+    const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
     if (!p) return null;
-    return { id: p.id, claim: p.claim, revision: p.revision, at: p.at, evidence: JSON.parse(p.evidence), report: storedCompletionReport(p.report) };
+    const settings = this.settings(claim.project);
+    return {
+      id: p.id,
+      claim: p.claim,
+      revision: p.revision,
+      at: p.at,
+      evidence: JSON.parse(p.evidence),
+      report: storedCompletionReport(p.report),
+      reviews: this.reviews.of(p.id).map((r) => this.reviews.view(r, settings)),
+      confirmationNeeds: this.reviews.confirmationNeeds(p, settings),
+    };
+  }
+
+  /** The caller's own pending proposal on its claim, for list_tasks, with the verdicts given on it: what was said, not by whom. */
+  private ownProposal(claim: string): { proposal?: { id: string; revision: number; verdicts: Array<Review & { at: string }> } } {
+    const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim);
+    if (!p) return {};
+    const verdicts = this.reviews.verdicts(p.id).flatMap((v) => {
+      const review = storedReview(v.review);
+      return review ? [{ ...review, at: iso(v.verdict_at as number) }] : [];
+    });
+    return { proposal: { id: p.id, revision: p.revision, verdicts } };
+  }
+
+  /** What list_tasks shows a caller that can review now of a task another session holds: nothing unless it could review it. */
+  private reviewableBy(me: { session: string; integration: string }, project: string, task: TaskRecord, claim: ClaimRow): Pick<AgentTask, "review"> {
+    const found = this.reviews.reviewable(me, project, task, claim);
+    if (!found) return {};
+    const p = found.proposal;
+    return {
+      review: {
+        proposal: { id: p.id, revision: p.revision, evidence: JSON.parse(p.evidence) as TaskEvidence[], report: storedCompletionReport(p.report) },
+        ...(found.mine && { mine: { id: found.mine.id, lapsesAt: iso(found.mine.lapses_at) } }),
+        ...(found.underReview && { underReview: true as const }),
+      },
+    };
   }
 
   /** Evidence from proposals the owner confirmed on this task, with who reported it (rule 14). */

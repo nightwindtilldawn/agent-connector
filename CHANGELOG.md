@@ -13,6 +13,37 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Independent reviews of completion proposals** (Shared Working State, increment 3, milestone 5 of
+  [the approved design](docs/working-state-teams.md), built to [its specification](docs/working-state-teams-specs.md)).
+  A session the owner designated to review gives a verdict on another session's completion proposal: approved or
+  changes requested, with findings. A review advises the owner. It closes nothing and completes nothing: only the
+  owner's confirmation sets a task done.
+  - The new `review_task` tool takes a review of a pending proposal, then gives its verdict in a second call. A
+    verdict is final. Findings are bounded (20 of up to 500 characters, 8 KiB in all), and an approved verdict with a
+    blocking finding is refused.
+  - A reviewer never held the task, in any state of its claim, and neither owns nor works for a session that did. If
+    the session hierarchy can't tell now, the review is refused. A project's new setting can also require a session of
+    another integration. The session that offered a task may review it, under the same conditions.
+  - One reviewer at a time has a proposal. A review ends without a verdict when its proposal stops waiting, its claim
+    or its designation ends, its reviewer's access is revoked, or 24 hours pass. Storage enforces each.
+  - A verdict keeps the identity level it was given at. By default only a verdict given with corroborated identity
+    counts; a routing-level review is shown as advice. The owner can set a project to count routing-level reviews,
+    recorded as a policy decision. A proposal takes three counting verdicts and, separately, three advisory ones.
+  - A new acceptance policy for a project, `owner-after-review`: the owner's confirmation also needs the agent's
+    completion report and, as the latest counting verdict, an approval from a reviewer whose access still holds and
+    who is still separate enough. The owner can always decline, and can still set a task done directly. The default
+    policy is unchanged: reviews are shown and decide nothing.
+  - The board shows each review on its proposal with the reviewer, the identity level, whether it counts, and whether
+    the reviewer is of the same integration as a holder or another. It says what a confirmation still needs, and flags
+    a card when two proposals in a row ended with changes requested.
+  - In `list_tasks` a holder sees what reviewers said on its own proposal, not who said it. A reviewer sees the
+    proposal, evidence and report of a task it could review, and never who holds it.
+  - The owner's pages can read the reviews of a task, or those a session took, from one read-only route.
+  - Ledger migration 25, which rebuilds the project settings table with every project's settings kept.
+  - Independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md) with milestone 4 on
+    12 December, by a second acceptance script. The board page was then
+    [seen in a browser](experiments/teams-acceptance/ui-m4-m5/README.md) on seeded data with no agent running:
+    nothing failed, and nine observations are recorded for the planned redesign.
 - **Task offers, reservations and structured blockers** (Shared Working State, increment 3, milestone 4 of
   [the approved design](docs/working-state-teams.md), built to [its specification](docs/working-state-teams-specs.md)).
   An offer reserves a Ready task for one session for a fixed time, 24 hours by default: only that session can claim
@@ -37,7 +68,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - Every policy decision now records each setting it changed, with its old and new value.
   - A call refused before its tool runs because the caller's identity isn't established well enough is now recorded,
     charged against the caller's write rate and replayed for its request id, like every other refused write.
-  - Ledger migration 24. Awaiting independent review, runtime acceptance and the owner's merge approval.
+  - Ledger migration 24. Independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md)
+    with milestone 5 on 12 December.
 - **Structured progress and completion reports** (Shared Working State, increment 3, milestone 3 of
   [the approved design](docs/working-state-teams.md); independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md) on 12 December). With `report_progress`, an agent may attach a structured report
   (`report/1`) to a note or to a completion proposal, and the planning board shows it on the task's card, marked

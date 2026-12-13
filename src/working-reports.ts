@@ -79,7 +79,7 @@ function withinCharacters(text: string, max: number): boolean {
  * A report's own text: the same rule as `agentText`, with its length counted in characters (REPORT_LIMITS) instead of
  * UTF-16 units. A note and an evidence link keep increment 2's measure; only a report's fields are measured this way.
  */
-function reportText(value: unknown, max: number, line: boolean): string | null {
+export function reportText(value: unknown, max: number, line: boolean): string | null {
   if (typeof value !== "string" || !withinCharacters(value, max)) return null;
   return agentText(value, Number.POSITIVE_INFINITY, line);
 }

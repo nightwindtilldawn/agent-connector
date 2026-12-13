@@ -899,7 +899,16 @@ test("a ledger from before reports, with notes and proposals, upgrades: they rea
     );
     assert.deepEqual([onA.claim?.progress, onA.claim?.blocker], ["blocked", "Needs a decision."]);
     const onB = board.tasks.find((t) => t.id === "b")!;
-    assert.deepEqual(onB.proposal, { id: "old-pending", claim: b, revision: 1, at: now, evidence: EVIDENCE, report: null });
+    assert.deepEqual(onB.proposal, {
+      id: "old-pending",
+      claim: b,
+      revision: 1,
+      at: now,
+      evidence: EVIDENCE,
+      report: null,
+      reviews: [],
+      confirmationNeeds: null,
+    });
     // The upgraded proposals are bound by the new rule too, and the earlier rules still hold for them.
     assert.throws(() => db.prepare("UPDATE work_proposals SET report = '{}' WHERE id = 'old-pending'").run(), /report never changes/);
     assert.throws(() => db.prepare("UPDATE work_proposals SET state = 'pending' WHERE id = 'old-superseded'").run(), /stays decided/);

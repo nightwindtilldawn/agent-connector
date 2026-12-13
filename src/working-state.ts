@@ -276,6 +276,8 @@ export class WorkingState {
         endedOffers: [],
         reservedFor: null,
         blocking: [],
+        earlierReviews: [],
+        reviewDisagreement: false,
         proposal: null,
         endedClaims: [],
         reportedEvidence: [],

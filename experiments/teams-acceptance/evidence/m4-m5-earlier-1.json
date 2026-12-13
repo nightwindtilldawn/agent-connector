@@ -1,0 +1,118 @@
+{
+  "schema": "teams-acceptance-m4-m5/1",
+  "revision": "db5f8a7b538d701297339c6a093d376dfdce6d1e",
+  "at": "2026-12-13T01:25:17.180Z",
+  "checks": [
+    {
+      "name": "Codex's included allowance is available before it runs",
+      "pass": true,
+      "detail": {
+        "ordinaryUsageAllowed": true,
+        "usedPercent": 17
+      }
+    },
+    {
+      "name": "sessions are identified as themselves, on subscription sign-in",
+      "pass": true,
+      "detail": {
+        "L": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "A": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "R": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        },
+        "B": {
+          "authSource": "none",
+          "model": "claude-haiku-5-5",
+          "self": true
+        }
+      }
+    },
+    {
+      "name": "first-contact approval is on, as it is by default",
+      "pass": true,
+      "detail": {
+        "firstContact": true
+      }
+    },
+    {
+      "name": "M4: the owner's offer is pending at once and reserves the task for that session",
+      "pass": true,
+      "detail": {
+        "state": "pending",
+        "reserved": true
+      }
+    },
+    {
+      "name": "M4: the offered session sees the offer; another session sees only that the task is reserved",
+      "pass": true,
+      "detail": {
+        "offered": true,
+        "other": {
+          "offer": null,
+          "reserved": true
+        }
+      }
+    },
+    {
+      "name": "M4: under Ask another session's request can wait, and approving it while the task is reserved makes no claim",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "state": "pending-approval",
+        "decided": {
+          "state": "stale",
+          "reason": "reserved"
+        }
+      }
+    },
+    {
+      "name": "M4: under Ask accepting an offer still waits for the owner: no claim yet, and the offer stays pending",
+      "pass": false,
+      "detail": {
+        "ok": false,
+        "code": "not-in-view",
+        "offer": "pending"
+      }
+    }
+  ],
+  "build": "2.1.346 (Claude Code)",
+  "codexBuild": "codex-cli 0.177.3",
+  "codexAllowance": {
+    "ordinaryUsageAllowed": true,
+    "usedPercent": 17
+  },
+  "sessions": {
+    "L": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "A": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "R": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    },
+    "B": {
+      "authSource": "none",
+      "model": "claude-haiku-5-5",
+      "self": true
+    }
+  },
+  "error": "/api/v1/working-state/requests 409 {\"error\":\"There's no such claim request.\"}",
+  "passed": false
+}

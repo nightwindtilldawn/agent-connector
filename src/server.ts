@@ -539,7 +539,14 @@ export function startServer({
                 else return json(res, 400, { error: "Unsupported offer action." });
               } else {
                 // The exact project id the owner chose on the board: never resolved again, which could pick another project.
-                result = workClaims.setSettings(body?.project, { mode: body?.mode, acceptance: body?.acceptance, offers: body?.offers, limits: body?.limits });
+                result = workClaims.setSettings(body?.project, {
+                  mode: body?.mode,
+                  acceptance: body?.acceptance,
+                  offers: body?.offers,
+                  reviewSeparation: body?.reviewSeparation,
+                  reviewTrust: body?.reviewTrust,
+                  limits: body?.limits,
+                });
               }
               notify();
               return json(res, 200, { ok: true, result });
@@ -557,6 +564,14 @@ export function startServer({
               if (error instanceof ClaimError) return json(res, 400, { error: error.message });
               throw error;
             }
+          }
+          // Reviews by task or by reviewer session, for the owner's pages: what the board shows of each review, whatever
+          // became of its proposal, so a page can follow one task's reviews or one session's. The newest 200, with
+          // whether there are more.
+          if (workClaims && path === "/api/v1/working-state/reviews" && method === "GET") {
+            const [task, session] = [url.searchParams.get("task"), url.searchParams.get("session")];
+            if (!task === !session) return json(res, 400, { error: "Name a task or a session, one of the two." });
+            return json(res, 200, { ...(task ? { task } : { session }), ...workClaims.reviewsOf({ task, session }) });
           }
           if (workClaims && path === "/api/v1/working-state/events" && method === "GET") {
             const task = url.searchParams.get("task");
