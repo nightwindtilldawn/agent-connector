@@ -41,7 +41,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - The owner's pages can read the reviews of a task, or those a session took, from one read-only route.
   - Ledger migration 25, which rebuilds the project settings table with every project's settings kept.
   - Independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md) with milestone 4 on
-    12 December, by a second acceptance script. Awaiting the owner's merge approval.
+    12 December, by a second acceptance script. The board page was then
+    [seen in a browser](experiments/teams-acceptance/ui-m4-m5/README.md) on seeded data with no agent running:
+    nothing failed, and nine observations are recorded for the planned redesign.
 - **Task offers, reservations and structured blockers** (Shared Working State, increment 3, milestone 4 of
   [the approved design](docs/working-state-teams.md), built to [its specification](docs/working-state-teams-specs.md)).
   An offer reserves a Ready task for one session for a fixed time, 24 hours by default: only that session can claim
@@ -67,7 +69,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - A call refused before its tool runs because the caller's identity isn't established well enough is now recorded,
     charged against the caller's write rate and replayed for its request id, like every other refused write.
   - Ledger migration 24. Independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md)
-    with milestone 5 on 12 December. Awaiting the owner's merge approval.
+    with milestone 5 on 12 December.
 - **Structured progress and completion reports** (Shared Working State, increment 3, milestone 3 of
   [the approved design](docs/working-state-teams.md); independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md) on 12 December). With `report_progress`, an agent may attach a structured report
   (`report/1`) to a note or to a completion proposal, and the planning board shows it on the task's card, marked
