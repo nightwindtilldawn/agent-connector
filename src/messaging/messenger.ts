@@ -139,6 +139,8 @@ export interface SendResult {
 /** message-event/1 (§7.8): actual sender and recipient, the state, never the text. */
 export interface MessageEvent {
   schema: "message-event/1";
+  /** Only the first committed hold in an unresolved pair signals the owner. */
+  firstContact?: true;
   type: MessageState;
   messageId: string;
   exchangeId: string;
@@ -238,7 +240,7 @@ export class Messenger extends EventEmitter {
     return { ...p, maxChars: Math.min(p.maxChars, MAX_CHARS_CEILING) };
   }
 
-  private emitState(m: JournalMessage, at = Date.now()) {
+  private emitState(m: JournalMessage, firstContact = false) {
     const event: MessageEvent = {
       schema: "message-event/1",
       type: m.state,
@@ -246,7 +248,8 @@ export class Messenger extends EventEmitter {
       exchangeId: m.exchangeId,
       from: endpoint(m.from),
       to: m.to,
-      at,
+      at: Date.now(),
+      ...(firstContact ? { firstContact: true as const } : {}),
       ...(m.reason ? { reason: m.reason } : {}),
     };
     this.emit("message", event);
@@ -487,10 +490,31 @@ export class Messenger extends EventEmitter {
 
     if (recipient) recovered(`messages:recipient-check:${to.agent}`, `[messages] ${to.agent} sessions can be checked again`);
 
+    // Optional evidence for this exception only. Keep the admitted principal
+    // unchanged for access, direction, billing, rate and delivery checks.
+    let listedWorkspace: string | null = null;
+    const preflightPolicy = this.currentPolicy();
+    if (
+      req.from.kind === "agent-session" &&
+      recipient?.ok &&
+      preflightPolicy.enabled &&
+      preflightPolicy.firstContactApproval &&
+      !this.deps.projects.pairApproved(sessionKey(req.from), sessionKey(to)) &&
+      this.deps.projects.consents.prepare(recipient.session.workspace, preflightPolicy)
+    ) {
+      const fresh = await this.eligibility(req.from);
+      if (fresh?.ok && fresh.session.agent === req.from.agent && fresh.session.sessionId === req.from.sessionId) listedWorkspace = fresh.session.workspace;
+    }
+
     // 2–5. The transaction.
     const policy = this.currentPolicy();
     const message = { from: req.from, to, text: req.text, replyTo, requireReply: Boolean(req.requireReply), replyDelivery: req.replyDelivery ?? null };
     const facts = this.facts(message, recipient as DispatchFacts["recipient"], { requiredTrust: req.requiredTrust, now, policy });
+    facts.contact = {
+      purpose: "message",
+      workspace: listedWorkspace,
+      prior: original ? (original.contactGrant ?? null) : undefined,
+    };
     const decided = this.transaction((): Decision => {
       const earlier = this.journal.byIdempotencyKey(scope, req.idempotencyKey);
       if (earlier) return { message: earlier, changed: false };
@@ -563,7 +587,15 @@ export class Messenger extends EventEmitter {
           const reason = "A message from this session to that one is already waiting for the user's approval.";
           return denied(reason, `${verdict.guard}: ${reason}`);
         }
-        const m = this.journal.insert({ ...base, text: req.text, state: "held", reason: verdict.reason, expiresAt: now + policy.heldExpiryMs });
+        const m = this.journal.insert({
+          ...base,
+          text: req.text,
+          state: "held",
+          contactInterval: req.from.kind === "agent-session" ? (this.journal.contactInterval(to, req.from) ?? id) : id,
+          contactContext: listedWorkspace && recipient?.ok ? this.heldPlacement(listedWorkspace, recipient.session.workspace) : undefined,
+          reason: verdict.reason,
+          expiresAt: now + policy.heldExpiryMs,
+        });
         this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "held", `${verdict.guard}: ${verdict.reason}`, now);
         return { message: m, changed: true };
       }
@@ -571,9 +603,14 @@ export class Messenger extends EventEmitter {
       let accepted: JournalMessage | undefined;
       const refused = this.reserveAll(req.from, exchangeId, policy, now, () => {
         // Journal waiting replies before any handoff so a restart cannot duplicate delivery.
-        accepted = this.journal.insert({ ...base, text: req.text, state: this.waitForReplyDelivery(replyTo, to) ? "retrievable" : "accepted" });
+        accepted = this.journal.insert({
+          ...base,
+          text: req.text,
+          contactGrant: facts.contact?.grant,
+          state: this.waitForReplyDelivery(replyTo, to) ? "retrievable" : "accepted",
+        });
         this.recordParticipants(exchangeId, req.from, to);
-        this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", null, now);
+        this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", facts.contact?.basis ?? null, now);
       });
       if (refused) return denied(refused, refused);
       return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before) };
@@ -590,7 +627,7 @@ export class Messenger extends EventEmitter {
   private async afterDecision(d: Decision, framing: { fromTitle: string | null; fromAgentName?: string }): Promise<SendResult> {
     if ("forNow" in d) return d.forNow;
     if (!d.changed) return resultOf(d.message);
-    this.emitState(d.message);
+    this.emitState(d.message, d.message.state === "held" && d.message.contactInterval === d.message.id);
     if (d.capped) this.emitExchange("capped", d.capped);
     if (this.dispatching.has(d.message.id)) return resultOf(d.message);
     if (d.message.state === "retrievable") {
@@ -651,8 +688,9 @@ export class Messenger extends EventEmitter {
       const sender = await this.eligibility({ agent: m.from.agent, sessionId: m.from.sessionId });
       // Can't tell where the replier is now: decide later, never on its old place. One that has ended keeps it.
       if (sender && isUnavailable(sender)) return sender;
-      if (sender?.ok) ({ title, workspace } = sender.session);
+      if (sender?.ok && sender.session.agent === m.from.agent && sender.session.sessionId === m.from.sessionId) ({ title, workspace } = sender.session);
     }
+    if (m.contactGrant && recipient?.ok) this.deps.projects.consents.prepare(recipient.session.workspace, this.currentPolicy());
     return { recipient, title, workspace };
   }
 
@@ -674,6 +712,7 @@ export class Messenger extends EventEmitter {
     if (placed?.who === "sender") return { ok: false, reason: placed.verdict.reason, detail: `hierarchy: ${placed.verdict.reason}` };
     const skipped = path === "pull" ? SKIPPED_FOR_PULL : SKIPPED_FOR_NATIVE;
     const facts = this.facts(m, (placed ? placed.verdict : recipient) as DispatchFacts["recipient"], { now, policy: this.currentPolicy() });
+    facts.contact = { purpose: "message", workspace: gathered.workspace, prior: row.contactGrant ?? null };
     const v = runGuards(
       this.guards.filter((g) => !skipped.has(g.id)),
       facts,
@@ -683,7 +722,12 @@ export class Messenger extends EventEmitter {
     // A check that threw decides nothing about a waiting reply: it stays waiting and is checked again.
     if (v.failed) return { unavailable: { ok: false, unavailable: true, reason: v.reason, retryAfterMs: 3000 } };
     const detail = v.kind === "deny" ? (v.detail ?? v.reason) : v.reason;
-    return { ok: false, reason: v.kind === "deny" ? v.reason : "The user's approval for these two sessions was withdrawn.", detail: `${v.guard}: ${detail}` };
+    return {
+      ok: false,
+      reason:
+        v.kind === "deny" ? v.reason : row.contactGrant ? "Project consent could not be verified for this reply." : "This pair needs approval before delivery.",
+      detail: `${v.guard}: ${detail}`,
+    };
   }
 
   /** The text as the recipient's runtime would have it natively: the same framing, so it reads the same. */
@@ -959,14 +1003,34 @@ export class Messenger extends EventEmitter {
     }
   }
 
-  // ---- held messages: the user's decision ----
+  private placementKey(path: string | null) {
+    const placement = path && this.deps.projects.contactPlacement(path);
+    if (!placement) return null;
+    const ref = placement.project;
+    const registration = ref?.kind === "folder" ? this.deps.projects.registered().find((r) => r.root === ref.id)?.createdAt : null;
+    return JSON.stringify([placement.workspace, ref, registration]);
+  }
+
+  private heldPlacement(sender: string, recipient: string | null) {
+    const a = this.placementKey(sender),
+      b = this.placementKey(recipient);
+    return a && b ? JSON.stringify([a, b]) : undefined;
+  }
+
+  heldInfo(m: Pick<JournalMessage, "from" | "to" | "id" | "contactInterval">) {
+    const a = m.from.kind === "agent-session" ? m.from.agent + ":" + m.from.sessionId : "";
+    const b = m.to.agent + ":" + m.to.sessionId;
+    const pairApproved = this.deps.projects.pairApproved(a, b);
+    const manual = this.deps.projects.manualRevision(a, b);
+    return { contactInterval: m.contactInterval ?? m.id, pairApproved, decisionKey: JSON.stringify([m.id, manual, pairApproved]) };
+  }
 
   /**
    * The user allows a held message: the pair is approved (first contact), then the whole pipeline runs again
    * against current state, so a revocation, a removed direction or a stopped exchange since the hold still denies
    * it. Past its expiry it's `expired` and nothing is dispatched.
    */
-  async approve(id: string, now = Date.now()): Promise<SendResult> {
+  async approve(id: string, now = Date.now(), key?: string): Promise<SendResult> {
     const held = this.journal.get(id);
     if (!held) return { id: null, state: "denied", reason: "No such message." };
     if (held.state !== "held") return resultOf(held);
@@ -975,29 +1039,58 @@ export class Messenger extends EventEmitter {
       return resultOf(this.journal.get(id)!);
     }
     const user = { kind: "user" } as const;
-    if (held.from.kind === "agent-session") {
-      this.deps.projects.approvePair(`${held.from.agent}:${held.from.sessionId}`, `${held.to.agent}:${held.to.sessionId}`, now);
-      this.audit.record(user, "approve-pair", `${held.from.agent}:${held.from.sessionId} ${held.to.agent}:${held.to.sessionId}`, "approved", null, now);
-    }
+    const expected = key ?? this.heldInfo(held).decisionKey;
+    const started = Date.now();
 
     const recipient = await this.eligibility(held.to);
-    if (recipient && isUnavailable(recipient)) return unavailableResult(recipient);
+    // Consent is decided once per pair. A temporary delivery failure keeps the
+    // individual hold, and Send this message can retry after recovery.
+    let unavailableCheck = recipient && isUnavailable(recipient) ? recipient : null;
     let sender: Eligibility | null = null;
     if (held.from.kind === "agent-session") {
       sender = await this.eligibility({ agent: held.from.agent, sessionId: held.from.sessionId });
-      if (sender && isUnavailable(sender)) return unavailableResult(sender);
+      if (sender && isUnavailable(sender)) unavailableCheck ??= sender;
       if (!sender) sender = { ok: false, reason: `${held.from.agent} sessions can't be checked.` };
     }
 
     if (held.resendOf && held.from.kind === "agent-session" && held.originIntegration && held.originIntegration !== held.from.agent) {
       const admitted = await this.eligibility({ agent: held.originIntegration, sessionId: held.from.sessionId });
-      if (admitted && isUnavailable(admitted)) return unavailableResult(admitted);
+      if (admitted && isUnavailable(admitted)) unavailableCheck ??= admitted;
       if (!admitted?.ok) sender = { ok: false, reason: "The admitting integration no longer lists this session." };
     }
     const policy = this.currentPolicy();
     const decided = this.transaction((): Decision => {
       const m = this.journal.get(id)!;
       if (m.state !== "held") return { message: m, changed: false };
+      const info = this.heldInfo(m);
+      if (info.decisionKey !== expected || (m.expiresAt != null && m.expiresAt <= now + Date.now() - started))
+        return { forNow: { id, state: "held", reason: "This decision has changed or expired. Refresh before deciding." } };
+      if (m.from.kind === "agent-session") {
+        const initial: string[] | null = m.contactContext ? JSON.parse(m.contactContext) : null;
+        const a = initial && sender?.ok ? this.placementKey(sender.session.workspace) : null;
+        const b = initial && recipient?.ok ? this.placementKey(recipient.session.workspace) : null;
+        if (initial && ((sender?.ok && !a) || (recipient?.ok && !b))) {
+          return {
+            forNow: unavailableResult({
+              ok: false,
+              unavailable: true,
+              reason: "Session placement cannot be verified yet. This message is still waiting.",
+              retryAfterMs: 3000,
+            }),
+          };
+        }
+        if (
+          (sender?.ok && (sender.session.agent !== m.from.agent || sender.session.sessionId !== m.from.sessionId || (initial && initial[0] !== a))) ||
+          (recipient?.ok && (recipient.session.agent !== m.to.agent || recipient.session.sessionId !== m.to.sessionId || (initial && initial[1] !== b)))
+        ) {
+          const reason = "Placement changed. No approval recorded. Ask the sender to try again.";
+          this.journal.setState(id, "denied", { reason, clearText: true, from: ["held"] }, now);
+          this.audit.record(user, "release", id, "denied", reason, now);
+          return { message: this.journal.get(id)!, changed: true };
+        }
+        if (!info.pairApproved) this.deps.projects.approvePair(m.from.agent + ":" + m.from.sessionId, m.to.agent + ":" + m.to.sessionId, now);
+      }
+      if (unavailableCheck) return { forNow: unavailableResult(unavailableCheck) };
       // Both participants' place, read now: a held message never reaches or comes from a subordinate session; one
       // not classified now stays held (503), unchanged.
       const placed = this.placeNow(m.from, m.to, { sender: sender !== null && !sender.ok, recipient: !recipient?.ok });
@@ -1013,6 +1106,7 @@ export class Messenger extends EventEmitter {
         now,
         policy,
       });
+      facts.contact = { purpose: "message", prior: null };
       const unavailable = m.resendOf && (this.exchanges.get(m.exchangeId)?.state !== "open" || this.resendAuthorization(m));
       // A participant refused now is refused as any ineligible sender or recipient is.
       const placedFacts =
@@ -1037,7 +1131,7 @@ export class Messenger extends EventEmitter {
       const refused = this.reserveAll(m.from, m.exchangeId, policy, now, () => {
         this.journal.setState(id, this.waitForReplyDelivery(m.replyTo, m.to) ? "retrievable" : "accepted", { clearReason: true, from: ["held"] }, now);
         this.recordParticipants(m.exchangeId, m.from, m.to);
-        this.audit.record(user, "release", id, "accepted", null, now);
+        this.audit.record(user, "release", id, "accepted", "explicit pair", now);
       });
       if (refused) {
         this.journal.setState(id, "denied", { reason: refused, clearText: true, from: ["held"] }, now);
@@ -1045,6 +1139,7 @@ export class Messenger extends EventEmitter {
       }
       return { message: this.journal.get(id)!, changed: true, capped: refused ? undefined : this.cappedAfter(m.exchangeId, before) };
     });
+    if ("forNow" in decided && decided.forNow.unavailable) this.emitState(this.journal.get(id)!);
     const title = sender?.ok ? sender.session.title : null;
     return this.afterDecision(decided, { fromTitle: title });
   }

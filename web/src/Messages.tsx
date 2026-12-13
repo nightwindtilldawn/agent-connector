@@ -1,3 +1,4 @@
+import { contacts, releaseHelp, releaseLabel, outcome } from "./heldContacts.ts";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkbenchMessage as Entry, MessageState } from "../../src/messaging/workbench-types.ts";
 import { AGENTS, api, messaging, type HeldMessage, type Session } from "./api.ts";
@@ -202,7 +203,7 @@ export function MessagesPage({
     window.history.replaceState({ ...window.history.state, messageList: { selected: messageId, session, state } }, "");
     onOpenSession(key);
   };
-  const held = rows?.filter((m) => m.state === "held").length ?? 0;
+  const held = contacts(rows?.filter((m) => m.state === "held") ?? []).size;
   const feedback = (
     <>
       {refusedNotices}
@@ -242,7 +243,7 @@ export function MessagesPage({
                     setPanel("details");
                   }}
                 >
-                  {held} awaiting approval
+                  {held} {held === 1 ? "pair" : "pairs"} awaiting a decision
                 </button>
               )}
             </div>
@@ -530,12 +531,15 @@ function MessageDetails({
     }
   }, [editingBudget, busy]);
   const [stopPrompt, setStopPrompt] = useState(false);
-  const run = async (action: "approve" | "decline" | "stop" | "extend" | "resend") => {
+  const run = async (action: "manual" | "approve" | "decline" | "stop" | "extend" | "resend") => {
     setBusy(true);
     notify("");
     try {
-      if (action === "approve" || action === "decline") {
-        const result = await api.decideHeld(m.id, action);
+      if (action === "manual") {
+        await messaging.post("pairs", { action: "revoke", a: address(m.from), b: address(m.to) });
+        notify("Pair set to ask again. This applies while first-contact approval is required.");
+      } else if (action === "approve" || action === "decline") {
+        const result = await api.decideHeld(m.id, action, m.decisionKey);
         if (action === "approve" && result.state === "denied" && result.id) {
           const from = "agent" in m.from ? { ...m.from, agentName: agentName(m.from) } : m.from;
           onRefused(
@@ -549,10 +553,10 @@ function MessageDetails({
               createdAt: m.createdAt,
               expiresAt: m.expiresAt,
             },
-            result.reason ?? "Approval was refused.",
+            outcome(result),
           );
         } else {
-          notify(result.reason ?? (action === "approve" ? "Approval recorded." : "Message declined."));
+          notify(action === "approve" ? outcome(result) : "Message declined.");
         }
       } else if (action === "resend") {
         const slot = "ac-resend/" + m.id;
@@ -615,17 +619,26 @@ function MessageDetails({
         {m.state === "held" && (
           <>
             <p className="msg-note">
-              Allow approves future contact between these sessions.{m.expiresAt ? " Expires at " + clock.format(m.expiresAt) + "." : ""}
+              {releaseHelp(m.pairApproved)}
+              {m.expiresAt ? " Expires at " + clock.format(m.expiresAt) + "." : ""}
             </p>
             <div className="msg-controls">
               <button className="set-button" disabled={busy} onClick={() => run("approve")}>
-                Allow
+                {releaseLabel(m.pairApproved)}
               </button>
               <button className="set-button msg-danger" disabled={busy} onClick={() => run("decline")}>
-                Decline
+                Decline this message
               </button>
             </div>
           </>
+        )}
+        {"agent" in m.from && (
+          <div className="msg-note">
+            <button className="set-button" disabled={busy} onClick={() => run("manual")}>
+              Ask again for this pair
+            </button>{" "}
+            Removes pair approval. Inactive while first-contact approval is off.
+          </div>
         )}
         {canAttemptAgain &&
           (m.resendOriginKnown ? (

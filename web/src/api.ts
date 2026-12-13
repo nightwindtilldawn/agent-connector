@@ -368,8 +368,8 @@ export const api = {
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   /** Messages between agents waiting for the user's first-contact approval. */
   held: () => get<HeldMessage[]>("/api/v1/messages/held"),
-  decideHeld: (id: string, choice: "approve" | "decline") =>
-    post<{ id: string | null; state: string; reason?: string }>(`/api/v1/messages/${id}/${choice}`, {}),
+  decideHeld: (id: string, choice: "approve" | "decline", decisionKey?: string) =>
+    post<{ id: string | null; state: string; reason?: string; pairApproved: boolean }>(`/api/v1/messages/${id}/${choice}`, { decisionKey }),
   reply: (key: string, text: string) => post<{ id: string }>(`/api/sessions/${encodeURIComponent(key)}/reply`, { text }),
   openInApp: (key: string) => post<{ ok: true }>(`/api/sessions/${encodeURIComponent(key)}/open`, {}),
   replyStatus: (key: string, id: string) => get<ReplyStatus>(`/api/sessions/${encodeURIComponent(key)}/reply/${id}`),
@@ -393,7 +393,7 @@ export const api = {
 };
 
 /** Calls `onChange` whenever the engine says something changed. */
-export function subscribe(onChange: () => void): () => void {
+export function subscribe(onChange: () => void, onDomain?: (data: string) => void): () => void {
   // An event stream can't send headers: the bind value goes in its address (to this engine only).
   const source = new EventSource(`/api/stream?bind=${bindValue()}`);
   // EventSource cannot expose the HTTP status. Recheck the credential when the stream closes,
@@ -401,6 +401,7 @@ export function subscribe(onChange: () => void): () => void {
   source.addEventListener("error", () => {
     void signedIn().catch(() => {});
   });
+  if (onDomain) source.addEventListener("domain", (event) => onDomain(event.data));
   source.addEventListener("open", onChange);
   source.addEventListener("change", onChange);
   return () => source.close();

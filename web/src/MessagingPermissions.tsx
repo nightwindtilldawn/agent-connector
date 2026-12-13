@@ -28,6 +28,7 @@ type Subject = { kind: "session"; agent: string; sessionId: string } | { kind: "
 export interface PermissionData {
   registered: Array<{ root: string; display: string }>;
   directions: Array<{ from: string; to: string; replies: boolean }>;
+  manual: Array<{ a: string; b: string; createdAt: number }>;
   pairs: Array<{ a: string; b: string; createdAt?: number }>;
   revocations: Array<{ subject: Subject; revokedAt?: number; reason?: string | null }>;
 }
@@ -220,7 +221,7 @@ export function PairsPage({ data, sessions, act, busy }: { data: PermissionData;
                 </span>
                 <Confirm
                   label="Revoke"
-                  question="Revoke this approval? Their next message will ask you again."
+                  question="Require manual approval for this pair, even in selected projects?"
                   danger
                   disabled={busy}
                   onConfirm={() => act("pairs", { action: "revoke", a: r.a, b: r.b }, "Approval revoked.")}
@@ -246,7 +247,7 @@ export function PairsPage({ data, sessions, act, busy }: { data: PermissionData;
         {!adding ? (
           <div className="ms-actions start">
             <button type="button" className="ms-button" onClick={() => setAdding(true)} disabled={busy}>
-              Approve a pair…
+              Manage a pair…
             </button>
           </div>
         ) : (
@@ -267,11 +268,42 @@ export function PairsPage({ data, sessions, act, busy }: { data: PermissionData;
               <button type="button" className="ms-button" onClick={() => setAdding(false)}>
                 Cancel
               </button>
+              <button
+                type="button"
+                className="ms-button"
+                disabled={busy || invalid}
+                onClick={async () => {
+                  if (await act("pairs", { action: "revoke", a, b }, "Pair set to ask again.")) {
+                    setA("");
+                    setB("");
+                    setAdding(false);
+                  }
+                }}
+              >
+                Ask again for this pair
+              </button>
               <button type="submit" className="ms-button primary" disabled={busy || invalid}>
                 Approve pair
               </button>
             </span>
           </form>
+        )}
+      </Group>
+      <Group
+        id="ms-manual"
+        title="Ask again"
+        help="These pairs require manual approval even within selected projects. Ask again is inactive while Require first-contact approval is off. Approving a pair clears its exception."
+      >
+        {data.manual.length === 0 ? (
+          <p className="ms-empty">No exceptions.</p>
+        ) : (
+          <ul className="ms-list">
+            {data.manual.map((r) => (
+              <li key={JSON.stringify([r.a, r.b])} className="ms-item" style={{ overflowWrap: "anywhere" }}>
+                {r.a} ↔ {r.b}
+              </li>
+            ))}
+          </ul>
         )}
       </Group>
     </div>

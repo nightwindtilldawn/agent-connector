@@ -13,6 +13,9 @@ export const IN_FLIGHT: MessageState[] = ["accepted", "queued"];
 
 export interface JournalMessage {
   id: string;
+  contactGrant?: string;
+  contactInterval?: string;
+  contactContext?: string;
   schema: "agent-message/1";
   exchangeId: string;
   idempotencyKey: string;
@@ -43,6 +46,9 @@ export const newMessageId = () => `m-${randomBytes(6).toString("hex")}`;
 function fromRow(r: any): JournalMessage {
   return {
     id: r.id,
+    ...(r.contact_grant ? { contactGrant: r.contact_grant } : {}),
+    ...(r.contact_interval ? { contactInterval: r.contact_interval } : {}),
+    ...(r.contact_context ? { contactContext: r.contact_context } : {}),
     schema: r.schema,
     exchangeId: r.exchange_id,
     idempotencyKey: r.idempotency_key,
@@ -96,8 +102,8 @@ export class Journal {
       .prepare(
         `INSERT INTO agent_messages (id, schema, exchange_id, idempotency_key, grant_session, from_principal, from_agent, from_session,
            to_agent, to_session, text, reply_to, resend_of, require_reply, state, reason, expires_at, accepted_at, created_at, updated_at, origin_integration,
-           reply_delivery)
-         VALUES (?, 'agent-message/1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           reply_delivery,contact_grant,contact_interval,contact_context)
+         VALUES (?, 'agent-message/1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         m.id,
@@ -121,6 +127,9 @@ export class Journal {
         m.createdAt,
         m.originIntegration ?? null,
         m.replyDelivery === "pull" ? "pull" : null,
+        m.contactGrant ?? null,
+        m.contactInterval ?? null,
+        m.contactContext ?? null,
       );
     return this.get(m.id)!;
   }
@@ -174,6 +183,16 @@ export class Journal {
     return !!this.db
       .prepare("SELECT 1 FROM agent_messages WHERE state = 'held' AND from_agent = ? AND from_session = ? AND to_agent = ? AND to_session = ? LIMIT 1")
       .get(from.agent, from.sessionId, to.agent, to.sessionId);
+  }
+
+  // The directed duplicate check still runs separately. A reverse hold joins
+  // the same interval, even after the triggering row has been decided.
+  contactInterval(from: { agent: string; sessionId: string }, to: { agent: string; sessionId: string }): string | undefined {
+    return this.db
+      .prepare(
+        "SELECT COALESCE(contact_interval,id) AS first FROM agent_messages WHERE state='held' AND from_agent=? AND from_session=? AND to_agent=? AND to_session=? LIMIT 1",
+      )
+      .get(from.agent, from.sessionId, to.agent, to.sessionId)?.first as string | undefined;
   }
 
   held(): JournalMessage[] {

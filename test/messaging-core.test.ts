@@ -1,3 +1,4 @@
+import { handleMessagingWorkbench } from "../src/messaging/workbench-api.ts";
 // The messaging core (docs/stage-7-design.md §7.4–§7.6, §7.9) and milestone 3's
 // automated acceptance cases (§12): guards, limiters with all-or-nothing
 // reservation, the dispatch transaction, held messages, genuine replies,
@@ -375,6 +376,104 @@ test("acceptance: revoked after approval, before dispatch: a held message is den
   t.setPolicy({ enabled: false });
   assert.match((await t.messenger.approve(three.id!)).reason!, /turned off/);
   assert.equal(t.beta.dispatched.length, 0);
+});
+function consent(t: ReturnType<typeof setup>, path = P1) {
+  const c = t.projects.consents;
+  const preview = c.preview(path);
+  assert.ok(preview);
+  assert.ok(c.add(preview.confirmation));
+  assert.equal(c.add(preview.confirmation), false);
+}
+test("contact: 20 new top-level reviewers, including a newly listed session, no approvals or task roles", async () => {
+  const sessions: Record<string, string> = {};
+  const reviewers = fakeAgent("reviewers", sessions);
+  const t = setup({ firstContactApproval: true, sendsPerMinute: 60 }, [reviewers.integration], { "reviewers:child": "alpha:a1" });
+  assert.deepEqual(t.projects.consents.list(), []);
+  consent(t);
+  for (let i = 0; i < 20; i++) {
+    sessions["r" + i] = P1;
+    const result = await t.send(A1, { agent: "reviewers", sessionId: "r" + i }, "private payload");
+    assert.equal(result.state, "queued", result.reason);
+    assert.ok(t.messenger.journal.get(result.id!)!.contactGrant);
+  }
+  sessions.child = P1;
+  assert.equal((await t.send(A1, { agent: "reviewers", sessionId: "child" }, "skip")).state, "denied");
+  assert.equal(reviewers.dispatched.length, 20);
+  assert.deepEqual(t.projects.pairs(), []);
+  assert.deepEqual(t.messenger.journal.held(), []);
+  const audit = t.messenger.audit.recent();
+  assert.equal(audit.filter((e) => e.reason?.startsWith("project ")).length, 20);
+  assert.ok(!JSON.stringify(audit).includes("private payload"));
+});
+test("contact: concurrent retry and reverse share one alert, decisions stay separate and stale controls cannot approve", async () => {
+  const t = setup({ firstContactApproval: true });
+  const first = await t.send(A1, toB2, "one");
+  consent(t);
+  const [retry, reverse] = await Promise.all([t.send(A1, toB2, "retry"), t.send(B2, toA1, "other")]);
+  assert.deepEqual([first.state, retry.state, reverse.state], ["held", "denied", "held"]);
+  const { messenger: m, projects: p } = t;
+  const signals = () => t.events.filter((e) => e.firstContact).map((e) => e.messageId);
+  assert.deepEqual(signals(), [first.id]);
+  assert.deepEqual(
+    m.journal.held().map((x) => x.contactInterval),
+    [first.id, first.id],
+  );
+  assert.equal(t.beta.dispatched.length + t.alpha.dispatched.length, 0);
+  const key = () => m.heldInfo(m.journal.get(reverse.id!)!).decisionKey;
+  const pending = key();
+  assert.equal((await m.approve(first.id!)).state, "queued");
+  assert.equal(m.journal.held().length, 1);
+  assert.equal((await m.approve(reverse.id!, Date.now(), pending)).state, "held");
+  const approved = key();
+  p.revokePair("alpha:a1", "beta:b2");
+  assert.equal((await m.approve(reverse.id!, Date.now(), approved)).state, "held");
+  assert.equal(p.pairApproved("alpha:a1", "beta:b2"), false);
+  m.decline(reverse.id!);
+  const next = await t.send(B2, toA1, "new");
+  assert.equal(next.state, "held");
+  assert.equal(m.journal.get(next.id!)!.contactInterval, next.id);
+  assert.deepEqual(signals(), [first.id, next.id]);
+  assert.equal((await m.approve(next.id!)).state, "queued");
+  assert.deepEqual(p.manualPairs(), []);
+  assert.equal((await t.send(A1, toB2, "after")).state, "queued");
+});
+test("contact: selected projects never grant a direction or overcome revocation, opt-out keeps manual records", async () => {
+  const t = setup({ firstContactApproval: true });
+  consent(t);
+  consent(t, P2);
+  assert.equal((await t.send(A1, toB1, "denied")).state, "denied");
+  t.projects.allow(t.ids.P1, t.ids.P2);
+  const cross = await t.send(A1, toB1, "eligible");
+  assert.equal(cross.state, "held");
+  t.projects.removeDirection(t.ids.P1, t.ids.P2);
+  assert.equal((await t.messenger.approve(cross.id!)).state, "denied");
+  assert.ok(t.projects.pairApproved("alpha:a1", "beta:b1"));
+  t.projects.revokePair("alpha:a1", "beta:b2");
+  assert.equal((await t.send(B2, toA1, "reverse")).state, "held");
+  t.setPolicy({ firstContactApproval: false });
+  assert.equal((await t.send(A1, toB2, "global")).state, "queued");
+  assert.equal(t.projects.manualPairs().length, 1);
+  t.setPolicy({ firstContactApproval: true });
+  assert.equal((await t.send(A1, toB2, "again")).state, "held");
+  t.access.revoke({ kind: "session", agent: "beta", sessionId: "b2" });
+  assert.equal((await t.send(A2, toB2, "blocked")).state, "denied");
+});
+test("contact: stale relay workspace cannot establish membership and a changed placement cancels a stale decision", async () => {
+  const t = setup({ firstContactApproval: true });
+  consent(t);
+  t.alpha.integration.sessions!.eligibility = (id) => ({ ok: true, session: { agent: "alpha", sessionId: id, title: "Moved", workspace: P2 } });
+  // The admitted direction still allows a manual hold. Fresh evidence
+  // cannot give it the exception. Release checks today's direction.
+  const outside = await t.send(A2, toB2, "outside");
+  assert.equal(outside.state, "held");
+  assert.equal((await t.messenger.approve(outside.id!)).state, "denied");
+  assert.equal(t.beta.dispatched.length, 0);
+  t.projects.allow(t.ids.P2, t.ids.P1);
+  const held = await t.send(A1, toB2, "direction");
+  assert.equal(held.state, "held");
+  t.alpha.integration.sessions!.eligibility = (id) => ({ ok: true, session: { agent: "alpha", sessionId: id, title: "Moved", workspace: P1 } });
+  assert.equal((await t.messenger.approve(held.id!)).state, "denied");
+  assert.equal(t.projects.pairApproved("alpha:a1", "beta:b2"), false);
 });
 
 test("acceptance: an expired held message is expired, and approving it dispatches nothing", async () => {
@@ -1027,11 +1126,13 @@ test("first-contact approval routes: the held list and the user's decision; an a
   } as any;
   assert.ok(await handleAgentApi({} as any, res, "/api/v1/messages/held", "GET", deps));
   const list = out.at(-1)!.body;
+  deps.readBody = async () => list.find((m: any) => m.id === held.id);
   assert.deepEqual(list.map((m: any) => m.id).sort(), [held.id, other.id].sort());
   assert.equal(list.find((m: any) => m.id === held.id).text, "hello b2");
   assert.ok(await handleAgentApi({} as any, res, `/api/v1/messages/${held.id}/approve`, "POST", deps));
   assert.equal(out.at(-1)!.body.state, "queued");
   assert.equal(t.beta.dispatched.length, 1);
+  deps.readBody = async () => list.find((m: any) => m.id === other.id);
   assert.ok(await handleAgentApi({} as any, res, `/api/v1/messages/${other.id}/decline`, "POST", deps));
   assert.equal(out.at(-1)!.body.state, "denied");
   assert.ok(await handleAgentApi({} as any, res, "/api/v1/messages/m-000000000000/approve", "POST", deps));
@@ -1087,4 +1188,120 @@ test('subordinate sessions: releasing a held message to an id its agent refuses 
   assert.equal(released.state, "denied");
   assert.notEqual(released.unavailable, true);
   assert.equal(t.beta.dispatched.length, 0);
+});
+test("contact: unavailable release keeps the pair decision, later ask-again overrides it", async () => {
+  const t = setup({ firstContactApproval: true });
+  const id = (await t.send(A1, toB2, "hold")).id!;
+  t.beta.state.unavailable = true;
+  assert.ok((await t.messenger.approve(id)).unavailable);
+  assert.equal(t.events.filter((e) => e.firstContact).length, 1, "a held update after failed delivery must not alert twice");
+  assert.ok(t.projects.pairApproved("alpha:a1", "beta:b2"));
+  const held = t.messenger.journal.get(id)!;
+  assert.equal(held.state, "held");
+  const key = t.messenger.heldInfo(held).decisionKey;
+  t.beta.state.unavailable = false;
+  t.projects.revokePair("alpha:a1", "beta:b2");
+  assert.equal((await t.messenger.approve(id, Date.now(), key)).state, "held");
+  assert.equal(t.beta.dispatched.length, 0);
+});
+test("contact: owner requests require an explicit current preview, opt-out preserves records and generic edits cannot grant", async () => {
+  const t = setup(),
+    policy = new PolicyStore(folder("contact-policy"));
+  const post = async (body: unknown) => {
+    let status = 0,
+      answer: any;
+    await handleMessagingWorkbench({} as any, {} as any, "/api/v1/messaging/contact", "POST", {
+      ...t,
+      policy,
+      readBody: async () => body,
+      json: (_: unknown, code: number, value: unknown) => {
+        status = code;
+        answer = value;
+      },
+    } as any);
+    return { status, answer };
+  };
+  assert.equal(policy.update({ selections: [P1] }).ok, false);
+  assert.equal((await post({ action: "add", path: P1, confirmed: true })).status, 409);
+  const { answer } = await post({ action: "preview", path: P1 });
+  assert.equal(answer.root, t.ids.P1);
+  const add = { action: "add", confirmation: answer.confirmation };
+  assert.equal((await post(add)).status, 409);
+  assert.equal(t.projects.consents.list().length, 0);
+  assert.equal((await post({ ...add, confirmed: true })).status, 200);
+  assert.equal((await post({ ...add, confirmed: true })).status, 409);
+  policy.update({ firstContactApproval: false });
+  assert.equal((await post({ action: "preview", path: P2 })).status, 409);
+  assert.equal(t.projects.consents.list().length, 1);
+});
+test("contact: canonical relay and differently spelled listing still release manually, with and without a selection", async () => {
+  for (const selected of [false, true]) {
+    const t = setup({ firstContactApproval: true });
+    if (selected) {
+      consent(t);
+      t.projects.revokePair("alpha:a1", "beta:b2");
+    }
+    const alternate = t.ids.P1.slice(0, 1).toLowerCase() + t.ids.P1.slice(1) + "\\";
+    t.alpha.integration.sessions!.eligibility = (id) => ({ ok: true, session: { agent: "alpha", sessionId: id, title: "same", workspace: alternate } });
+    const hold = await t.send(who("alpha", "a1", t.ids.P1), toB2, "manual");
+    assert.equal(hold.state, "held");
+    t.beta.integration.sessions!.eligibility = (id) => ({ ok: true, session: { agent: "beta", sessionId: id, title: "same", workspace: alternate } });
+    const released = await t.messenger.approve(hold.id!);
+    assert.equal(released.state, "queued", released.reason);
+    assert.ok(t.projects.pairApproved("beta:b2", "alpha:a1"));
+  }
+});
+test("contact: optional sender evidence cannot block existing pair approval or unrelated manual contact", async () => {
+  const t = setup({ firstContactApproval: true });
+  consent(t);
+  t.projects.approvePair("alpha:a1", "beta:b2");
+  t.alpha.state.unavailable = true;
+  assert.equal((await t.send(A1, toB2, "explicit")).state, "queued");
+  assert.equal((await t.send(A2, toB2, "no evidence")).state, "held");
+  t.projects.allow(t.ids.P1, t.ids.P2);
+  assert.equal((await t.send(A1, toB1, "cross project")).state, "held");
+  t.alpha.integration.sessions!.eligibility = () => ({ ok: false, reason: "session missing" });
+  assert.equal((await t.send(A1, toB2, "still approved")).state, "queued");
+  assert.equal((await t.send(A2, toB1, "manual")).state, "held");
+  assert.equal(t.beta.dispatched.length, 2);
+});
+test("contact: a temporary strict placement error leaves the pending message intact", async () => {
+  const t = setup({ firstContactApproval: true });
+  consent(t);
+  t.projects.revokePair("alpha:a1", "beta:b2");
+  const hold = await t.send(A1, toB2, "keep this");
+  const before = t.messenger.journal.get(hold.id!);
+  const place = t.projects.placeUncached.bind(t.projects);
+  t.projects.placeUncached = (path, strict) => {
+    if (strict) throw new Error("offline");
+    return place(path, strict);
+  };
+  const r = await t.messenger.approve(hold.id!);
+  assert.equal(r.unavailable, true);
+  assert.deepEqual(t.messenger.journal.get(hold.id!), before);
+  assert.ok(t.projects.manualRevision("alpha:a1", "beta:b2"));
+  t.projects.placeUncached = place;
+  assert.equal((await t.messenger.approve(hold.id!)).state, "queued");
+});
+
+test("contact: a selection never bypasses disabled messaging or a denied direction", async () => {
+  const t = setup({ firstContactApproval: true });
+  consent(t);
+  let calls = 0;
+  t.alpha.integration.sessions!.eligibility = (id) => {
+    calls++;
+    return { ok: true, session: { agent: "alpha", sessionId: id, title: "Listed inside", workspace: P1 } };
+  };
+  t.setPolicy({ enabled: false });
+  assert.equal((await t.send(A1, toB2, "off")).state, "denied");
+  assert.equal(calls, 0);
+  t.setPolicy({ enabled: true });
+  assert.equal((await t.send(who("alpha", "a1", P2), toB2, "no direction")).state, "denied");
+  assert.equal(t.beta.dispatched.length, 0);
+  assert.equal(calls, 1);
+  t.projects.approvePair("alpha:a1", "beta:b2");
+  assert.equal((await t.send(A1, toB2, "approved")).state, "queued");
+  t.projects.allow(t.ids.P1, t.ids.P2);
+  assert.equal((await t.send(A2, toB1, "not selected")).state, "held");
+  assert.equal(calls, 1);
 });

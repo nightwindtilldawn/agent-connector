@@ -673,6 +673,8 @@ test("first contact: an unapproved pair's offer is held for the owner; an approv
   const s = setup();
   try {
     const d = await s.led(["known"]);
+    // Ordinary message consent cannot satisfy an offer's first-contact check.
+    assert.ok(s.projects.consents.add(s.projects.consents.preview(s.P)!.confirmation));
     s.ws.create([task(s, "a"), task(s, "b"), task(s, "c")]);
     const offer = (taskId: string, to: string) => s.claims.assignTask(s.caller("lead"), { designation: d, task: taskId, revision: 1, to });
     assert.equal(made(await offer("a", "claude:known")).state, "pending");

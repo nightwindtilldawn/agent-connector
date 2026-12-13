@@ -234,7 +234,26 @@ changed, the same way.
 Agent messaging is off by default. Turn on **Agent messaging** in **Settings → Messaging**.
 The engine recognizes Git repositories automatically. You can also register a project folder.
 For different projects, allow the sender's project to contact the recipient's project.
-When first-contact approval is enabled, the request waits for your decision in **Messages**.
+With **Require first-contact approval** on, new pairs wait for your decision in **Messages**.
+**Allow first contact within selected projects** starts empty. Review and confirm each project
+individually. Eligible sessions in that project, including new sessions and linked Git worktrees,
+can then message one another without a prompt. Existing billing and access checks still apply.
+Workstream placement has no effect. Consent covers ordinary messages only. Task offers, tools
+and execution retain their own controls.
+
+Project consent requires verifiable local fixed NTFS storage. Temporary verification failures
+suspend automatic contact. Replacing the root or shared Git metadata, or unregistering a folder,
+requires fresh consent. Removing a selection preserves explicit pair approvals.
+Use **Ask again for this pair** in message details or **Messaging → Session pairs** to withdraw
+one pair's approval even inside a selected project. This exception is inactive while the global
+first-contact requirement is off.
+
+Opposite directions share one pending contact. Windows sharing a browser profile coordinate
+one announcement per interval. Separate profiles or devices can announce independently.
+If Web Locks or local storage are unavailable, the pending contact stays visible in the
+inbox and Messages without an automatic announcement.
+Each message keeps its own decision and deadline. Approving a pair persists even if the
+selected message cannot be sent. Declining one message leaves the other untouched.
 
 Claude Code and Codex use the Agent Connector MCP relay. Install the Claude Code plugin for that
 client, run `npm run relay:install`, then reload the Claude Code plugin or start a fresh client

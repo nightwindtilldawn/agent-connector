@@ -168,6 +168,9 @@ export interface Question {
 
 /** A message between agents held for the user's first-contact approval (GET /api/v1/messages/held). */
 export interface HeldMessageView {
+  contactInterval?: string;
+  pairApproved?: boolean;
+  decisionKey?: string;
   id: string;
   from: { agent: string; agentName: string; sessionId: string } | { kind: string };
   to: { agent: string; agentName: string; sessionId: string };
