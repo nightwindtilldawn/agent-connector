@@ -269,75 +269,87 @@ test("the owner's placements win over every automatic one, and an explicit Unass
   assert.deepEqual(keys(v.general("/tool")), []);
 });
 
-test("board records name a workstream only when they agree on one; otherwise the session is general to its project", () => {
+test("a workstream follows current claims and reviews only; ended work leaves a session general to its project", () => {
   const a = task({ id: "a", project: "/app", claim: claim("other:two", "c1"), endedClaims: [ended("other:past", "e1")] });
-  const b = task({ id: "b", project: "/app", claim: claim("other:two", "c2"), endedClaims: [ended("other:both", "e2")] });
+  const b = task({ id: "b", project: "/app", claim: claim("other:two", "c2") });
   const c = task({
     id: "c",
     project: "/app",
     column: "done",
-    endedClaims: [ended("other:both", "e3"), ended("other:now", "e4")],
+    claim: claim("other:split", "c3"),
+    endedClaims: [ended("other:now", "e4")],
     context: { confirmed: { id: "p9", revision: 1, reportedBy: "other:reporter", reviews: [] }, history: [], more: false } as unknown as BoardTask["context"],
   });
   const d = task({ id: "d", project: "/app", claim: claim("other:now", "c4") });
+  const e = task({ id: "e", project: "/app", claim: claim("other:split", "c5") });
   const tasks = {
     [placementKey(a)]: { stream: "One", milestone: "M" },
     [placementKey(b)]: { stream: "One", milestone: "M" },
     [placementKey(c)]: { stream: "Two", milestone: "M" },
     [placementKey(d)]: { stream: "One", milestone: "M" },
+    [placementKey(e)]: { stream: "One", milestone: "M" },
   };
-  const rows = ["two", "past", "both", "now", "reporter", "gone"].map((id) => session("other:" + id, id === "gone" ? {} : { project: "/app" }));
-  const designations = [
-    { session: "other:gone", project: "/app", state: "live" },
-    { session: "other:both", project: "/other", state: "live" },
-  ];
-  const v = workspace({ tasks: [a, b, c, d], projects: [], designations } as unknown as Board, rows, [], { tasks, sessions: {} });
+  const rows = ["two", "past", "split", "now", "reporter"].map((id) => session("other:" + id, { project: "/app" }));
+  const v = workspace(board(a, b, c, d, e), rows, [], { tasks, sessions: {} });
   const one = JSON.stringify(["/app", "One"]);
-  const two = JSON.stringify(["/app", "Two"]);
   const at = (id: string) => v.displayStream(v.sessions.find((s) => s.key === "other:" + id)!);
   assert.equal(v.currentTask("other:two"), undefined, "two claims still animate no task");
   assert.equal(at("two"), one, "two current claims in one workstream");
-  assert.equal(at("past"), one, "an ended claim");
-  assert.equal(at("reporter"), two, "a confirmed report");
-  assert.equal(at("now"), one, "current work beats earlier work elsewhere");
-  assert.equal(at("both"), undefined, "earlier work in two workstreams names neither");
-  assert.deepEqual(keys(v.general("/app")), ["other:both", "other:gone"]);
-  // With no folder placement, a live designation names the project. Where the engine places the session, a
-  // designation elsewhere moves nothing.
-  assert.equal(v.displayProject(v.sessions[5]), "/app");
-  assert.equal(v.displayProject(v.sessions[2]), "/app");
+  assert.equal(at("now"), one, "a current claim, whatever it held before");
+  assert.equal(at("split"), undefined, "current claims in two workstreams name neither");
+  assert.equal(at("past"), undefined, "an ended claim names no workstream");
+  assert.equal(at("reporter"), undefined, "a confirmed report names no workstream");
+  assert.deepEqual(keys(v.general("/app")), ["other:past", "other:split", "other:reporter"]);
   assert.deepEqual(keys(v.unassigned), []);
+});
+
+test("where the engine places a session in no project, its board records and live designations name one only if they agree", () => {
+  const a = task({ id: "a", project: "/app", endedClaims: [ended("other:held", "e1"), ended("other:mixed", "e2")] });
+  const b = task({ id: "b", project: "/tool", endedClaims: [ended("other:mixed", "e3"), ended("other:placed", "e4")] });
+  const rows = [
+    session("other:held", { project: null }),
+    session("other:mixed", { project: null }),
+    session("other:named", { project: null }),
+    session("other:placed", { project: "/app" }),
+    session("other:ended", { project: null }),
+    session("other:bare", { project: null }),
+  ];
+  const designations = [
+    { session: "other:named", project: "/tool", state: "live" },
+    { session: "other:placed", project: "/tool", state: "live" },
+    { session: "other:ended", project: "/tool", state: "ended" },
+    { session: "other:held", project: "/app", state: "live" },
+  ];
+  const v = workspace({ tasks: [a, b], projects: [], designations } as unknown as Board, rows, [], layout);
+  assert.deepEqual(keys(v.general("/app")), ["other:held", "other:placed"], "the engine's placement is never overridden by a record elsewhere");
+  assert.deepEqual(keys(v.general("/tool")), ["other:named"]);
+  assert.deepEqual(keys(v.unassigned), ["other:mixed", "other:ended", "other:bare"], "records in two projects, an ended designation, and nothing at all");
 });
 
 test("a session that only reviews stays with its reviews: never general, never unassigned", () => {
   const t = proposed([review()]);
   const earlier = task({ id: "b", project: "/one/same", earlierReviews: [review({ id: "r2", task: "b", reviewer: "other:r", state: "approved" })] });
-  const tasks = { [placementKey(earlier)]: { stream: "Other", milestone: "M" } };
+  const lead = task({ id: "c", project: "/one/same", earlierReviews: [review({ id: "r3", task: "c", reviewer: "other:lead", state: "approved" })] });
   const rows = [
     session("other:h", { project: "/one/same" }),
     session("other:r", { project: "/one/same" }),
     session("other:lead", { project: "/one/same" }),
     session("other:helper", { parentKey: "other:lead", project: "/one/same" }),
+    session("other:loose", { project: null }),
   ];
-  const lead = task({ id: "c", project: "/one/same", earlierReviews: [review({ id: "r3", task: "c", reviewer: "other:lead", state: "approved" })] });
-  const v = workspace(board(t, earlier, lead), rows, [], { tasks: { ...tasks, [placementKey(lead)]: { stream: "Third", milestone: "M" } }, sessions: {} });
-  // Its current review places it; with reviews in two workstreams and no current one it would be in neither list.
+  const v = workspace(board(t, earlier, lead), rows, [], layout);
+  // Its current review places it in that workstream, where the page lists it with the reviews.
   assert.equal(v.displayStream(v.sessions[1]), v.tasks[0].stream);
   assert.equal(v.reviewFor("other:r")?.id, "r");
-  const idle = workspace(
-    board(task({ ...t, proposal: null }), earlier, task({ id: "e", project: "/one/same", earlierReviews: [review({ id: "r4", task: "e" })] })),
-    rows,
-    [],
-    {
-      tasks,
-      sessions: {},
-    },
-  );
+  // With only an earlier review it has no workstream, and still isn't listed beside the working sessions.
+  const idle = workspace(board(task({ ...t, proposal: null }), earlier, lead), rows, [], layout);
   assert.equal(idle.displayStream(idle.sessions[1]), undefined);
+  assert.equal(idle.reviewFor("other:r")?.id, "r2");
   assert.equal(idle.displayProject(idle.sessions[1]), "/one/same");
-  assert.equal(keys(idle.general("/one/same")).includes("other:r"), false);
-  assert.equal(keys(idle.unassigned).includes("other:r"), false);
-  // A reviewer with sessions under it is a working session too: it is listed, in its review's workstream.
-  assert.equal(v.displayStream(v.sessions[2]), JSON.stringify(["/one/same", "Third"]));
-  assert.equal(v.displayStream(v.sessions[3]), JSON.stringify(["/one/same", "Third"]));
+  // A reviewer with sessions under it is a working session too: it is listed, with them, in its project. The
+  // holder keeps its claim's workstream.
+  assert.deepEqual(keys(idle.general("/one/same")), ["other:lead"]);
+  assert.equal(idle.displayStream(idle.sessions[0]), idle.tasks[0].stream);
+  assert.equal(idle.displayProject(idle.sessions[3]), "/one/same");
+  assert.deepEqual(keys(idle.unassigned), ["other:loose"]);
 });

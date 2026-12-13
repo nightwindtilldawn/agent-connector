@@ -29,7 +29,7 @@ import { TranscriptWatch } from "./agents/claude-settled.ts";
 import type { Integrations } from "./messaging/integration.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { SessionLauncher } from "./session-launcher.ts";
-import { sessionProject } from "./session-projects.ts";
+import { SessionProjects } from "./session-projects.ts";
 import type { Quotas } from "./quotas.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
@@ -243,8 +243,8 @@ export function startServer({
       return interrupt?.availability(s.key.slice(at + 1)).ok ? { ...s, canStop: true } : s;
     });
   // Where the page shows each session: the project its folder is in. For display only (src/session-projects.ts).
-  const withProjects = (sessions: SessionView[]) =>
-    messaging ? sessions.map((s) => ({ ...s, project: sessionProject(messaging.projects, s.cwd) })) : sessions;
+  const shownIn = messaging && new SessionProjects(messaging.projects);
+  const withProjects = (sessions: SessionView[]): SessionView[] => shownIn?.of(sessions) ?? sessions;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   let live: Map<string, ClaudeProcess> = claudeProcesses();
   const streams = new Set<ServerResponse>();

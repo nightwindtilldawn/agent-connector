@@ -110,11 +110,13 @@ app
       seen = await c(sidebar);
       if (!balanced(seen)) throw Error("sidebar controls with the other segment chosen " + JSON.stringify(seen));
       await byText("Projects", ".navModes button");
-      for (const key of ["ArrowLeft", "ArrowLeft", "Home"]) {
+      // One step narrower everything still fits. Below that the hint and the label's second word leave.
+      for (const [key, narrow] of [["ArrowLeft", false], ["ArrowLeft", true], ["ArrowLeft", true], ["Home", true]]) {
         await resize(key);
         await pause(160);
         seen = await c(sidebar);
-        if (!balanced(seen) || seen.keys || !/^Active \d+$/.test(seen.label)) throw Error("narrow sidebar " + JSON.stringify(seen));
+        if (!balanced(seen) || seen.keys === narrow || !(narrow ? /^Active \d+$/ : /^Active sessions \d+$/).test(seen.label))
+          throw Error("sidebar at " + seen.rail + " " + JSON.stringify(seen));
       }
       console.log("PASS", "a narrow sidebar drops the shortcut hint and keeps equal segments");
       await c(() => document.querySelector(".rail [role=separator]").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));

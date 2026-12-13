@@ -105,16 +105,17 @@ export function workspace(
     for (const r of t.proposal?.reviews ?? []) if (active(r) && current(t, r)) link(r.reviewer, t);
   }
   const currentTask = (id: string) => (assignments.get(id)?.size === 1 ? [...assignments.get(id)!][0] : undefined);
-  // Where a session worked before, from the same records: claims that ended, a confirmed report, earlier reviews.
-  const history = new Map<string, Set<Task>>();
-  function past(id: string, t: Task) {
-    history.set(id, (history.get(id) ?? new Set<Task>()).add(t));
+  // The projects a session has board records in: its claims, current and ended, a confirmed report, its reviews.
+  // Only read where the engine places the session's folder in no project (displayProject below).
+  const recorded = new Map<string, Set<string>>();
+  function note(id: string, t: Task) {
+    if (t.project) recorded.set(id, (recorded.get(id) ?? new Set<string>()).add(t.project));
   }
   for (const t of tasks) {
-    for (const c of t.endedClaims) past(c.holder, t);
-    if (t.confirmed) past(t.confirmed.reportedBy, t);
+    for (const c of [...(t.claim ? [t.claim] : []), ...t.endedClaims]) note(c.holder, t);
+    if (t.confirmed) note(t.confirmed.reportedBy, t);
   }
-  for (const r of reviews) past(r.reviewer, taskById(r.task));
+  for (const r of reviews) note(r.reviewer, taskById(r.task));
   const waiting = new Set(waitingRows(input, requests).map((w) => w.key));
   const candidates = new Set(workingRows(input, waiting).map((x) => x.key));
   const people = new Map(sessions.map((s) => [s.key, s]));
@@ -144,15 +145,14 @@ export function workspace(
   const only = <T>(values: T[]) => (new Set(values).size === 1 ? values[0] : undefined);
   /**
    * The workstream a session is shown in, with every session under it: the owner's placement of its top session
-   * ("" is their choice of Unassigned), else the one workstream of its current claims and reviews, else the one
-   * workstream of its earlier ones. Work in several workstreams names none.
+   * ("" is their choice of Unassigned), else the one workstream of its current claims and reviews. Current work in
+   * several workstreams names none, and so does work that has ended.
    */
   const displayStream = (s: Listed) => {
     const root = rootOf(s);
     const placement = layout.sessions[root];
     if (placement === "" || streams.some((x) => x.id === placement)) return placement;
-    const now = [...(assignments.get(root) ?? [])];
-    return only((now.length ? now : [...(history.get(root) ?? [])]).map((t) => t.stream));
+    return only([...(assignments.get(root) ?? [])].map((t) => t.stream));
   };
   const shown = new Set(projects.map((p) => p.id));
   /**
@@ -165,9 +165,8 @@ export function workspace(
     const root = rootOf(s);
     const placed = people.get(root)?.project;
     if (placed) return shown.has(placed) ? placed : undefined;
-    const recorded = [...(assignments.get(root) ?? []), ...(history.get(root) ?? [])].map((t) => t.project);
     const designated = board.designations.filter((d) => d.session === root && d.state === "live").map((d) => d.project);
-    return only([...recorded, ...designated].filter((id): id is string => !!id));
+    return only([...(recorded.get(root) ?? []), ...designated]);
   };
   // A session that only reviews is listed with its reviews, not beside the sessions doing the work.
   const listed = (s: Listed) => !s.archived && (!reviewFor(s.key) || tree.children.has(s.key));

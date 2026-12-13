@@ -12,7 +12,7 @@ import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { sessionProject } from "../src/session-projects.ts";
+import { SessionProjects, sessionProject } from "../src/session-projects.ts";
 import type { SessionView } from "../src/api-types.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
@@ -76,7 +76,7 @@ test("a folder that is gone is shown under the nearest folder above it that exis
   mkdirSync(nested, { recursive: true });
   assert.equal(sessionProject(projects, nested), repo);
   git(repo, "worktree", "remove", "--force", inside);
-  const later = new Projects(openDb(":memory:")); // nothing cached from before the removal
+  const later = new Projects(openDb(":memory:"));
   assert.equal(later.place(nested), null, "a folder that doesn't resolve is in no project");
   assert.equal(later.place(inside), null);
   assert.equal(sessionProject(later, nested), repo);
@@ -108,6 +108,55 @@ test("a folder that is gone is shown under the nearest folder above it that exis
 test("a path that is not a full path names no project", () => {
   const projects = new Projects(openDb(":memory:"));
   for (const cwd of ["relative\\folder", "C:folder", "\\rooted", ".", "..\\up", "not a path\0"]) assert.equal(sessionProject(projects, cwd), null, cwd);
+});
+
+test("a list's answers are kept for a few seconds, dropped when a registration changes, and read without the cache that authorizes", {
+  skip: !windows,
+}, () => {
+  const projects = new Projects(openDb(":memory:"));
+  let lookups = 0;
+  // Only these two members are handed over: the cached `place`, which messaging's decisions read, is out of reach.
+  const reader = {
+    placeUncached: (folder: string) => {
+      lookups++;
+      return projects.placeUncached(folder);
+    },
+    registered: () => projects.registered(),
+  };
+  let now = 1_000;
+  const shown = new SessionProjects(reader, () => now);
+  const folder = dir("d", "notes");
+  const rows = [
+    { key: "a", cwd: folder },
+    { key: "b", cwd: folder },
+    { key: "c", cwd: null },
+  ];
+  const projectsOf = () => shown.of(rows).map((r) => r.project);
+  assert.deepEqual(projectsOf(), [null, null, null]);
+  assert.equal(lookups, 1, "one lookup for a folder two sessions share, none for a session with no folder");
+  assert.deepEqual(projectsOf(), [null, null, null]);
+  assert.equal(lookups, 1);
+  // Registering the folder shows at the next read, without waiting for the kept answer to age.
+  assert.ok(projects.register(folder).ok);
+  assert.deepEqual(projectsOf(), [folder, folder, null]);
+  assert.equal(lookups, 2);
+  now += 9_999;
+  projectsOf();
+  assert.equal(lookups, 2);
+  now += 1;
+  projectsOf();
+  assert.equal(lookups, 3, "a kept answer is read again after ten seconds");
+  assert.ok(projects.unregister(folder));
+  assert.deepEqual(projectsOf(), [null, null, null]);
+  assert.deepEqual(
+    rows,
+    [
+      { key: "a", cwd: folder },
+      { key: "b", cwd: folder },
+      { key: "c", cwd: null },
+    ],
+    "the rows given are left as they were",
+  );
 });
 
 test("the session routes name each session's project, and change nothing about which sessions are listed", { skip: !windows || !hasGit }, async () => {

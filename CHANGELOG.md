@@ -298,9 +298,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   there). The engine serves each listed session's project (`SessionView.project`): the registered folder or
   repository its folder is in, a linked worktree's repository, and for a folder that no longer exists the nearest
   folder above it that does. It is for display and authorizes nothing: messaging, claims and guidelines place a
-  session as before. A session's workstream now also follows several current claims or reviews that share one
-  workstream, and earlier claims, confirmed reports and reviews when they agree on one. Your own placements, the
-  native session tree and the Reviews groups are unchanged. Titles and folder names decide nothing.
+  session as before. A session's workstream still follows its current claim or review, now also when it has
+  several in one workstream. A session whose folder names no project is listed under the one project of its board
+  records and live designations, if they agree on one. Your own placements, the native session tree and the
+  Reviews groups are unchanged. Titles and folder names decide nothing.
   **Projects** and **Active sessions** are two equal segments that differ only by colour when chosen, and the
   search shortcut is shown as keycaps that leave when the sidebar is narrow or a query is typed.
 

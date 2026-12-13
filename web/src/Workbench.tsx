@@ -1607,7 +1607,7 @@ function Workspace({
                 </option>
               ))}
             </select>
-            <small>Automatic follows its claims and reviews, then its project. Navigation only. Access and roles stay unchanged.</small>
+            <small>Automatic follows its current claim or review, then its project. Navigation only. Access and roles stay unchanged.</small>
           </label>
         ) : null,
         () => show(undefined),
