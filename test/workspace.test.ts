@@ -233,6 +233,13 @@ test("a session with a known project and no workstream is general to that projec
     v.projects.map((p) => p.id),
     ["/app", "/tool"],
   );
+  // That order follows the projects' names: it stays put when another session becomes the most recent.
+  const more = [session("other:z", { project: "/zeta" }), session("other:b", { project: "/Beta" }), ...rows];
+  for (const list of [more, more.toReversed()])
+    assert.deepEqual(
+      workspace(board(), list, [], layout, { "other:hidden": { hidden: true } }, [{ root: "/app", display: "App" }]).projects.map((p) => p.id),
+      ["/app", "/Beta", "/tool", "/zeta"],
+    );
   assert.deepEqual(keys(v.general("/app")), ["other:app", "other:tree"]);
   assert.deepEqual(keys(v.general("/tool")), ["other:tool"]);
   assert.deepEqual(keys(v.unassigned), ["other:none", "other:old"]);

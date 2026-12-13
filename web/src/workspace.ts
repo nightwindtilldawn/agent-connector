@@ -53,7 +53,10 @@ export function workspace(
   const roots = new Map(registered.map((r) => [r.root, r.display]));
   for (const root of [...board.projects, ...board.designations, ...board.tasks].map((p) => p.project)) if (root && !roots.has(root)) roots.set(root, root);
   // A project the engine places a listed session in is shown without a task or a registration: its sessions go there.
-  for (const s of tree.roots) if (s.project && !s.archived && !roots.has(s.project)) roots.set(s.project, s.project);
+  // In the order of their names, not of the sessions, so the list doesn't move as sessions are used.
+  const placed = new Set(tree.roots.filter((s) => s.project && !s.archived).map((s) => s.project as string));
+  const byName = (a: string, b: string) => projectName(a).localeCompare(projectName(b)) || (a < b ? -1 : a > b ? 1 : 0);
+  for (const id of [...placed].sort(byName)) if (!roots.has(id)) roots.set(id, id);
   if (!roots.size || board.tasks.some((t) => !t.project)) roots.set("", "");
   const projects = [...roots].map(([id, path]) => ({ id, path: id, name: id ? projectName(path || id) : "No project" }));
   const streams: { id: string; project: string; name: string }[] = [];
@@ -163,8 +166,8 @@ export function workspace(
   const displayProject = (s: Listed) => {
     if (displayStream(s) !== undefined) return undefined;
     const root = rootOf(s);
-    const placed = people.get(root)?.project;
-    if (placed) return shown.has(placed) ? placed : undefined;
+    const home = people.get(root)?.project;
+    if (home) return shown.has(home) ? home : undefined;
     const designated = board.designations.filter((d) => d.session === root && d.state === "live").map((d) => d.project);
     return only([...(recorded.get(root) ?? []), ...designated]);
   };
