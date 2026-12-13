@@ -112,4 +112,11 @@ criterion 1. The inspector and board decisions use the engine’s current classi
 when the engine reports a missing requirement. Decline stays available. The December 12 observations above
 describe the earlier build.
 
+The sidebar checks: the two synthetic sessions sit under their project's General sessions group with the native
+child under its parent, and Unassigned is empty. Projects and Active sessions are equal segments with one type
+style, told apart by colour only, at the default width, with either one chosen, and at three narrower widths. The
+search shortcut is shown as two keycaps, leaves when the sidebar is narrow, and Ctrl+K still focuses the field.
+A third synthetic session holds two claims in a workstream where it also gave an earlier verdict: the Sessions view
+lists it once as a claim holder with "2 current tasks", and its verdict stays in the review history.
+
 The optional flag adds two generated Codex rollout files to the temporary profile and seeds a confirmed proposal followed by an owner edit on the synthetic returns task. The hidden Electron check uses its own profile and the preview's pairing link, opens the actual owner controls without submitting a decision, saves a display grouping in that profile and writes screenshots under the scratch directory. It does not launch any agent. This tests the renderer and local contracts. It does not qualify provider execution.

@@ -123,6 +123,13 @@ export interface SessionView {
   sessionId: string;
   title: string | null;
   cwd: string | null;
+  /**
+   * For display: the id of the project the session's folder is in, as the engine places folders (a registered
+   * folder, a git working tree, a linked worktree's repository); for a folder that no longer exists, the project of
+   * the nearest folder above it that does. Null when that names none. It authorizes nothing: a session is placed
+   * again whenever it acts (src/session-projects.ts). Absent where the engine places no folders.
+   */
+  project?: string | null;
   client: string | null;
   startedAt: number | null;
   updatedAt: number | null;

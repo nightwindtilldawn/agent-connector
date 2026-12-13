@@ -791,35 +791,81 @@
 .workspaceRoot .t-live-dot {
   animation: none;
 }
-.search kbd {
-  white-space: nowrap;
-  font-family: inherit;
-  font-size: 11px;
-}
-.navModes {
+/* The search shortcut, as keycaps. It leaves when a query is typed, and when the sidebar is too narrow (below). */
+.search .keys {
   display: flex;
+  flex: none;
+  gap: 3px;
+  font: inherit;
+}
+.search .keys kbd {
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  display: grid;
+  place-items: center;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--quiet);
+  background: var(--color-bg-sidebar);
+  border: 1px solid var(--line-wb);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}
+.search:has(input:not(:placeholder-shown)) .keys {
+  display: none;
+}
+/* Two equal segments. The chosen one differs by its background and text colour only: weight and size never change. */
+.navModes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   margin: 0 12px 8px;
   padding: 3px;
+  border: 0;
+  min-width: 0;
   background: var(--color-bg-pressed);
   border-radius: 7px;
   gap: 2px;
 }
 .navModes .wb-btn {
   justify-content: center;
-  flex: auto;
+  height: 28px;
   font-size: 12px;
-  padding: 5px 6px;
-  gap: 7px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 0 6px;
+  gap: 5px;
   border-radius: 5px;
   color: var(--quiet);
+  white-space: nowrap;
+}
+.navModes .wb-btn > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .navModes [aria-pressed="true"] {
   background: var(--sheet);
-  font-weight: 600;
   color: var(--ink);
 }
-.navModes b {
+.navModes .tally {
+  flex: none;
+  font-variant-numeric: tabular-nums;
   color: var(--blue);
+}
+/* A project's sessions outside every workstream: a row like a workstream's, folded until asked for. */
+.wb .generalGroup > summary {
+  padding-inline: 3px 8px;
+  font-weight: 500;
+  color: inherit;
+}
+.wb .generalGroup > summary::after {
+  display: none;
+}
+.generalGroup[open] > summary > svg:first-child {
+  transform: rotate(90deg);
 }
 .wb .navScroll .person {
   padding-block: 6px;
@@ -1373,15 +1419,15 @@
 .rail {
   container-type: inline-size;
 }
-@container (max-width: 252px) {
-  .search kbd {
+/* Below this width the placeholder and a three-digit count no longer fit beside them: the shortcut hint and the
+   second word of "Active sessions" leave. Sizes and weights stay as they are. */
+@container (max-width: 264px) {
+  .search .keys,
+  .navModes .wide {
     display: none;
   }
-  .wb .navModes .wb-btn {
-    font-size: 11px;
-    padding: 4px;
-    gap: 3px;
-  }
+}
+@container (max-width: 252px) {
   .wb .nested .reviewGroup > summary {
     gap: 4px;
     padding-inline: 0;

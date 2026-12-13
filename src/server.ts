@@ -29,6 +29,7 @@ import { TranscriptWatch } from "./agents/claude-settled.ts";
 import type { Integrations } from "./messaging/integration.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { SessionLauncher } from "./session-launcher.ts";
+import { SessionProjects } from "./session-projects.ts";
 import type { Quotas } from "./quotas.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
@@ -241,6 +242,9 @@ export function startServer({
       const interrupt = messaging?.integrations.get(s.key.slice(0, at))?.interrupt;
       return interrupt?.availability(s.key.slice(at + 1)).ok ? { ...s, canStop: true } : s;
     });
+  // Where the page shows each session: the project its folder is in. For display only (src/session-projects.ts).
+  const shownIn = messaging && new SessionProjects(messaging.projects);
+  const withProjects = (sessions: SessionView[]): SessionView[] => shownIn?.of(sessions) ?? sessions;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   let live: Map<string, ClaudeProcess> = claudeProcesses();
   const streams = new Set<ServerResponse>();
@@ -647,7 +651,7 @@ export function startServer({
           return json(
             res,
             200,
-            withStops(listSessions(db, integrations, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable)),
+            withProjects(withStops(listSessions(db, integrations, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable))),
           );
         }
         const session = /^\/api\/sessions\/([^/]+)$/.exec(path);
@@ -658,7 +662,7 @@ export function startServer({
           } catch {
             return json(res, 400, { error: "invalid session key" });
           }
-          const [found] = withStops(listSessions(db, integrations, live, requests.waitingSessions(), 1, reachable, key));
+          const [found] = withProjects(withStops(listSessions(db, integrations, live, requests.waitingSessions(), 1, reachable, key)));
           return found ? json(res, 200, found) : json(res, 404, { error: "no such session" });
         }
         if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));

@@ -293,6 +293,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **Workbench sidebar: sessions grouped by project.** A session with no workstream is listed under its project, in
+  a **General sessions** group, and **Unassigned** holds only sessions no project is known for (or that you placed
+  there). The engine serves each listed session's project (`SessionView.project`): the registered folder or
+  repository its folder is in, a linked worktree's repository, and for a folder that no longer exists the nearest
+  folder above it that does. It is for display and authorizes nothing: messaging, claims and guidelines place a
+  session as before. A session's workstream still follows its current claim or review, now also when it has
+  several in one workstream: its rows then count its current tasks ("2 current tasks") and name none, and a session
+  that holds a claim stays among its workstream's sessions whatever it has reviewed there. A session whose folder
+  names no project is listed under the one project of its board records and live designations, if they agree on one. Your own placements, the native session tree and the
+  Reviews groups are unchanged. Titles and folder names decide nothing.
+  **Projects** and **Active sessions** are two equal segments that differ only by colour when chosen, and the
+  search shortcut is shown as keycaps that leave when the sidebar is narrow or a query is typed.
+
 - **Compatibility warning for Usage & Billing.** The default and both budget modes block unverified queues. Provider Managed covers only explicitly supported queues, including Codex question answers. Claude memory tasks and hosted Grok turns remain blocked.
 
 - Claude tasks tolerate 2.1.341's content-free `thinking_tokens` progress event inside a turn, in its exact shape only. A refused task now logs its closed phase, failed predicate and event category, with no content (merged in PR #102, 2026-12-10).

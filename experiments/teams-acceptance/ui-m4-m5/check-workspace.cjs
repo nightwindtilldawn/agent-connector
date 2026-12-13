@@ -76,10 +76,58 @@ app
     await win.loadURL(await pairingLink(engine, readWorkbenchKey(data)));
     try {
       await wait(() => !!document.querySelector(".selectTask"), "real board");
-      await wait(() => document.querySelector(".collections")?.innerText.includes("1"), "synthetic sessions listed");
-      await byText("Unassigned", ".collections summary");
-      await wait(() => !!document.querySelector(".sessionBranch .sessionBranch"), "native parent-child hierarchy");
-      await click(".collections .sessionBranch .person");
+      await wait(
+        () => /General sessions\s*1$/.test(document.querySelector(".projectNav .generalGroup summary")?.innerText.trim() ?? ""),
+        "synthetic sessions listed under their project",
+      );
+      await wait(() => /Unassigned\s*0$/.test(document.querySelector(".collections summary")?.innerText.trim() ?? ""), "no session with a known project is unassigned");
+      const sidebar = () => {
+        const modes = [...document.querySelectorAll(".navModes button")];
+        const look = modes.map((b) => getComputedStyle(b));
+        const box = modes.map((b) => b.getBoundingClientRect());
+        const input = document.querySelector(".search input");
+        const pen = document.createElement("canvas").getContext("2d");
+        pen.font = getComputedStyle(input).fontWeight + " " + getComputedStyle(input).fontSize + " " + getComputedStyle(input).fontFamily;
+        return {
+          equal: Math.abs(box[0].width - box[1].width) < 0.5 && box[0].height === box[1].height && box[0].top === box[1].top,
+          sameType: ["fontSize", "fontWeight", "fontFamily", "lineHeight", "padding"].every((k) => look[0][k] === look[1][k]),
+          byColour: look[0].color !== look[1].color && look[0].backgroundColor !== look[1].backgroundColor,
+          fits: modes.every((b) => b.scrollWidth <= b.clientWidth),
+          label: modes[1].innerText.replace(/\s+/g, " ").trim(),
+          keys: getComputedStyle(document.querySelector(".search .keys")).display !== "none",
+          caps: [...document.querySelectorAll(".search .keys kbd")].map((k) => k.textContent).join("+"),
+          room: input.clientWidth - Math.ceil(pen.measureText(input.placeholder).width),
+          rail: document.querySelector(".rail").getBoundingClientRect().width,
+        };
+      };
+      const resize = (key) =>
+        c((k) => document.querySelector(".rail [role=separator]").dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })), key);
+      const balanced = (v) => v.equal && v.sameType && v.byColour && v.fits && v.room >= 0;
+      let seen = await c(sidebar);
+      if (!balanced(seen) || !seen.keys || seen.caps !== "Ctrl+K" || !/^Active sessions \d+$/.test(seen.label)) throw Error("sidebar controls " + JSON.stringify(seen));
+      console.log("PASS", "equal navigation segments, chosen by colour only; search shortcut as keycaps");
+      await byText("Active", ".navModes button");
+      seen = await c(sidebar);
+      if (!balanced(seen)) throw Error("sidebar controls with the other segment chosen " + JSON.stringify(seen));
+      await byText("Projects", ".navModes button");
+      // One step narrower everything still fits. Below that the hint and the label's second word leave.
+      for (const [key, narrow] of [["ArrowLeft", false], ["ArrowLeft", true], ["ArrowLeft", true], ["Home", true]]) {
+        await resize(key);
+        await pause(160);
+        seen = await c(sidebar);
+        if (!balanced(seen) || seen.keys === narrow || !(narrow ? /^Active \d+$/ : /^Active sessions \d+$/).test(seen.label))
+          throw Error("sidebar at " + seen.rail + " " + JSON.stringify(seen));
+      }
+      console.log("PASS", "a narrow sidebar drops the shortcut hint and keeps equal segments");
+      await c(() => document.querySelector(".rail [role=separator]").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+      await pause(160);
+      seen = await c(sidebar);
+      if (!balanced(seen) || !seen.keys) throw Error("sidebar at its default width " + JSON.stringify(seen));
+      await c(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })));
+      await wait(() => document.activeElement === document.querySelector(".search input"), "Ctrl+K focuses the search field");
+      await byText("General sessions", ".generalGroup summary");
+      await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "native parent-child hierarchy");
+      await click(".generalGroup .sessionBranch .person");
       await wait(() => !!document.querySelector(".run-plan")?.innerText.includes("Verify sample"), "real session plan");
       await click(".run-plan button");
       await wait(() => !!document.querySelector(".transcript")?.innerText.includes("Synthetic handoff"), "native transcript");
@@ -147,6 +195,24 @@ app
       await wait(() => !!document.querySelector(".timeline")?.innerText.includes("Proposed completion"), "activity");
       await byText("Sessions", ".viewBar button");
       await wait(() => !!document.querySelector(".content")?.innerText.includes("Reviews ·"), "aggregate reviews");
+      // A session that holds two claims here and also gave an earlier verdict here: one working row that counts its
+      // tasks and names none, and its verdict still listed in the reviews' history.
+      await wait(() => {
+        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.innerText.includes("Synthetic author"));
+        return (
+          rows.length === 1 &&
+          rows[0].innerText.includes("Claim holder") &&
+          rows[0].innerText.includes("2 current tasks") &&
+          !rows[0].querySelector(".sessionTask") &&
+          !document.querySelector(".content").innerText.includes("No current task")
+        );
+      }, "a session holding two claims is a claim holder with 2 current tasks, listed once");
+      await byText("Review history", ".content summary");
+      await byText("Add a troubleshooting page", ".content .historyTask summary");
+      await wait(() => {
+        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.innerText.includes("Synthetic author"));
+        return rows.length === 2 && rows.filter((e) => e.querySelector(".sessionTask")?.innerText.includes("Approved")).length === 1;
+      }, "its earlier verdict stays listed with the reviews");
       await byText("Plan", ".viewBar button");
       await click("#ds-troubleshooting .selectTask");
       await byText("Board decisions", ".inspection button");

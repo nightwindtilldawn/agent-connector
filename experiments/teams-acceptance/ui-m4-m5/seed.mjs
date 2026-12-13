@@ -29,7 +29,8 @@ const D = { links: id(11), pages: id(12), reviewer: id(13), faq: id(15) };
 const codex = "019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d70";
 const workspace = process.argv.includes("--workspace");
 const parent = "019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d74";
-const inDocs = new Set([...Object.values(D), codex, parent]);
+const author = parent.slice(0, -1) + "6";
+const inDocs = new Set([...Object.values(D), codex, parent, author]);
 const unlisted = new Set();
 const folderOf = (sessionId) => (inDocs.has(sessionId) ? P.docs : P.storefront);
 // A project's id is its folder, so a session whose folder is the project's is placed in it.
@@ -167,6 +168,13 @@ if (workspace) {
   if (claims.decideProposal(proposal, true).state !== "confirmed") throw Error("Expected synthetic confirmation");
   const { schema, revision, createdAt, updatedAt, ...record } = ws.task(id);
   ws.update({ ...record, title: "Support documentation", acceptance: ["Updated owner criterion"], evidence: [{ label: "Owner record", ref: "example/guide" }] }, revision);
+
+  // One listed session in mixed roles: it holds two claims in a workstream where it also gave an earlier verdict.
+  const A = () => caller("codex", author);
+  claims.view(A());
+  await held(A, "ds-redirects");
+  await held(A, "ds-sitemap");
+  verdict(A, take(A, await designate(P.docs, key(author, "codex"), "reviewer"), trouble), "approved", [], "Read the page as a second reviewer.");
 }
 const board = claims.board();
 console.log("seeded", JSON.stringify({ tasks: board.tasks.length, designations: board.designations.filter((d) => d.state === "live").length, offers: db.prepare("SELECT state, count(*) AS n FROM work_offers GROUP BY state").all(), reviews: db.prepare("SELECT state, count(*) AS n FROM work_reviews GROUP BY state").all() }));
