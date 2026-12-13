@@ -34,6 +34,7 @@ type Props = {
   input: Session[];
   requests: PendingRequest[];
   aliases: Record<string, { name?: string; hidden?: boolean }>;
+  setArchived: (key: string, hidden: boolean) => void;
   session?: string;
   openSession: (key?: string) => void;
   conversation: (showExecution: boolean) => React.ReactNode;
@@ -193,6 +194,7 @@ const icons = {
   check: "m5 12 5 5L20 7",
   alert: "M12 7v6m0 3v.5M12 2a10 10 0 1 0 .01 0",
   box: "M3 4h18v5H3zM5 9v11h14V9m-9 4h4",
+  restore: "M3 4h18v5H3zM5 9v11h14V9m-7 8v-5m-3 3 3-3 3 3",
   diamond: "M12 2l10 10-10 10L2 12z",
   report: "M5 2h10l5 5v15H5zM14 2v6h6M9 12h7m-7 4h5",
   link: "m9 15 6-6m-4-3 2-2a5 5 0 1 1 7 7l-3 3M7 10l-3 3a5 5 0 1 0 7 7l2-2",
@@ -234,8 +236,11 @@ function byArrows(e: React.KeyboardEvent) {
   if (!["ArrowDown", "ArrowUp", "Home", "End", "ArrowRight", "ArrowLeft"].includes(e.key)) return;
   const target = e.target as HTMLElement;
   if (target.matches("input,select")) return;
-  const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled),summary")).filter((n) => n.getClientRects().length);
-  const i = nodes.indexOf(target);
+  // Tab reaches row actions. Arrow navigation still advances one session at a time.
+  const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled,.archiveAction),summary")).filter(
+    (n) => n.getClientRects().length,
+  );
+  const i = nodes.indexOf(target.matches(".archiveAction") ? (target.parentElement?.querySelector<HTMLElement>(".person") ?? target) : target);
   if (i < 0) return;
   if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
     const toggle = target.tagName === "SUMMARY" ? (target.parentElement as HTMLDetailsElement).open : target.getAttribute("aria-expanded");
@@ -265,6 +270,7 @@ export function Workspace({
   input,
   requests,
   aliases,
+  setArchived,
   changes,
   session,
   openSession,
@@ -339,6 +345,8 @@ export function Workspace({
     displayProject,
     general,
     unassigned,
+    archived,
+    archiveOwner,
     activeSessions,
   } = data;
   const activity = useMemo(() => activityOf(tasks, reviews), [tasks, reviews]);
@@ -593,9 +601,33 @@ export function Workspace({
       </button>
     );
   }
+  function archiveAction(id: string, row = false) {
+    const owner = archiveOwner.get(id);
+    const target = owner ?? id;
+    if (!personFor(target) || (row && target !== id)) return null;
+    const action = !owner ? "Archive session" : owner === id ? "Restore session" : "Restore parent session";
+    const hint = action + " · " + titleOf(target);
+    return (
+      <button
+        type="button"
+        className={"wb-btn archiveAction" + (row ? " square" : "")}
+        aria-label={hint}
+        title={hint + (tree.children.has(target) ? " and its subagents" : "") + " on this device. Conversation history is kept."}
+        onClick={(event) => {
+          setArchived(target, !owner);
+          if (row && event.detail === 0) {
+            requestAnimationFrame(() => rail.current?.querySelector<HTMLElement>(".archivedGroup > summary")?.focus());
+          }
+        }}
+      >
+        <I name={owner ? "restore" : "box"} />
+        {!row && <span>{owner ? (owner === id ? "Restore" : "Restore parent") : "Archive"}</span>}
+      </button>
+    );
+  }
   function memberRow(id: string, context: "nav" | "sessions" | Task = "nav", depth = 0): React.ReactNode {
     const q = typeof context === "object" ? context : undefined;
-    const children = (tree.children.get(id) ?? []).filter((c) => !q || q.participants.includes(c.key));
+    const children = (tree.children.get(id) ?? []).filter((c) => (q ? q.participants.includes(c.key) : archiveOwner.get(c.key) === archiveOwner.get(id)));
     const key = "children-" + (typeof context === "string" ? context : context.id) + "-" + id;
     const open = !folded.includes(key);
     const detail = q && (id === q.claim?.holder ? "Claim holder" : "Reported by");
@@ -616,6 +648,7 @@ export function Workspace({
           <span className="branchSlot" />
         )}
         {name}
+        {context === "nav" && archiveAction(id, true)}
       </div>
     );
     return (
@@ -906,8 +939,10 @@ export function Workspace({
                   "archived",
                   <>
                     <I name="box" /> Archived sessions
+                    {archived.length > 0 && <span className="count">{archived.length}</span>}
                   </>,
-                  tree.roots.filter((x) => x.archived).map((x) => memberRow(x.key)),
+                  archived.length ? archived.map((x) => memberRow(x.key)) : <small>Open a session and choose Archive to move it here on this device.</small>,
+                  "archivedGroup",
                 )}
               </div>
             </>
@@ -935,7 +970,7 @@ export function Workspace({
             {x.title}
           </button>
         ))}
-        {ps.map((k) => person(k, reviewFor(k)?.proposal))}
+        {ps.map((k) => person(k, archiveOwner.has(k) ? "Archived" : reviewFor(k)?.proposal))}
       </>
     );
   }
@@ -1836,6 +1871,7 @@ export function Workspace({
                 )}
               </>
             )}
+            {s && archiveAction(s.key)}
             {!inspect && <Tool name="right" hint="Open inspector" action={() => panel("right")} />}
           </div>
           {inbox}

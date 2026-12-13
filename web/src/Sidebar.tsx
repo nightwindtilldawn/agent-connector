@@ -169,9 +169,9 @@ function useSelectionBox(container: RefObject<HTMLElement | null>, box: RefObjec
   });
 }
 
-// ---- A small menu: Rename, Delete ----
+// ---- Rename and hide a bar or archive a session ----
 
-function ItemMenu({ label, onRename, onDelete }: { label: string; onRename: () => void; onDelete: () => void }) {
+function ItemMenu({ label, onRename, onHide, session }: { label: string; onRename: () => void; onHide: () => void; session?: boolean }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -221,8 +221,8 @@ function ItemMenu({ label, onRename, onDelete }: { label: string; onRename: () =
           <button role="menuitem" onClick={() => pick(onRename)}>
             Rename
           </button>
-          <button role="menuitem" className="danger" onClick={() => pick(onDelete)}>
-            Delete…
+          <button role="menuitem" onClick={() => pick(onHide)}>
+            {session ? "Archive session" : "Hide bar"}
           </button>
         </div>
       )}
@@ -274,7 +274,7 @@ interface RowProps {
     initial: string;
     onRename: () => void;
     onRenamed: (name: string | null) => void;
-    onDelete: () => void;
+    onArchive: () => void;
   };
   /** A press that may become a drag within its bar. */
   onPointerDown?: (e: ReactPointerEvent<HTMLDivElement>) => void;
@@ -393,7 +393,7 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
           )}
         </button>
       )}
-      {edit && !renaming && <ItemMenu label={text} onRename={edit.onRename} onDelete={edit.onDelete} />}
+      {edit && !renaming && <ItemMenu session label={text} onRename={edit.onRename} onHide={edit.onArchive} />}
     </div>
   );
 }
@@ -643,7 +643,7 @@ export function Sidebar({
     setSession(s.key, { hidden: true });
     setToast({
       id: Date.now(),
-      text: `Hidden "${nameOf(s)}"`,
+      text: `Archived "${nameOf(s)}"`,
       detail: shown.children.has(s.key) ? "The conversation isn't deleted. Its sub-agents are hidden with it." : "The conversation isn't deleted.",
       undo: () => {
         setSession(s.key, { hidden: false });
@@ -730,7 +730,7 @@ export function Sidebar({
               if (name) setSession(s.key, { name: name === rowLabel(s).primary ? undefined : name });
               refocus.current = rowSel(s.key);
             },
-            onDelete: () => hideSession(s),
+            onArchive: () => hideSession(s),
           }}
         />
         {open && kids.length > 0 && (
@@ -838,7 +838,7 @@ export function Sidebar({
                     </span>
                   </button>
                 )}
-                {renaming !== `bar:${bar.id}` && <ItemMenu label={bar.name} onRename={() => setRenaming(`bar:${bar.id}`)} onDelete={() => hideBar(bar)} />}
+                {renaming !== `bar:${bar.id}` && <ItemMenu label={bar.name} onRename={() => setRenaming(`bar:${bar.id}`)} onHide={() => hideBar(bar)} />}
               </div>
               {!bar.folded &&
                 bar.sessions.map((s) =>
@@ -854,7 +854,9 @@ export function Sidebar({
         </div>
         {hiddenCount > 0 && (
           <details className="hidden-items">
-            <summary>Show hidden ({hiddenCount})</summary>
+            <summary>
+              {hiddenBars.length ? "Hidden and archived" : "Archived sessions"} ({hiddenCount})
+            </summary>
             {hiddenBars.length > 0 && <h4>Bars</h4>}
             <ul>
               {hiddenBars.map(([id, b]) => (

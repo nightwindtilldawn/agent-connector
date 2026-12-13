@@ -89,6 +89,8 @@ app
         const pen = document.createElement("canvas").getContext("2d");
         pen.font = getComputedStyle(input).fontWeight + " " + getComputedStyle(input).fontSize + " " + getComputedStyle(input).fontFamily;
         return {
+          aligned: Math.abs(document.querySelector(".collections summary .count").getBoundingClientRect().right -
+            document.querySelector(".attentionList summary .count").getBoundingClientRect().right) < 1,
           equal: Math.abs(box[0].width - box[1].width) < 0.5 && box[0].height === box[1].height && box[0].top === box[1].top,
           sameType: ["fontSize", "fontWeight", "fontFamily", "lineHeight", "padding"].every((k) => look[0][k] === look[1][k]),
           byColour: look[0].color !== look[1].color && look[0].backgroundColor !== look[1].backgroundColor,
@@ -102,7 +104,7 @@ app
       };
       const resize = (key) =>
         c((k) => document.querySelector(".rail [role=separator]").dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })), key);
-      const balanced = (v) => v.equal && v.sameType && v.byColour && v.fits && v.room >= 0;
+      const balanced = (v) => v.aligned && v.equal && v.sameType && v.byColour && v.fits && v.room >= 0;
       let seen = await c(sidebar);
       if (!balanced(seen) || !seen.keys || seen.caps !== "Ctrl+K" || !/^Active sessions \d+$/.test(seen.label)) throw Error("sidebar controls " + JSON.stringify(seen));
       console.log("PASS", "equal navigation segments, chosen by colour only; search shortcut as keycaps");
@@ -132,6 +134,18 @@ app
       await click(".run-plan button");
       await wait(() => !!document.querySelector(".transcript")?.innerText.includes("Synthetic handoff"), "native transcript");
       await capture("session");
+      await click(".crumb .archiveAction");
+      await wait(() => document.querySelector(".crumb .archiveAction")?.innerText === "Restore" &&
+        document.querySelector(".archivedGroup .count")?.innerText === "1" &&
+        !document.querySelector(".generalGroup .sessionBranch") &&
+        document.querySelector(".transcript")?.innerText.includes("Synthetic handoff"), "archive leaves the selected conversation readable");
+      await click(".archivedGroup summary");
+      await wait(() => !!document.querySelector(".archivedGroup .sessionBranch .sessionBranch"), "archive keeps native child under parent");
+      await click(".archivedGroup .branchLine .archiveAction");
+      await wait(() => !document.querySelector(".archivedGroup .count") &&
+        document.querySelector(".crumb .archiveAction")?.innerText === "Archive", "restore from archived sessions");
+      if (!await c(() => document.querySelector(".generalGroup")?.open)) await byText("General sessions", ".generalGroup summary");
+      await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "restore returns the full native branch to its project");
       await click(".crumb button");
       await byText("docs-site", ".projectNav>.line button[title]");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Designations"), "project roles and settings");
