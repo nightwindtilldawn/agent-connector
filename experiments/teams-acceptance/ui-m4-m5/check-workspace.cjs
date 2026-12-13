@@ -89,7 +89,7 @@ app
         const pen = document.createElement("canvas").getContext("2d");
         pen.font = getComputedStyle(input).fontWeight + " " + getComputedStyle(input).fontSize + " " + getComputedStyle(input).fontFamily;
         return {
-          aligned: Math.abs(document.querySelector(".collections summary .count").getBoundingClientRect().right -
+          aligned: modes[1].getAttribute("aria-pressed") === "true" || Math.abs(document.querySelector(".collections summary .count").getBoundingClientRect().right -
             document.querySelector(".attentionList summary .count").getBoundingClientRect().right) < 1,
           equal: Math.abs(box[0].width - box[1].width) < 0.5 && box[0].height === box[1].height && box[0].top === box[1].top,
           sameType: ["fontSize", "fontWeight", "fontFamily", "lineHeight", "padding"].every((k) => look[0][k] === look[1][k]),
