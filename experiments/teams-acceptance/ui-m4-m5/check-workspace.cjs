@@ -196,19 +196,23 @@ app
       await byText("Sessions", ".viewBar button");
       await wait(() => !!document.querySelector(".content")?.innerText.includes("Reviews ·"), "aggregate reviews");
       // A session that holds two claims here and also gave an earlier verdict here: one working row that counts its
-      // tasks and names none, and its verdict still listed with the reviews.
+      // tasks and names none, and its verdict still listed in the reviews' history.
       await wait(() => {
-        const lines = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.innerText.includes("Synthetic author"));
-        const working = lines.filter((e) => e.innerText.includes("2 current tasks"));
+        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.innerText.includes("Synthetic author"));
         return (
-          lines.length === 2 &&
-          working.length === 1 &&
-          working[0].innerText.includes("Claim holder") &&
-          !working[0].querySelector(".sessionTask") &&
-          !!lines.find((e) => e !== working[0])?.querySelector(".sessionTask") &&
+          rows.length === 1 &&
+          rows[0].innerText.includes("Claim holder") &&
+          rows[0].innerText.includes("2 current tasks") &&
+          !rows[0].querySelector(".sessionTask") &&
           !document.querySelector(".content").innerText.includes("No current task")
         );
-      }, "a session holding two claims is a claim holder with 2 current tasks, listed once beside its earlier review");
+      }, "a session holding two claims is a claim holder with 2 current tasks, listed once");
+      await byText("Review history", ".content summary");
+      await byText("Add a troubleshooting page", ".content .historyTask summary");
+      await wait(() => {
+        const rows = [...document.querySelectorAll(".content .sessionLine")].filter((e) => e.innerText.includes("Synthetic author"));
+        return rows.length === 2 && rows.filter((e) => e.querySelector(".sessionTask")?.innerText.includes("Approved")).length === 1;
+      }, "its earlier verdict stays listed with the reviews");
       await byText("Plan", ".viewBar button");
       await click("#ds-troubleshooting .selectTask");
       await byText("Board decisions", ".inspection button");
