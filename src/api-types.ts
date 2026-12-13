@@ -127,6 +127,8 @@ export interface SessionView {
   startedAt: number | null;
   updatedAt: number | null;
   state: LiveState;
+  /** A running turn observed by the integration, never the recent-activity fallback. Ignore after this time. */
+  executionUntil?: number;
   /** The workbench can send a reply into this session. */
   reachable: boolean;
   reply?: ReplyFooter;
@@ -234,7 +236,21 @@ export interface TaskRecord extends TaskInput {
 export type BoardColumn = "ready" | "waiting" | "in_progress" | "blocked" | "done" | "cancelled";
 export const BOARD_COLUMNS: BoardColumn[] = ["ready", "waiting", "in_progress", "blocked", "done", "cancelled"];
 
+/** Owner-only additions requested by the task workspace, outside agent list_tasks. */
+export interface TaskContext {
+  confirmed:
+    | (Omit<ProposalView, "confirmationNeeds"> & {
+        acceptedRevision: number;
+        confirmedAt: number;
+        reportedBy: string;
+        snapshot: string[] | null;
+      })
+    | null;
+  history: ReviewView[];
+  more: boolean;
+}
 export interface BoardTask extends TaskRecord {
+  context?: TaskContext;
   column: BoardColumn;
   /** Dependencies not yet done, in the record's order. A cancelled dependency stays unmet. */
   waitingOn: string[];

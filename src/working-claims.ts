@@ -1488,8 +1488,42 @@ export class WorkClaims {
 
   // ---- the owner's board ----
 
-  /** The planning board, with each task's active claim, its newest notes, waiting requests, proposal and claim history. */
-  board(): Board {
+  // Read this with the board so a decision cannot race a second request for its review history.
+  private taskContext(task: Board["tasks"][number]): import("./api-types.ts").TaskContext {
+    const listed = this.reviews.listed({ task: task.id }, 200);
+    const history = listed.rows.map((r) => this.reviews.view(r));
+    // Only a confirmation that actually produced the displayed Done revision can supply its report.
+    // An owner edit, reopen or direct completion must never adopt an earlier proposal.
+    const p =
+      task.status === "done"
+        ? this.row<ProposalRow & { session: string; accepted_revision: number; decided_at: number }>(
+            "SELECT p.*, c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.task = ? AND p.state = 'confirmed' AND p.accepted_revision = ?",
+            task.id,
+            task.revision,
+          )
+        : undefined;
+    return {
+      history,
+      more: listed.more,
+      confirmed: p
+        ? {
+            id: p.id,
+            claim: p.claim,
+            revision: p.revision,
+            at: p.at,
+            evidence: JSON.parse(p.evidence),
+            report: storedCompletionReport(p.report),
+            reviews: this.reviews.of(p.id).map((r) => this.reviews.view(r)),
+            reportedBy: p.session,
+            acceptedRevision: p.accepted_revision,
+            confirmedAt: p.decided_at,
+            snapshot: this.state.history(task.id).find((h) => h.revision === p.revision)?.body.acceptance ?? null,
+          }
+        : null,
+    };
+  }
+
+  board(withContext = false): Board {
     this.sweep();
     const at = this.clock();
     const board = this.state.board(at);
@@ -1533,6 +1567,7 @@ export class WorkClaims {
           }),
         ),
         reportedEvidence: this.reportedEvidence(t.id),
+        ...(withContext && { context: this.taskContext(t) }),
       };
     });
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));

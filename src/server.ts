@@ -509,7 +509,8 @@ export function startServer({
             }
           }
           // Shared Working State: task records only the owner writes, and their board. A record authorizes nothing.
-          if (path === "/api/v1/working-state/board" && method === "GET") return json(res, 200, workClaims ? workClaims.board() : workingState.board());
+          if (path === "/api/v1/working-state/board" && method === "GET")
+            return json(res, 200, workClaims ? workClaims.board(url.searchParams.get("context") === "workbench") : workingState.board());
           // The owner's decisions on agents' claim requests, claims and completion proposals, each project's setting, and
           // the sessions designated in a project.
           if (workClaims && method === "POST" && /^\/api\/v1\/working-state\/(requests|claims|proposals|projects|designations|offers)$/.test(path)) {

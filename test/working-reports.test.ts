@@ -679,11 +679,20 @@ test("nothing reads a report to decide: the owner confirms or declines as before
     assert.deepEqual([confirmed.task?.status, confirmed.task?.evidence], ["done", EVIDENCE]);
     assert.equal(JSON.stringify(s.ws.task("a")).includes("Probably broken"), false);
     assert.deepEqual(JSON.parse(proposalRow(s, p.proposal).report!), { schema: "report/1", ...gloomy });
+    const original = s.claims.board(true).tasks.find((t) => t.id === "a")?.context?.confirmed;
+    assert.equal(original?.id, p.proposal);
+    assert.deepEqual(original?.snapshot, ACCEPTANCE);
+    assert.deepEqual(original?.evidence, EVIDENCE);
+    assert.equal(original?.acceptedRevision, confirmed.task?.revision);
+    assert.equal(original?.report?.limitations, "Probably broken.");
+    assert.equal(s.claims.board().tasks[0].context, undefined);
+    assert.equal(JSON.stringify(s.claims.view(s.caller("one"))).includes("Probably broken"), false);
     // A proposal with no report is confirmed as before: no policy asks for one.
     s.ws.create([task("b")]);
     const b = (s.claims.claim(s.caller("two"), "b") as unknown as { claim: string }).claim;
     const plain = s.claims.report(s.caller("two"), { claim: b, proposal: { revision: 1, evidence: EVIDENCE } }) as unknown as { proposal: string };
     assert.equal(s.claims.decideProposal(plain.proposal, true).state, "confirmed");
+    assert.equal(s.claims.board(true).tasks.find((t) => t.id === "b")?.context?.confirmed?.report, null);
     // And a reported one can be declined.
     s.ws.create([task("c")]);
     const c = (s.claims.claim(s.caller("three"), "c") as unknown as { claim: string }).claim;
