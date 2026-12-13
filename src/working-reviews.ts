@@ -54,7 +54,7 @@ const isVerdict = (state: string): state is ReviewVerdict => (REVIEW_VERDICTS as
 const invalid = (message: string) => new ClaimError("invalid", message);
 /** No proposal with that id, one that isn't pending, one in another project, or one whose task has moved on: the same answer. */
 const noProposal = () => new ClaimError("no-proposal", "There's no pending completion proposal with that id that this session could review.");
-/** No review with that id, or another session's: the same answer. */
+/** No review with that id, another session's, or one taken under another integration: the same answer. */
 const noReview = () => new ClaimError("no-review", "This session has no review with that id in this project.");
 const ended = (state: string) =>
   new ClaimError(
@@ -142,6 +142,15 @@ export function storedReview(json: string | null): Review | null {
       ((f as ReviewFinding).criterion === undefined || Number.isSafeInteger((f as ReviewFinding).criterion)),
   );
   return findings ? (value as Review) : null;
+}
+
+/**
+ * Whether a stored verdict is an approval that can be relied on: its state and its own review/1 both say approved,
+ * and it carries no blocking finding. Storage holds new rows to this; a row that isn't so is read as no approval.
+ */
+function approves(r: { state: string; review: string | null }): boolean {
+  const said = storedReview(r.review);
+  return r.state === "approved" && said?.verdict === "approved" && said.findings.every((f) => f.blocking === false);
 }
 
 // ---- the session hierarchy ----
@@ -272,9 +281,10 @@ export class WorkReviews {
    * The reviews of one task, or taken by one session, newest first: every one the ledger keeps, whatever became of
    * its proposal or claim. For the owner's pages only.
    */
-  listed(by: { task: string } | { session: string }, limit: number): ReviewRow[] {
+  listed(by: { task: string } | { session: string }, limit: number): { rows: ReviewRow[]; more: boolean } {
     const [column, value] = "task" in by ? ["task", by.task] : ["session", by.session];
-    return this.rows<ReviewRow>(`SELECT * FROM work_reviews WHERE ${column} = ? ORDER BY taken_at DESC, id LIMIT ?`, value, limit);
+    const found = this.rows<ReviewRow>(`SELECT * FROM work_reviews WHERE ${column} = ? ORDER BY taken_at DESC, id LIMIT ?`, value, limit + 1);
+    return { rows: found.slice(0, limit), more: found.length > limit };
   }
 
   activeOn(proposal: string): ReviewRow | undefined {
@@ -353,7 +363,9 @@ export class WorkReviews {
     const latest = this.verdicts(p.id)
       .filter((v) => this.counts(v.trust, settings))
       .at(-1);
-    if (latest?.state !== "approved") return "needs-approving-review";
+    // The latest one decides, sound or not: a stored verdict that can't be read as the approval its state claims is
+    // no approval, and an earlier approval never stands in for it.
+    if (latest?.state !== "approved" || !approves(latest)) return "needs-approving-review";
     if (!this.host.access(JSON.parse(latest.principal) as AgentSessionPrincipal, latest.integration)) return "reviewer-revoked";
     return this.separate(latest, p.task, settings.reviewSeparation);
   }
@@ -408,7 +420,8 @@ export class WorkReviews {
     if (!p || p.revision !== task.revision) return null;
     if (this.separate(reviewer, task.id, this.host.settings(project).reviewSeparation) !== null) return null;
     const active = this.activeOn(p.id);
-    return { proposal: p, ...(active && (active.session === reviewer.session ? { mine: active } : { underReview: true as const })) };
+    const mine = active?.session === reviewer.session && active.integration === reviewer.integration;
+    return { proposal: p, ...(active && (mine ? { mine: active } : { underReview: true as const })) };
   }
 
   // ---- inside a transaction: what is due ----
@@ -473,7 +486,7 @@ export class WorkReviews {
     this.requireSeparate(me, task.id, settings.reviewSeparation);
     const active = this.activeOn(p.id);
     // Its own review of this proposal, asked for again: the one it has, unchanged.
-    if (active?.session === me.session)
+    if (active?.session === me.session && active.integration === me.integration)
       return { ok: true, review: active.id, proposal: p.id, task: task.id, revision: p.revision, lapsesAt: iso(active.lapses_at), existing: true };
     if (active) throw underReview();
     if (!this.room(p.id, caller.principal.trust, settings)) throw reviewLimit();
@@ -524,9 +537,11 @@ export class WorkReviews {
   ): { r: ReviewRow; settings: ProjectWorkSettings; review: Review } {
     const h = this.host;
     h.admit(caller);
-    const me: Reviewer = { session: sessionKey(caller.principal), integration: caller.integration };
     const r = this.get(args.review);
-    if (!r || r.session !== me.session || !project || r.project !== project) throw noReview();
+    // The review is its session's under the integration that took it: the same record separation is judged by when
+    // the verdict is given and when the owner confirms. Under another integration it is not this caller's review.
+    if (!r || r.session !== sessionKey(caller.principal) || r.integration !== caller.integration || !project || r.project !== project) throw noReview();
+    const me: Reviewer = { session: r.session, integration: r.integration };
     if (r.state !== "active") throw ended(r.state);
     if (at >= r.lapses_at) throw ended("lapsed");
     h.checkDesignation(caller, project, r.designation, REVIEW_ACTION);

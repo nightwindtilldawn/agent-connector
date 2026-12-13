@@ -779,7 +779,9 @@ export class WorkClaims {
           request: card ? { id: card.id, expiresAt: iso(card.expires_at) } : null,
           evidence: t.evidence.map((e) => {
             const by = reported.find((r) => r.label === e.label && r.ref === e.ref);
-            return by ? { ...e, reportedBy: by.reportedBy } : e;
+            // A caller that can review now isn't told which other session reported a task's evidence: that session held
+            // the task, and may hold it again. The owner's board keeps the attribution.
+            return by && (!reviewing || by.reportedBy === session) ? { ...e, reportedBy: by.reportedBy } : e;
           }),
           ...(offer &&
             (offer.session === session
@@ -1523,14 +1525,18 @@ export class WorkClaims {
 
   /** A task's agent, owner and engine events, newest first: who did what, and when (rule 12). */
   /**
-   * The owner's read of reviews by task or by reviewer session (one of the two), newest first: each with its task,
+   * The owner's read of reviews by task or by reviewer session (one of the two), newest first, at most `limit` of
+   * them with whether there are more: each with its task,
    * proposal, claim, reviewer, designation, verdict, recorded trust, and whether it counts and how separate its
    * reviewer is as those are now. It decides nothing and shows an agent nothing.
    */
-  reviewsOf(by: { task?: unknown; session?: unknown }, limit = 200): ReviewView[] {
+  reviewsOf(by: { task?: unknown; session?: unknown }, limit = 200): { reviews: ReviewView[]; more: boolean } {
     const named = typeof by.task === "string" && by.task ? { task: by.task } : typeof by.session === "string" && by.session ? { session: by.session } : null;
     if (!named || (by.task && by.session)) throw new ClaimError("invalid", "Name a task or a session, one of the two.");
-    return this.reviews.listed(named, limit).map((r) => this.reviews.view(r));
+    // What is due is settled first, as for the board: a review past its lapse reads as lapsed here too.
+    this.sweep();
+    const found = this.reviews.listed(named, limit);
+    return { reviews: found.rows.map((r) => this.reviews.view(r)), more: found.more };
   }
 
   events(task: string, limit = 200) {

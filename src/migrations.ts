@@ -1282,8 +1282,19 @@ export const MIGRATIONS: Migration[] = [
       // and a review is kept as long as its task and deleted with it. A review is taken only on a pending proposal
       // of an active claim at the task's current revision, under the reviewer's own live designation that grants
       // review, by a session that isn't revoked and never held the task. A verdict is given only while the proposal
-      // is still pending, and each proposal's verdicts are numbered in the order they were given.
+      // is still pending, and each proposal's verdicts are numbered in the order they were given. The stored review/1
+      // says the verdict its row's state says, and an approval carries no blocking finding: nothing reads a verdict
+      // from one and its findings from the other. work_review_ids keeps every id a review ever had, after the review
+      // is deleted with its task, so a later review can't take the id of an earlier one.
       db.exec(`
+        CREATE TABLE work_review_ids (id TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TRIGGER work_review_ids_new BEFORE INSERT ON work_review_ids WHEN EXISTS (SELECT 1 FROM work_review_ids WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'A review id is never reused.'); END;
+        CREATE TRIGGER work_review_ids_fixed BEFORE UPDATE ON work_review_ids
+          BEGIN SELECT RAISE(ABORT, 'A review id, once used, is kept.'); END;
+        CREATE TRIGGER work_review_ids_kept BEFORE DELETE ON work_review_ids
+          BEGIN SELECT RAISE(ABORT, 'A review id, once used, is kept.'); END;
+
         CREATE TABLE work_reviews (
           id TEXT PRIMARY KEY, proposal TEXT NOT NULL, claim TEXT NOT NULL, task TEXT NOT NULL, project TEXT NOT NULL, revision INTEGER NOT NULL,
           session TEXT NOT NULL, integration TEXT NOT NULL, principal TEXT NOT NULL, designation TEXT NOT NULL,
@@ -1308,8 +1319,19 @@ export const MIGRATIONS: Migration[] = [
         CREATE INDEX work_reviews_session ON work_reviews(session, state);
         CREATE INDEX work_reviews_designation ON work_reviews(designation, state);
 
-        CREATE TRIGGER work_reviews_new_id BEFORE INSERT ON work_reviews WHEN EXISTS (SELECT 1 FROM work_reviews WHERE id = NEW.id)
+        CREATE TRIGGER work_reviews_new_id BEFORE INSERT ON work_reviews
+          WHEN EXISTS (SELECT 1 FROM work_reviews WHERE id = NEW.id) OR EXISTS (SELECT 1 FROM work_review_ids WHERE id = NEW.id)
           BEGIN SELECT RAISE(ABORT, 'A review id is never reused.'); END;
+        CREATE TRIGGER work_reviews_id_used AFTER INSERT ON work_reviews
+          BEGIN INSERT INTO work_review_ids(id) VALUES (NEW.id); END;
+        CREATE TRIGGER work_reviews_verdict_body BEFORE UPDATE OF state, review ON work_reviews
+          WHEN NEW.review IS NOT NULL AND (
+            json_extract(NEW.review, '$.schema') IS NOT 'review/1'
+            OR json_extract(NEW.review, '$.verdict') IS NOT NEW.state
+            OR json_type(NEW.review, '$.findings') IS NOT 'array'
+            OR EXISTS (SELECT 1 FROM json_each(NEW.review, '$.findings') WHERE json_type(value, '$.blocking') NOT IN ('true', 'false') OR json_type(value, '$.blocking') IS NULL)
+            OR (NEW.state = 'approved' AND EXISTS (SELECT 1 FROM json_each(NEW.review, '$.findings') WHERE json_type(value, '$.blocking') IS NOT 'false')))
+          BEGIN SELECT RAISE(ABORT, 'A stored verdict is a review/1 that says what its review''s state says, and an approval has no blocking finding.'); END;
         CREATE TRIGGER work_reviews_new_active BEFORE INSERT ON work_reviews WHEN NEW.state IS NOT 'active'
           BEGIN SELECT RAISE(ABORT, 'A review is active when it is taken.'); END;
         CREATE TRIGGER work_reviews_proposal_pending BEFORE INSERT ON work_reviews

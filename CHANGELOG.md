@@ -38,7 +38,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     a card when two proposals in a row ended with changes requested.
   - In `list_tasks` a holder sees what reviewers said on its own proposal, not who said it. A reviewer sees the
     proposal, evidence and report of a task it could review, and never who holds it.
-  - The owner's pages can read every review of a task, or every review a session took, from one read-only route.
+  - The owner's pages can read the reviews of a task, or those a session took, from one read-only route.
   - Ledger migration 25, which rebuilds the project settings table with every project's settings kept. Awaiting
     independent review, runtime acceptance and the owner's merge approval.
 - **Task offers, reservations and structured blockers** (Shared Working State, increment 3, milestone 4 of

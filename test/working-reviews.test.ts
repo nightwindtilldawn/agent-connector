@@ -552,7 +552,9 @@ test("the leader that offered a task may review it under a reviewer designation 
     s.tasks("a");
     const leading = (await s.claims.designate(P, "claude:lead", "leader")).designation;
     const offered = ok(await s.claims.assignTask(s.caller("lead"), { designation: leading, task: "a", revision: 1, to: "claude:one" }));
-    const claim = ((await s.claims.claimTask(s.caller("one"), { offer: offered.offer })) as unknown as { claim: string }).claim;
+    const accepted = ok(await s.claims.claimTask(s.caller("one"), { task: "a", offer: offered.offer }));
+    assert.equal(accepted.accepted, true);
+    const claim = accepted.claim as string;
     const { proposal } = s.propose("one", "a", { claim });
     // Leading grants offering, not reviewing.
     refusedAs(s.take(s.caller("lead"), leading, proposal), "not-granted");
@@ -1245,9 +1247,15 @@ test("storage holds a review to its rules for any writer", async () => {
     for (const column of ["revision", "taken_at", "lapses_at"]) assert.throws(() => set(`${column} = 99`), /identity never changes/, column);
     const verdict = `review = '{"schema":"review/1","verdict":"approved","findings":[]}', trust = 'corroborated', verdict_at = 5`;
     assert.throws(() => set(`state = 'approved'`), /CHECK|the next of its proposal's verdicts/);
-    assert.throws(() => set(`state = 'approved', review = '[]', trust = 'routing', verdict_seq = 1, verdict_at = 5`), /CHECK/);
+    assert.throws(
+      () => set(`state = 'approved', review = '[]', trust = 'routing', verdict_seq = 1, verdict_at = 5`),
+      /CHECK|says what its review's state says/,
+    );
     assert.throws(() => set(`state = 'approved', ${verdict}, verdict_seq = 2`), /the next of its proposal's verdicts/);
-    assert.throws(() => set(`state = 'ended', reason = 'x', ended_at = 5, decision = 'd', ${verdict}, verdict_seq = 1`), /CHECK/);
+    assert.throws(
+      () => set(`state = 'ended', reason = 'x', ended_at = 5, decision = 'd', ${verdict}, verdict_seq = 1`),
+      /CHECK|says what its review's state says/,
+    );
     assert.throws(() => set(`state = 'lapsed'`), /CHECK/);
     set(`state = 'approved', ${verdict}, verdict_seq = 1`);
     // Decided: it never changes again, and it is kept as long as its task. Storage runs its rules in no set order, so a
@@ -1372,12 +1380,13 @@ test("the workbench route: the owner sets the review settings with the project's
     // After the task is done its reviews are still read, by task and by reviewer session: the same record either way.
     const read = async (query: string) => {
       const res = await fetch(`${base}/api/v1/working-state/reviews?${query}`, wb());
-      return { status: res.status, body: (await res.json()) as { task?: string; session?: string; reviews?: ReviewView[] } };
+      return { status: res.status, body: (await res.json()) as { task?: string; session?: string; reviews?: ReviewView[]; more?: boolean } };
     };
     const byTask = await read("task=a");
     const bySession = await read(`session=${encodeURIComponent("codex:cx")}`);
     assert.deepEqual([byTask.status, byTask.body.task, bySession.body.session], [200, "a", "codex:cx"]);
     assert.deepEqual(byTask.body.reviews, bySession.body.reviews);
+    assert.deepEqual([byTask.body.more, bySession.body.more], [false, false]);
     assert.deepEqual(
       byTask.body.reviews?.map((r) => [r.id, r.task, r.proposal, r.reviewer, r.designation, r.state, r.counts]),
       [[id, "a", proposal, "codex:cx", d, "approved", true]],
@@ -1606,5 +1615,169 @@ test("a ledger with settings, designations, offers, claims and proposals upgrade
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- from the independent review of this milestone ----
+
+test("a stored verdict agrees with its review's state: storage refuses one that doesn't, and a row that doesn't is no approval for the owner's confirmation", async () => {
+  const s = setup();
+  try {
+    s.open({ acceptance: "owner-after-review" });
+    s.tasks("a", "b");
+    const d = await s.reviewer("r1");
+    const d2 = await s.reviewer("r2");
+    const a = s.propose("one", "a");
+    const sound = s.reviewed("r1", d, a.proposal);
+    const id = ok(s.take(s.caller("r2"), d2, a.proposal)).review as string;
+    const set = (state: string, review: unknown, seq = 2) =>
+      s.db
+        .prepare("UPDATE work_reviews SET state = ?, review = ?, trust = 'corroborated', verdict_seq = ?, verdict_at = 5 WHERE id = ?")
+        .run(state, JSON.stringify(review), seq, id);
+    const BODY = /says what its review's state says/;
+    const blocking = { schema: "review/1", verdict: "changes-requested", findings: [{ blocking: true, text: "No." }] };
+    // The state says approved and the stored verdict says changes requested, with a blocking finding.
+    assert.throws(() => set("approved", blocking), BODY);
+    assert.throws(() => set("changes-requested", { schema: "review/1", verdict: "approved", findings: [] }), BODY);
+    assert.throws(() => set("approved", { schema: "review/1", verdict: "approved", findings: [{ blocking: true, text: "No." }] }), BODY);
+    assert.throws(() => set("approved", { schema: "review/1", verdict: "approved", findings: [{ text: "No word on blocking." }] }), BODY);
+    assert.throws(() => set("approved", { schema: "review/1", verdict: "approved", findings: [{ blocking: "false", text: "Not a boolean." }] }), BODY);
+    assert.throws(() => set("approved", { schema: "review/1", verdict: "approved", findings: "none" }), BODY);
+    assert.throws(() => set("approved", { schema: "review/2", verdict: "approved", findings: [] }), BODY);
+    assert.throws(() => set("approved", { verdict: "approved", findings: [] }), BODY);
+    assert.equal(s.row(id).state, "active");
+    // A ledger that somehow holds such a row (written before this rule, or by another writer): the engine reads it as
+    // no approval. It is the latest counting verdict, so the sound approval before it doesn't carry the confirmation.
+    assert.equal(s.onBoard("a").proposal!.confirmationNeeds, null);
+    s.db.exec("DROP TRIGGER work_reviews_verdict_body");
+    set("approved", blocking);
+    assert.deepEqual([s.row(sound).state, s.row(id).state, s.row(id).verdict_seq], ["approved", "approved", 2]);
+    assert.equal(s.onBoard("a").proposal!.confirmationNeeds, "needs-approving-review");
+    assert.deepEqual(s.claims.decideProposal(a.proposal, true), { state: "pending", reason: "needs-approving-review" });
+    assert.equal(s.ws.task("a")!.status, "open");
+    // So does an approval whose stored body can't be read at all.
+    const b = s.propose("two", "b");
+    const unread = ok(s.take(s.caller("r1"), d, b.proposal)).review as string;
+    s.db.prepare("UPDATE work_reviews SET state = 'approved', review = '{}', trust = 'corroborated', verdict_seq = 1, verdict_at = 5 WHERE id = ?").run(unread);
+    assert.deepEqual(s.claims.decideProposal(b.proposal, true), { state: "pending", reason: "needs-approving-review" });
+    assert.equal(s.onBoard("b").proposal!.reviews[0].review, null);
+  } finally {
+    s.done();
+  }
+});
+
+test("a review's id is never reused, after its task is deleted too", async () => {
+  const s = setup();
+  try {
+    s.open();
+    s.tasks("a", "b");
+    const d = await s.reviewer("rev");
+    const a = s.propose("one", "a");
+    const id = s.reviewed("rev", d, a.proposal);
+    s.db.prepare("DELETE FROM work_tasks WHERE id = 'a'").run();
+    assert.equal(s.count("SELECT count(*) AS n FROM work_reviews WHERE id = ?", id), 0);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_review_ids WHERE id = ?", id), 1);
+    // Another proposal, another claim: a review carrying the old id would let a call that names it speak for this one.
+    const b = s.propose("two", "b");
+    assert.throws(
+      () =>
+        s.db
+          .prepare(
+            `INSERT INTO work_reviews(id, proposal, claim, task, project, revision, session, integration, principal, designation, state, taken_at, lapses_at)
+             VALUES (?, ?, ?, 'b', ?, 1, 'claude:rev', 'claude', '{}', ?, 'active', 1, 2)`,
+          )
+          .run(id, b.proposal, b.claim, P, d),
+      /A review id is never reused/,
+    );
+    refusedAs(s.verdict(s.caller("rev"), id), "no-review");
+    assert.throws(() => s.db.prepare("DELETE FROM work_review_ids WHERE id = ?").run(id), /once used, is kept/);
+    assert.throws(() => s.db.prepare("UPDATE work_review_ids SET id = 'other' WHERE id = ?").run(id), /once used, is kept/);
+    assert.throws(() => s.db.prepare("INSERT INTO work_review_ids(id) VALUES (?)").run(id), /never reused/);
+  } finally {
+    s.done();
+  }
+});
+
+test("a reviewer isn't told which session reported a task's evidence, when the task was done, reopened and proposed again by the same session", async () => {
+  const s = setup();
+  try {
+    s.open();
+    s.tasks("a");
+    const first = s.propose("holder-secret", "a");
+    assert.equal(s.claims.decideProposal(first.proposal, true).state, "confirmed");
+    // The owner reopens the task, keeping the evidence the first proposal brought; the same session takes it again.
+    s.edit("a", { status: "open", evidence: s.ws.task("a")!.evidence });
+    const again = s.propose("holder-secret", "a");
+    const d = await s.reviewer("rev");
+    const view = s.claims.view(s.caller("rev"));
+    const seen = view.tasks.find((t) => t.id === "a")!;
+    assert.equal(seen.review?.proposal.id, again.proposal);
+    assert.deepEqual(seen.evidence, EVIDENCE);
+    assert.equal(JSON.stringify(view).includes("holder-secret"), false);
+    assert.equal(JSON.stringify([s.take(s.caller("rev"), d, again.proposal), s.claims.view(s.caller("rev"))]).includes("holder-secret"), false);
+    // A session that can't review reads the attribution as before, and so does the owner's board.
+    assert.equal((s.listed(s.caller("two"), "a").evidence[0] as { reportedBy?: string }).reportedBy, "claude:holder-secret");
+    assert.equal(s.onBoard("a").reportedEvidence?.[0]?.reportedBy, "claude:holder-secret");
+    // A reviewer still sees its own name on what it reported itself.
+    s.tasks("b");
+    const mine = s.propose("rev", "b");
+    s.claims.decideProposal(mine.proposal, true);
+    assert.equal((s.listed(s.caller("rev"), "b").evidence[0] as { reportedBy?: string }).reportedBy, "claude:rev");
+  } finally {
+    s.done();
+  }
+});
+
+test("a review is its session's under the integration that took it: under another integration the session can neither give its verdict nor take it as its own", async () => {
+  const s = setup();
+  try {
+    s.open({ acceptance: "owner-after-review", reviewSeparation: "integration" });
+    s.tasks("a");
+    // The holder is of the integration codex; the reviewer takes the review as a session of claude.
+    const d = await s.reviewer("rev");
+    const { proposal } = s.propose("one", "a", { agent: "codex" });
+    const id = ok(s.take(s.caller("rev"), d, proposal)).review as string;
+    // The same session key, presenting another integration: the holder's own.
+    const moved = (): AgentCaller => ({ ...s.caller("rev"), integration: "codex" });
+    const said = refusedAs(s.verdict(moved(), id), "no-review").refused;
+    assert.equal(refusedAs(s.verdict(s.caller("rev"), "nope"), "no-review").refused, said);
+    assert.equal(s.row(id).state, "active");
+    refusedAs(s.take(moved(), d, proposal), "separation");
+    // Under the integration it took the review with, it gives the verdict, which the owner's confirmation then
+    // judges by the same record.
+    assert.equal(ok(s.verdict(s.caller("rev"), id)).counts, true);
+    assert.deepEqual([s.row(id).session, (s.row(id) as unknown as { integration: string }).integration], ["claude:rev", "claude"]);
+    assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+  } finally {
+    s.done();
+  }
+});
+
+test("the owner's read of reviews settles what is due first, and says when there are more than it returns", async () => {
+  const s = setup();
+  try {
+    s.open({ limits: { reviewLapsesAfterMs: 60_000 } });
+    s.tasks("a");
+    const d = await s.reviewer("rev");
+    const { proposal } = s.propose("one", "a");
+    const id = ok(s.take(s.caller("rev"), d, proposal)).review as string;
+    assert.deepEqual(
+      s.claims.reviewsOf({ task: "a" }).reviews.map((r) => r.state),
+      ["active"],
+    );
+    s.tick(60_001);
+    // No board was read in between: this read alone finds the review lapsed.
+    assert.deepEqual(
+      s.claims.reviewsOf({ session: "claude:rev" }).reviews.map((r) => [r.id, r.state, r.reason]),
+      [[id, "lapsed", "no-verdict"]],
+    );
+    const again = ok(s.take(s.caller("rev"), d, proposal)).review as string;
+    assert.deepEqual(s.claims.reviewsOf({ task: "a" }), { reviews: s.claims.reviewsOf({ task: "a" }).reviews, more: false });
+    const limited = s.claims.reviewsOf({ task: "a" }, 1);
+    assert.deepEqual([limited.reviews.map((r) => r.id), limited.more], [[again], true]);
+    assert.throws(() => s.claims.reviewsOf({}), /Name a task or a session/);
+    assert.throws(() => s.claims.reviewsOf({ task: "a", session: "claude:rev" }), /one of the two/);
+  } finally {
+    s.done();
   }
 });
