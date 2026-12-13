@@ -1,5 +1,6 @@
 // Display-only joins. All identifiers come from the owner's board or session registry.
-// Never resolve membership by matching titles, folders, labels or Git remotes.
+// Never resolve membership by matching titles, folders, labels or Git remotes: a session's project is the id the
+// engine gives it (SessionView.project), and its workstream comes from the owner's placement or the board's records.
 import type { Board, BoardTask, ReviewView, TaskContext, SessionView, RequestView as PendingRequest } from "../../src/api-types.ts";
 import { matchesProposal } from "./report-view.ts";
 import { projectName } from "./api.ts";
@@ -47,8 +48,12 @@ export function workspace(
   registered: { root: string; display: string }[] = [],
   now = Date.now(),
 ) {
+  const sessions = input.map((s) => ({ ...s, title: sessionName(s, aliases[s.key]?.name), archived: !!aliases[s.key]?.hidden }));
+  const tree = sessionTree(sessions);
   const roots = new Map(registered.map((r) => [r.root, r.display]));
   for (const root of [...board.projects, ...board.designations, ...board.tasks].map((p) => p.project)) if (root && !roots.has(root)) roots.set(root, root);
+  // A project the engine places a listed session in is shown without a task or a registration: its sessions go there.
+  for (const s of tree.roots) if (s.project && !s.archived && !roots.has(s.project)) roots.set(s.project, s.project);
   if (!roots.size || board.tasks.some((t) => !t.project)) roots.set("", "");
   const projects = [...roots].map(([id, path]) => ({ id, path: id, name: id ? projectName(path || id) : "No project" }));
   const streams: { id: string; project: string; name: string }[] = [];
@@ -100,10 +105,18 @@ export function workspace(
     for (const r of t.proposal?.reviews ?? []) if (active(r) && current(t, r)) link(r.reviewer, t);
   }
   const currentTask = (id: string) => (assignments.get(id)?.size === 1 ? [...assignments.get(id)!][0] : undefined);
+  // Where a session worked before, from the same records: claims that ended, a confirmed report, earlier reviews.
+  const history = new Map<string, Set<Task>>();
+  function past(id: string, t: Task) {
+    history.set(id, (history.get(id) ?? new Set<Task>()).add(t));
+  }
+  for (const t of tasks) {
+    for (const c of t.endedClaims) past(c.holder, t);
+    if (t.confirmed) past(t.confirmed.reportedBy, t);
+  }
+  for (const r of reviews) past(r.reviewer, taskById(r.task));
   const waiting = new Set(waitingRows(input, requests).map((w) => w.key));
   const candidates = new Set(workingRows(input, waiting).map((x) => x.key));
-  const sessions = input.map((s) => ({ ...s, title: sessionName(s, aliases[s.key]?.name), archived: !!aliases[s.key]?.hidden }));
-  const tree = sessionTree(sessions);
   const people = new Map(sessions.map((s) => [s.key, s]));
   const personFor = (id: string) => people.get(id);
   const titleOf = (id: string) => personFor(id)?.title ?? id;
@@ -126,12 +139,44 @@ export function workspace(
         .filter((r) => active(r) && currentTask(r.reviewer) === taskById(r.task) && current(taskById(r.task), r) && running(r.reviewer))
         .map((r) => r.reviewer),
     );
-  const displayStream = (s: (typeof sessions)[number]) => {
-    const root = ancestorsOf(tree, s.key).at(-1) ?? s.key;
+  type Listed = (typeof sessions)[number];
+  const rootOf = (s: Listed) => ancestorsOf(tree, s.key).at(-1) ?? s.key;
+  const only = <T>(values: T[]) => (new Set(values).size === 1 ? values[0] : undefined);
+  /**
+   * The workstream a session is shown in, with every session under it: the owner's placement of its top session
+   * ("" is their choice of Unassigned), else the one workstream of its current claims and reviews, else the one
+   * workstream of its earlier ones. Work in several workstreams names none.
+   */
+  const displayStream = (s: Listed) => {
+    const root = rootOf(s);
     const placement = layout.sessions[root];
     if (placement === "" || streams.some((x) => x.id === placement)) return placement;
-    return currentTask(root)?.stream;
+    const now = [...(assignments.get(root) ?? [])];
+    return only((now.length ? now : [...(history.get(root) ?? [])]).map((t) => t.stream));
   };
+  const shown = new Set(projects.map((p) => p.id));
+  /**
+   * The project whose general group shows a session that has no workstream: where the engine places its top
+   * session, else the one project of its board records and live designations. Undefined when that names none, or
+   * when the session has a workstream or the owner's placement.
+   */
+  const displayProject = (s: Listed) => {
+    if (displayStream(s) !== undefined) return undefined;
+    const root = rootOf(s);
+    const placed = people.get(root)?.project;
+    if (placed) return shown.has(placed) ? placed : undefined;
+    const recorded = [...(assignments.get(root) ?? []), ...(history.get(root) ?? [])].map((t) => t.project);
+    const designated = board.designations.filter((d) => d.session === root && d.state === "live").map((d) => d.project);
+    return only([...recorded, ...designated].filter((id): id is string => !!id));
+  };
+  // A session that only reviews is listed with its reviews, not beside the sessions doing the work.
+  const listed = (s: Listed) => !s.archived && (!reviewFor(s.key) || tree.children.has(s.key));
+  /** A project's sessions that belong to no workstream. */
+  const general = (project: string) => tree.roots.filter((s) => listed(s) && displayProject(s) === project);
+  /** Sessions no project is known for, and those the owner placed there. */
+  const unassigned = tree.roots.filter(
+    (s) => !s.archived && !displayStream(s) && displayProject(s) === undefined && (listed(s) || layout.sessions[s.key] === ""),
+  );
   const activeSessions = sessions.filter((s) => running(s.key));
   return {
     projects,
@@ -153,6 +198,9 @@ export function workspace(
     liveLabel,
     workingReviewers,
     displayStream,
+    displayProject,
+    general,
+    unassigned,
     activeSessions,
   };
 }

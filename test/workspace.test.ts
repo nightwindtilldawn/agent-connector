@@ -210,3 +210,128 @@ test("missing historical criteria never borrow text from today's task", () => {
   assert.match(findingCriterion(t, r, 1), /unavailable/);
   assert.deepEqual(reportTarget(t, 2), { revision: 2, acceptance: ["then"] });
 });
+
+const keys = (rows: { key: string }[]) => rows.map((s) => s.key);
+const claim = (holder: string, id = "c") => ({ id, holder, acquiredAt: 1 }) as BoardTask["claim"];
+const ended = (holder: string, id: string) => ({ id, holder, acquiredAt: 1, endedAt: 2, reason: "released", notes: [] }) as unknown as BoardTask["endedClaims"][number];
+
+test("a session with a known project and no workstream is general to that project; only an unresolved one is unassigned", () => {
+  const rows = [
+    session("other:app", { project: "/app" }),
+    session("other:tree", { project: "/app", cwd: "/elsewhere/worktree" }),
+    session("other:tool", { project: "/tool" }),
+    session("other:none", { project: null }),
+    session("other:old"), // an engine that names no project
+    session("other:sub", { parentKey: "other:none", project: "/app" }),
+    session("other:child", { parentKey: "other:app", project: null }),
+    session("other:hidden", { project: "/archive" }),
+  ];
+  const v = workspace(board(), rows, [], layout, { "other:hidden": { hidden: true } }, [{ root: "/app", display: "App" }]);
+  // Projects: the registered one first, then each one a shown session is placed in. An archived session adds none.
+  assert.deepEqual(
+    v.projects.map((p) => p.id),
+    ["/app", "/tool"],
+  );
+  assert.deepEqual(keys(v.general("/app")), ["other:app", "other:tree"]);
+  assert.deepEqual(keys(v.general("/tool")), ["other:tool"]);
+  assert.deepEqual(keys(v.unassigned), ["other:none", "other:old"]);
+  // A subordinate session goes where its top session goes, whatever its own folder.
+  assert.equal(v.displayProject(v.sessions[5]), undefined);
+  assert.equal(v.displayProject(v.sessions[6]), "/app");
+  // Every top session that is shown is in exactly one place.
+  const placed = [...v.projects.flatMap((p) => keys(v.general(p.id))), ...keys(v.unassigned)];
+  assert.deepEqual(placed.toSorted(), keys(v.tree.roots.filter((s) => !s.archived)).toSorted());
+  // The folder's name decides nothing: only the engine's project id does.
+  const named = workspace(board(), [session("other:x", { cwd: "/app", title: "App" })], [], layout, {}, [{ root: "/app", display: "App" }]);
+  assert.deepEqual(keys(named.unassigned), ["other:x"]);
+  assert.deepEqual(keys(named.general("/app")), []);
+});
+
+test("the owner's placements win over every automatic one, and an explicit Unassigned stays unassigned", () => {
+  const t = task({ id: "a", project: "/app", claim: claim("other:h") });
+  const stream = JSON.stringify(["/app", "Task plan"]);
+  const rows = [
+    session("other:h", { project: "/app" }),
+    session("other:moved", { project: "/tool" }),
+    session("other:out", { project: "/app" }),
+    session("other:stale", { project: "/app" }),
+    session("other:kid", { parentKey: "other:out", project: "/app" }),
+  ];
+  const sessions = { "other:h": "", "other:moved": stream, "other:out": "", "other:stale": JSON.stringify(["/app", "Removed"]) };
+  const v = workspace(board(t), rows, [], { tasks: {}, sessions });
+  assert.equal(v.displayStream(v.sessions[0]), "", "a holder the owner set aside is not pulled back by its claim");
+  assert.equal(v.displayStream(v.sessions[1]), stream);
+  assert.deepEqual(keys(v.unassigned), ["other:h", "other:out"]);
+  assert.equal(v.displayProject(v.sessions[4]), undefined, "a subordinate session follows its top session out of the project");
+  // A placement naming a workstream that no longer exists is ignored, as before: the session is placed automatically.
+  assert.deepEqual(keys(v.general("/app")), ["other:stale"]);
+  assert.deepEqual(keys(v.general("/tool")), []);
+});
+
+test("board records name a workstream only when they agree on one; otherwise the session is general to its project", () => {
+  const a = task({ id: "a", project: "/app", claim: claim("other:two", "c1"), endedClaims: [ended("other:past", "e1")] });
+  const b = task({ id: "b", project: "/app", claim: claim("other:two", "c2"), endedClaims: [ended("other:both", "e2")] });
+  const c = task({
+    id: "c",
+    project: "/app",
+    column: "done",
+    endedClaims: [ended("other:both", "e3"), ended("other:now", "e4")],
+    context: { confirmed: { id: "p9", revision: 1, reportedBy: "other:reporter", reviews: [] }, history: [], more: false } as unknown as BoardTask["context"],
+  });
+  const d = task({ id: "d", project: "/app", claim: claim("other:now", "c4") });
+  const tasks = {
+    [placementKey(a)]: { stream: "One", milestone: "M" },
+    [placementKey(b)]: { stream: "One", milestone: "M" },
+    [placementKey(c)]: { stream: "Two", milestone: "M" },
+    [placementKey(d)]: { stream: "One", milestone: "M" },
+  };
+  const rows = ["two", "past", "both", "now", "reporter", "gone"].map((id) => session("other:" + id, id === "gone" ? {} : { project: "/app" }));
+  const designations = [
+    { session: "other:gone", project: "/app", state: "live" },
+    { session: "other:both", project: "/other", state: "live" },
+  ];
+  const v = workspace({ tasks: [a, b, c, d], projects: [], designations } as unknown as Board, rows, [], { tasks, sessions: {} });
+  const one = JSON.stringify(["/app", "One"]);
+  const two = JSON.stringify(["/app", "Two"]);
+  const at = (id: string) => v.displayStream(v.sessions.find((s) => s.key === "other:" + id)!);
+  assert.equal(v.currentTask("other:two"), undefined, "two claims still animate no task");
+  assert.equal(at("two"), one, "two current claims in one workstream");
+  assert.equal(at("past"), one, "an ended claim");
+  assert.equal(at("reporter"), two, "a confirmed report");
+  assert.equal(at("now"), one, "current work beats earlier work elsewhere");
+  assert.equal(at("both"), undefined, "earlier work in two workstreams names neither");
+  assert.deepEqual(keys(v.general("/app")), ["other:both", "other:gone"]);
+  // With no folder placement, a live designation names the project. Where the engine places the session, a
+  // designation elsewhere moves nothing.
+  assert.equal(v.displayProject(v.sessions[5]), "/app");
+  assert.equal(v.displayProject(v.sessions[2]), "/app");
+  assert.deepEqual(keys(v.unassigned), []);
+});
+
+test("a session that only reviews stays with its reviews: never general, never unassigned", () => {
+  const t = proposed([review()]);
+  const earlier = task({ id: "b", project: "/one/same", earlierReviews: [review({ id: "r2", task: "b", reviewer: "other:r", state: "approved" })] });
+  const tasks = { [placementKey(earlier)]: { stream: "Other", milestone: "M" } };
+  const rows = [
+    session("other:h", { project: "/one/same" }),
+    session("other:r", { project: "/one/same" }),
+    session("other:lead", { project: "/one/same" }),
+    session("other:helper", { parentKey: "other:lead", project: "/one/same" }),
+  ];
+  const lead = task({ id: "c", project: "/one/same", earlierReviews: [review({ id: "r3", task: "c", reviewer: "other:lead", state: "approved" })] });
+  const v = workspace(board(t, earlier, lead), rows, [], { tasks: { ...tasks, [placementKey(lead)]: { stream: "Third", milestone: "M" } }, sessions: {} });
+  // Its current review places it; with reviews in two workstreams and no current one it would be in neither list.
+  assert.equal(v.displayStream(v.sessions[1]), v.tasks[0].stream);
+  assert.equal(v.reviewFor("other:r")?.id, "r");
+  const idle = workspace(board(task({ ...t, proposal: null }), earlier, task({ id: "e", project: "/one/same", earlierReviews: [review({ id: "r4", task: "e" })] })), rows, [], {
+    tasks,
+    sessions: {},
+  });
+  assert.equal(idle.displayStream(idle.sessions[1]), undefined);
+  assert.equal(idle.displayProject(idle.sessions[1]), "/one/same");
+  assert.equal(keys(idle.general("/one/same")).includes("other:r"), false);
+  assert.equal(keys(idle.unassigned).includes("other:r"), false);
+  // A reviewer with sessions under it is a working session too: it is listed, in its review's workstream.
+  assert.equal(v.displayStream(v.sessions[2]), JSON.stringify(["/one/same", "Third"]));
+  assert.equal(v.displayStream(v.sessions[3]), JSON.stringify(["/one/same", "Third"]));
+});

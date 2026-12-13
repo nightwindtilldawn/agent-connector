@@ -332,6 +332,9 @@ function Workspace({
     liveLabel,
     workingReviewers,
     displayStream,
+    displayProject,
+    general,
+    unassigned,
     activeSessions,
   } = data;
   const activity = useMemo(() => activityOf(tasks, reviews), [tasks, reviews]);
@@ -345,9 +348,6 @@ function Workspace({
         displayStream(p) === stream &&
         (!reviewerGroup(stream).some((r) => r.reviewer === p.key) || currentTask(p.key)?.claim?.holder === p.key || tree.children.has(p.key)),
     );
-  const unassigned = tree.roots.filter(
-    (p) => !displayStream(p) && !p.archived && (!reviewFor(p.key) || tree.children.has(p.key) || layout.sessions[p.key] === ""),
-  );
   const agent = (id: string) => personFor(id)?.agent ?? id.split(":")[0];
   const provider = (id: string) => AGENTS[agent(id)]?.short ?? agent(id);
   const face = (id: string) => <AgentLogo agent={agent(id)} label={provider(id)} size={16} />;
@@ -739,6 +739,27 @@ function Workspace({
       </div>
     );
   }
+  /** A project's sessions that belong to no workstream, under the project and after its workstreams. */
+  function navGeneral(id: string) {
+    const rows = general(id);
+    if (!rows.length) return null;
+    return (
+      <div className="streamNav" key="general">
+        {disclosure(
+          "general" + id,
+          <>
+            <I name="next" size={14} />
+            General sessions
+            <span className="count" title="Sessions in this project that belong to no workstream">
+              {rows.length}
+            </span>
+          </>,
+          <div className="nested">{rows.map((x) => memberRow(x.key))}</div>,
+          "generalGroup",
+        )}
+      </div>
+    );
+  }
   function navBody() {
     return (
       <>
@@ -765,9 +786,12 @@ function Workspace({
               }
             }}
           />
-          <kbd>Ctrl K</kbd>
+          <span className="keys" aria-hidden="true">
+            <kbd>Ctrl</kbd>
+            <kbd>K</kbd>
+          </span>
         </label>
-        <div className="navModes">
+        <fieldset className="navModes" aria-label="Navigation view">
           <button
             type="button"
             className="wb-btn"
@@ -777,33 +801,44 @@ function Workspace({
               search("");
             }}
           >
-            Projects
+            <span>Projects</span>
           </button>
           <button
             type="button"
             className="wb-btn"
             aria-pressed={activeOnly}
+            aria-label={"Active sessions, " + activeSessions.length}
             onClick={() => {
               activeMode(true);
               search("");
             }}
           >
-            Active sessions <b>{activeSessions.length}</b>
+            <span>
+              Active<span className="wide"> sessions</span>
+            </span>
+            <span className="tally">{activeSessions.length}</span>
           </button>
-        </div>
+        </fieldset>
         <section ref={rail} className="navScroll" aria-label="Workspace navigation" key={navKey} onKeyDown={byArrows} onScroll={remember(navKey)}>
           {query.trim() ? (
             results(query.trim().toLowerCase())
           ) : activeOnly ? (
-            [...streams, { id: undefined, name: "Unassigned" }].map((x) => {
-              const live = activeSessions.filter((p) => (displayStream(p) || undefined) === x.id);
-              return live.length ? (
+            [
+              ...streams.map((x) => ({ id: x.id, name: x.name, live: activeSessions.filter((p) => displayStream(p) === x.id) })),
+              ...projects.map((x) => ({
+                id: JSON.stringify([x.id]),
+                name: x.name + " · General sessions",
+                live: activeSessions.filter((p) => displayProject(p) === x.id),
+              })),
+              { id: "", name: "Unassigned", live: activeSessions.filter((p) => !displayStream(p) && displayProject(p) === undefined) },
+            ].map((x) =>
+              x.live.length ? (
                 <div key={x.id}>
                   <div className="eyebrow">{x.name}</div>
-                  {live.map((p) => person(p.key, reviewFor(p.key) ? "Review" : p.parentKey ? "Subagent" : undefined))}
+                  {x.live.map((p) => person(p.key, reviewFor(p.key) ? "Review" : p.parentKey ? "Subagent" : undefined))}
                 </div>
-              ) : null;
-            })
+              ) : null,
+            )
           ) : (
             <>
               {disclosure(
@@ -847,7 +882,12 @@ function Workspace({
                       {p.name}
                     </button>
                   </div>
-                  {!folded.includes(p.id) && streams.filter((x) => x.project === p.id && !complete(x.id)).map((x) => navStream(x.id))}
+                  {!folded.includes(p.id) && (
+                    <>
+                      {streams.filter((x) => x.project === p.id && !complete(x.id)).map((x) => navStream(x.id))}
+                      {navGeneral(p.id)}
+                    </>
+                  )}
                 </div>
               ))}
               <div className="collections">
@@ -856,7 +896,7 @@ function Workspace({
                   <>
                     <I name="sessions" /> Unassigned <span className="count">{unassigned.length}</span>
                   </>,
-                  unassigned.length ? unassigned.map((x) => memberRow(x.key)) : <small>All sessions grouped</small>,
+                  unassigned.length ? unassigned.map((x) => memberRow(x.key)) : <small>Every session has a project or a workstream</small>,
                 )}
                 {disclosure(
                   "completed",
@@ -1559,7 +1599,7 @@ function Workspace({
                 save({ ...layout, sessions });
               }}
             >
-              <option value="auto">Current claim or review</option>
+              <option value="auto">Automatic</option>
               <option value="">Unassigned</option>
               {streams.map((x) => (
                 <option value={x.id} key={x.id}>
@@ -1567,7 +1607,7 @@ function Workspace({
                 </option>
               ))}
             </select>
-            <small>Navigation only. Access and roles stay unchanged.</small>
+            <small>Automatic follows its claims and reviews, then its project. Navigation only. Access and roles stay unchanged.</small>
           </label>
         ) : null,
         () => show(undefined),
