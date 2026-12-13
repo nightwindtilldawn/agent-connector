@@ -99,10 +99,10 @@ export function Workbench(props: Props) {
               ? "This engine does not provide task context."
               : "Loading workspace…"}
         </p>
-        <button className="set-button" onClick={props.onSessions}>
+        <button type="button" className="set-button" onClick={props.onSessions}>
           Sessions
         </button>
-        <button className="set-button" onClick={props.onBoard}>
+        <button type="button" className="set-button" onClick={props.onBoard}>
           Planning board
         </button>
       </main>
@@ -151,7 +151,7 @@ function ProjectSettings({
         <br />
         Acceptance · {settings?.acceptance ?? "owner"}
         <p>Workstream membership only changes navigation.</p>
-        <button className="wb-btn outline" onClick={onBoard}>
+        <button type="button" className="wb-btn outline" onClick={onBoard}>
           Manage on planning board
         </button>
       </section>
@@ -210,7 +210,7 @@ function I({ name, size = 16 }: { name: keyof typeof icons; size?: number }) {
 }
 function Tool({ name, hint, action }: { name: keyof typeof icons; hint: string; action: () => void }) {
   return (
-    <button className="wb-btn square" aria-label={hint} title={hint} onClick={action}>
+    <button type="button" className="wb-btn square" aria-label={hint} title={hint} onClick={action}>
       <I name={name} size={18} />
     </button>
   );
@@ -424,11 +424,11 @@ function Workspace({
   const scrollKey = loc.project ?? loc.stream + loc.view,
     navKey = query ? "search" : activeOnly ? "live" : "tree";
   useLayoutEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = positions.current.get(scrollKey) ?? 0;
+    if (!session && scroller.current) scroller.current.scrollTop = positions.current.get(scrollKey) ?? 0;
   }, [scrollKey, session]);
   useLayoutEffect(() => {
-    if (rail.current) rail.current.scrollTop = positions.current.get(navKey) ?? 0;
-  }, [navKey, left, overlay, width < 760]);
+    if ((width < 760 ? overlay === "left" : left) && rail.current) rail.current.scrollTop = positions.current.get(navKey) ?? 0;
+  }, [navKey, left, overlay, width]);
   const remember = (key: string) => (e: React.UIEvent<HTMLDivElement>) => positions.current.set(key, e.currentTarget.scrollTop);
   function visible(q: Task) {
     return (
@@ -437,11 +437,7 @@ function Workspace({
     );
   }
   const [focusRequest, requestFocus] = useState(0);
-  function reveal() {
-    if (tiny) show("left");
-    else L(true);
-    requestFocus((x) => x + 1);
-  }
+
   useLayoutEffect(() => {
     if (focusRequest) {
       searchInput.current?.focus();
@@ -456,7 +452,9 @@ function Workspace({
         (e.key === "/" && !(e.target as HTMLElement).matches("input,select,textarea"))
       ) {
         e.preventDefault();
-        reveal();
+        if (width < 760) show("left");
+        else L(true);
+        requestFocus((x) => x + 1);
       }
       if (e.key === "Escape") {
         displayOptions(false);
@@ -469,9 +467,7 @@ function Workspace({
   const dialog = useRef<HTMLDialogElement>(null);
   const small = width < 1020,
     tiny = width < 760;
-  useEffect(() => {
-    show(undefined);
-  }, [small, tiny]);
+
   const nav = tiny ? overlay === "left" : left,
     inspect = small ? overlay === "right" : right;
   const leftMax = Math.min(390, width - (inspect && !small ? 270 : 0) - 420);
@@ -479,10 +475,13 @@ function Workspace({
   const a = tiny ? Math.min(width - 30, 310) : Math.max(218, Math.min(lw, leftMax)),
     b = small ? Math.min(width - 30, 380) : Math.max(270, Math.min(rw, rightMax));
   useEffect(() => {
-    const resize = () => W(innerWidth);
+    const resize = () => {
+      if (innerWidth < 760 !== tiny || innerWidth < 1020 !== small) show(undefined);
+      W(innerWidth);
+    };
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
-  }, []);
+  }, [tiny, small]);
   useEffect(() => {
     if (modal) dialog.current?.showModal();
     else dialog.current?.close();
@@ -573,6 +572,7 @@ function Workspace({
     const showStatus = !forTask || currentTask(id) === forTask;
     return (
       <button
+        type="button"
         key={id}
         data-id={id}
         title={showStatus ? label(id) + " · " + role(id) + " · " + liveLabel(id) : label(id)}
@@ -596,6 +596,7 @@ function Workspace({
       <div className="branchLine" style={{ paddingInlineStart: depth * 18 }}>
         {children.length ? (
           <button
+            type="button"
             className="wb-btn square branchToggle"
             aria-expanded={open}
             aria-label={"Toggle children of " + titleOf(id)}
@@ -619,7 +620,7 @@ function Workspace({
   }
   function reviewRow(v: Review) {
     return (
-      <button className={"wb-btn reviewLine " + (r === v && !s ? "chosen" : "")} key={v.id} onClick={() => pick(taskById(v.task), v)}>
+      <button type="button" className={"wb-btn reviewLine " + (r === v && !s ? "chosen" : "")} key={v.id} onClick={() => pick(taskById(v.task), v)}>
         {face(v.reviewer)}
         <span>
           <b className={active(v) ? "blue" : ""}>
@@ -684,6 +685,7 @@ function Workspace({
       <div className="streamNav" key={id}>
         <div className={"line " + (loc.project === undefined && loc.stream === id && !s ? "chosen" : "")}>
           <button
+            type="button"
             className="wb-btn square streamToggle"
             aria-expanded={!folded.includes(id)}
             aria-label={"Toggle " + st.name}
@@ -691,7 +693,7 @@ function Workspace({
           >
             <I name="next" size={14} />
           </button>
-          <button className="wb-btn streamLink" onClick={() => visit(id)}>
+          <button type="button" className="wb-btn streamLink" onClick={() => visit(id)}>
             {st.name}
           </button>
           {scope(id).some(needsOwner) && (
@@ -757,6 +759,7 @@ function Workspace({
         </label>
         <div className="navModes">
           <button
+            type="button"
             className="wb-btn"
             aria-pressed={!activeOnly}
             onClick={() => {
@@ -767,6 +770,7 @@ function Workspace({
             Projects
           </button>
           <button
+            type="button"
             className="wb-btn"
             aria-pressed={activeOnly}
             onClick={() => {
@@ -777,7 +781,7 @@ function Workspace({
             Active sessions <b>{activeSessions.length}</b>
           </button>
         </div>
-        <div ref={rail} className="navScroll" key={navKey} onKeyDown={byArrows} onScroll={remember(navKey)}>
+        <div ref={rail} className="navScroll" role="group" aria-label="Workspace navigation" key={navKey} onKeyDown={byArrows} onScroll={remember(navKey)}>
           {query.trim() ? (
             results(query.trim().toLowerCase())
           ) : activeOnly ? (
@@ -804,7 +808,7 @@ function Workspace({
                 <>
                   <small>All projects · The top bar counts sessions waiting for your input.</small>
                   {tasks.filter(needsOwner).map((q) => (
-                    <button key={q.id} className="wb-btn" onClick={() => pick(q, undefined, "Plan")}>
+                    <button type="button" key={q.id} className="wb-btn" onClick={() => pick(q, undefined, "Plan")}>
                       {q.title}
                     </button>
                   ))}
@@ -815,6 +819,7 @@ function Workspace({
                 <div key={p.id} className="projectNav">
                   <div className={"line " + (loc.project === p.id && !s ? "chosen" : "")}>
                     <button
+                      type="button"
                       className="wb-btn square"
                       aria-expanded={!folded.includes(p.id)}
                       aria-label={"Toggle " + p.name}
@@ -823,6 +828,7 @@ function Workspace({
                       <I name="next" size={14} />
                     </button>
                     <button
+                      type="button"
                       className="wb-btn"
                       title={p.path}
                       onClick={() => go({ project: p.id, stream: streams.find((x) => x.project === p.id)!.id, view: "Plan" })}
@@ -861,7 +867,7 @@ function Workspace({
           )}
         </div>
         <div className="workspaceFooter">
-          <button className="wb-btn" onClick={onSessions}>
+          <button type="button" className="wb-btn" onClick={onSessions}>
             All sessions · {sessions.length}
           </button>
           <Tool name="moon" hint="Settings and theme" action={onSettings} />
@@ -878,7 +884,7 @@ function Workspace({
           {ts.length} tasks · {ps.length} sessions
         </small>
         {ts.map((x) => (
-          <button key={x.id} className="wb-btn" onClick={() => pick(x, undefined, "Plan")}>
+          <button type="button" key={x.id} className="wb-btn" onClick={() => pick(x, undefined, "Plan")}>
             {x.title}
           </button>
         ))}
@@ -890,7 +896,7 @@ function Workspace({
   function taskLink(q: Task) {
     if (!q) return <small>Task unavailable</small>;
     return (
-      <button key={q.id} className="wb-btn refBtn" title={"Open " + q.id + " · " + q.title} onClick={() => pick(q, undefined, "Plan")}>
+      <button type="button" key={q.id} className="wb-btn refBtn" title={"Open " + q.id + " · " + q.title} onClick={() => pick(q, undefined, "Plan")}>
         <I name="link" size={14} />
         <span>
           {q.id} · {q.title}
@@ -902,7 +908,7 @@ function Workspace({
   function participants(q: Task) {
     const rows = related(q);
     const busy = workingReviewers(rows).size;
-    const key = "reviews" + q.id;
+    const key = "reviews:" + q.id;
     return (
       <div className="agents">
         {q.participants.filter((id) => !q.participants.includes(tree.parentOf.get(id) ?? "")).map((id) => memberRow(id, q))}
@@ -923,14 +929,14 @@ function Workspace({
   function plan() {
     if (!list.length)
       return (
-        <button className="wb-btn blue" onClick={onBoard}>
+        <button type="button" className="wb-btn blue" onClick={onBoard}>
           No tasks · Open planning board
         </button>
       );
     const selected = list.filter(visible);
     if (!selected.length)
       return (
-        <button className="wb-btn blue" onClick={() => filterBy("All tasks")}>
+        <button type="button" className="wb-btn blue" onClick={() => filterBy("All tasks")}>
           No matches · Clear filter
         </button>
       );
@@ -941,7 +947,7 @@ function Workspace({
             <span>Task</span>
             <span>Review</span>
             <span className="ownerCol">Session</span>
-            <span title="Owner decision" aria-label="Owner decision">
+            <span role="img" title="Owner decision" aria-label="Owner decision">
               <I name="alert" size={13} />
             </span>
           </div>
@@ -952,6 +958,7 @@ function Workspace({
           return (
             <section className="milestone" key={m}>
               <button
+                type="button"
                 className="wb-btn milestoneName"
                 aria-expanded={!folded.includes(JSON.stringify([stream.id, m]))}
                 onClick={() => toggle(folded, fold, JSON.stringify([stream.id, m]))}
@@ -976,10 +983,11 @@ function Workspace({
                           <div className="taskMain">
                             {canExpand ? (
                               <button
+                                type="button"
                                 className="wb-btn square"
                                 aria-label={"Participants for " + q.title}
-                                aria-expanded={expanded.includes(q.id)}
-                                onClick={() => toggle(expanded, expand, q.id)}
+                                aria-expanded={expanded.includes("participants:" + q.id)}
+                                onClick={() => toggle(expanded, expand, "participants:" + q.id)}
                               >
                                 <I name="next" size={13} />
                               </button>
@@ -987,6 +995,7 @@ function Workspace({
                               <span className="taskSpacer" />
                             )}
                             <button
+                              type="button"
                               className="wb-btn selectTask"
                               aria-pressed={t === q}
                               onClick={() => pick(q)}
@@ -1001,6 +1010,7 @@ function Workspace({
                             </button>
                             {blockedOn && (
                               <button
+                                type="button"
                                 className="wb-btn blockerRef"
                                 title={"Open " + blockedOn + " · " + taskById(blockedOn).title}
                                 onClick={() => pick(taskById(blockedOn))}
@@ -1017,6 +1027,7 @@ function Workspace({
                                   const hint = "Depends on " + id + " · " + dep.title + " (" + status(dep) + ")";
                                   return (
                                     <button
+                                      type="button"
                                       className="wb-btn"
                                       title={hint + " · Open task"}
                                       aria-label={"Open dependency · " + hint}
@@ -1032,6 +1043,7 @@ function Workspace({
                           </div>
                           {review ? (
                             <button
+                              type="button"
                               className={"wb-btn verdict " + (review.counts === false ? "advisory" : review.state)}
                               onClick={() => pick(q, review)}
                               title={review.proposal + " · rev " + review.revision + " · " + reviewClass(review)}
@@ -1044,7 +1056,7 @@ function Workspace({
                           )}
                           {props.includes("Sessions") ? (
                             owner ? (
-                              <button className="wb-btn ownerCol" onClick={() => chat(owner)} title={label(owner)}>
+                              <button type="button" className="wb-btn ownerCol" onClick={() => chat(owner)} title={label(owner)}>
                                 {face(owner)}
                                 <span>{titleOf(owner)}</span>
                               </button>
@@ -1056,7 +1068,7 @@ function Workspace({
                               {q.participants.map((id) => {
                                 const name = label(id) + " · " + provider(id) + " · " + (q.claim?.holder === id ? "Claim holder" : role(id));
                                 return (
-                                  <button className="wb-btn" key={id} title={name} aria-label={"Open session · " + name} onClick={() => chat(id)}>
+                                  <button type="button" className="wb-btn" key={id} title={name} aria-label={"Open session · " + name} onClick={() => chat(id)}>
                                     {face(id)}
                                   </button>
                                 );
@@ -1064,14 +1076,20 @@ function Workspace({
                             </span>
                           )}
                           {needsOwner(q) ? (
-                            <button className="wb-btn decision" aria-label={"Needs you · " + q.title} title={"Open task decisions"} onClick={() => pick(q)}>
+                            <button
+                              type="button"
+                              className="wb-btn decision"
+                              aria-label={"Needs you · " + q.title}
+                              title={"Open task decisions"}
+                              onClick={() => pick(q)}
+                            >
                               <I name="alert" />
                             </button>
                           ) : (
                             <span />
                           )}
                         </div>
-                        {expanded.includes(q.id) && participants(q)}
+                        {expanded.includes("participants:" + q.id) && participants(q)}
                       </div>
                     );
                   })}
@@ -1088,7 +1106,7 @@ function Workspace({
     return (
       <div key={v?.id ?? id} className={"sessionLine " + (r && r === v ? "chosen" : "")}>
         {branch(
-          <button className="wb-btn sessionOpen" title={label(id)} onClick={() => chat(id)}>
+          <button type="button" className="wb-btn sessionOpen" title={label(id)} onClick={() => chat(id)}>
             {face(id)}
             <span>
               {titleOf(id)}
@@ -1099,7 +1117,7 @@ function Workspace({
           </button>,
         )}
         {task ? (
-          <button className="wb-btn sessionTask" onClick={() => pick(task, v, v ? "Sessions" : "Plan")}>
+          <button type="button" className="wb-btn sessionTask" onClick={() => pick(task, v, v ? "Sessions" : "Plan")}>
             <span>
               {v ? reviewLabel(v) : task.title}
               {v && <small>{active(v) ? task.title : v.proposal + " · rev " + v.revision}</small>}
@@ -1122,7 +1140,7 @@ function Workspace({
         <small>Recent board activity · Messages have no task links.</small>
         <div className="filters">
           {["All", "Tasks", "Reviews"].map((x) => (
-            <button className="wb-btn" aria-pressed={feed === x} key={x} onClick={() => feedBy(x)}>
+            <button type="button" className="wb-btn" aria-pressed={feed === x} key={x} onClick={() => feedBy(x)}>
               {x}
             </button>
           ))}
@@ -1138,6 +1156,7 @@ function Workspace({
                   v = e.review;
                 return (
                   <button
+                    type="button"
                     key={e.id}
                     className={"wb-btn eventLine " + (loc.event === e.id ? "chosen" : "")}
                     onClick={() => go({ stream: stream.id, view: "Activity", task: q.id, review: v, event: e.id }, true)}
@@ -1170,11 +1189,13 @@ function Workspace({
         </select>
         <div
           className="options"
+          role="group"
+          aria-label="Display options"
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget)) displayOptions(false);
           }}
         >
-          <button className="wb-btn" aria-expanded={display} onClick={() => displayOptions(!display)}>
+          <button type="button" className="wb-btn" aria-expanded={display} onClick={() => displayOptions(!display)}>
             Display <I name="next" size={13} />
           </button>
           {display && (
@@ -1213,7 +1234,7 @@ function Workspace({
           {streams
             .filter((x) => x.project === project.id)
             .map((x) => (
-              <button key={x.id} className="wb-btn listing" onClick={() => visit(x.id)}>
+              <button type="button" key={x.id} className="wb-btn listing" onClick={() => visit(x.id)}>
                 <I name="layers" />
                 <span>
                   <b>{x.name}</b>
@@ -1235,6 +1256,7 @@ function Workspace({
           <div className="viewBar">
             {views.map((v) => (
               <button
+                type="button"
                 key={v}
                 className="wb-btn"
                 aria-pressed={loc.view === v}
@@ -1247,7 +1269,15 @@ function Workspace({
             {loc.view === "Plan" && controls()}
           </div>
         </div>
-        <div className="content" ref={scroller} onKeyDown={byArrows} onScroll={remember(scrollKey)} key={loc.stream + loc.view}>
+        <div
+          className="content"
+          role="group"
+          aria-label={loc.view}
+          ref={scroller}
+          onKeyDown={byArrows}
+          onScroll={remember(scrollKey)}
+          key={loc.stream + loc.view}
+        >
           {loc.view === "Plan" ? (
             plan()
           ) : loc.view === "Activity" ? (
@@ -1286,7 +1316,7 @@ function Workspace({
         <h2>{q.title}</h2>
         {q.participants.length ? (
           q.participants.map((id) => (
-            <button key={id} className="wb-btn owner" title={label(id) + " · " + provider(id)} onClick={() => chat(id)}>
+            <button type="button" key={id} className="wb-btn owner" title={label(id) + " · " + provider(id)} onClick={() => chat(id)}>
               {face(id)}
               {titleOf(id)}
               <small>{id === owner ? (q.confirmed ? "Reported by" : "Claim holder") : role(id)}</small>
@@ -1333,7 +1363,9 @@ function Workspace({
               <input name="milestone" defaultValue={q.milestone} maxLength={80} />
             </label>
             <small>Only changes navigation on this device.</small>
-            <button className="wb-btn outline">Save grouping</button>
+            <button type="submit" className="wb-btn outline">
+              Save grouping
+            </button>
           </form>
         </details>
         {!p &&
@@ -1361,6 +1393,7 @@ function Workspace({
         ))}
         {(!!q.offers.length || !!q.requests.length || !!q.claim) && (
           <button
+            type="button"
             className="wb-btn outline"
             onClick={() => {
               notify("");
@@ -1386,7 +1419,7 @@ function Workspace({
                 ? "Confirm completion or decline proposal " + q.proposal.id + "."
                 : "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds) + ". You can still decline."}
             </p>
-            <button className="wb-btn outline reviewReport" onClick={() => popup("Completion report")}>
+            <button type="button" className="wb-btn outline reviewReport" onClick={() => popup("Completion report")}>
               Review report <I name="next" size={14} />
             </button>
           </div>
@@ -1395,7 +1428,7 @@ function Workspace({
           <section>
             <h3>Confirmed completion · {q.confirmed.id}</h3>
             <p>{q.confirmed.report?.summary}</p>
-            <button className="wb-btn primary" onClick={() => popup("Completion report")}>
+            <button type="button" className="wb-btn primary" onClick={() => popup("Completion report")}>
               Open report
             </button>
           </section>
@@ -1430,6 +1463,7 @@ function Workspace({
             <h3>Evidence · {p.id}</h3>
             {p.evidence.map((e, index) => (
               <button
+                type="button"
                 className="wb-btn evidenceRef"
                 key={index}
                 title={"Show evidence in " + p.id + " · rev " + p.revision}
@@ -1458,7 +1492,7 @@ function Workspace({
           </section>
         )}
         {q.progress && (
-          <button className="wb-btn outline" onClick={() => popup("Progress report")}>
+          <button type="button" className="wb-btn outline" onClick={() => popup("Progress report")}>
             <I name="report" />
             Progress report · rev {q.progress.revision}
           </button>
@@ -1500,7 +1534,7 @@ function Workspace({
     if (r && t)
       return (
         <>
-          <button className="wb-btn blue" onClick={() => pick(t)}>
+          <button type="button" className="wb-btn blue" onClick={() => pick(t)}>
             <I name="back" />
             {t.title}
           </button>
@@ -1540,7 +1574,7 @@ function Workspace({
             <p>No verdict recorded.{r.reason && <small>End reason · {r.reason}</small>}</p>
           )}
           {current(t, r) && (
-            <button className="wb-btn outline" onClick={() => popup("Completion report")}>
+            <button type="button" className="wb-btn outline" onClick={() => popup("Completion report")}>
               View reviewed report
             </button>
           )}
@@ -1568,7 +1602,7 @@ function Workspace({
             </p>
           )),
         )}
-        <button className="wb-btn outline" onClick={() => go({ ...loc, project: project.id }, true)}>
+        <button type="button" className="wb-btn outline" onClick={() => go({ ...loc, project: project.id }, true)}>
           Project details
         </button>
       </>
@@ -1643,7 +1677,7 @@ function Workspace({
 
         {p.report ? <ReportView task={target} completion={p.report} evidence={p.evidence} /> : <p>No structured report available.</p>}
         {t.proposal && (
-          <button className="wb-btn outline" onClick={() => popup("Board decisions")}>
+          <button type="button" className="wb-btn outline" onClick={() => popup("Board decisions")}>
             Review board decisions
           </button>
         )}
@@ -1655,13 +1689,13 @@ function Workspace({
       {notice && (
         <div className="pad" role="status">
           {notice}
-          <button className="wb-btn" onClick={() => notify("")}>
+          <button type="button" className="wb-btn" onClick={() => notify("")}>
             Dismiss
           </button>
         </div>
       )}
       <div className="wb">
-        {((tiny && nav) || (small && inspect)) && <button aria-label="Dismiss panel" className="shade" onClick={() => show(undefined)} />}
+        {((tiny && nav) || (small && inspect)) && <button type="button" aria-label="Dismiss panel" className="shade" onClick={() => show(undefined)} />}
         {nav && (
           <nav className="rail" style={{ width: a }}>
             {navBody()}
@@ -1678,13 +1712,13 @@ function Workspace({
           <div className="crumb">
             {!nav && <Tool name="panel" hint="Open navigation" action={() => panel("left")} />}
             {s ? (
-              <button className="wb-btn" onClick={() => go(loc)}>
+              <button type="button" className="wb-btn" onClick={() => go(loc)}>
                 <I name="back" />
                 Back to {loc.project !== undefined ? project.name : stream.name}
               </button>
             ) : (
               <>
-                <button className="wb-btn" onClick={() => go({ project: project.id, stream: stream.id, view: "Plan" })}>
+                <button type="button" className="wb-btn" onClick={() => go({ project: project.id, stream: stream.id, view: "Plan" })}>
                   <I name="folder" />
                   {project.name}
                 </button>
@@ -1692,7 +1726,7 @@ function Workspace({
                 {loc.project !== undefined ? (
                   "Overview"
                 ) : (
-                  <button className="wb-btn" onClick={() => visit(stream.id)}>
+                  <button type="button" className="wb-btn" onClick={() => visit(stream.id)}>
                     Task plan
                   </button>
                 )}
