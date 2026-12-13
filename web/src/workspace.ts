@@ -108,6 +108,10 @@ export function workspace(
     for (const r of t.proposal?.reviews ?? []) if (active(r) && current(t, r)) link(r.reviewer, t);
   }
   const currentTask = (id: string) => (assignments.get(id)?.size === 1 ? [...assignments.get(id)!][0] : undefined);
+  /** Every task a session has a current claim or review on. Rows say how many; only currentTask attributes activity. */
+  const currentTasks = (id: string) => [...(assignments.get(id) ?? [])];
+  /** The tasks a session holds a claim on now, however many. */
+  const holding = (id: string) => tasks.filter((t) => t.claim?.holder === id);
   // The projects a session has board records in: its claims, current and ended, a confirmed report, its reviews.
   // Only read where the engine places the session's folder in no project (displayProject below).
   const recorded = new Map<string, Set<string>>();
@@ -171,8 +175,15 @@ export function workspace(
     const designated = board.designations.filter((d) => d.session === root && d.state === "live").map((d) => d.project);
     return only([...(recorded.get(root) ?? []), ...designated]);
   };
-  // A session that only reviews is listed with its reviews, not beside the sessions doing the work.
-  const listed = (s: Listed) => !s.archived && (!reviewFor(s.key) || tree.children.has(s.key));
+  // A session that only reviews is listed with its reviews, not beside the sessions doing the work. One that holds
+  // a claim, or has sessions under it, is a working session whatever it has reviewed: its reviews stay listed too.
+  const works = (s: Listed) => holding(s.key).length > 0 || tree.children.has(s.key);
+  const listed = (s: Listed) => !s.archived && (!reviewFor(s.key) || works(s));
+  /** A workstream's working sessions: those shown in it, but for the ones that only reviewed in it. */
+  const members = (stream: string) =>
+    tree.roots.filter(
+      (s) => !s.archived && displayStream(s) === stream && (works(s) || !reviews.some((r) => r.reviewer === s.key && taskById(r.task).stream === stream)),
+    );
   /** A project's sessions that belong to no workstream. */
   const general = (project: string) => tree.roots.filter((s) => listed(s) && displayProject(s) === project);
   /** Sessions no project is known for, and those the owner placed there. */
@@ -191,6 +202,9 @@ export function workspace(
     related,
     reviewFor,
     currentTask,
+    currentTasks,
+    holding,
+    members,
     sessions,
     tree,
     personFor,
@@ -206,6 +220,9 @@ export function workspace(
     activeSessions,
   };
 }
+
+/** What a session's row says it is working on: its one task, or how many when no single task can be named. */
+export const workSummary = (tasks: Task[]) => (tasks.length === 1 ? tasks[0].title : tasks.length ? tasks.length + " current tasks" : "No current task");
 
 export function activityOf(tasks: Task[], reviews: Review[]) {
   type Event = {

@@ -33,7 +33,8 @@ const KEEP_MAX = 2_000;
 
 /**
  * sessionProject for a list that is read again and again: each folder's answer is kept for a few seconds, and all
- * of them are dropped when the registered folders change, so a new registration shows at the next read.
+ * of them are dropped when the registered folders change, so a new registration shows at the next read. Past
+ * KEEP_MAX answers, those the list being read doesn't use are dropped: a list is never read at the cost of itself.
  */
 export class SessionProjects {
   private readonly projects: Placing;
@@ -49,11 +50,13 @@ export class SessionProjects {
   /** The same sessions, each with its project. */
   of<T extends { cwd: string | null }>(sessions: T[]): Array<T & { project: string | null }> {
     const registered = JSON.stringify(this.projects.registered().map((r) => r.root));
-    if (registered !== this.registered || this.kept.size > KEEP_MAX) this.kept.clear();
+    if (registered !== this.registered) this.kept.clear();
     this.registered = registered;
     const now = this.now();
-    return sessions.map((s) => {
+    const used = new Set<string>();
+    const out = sessions.map((s) => {
       if (!s.cwd) return { ...s, project: null };
+      used.add(s.cwd);
       let hit = this.kept.get(s.cwd);
       if (!hit || now - hit.at >= KEEP_MS) {
         hit = { at: now, project: sessionProject(this.projects, s.cwd) };
@@ -61,5 +64,7 @@ export class SessionProjects {
       }
       return { ...s, project: hit.project };
     });
+    if (this.kept.size > KEEP_MAX) for (const folder of [...this.kept.keys()]) if (!used.has(folder)) this.kept.delete(folder);
+    return out;
   }
 }

@@ -21,6 +21,7 @@ import {
   reviewLabel,
   latestReview,
   ownerOf,
+  workSummary,
   done,
   placementKey,
   type Layout,
@@ -258,7 +259,7 @@ function Meter({ list }: { list: Task[] }) {
 const views = ["Plan", "Activity", "Sessions"] as const;
 type View = (typeof views)[number];
 type Place = { stream: string; project?: string; view: View; task?: string; review?: Review; event?: string };
-function Workspace({
+export function Workspace({
   board,
   registered,
   input,
@@ -323,6 +324,9 @@ function Workspace({
     related,
     reviewFor,
     currentTask,
+    currentTasks,
+    holding,
+    members: mainMembers,
     sessions,
     tree,
     personFor,
@@ -341,19 +345,12 @@ function Workspace({
   const record = (id: string) => projects.find((p) => p.id === id) ?? projects[0];
   const projectFor = (id: string) => streams.find((s) => s.id === id) ?? streams[0];
   const reviewerGroup = (stream: string) => reviews.filter((r) => taskById(r.task).stream === stream);
-  const mainMembers = (stream: string) =>
-    tree.roots.filter(
-      (p) =>
-        !p.archived &&
-        displayStream(p) === stream &&
-        (!reviewerGroup(stream).some((r) => r.reviewer === p.key) || currentTask(p.key)?.claim?.holder === p.key || tree.children.has(p.key)),
-    );
   const agent = (id: string) => personFor(id)?.agent ?? id.split(":")[0];
   const provider = (id: string) => AGENTS[agent(id)]?.short ?? agent(id);
   const face = (id: string) => <AgentLogo agent={agent(id)} label={provider(id)} size={16} />;
   function role(id: string) {
     if (tree.parentOf.has(id)) return "Native subagent";
-    if (currentTask(id)?.claim?.holder === id) return "Claim holder";
+    if (holding(id).length) return "Claim holder";
     if (reviewFor(id)?.state === "active") return "Reviewer";
     return board.designations.find((d) => d.session === id && d.project === project.id && d.state === "live")?.label ?? "Session";
   }
@@ -1154,7 +1151,9 @@ function Workspace({
     );
   }
   function sessionLine(id: string, v?: Review, branch = (node: React.ReactNode) => node) {
-    const task = v ? taskById(v.task) : currentTask(id);
+    // Several current tasks are counted, never attributed: the row names a task only when there is exactly one.
+    const work = v ? [taskById(v.task)] : currentTasks(id);
+    const task = work.length === 1 ? work[0] : undefined;
     return (
       <div key={v?.id ?? id} className={"sessionLine " + (r && r === v ? "chosen" : "")}>
         {branch(
@@ -1176,7 +1175,7 @@ function Workspace({
             </span>
           </button>
         ) : (
-          <small>No current task</small>
+          <small title={work.map((q) => q.title).join(" · ") || undefined}>{workSummary(work)}</small>
         )}
         <span className="liveText">
           {liveLabel(id)}

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Board, BoardTask, SessionView, ReviewView, RequestView } from "../src/api-types.ts";
-import { workspace, viewAt, sessionUrl, placementKey, latestReview, activityOf, needsOwner } from "../web/src/workspace.ts";
+import { workspace, viewAt, sessionUrl, placementKey, latestReview, activityOf, needsOwner, workSummary } from "../web/src/workspace.ts";
 import { criteriaAt, findingCriterion, matchesProposal, reportTarget, verdictBody } from "../web/src/report-view.ts";
 import { openDb } from "../src/db.ts";
 import { listSessions } from "../src/queries.ts";
@@ -359,4 +359,73 @@ test("a session that only reviews stays with its reviews: never general, never u
   assert.equal(idle.displayStream(idle.sessions[0]), idle.tasks[0].stream);
   assert.equal(idle.displayProject(idle.sessions[3]), "/one/same");
   assert.deepEqual(keys(idle.unassigned), ["other:loose"]);
+});
+
+test("a session holding claims is a working session whatever it reviewed: listed once, its tasks counted, none attributed", () => {
+  const approved = (id: string, reviewer: string) => review({ id, task: "c", reviewer, state: "approved" });
+  const a = task({ id: "a", title: "Alpha", project: "/app", claim: claim("other:two", "c1") });
+  const b = task({ id: "b", title: "Beta", project: "/app", claim: claim("other:two", "c2") });
+  const c = task({ id: "c", project: "/app", earlierReviews: [approved("r1", "other:two"), approved("r2", "other:split"), approved("r3", "other:rev")] });
+  const d = task({ id: "d", project: "/app", claim: claim("other:split", "c4") });
+  const e = task({ id: "e", project: "/app", claim: claim("other:split", "c5") });
+  const f = task({
+    id: "f",
+    project: "/app",
+    claim: claim("other:h", "c6"),
+    proposal: {
+      id: "p",
+      revision: 2,
+      claim: "c6",
+      reviews: [review({ id: "r9", task: "f", claim: "c6", reviewer: "other:rev" })],
+      at: 3,
+      confirmationNeeds: "needs-approving-review",
+    } as BoardTask["proposal"],
+  });
+  const tasks = Object.fromEntries([a, b, c, d, e, f].map((t) => [placementKey(t), { stream: t.id === "e" ? "Two" : "One", milestone: "M" }]));
+  const rows = ["two", "split", "rev", "h"].map((id) => session("other:" + id, { project: "/app" }));
+  const v = workspace(board(a, b, c, d, e, f), rows, [], { tasks, sessions: {} });
+  const one = JSON.stringify(["/app", "One"]);
+  const [two, split, rev] = v.sessions;
+
+  // Two claims in one workstream and an earlier approval there: a member of it, once, with its review still listed.
+  assert.equal(v.displayStream(two), one);
+  assert.deepEqual(keys(v.members(one)), ["other:two", "other:h"]);
+  assert.deepEqual(
+    v.reviews.filter((r) => r.reviewer === "other:two").map((r) => r.id),
+    ["r1"],
+  );
+  // Claims in two workstreams and an earlier approval: general to its project, not hidden with its review.
+  assert.equal(v.displayStream(split), undefined);
+  assert.deepEqual(keys(v.general("/app")), ["other:split"]);
+  assert.deepEqual(keys(v.unassigned), []);
+  // A session that only reviews is in the workstream of its current review, and still not among its members.
+  assert.equal(v.displayStream(rev), one);
+  assert.equal(keys(v.members(one)).includes("other:rev"), false);
+  assert.deepEqual(keys(v.members(JSON.stringify(["/app", "Two"]))), []);
+
+  // What its rows say: a claim holder with two current tasks. Activity is still attributed to one task or none.
+  assert.deepEqual(
+    v.holding("other:two").map((t) => t.id),
+    ["a", "b"],
+  );
+  assert.deepEqual(
+    v.currentTasks("other:two").map((t) => t.id),
+    ["a", "b"],
+  );
+  assert.equal(v.currentTask("other:two"), undefined);
+  assert.equal(workSummary(v.currentTasks("other:two")), "2 current tasks");
+  assert.equal(workSummary(v.currentTasks("other:h")), f.title ?? workSummary([v.taskById("f")]));
+  assert.equal(workSummary([v.taskById("a")]), "Alpha");
+  assert.equal(workSummary(v.currentTasks("other:none")), "No current task");
+  assert.deepEqual(v.holding("other:rev"), []);
+  assert.deepEqual(
+    v.currentTasks("other:rev").map((t) => t.id),
+    ["f"],
+  );
+
+  // The owner's placements still decide, for these sessions as for any other.
+  const placed = workspace(board(a, b, c, d, e, f), rows, [], { tasks, sessions: { "other:two": "", "other:split": one } });
+  assert.deepEqual(keys(placed.unassigned), ["other:two"]);
+  assert.deepEqual(keys(placed.members(one)), ["other:split", "other:h"]);
+  assert.deepEqual(keys(placed.general("/app")), []);
 });

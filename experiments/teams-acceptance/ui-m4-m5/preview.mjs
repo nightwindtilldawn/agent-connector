@@ -73,6 +73,13 @@ try {
     task("ds-style", D, "Apply the style guide to the reference pages", "Bring the reference pages in line with the style guide.", ["Headings follow the style guide", "Code samples are checked"]),
     task("ds-faq", D, "Write the FAQ", "Answer the ten questions support hears most.", ["Ten questions are answered"]),
     task("ds-glossary", D, "Add a glossary", "Define the terms the guides use.", ["Every term in the install guide is defined"]),
+    // Workspace only: two tasks one listed session holds at once (seed.mjs).
+    ...(process.argv.includes("--workspace")
+      ? [
+          task("ds-redirects", D, "Redirect the renamed pages", "Old page addresses should lead to the new ones.", ["Every renamed page redirects"]),
+          task("ds-sitemap", D, "Regenerate the sitemap", "The sitemap still lists the old addresses.", ["The sitemap lists current pages only"]),
+        ]
+      : []),
     task("li-archive", L, "Archive the old import scripts", "Move the retired import scripts out of the main tree.", ["The scripts are moved"]),
   ] } });
   const board = await ok(W + "board");
@@ -91,9 +98,11 @@ try {
 
     mkdirSync(dir, { recursive: true });
     const parent = "019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d74";
-    for (const id of [parent, parent.slice(0, -1) + "5"]) {
+    // A parent, its native child, and a session of its own that the seed gives two claims and an earlier review.
+    const child = parent.slice(0, -1) + "5";
+    for (const id of [parent, child, parent.slice(0, -1) + "6"]) {
       const timestamp = new Date().toISOString(),
-        title = id === parent ? "Synthetic handoff" : "Synthetic child";
+        title = id === parent ? "Synthetic handoff" : id === child ? "Synthetic child" : "Synthetic author";
       const items = [];
       const add = (type, payload) => items.push(JSON.stringify({ timestamp, type, payload }));
       add("session_meta", {
@@ -101,7 +110,7 @@ try {
         cwd: join(root, "docs-site"),
         timestamp,
         originator: "codex_cli_rs",
-        source: id === parent ? "cli" : { subagent: { thread_spawn: { parent_thread_id: parent, agent_nickname: "Synthetic child" } } },
+        source: id !== child ? "cli" : { subagent: { thread_spawn: { parent_thread_id: parent, agent_nickname: "Synthetic child" } } },
       });
       add("event_msg", { type: "task_started", turn_id: "r" });
       add("event_msg", { type: "user_message", message: title });

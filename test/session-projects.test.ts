@@ -159,6 +159,30 @@ test("a list's answers are kept for a few seconds, dropped when a registration c
   );
 });
 
+test("a list longer than the answers kept is still read once, and answers no list uses any more are dropped", () => {
+  const asked: string[] = [];
+  const reader = {
+    placeUncached: (folder: string) => {
+      asked.push(folder);
+      return { workspace: folder, project: null };
+    },
+    registered: () => [],
+  };
+  const shown = new SessionProjects(reader, () => 1_000);
+  const rows = Array.from({ length: 2_001 }, (_, i) => ({ cwd: "C:\\made-up\\" + i }));
+  shown.of(rows);
+  shown.of(rows);
+  assert.equal(asked.length, 2_001, "two reads at the same moment ask about each folder once");
+  // Another list pushes past what is kept: the answers it doesn't use go, its own stay.
+  const other = [{ cwd: "C:\\made-up\\other" }];
+  shown.of(other);
+  asked.length = 0;
+  shown.of(other);
+  assert.deepEqual(asked, []);
+  shown.of(rows.slice(0, 2));
+  assert.deepEqual(asked, [rows[0].cwd, rows[1].cwd], "the long list's answers were given up, not kept without bound");
+});
+
 test("the session routes name each session's project, and change nothing about which sessions are listed", { skip: !windows || !hasGit }, async () => {
   const db = openDb(":memory:");
   const projects = new Projects(db);
