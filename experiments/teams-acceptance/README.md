@@ -85,7 +85,7 @@ A second script, [`acceptance-check-m4-m5.mjs`](acceptance-check-m4-m5.mjs), wit
 - **Separation by the session hierarchy.** No subordinate session took part: only the holder's own review was refused. Owning and owned sessions, and a relation that can't be told, are unit-tested.
 - **Review lapse, and the limit of three verdicts per class on a proposal.** Unit tests.
 - **Grok**, and a corroborated Codex identity: Codex's verdict was at routing level, which is what its sessions have today.
-- **The board page.** The run drives the owner's routes. The review settings and the reviews on a proposal card were not viewed in a browser or in the desktop app.
+- **The board page.** The run drives the owner's routes. The page was checked separately in a browser, against a private engine with seeded data and no agent: [the workbench page for milestones 4 and 5](ui-m4-m5/README.md). It has not been seen in the desktop app's own window.
 - **An upgrade.** The engine started on a new ledger. Migrations 24 and 25 on a ledger made by version 23 are covered by tests.
 - **Usage.** As above: subscription sign-in on both harnesses; Codex's allowance was checked before the run and what it consumed was not measured. The script observes sign-in and rate-limit events. It does not enforce that no paid overage can happen, and a session that reported no rate-limit event would also pass.
 

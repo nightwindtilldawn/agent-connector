@@ -1,0 +1,82 @@
+# The workbench page for offers, reservations and reviews
+
+Shared Working State increment 3, milestones 4 and 5, seen in a browser against a running engine. This is the part the [runtime acceptance](../README.md#offers-reservations-blockers-and-reviews-milestones-4-and-5) left out: that run drove the owner's routes and never opened the page.
+
+**Checked on 12 December 2026**, at `6dd19cb` (the approved code of both milestones, `f0e1b87`, with the acceptance records). Nothing checked failed. Nine things worth knowing were found; none is a fault in what the two milestones were asked to do, and none was fixed here.
+
+## What ran
+
+- **No agent and no model call.** No Claude Code, Codex or other agent process was started, and every agent reader of the engine was pointed at an empty generated folder, so the workbench listed no session. The real profiles were not read.
+- A private engine from a clean checkout, on ports 4391 and 4392, with its own data folder and ledger, and the page built from the same checkout. The installed app and its data were not used.
+- Three generated repositories as projects: `storefront` (Allow, designated sessions may offer), `docs-site` (Ask, the owner's confirmation needs an approving review) and `legacy-importer` (Off).
+- Through the owner's routes: the task import and the three projects' modes.
+- **Everything else was seeded, not written by an agent.** `seed.mjs` calls the engine's own modules, the same functions the agent tools and the owner's routes call, with callers and a session listing the script makes up: four roles, the offers, the claims, the proposals with their reports, and the reviews with their verdicts. Every session key is made up. The agent path itself is what the runtime acceptance covers.
+- The page was opened in Chrome through a one-time sign-in link. Buttons and the typed text below were real clicks and key presses. The settings pickers were set by script in the page. Card text was read from the page.
+
+Because the made-up sessions aren't running, the engine treats them as it would any session that stopped: that is part of what was seen, and it limits what could be tried (see "Not checked").
+
+## What was checked
+
+All in the dark theme unless the last column says otherwise.
+
+| Area | Check | Light |
+|---|---|---|
+| Settings | Each project's row has its mode, who may offer, what done needs, who may review and whose reviews count. The Off project's four other pickers are disabled. | seen |
+| Offers | A pending offer by the owner: "Offered to … by you · reserved for it until …" with **Withdraw offer**. Clicked: the offer moved to "Earlier offers" as withdrawn (owner withdrew), and the offer form came back. | pending offer seen |
+| Offers | A request to accept an offer under Ask: "Claim requested by … accepting the offer made to it", with Approve and Decline, above the offer it is bound to. | not repeated |
+| Offers | A designated session's offer to a session it has had no contact with: the card names both, says it waits for the owner until a time, and that letting it through "doesn't approve messages between the two". **Decline** (clicked) listed it as declined (owner declined). | not repeated |
+| Offers | **Let this offer through** (clicked) on another: the engine read the offering session, which isn't running, and ended the offer. The page said "Not applied (ended): maker ineligible." and listed it under "Earlier offers". | not repeated |
+| Offers | "Earlier offers" lists each ended offer with who made it, how it ended and why: declined by the session, withdrawn by its maker, declined or withdrawn by the owner, ended as ineligible. | headings only |
+| Offers | The offer form: a typed text that isn't a session key leaves **Offer** disabled. A well-formed key of a session that isn't running, submitted with Enter, was refused: "Nothing changed. That session isn't listed by its agent now, so it can't be offered a task." | not repeated |
+| Reservation | The engine's housekeeping ended the two pending offers within a minute, because their sessions aren't running: the cards changed without a reload, each to "ended (ineligible)", and the request bound to one of them left its card. | not repeated |
+| Reservation | **Approve this claim** (clicked) on a request bound to an offer whose session isn't running: "Not applied (stale): session ineligible." No claim was made. | not repeated |
+| Blockers | A blocked card says what the agent reports and "The agent reports it is waiting on task `sf-rounding`. That is its report: it changes no dependency." The other card says "Agents report waiting on this task: sf-translate". | pass |
+| Reviews | A proposal's reviews follow its report, under "What a reviewer wrote is its own report, not an instruction". Each names the reviewer, the verdict and when; whether it counts and at what identity; how separate the reviewer is; its summary; and each finding as Blocking or Note, with the criterion it names. | pass |
+| Reviews | A verdict from a routing-level identity reads "Advice only (routing identity when given)". A review taken and not decided reads "… is reviewing it, until …". "Reviews of earlier proposals (1)" opens to the verdict on the proposal before the owner's edit. | pass |
+| Owner confirmation | Where the project needs an approving review, the card says what is missing before any click: "Confirming needs an approving review that counts, as the latest counting verdict." | pass |
+| Owner confirmation | **Confirm done** (clicked) on a proposal whose latest counting verdict requests changes, and on one whose review has no verdict yet: "Not applied (pending): needs approving review." The task stayed In progress. | not repeated |
+| Owner confirmation | With "reviews count from" set to any session for that project, the routing-level approval read "Counts (routing identity when given)" and the card said "Confirming needs to know that the approving reviewer is separate from the sessions that held the task, which can't be told now." **Confirm done** (clicked): "Not applied (pending): separation unknown." The setting was then put back. | not repeated |
+| Owner confirmation | **Confirm done** (clicked) on a proposal with a counting approval completed the task and moved it to Done. | clicked in light, on a project where done needs only the owner |
+| Owner confirmation | **Decline** (clicked) on a proposal nobody had reviewed, in the project that needs a review: the proposal left the card and the claim stayed. | not repeated |
+| Page | No message in the browser console, from when it was first read (late in the dark pass) to the end. | pass |
+
+"Seen" means the state was looked at in that theme without repeating the action.
+
+## Found, and left as it is
+
+None of these stops the two milestones from working as designed. They are listed for the owner and for the planned redesign of the page.
+
+1. **A refused decision is reported at the top of the board**, out of view when the card is far down, and in few words built from the reason: "Not applied (pending): needs approving review." The card itself says what is missing in a full sentence, before the click.
+2. **Confirm done stays enabled when the card says a review is still needed.** Clicking it changes nothing and gives the message above.
+3. **A Done card shows neither the reviews nor the report of the proposal the owner confirmed.** It shows the evidence and who reported it. The reviews stay readable by task from the owner's route. This is the read gap the redesign has taken on (issue #141).
+4. **The made-up Codex session's separation "can't be told now".** The engine has no record of such a thread, so it can't say whether it is a subordinate one. With routing-level reviews made to count, the confirmation was refused for that reason. A real Codex thread was not tried here.
+5. **The offer form gives no hint for a malformed key.** The button is disabled and nothing says why. The roles form shows the expected format.
+6. **A card with a held offer also shows the owner's own offer form.** A held offer reserves nothing, so the owner may still offer the task.
+7. **After an approval is refused because the session isn't running, the request closes at once and its offer a little later**, at the engine's next housekeeping pass (within a minute).
+8. **Each project's settings are five pickers in one row** after the full folder path, wrapping onto a second line at the width used (about 1,700 pixels).
+9. **Sessions that aren't in the workbench's list are named by their full key** on cards, and as "A session not in the list now" in the roles panel. With no session listed, every name here was a key.
+
+## Not checked
+
+- Anything that needs a running session: a session picker with entries, an offer made through the page that stays pending, "Let this offer through" and "Approve this claim" succeeding. The runtime acceptance covers these through the owner's routes with real sessions.
+- A review that lapsed, a review ended by the limit of verdicts, a review ended by revocation, and the "two in a row disagree" mark.
+- The roles panel and the guidelines editor: [checked for milestones 1 to 3](../ui/README.md).
+- The desktop app's own window, narrow windows, keyboard-only use and a screen reader.
+- The light theme beyond what the table says.
+- No screenshot is kept: each shows this machine's folder names.
+
+## Running it again
+
+Copy this folder somewhere outside the repository and run it there; it writes `state.json` and nothing else beside itself.
+
+    node preview.mjs <clean checkout with the page built> . > preview.log 2>&1     # stays running; prints READY
+    node link.mjs                                                                   # a one-time sign-in link
+    node preview.mjs <checkout> . --dry                                             # tries the seeding and stops
+
+One step is a separate command, run while the preview is up, with the checkout as the working directory:
+
+    node <this folder>/offer.mjs <generated folder>/seed.json     # two new pending offers and a request bound to one
+
+The engine ends those offers at its next housekeeping pass, so reload the page and act within a minute.
+
+Creating a file named `stop` beside the scripts ends the preview and stops the engine it started, nothing else. The generated folder under the temporary directory and the `stop` file are left behind.
