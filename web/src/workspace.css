@@ -347,6 +347,8 @@
 }
 .branchLine .person small {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .branchLine .archiveAction {
   opacity: 0;
@@ -361,12 +363,20 @@
     opacity: 1;
   }
 }
+.crumb .backLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .crumb .archiveAction {
   margin-left: auto;
   flex: none;
   color: var(--secondary);
 }
 .crumb .archiveAction + .square:last-child {
+  margin-left: 0;
+}
+.archivedGroup > summary .signal {
   margin-left: 0;
 }
 .archivedGroup > small {

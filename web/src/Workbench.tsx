@@ -283,6 +283,7 @@ export function Workspace({
 }: Props & { board: Board; registered: { root: string; display: string }[] }) {
   const [layout, arrange] = useState(preferences);
   const [notice, notify] = useState("");
+  const [archiveNotice, announceArchive] = useState("");
   function save(next: Layout) {
     try {
       localStorage.setItem(storage, JSON.stringify(next));
@@ -349,6 +350,9 @@ export function Workspace({
     archiveOwner,
     activeSessions,
   } = data;
+  const archiveCount = sessions.filter((x) => x.archived).length;
+  const archiveBusy = sessions.some((x) => archiveOwner.has(x.key) && running(x.key));
+  const archiveLabel = (key: string) => (archiveOwner.has(key) ? " · Archived" : "");
   const activity = useMemo(() => activityOf(tasks, reviews), [tasks, reviews]);
   const record = (id: string) => projects.find((p) => p.id === id) ?? projects[0];
   const projectFor = (id: string) => streams.find((s) => s.id === id) ?? streams[0];
@@ -607,16 +611,27 @@ export function Workspace({
     if (!personFor(target) || (row && target !== id)) return null;
     const action = !owner ? "Archive session" : owner === id ? "Restore session" : "Restore parent session";
     const hint = action + " · " + titleOf(target);
+    const note = owner ? "" : " Archiving does not stop running agents.";
     return (
       <button
         type="button"
         className={"wb-btn archiveAction" + (row ? " square" : "")}
         aria-label={hint}
-        title={hint + (tree.children.has(target) ? " and its subagents" : "") + " on this device. Conversation history is kept."}
+        title={hint + (tree.children.has(target) ? " and its subagents" : "") + " on this device. Conversation history is kept." + note}
         onClick={(event) => {
+          const branch = row && !owner && event.detail === 0 ? event.currentTarget.closest(".sessionBranch") : null;
+          const nearby =
+            branch?.nextElementSibling?.querySelector<HTMLElement>(".person") ??
+            branch?.previousElementSibling?.querySelector<HTMLElement>(".person") ??
+            branch?.parentElement?.closest(".sessionBranch")?.querySelector<HTMLElement>(".person") ??
+            branch?.closest("details")?.querySelector("summary");
           setArchived(target, !owner);
+          announceArchive((owner ? "Restored " : "Archived ") + titleOf(target) + "." + note);
           if (row && event.detail === 0) {
-            requestAnimationFrame(() => rail.current?.querySelector<HTMLElement>(".archivedGroup > summary")?.focus());
+            requestAnimationFrame(() => {
+              if (nearby?.isConnected) nearby.focus();
+              else rail.current?.querySelector<HTMLElement>(".archivedGroup > summary")?.focus();
+            });
           }
         }}
       >
@@ -630,7 +645,11 @@ export function Workspace({
     const children = (tree.children.get(id) ?? []).filter((c) => (q ? q.participants.includes(c.key) : archiveOwner.get(c.key) === archiveOwner.get(id)));
     const key = "children-" + (typeof context === "string" ? context : context.id) + "-" + id;
     const open = !folded.includes(key);
-    const detail = q && (id === q.claim?.holder ? "Claim holder" : "Reported by");
+    const detail = q
+      ? (id === q.claim?.holder ? "Claim holder" : "Reported by") + archiveLabel(id)
+      : depth && personFor(id)?.archived
+        ? "Archived separately"
+        : undefined;
     const branch = (name: React.ReactNode) => (
       <div className="branchLine" style={{ paddingInlineStart: depth * 18 }}>
         {children.length ? (
@@ -669,6 +688,7 @@ export function Workspace({
           </b>
           <small>
             {v.proposal} · rev {v.revision} · {v.id}
+            {archiveLabel(v.reviewer)}
           </small>
         </span>
         {active(v) && current(taskById(v.task), v) ? <StatusIndicator {...indicatorStatus({ session: v.reviewer })} /> : <I name="next" size={14} />}
@@ -926,7 +946,7 @@ export function Workspace({
                   <>
                     <I name="sessions" /> Unassigned <span className="count">{unassigned.length}</span>
                   </>,
-                  unassigned.length ? unassigned.map((x) => memberRow(x.key)) : <small>Every session has a project or a workstream</small>,
+                  unassigned.length ? unassigned.map((x) => memberRow(x.key)) : <small>No unassigned sessions to show</small>,
                 )}
                 {disclosure(
                   "completed",
@@ -939,7 +959,12 @@ export function Workspace({
                   "archived",
                   <>
                     <I name="box" /> Archived sessions
-                    {archived.length > 0 && <span className="count">{archived.length}</span>}
+                    {archiveBusy && !expanded.includes("archived") && <StatusIndicator state="Working" moving title="Archived work is still running" />}
+                    {archiveCount > 0 && (
+                      <span className="count" title="Individually archived sessions in this list">
+                        {archiveCount}
+                      </span>
+                    )}
                   </>,
                   archived.length ? archived.map((x) => memberRow(x.key)) : <small>Open a session and choose Archive to move it here on this device.</small>,
                   "archivedGroup",
@@ -1198,6 +1223,7 @@ export function Workspace({
               {titleOf(id)}
               <small>
                 {provider(id)} · {role(id)}
+                {archiveLabel(id)}
               </small>
             </span>
           </button>,
@@ -1438,7 +1464,10 @@ export function Workspace({
             <button type="button" key={id} className="wb-btn owner" title={label(id) + " · " + provider(id)} onClick={() => chat(id)}>
               {face(id)}
               {titleOf(id)}
-              <small>{id === owner ? (q.confirmed ? "Reported by" : "Claim holder") : role(id)}</small>
+              <small>
+                {id === owner ? (q.confirmed ? "Reported by" : "Claim holder") : role(id)}
+                {archiveLabel(id)}
+              </small>
               {currentTask(id) === q ? <StatusIndicator {...indicatorStatus({ session: id })} /> : <I name="next" size={14} />}
             </button>
           ))
@@ -1825,6 +1854,9 @@ export function Workspace({
   }
   return (
     <div className="workspaceRoot">
+      <span className="sr-only" role="status">
+        {archiveNotice}
+      </span>
       {notice && (
         <div className="pad" role="status">
           {notice}
@@ -1853,7 +1885,9 @@ export function Workspace({
             {s ? (
               <button type="button" className="wb-btn" onClick={() => go(loc)}>
                 <I name="back" />
-                Back to {loc.project !== undefined ? project.name : stream.name}
+                <span className="backLabel">
+                  {loc !== saved ? "Go to " + project.name + " · " + stream.name : "Back to " + (loc.project !== undefined ? project.name : stream.name)}
+                </span>
               </button>
             ) : (
               <>

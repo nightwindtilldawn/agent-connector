@@ -99,6 +99,26 @@ test("archiving keeps native branches together, preserves separate child choices
   );
 });
 
+test("archiving only the middle of a native branch keeps its descendants together", () => {
+  const sessions = [
+    session("other:root", { executionUntil: 200 }),
+    session("other:middle", { parentKey: "other:root" }),
+    session("other:leaf", { parentKey: "other:middle", executionUntil: 200 }),
+  ];
+  const v = workspace(board(), sessions, [], layout, { "other:middle": { hidden: true } }, [], 100);
+  assert.deepEqual(
+    v.archived.map((s) => s.key),
+    ["other:middle"],
+  );
+  assert.equal(v.archiveOwner.get("other:root"), undefined);
+  assert.equal(v.archiveOwner.get("other:leaf"), "other:middle");
+  assert.deepEqual(
+    v.activeSessions.map((s) => s.key),
+    ["other:root"],
+  );
+  assert.equal(v.running("other:leaf"), true);
+});
+
 test("native parents and display links stay distinct from claims, reviewers, names and folders", () => {
   const t = proposed([review()]);
   const rows = [session("other:h"), session("other:r"), session("other:loose"), session("other:sub", { parentKey: "other:h" })];

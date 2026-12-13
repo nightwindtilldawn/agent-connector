@@ -670,7 +670,9 @@ export function Sidebar({
       const s = byKey.get(key);
       return { key, name: s ? nameOf(s) : (p.name ?? "Untitled session") };
     });
-  const hiddenCount = hiddenBars.length + hiddenSessions.length;
+  const unavailable = hiddenSessions.filter((s) => !byKey.has(s.key)).length;
+  const hiddenCount = hiddenBars.length + hiddenSessions.length - unavailable;
+  const hiddenLabel = hiddenBars.length ? (hiddenSessions.length ? "Hidden and archived" : "Hidden bars") : "Archived sessions";
 
   /**
    * A session's row and, unfolded, its sub-agents' rows beneath it, indented, to any depth. Only top-level rows
@@ -852,10 +854,10 @@ export function Sidebar({
             </section>
           ))}
         </div>
-        {hiddenCount > 0 && (
+        {(hiddenCount > 0 || unavailable > 0) && (
           <details className="hidden-items">
             <summary>
-              {hiddenBars.length ? "Hidden and archived" : "Archived sessions"} ({hiddenCount})
+              {hiddenLabel} ({hiddenCount}){unavailable > 0 && ` · ${unavailable} unavailable`}
             </summary>
             {hiddenBars.length > 0 && <h4>Bars</h4>}
             <ul>
@@ -876,6 +878,7 @@ export function Sidebar({
                 <li key={key}>
                   <span className="bar-name" title={key}>
                     {name}
+                    {!byKey.has(key) && " · Unavailable"}
                   </span>
                   <button className="link" onClick={() => setSession(key, { hidden: false })} aria-label={`Restore session ${name}`}>
                     Restore
@@ -894,7 +897,7 @@ export function Sidebar({
   );
 }
 
-// ---- "Hidden … Undo" ----
+// ---- Undo hiding a bar or archiving a session ----
 
 /**
  * A short notice after a hide, with Undo. It goes after 8 seconds, waits while

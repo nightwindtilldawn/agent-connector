@@ -129,6 +129,20 @@ app
       await wait(() => document.activeElement === document.querySelector(".search input"), "Ctrl+K focuses the search field");
       await byText("General sessions", ".generalGroup summary");
       await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "native parent-child hierarchy");
+      await c(() => {
+        const action = document.querySelector(".generalGroup .branchLine .archiveAction");
+        action.focus();
+        action.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      await wait(() => document.activeElement === document.querySelector(".generalGroup .sessionBranch .sessionBranch .person"),
+        "Down from Archive reaches the next session");
+      await click(".generalGroup .sessionBranch .sessionBranch .archiveAction");
+      await wait(() => document.activeElement === document.querySelector(".generalGroup .person") &&
+        document.querySelector(".sr-only[role=status]")?.textContent.includes("Archived Synthetic child"),
+        "keyboard archive announces the change and keeps focus at the parent");
+      await click(".archivedGroup summary");
+      await click(".archivedGroup .archiveAction");
+      await click(".archivedGroup summary");
       await click(".generalGroup .sessionBranch .person");
       await wait(() => !!document.querySelector(".run-plan")?.innerText.includes("Verify sample"), "real session plan");
       await click(".run-plan button");
