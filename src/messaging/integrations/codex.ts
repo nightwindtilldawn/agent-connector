@@ -12,10 +12,10 @@
 // "client_id": that line is the evidence the message arrived, exact even when
 // two messages have the same text. Agent senders never wake a closed thread.
 import { codexToolName } from "../../relay/names.ts";
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+
 import type { Db } from "../../db.ts";
 import { codexImportedThreads, codexIsReviewer, codexThreadHidden, codexTurnOpen } from "../../agents/codex.ts";
-import { CodexOutbox, codexQueueBilling, codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
+import { logHasClientId, clientIdOf, CodexOutbox, codexQueueBilling, codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
 
 const toOpen = (state: "open" | "closed" | "unknown") => (state === "unknown" ? "unknown" : state === "open");
 import { codexExecutable } from "../../agents/codex-hook-review.ts";
@@ -36,24 +36,7 @@ export function threadFromMeta(meta: Record<string, unknown> | undefined): { thr
   return null;
 }
 
-/** Whether the thread's log records `clientId` (Codex writes it as "client_id"). Reads the last `window` bytes. */
-export function logHasClientId(file: string, clientId: string, window = 8 * 1024 * 1024): boolean {
-  let fd: number | undefined;
-  try {
-    fd = openSync(file, "r");
-    const size = fstatSync(fd).size;
-    const length = Math.min(size, window);
-    const buf = Buffer.alloc(length);
-    readSync(fd, buf, 0, length, size - length);
-    return buf.includes(`"client_id":"${clientId}"`);
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
-export const clientIdOf = (messageId: string) => `agent-connector:${messageId}`;
+export { logHasClientId, clientIdOf } from "../../agents/codex-send.ts";
 
 export interface CodexDeps {
   /** Whether Codex has the thread loaded; "unknown" when that couldn't be checked now. */
@@ -156,7 +139,7 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
       const sent = await enqueue(thread, message.text, undefined, undefined, { messageId: clientIdOf(message.id), mayWake: false });
       if ("messageId" in sent) return { state: "queued", receipt: sent.messageId };
       // The request went out but no clear answer came back: Codex may have queued it.
-      if (/didn't answer|unclear/i.test(sent.error)) return { state: "uncertain", reason: sent.error };
+      if (sent.uncertain || /didn't answer|unclear/i.test(sent.error)) return { state: "uncertain", reason: sent.error };
       return { state: "refused", reason: sent.error };
     },
     // Mid-turn by the rollout: its last task_started / task_complete / turn_aborted. A thread no app holds isn't.

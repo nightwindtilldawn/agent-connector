@@ -1397,6 +1397,18 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 26,
+    description: "Keep pending native question answers and their queue receipts across restarts",
+    up(db) {
+      // Owner answers are not agent messages. Never expose them to other agents or replay them on recovery.
+      db.exec(`CREATE TABLE codex_question_receipts (
+        thread TEXT NOT NULL, call TEXT NOT NULL, request TEXT NOT NULL UNIQUE,
+        submitted INTEGER NOT NULL, updated INTEGER NOT NULL, card TEXT NOT NULL,
+        PRIMARY KEY(thread, call)
+      )`);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

@@ -241,6 +241,7 @@ test("DeepSeek: answered in the Harness first, the card here goes away", async (
   asks.tick();
   assert.equal(requests.waiting().length, 1);
   assert.equal(await result, "rejected");
+  assert.match(requests.decide(requests.list()[0].id, { kind: "allow" })!, /could not submit/i);
   asks.tick();
   assert.equal(requests.waiting().length, 0);
   p.stop();
@@ -269,6 +270,8 @@ test("DeepSeek: questions are answered by id, every question at once", async () 
     ["Which stack?", "Tests?"],
   );
   requests.decide(card.id, { kind: "answer", answers: { "Which stack?": { selected: ["TypeScript"] }, "Tests?": { selected: ["Yes"], custom: "unit only" } } });
+  asks.tick();
+  assert.equal(requests.list().length, 0);
   p.tick();
   assert.deepEqual(await result, {
     answers: [
@@ -291,7 +294,7 @@ test("DeepSeek: an ask that isn't one is ignored", () => {
 // ---- Words for Codex, through its own queue ----
 
 test("Codex: a reply is queued with thread/queue/add, the thread woken, and seen in its log", async () => {
-  const { CodexOutbox } = await import("../src/agents/codex-send.ts");
+  const { CodexOutbox, codexEnqueue } = await import("../src/agents/codex-send.ts");
   const record = join(root, "queue-calls.json");
   const fake = join(root, "fake-codex.mjs");
   writeFileSync(
@@ -322,6 +325,9 @@ process.stdin.on("data", (d) => {
   writeFileSync(log, "");
   const woken: string[] = [];
   const outbox = new CodexOutbox();
+  const blocked = await codexEnqueue(thread, "stale", [process.execPath, fake], () => assert.fail("No wake"), { beforeQueue: () => "No longer current" });
+  assert.deepEqual(blocked, { error: "No longer current" });
+  assert.equal(existsSync(record), false);
   const sent = (await outbox.send(thread, "  say hi  ", log, [process.execPath, fake], (u) => woken.push(u))) as { id: string };
   assert.ok(sent.id, JSON.stringify(sent));
   const call = JSON.parse(readFileSync(record, "utf8").trim());
@@ -330,6 +336,8 @@ process.stdin.on("data", (d) => {
   assert.match(call.clientUserMessageId, /^agent-connector:/);
   assert.deepEqual(woken, [`codex://threads/wake/${thread}`]); // nobody had it open
   assert.equal(outbox.status(thread, sent.id)!.state, "taken");
+  const unclear = await codexEnqueue(thread, "missing client id", [process.execPath, fake], () => assert.fail("No wake"), { beforeQueue: () => undefined });
+  assert.ok("error" in unclear && unclear.uncertain);
   // Codex runs it: the log shows it as the user's message.
   writeFileSync(log, JSON.stringify({ timestamp: new Date().toISOString(), type: "event_msg", payload: { type: "user_message", message: "say hi" } }) + "\n");
   assert.equal(outbox.status(thread, sent.id)!.state, "started");

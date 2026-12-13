@@ -79,8 +79,17 @@ Code reports as waiting without one. The tab title and the top bar show the same
 button opens the session waiting longest, sessions with cards first.
 
 A Codex question stays open after its turn ends, as in the Codex app, until its answer or any other message
-from you shows up in the log (`src/agents/codex-questions.ts`). A turn still running reads the answer once it
-ends: only the Codex app's own app-server can add it to a turn mid-way.
+from you appears in its log. With Codex Provider Managed already authorized, select the answers or type
+your own, then choose **Send answers** once. Connector submits them to that thread. A busy thread can
+finish its current turn first. No second submission in Desktop is needed.
+
+**Queued** means Codex accepted the submission. **Delivered** means the same thread recorded that
+client message ID as a completed user message. It does not mean the agent finished its next turn.
+**Delivery failed** allows an explicit retry while the question is still open. **Delivery uncertain** means
+the queue returned no reliable acknowledgement, delivery has taken over five minutes, or Connector
+restarted during submission. Connector keeps checking without resending. A temporary owner-only receipt
+in the local ledger retains the answers for up to 24 hours from submission, or 30 seconds after confirmation.
+The normal thread history remains in Codex. Skip stays local. Permission hooks are separate.
 
 Adding an agent: a hook in the same layout needs a parser (`src/agents/<agent>-requests.ts`) and its name
 in `HOOK_AGENTS` (`src/hooks-install.ts`) and the hook route; a plugin-style agent writes asks like
