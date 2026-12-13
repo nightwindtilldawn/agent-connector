@@ -1409,6 +1409,34 @@ export const MIGRATIONS: Migration[] = [
       )`);
     },
   },
+  {
+    version: 27,
+    description: "Optional project first contact, manual pair exceptions and journal consent evidence",
+    up(db) {
+      db.exec(`
+        CREATE TABLE agent_contact_consents (
+          root TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('git','folder')),
+          registered_at INTEGER, identity TEXT NOT NULL, revision TEXT NOT NULL UNIQUE,
+          created_at INTEGER NOT NULL, PRIMARY KEY(root,kind),
+          CHECK ((kind='folder') = (registered_at IS NOT NULL))
+        );
+        CREATE TABLE agent_pair_manual (
+          session_a TEXT NOT NULL, session_b TEXT NOT NULL, created_at INTEGER NOT NULL,
+          revision TEXT NOT NULL, PRIMARY KEY(session_a,session_b), CHECK(session_a<session_b)
+        );
+        ALTER TABLE agent_messages ADD COLUMN contact_grant TEXT;
+        ALTER TABLE agent_messages ADD COLUMN contact_interval TEXT;
+        ALTER TABLE agent_messages ADD COLUMN contact_context TEXT;
+        -- Existing held rows keep their own decisions. Give opposite directions the same interval.
+        UPDATE agent_messages AS m SET contact_interval=(
+          SELECT h.id FROM agent_messages h WHERE h.state='held' AND
+            ((h.from_agent=m.from_agent AND h.from_session=m.from_session AND h.to_agent=m.to_agent AND h.to_session=m.to_session)
+            OR (h.from_agent=m.to_agent AND h.from_session=m.to_session AND h.to_agent=m.from_agent AND h.to_session=m.from_session))
+          ORDER BY h.created_at,h.id LIMIT 1
+        ) WHERE m.state='held';
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

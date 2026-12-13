@@ -138,7 +138,7 @@ app
         "Down from Archive reaches the next session");
       await click(".generalGroup .sessionBranch .sessionBranch .archiveAction");
       await wait(() => document.activeElement === document.querySelector(".generalGroup .person") &&
-        document.querySelector(".sr-only[role=status]")?.textContent.includes("Archived Synthetic child"),
+        document.querySelector(".workspaceRoot > .sr-only[role=status]")?.textContent.includes("Archived Synthetic child"),
         "keyboard archive announces the change and keeps focus at the parent");
       await click(".archivedGroup summary");
       await click(".archivedGroup .archiveAction");

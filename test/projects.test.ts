@@ -1,3 +1,6 @@
+import { migrate, MIGRATIONS, SCHEMA_VERSION } from "../src/migrations.ts";
+import { AuditLog } from "../src/messaging/audit.ts";
+import { renameSync } from "node:fs";
 // Stage 7, milestone 2: canonical project identity on the real Windows file
 // system (case-sensitive folders, junctions, subst drives, 8.3 names, real git
 // worktrees, nested repositories, overlapping registrations), directions and
@@ -242,4 +245,165 @@ test("session view: only eligible, unrevoked sessions in reachable projects; the
   assert.deepEqual(await ids(), ["me*"], "a removed direction applies at once");
   const seen = await view.visibleTo(caller);
   assert.equal(seen[0].project?.id, A);
+});
+test("consent: real linked trees, changed kind, nested boundaries and two independent identity replacements", { skip: !windows || !hasGit }, () => {
+  const d = openDb(":memory:"),
+    p = new Projects(d),
+    c = p.consents;
+  const repo = dir("consent-git"),
+    linked = join(root, "consent-linked");
+  git(repo, "init", "-q");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "first");
+  git(repo, "worktree", "add", "-q", "-b", "linked", linked);
+  const add = () => assert.ok(c.add(c.preview(repo)!.confirmation));
+  add();
+  assert.ok(c.match(linked, repo));
+  p.register(repo);
+  assert.equal(c.match(linked, linked), null);
+  p.unregister(repo);
+  const nested = dir("consent-git", "nested");
+  assert.ok(p.place(nested)?.project?.id === repo);
+  git(nested, "init", "-q");
+  assert.equal(c.match(nested, repo), null);
+  renameSync(join(nested, ".git"), join(nested, "old"));
+  assert.ok(c.match(nested, repo));
+  const meta = join(repo, ".git");
+  renameSync(meta, join(repo, "original"));
+  git(repo, "init", "-q");
+  assert.equal(c.match(repo, repo), null);
+  assert.equal(c.list().length, 0);
+  add();
+  const old = join(root, "old-consent-git");
+  renameSync(repo, old);
+  mkdirSync(repo);
+  renameSync(join(old, ".git"), meta);
+  assert.equal(c.match(repo, repo), null);
+  assert.equal(c.list().length, 0);
+  assert.equal(new AuditLog(d).recent().filter((e) => e.reason?.includes("replacement")).length, 2);
+});
+test("consent: temporary identity loss, recovery, stale preview, nested registration and offline removal", () => {
+  const d = openDb(":memory:");
+  let identity: string | null = null;
+  const p = new Projects(d, { directoryId: () => identity }),
+    c = p.consents;
+  const a = dir("consent-folder"),
+    b = dir("consent-folder", "inner");
+  p.register(a, 1);
+  assert.equal(c.preview(a), null);
+  identity = "9007199254740992";
+  const old = c.preview(a)!;
+  identity = "9007199254740993";
+  assert.equal(c.add(old.confirmation), false);
+  assert.ok(c.add(c.preview(a)!.confirmation));
+  const first = c.list()[0];
+  p.register(b);
+  assert.equal(c.match(a, b), null);
+  p.unregister(b);
+  assert.ok(c.match(a, b));
+  identity = null;
+  assert.equal(c.match(a, b), null);
+  assert.deepEqual(c.list(), [first]);
+  identity = "9007199254740993";
+  assert.ok(c.match(a, b));
+  p.unregister(a);
+  p.register(a, 1);
+  assert.equal(c.match(a, b), null);
+  assert.ok(c.add(c.preview(a)!.confirmation));
+  assert.equal(c.remove(first.revision), false);
+  identity = null;
+  assert.ok(c.remove(c.list()[0].revision));
+});
+test("consent: upgrades from 25 and 26 preserve pair approvals and opposite holds, start empty and persist ask-again", () => {
+  for (const version of [25, 26]) {
+    const path = join(root, "contact-" + version + ".db");
+    let db = openDb(
+      path,
+      MIGRATIONS.filter((m) => m.version <= version),
+    );
+    db.exec("INSERT INTO agent_pair_approvals VALUES('a:1','b:2',1)");
+    const insert = db.prepare(
+      "INSERT INTO agent_messages(id,schema,exchange_id,idempotency_key,grant_session,from_principal,from_agent,from_session,to_agent,to_session,state,created_at,updated_at) VALUES(?,'agent-message/1','e',?,'s','{}',?,'1',?,'1','held',1,1)",
+    );
+    insert.run("m-1", "k1", "a", "b");
+    insert.run("m-2", "k2", "b", "a");
+    db.close();
+    db = openDb(path);
+    const p = new Projects(db);
+    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, SCHEMA_VERSION);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM agent_messages WHERE contact_interval='m-1'").get()?.n, 2);
+    assert.deepEqual(p.consents.list(), []);
+    assert.ok(p.pairApproved("a:1", "b:2"));
+    p.revokePair("x:1", "y:2");
+    const manual = p.manualRevision("y:2", "x:1");
+    assert.ok(manual);
+    db.close();
+    db = openDb(path);
+    const restored = new Projects(db);
+    assert.equal(restored.manualRevision("x:1", "y:2"), manual);
+    assert.equal(restored.pairs().length, 1);
+    assert.equal(restored.pairApproved("y:2", "x:1"), false);
+    assert.equal(db.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    db.close();
+  }
+});
+
+test("consent: the 25 → 26 → 27 upgrade preserves history and question receipts across snapshot recovery", () => {
+  const through = (version: number) => MIGRATIONS.filter((m) => m.version <= version);
+  const db = openDb(":memory:", through(25));
+  const snapshot = join(root, "before-consent.db");
+  const history = (d: typeof db) =>
+    ["work_tasks", "work_task_history", "audit_log", "billing_policy", "codex_question_receipts"].map((name) =>
+      d.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all(),
+    );
+  const schema = (d: typeof db) => d.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+  try {
+    db.exec(`
+      INSERT INTO work_tasks VALUES ('task','synthetic','{"title":"Current"}',2,1,2);
+      INSERT INTO work_task_history VALUES ('task',1,1,'synthetic','{"title":"Previous"}');
+      UPDATE billing_policy SET revision=3 WHERE provider='';
+    `);
+    new AuditLog(db).record({ kind: "user" }, "approve-pair", "a:1 b:2", "approved");
+    assert.deepEqual(migrate(db, through(26)), [26]);
+    db.exec(`INSERT INTO codex_question_receipts VALUES ('thread','call','request',3,4,'{"state":"queued"}')`);
+    const before = history(db);
+    db.prepare("VACUUM INTO ?").run(snapshot);
+    const change = MIGRATIONS.find((m) => m.version === 27)!;
+    assert.throws(
+      () =>
+        migrate(db, [
+          {
+            ...change,
+            up(d) {
+              change.up(d);
+              throw new Error("test interruption");
+            },
+          },
+        ]),
+      /test interruption/,
+    );
+    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 26);
+    assert.deepEqual(history(db), before);
+    assert.deepEqual(migrate(db, through(27)), [27]);
+    assert.throws(() => migrate(db, through(26)), /newer than this Agent Connector/);
+    assert.deepEqual(history(db), before);
+    const restored = openDb(snapshot, through(26));
+    const fresh = openDb(":memory:", through(27));
+    try {
+      assert.deepEqual(history(restored), before);
+      assert.deepEqual(migrate(restored, through(27)), [27]);
+      assert.deepEqual(migrate(restored, through(27)), []);
+      assert.deepEqual(history(restored), before);
+      assert.deepEqual(schema(restored), schema(fresh));
+      assert.deepEqual(schema(db), schema(fresh));
+      assert.equal(restored.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
+      assert.deepEqual(restored.prepare("PRAGMA foreign_key_check").all(), []);
+      assert.deepEqual(new Projects(restored).consents.list(), []);
+    } finally {
+      restored.close();
+      fresh.close();
+    }
+  } finally {
+    db.close();
+  }
 });

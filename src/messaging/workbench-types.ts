@@ -1,3 +1,20 @@
+export interface ContactScope {
+  root: string;
+  kind: "folder" | "git";
+  registeredAt: number | null;
+}
+export interface ProjectConsent extends ContactScope {
+  revision: string;
+  createdAt: number;
+}
+export interface ContactPreview extends ContactScope {
+  confirmation: string;
+}
+export interface HeldContact {
+  contactInterval?: string;
+  pairApproved?: boolean;
+  decisionKey?: string;
+}
 export interface MessagingPolicy {
   schema: "messaging-policy/1";
   /** Agent messaging on or off (the `enabled` guard). */
@@ -31,7 +48,7 @@ export type MessageState =
   | "uncertain"
   | "denied"
   | "expired";
-export interface WorkbenchMessage {
+export interface WorkbenchMessage extends HeldContact {
   resendOriginKnown: boolean;
   id: string;
   from: { agent: string; sessionId: string } | { kind: string };

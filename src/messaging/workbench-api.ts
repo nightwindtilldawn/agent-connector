@@ -69,12 +69,15 @@ export async function handleMessagingWorkbench(
       }
       return exchanges.get(id) ?? null;
     };
-    const messages: WorkbenchMessage[] = messenger.journal.workbenchRows().map(({ grantSession, idempotencyKey, originIntegration, ...message }) => ({
-      ...message,
-      resendOriginKnown: message.from.kind !== "agent-session" || !!originIntegration,
-      from: message.from.kind === "agent-session" ? { agent: message.from.agent, sessionId: message.from.sessionId } : { kind: message.from.kind },
-      exchange: details(message.exchangeId),
-    }));
+    const messages: WorkbenchMessage[] = messenger.journal
+      .workbenchRows()
+      .map(({ grantSession, idempotencyKey, originIntegration, contactContext, contactGrant, ...message }) => ({
+        ...message,
+        ...(message.state === "held" ? messenger.heldInfo(message) : {}),
+        resendOriginKnown: message.from.kind !== "agent-session" || !!originIntegration,
+        from: message.from.kind === "agent-session" ? { agent: message.from.agent, sessionId: message.from.sessionId } : { kind: message.from.kind },
+        exchange: details(message.exchangeId),
+      }));
     return reply(200, messages);
   }
   if ((policyRoute || path === "/api/v1/messaging/policy") && policy) {
@@ -138,6 +141,23 @@ export async function handleMessagingWorkbench(
     return reply(200, { reset: true });
   }
 
+  if (path === "/api/v1/messaging/contact") {
+    if (method === "GET") return reply(200, { selections: projects.consents.list(), manual: projects.manualPairs() });
+    if (method !== "POST") return false;
+    const body = await deps.readBody(req);
+    const enabled = policy?.get().firstContactApproval;
+    if (body?.action === "preview" && typeof body.path === "string" && enabled) {
+      const preview = projects.consents.preview(body.path);
+      return preview ? reply(200, preview) : reply(409, { error: "Choose a current project with a verifiable local root that is not already selected." });
+    }
+    const changed =
+      body?.action === "remove" && typeof body.revision === "string"
+        ? projects.consents.remove(body.revision)
+        : enabled && body?.action === "add" && body.confirmed === true && typeof body.confirmation === "string" && projects.consents.add(body.confirmation);
+    if (changed) messenger?.emit("policy", { schema: "policy-event/1", type: "changed", at: Date.now() });
+    return changed ? reply(200, { ok: true }) : reply(409, { error: "The selection is stale or unavailable. Check first-contact settings and confirm again." });
+  }
+
   if (path === "/api/v1/messaging/projects") {
     if (method === "GET") return reply(200, { registered: projects.registered(), directions: projects.directions() });
     if (method !== "POST") return false;
@@ -169,9 +189,14 @@ export async function handleMessagingWorkbench(
     const b = typeof body?.b === "string" ? body.b : "";
     if (body?.action === "approve") {
       const ok = projects.approvePair(a, b);
+      if (ok) messenger?.emit("policy", { schema: "policy-event/1", type: "changed", at: Date.now() });
       return reply(ok ? 200 : 400, ok ? { approved: true } : { error: 'Name two different sessions as "<agent>:<id>".' });
     }
-    if (body?.action === "revoke") return reply(200, { revoked: projects.revokePair(a, b) });
+    if (body?.action === "revoke") {
+      const ok = projects.revokePair(a, b);
+      if (ok) messenger?.emit("policy", { schema: "policy-event/1", type: "changed", at: Date.now() });
+      return reply(ok ? 200 : 400, ok ? { revoked: true } : { error: "Choose two different sessions." });
+    }
     return reply(400, { error: 'action: "approve" or "revoke"' });
   }
 
