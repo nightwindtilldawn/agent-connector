@@ -2035,7 +2035,11 @@ export class WorkClaims {
       // One that can review now shows the reviews it has taken and not yet decided.
       const reviews =
         actions && mode !== "off" && actionRefusal(actions, "review", trust) === null
-          ? this.reviews.activeUnder(d.id).map((r) => ({ id: r.id, proposal: r.proposal, task: r.task, lapsesAt: iso(r.lapses_at) }))
+          ? this.reviews
+              .activeUnder(d.id)
+              // A review is its session's under the integration that took it: under another it isn't listed as its own.
+              .filter((r) => r.integration === caller.integration)
+              .map((r) => ({ id: r.id, proposal: r.proposal, task: r.task, lapsesAt: iso(r.lapses_at) }))
           : [];
       return {
         id: d.id,

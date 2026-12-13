@@ -1742,6 +1742,13 @@ test("a review is its session's under the integration that took it: under anothe
     const said = refusedAs(s.verdict(moved(), id), "no-review").refused;
     assert.equal(refusedAs(s.verdict(s.caller("rev"), "nope"), "no-review").refused, said);
     assert.equal(s.row(id).state, "active");
+    // Nor is the review listed as its own under its designation, as it is under the integration that took it.
+    assert.equal(s.claims.view(moved()).designations.length, 1);
+    assert.equal(s.claims.view(moved()).designations[0].reviews, undefined);
+    assert.deepEqual(
+      s.claims.view(s.caller("rev")).designations[0].reviews?.map((r) => r.id),
+      [id],
+    );
     refusedAs(s.take(moved(), d, proposal), "separation");
     // Under the integration it took the review with, it gives the verdict, which the owner's confirmation then
     // judges by the same record.
@@ -1777,6 +1784,99 @@ test("the owner's read of reviews settles what is due first, and says when there
     assert.deepEqual([limited.reviews.map((r) => r.id), limited.more], [[again], true]);
     assert.throws(() => s.claims.reviewsOf({}), /Name a task or a session/);
     assert.throws(() => s.claims.reviewsOf({ task: "a", session: "claude:rev" }), /one of the two/);
+  } finally {
+    s.done();
+  }
+});
+
+test("an approval the ledger holds is held to every rule a verdict is given under: a stored approval that breaks one carries no confirmation", async () => {
+  const s = setup();
+  try {
+    s.open({ acceptance: "owner-after-review" });
+    const text = "Looks right.";
+    // Each of these passes storage's own check of a verdict's body (review/1, approved, no blocking finding), and each
+    // is refused when a reviewer sends it.
+    const broken: Record<string, (criteria: number) => Record<string, unknown>> = {
+      "a criterion the task doesn't have": (n) => ({ findings: [{ blocking: false, text, criterion: n }] }),
+      "a criterion far out of range": () => ({ findings: [{ blocking: false, text, criterion: 99 }] }),
+      "a negative criterion": () => ({ findings: [{ blocking: false, text, criterion: -1 }] }),
+      "a finding with no text": () => ({ findings: [{ blocking: false, text: "" }] }),
+      "a finding without its text field": () => ({ findings: [{ blocking: false }] }),
+      "a finding's text past its limit": () => ({ findings: [{ blocking: false, text: "x".repeat(501) }] }),
+      "an unknown field in a finding": () => ({ findings: [{ blocking: false, text, severity: "low" }] }),
+      "an unknown field beside the verdict": () => ({ findings: [], decidedBy: "owner" }),
+      "a summary that isn't text": () => ({ findings: [], summary: 7 }),
+      "an empty summary": () => ({ findings: [], summary: "" }),
+      "more findings than a review takes": () => ({ findings: Array.from({ length: 21 }, () => ({ blocking: false, text })) }),
+      "text the engine would have stored differently": () => ({ findings: [{ blocking: false, text: `  ${text}  ` }] }),
+    };
+    const sound = { findings: [{ blocking: false, text, criterion: 0 }], summary: "Checked against the report." };
+    let n = 0;
+    const planted = async (body: (criteria: number) => Record<string, unknown>) => {
+      const task = `t${++n}`;
+      s.tasks(task);
+      const d = await s.reviewer(`rev${n}`);
+      const { proposal } = s.propose(`holder${n}`, task);
+      const id = ok(s.take(s.caller(`rev${n}`), d, proposal)).review as string;
+      const criteria = s.ws.task(task)!.acceptance.length;
+      const review: Record<string, unknown> = { schema: "review/1", verdict: "approved", ...body(criteria) };
+      // What a reviewer's own call is answered, for the same content.
+      const sent = s.verdict(s.caller(`rev${n}`), id, "approved", review.findings, review.summary as string | undefined);
+      return { task, proposal, id, review, sent };
+    };
+    for (const [name, body] of Object.entries(broken)) {
+      const p = await planted(body);
+      if (!("decidedBy" in p.review) && !name.startsWith("text the engine")) refusedAs(p.sent, "invalid");
+      else {
+        // The tool takes no such field, or stores the text trimmed: either way this body is not what it stored.
+        s.db.prepare("DELETE FROM work_tasks WHERE id = ?").run(p.task);
+        continue;
+      }
+      assert.equal(s.row(p.id).state, "active", name);
+      // Stored directly, with no trigger dropped: storage lets it in.
+      s.db
+        .prepare("UPDATE work_reviews SET state = 'approved', review = ?, trust = 'corroborated', verdict_seq = 1, verdict_at = ? WHERE id = ?")
+        .run(JSON.stringify(p.review), s.now(), p.id);
+      assert.equal(s.row(p.id).state, "approved", name);
+      assert.equal(s.onBoard(p.task).proposal!.confirmationNeeds, "needs-approving-review", name);
+      assert.deepEqual(s.claims.decideProposal(p.proposal, true), { state: "pending", reason: "needs-approving-review" }, name);
+      assert.equal(s.ws.task(p.task)!.status, "open", name);
+      // Declining stays unconditional.
+      assert.equal(s.claims.decideProposal(p.proposal, false).state, "declined", name);
+    }
+    // The two the tool can't be asked for, planted on a review of their own.
+    for (const name of ["an unknown field beside the verdict", "text the engine would have stored differently"]) {
+      const task = `u${++n}`;
+      s.tasks(task);
+      const d = await s.reviewer(`rev${n}`);
+      const { proposal } = s.propose(`holder${n}`, task);
+      const id = ok(s.take(s.caller(`rev${n}`), d, proposal)).review as string;
+      const review = { schema: "review/1", verdict: "approved", ...broken[name](s.ws.task(task)!.acceptance.length) };
+      s.db
+        .prepare("UPDATE work_reviews SET state = 'approved', review = ?, trust = 'corroborated', verdict_seq = 1, verdict_at = ? WHERE id = ?")
+        .run(JSON.stringify(review), s.now(), id);
+      assert.equal(s.onBoard(task).proposal!.confirmationNeeds, "needs-approving-review", name);
+      assert.deepEqual(s.claims.decideProposal(proposal, true), { state: "pending", reason: "needs-approving-review" }, name);
+    }
+    // The control: the same direct write of a body the engine would have stored carries the confirmation, and a
+    // verdict given through the tool with the same content is stored as exactly that body.
+    const task = "sound";
+    s.tasks(task);
+    const d = await s.reviewer("rev-sound");
+    const { proposal } = s.propose("holder-sound", task);
+    const id = ok(s.take(s.caller("rev-sound"), d, proposal)).review as string;
+    s.db
+      .prepare("UPDATE work_reviews SET state = 'approved', review = ?, trust = 'corroborated', verdict_seq = 1, verdict_at = ? WHERE id = ?")
+      .run(JSON.stringify({ schema: "review/1", verdict: "approved", ...sound }), s.now(), id);
+    assert.equal(s.onBoard(task).proposal!.confirmationNeeds, null);
+    assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+    s.tasks("given");
+    const dg = await s.reviewer("rev-given");
+    const given = s.propose("holder-given", "given");
+    const gid = ok(s.take(s.caller("rev-given"), dg, given.proposal)).review as string;
+    ok(s.verdict(s.caller("rev-given"), gid, "approved", sound.findings, sound.summary));
+    assert.deepEqual(JSON.parse(s.row(gid).review!), { schema: "review/1", verdict: "approved", ...sound });
+    assert.equal(s.claims.decideProposal(given.proposal, true).state, "confirmed");
   } finally {
     s.done();
   }

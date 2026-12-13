@@ -14,6 +14,7 @@
 // WorkClaims owns the transactions. Nothing here opens one, sends a message, starts a turn, calls a model or reads
 // billing state.
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   REVIEW_SCHEMA,
   REVIEW_VERDICTS,
@@ -145,12 +146,30 @@ export function storedReview(json: string | null): Review | null {
 }
 
 /**
- * Whether a stored verdict is an approval that can be relied on: its state and its own review/1 both say approved,
- * and it carries no blocking finding. Storage holds new rows to this; a row that isn't so is read as no approval.
+ * Whether a stored verdict is an approval that can be relied on: its state says approved, and its body is exactly a
+ * review/1 this engine would have stored for an approval of a task with `criteria` acceptance criteria. That is every
+ * rule a reviewer's call is held to (reviewOf), applied again to what the ledger holds: the fields, the lengths, each
+ * finding's criterion in range, and no blocking finding. Storage holds new rows to part of this; a row that isn't
+ * wholly so, or whose criteria can't be counted (null), is read as no approval.
  */
-function approves(r: { state: string; review: string | null }): boolean {
-  const said = storedReview(r.review);
-  return r.state === "approved" && said?.verdict === "approved" && said.findings.every((f) => f.blocking === false);
+function approves(r: { state: string; review: string | null }, criteria: number | null): boolean {
+  if (r.state !== "approved" || r.review === null || criteria === null) return false;
+  let stored: unknown;
+  try {
+    stored = JSON.parse(r.review);
+  } catch {
+    return false;
+  }
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return false;
+  const { schema, ...said } = stored as Record<string, unknown>;
+  if (schema !== REVIEW_SCHEMA || Object.keys(said).some((key) => !(VERDICT_FIELDS as readonly string[]).includes(key))) return false;
+  try {
+    const sound = reviewOf(said, criteria);
+    return sound.verdict === "approved" && isDeepStrictEqual(sound, stored);
+  } catch (error) {
+    if (error instanceof ClaimError) return false;
+    throw error;
+  }
 }
 
 // ---- the session hierarchy ----
@@ -299,7 +318,7 @@ export class WorkReviews {
   /** The verdicts on a claim's proposals other than `except`, newest first. */
   earlier(claim: string, except: string | null, limit: number): ReviewRow[] {
     return this.rows<ReviewRow>(
-      "SELECT * FROM work_reviews WHERE claim = ? AND proposal IS NOT ? AND verdict_seq IS NOT NULL ORDER BY verdict_at DESC, verdict_seq DESC LIMIT ?",
+      "SELECT * FROM work_reviews WHERE claim = ? AND proposal IS NOT ? AND verdict_seq IS NOT NULL ORDER BY verdict_at DESC, verdict_seq DESC, id LIMIT ?",
       claim,
       except,
       limit,
@@ -363,9 +382,11 @@ export class WorkReviews {
     const latest = this.verdicts(p.id)
       .filter((v) => this.counts(v.trust, settings))
       .at(-1);
-    // The latest one decides, sound or not: a stored verdict that can't be read as the approval its state claims is
-    // no approval, and an earlier approval never stands in for it.
-    if (latest?.state !== "approved" || !approves(latest)) return "needs-approving-review";
+    // The latest one decides, sound or not: a stored verdict that isn't the approval its state claims, by every rule
+    // a verdict is held to when it is given, is no approval, and an earlier approval never stands in for it. Its
+    // criteria are those of the revision it was given against, which a pending proposal's task still has.
+    const task = latest && this.host.task(p.task);
+    if (!latest || !approves(latest, task && task.revision === latest.revision ? task.acceptance.length : null)) return "needs-approving-review";
     if (!this.host.access(JSON.parse(latest.principal) as AgentSessionPrincipal, latest.integration)) return "reviewer-revoked";
     return this.separate(latest, p.task, settings.reviewSeparation);
   }
