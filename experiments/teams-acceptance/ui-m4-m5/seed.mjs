@@ -27,7 +27,10 @@ const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const S = { cart: id(1), checkout: id(2), lead: id(3), reviewer: id(4) };
 const D = { links: id(11), pages: id(12), reviewer: id(13), faq: id(15) };
 const codex = "019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d70";
-const inDocs = new Set([...Object.values(D), codex]);
+const workspace = process.argv.includes("--workspace");
+const parent = "019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d74";
+const inDocs = new Set([...Object.values(D), codex, parent]);
+const unlisted = new Set();
 const folderOf = (sessionId) => (inDocs.has(sessionId) ? P.docs : P.storefront);
 // A project's id is its folder, so a session whose folder is the project's is placed in it.
 const projectOf = (w) => (Object.values(P).includes(w) ? w : null);
@@ -39,7 +42,7 @@ const contact = new Contact({
 const claims = new WorkClaims(db, ws, {
   access,
   projectOf,
-  sessionNow: async (p) => ({ workspace: folderOf(p.sessionId) }),
+  sessionNow: async (p) => unlisted.has(p.sessionId) ? null : ({ workspace: folderOf(p.sessionId) }),
   contact,
   related: () => "none",
 });
@@ -119,9 +122,9 @@ const held = async (who, task, offer) => {
 // changes and an advisory approval from a routing-level Codex session.
 const links = await held(claude(D.links), "ds-links");
 const first = report(claude(D.links), "links first proposal", { claim: links, note: "All links fixed.", proposal: completion("ds-links", "Every link in the install guide resolves.", met(2)) }).proposal;
-verdict(claude(D.reviewer), take(claude(D.reviewer), dsReviewer, first), "approved", [], "Checked the link report.");
+verdict(claude(D.reviewer), take(claude(D.reviewer), dsReviewer, first), "approved", workspace ? [{ blocking: false, text: "Checked the original criterion.", criterion: 0 }] : [], "Checked the link report.");
 const linksTask = ws.task("ds-links");
-ws.update({ id: linksTask.id, title: linksTask.title, objective: linksTask.objective, acceptance: [...linksTask.acceptance, "External links are checked weekly"], assignee: linksTask.assignee, dependencies: linksTask.dependencies, status: linksTask.status, blocker: linksTask.blocker, evidence: linksTask.evidence, project: linksTask.project }, linksTask.revision);
+ws.update({ id: linksTask.id, title: linksTask.title, objective: linksTask.objective, acceptance: [...(workspace ? ["Install guide links resolve", linksTask.acceptance[1]] : linksTask.acceptance), "External links are checked weekly"], assignee: linksTask.assignee, dependencies: linksTask.dependencies, status: linksTask.status, blocker: linksTask.blocker, evidence: linksTask.evidence, project: linksTask.project }, linksTask.revision);
 console.log("seed owner edits ds-links: revision", revisionOf("ds-links"));
 const second = report(claude(D.links), "links second proposal", { claim: links, note: "Weekly check added.", proposal: completion("ds-links", "Links resolve, and a weekly job checks the external ones.", met(3)) }).proposal;
 verdict(claude(D.reviewer), take(claude(D.reviewer), dsReviewer, second), "changes-requested", [
@@ -145,9 +148,26 @@ const faq = await held(claude(D.faq), "ds-faq");
 report(claude(D.faq), "faq proposal", { claim: faq, note: "Ten answers written.", proposal: completion("ds-faq", "The ten most common questions are answered.", met(1)) });
 
 // ds-glossary: the owner's offer, which the offered session accepted. Under Ask its request waits for the owner.
-const glossary = await claims.offer("ds-glossary", revisionOf("ds-glossary"), key(D.faq));
-must("offered session asks to accept", await claims.claimTask(claude(D.faq)(), { task: "ds-glossary", offer: glossary.offer }));
+// Use the listed synthetic parent so housekeeping can verify the reservation even on a slow desktop.
+const glossary = await claims.offer("ds-glossary", revisionOf("ds-glossary"), workspace ? key(parent, "codex") : key(D.faq));
+must("offered session asks to accept", await claims.claimTask(workspace ? caller("codex", parent) : claude(D.faq)(), { task: "ds-glossary", offer: glossary.offer }));
 
+// Workspace-only synthetic confirmation followed by a Done edit with separate owner evidence.
+if (workspace) {
+  // A first contact that fails the eligibility recheck. No offer remains open for this task.
+  const refused = await assign("sf-search", key(S.cart));
+  unlisted.add(S.cart);
+  const result = await claims.decideOffer(refused.offer, true);
+  unlisted.delete(S.cart);
+  if (result.state !== "ended" || result.reason !== "ineligible") throw Error(JSON.stringify(result));
+
+  const id = "sf-returns-doc";
+  const claim = must("claim returns", claims.claim(claude(S.lead)(), id)).claim;
+  const proposal = report(claude(S.lead), "returns", { claim, proposal: completion(id, "Refunds and exchanges documented.", met(1)) }).proposal;
+  if (claims.decideProposal(proposal, true).state !== "confirmed") throw Error("Expected synthetic confirmation");
+  const { schema, revision, createdAt, updatedAt, ...record } = ws.task(id);
+  ws.update({ ...record, title: "Support documentation", acceptance: ["Updated owner criterion"], evidence: [{ label: "Owner record", ref: "example/guide" }] }, revision);
+}
 const board = claims.board();
 console.log("seeded", JSON.stringify({ tasks: board.tasks.length, designations: board.designations.filter((d) => d.state === "live").length, offers: db.prepare("SELECT state, count(*) AS n FROM work_offers GROUP BY state").all(), reviews: db.prepare("SELECT state, count(*) AS n FROM work_reviews GROUP BY state").all() }));
 db.close();

@@ -80,3 +80,36 @@ One step is a separate command, run while the preview is up, with the checkout a
 The engine ends those offers at its next housekeeping pass, so reload the page and act within a minute.
 
 Creating a file named `stop` beside the scripts ends the preview and stops the engine it started, nothing else. The generated folder under the temporary directory and the `stop` file are left behind.
+
+## Task workspace rehearsal
+
+The main page opens the task workspace if the board contains tasks. An empty board keeps the original session layout. The workspace button opens it explicitly even on an empty board. The top bar still opens the planning board. **All sessions** returns to the original session layout. The task inspector uses the board card for decisions. Local display groups are keyed by project, task id and creation time. A session placement only affects navigation on this device. Native children stay under the parent reported by the integration.
+
+The workspace requests owner board context for the current completion and up to 200 recent reviews per task, supplemented by the current proposal. History can be incomplete. Earlier approvals never become approvals for a replacement proposal. A confirmed report keeps its original criteria and evidence while the task remains continuously Done. Reopening breaks that link. The plan prioritizes the latest counting verdict over a later advisory one. Review class and separation reflect the current policy and hierarchy. Activity uses recent board records. There is no inferred link between messages and tasks. Execution animation identifies a working holder or reviewer. It cannot identify the subject of that turn. Registry activity expires two minutes after observation, transcript activity two minutes after the last write to an open turn. Unavailable signals stay static.
+
+From a clean Windows checkout with dependencies installed, run these commands in PowerShell with ports 4391 and 4392 free.
+
+```powershell
+npm.cmd run build:web
+New-Item -ItemType Directory -Path dist/workspace-run -ErrorAction Stop
+node experiments/teams-acceptance/ui-m4-m5/preview.mjs . dist/workspace-run --workspace
+```
+
+After READY, use a second terminal in the same checkout. Use a new scratch directory for each run.
+
+```powershell
+try {
+  node_modules\.bin\electron.cmd experiments/teams-acceptance/ui-m4-m5/check-workspace.cjs dist/workspace-run
+} finally {
+  New-Item -ItemType File -Path dist/workspace-run/stop
+}
+```
+
+The workspace checks also cover first contact, a pending reservation with a bound request, and a failed
+eligibility recheck. The reservation names the synthetic parent in the docs project so the engine can verify
+it during housekeeping. Review checks compare a superseded proposal with a later one after a change to
+criterion 1. The inspector and board decisions use the engine’s current classification. Confirm is disabled
+when the engine reports a missing requirement. Decline stays available. The December 12 observations above
+describe the earlier build.
+
+The optional flag adds two generated Codex rollout files to the temporary profile and seeds a confirmed proposal followed by an owner edit on the synthetic returns task. The hidden Electron check uses its own profile and the preview's pairing link, opens the actual owner controls without submitting a decision, saves a display grouping in that profile and writes screenshots under the scratch directory. It does not launch any agent. This tests the renderer and local contracts. It does not qualify provider execution.

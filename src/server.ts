@@ -307,7 +307,9 @@ export function startServer({
     reachable = reachableKeys();
     if (ticks++ % 150 === 0) for (const integration of integrations.all()) integration.replies?.tidy?.(); // every 5 minutes
     const sig = JSON.stringify([[...live.values()].map((p) => [p.sessionId, p.status]).sort(), [...reachable].sort(), [...openGrokSessions()].sort()]);
-    if (sig !== liveSig) {
+    // Renew the Workbench's two-minute signal during a long tool call even if the transcript stays quiet.
+    const refreshBusy = ticks % 30 === 0 && [...live.values()].some((p) => p.status === "running");
+    if (sig !== liveSig || refreshBusy) {
       liveSig = sig;
       notify();
     }
@@ -509,7 +511,8 @@ export function startServer({
             }
           }
           // Shared Working State: task records only the owner writes, and their board. A record authorizes nothing.
-          if (path === "/api/v1/working-state/board" && method === "GET") return json(res, 200, workClaims ? workClaims.board() : workingState.board());
+          if (path === "/api/v1/working-state/board" && method === "GET")
+            return json(res, 200, workClaims ? workClaims.board(url.searchParams.get("context") === "workbench") : workingState.board());
           // The owner's decisions on agents' claim requests, claims and completion proposals, each project's setting, and
           // the sessions designated in a project.
           if (workClaims && method === "POST" && /^\/api\/v1\/working-state\/(requests|claims|proposals|projects|designations|offers)$/.test(path)) {

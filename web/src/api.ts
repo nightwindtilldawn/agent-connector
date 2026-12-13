@@ -274,6 +274,7 @@ export const api = {
     grounds?: string;
   }) => post<{ ok: true }>("/api/v1/knowledge/records", data),
   /** The planning board (Shared Working State), with agents' claims, requests and proposals. */
+  workspace: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board?context=workbench", signal),
   board: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board", signal),
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
   setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode) =>

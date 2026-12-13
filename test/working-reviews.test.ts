@@ -939,6 +939,12 @@ test("a routing-level reviewer advises and doesn't count by default; it counts o
     assert.deepEqual([s.row(first).trust, s.onBoard("a").proposal!.reviews[0].counts, s.onBoard("a").proposal!.confirmationNeeds], ["routing", true, null]);
     assert.equal(s.claims.decideProposal(a.proposal, true).state, "confirmed");
     assert.equal(s.ws.task("a")!.status, "done");
+    // The current display class and separation are read anew even for a confirmed report.
+    const confirmedReview = () => s.claims.board(true).tasks.find((t) => t.id === "a")!.context!.confirmed!.reviews[0];
+    assert.equal(confirmedReview().counts, true);
+    s.open({ reviewTrust: "corroborated" });
+    s.owner.set("claude:rev", "claude:one");
+    assert.deepEqual([confirmedReview().counts, confirmedReview().independence], [false, "none"]);
     // No agent call sets it: the settings are the owner's alone, and review_task has no field for one.
     const tool = workingStateTools(s.claims).find((t) => t.name === "review_task")!;
     assert.deepEqual(Object.keys((tool.inputSchema as { properties: object }).properties), [
@@ -1877,6 +1883,41 @@ test("an approval the ledger holds is held to every rule a verdict is given unde
     ok(s.verdict(s.caller("rev-given"), gid, "approved", sound.findings, sound.summary));
     assert.deepEqual(JSON.parse(s.row(gid).review!), { schema: "review/1", verdict: "approved", ...sound });
     assert.equal(s.claims.decideProposal(given.proposal, true).state, "confirmed");
+  } finally {
+    s.done();
+  }
+});
+
+test("only the owner's workspace reads earlier finding criteria, once per referenced revision and only from readable history", async () => {
+  const s = setup();
+  try {
+    s.open();
+    s.tasks("a");
+    const d = await s.reviewer("rev");
+    const a = s.propose("one", "a");
+    const id = ok(s.take(s.caller("rev"), d, a.proposal)).review as string;
+    ok(
+      s.verdict(
+        s.caller("rev"),
+        id,
+        "changes-requested",
+        [
+          { blocking: true, text: "See failure", criterion: 0 },
+          { blocking: false, text: "Note", criterion: 1 },
+        ],
+        "Checked",
+      ),
+    );
+    s.edit("a", { acceptance: ["Replaced", "Unrelated"] });
+    s.edit("a", { acceptance: ["Latest", "Current"] });
+    const card = () => s.claims.board(true).tasks.find((t) => t.id === "a")!;
+    assert.equal(s.onBoard("a").context, undefined);
+    assert.equal("context" in s.listed(s.caller("one"), "a"), false);
+    assert.deepEqual(card().context?.criteriaByRevision, { 1: ["a works", "a is documented"] });
+    assert.equal(card().context?.history[0].proposal, a.proposal);
+    s.db.prepare("UPDATE work_task_history SET schema = 'task/future' WHERE task = 'a' AND revision = 1").run();
+    assert.equal(card().context?.criteriaByRevision, undefined);
+    assert.equal(card().context?.history[0].review?.summary, "Checked");
   } finally {
     s.done();
   }

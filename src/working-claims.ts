@@ -25,6 +25,7 @@ import {
   type AgentWriteMode,
   type Board,
   type BoardColumn,
+  type BoardTask,
   type ClaimBasis,
   type ClaimLimits,
   type ClaimRequestView,
@@ -53,10 +54,11 @@ import {
   type TaskEvidence,
   type TaskInput,
   type TaskRecord,
+  type TaskContext,
 } from "./api-types.ts";
 import { ClaimError } from "./working-errors.ts";
 import { type OfferContact, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
-import { storedReview, WorkReviews } from "./working-reviews.ts";
+import { storedReview, WorkReviews, type ReviewRow } from "./working-reviews.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
 import { agentText, completionReport, progressReport, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
@@ -1488,8 +1490,76 @@ export class WorkClaims {
 
   // ---- the owner's board ----
 
-  /** The planning board, with each task's active claim, its newest notes, waiting requests, proposal and claim history. */
-  board(): Board {
+  // Read this with the board so a decision cannot race a second request for its review history.
+  private taskContext(task: BoardTask, readHistory: () => ReturnType<WorkingState["history"]>): TaskContext {
+    const listed = this.reviews.listed({ task: task.id }, 200);
+    // A task can have reviews from before a project change. Share settings only within this read and project.
+    const settings = new Map<string, ProjectWorkSettings>();
+    // Within this synchronous projection only. Actual decisions always recheck the hierarchy.
+    const separation = new Map<string, ReviewView["independence"]>();
+    const view = (r: ReviewRow) => {
+      const policy = settings.get(r.project) ?? this.settings(r.project);
+      settings.set(r.project, policy);
+      const key = JSON.stringify([r.integration, r.session]);
+      const projected = this.reviews.view(r, policy, separation.get(key));
+      separation.set(key, projected.independence);
+      return projected;
+    };
+    const history = listed.rows.map(view);
+    // Keep the original report through owner edits only while Done is continuous, with no missing revisions.
+    const last =
+      task.status === "done"
+        ? this.row<ProposalRow & { session: string; accepted_revision: number; decided_at: number }>(
+            "SELECT p.*, c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.task = ? AND p.state = 'confirmed' AND p.accepted_revision IS NOT NULL ORDER BY p.accepted_revision DESC LIMIT 1",
+            task.id,
+          )
+        : undefined;
+    // Include only earlier criteria referenced on this card. Keep one list per revision even if many
+    // reviewers refer to it. Nothing here is used for decisions or returned to agent callers.
+    const referenced = new Set<number>();
+    for (const r of [...history, ...task.earlierReviews]) {
+      if (r.revision !== task.revision && r.review?.findings.some((f) => f.criterion !== undefined)) referenced.add(r.revision);
+    }
+    for (const n of [...task.notes, ...task.endedClaims.flatMap((c) => c.notes)]) {
+      if (n.report?.criteria?.length && n.report.revision !== task.revision) referenced.add(n.report.revision);
+    }
+    const revisions = last || referenced.size ? readHistory() : [];
+    const span = last ? task.revision - last.accepted_revision + 1 : 0;
+    const continuous =
+      span > 0 && revisions.length >= span && revisions.slice(0, span).every((h, i) => h.revision === task.revision - i && h.status === "done");
+    const p = continuous ? last : null;
+    const criteriaByRevision: Record<number, string[]> = {};
+    let snapshot: string[] | null = null;
+    for (const h of revisions) {
+      if (h.revision !== p?.revision && !referenced.has(h.revision)) continue;
+      const list = h.body.acceptance;
+      if (!Array.isArray(list) || !list.every((c) => typeof c === "string")) continue;
+      if (h.revision === p?.revision) snapshot = list;
+      else criteriaByRevision[h.revision] = list;
+    }
+    return {
+      history,
+      more: listed.more,
+      ...(Object.keys(criteriaByRevision).length && { criteriaByRevision }),
+      confirmed: p
+        ? {
+            id: p.id,
+            claim: p.claim,
+            revision: p.revision,
+            at: p.at,
+            evidence: JSON.parse(p.evidence),
+            report: storedCompletionReport(p.report),
+            reviews: this.reviews.of(p.id).map(view),
+            reportedBy: p.session,
+            acceptedRevision: p.accepted_revision,
+            confirmedAt: p.decided_at,
+            snapshot,
+          }
+        : null,
+    };
+  }
+
+  board(withContext = false): Board {
     this.sweep();
     const at = this.clock();
     const board = this.state.board(at);
@@ -1501,7 +1571,9 @@ export class WorkClaims {
       const column: BoardColumn = c && t.status === "open" ? c.progress : t.column;
       counts[column]++;
       const offers = this.offers.open(t.id);
-      return {
+      let revisions: ReturnType<WorkingState["history"]> | undefined;
+      const readHistory = () => (revisions ??= this.state.history(t.id));
+      const card: BoardTask = {
         ...t,
         column,
         offers: offers.map((o) => this.offers.view(o)),
@@ -1532,8 +1604,10 @@ export class WorkClaims {
             notes: this.notes(e.id),
           }),
         ),
-        reportedEvidence: this.reportedEvidence(t.id),
+        reportedEvidence: this.reportedEvidence(t.id, readHistory),
       };
+      if (withContext) card.context = this.taskContext(card, readHistory);
+      return card;
     });
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
     return { ...board, tasks, counts, projects, roles: roleTemplates(), designations: this.boardDesignations() };
@@ -2248,7 +2322,7 @@ export class WorkClaims {
    * must have been present continuously since the very revision that confirmation wrote. An entry the owner added, or
    * one removed and added again since, is not attributed. A revision missing from history leaves it unattributed.
    */
-  private reportedEvidence(taskId: string): ReportedEvidence[] {
+  private reportedEvidence(taskId: string, readHistory = () => this.state.history(taskId)): ReportedEvidence[] {
     const task = this.state.task(taskId);
     if (!task) return [];
     const confirmed = this.rows<ProposalRow & { session: string; accepted_revision: number }>(
@@ -2257,7 +2331,7 @@ export class WorkClaims {
     );
     if (!confirmed.length) return [];
     const key = (e: TaskEvidence) => `${e.label}\n${e.ref}`;
-    const byRevision = new Map(this.state.history(taskId).map((h) => [h.revision, h.body.evidence.map(key)]));
+    const byRevision = new Map(readHistory().map((h) => [h.revision, h.body.evidence.map(key)]));
     byRevision.set(task.revision, task.evidence.map(key));
     return task.evidence.flatMap((e) => {
       let added = task.revision;

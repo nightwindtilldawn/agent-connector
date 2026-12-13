@@ -4,6 +4,7 @@
 // how separate its reviewer is, and what a confirmation still needs are worked out by the engine and shown as given:
 // this page decides nothing.
 import type { AcceptancePolicy, BoardTask, ProjectWorkSettings, ProposalView, ReviewSeparation, ReviewTrust, ReviewView } from "../../src/api-types.ts";
+import { findingCriterion, matchesProposal, verdictBody } from "./report-view.ts";
 import { api } from "./api.ts";
 
 /**
@@ -73,7 +74,7 @@ const when = (at: number | null) => (at === null ? "" : new Date(at).toLocaleStr
 const words = (code: string | null) => (code ?? "").replaceAll("-", " ");
 
 /** How separate the reviewer is from the sessions that held the task, as the engine can show now. */
-const SEPARATION: Record<ReviewView["independence"], string> = {
+export const SEPARATION: Record<ReviewView["independence"], string> = {
   "cross-integration": "another integration than every session that held the task",
   "same-integration": "another session of an integration that held the task",
   none: "not separate now from a session that held the task",
@@ -89,14 +90,19 @@ const NEEDS: Record<string, string> = {
   "separation-unknown": "to know that the approving reviewer is separate from the sessions that held the task, which can’t be told now",
 };
 
+export function confirmationNeed(code: string) {
+  return NEEDS[code] ?? words(code);
+}
 function ReviewLine({ review, task }: { review: ReviewView; task: BoardTask }) {
-  const said = review.review;
+  const said = verdictBody(review);
   if (!said)
     return (
       <li>
         <code title={`Designation ${review.designation}`}>{review.reviewer}</code>{" "}
         {review.state === "active" ? (
           <>is reviewing it, until {when(review.lapsesAt)}</>
+        ) : review.counts !== null ? (
+          <>has a verdict whose details are unavailable</>
         ) : (
           <>took a review that ended without a verdict ({words(review.reason)})</>
         )}
@@ -106,7 +112,8 @@ function ReviewLine({ review, task }: { review: ReviewView; task: BoardTask }) {
     <li>
       <code title={`Designation ${review.designation}`}>{review.reviewer}</code> reports: <strong>{words(said.verdict)}</strong> · {when(review.verdictAt)}
       <div className="board-meta">
-        {review.counts ? "Counts" : "Advice only"} ({review.trust} identity when given) · {review.integration}: {SEPARATION[review.independence]}
+        Proposal {review.proposal} · rev {review.revision} · {review.counts ? "Counts now" : "Advice only now"} ({review.trust} identity when given) ·{" "}
+        {review.integration}: {SEPARATION[review.independence]}
       </div>
       {said.summary && <div className="board-reported">{said.summary}</div>}
       {said.findings.length > 0 && (
@@ -116,7 +123,7 @@ function ReviewLine({ review, task }: { review: ReviewView; task: BoardTask }) {
             <li key={i}>
               {f.blocking ? "Blocking: " : "Note: "}
               {f.text}
-              {f.criterion !== undefined && task.acceptance[f.criterion] !== undefined && <span className="muted"> (on “{task.acceptance[f.criterion]}”)</span>}
+              {f.criterion !== undefined && <span className="muted"> ({findingCriterion(task, review, f.criterion)})</span>}
             </li>
           ))}
         </ul>
@@ -127,8 +134,8 @@ function ReviewLine({ review, task }: { review: ReviewView; task: BoardTask }) {
 
 /** The reviews of a task's pending proposal, what the confirmation still needs, and the reviews of its earlier proposals. */
 export function ProposalReviews({ task, proposal }: { task: BoardTask; proposal: ProposalView }) {
-  const reviews = proposal.reviews ?? [];
-  const earlier = task.earlierReviews ?? [];
+  const reviews = (proposal.reviews ?? []).filter((r) => matchesProposal(task, proposal, r));
+  const earlier = (task.earlierReviews ?? []).filter((r) => r.task === task.id && r.claim === proposal.claim && r.proposal !== proposal.id);
   return (
     <>
       {task.reviewDisagreement && (
@@ -148,7 +155,7 @@ export function ProposalReviews({ task, proposal }: { task: BoardTask; proposal:
       )}
       {proposal.confirmationNeeds && (
         <div className="board-meta" role="note">
-          Confirming needs {NEEDS[proposal.confirmationNeeds] ?? words(proposal.confirmationNeeds)}.
+          Confirming needs {confirmationNeed(proposal.confirmationNeeds)}.
         </div>
       )}
       {earlier.length > 0 && (

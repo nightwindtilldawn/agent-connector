@@ -799,6 +799,8 @@ export function TopBar({
   onOpenSettings,
   onOpenStats,
   statsOpen = false,
+  onOpenWorkspace,
+  workspaceOpen = false,
   onOpenBoard,
   boardOpen = false,
   onOpenMessages,
@@ -816,6 +818,8 @@ export function TopBar({
   /** Opens the Statistics page in place of the conversation. */
   onOpenStats?: () => void;
   statsOpen?: boolean;
+  onOpenWorkspace?: () => void;
+  workspaceOpen?: boolean;
   onOpenBoard?: () => void;
   boardOpen?: boolean;
   onOpenMessages?: () => void;
@@ -858,6 +862,20 @@ export function TopBar({
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
               <path d="M3 4h18v13H9l-6 4z" />
               <path d="M7 9h10M7 12h7" />
+            </svg>
+          </button>
+        )}
+        {onOpenWorkspace && (
+          <button
+            type="button"
+            aria-label="Task workspace"
+            title="Task workspace"
+            aria-pressed={workspaceOpen}
+            className={"icon-button" + (workspaceOpen ? " on" : "")}
+            onClick={onOpenWorkspace}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path d="M3 4h18v16H3zM9 4v16m3-11h6m-6 5h5" />
             </svg>
           </button>
         )}

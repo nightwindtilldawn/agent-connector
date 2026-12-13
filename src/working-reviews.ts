@@ -391,7 +391,7 @@ export class WorkReviews {
     return this.separate(latest, p.task, settings.reviewSeparation);
   }
 
-  view(r: ReviewRow, settings = this.host.settings(r.project)): ReviewView {
+  view(r: ReviewRow, settings = this.host.settings(r.project), independence = this.independence(r, r.task)): ReviewView {
     return {
       id: r.id,
       proposal: r.proposal,
@@ -406,7 +406,7 @@ export class WorkReviews {
       review: storedReview(r.review),
       trust: r.trust,
       counts: r.verdict_seq === null ? null : this.counts(r.trust, settings),
-      independence: this.independence(r, r.task),
+      independence,
       takenAt: r.taken_at,
       lapsesAt: r.lapses_at,
       verdictAt: r.verdict_at,

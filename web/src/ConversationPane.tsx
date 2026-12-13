@@ -50,11 +50,14 @@ export function ConversationPane({
   cards,
   jump,
   onJumpHandled,
+  showExecution = true,
 }: {
   session: Session;
   items: ConversationItem[];
   cards: PendingRequest[];
   jump?: { id: string } | null;
+  /** Only the live transcript needs a fresh signal. The footer keeps the actual session state. */
+  showExecution?: boolean;
   onJumpHandled?: () => void;
 }) {
   const [handled, setHandled] = useState<typeof jump>(null);
@@ -149,7 +152,7 @@ export function ConversationPane({
     firstCard.current?.querySelector<HTMLElement>("button:not([disabled]), input")?.focus({ preventScroll: true });
   };
 
-  const live = session.state === "running";
+  const live = showExecution && session.state === "running";
   const status = live ? doing(items) : session.state === "waiting" ? (cards.length ? "Waiting for your approval…" : "Waiting…") : null;
   const empty = !items.length && !cards.length;
 
@@ -199,7 +202,7 @@ export function ConversationPane({
         )}
       </div>
       <div className="dock">
-        <SessionFooter session={session} working={live} />
+        <SessionFooter session={session} working={session.state === "running"} />
       </div>
     </div>
   );

@@ -1,17 +1,44 @@
 // What a task card says about a structured report (web/src/ReportView.tsx renders it): kept apart from the component
 // so the pairing rule is testable. A report (report/1, docs/working-state-teams.md §6) is the agent's own account, and
 // names each criterion by its position in the acceptance list of the task revision it was written against. So a
-// status is paired with a criterion's text only while the task is still at that revision. Once the task has moved on,
-// the card says which revision the report was written against and names criteria by position, never by a text that
-// may have changed. Nothing here adds to a report or checks what it says. A value that isn't a report this version
+// status is paired only with the matching revision's text, from the task or its saved history. If the text is
+// unavailable, the card names criteria by position within the report's revision. Nothing here adds to a report or checks what it says. A value that isn't a report this version
 // reads, whatever it is typed as, gets no view at all: the card then shows no report, and never fails on one.
-import type { CompletionReport, ProgressReport, TaskEvidence } from "../../src/api-types.ts";
+import type { BoardTask, CompletionReport, ProgressReport, TaskEvidence, ReviewView, ProposalView } from "../../src/api-types.ts";
 import { isCompletionReport, isProgressReport } from "../../src/working-reports.ts";
 
-/** What the card needs of the task a report is shown on: its current revision and acceptance list. */
+/** What the card needs of the task a report is shown on: a revision and its own acceptance list. */
 export interface ReportedTask {
   revision: number;
   acceptance: string[];
+}
+
+/** A missing earlier revision stays unavailable. Never substitute the task's latest criteria. */
+export function criteriaAt(task: BoardTask, revision: number): string[] | null {
+  const confirmed = task.context?.confirmed;
+  if (confirmed?.revision === revision) return confirmed.snapshot;
+  return revision === task.revision ? task.acceptance : (task.context?.criteriaByRevision?.[revision] ?? null);
+}
+
+export function reportTarget(task: BoardTask, revision: number): ReportedTask {
+  const acceptance = criteriaAt(task, revision);
+  // ReportView names criteria by position when the requested revision differs from the task.
+  return acceptance ? { revision, acceptance } : { revision: task.revision, acceptance: [] };
+}
+
+export function matchesProposal(task: BoardTask, p: Pick<ProposalView, "id" | "claim" | "revision">, r: ReviewView) {
+  return task.id === r.task && p.id === r.proposal && p.claim === r.claim && p.revision === r.revision;
+}
+
+/** An open or ended attempt has no findings, even if the body is inconsistent. */
+export function verdictBody(r: ReviewView) {
+  return (r.state === "approved" || r.state === "changes-requested") && r.counts !== null && r.review?.verdict === r.state ? r.review : null;
+}
+
+export function findingCriterion(task: BoardTask, r: ReviewView, index: number) {
+  const position = "Criterion " + (index + 1) + " of revision " + r.revision;
+  const text = criteriaAt(task, r.revision)?.[index];
+  return text === undefined ? position + " · text unavailable" : position + " · " + text;
 }
 
 export interface ReportLine {

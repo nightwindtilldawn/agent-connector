@@ -13,6 +13,7 @@ import { ProposalReviews, ReviewSettings, reviewsSupported } from "./BoardReview
 import { BoardRoles } from "./BoardRoles.tsx";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OperationApprovals } from "./OperationApprovals.tsx";
+import { reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
@@ -169,7 +170,7 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
   );
 }
 
-function TaskCard({
+export function TaskCard({
   task,
   byId,
   act,
@@ -239,7 +240,7 @@ function TaskCard({
                   <li key={n.seq}>
                     <span className="muted">{timeAgo(n.at)}</span> {n.progress && `[${n.progress.replace("_", " ")}] `}
                     {n.text}
-                    {n.report && <ReportView task={task} progress={n.report} />}
+                    {n.report && <ReportView task={reportTarget(task, n.report.revision)} progress={n.report} />}
                   </li>
                 ))}
               </ul>
@@ -247,7 +248,9 @@ function TaskCard({
           )}
           {proposal && (
             <div>
-              <div className="board-meta">The agent reports this task done, at revision {proposal.revision}, with this evidence:</div>
+              <div className="board-meta">
+                Proposal {proposal.id} · The agent reports this task done at revision {proposal.revision} with this evidence:
+              </div>
               <ul className="board-reported">
                 {proposal.evidence.map((e) => (
                   <li key={e.label + e.ref}>
@@ -255,10 +258,17 @@ function TaskCard({
                   </li>
                 ))}
               </ul>
-              {proposal.report && <ReportView task={task} completion={proposal.report} evidence={proposal.evidence} />}
+              {proposal.report?.revision === proposal.revision && (
+                <ReportView task={reportTarget(task, proposal.revision)} completion={proposal.report} evidence={proposal.evidence} />
+              )}
               <ProposalReviews task={task} proposal={proposal} />
               <div className="board-actions">
-                <button type="button" className="set-button" onClick={() => act(() => api.decideProposal(proposal.id, "confirm"))}>
+                <button
+                  type="button"
+                  className="set-button"
+                  disabled={!!proposal.confirmationNeeds}
+                  onClick={() => act(() => api.decideProposal(proposal.id, "confirm"))}
+                >
                   Confirm done
                 </button>
                 <button type="button" className="set-button" onClick={() => act(() => api.decideProposal(proposal.id, "decline"))}>
@@ -293,27 +303,7 @@ function TaskCard({
           ))}
         </ul>
       </details>
-      {task.evidence.length > 0 && (
-        <details>
-          <summary>Completion evidence ({task.evidence.length})</summary>
-          <ul>
-            {task.evidence.map((e) => {
-              const by = task.reportedEvidence.find((r) => r.label === e.label && r.ref === e.ref);
-              return (
-                <li key={e.label + e.ref}>
-                  {e.label}: <code>{e.ref}</code>
-                  {by && (
-                    <span className="muted">
-                      {" "}
-                      · reported by <code>{by.reportedBy}</code>, you confirmed {timeAgo(by.confirmedAt)}
-                    </span>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </details>
-      )}
+      <TaskEvidenceList task={task} />
       {task.endedClaims.length > 0 && (
         <details>
           <summary>Earlier claims ({task.endedClaims.length})</summary>
@@ -329,7 +319,7 @@ function TaskCard({
                       <li key={n.seq}>
                         <span className="muted">{timeAgo(n.at)}</span> {n.progress && `[${n.progress.replace("_", " ")}] `}
                         {n.text}
-                        {n.report && <ReportView task={task} progress={n.report} />}
+                        {n.report && <ReportView task={reportTarget(task, n.report.revision)} progress={n.report} />}
                       </li>
                     ))}
                   </ul>
@@ -343,5 +333,30 @@ function TaskCard({
         Revision {task.revision} · updated {timeAgo(task.updatedAt)}
       </div>
     </article>
+  );
+}
+
+export function TaskEvidenceList({ task }: { task: BoardTask }) {
+  if (!task.evidence.length) return null;
+  return (
+    <details>
+      <summary>Completion evidence ({task.evidence.length})</summary>
+      <ul>
+        {task.evidence.map((e) => {
+          const by = task.reportedEvidence.find((r) => r.label === e.label && r.ref === e.ref);
+          return (
+            <li key={e.label + e.ref}>
+              {e.label}: <code>{e.ref}</code>
+              {by && (
+                <span className="muted">
+                  {" "}
+                  · reported by <code>{by.reportedBy}</code>, you confirmed {timeAgo(by.confirmedAt)}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
   );
 }

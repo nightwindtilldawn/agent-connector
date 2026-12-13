@@ -166,6 +166,8 @@ export interface WorkbenchReplies {
 export interface WorkbenchSessionSource {
   /** Snapshot any external visibility evidence once per query. */
   visibility?(): (id: string, file: string | null, used: boolean) => boolean;
+  /** Integrations observing a busy process directly can date it independently of transcript writes. */
+  runningObservedAt?(id: string, live: Map<string, ClaudeProcess>): number | undefined;
   state?(id: string, file: string | null, updatedAt: number, live: Map<string, ClaudeProcess>): LiveState | undefined;
   list?(limit: number, id?: string): SessionView[];
   conversation?(sessionId: string, limit: number): import("../agents/types.ts").ConversationItem[] | null;
