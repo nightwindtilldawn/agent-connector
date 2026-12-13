@@ -1687,3 +1687,162 @@ test("the workbench route: the owner offers, withdraws and decides a held offer 
     s.done();
   }
 });
+
+// ---- from the independent review of this milestone ----
+
+const refusal = (code: string) => (e: unknown) => e instanceof ClaimError && e.code === code;
+
+test("an owner's offer that is refused still leaves the old reservation ended, with its bound request closed once", async () => {
+  for (const cause of ["session-ineligible", "stale-revision"]) {
+    const s = setup();
+    try {
+      s.claims.setSettings(s.P, { mode: "ask" });
+      s.ws.create([task(s, "a")]);
+      const first = await s.claims.offer("a", 1, "claude:one");
+      const asked = claimed(await s.claims.claimTask(s.caller("one"), { task: "a", offer: first.offer }));
+      assert.equal(asked.offer, first.offer);
+      const card = () => ({ ...(s.db.prepare("SELECT state, reason FROM work_claim_requests WHERE id = ?").get(asked.request!) as object) });
+      assert.deepEqual(card(), { state: "pending", reason: null });
+      // The session the task is reserved for is gone. So is the one the owner now names, or the revision is stale:
+      // the new offer is refused either way.
+      s.listing.set("one", "gone");
+      if (cause === "session-ineligible") s.listing.set("two", "gone");
+      await assert.rejects(s.claims.offer("a", cause === "stale-revision" ? 7 : 1, "claude:two"), refusal(cause));
+      // The refusal undid only the new offer. The old reservation ended when what was due was settled, and stays ended.
+      assert.deepEqual([s.offer(first.offer).state, s.offer(first.offer).reason], ["ended", "ineligible"]);
+      assert.deepEqual(card(), { state: "stale", reason: "offer-ended" });
+      assert.equal(s.onBoard("a").reservedFor, null);
+      assert.equal(s.count("SELECT count(*) AS n FROM work_offers"), 1);
+      const ends = () => s.events(first.offer).filter((e) => e.startsWith("offer-end/"));
+      assert.deepEqual(ends(), ["offer-end/ended/ineligible/engine"]);
+      // The same refused call again finds nothing left to end.
+      await assert.rejects(s.claims.offer("a", cause === "stale-revision" ? 7 : 1, "claude:two"), refusal(cause));
+      assert.deepEqual(ends(), ["offer-end/ended/ineligible/engine"]);
+      assert.equal(s.count("SELECT count(*) AS n FROM work_events WHERE card = ? AND action = 'claim-request-close'", asked.request!), 1);
+    } finally {
+      s.done();
+    }
+  }
+});
+
+test("the owner's decision on a held offer that can't be made now still leaves an old reservation ended", async () => {
+  const s = setup();
+  try {
+    const d = await s.led();
+    s.ws.create([task(s, "a")]);
+    const held = made(await s.claims.assignTask(s.caller("lead"), { designation: d, task: "a", revision: 1, to: "claude:two" }));
+    assert.equal(held.state, "held");
+    const reserving = await s.claims.offer("a", 1, "claude:one");
+    // The reserved session is gone, and the leader's listing can't be read now: letting the held offer through must wait.
+    s.listing.set("one", "gone");
+    s.listing.set("lead", "unknown");
+    await assert.rejects(s.claims.decideOffer(held.offer, true), (e: unknown) => e instanceof ClaimError);
+    assert.deepEqual([s.offer(reserving.offer).state, s.offer(reserving.offer).reason], ["ended", "ineligible"]);
+    assert.equal(s.offer(held.offer).state, "held");
+    // Once it can be read, the held offer goes through and reserves the task.
+    s.listing.delete("lead");
+    assert.deepEqual(await s.claims.decideOffer(held.offer, true), { state: "pending" });
+    assert.equal(s.onBoard("a").reservedFor, "claude:two");
+  } finally {
+    s.done();
+  }
+});
+
+test("an offer's id is never reused, after its task is deleted too", async () => {
+  const s = setup();
+  try {
+    s.claims.setSettings(s.P, { mode: "allow" });
+    s.ws.create([task(s, "a")]);
+    const o = await s.claims.offer("a", 1, "claude:one");
+    const saved = s.offer(o.offer) as unknown as Record<string, string | number | null>;
+    s.db.prepare("DELETE FROM work_tasks WHERE id = 'a'").run();
+    assert.equal(s.count("SELECT count(*) AS n FROM work_offers"), 0);
+    assert.equal(s.count("SELECT count(*) AS n FROM work_offer_ids WHERE id = ?", o.offer), 1);
+    // The same task again, and the saved row put back under its old id: a call naming that id would decline the new offer.
+    s.ws.create([task(s, "a")]);
+    const columns = Object.keys(saved);
+    assert.throws(
+      () => s.db.prepare(`INSERT INTO work_offers(${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...columns.map((c) => saved[c])),
+      /An offer id is never reused/,
+    );
+    refusedAs(s.claims.release(s.caller("one"), { offer: o.offer }), "no-offer");
+    const again = await s.claims.offer("a", 1, "claude:one");
+    assert.notEqual(again.offer, o.offer);
+    assert.throws(() => s.db.prepare("DELETE FROM work_offer_ids WHERE id = ?").run(o.offer), /once used, is kept/);
+    assert.throws(() => s.db.prepare("UPDATE work_offer_ids SET id = 'other' WHERE id = ?").run(o.offer), /once used, is kept/);
+    assert.throws(() => s.db.prepare("INSERT INTO work_offer_ids(id) VALUES (?)").run(o.offer), /never reused/);
+  } finally {
+    s.done();
+  }
+});
+
+test("revoking the offered session ends its offer first: the request bound to the offer closes with it, on the offer's record, and its other request closes as revoked", async () => {
+  const s = setup();
+  try {
+    s.claims.setSettings(s.P, { mode: "ask" });
+    s.ws.create([task(s, "a"), task(s, "b")]);
+    const o = await s.claims.offer("a", 1, "claude:one");
+    const bound = claimed(await s.claims.claimTask(s.caller("one"), { task: "a", offer: o.offer })).request!;
+    const unbound = claimed(await s.claims.claimTask(s.caller("one"), { task: "b" })).request!;
+    s.tick(1000);
+    s.access.revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now());
+    const card = (id: string) => ({ ...(s.db.prepare("SELECT state, reason, decided_at FROM work_claim_requests WHERE id = ?").get(id) as object) });
+    assert.deepEqual([s.offer(o.offer).state, s.offer(o.offer).reason, s.offer(o.offer).ended_at], ["ended", "revoked", s.now()]);
+    assert.deepEqual(card(bound), { state: "stale", reason: "offer-ended", decided_at: s.now() });
+    assert.deepEqual(card(unbound), { state: "stale", reason: "access-revoked", decided_at: s.now() });
+    // The bound request's close is on the offer's record, as the owner's act, once.
+    assert.deepEqual(s.events(o.offer).slice(-2), ["claim-request-close/stale/offer-ended/owner", "offer-end/ended/revoked/owner"]);
+    const closes = (id: string) =>
+      (
+        s.db.prepare("SELECT reason, offer FROM work_events WHERE card = ? AND action = 'claim-request-close'").all(id) as Array<{
+          reason: string;
+          offer: string | null;
+        }>
+      ).map((e) => `${e.reason}/${e.offer ?? ""}`);
+    assert.deepEqual(closes(bound), [`offer-ended/${o.offer}`]);
+    assert.deepEqual(closes(unbound), ["access-revoked/"]);
+  } finally {
+    s.done();
+  }
+});
+
+test("storage keeps a project's setting while a task in it is offered, and one statement that turns it Off and returns offers to the owner ends them as project-off, once", async () => {
+  const s = setup();
+  try {
+    // No designation here: only the offer holds the setting.
+    s.claims.setSettings(s.Q, { mode: "ask" });
+    s.ws.create([task(s, "q", { project: s.Q })]);
+    s.listing.set("far", { workspace: s.folder("far", s.Q) });
+    const o = await s.claims.offer("q", 1, "claude:far");
+    assert.throws(() => s.db.prepare("DELETE FROM work_project_settings WHERE project = ?").run(s.Q), /kept while a task in it is offered/);
+    assert.equal(s.claims.settings(s.Q).mode, "ask");
+    assert.equal(s.offer(o.offer).state, "pending");
+    s.claims.withdrawOffer(o.offer);
+    s.db.prepare("DELETE FROM work_project_settings WHERE project = ?").run(s.Q);
+    assert.equal(s.claims.settings(s.Q).mode, "off");
+
+    const d = await s.led(["one"]);
+    s.ws.create([task(s, "a"), task(s, "b")]);
+    const mine = await s.claims.offer("a", 1, "claude:two");
+    const theirs = made(await s.claims.assignTask(s.caller("lead"), { designation: d, task: "b", revision: 1, to: "claude:one" }));
+    assert.equal(theirs.state, "pending");
+    s.tick(1000);
+    s.db.prepare("UPDATE work_project_settings SET mode = 'off', offers = 'owner', updated_at = ? WHERE project = ?").run(s.now(), s.P);
+    for (const id of [mine.offer, theirs.offer]) {
+      assert.deepEqual([s.offer(id).state, s.offer(id).reason], ["ended", "project-off"], id);
+      assert.deepEqual(
+        s.events(id).filter((e) => e.startsWith("offer-end/")),
+        ["offer-end/ended/project-off/owner"],
+      );
+    }
+    // Returning offers to the owner while the project stays on still ends a designated session's offers for that reason.
+    s.claims.setSettings(s.Q, { mode: "allow", offers: "designated" });
+    const dq = await s.led(["far"], s.Q, "qlead");
+    s.ws.create([task(s, "q2", { project: s.Q })]);
+    const leaders = made(await s.claims.assignTask(s.caller("qlead", { project: s.Q }), { designation: dq, task: "q2", revision: 1, to: "claude:far" }));
+    s.db.prepare("UPDATE work_project_settings SET offers = 'owner', updated_at = ? WHERE project = ?").run(s.now(), s.Q);
+    assert.deepEqual([s.offer(leaders.offer).state, s.offer(leaders.offer).reason], ["ended", "owner-only"]);
+  } finally {
+    s.done();
+  }
+});

@@ -1284,12 +1284,33 @@ export class WorkClaims {
   async offer(task: unknown, revision: unknown, session: unknown): Promise<{ state: OfferState; offer: string }> {
     const now = await this.offers.eligibilityOf(session);
     const reading = await this.offers.readReservation(task, null);
+    return this.ownerOffer(reading, (at) => this.offers.make(task, revision, session, at, now));
+  }
+
+  /**
+   * An owner's decision about an offer that first settles what is due, a reservation whose session can no longer
+   * claim among it (the specification, "Loss of eligibility", step 3). That settlement stays when the decision
+   * itself is then refused: the refusal undoes only the decision's own writes, and is thrown once the rest is
+   * committed. Any other error undoes everything.
+   */
+  private ownerOffer<T>(reading: ReservationReading | null, decide: (at: number) => T): T {
     const at = this.clock();
-    return this.tx(() => {
+    const done = this.tx((): { value: T } | { refused: ClaimError } => {
       this.settleDue(at);
       this.offers.settle(reading, at);
-      return this.offers.make(task, revision, session, at, now);
+      this.db.exec("SAVEPOINT owner_offer");
+      try {
+        const value = decide(at);
+        this.db.exec("RELEASE owner_offer");
+        return { value };
+      } catch (error) {
+        this.db.exec("ROLLBACK TO owner_offer; RELEASE owner_offer");
+        if (error instanceof ClaimError) return { refused: error };
+        throw error;
+      }
     });
+    if ("refused" in done) throw done.refused;
+    return done.value;
   }
 
   /**
@@ -1303,12 +1324,7 @@ export class WorkClaims {
     const held = approve && first.state === "held";
     const seen = held ? await this.offers.readForRelease(first) : undefined;
     const reading = held ? await this.offers.readReservation(first.task, null) : null;
-    const at = this.clock();
-    return this.tx(() => {
-      this.settleDue(at);
-      this.offers.settle(reading, at);
-      return this.offers.decideHeld(first.id, approve, at, seen);
-    });
+    return this.ownerOffer(reading, (at) => this.offers.decideHeld(first.id, approve, at, seen));
   }
 
   /** The owner withdraws any open offer, held or pending. */
