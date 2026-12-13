@@ -1,6 +1,6 @@
 # Shared Working State, increment 3: specifications for M4 and M5
 
-**Status: specifications, 12 December 2026. Neither milestone is built.** They turn sections 4, 5 and 7 of [the approved design](working-state-teams.md) into rules precise enough to implement and test. Where this document and the design differ, the design wins and this document is wrong.
+**Status: specifications, 12 December 2026. M4 is built on `claude/ws-m4-offers` and waits for independent review, runtime acceptance and the owner's merge approval; [what building it changed](#corrections-made-while-building-m4) is recorded below. M5 is not built.** They turn sections 4, 5 and 7 of [the approved design](working-state-teams.md) into rules precise enough to implement and test. Where this document and the design differ, the design wins and this document is wrong.
 
 - **M4** delivers offers, reservations, `assign_task` and structured blockers. It needs M1 (designations).
 - **M5** delivers reviews, `review_task` and the `owner-after-review` policy. It needs M1 and M3 (reports).
@@ -22,8 +22,8 @@
 | M1 | `claude/ws-m1-designations` | 20 | `src/working-roles.ts` | `working-claims.ts` (designations, `view`, `board`, `setSettings`), `api-types.ts`, `server.ts`, `Board.tsx` |
 | M2 | `claude/ws-m2-guidelines` | 21 | `src/working-guidelines.ts`, its tool file | `working-claims-tools.ts` (`list_tasks`), the integrations' `tools` lists, `main.ts`, `server.ts`, `api-types.ts`, `Board.tsx` |
 | M3 | `claude/ws-m3-reports` | 22 | `src/working-reports.ts` | `working-claims.ts` (`report`), `working-claims-tools.ts` (`report_progress`), `api-types.ts`, `Board.tsx` |
-| M4 | to come | next free | offers module | `working-claims.ts` (claim creation, `ownerEdited`, `setSettings`), tools, integrations' `tools` lists |
-| M5 | to come | next free | reviews module | `working-claims.ts` (`decideProposal`), tools, integrations' `tools` lists |
+| M4 | `claude/ws-m4-offers` | 24 | `src/working-offers.ts`, `src/messaging/contact.ts`, `src/working-errors.ts`, `web/src/BoardOffers.tsx` | `working-claims.ts` (claim creation, `report`, `release`, `setSettings`, `view`, `board`), `working-claims-tools.ts`, the integrations' `tools` lists, `agent-api.ts` (the refusal hook), `main.ts`, `server.ts`, `api-types.ts`, `Board.tsx` |
+| M5 | `claude/ws-m5-reviews`, on M4 | 25 | reviews module | `working-claims.ts` (`decideProposal`), tools, integrations' `tools` lists |
 
 - **Migration numbers are provisional.** `migrate()` skips any version at or below the database's, so a migration merged later must carry a higher number than every one already merged. Each branch renumbers when it is integrated. The billing branch, not yet merged, also uses 20: whichever merges second renumbers.
 - **M1 to M3 are built side by side and integrated as a stack** (M1, then M2 on it, then M3), so each pull request is reviewed at the tree it would merge as.
@@ -43,7 +43,7 @@
   - when a designation ends, the open offers made under it end in that statement (a trigger on the designation);
   - when a `pending` offer ends in any state but `accepted`, every pending card bound to it closes as stale with the reason `offer-ended` in that statement.
 - **Links.** `work_claim_requests.offer` (the offer a card is bound to), `work_claims.offer` (the offer a claim accepted), `work_events.offer`.
-- **Settings.** `work_project_settings` gains `offers`, `owner` (the default) or `leader`. The limits gain `offerExpiresAfterMs` (24 hours), `pendingOffersPerLeader` (10) and `heldOffersPerLeader` (3, the owner's decision recorded at the end). Held offers are also bounded by the write rate, by one open offer per leader, task and session, and by their expiry.
+- **Settings.** `work_project_settings` gains `offers`, `owner` (the default) or `designated`. The limits gain `offerExpiresAfterMs` (24 hours), `pendingOffersPerLeader` (10) and `heldOffersPerLeader` (3, the owner's decision recorded at the end). Held offers are also bounded by the write rate, by one open offer per leader, task and session, and by their expiry.
 - **Policy history.** `work_policy_decisions` gains `changes`: every setting the decision changed, with its old and new value. `old_mode` and `new_mode` stay. M5 needs this column too: whichever of M4 and M5 is integrated first adds it.
 
 ### The reservation
@@ -74,7 +74,7 @@ The design: a reservation holds only while the offered session could still claim
 
 1. the checks every agent write makes (identity, request id, rate);
 2. `checkDesignation(caller, project, designation, "offer")`;
-3. the project's `offers` setting is `leader`, else refused as `owner-only`;
+3. the project's `offers` setting is `designated`, else refused as `owner-only`;
 4. the task is in the caller's view (else `not-in-view`) and at `revision` (else `stale-revision`). A call naming an earlier revision is refused here, whatever offers exist;
 5. **an open offer of this task to this session under this designation already exists:** the call returns that offer, marked as existing, and stops here. An open offer always names the task's current revision, since any owner edit ends it, so this returns only an offer made against the revision the call names. It comes before the next check, so a repeated call isn't refused as `reserved` by its own earlier offer;
 6. the task is Ready, with no pending offer (else `reserved`);
@@ -123,7 +123,7 @@ Each in the transaction of its cause: any owner edit of the task (`task-edited`)
 
 ### What agents see
 
-- `list_tasks`, per task: a **pending** offer made to the caller (`{ id, from: "owner" | "leader", expiresAt }`); `reservedForAnotherSession: true` when it is reserved for someone else; nothing otherwise. A held offer shows nothing to the session it names.
+- `list_tasks`, per task: a **pending** offer made to the caller (`{ id, from: "owner" | "designated", expiresAt }`); `reservedForAnotherSession: true` when it is reserved for someone else; nothing otherwise. A held offer shows nothing to the session it names.
 - For a caller with a usable `offer` designation: its own open offers, held or pending, with the session it named.
 - A leader finds sessions through `list_sessions`, as for messages. `list_tasks` lists no sessions.
 
@@ -258,6 +258,20 @@ Three small ones, found while specifying and by the last design review. None cha
 | §7, what a routing-level verdict means | Said later qualification lets verdicts count | Says it applies to verdicts given after the qualification. Earlier ones keep their recorded trust |
 | Milestones, M5's dependencies | "M1 and M3; M4 too if D5 is answered no" | "M1 and M3". D5 was answered yes |
 | §4, limits, and the defaults | A leader has at most ten pending offers | And at most three held offers: the owner's decision of 12 December, after this specification asked |
+
+## Corrections made while building M4
+
+None changes a decision. Each is where the code differs from a literal reading of the text above, and why.
+
+| Where | The text said | Built as |
+|---|---|---|
+| The `offers` setting, an offer's maker, and `from` in `list_tasks` | The value `leader` | The value `designated`. M1's rule, kept by a test, is that no source file but the role registry names a role: the engine decides from the actions a designation grants. The setting means "the owner, and a session whose designation grants `offer`", whatever that role is called. The limits keep their names (`pendingOffersPerLeader`, `heldOffersPerLeader`) |
+| A task edit ending its offers | "In the transaction of its cause" | Done by a storage trigger on the task's revision alone, so no code path that edits a task can skip it. The event is the owner's |
+| Declining an offer with `release_task` | Says nothing of a reason | Takes none: `reason` beside `offer` is refused as `invalid`. A reason is a claim's, and an offered session's free text has no reader here |
+| A claim request while the task is reserved for another session | The reservation is checked where a claim row is created | So under Ask such a request can still be made and wait: approving it while the reservation stands closes it as stale with the reason `reserved`, and after the offer ends it can be approved as any other |
+| Contact | "The same checks, read from the same records, not a copy" | `src/messaging/contact.ts` runs messaging's own guard objects (`identified-sender`, `enabled`, `not-self`, `recipient-visible`, `project-authorization`, `pair-approval`) with no message, and reads the session hierarchy through the same registry. Messaging's files are unchanged. It reads whether a pair is approved and never approves one |
+| The tools lists | "The integrations' `tools` lists" | `assign_task` is declared for all four integrations that have the other task tools, Grok's two among them. Declaring it grants nothing: the call still needs a live designation that grants `offer`, a corroborated identity on that call, and the project's setting |
+| The ledger opened for a test | — | `openDb` takes an optional list of migrations, so a test can make a ledger as an earlier version left it. The billing upgrade test now builds a real version 22 ledger this way instead of lowering the version number of a current one, which no longer works once a migration follows billing's |
 
 ## Decided after the first review: a limit on held offers
 

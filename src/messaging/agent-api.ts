@@ -315,6 +315,8 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         return true;
       }
       if (!meetsTrust(grant.principal.trust, tool.requiredTrust)) {
+        // Recorded and charged like any other refusal of an identified caller, by a tool that keeps its own record.
+        tool.refused?.({ principal: grant.principal, integration: grant.integration, idempotencyKey, args }, "identity");
         json(res, 403, { error: `${tool.name} needs ${tool.requiredTrust} identity; this session has ${grant.principal.trust}.` });
         return true;
       }

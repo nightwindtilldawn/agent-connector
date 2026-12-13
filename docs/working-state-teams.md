@@ -107,7 +107,7 @@ Today `assignee` is the owner's description and gives no one anything. That stay
   - whenever the reservation would refuse someone else (another session's claim, the approval of another session's card, a new offer for the task), and at each housekeeping pass, the engine reads the offered session's eligibility now;
   - if the session is not eligible, the offer ends as `ended` with the reason `ineligible`, and the decision goes on as if the task had not been reserved;
   - if eligibility can't be read now, the offer stands. It still ends at its fixed expiry, so a reservation never outlasts 24 hours by default.
-- **Who may offer** is a project setting: `owner` (the default) or `leader`. Under Off, no offer can be made.
+- **Who may offer** is a project setting: `owner` (the default) or `designated`, meaning also a session whose designation grants `offer` (the leader). Under Off, no offer can be made. (The value was `leader` when this was approved; [why it is stored as `designated`](working-state-teams-specs.md#corrections-made-while-building-m4).)
 - **Whom a leader may offer to: messaging's own rules.** (Decided, D9.) An offer is a signal one session sends another, so a leader's offer passes the checks a message between the two would pass now. They are the same checks, read from the same records, not a copy:
   - the offered session is listed by its integration and not revoked;
   - both sessions are placed in the task's project;

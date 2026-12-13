@@ -39,8 +39,11 @@ export interface AgentTool {
   /** The least trust a caller needs (§7.1). */
   requiredTrust: TrustLevel;
   run(call: ToolCall): Promise<unknown>;
-  /** Told when an identified caller was refused before `run` because its access or eligibility no longer holds. */
-  refused?(call: Pick<ToolCall, "principal" | "integration" | "idempotencyKey" | "args">): void;
+  /**
+   * Told when an identified caller was refused before `run`: because its access or eligibility no longer holds, or,
+   * with `why` "identity", because its identity doesn't meet `requiredTrust`.
+   */
+  refused?(call: Pick<ToolCall, "principal" | "integration" | "idempotencyKey" | "args">, why?: "access" | "identity"): void;
 }
 
 export class AgentTools {

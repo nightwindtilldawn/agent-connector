@@ -1040,10 +1040,10 @@ test("list_tasks carries the current guidelines version of the caller's project,
     const claims = new WorkClaims(db, new WorkingState(db), { access, projectOf, clock: () => 1_000_000 });
     const guidelines = new WorkGuidelines(db, { access, projectOf, clock: () => 1_000_000 });
     const tools = workingStateTools(claims, guidelines);
-    // The guidelines tool is registered on its own: the task tools are the same four as before.
+    // The guidelines tool is registered on its own: the task tools are the claims' own, with no guidelines tool among them.
     assert.deepEqual(
       tools.map((t) => t.name),
-      ["list_tasks", "claim_task", "report_progress", "release_task"],
+      ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task"],
     );
     const list = tools[0];
     const get = guidelinesTool(guidelines);

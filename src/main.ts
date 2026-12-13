@@ -42,6 +42,7 @@ import { Projects } from "./messaging/projects.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
+import { Contact } from "./messaging/contact.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
@@ -158,6 +159,12 @@ const workClaims = new WorkClaims(db, workingState, {
     }
     return listed;
   },
+  // For a leader's offer: messaging's own contact rules, read from messaging's records. Nothing is sent or approved.
+  contact: new Contact({
+    integrations,
+    records: { projects, access, exchanges: messenger.exchanges, journal: messenger.journal },
+    policy: () => policy.get(),
+  }),
   onChange: () => engine.emit("change"),
 });
 // Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:
@@ -174,6 +181,8 @@ setInterval(() => {
   bindLimiter.sweep();
   workClaims.sweep();
   workGuidelines.sweep();
+  // A reservation holds only while its session could still claim: each pass reads that from the integrations.
+  workClaims.sweepOffers().catch((error) => console.error(`[working-state] offers housekeeping failed: ${(error as Error).message}`));
 }, GRANT_SWEEP_MS).unref();
 let agentKey = ensureAgentKey(config.dataDir);
 const messaging = {

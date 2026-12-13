@@ -845,7 +845,6 @@ test("a ledger from before reports, with notes and proposals, upgrades: they rea
     const ws = new WorkingState(db);
     const placement = new Map([["ws-one", P]]);
     let now = 1_000_000;
-    const claims = new WorkClaims(db, ws, { access: new AgentAccess(db), projectOf: (w) => (w ? (placement.get(w) ?? null) : null), clock: () => now });
     const principal: AgentSessionPrincipal = {
       kind: "agent-session",
       agent: "claude",
@@ -857,10 +856,17 @@ test("a ledger from before reports, with notes and proposals, upgrades: they rea
     let requests = 0;
     const caller = (): AgentCaller => ({ principal, integration: "claude", request: `m${++requests}` });
     ws.create([task("a", { acceptance: ACCEPTANCE }), task("b")]);
-    claims.setSettings(P, { mode: "allow" });
-    const a = (claims.claim(caller(), "a") as unknown as { claim: string }).claim;
-    const b = (claims.claim(caller(), "b") as unknown as { claim: string }).claim;
-    // Notes and proposals as the code before reports wrote them: these are its statements, with no report column to name.
+    // The project's setting and two claims, then notes and proposals, as the code before reports wrote them: these
+    // are its statements, with no report column to name. Today's engine reads tables a ledger that old doesn't have
+    // yet, so it starts only once the ledger is upgraded, as it does on a real one.
+    db.prepare("INSERT INTO work_project_settings(project, mode, acceptance, limits, updated_at) VALUES (?, 'allow', 'owner', '{}', ?)").run(P, now);
+    const claim = db.prepare(
+      `INSERT INTO work_claims(id, task, project, session, integration, principal, trust, basis, card, state, progress, acquired_at, renewed_at)
+       VALUES (?, ?, ?, 'claude:one', 'claude', ?, 'corroborated', 'allow-corroborated', NULL, 'active', 'in_progress', ?, ?)`,
+    );
+    const [a, b] = ["old-claim-a", "old-claim-b"];
+    claim.run(a, "a", P, JSON.stringify(principal), now, now);
+    claim.run(b, "b", P, JSON.stringify(principal), now, now);
     const note = db.prepare("INSERT INTO work_claim_notes(claim, seq, at, text, progress, blocker) VALUES (?, ?, ?, ?, ?, ?)");
     note.run(a, 1, now, "Started.", null, null);
     note.run(a, 2, now, null, "blocked", "Needs a decision.");
@@ -881,6 +887,7 @@ test("a ledger from before reports, with notes and proposals, upgrades: they rea
     // Every existing row is still there, with no report.
     assert.equal(Number((db.prepare("SELECT count(*) AS n FROM work_claim_notes WHERE report IS NULL").get() as { n: number }).n), 3);
     assert.equal(Number((db.prepare("SELECT count(*) AS n FROM work_proposals WHERE report IS NULL").get() as { n: number }).n), 2);
+    const claims = new WorkClaims(db, ws, { access: new AgentAccess(db), projectOf: (w) => (w ? (placement.get(w) ?? null) : null), clock: () => now });
     const board = claims.board();
     const onA = board.tasks.find((t) => t.id === "a")!;
     assert.deepEqual(

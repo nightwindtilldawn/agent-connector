@@ -13,6 +13,31 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Task offers, reservations and structured blockers** (Shared Working State, increment 3, milestone 4 of
+  [the approved design](docs/working-state-teams.md), built to [its specification](docs/working-state-teams-specs.md)).
+  An offer reserves a Ready task for one session for a fixed time, 24 hours by default: only that session can claim
+  it. Nothing is sent to the session and no turn is started; it sees the offer when it next calls `list_tasks`.
+  - The owner offers a task from its card on the planning board, and withdraws any open offer there.
+  - A project's new setting says who else may offer: only the owner (the default), or also a session whose role
+    grants offering. Such a session offers with the new `assign_task` tool, which needs a corroborated identity on
+    every call, and withdraws its own offers with it.
+  - A designated session can offer only to a session it could message now: messaging's own rules decide, read from
+    the same records. Every session it can't reach gets one identical refusal. Where first-contact approval is on and
+    the owner hasn't approved the pair, the offer is held for the owner, reserves nothing, and is invisible to the
+    session it names until the owner lets it through. Letting an offer through approves no messages.
+  - Offering approves nothing. The offered session accepts with `claim_task` and declines with `release_task`, and
+    its claim still follows the project's Ask or Allow setting: under Ask it waits for the owner as any claim does.
+  - Limits under one designation: ten pending offers and three held ones, both settings.
+  - An offer ends when it is accepted, declined, withdrawn or expires; when the task is edited or claimed; when the
+    project is turned Off; when offers return to the owner alone; when the designation it was made under ends; and
+    when the offered session's access is revoked or it is no longer working in the project. A claim request bound to
+    an offer closes with it. Storage enforces these, so no code path can skip them.
+  - With `report_progress`, an agent that reports itself blocked may name the task it waits on (`blockedOn`). The
+    board shows the link on both cards. It is the agent's report: it changes no dependency, readiness or status.
+  - Every policy decision now records each setting it changed, with its old and new value.
+  - A call refused before its tool runs because the caller's identity isn't established well enough is now recorded,
+    charged against the caller's write rate and replayed for its request id, like every other refused write.
+  - Ledger migration 24. Awaiting independent review, runtime acceptance and the owner's merge approval.
 - **Structured progress and completion reports** (Shared Working State, increment 3, milestone 3 of
   [the approved design](docs/working-state-teams.md); independently reviewed, and [accepted at run time](experiments/teams-acceptance/README.md) on 12 December). With `report_progress`, an agent may attach a structured report
   (`report/1`) to a note or to a completion proposal, and the planning board shows it on the task's card, marked

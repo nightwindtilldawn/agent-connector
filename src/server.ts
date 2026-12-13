@@ -44,7 +44,7 @@ import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
-import { ClaimError, WorkClaims } from "./working-claims.ts";
+import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
 import type { ClaudeReadPilot } from "./knowledge/claude-read-pilot.ts";
@@ -512,7 +512,7 @@ export function startServer({
           if (path === "/api/v1/working-state/board" && method === "GET") return json(res, 200, workClaims ? workClaims.board() : workingState.board());
           // The owner's decisions on agents' claim requests, claims and completion proposals, each project's setting, and
           // the sessions designated in a project.
-          if (workClaims && method === "POST" && /^\/api\/v1\/working-state\/(requests|claims|proposals|projects|designations)$/.test(path)) {
+          if (workClaims && method === "POST" && /^\/api\/v1\/working-state\/(requests|claims|proposals|projects|designations|offers)$/.test(path)) {
             try {
               const body = await readBody(req);
               let result: unknown;
@@ -530,9 +530,16 @@ export function startServer({
                 if (body?.action === "designate") result = await workClaims.designate(body.project, body.session, body.role);
                 else if (body?.action === "remove") result = workClaims.removeDesignation(body.designation);
                 else return json(res, 400, { error: "Unsupported designation action." });
+              } else if (path.endsWith("/offers")) {
+                // The owner's own offer of a Ready task, at the revision the board showed; the owner's word on a held
+                // offer a leader made; or the withdrawal of any open offer. An offer authorizes nothing.
+                if (body?.action === "offer") result = await workClaims.offer(body.task, body.revision, body.session);
+                else if (body?.action === "approve" || body?.action === "decline") result = await workClaims.decideOffer(body.offer, body.action === "approve");
+                else if (body?.action === "withdraw") result = workClaims.withdrawOffer(body.offer);
+                else return json(res, 400, { error: "Unsupported offer action." });
               } else {
                 // The exact project id the owner chose on the board: never resolved again, which could pick another project.
-                result = workClaims.setSettings(body?.project, { mode: body?.mode, acceptance: body?.acceptance, limits: body?.limits });
+                result = workClaims.setSettings(body?.project, { mode: body?.mode, acceptance: body?.acceptance, offers: body?.offers, limits: body?.limits });
               }
               notify();
               return json(res, 200, { ok: true, result });

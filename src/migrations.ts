@@ -78,7 +78,7 @@ const WORK_ACCESS_REVOKED = WORK_REVOCATION.trigger(WORK_REVOCATION.claims);
  * which is a new id. A revocation ends them in the one working-state revocation trigger, after everything migration
  * 18 has it do: what was due, then the claims and requests the revocation ends, then the designations.
  */
-const WORK_DESIGNATIONS_ENDED_BY = (() => {
+const WORK_DESIGNATION_ENDINGS = (() => {
   /** Ends the live designations `which` selects, at `at`, for `reason`. Each takes the prefix of a designation's columns. */
   const end = (which: (d: string) => string, at: (d: string) => string, reason: string) => `
           INSERT INTO work_events(at, action, outcome, reason, actor, designation)
@@ -99,14 +99,124 @@ const WORK_DESIGNATIONS_ENDED_BY = (() => {
     (d) => `max(NEW.updated_at, ${d}created_at)`,
     "project-off",
   );
-  return `
+  const whenRevoked = end(revoked, () => "NEW.revoked_at", "revoked");
+  /** Migration 20's statements. This text is what ledgers at versions 20 to 23 hold: it must not change. */
+  const sql = `
         DROP TRIGGER work_access_revoked;
-        ${WORK_REVOCATION.trigger(WORK_REVOCATION.claims + end(revoked, () => "NEW.revoked_at", "revoked"))}
+        ${WORK_REVOCATION.trigger(WORK_REVOCATION.claims + whenRevoked)}
         -- The owner's own path (WorkClaims.setSettings) ends them first, linked to its policy decision; these are for
         -- every other way a project's setting can come to say Off.
         CREATE TRIGGER work_designations_project_off AFTER UPDATE ON work_project_settings WHEN NEW.mode = 'off' BEGIN${off}
         END;
         CREATE TRIGGER work_designations_project_set_off AFTER INSERT ON work_project_settings WHEN NEW.mode = 'off' BEGIN${off}
+        END;`;
+  return { sql, whenRevoked, off };
+})();
+const WORK_DESIGNATIONS_ENDED_BY = WORK_DESIGNATION_ENDINGS.sql;
+
+/**
+ * Migration 24's statements that end offers in storage (docs/working-state-teams-specs.md, M4 "Storage"), inside the
+ * statement of their cause, however that statement is made. Each end writes the work_events row and audit_log entry
+ * the engine would. A pending offer may have a claim request bound to it: that request closes as stale first, by the
+ * same actor, so no request outlives the offer it named. Nothing here revives an offer: a new offer is a new id.
+ *
+ * The triggers that already act on a revocation and on a project's setting becoming Off are replaced by ones that do
+ * what they did and end offers too, each in one trigger, because SQLite promises no order between two triggers on one
+ * event and these records are ordered: a revocation settles what was due, then ends claims and requests, then the
+ * offers made to its subject, then its designations, whose own trigger ends the offers made under them; a project
+ * going Off ends its offers, then its designations.
+ */
+const WORK_OFFER_ENDINGS = (() => {
+  const OWNER = `'{"kind":"owner"}'`;
+  const USER = `'{"kind":"user"}'`;
+  const ENGINE = `'{"kind":"engine","component":"working-claims"}'`;
+  const SYSTEM = `'{"kind":"system","component":"working-claims"}'`;
+  const who = { owner: [OWNER, USER], engine: [ENGINE, SYSTEM] } as const;
+  /**
+   * Ends the open offers `which` selects, at `at`, as `state` for `reason`. `which` and `at` take the prefix of an
+   * offer's columns. `decision` is the policy decision to link, as SQL.
+   */
+  const end = (
+    which: (o: string) => string,
+    at: (o: string) => string,
+    state: "ended" | "expired",
+    reason: string,
+    by: keyof typeof who,
+    decision = "NULL",
+  ) => {
+    const [actor, auditActor] = who[by];
+    const bound = `FROM work_claim_requests r JOIN work_offers o ON o.id = r.offer WHERE r.state = 'pending' AND o.state = 'pending' AND ${which("o.")}`;
+    const open = `FROM work_offers o WHERE o.state IN ('held', 'pending') AND ${which("o.")}`;
+    return `
+          INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, card, offer, decision)
+            SELECT ${at("o.")}, 'claim-request-close', 'stale', 'offer-ended', ${actor}, r.task, r.revision, r.id, o.id, ${decision} ${bound};
+          INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+            SELECT ${at("o.")}, ${auditActor}, 'work-claim-request-close', r.task, 'stale', 'offer-ended' ${bound};
+          UPDATE work_claim_requests SET state = 'stale', reason = 'offer-ended',
+              decided_at = (SELECT ${at("o.")} FROM work_offers o WHERE o.id = work_claim_requests.offer)
+            WHERE state = 'pending' AND offer IN (SELECT o.id FROM work_offers o WHERE o.state = 'pending' AND ${which("o.")});
+          INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, offer, designation, decision)
+            SELECT ${at("o.")}, 'offer-end', '${state}', '${reason}', ${actor}, o.task, o.revision, o.id, o.designation, ${decision} ${open};
+          INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+            SELECT ${at("o.")}, ${auditActor}, 'work-offer-end', o.task, '${state}', '${reason}' ${open};
+          UPDATE work_offers SET state = '${state}', reason = '${reason}', ended_at = ${at("")}, decision = ${decision}
+            WHERE state IN ('held', 'pending') AND ${which("")};`;
+  };
+  // An offer matches a revocation by the session it was made to, as a claim does; `madeBy`, by the leader who made it.
+  const subject = (session: string, integration: string) =>
+    `NEW.subject IN ('session:' || ${session}, 'integration:' || ${integration}, 'integration:' || substr(${session}, 1, instr(${session}, ':') - 1))`;
+  const to = (o: string) => subject(`${o}session`, `${o}integration`);
+  const madeBy = (o: string) => subject(`${o}maker_session`, `${o}maker_integration`);
+  const revokedAt = () => "NEW.revoked_at";
+  /** Already due when the revocation is recorded: the engine's act, before anything the revocation ends. */
+  const due = end(
+    (o) =>
+      `(${to(o)} OR coalesce(${madeBy(o)}, 0)) AND ((${o}state = 'pending' AND ${o}expires_at <= NEW.revoked_at) OR (${o}state = 'held' AND ${o}held_until <= NEW.revoked_at))`,
+    revokedAt,
+    "expired",
+    "expired",
+    "engine",
+  );
+  // The setting's own time, or the offer's if that is later: an end is never before its beginning.
+  const settingAt = (o: string) => `max(NEW.updated_at, ${o}created_at)`;
+  const off = end((o) => `${o}project = NEW.project`, settingAt, "ended", "project-off", "owner");
+  return `
+        DROP TRIGGER work_access_revoked;
+        ${WORK_REVOCATION.trigger(WORK_REVOCATION.claims + due + end(to, revokedAt, "ended", "revoked", "owner") + WORK_DESIGNATION_ENDINGS.whenRevoked)}
+        -- A designation's end is always the owner's act (removed, replaced, revoked, or the project turned Off). The
+        -- engine's own path ends its offers first, with the same records; this is for every other way one can end.
+        CREATE TRIGGER work_offers_designation_ended AFTER UPDATE OF state ON work_designations WHEN OLD.state = 'live' AND NEW.state = 'ended' BEGIN${end(
+          (o) => `${o}designation = NEW.id`,
+          (o) => `max(NEW.ended_at, ${o}created_at)`,
+          "ended",
+          "designation-ended",
+          "owner",
+          "NEW.decision",
+        )}
+        END;
+        DROP TRIGGER work_designations_project_off;
+        DROP TRIGGER work_designations_project_set_off;
+        CREATE TRIGGER work_designations_project_off AFTER UPDATE ON work_project_settings WHEN NEW.mode = 'off' BEGIN${off}${WORK_DESIGNATION_ENDINGS.off}
+        END;
+        CREATE TRIGGER work_designations_project_set_off AFTER INSERT ON work_project_settings WHEN NEW.mode = 'off' BEGIN${off}${WORK_DESIGNATION_ENDINGS.off}
+        END;
+        -- Who may offer changed to the owner alone: the offers a leader made end.
+        CREATE TRIGGER work_offers_owner_only AFTER UPDATE OF offers ON work_project_settings WHEN NEW.offers = 'owner' AND OLD.offers IS NOT 'owner' BEGIN${end(
+          (o) => `${o}project = NEW.project AND ${o}maker = 'designated'`,
+          settingAt,
+          "ended",
+          "owner-only",
+          "owner",
+        )}
+        END;
+        -- An offer is valid for one revision of its task: every owner edit ends the task's open offers.
+        CREATE TRIGGER work_offers_task_edited AFTER UPDATE ON work_tasks WHEN NEW.revision IS NOT OLD.revision BEGIN${end(
+          (o) => `${o}task = NEW.id`,
+          (o) => `max(NEW.updated_at, ${o}created_at)`,
+          "ended",
+          "task-edited",
+          "owner",
+        )}
         END;`;
 })();
 
@@ -905,6 +1015,156 @@ export const MIGRATIONS: Migration[] = [
           charged INTEGER CHECK(charged>=0)
         ) STRICT;
         CREATE INDEX billing_totals ON billing_tasks(provider,month,charged);
+      `);
+    },
+  },
+  {
+    version: 24,
+    description:
+      "Shared Working State, increment 3: offers of a task to a session, the reservation they make, and a blocker's task (src/working-offers.ts, src/working-claims.ts)",
+    up(db) {
+      // One row per offer (docs/working-state-teams.md §4, docs/working-state-teams-specs.md M4). `session` and
+      // `integration` are the session it was made to, and what a revocation is matched on. `maker` is the owner, or
+      // `designated` for a session the owner designated to offer (a leader); a leader's offer keeps the leader's session, its integration, the identity its call was made with
+      // (`maker_principal`) and the designation it acted under. An offer is made `pending`, or `held` when the owner
+      // is asked first: `held_until` is when an unanswered held offer expires. `pending_at` and `expires_at` are set
+      // once, when it becomes pending, and its expiry runs from then. `claim` is the claim that accepted it.
+      //
+      // Storage enforces what no code path may skip. An offer is open when it is made: for an open task of its
+      // project at the task's current revision, with no active claim, in a project that isn't Off, to a session whose
+      // access isn't revoked; and a leader's, under a live designation of its own in that project that grants offers,
+      // where the project lets a leader offer. Its id is never reused, who it is from and to never changes, a final
+      // state never changes, and it is kept as long as its task. A task has at most one pending offer, and a leader
+      // at most one open offer of a task to a session. A held offer becomes pending or ends; a pending one only ends;
+      // it becomes pending only while its designation is live and the project lets a leader offer. It is accepted
+      // only by a claim that named it, of its task, for its session. A claim is created on a task with a pending
+      // offer only for that offer's session. A request or a claim names only a pending offer made to its own session
+      // for its own task, and never changes which. When a pending offer ends in any state but accepted, the pending
+      // requests bound to it close as stale in that statement. A revocation, a designation's end, a project's
+      // setting and an owner edit end the offers they cover in their own statement (WORK_OFFER_ENDINGS).
+      // Comparisons that guard are NULL-safe, and the table has no rowid to replace a row by.
+      db.exec(`
+        CREATE TABLE work_offers (
+          id TEXT PRIMARY KEY, task TEXT NOT NULL, project TEXT NOT NULL, revision INTEGER NOT NULL,
+          session TEXT NOT NULL, integration TEXT NOT NULL,
+          maker TEXT NOT NULL CHECK (maker IN ('owner', 'designated')),
+          maker_session TEXT, maker_integration TEXT, maker_principal TEXT, designation TEXT,
+          state TEXT NOT NULL CHECK (state IN ('held', 'pending', 'accepted', 'declined', 'withdrawn', 'expired', 'ended')),
+          reason TEXT, claim TEXT,
+          decision TEXT, -- the policy decision that ended it, if one did
+          created_at INTEGER NOT NULL, held_until INTEGER, pending_at INTEGER, expires_at INTEGER, ended_at INTEGER,
+          CHECK ((maker = 'designated') = (designation IS NOT NULL)),
+          CHECK ((maker = 'designated') = (maker_session IS NOT NULL)),
+          CHECK ((maker = 'designated') = (maker_integration IS NOT NULL)),
+          CHECK ((maker = 'designated') = (maker_principal IS NOT NULL)),
+          CHECK (held_until IS NULL OR maker = 'designated'),
+          CHECK (state <> 'held' OR (held_until IS NOT NULL AND pending_at IS NULL)),
+          CHECK ((pending_at IS NULL) = (expires_at IS NULL)),
+          CHECK (state NOT IN ('pending', 'accepted') OR pending_at IS NOT NULL),
+          CHECK ((state IN ('held', 'pending')) = (ended_at IS NULL)),
+          CHECK ((state IN ('held', 'pending')) = (reason IS NULL)),
+          CHECK ((state = 'accepted') = (claim IS NOT NULL)),
+          CHECK (decision IS NULL OR state NOT IN ('held', 'pending'))
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX work_offers_one_pending ON work_offers(task) WHERE state = 'pending';
+        CREATE UNIQUE INDEX work_offers_one_open ON work_offers(designation, task, session) WHERE state IN ('held', 'pending') AND designation IS NOT NULL;
+        CREATE INDEX work_offers_task ON work_offers(task, state);
+        CREATE INDEX work_offers_session ON work_offers(session, state);
+        CREATE INDEX work_offers_designation ON work_offers(designation, state) WHERE designation IS NOT NULL;
+
+        CREATE TRIGGER work_offers_new_id BEFORE INSERT ON work_offers WHEN EXISTS (SELECT 1 FROM work_offers WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'An offer id is never reused.'); END;
+        CREATE TRIGGER work_offers_new_open BEFORE INSERT ON work_offers
+          WHEN NEW.state NOT IN ('held', 'pending') OR (NEW.state = 'held') IS NOT (NEW.held_until IS NOT NULL)
+          BEGIN SELECT RAISE(ABORT, 'An offer is pending or held when it is made.'); END;
+        CREATE TRIGGER work_offers_task_ready BEFORE INSERT ON work_offers
+          WHEN NOT EXISTS (SELECT 1 FROM work_tasks t WHERE t.id IS NEW.task AND t.revision IS NEW.revision
+              AND json_extract(t.body, '$.project') IS NEW.project AND json_extract(t.body, '$.status') IS 'open')
+            OR EXISTS (SELECT 1 FROM work_claims c WHERE c.task IS NEW.task AND c.state = 'active')
+          BEGIN SELECT RAISE(ABORT, 'An offer names an open, unclaimed task of its project at the task''s current revision.'); END;
+        CREATE TRIGGER work_offers_project_on BEFORE INSERT ON work_offers
+          WHEN coalesce((SELECT mode FROM work_project_settings WHERE project = NEW.project), 'off') = 'off'
+          BEGIN SELECT RAISE(ABORT, 'An offer is made only in a project where agents aren''t Off.'); END;
+        CREATE TRIGGER work_offers_not_revoked BEFORE INSERT ON work_offers
+          WHEN EXISTS (SELECT 1 FROM agent_access_revocations WHERE subject IN
+            ('session:' || NEW.session, 'integration:' || NEW.integration, 'integration:' || substr(NEW.session, 1, instr(NEW.session, ':') - 1)))
+          BEGIN SELECT RAISE(ABORT, 'An offer is made only to a session whose access isn''t revoked.'); END;
+        CREATE TRIGGER work_offers_by_designation BEFORE INSERT ON work_offers
+          WHEN NEW.maker = 'designated' AND (
+            coalesce((SELECT offers FROM work_project_settings WHERE project = NEW.project), 'owner') IS NOT 'designated'
+            OR NOT EXISTS (SELECT 1 FROM work_designations d WHERE d.id IS NEW.designation AND d.state = 'live' AND d.project IS NEW.project
+              AND d.session IS NEW.maker_session AND EXISTS (SELECT 1 FROM json_each(d.actions) WHERE atom = 'offer')))
+          BEGIN SELECT RAISE(ABORT, 'A leader''s offer is made under its own live designation, where the project lets a leader offer.'); END;
+        CREATE TRIGGER work_offers_final BEFORE UPDATE ON work_offers WHEN OLD.state NOT IN ('held', 'pending')
+          BEGIN SELECT RAISE(ABORT, 'An ended offer stays ended.'); END;
+        CREATE TRIGGER work_offers_fixed BEFORE UPDATE OF id, task, project, revision, session, integration, maker, maker_session, maker_integration, maker_principal, designation, created_at, held_until ON work_offers
+          BEGIN SELECT RAISE(ABORT, 'An offer''s identity never changes.'); END;
+        CREATE TRIGGER work_offers_never_held_again BEFORE UPDATE OF state ON work_offers WHEN NEW.state = 'held' AND OLD.state IS NOT 'held'
+          BEGIN SELECT RAISE(ABORT, 'A pending offer is never held again.'); END;
+        -- The expiry is fixed in the one statement that makes the offer pending, and at no other time.
+        CREATE TRIGGER work_offers_fixed_expiry BEFORE UPDATE OF pending_at, expires_at ON work_offers
+          WHEN (NEW.pending_at IS NOT OLD.pending_at OR NEW.expires_at IS NOT OLD.expires_at)
+            AND NOT (OLD.state = 'held' AND NEW.state = 'pending' AND OLD.pending_at IS NULL)
+          BEGIN SELECT RAISE(ABORT, 'An offer''s expiry is fixed when it becomes pending.'); END;
+        CREATE TRIGGER work_offers_released BEFORE UPDATE OF state ON work_offers
+          WHEN OLD.state = 'held' AND NEW.state = 'pending' AND (
+            coalesce((SELECT mode FROM work_project_settings WHERE project = OLD.project), 'off') = 'off'
+            OR coalesce((SELECT offers FROM work_project_settings WHERE project = OLD.project), 'owner') IS NOT 'designated'
+            OR NOT EXISTS (SELECT 1 FROM work_designations d WHERE d.id IS OLD.designation AND d.state = 'live'))
+          BEGIN SELECT RAISE(ABORT, 'A held offer becomes pending only under its live designation, where the project lets a leader offer.'); END;
+        CREATE TRIGGER work_offers_accepted BEFORE UPDATE OF state ON work_offers
+          WHEN NEW.state = 'accepted' AND NOT (OLD.state = 'pending' AND EXISTS (SELECT 1 FROM work_claims c
+            WHERE c.id IS NEW.claim AND c.offer IS OLD.id AND c.task IS OLD.task AND c.session IS OLD.session))
+          BEGIN SELECT RAISE(ABORT, 'An offer is accepted only by a claim that named it.'); END;
+        CREATE TRIGGER work_offers_kept BEFORE DELETE ON work_offers WHEN EXISTS (SELECT 1 FROM work_tasks WHERE id = OLD.task)
+          BEGIN SELECT RAISE(ABORT, 'An offer is kept as long as its task.'); END;
+        CREATE TRIGGER work_tasks_cleanup_offers AFTER DELETE ON work_tasks BEGIN
+          DELETE FROM work_offers WHERE task = OLD.id;
+        END;
+
+        ALTER TABLE work_events ADD COLUMN offer TEXT;
+        CREATE INDEX work_events_offer ON work_events(offer) WHERE offer IS NOT NULL;
+        ALTER TABLE work_claim_requests ADD COLUMN offer TEXT;
+        ALTER TABLE work_claims ADD COLUMN offer TEXT;
+        CREATE INDEX work_claim_requests_offer ON work_claim_requests(offer) WHERE offer IS NOT NULL;
+        CREATE TRIGGER work_claim_requests_fixed_offer BEFORE UPDATE OF offer ON work_claim_requests
+          BEGIN SELECT RAISE(ABORT, 'A claim request never changes which offer it names.'); END;
+        CREATE TRIGGER work_claims_fixed_offer BEFORE UPDATE OF offer ON work_claims
+          BEGIN SELECT RAISE(ABORT, 'A claim never changes which offer it accepted.'); END;
+        CREATE TRIGGER work_claim_requests_offer BEFORE INSERT ON work_claim_requests
+          WHEN NEW.offer IS NOT NULL AND NOT EXISTS (SELECT 1 FROM work_offers o
+            WHERE o.id IS NEW.offer AND o.state = 'pending' AND o.task IS NEW.task AND o.session IS NEW.session)
+          BEGIN SELECT RAISE(ABORT, 'A claim request names only a pending offer made to its session for its task.'); END;
+        CREATE TRIGGER work_claims_offer BEFORE INSERT ON work_claims
+          WHEN NEW.offer IS NOT NULL AND NOT EXISTS (SELECT 1 FROM work_offers o
+            WHERE o.id IS NEW.offer AND o.state = 'pending' AND o.task IS NEW.task AND o.session IS NEW.session)
+          BEGIN SELECT RAISE(ABORT, 'A claim names only a pending offer made to its session for its task.'); END;
+        -- The reservation (design §4): while an offer is pending, a claim on its task is created only for its session.
+        CREATE TRIGGER work_claims_reserved BEFORE INSERT ON work_claims
+          WHEN EXISTS (SELECT 1 FROM work_offers o WHERE o.task IS NEW.task AND o.state = 'pending' AND o.session IS NOT NEW.session)
+          BEGIN SELECT RAISE(ABORT, 'A task reserved for one session is claimed only by that session.'); END;
+        -- The backstop for every way a pending offer can end: no pending request stays bound to an ended offer.
+        CREATE TRIGGER work_offers_ended_requests AFTER UPDATE OF state ON work_offers
+          WHEN OLD.state = 'pending' AND NEW.state NOT IN ('pending', 'accepted') BEGIN
+          INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, card, offer, decision)
+            SELECT NEW.ended_at, 'claim-request-close', 'stale', 'offer-ended', '{"kind":"engine","component":"working-claims"}', r.task, r.revision, r.id, NEW.id, NEW.decision
+            FROM work_claim_requests r WHERE r.offer = NEW.id AND r.state = 'pending';
+          INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+            SELECT NEW.ended_at, '{"kind":"system","component":"working-claims"}', 'work-claim-request-close', r.task, 'stale', 'offer-ended'
+            FROM work_claim_requests r WHERE r.offer = NEW.id AND r.state = 'pending';
+          UPDATE work_claim_requests SET state = 'stale', reason = 'offer-ended', decided_at = NEW.ended_at WHERE offer = NEW.id AND state = 'pending';
+        END;
+
+        -- A structured blocker (design §5): the task a blocked holder says it waits on, on the note and on the claim.
+        ALTER TABLE work_claim_notes ADD COLUMN blocked_on TEXT;
+        ALTER TABLE work_claims ADD COLUMN blocked_on TEXT;
+
+        -- Who may offer: the owner alone (the default), or a session designated to offer (the project's leader) too.
+        -- The value names no role: what lets a session offer is the action its designation stored.
+        ALTER TABLE work_project_settings ADD COLUMN offers TEXT NOT NULL DEFAULT 'owner' CHECK (offers IN ('owner', 'designated'));
+        -- Every setting a policy decision changed, as {"<setting>": [old, new]}. Decisions recorded before have none.
+        ALTER TABLE work_policy_decisions ADD COLUMN changes TEXT CHECK (changes IS NULL OR (json_valid(changes) AND json_type(changes) = 'object'));
+        ${WORK_OFFER_ENDINGS}
       `);
     },
   },
