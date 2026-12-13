@@ -1,0 +1,630 @@
+// Shared Working State, increment 3, milestone 5 (docs/working-state-teams.md §7, docs/working-state-teams-specs.md
+// "M5"): a review is one designated session's verdict on one completion proposal, `approved` or `changes-requested`,
+// with findings (review/1).
+//
+// A review advises the owner. It closes nothing and completes nothing: the proposal stays pending, and only the
+// owner's confirmation sets a task done. Under the `owner-after-review` policy a verdict can supply, or take away, a
+// condition of that confirmation; it still isn't the confirmation. Everything in a review is what the reviewer says.
+// It is stored and shown as inert text, and nothing reads it to decide anything but the verdict itself.
+//
+// "Independent" here means separation of sessions, which is what the engine can show: the reviewer is another
+// session than every session that ever held a claim on the task, in no owning or subordinate relation with any of
+// them, and, where the owner asks, of another integration. It can't show who contributed outside a claim.
+//
+// WorkClaims owns the transactions. Nothing here opens one, sends a message, starts a turn, calls a model or reads
+// billing state.
+import { randomUUID } from "node:crypto";
+import {
+  REVIEW_SCHEMA,
+  REVIEW_VERDICTS,
+  type ProjectWorkSettings,
+  type Review,
+  type ReviewFinding,
+  type ReviewSeparation,
+  type ReviewState,
+  type ReviewVerdict,
+  type ReviewView,
+  type TaskRecord,
+} from "./api-types.ts";
+import type { Db } from "./db.ts";
+import type { Unavailable } from "./messaging/integration.ts";
+import { type AgentSessionPrincipal, meetsTrust, sessionKey, type TrustLevel } from "./messaging/principal.ts";
+import type { Actor, AgentCaller, AgentOutcome, DesignationGrant, WorkEvent } from "./working-claims.ts";
+import { ClaimError } from "./working-errors.ts";
+import { reportText } from "./working-reports.ts";
+
+export { REVIEW_SCHEMA };
+
+/** Every bound on a review. Texts are counted as a report's are: one per Unicode code point. */
+export const REVIEW_LIMITS = Object.freeze({
+  findings: 20,
+  /** Characters of one finding's text, and of the summary. */
+  text: 500,
+  summary: 500,
+  /** Bytes of a whole review as it is stored: its JSON, in UTF-8. */
+  bytes: 8 * 1024,
+});
+
+/** The action a designation must grant (src/working-roles.ts). Never a role's name. */
+const REVIEW_ACTION = "review";
+const ENGINE: Actor = { kind: "engine", component: "working-claims" };
+const iso = (ms: number) => new Date(ms).toISOString();
+const isVerdict = (state: string): state is ReviewVerdict => (REVIEW_VERDICTS as readonly string[]).includes(state);
+
+const invalid = (message: string) => new ClaimError("invalid", message);
+/** No proposal with that id, one that isn't pending, one in another project, or one whose task has moved on: the same answer. */
+const noProposal = () => new ClaimError("no-proposal", "There's no pending completion proposal with that id that this session could review.");
+/** No review with that id, or another session's: the same answer. */
+const noReview = () => new ClaimError("no-review", "This session has no review with that id in this project.");
+const ended = (state: string) =>
+  new ClaimError(
+    "review-ended",
+    `That review has ended (${state.replace("-", " ")}). If the proposal is still waiting, take a review of it again: a new review gets a new id.`,
+  );
+const underReview = () => new ClaimError("under-review", "Another session is reviewing that proposal now.");
+const reviewLimit = () => new ClaimError("review-limit", "That proposal already has every verdict it takes at this session's identity level.");
+/** One refusal for a reviewer that isn't separate enough, whichever condition failed: it says nothing of who held the task. */
+const notSeparate = () =>
+  new ClaimError(
+    "separation",
+    "This session can't review that proposal: it isn't separate from the sessions that have held the task, as this project requires.",
+  );
+const separationUnknown = () =>
+  new ClaimError(
+    "separation-unknown",
+    "Whether this session is separate from the sessions that have held the task can't be told now. Nothing changed. Try again shortly.",
+  );
+
+// ---- review/1 ----
+
+const VERDICT_FIELDS = ["verdict", "findings", "summary"] as const;
+const FINDING_FIELDS = ["blocking", "text", "criterion"];
+
+/**
+ * A verdict as it will be stored, from what the reviewer sent, or a refusal. `criteria` is the number of acceptance
+ * criteria in the proposal's revision: a finding may name one by its position, counted from 0. A refusal's text never
+ * repeats what the reviewer sent.
+ */
+export function reviewOf(raw: { verdict?: unknown; findings?: unknown; summary?: unknown }, criteria: number): Review {
+  if (!isVerdict(raw.verdict as string)) throw invalid(`A verdict is ${REVIEW_VERDICTS.join(" or ")}.`);
+  const verdict = raw.verdict as ReviewVerdict;
+  const list = raw.findings === undefined || raw.findings === null ? [] : raw.findings;
+  if (!Array.isArray(list) || list.length > REVIEW_LIMITS.findings) throw invalid(`Findings are a list of at most ${REVIEW_LIMITS.findings}.`);
+  // Every position is read, an empty one too: `map` would pass over it.
+  const findings = Array.from(list, (entry: unknown): ReviewFinding => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || Object.keys(entry).some((key) => !FINDING_FIELDS.includes(key)))
+      throw invalid("Each finding has only blocking, text and, optionally, criterion.");
+    const { blocking, text, criterion } = entry as Record<string, unknown>;
+    if (typeof blocking !== "boolean") throw invalid("Each finding says whether it is blocking: true or false.");
+    const said = reportText(text, REVIEW_LIMITS.text, false);
+    if (said === null) throw invalid(`Each finding's text has 1 to ${REVIEW_LIMITS.text} characters.`);
+    if (criterion === undefined || criterion === null) return { blocking, text: said };
+    if (!Number.isSafeInteger(criterion) || (criterion as number) < 0 || (criterion as number) >= criteria)
+      throw invalid(
+        `A finding's criterion is its position in the task's acceptance list, counted from 0: ${criteria === 1 ? "here only 0" : `here 0 to ${criteria - 1}`}.`,
+      );
+    return { blocking, text: said, criterion: criterion as number };
+  });
+  if (verdict === "approved" && findings.some((f) => f.blocking))
+    throw invalid("An approved verdict has no blocking finding. Request changes, or mark the finding as not blocking.");
+  let summary: string | undefined;
+  if (raw.summary !== undefined && raw.summary !== null) {
+    const said = reportText(raw.summary, REVIEW_LIMITS.summary, false);
+    if (said === null) throw invalid(`A summary has 1 to ${REVIEW_LIMITS.summary} characters.`);
+    summary = said;
+  }
+  const review: Review = { schema: REVIEW_SCHEMA, verdict, findings, ...(summary !== undefined && { summary }) };
+  if (new TextEncoder().encode(JSON.stringify(review)).length > REVIEW_LIMITS.bytes)
+    throw invalid(`A review is at most ${REVIEW_LIMITS.bytes / 1024} KiB in all. Shorten it.`);
+  return review;
+}
+
+/** A stored verdict, read back only when it is a review/1 as this engine writes one: nothing is guessed from another shape. */
+export function storedReview(json: string | null): Review | null {
+  if (json === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  if (r.schema !== REVIEW_SCHEMA || !isVerdict(r.verdict as string) || !Array.isArray(r.findings)) return null;
+  if (Object.keys(r).some((key) => key !== "schema" && !(VERDICT_FIELDS as readonly string[]).includes(key))) return null;
+  if (r.summary !== undefined && typeof r.summary !== "string") return null;
+  const findings = r.findings.every(
+    (f) =>
+      !!f &&
+      typeof f === "object" &&
+      typeof (f as ReviewFinding).blocking === "boolean" &&
+      typeof (f as ReviewFinding).text === "string" &&
+      ((f as ReviewFinding).criterion === undefined || Number.isSafeInteger((f as ReviewFinding).criterion)),
+  );
+  return findings ? (value as Review) : null;
+}
+
+// ---- the session hierarchy ----
+
+/** A session's owner as the ledger records it (src/session-hierarchy.ts): a key, "" when unknown, undefined when it has none. */
+type OwnerOf = (agent: string, sessionId: string) => string | undefined | Unavailable;
+
+/**
+ * Whether two sessions are in an owning or subordinate relation, as far as the ledger's session hierarchy knows:
+ * `related` when one is among the other's owners, however far up; `unknown` when either's place can't be told now (not
+ * classified yet, an owner that isn't known, a lookup that failed), which is not a verdict; else `none`.
+ */
+export function hierarchyRelation(ownerOf: OwnerOf): (a: string, b: string) => "none" | "related" | "unknown" {
+  const owners = (key: string): { owners: string[]; unknown: boolean } => {
+    const found: string[] = [];
+    let current = key;
+    // Far deeper than any harness nests its agents: a longer chain, or a loop, is treated as not known.
+    for (let depth = 0; depth < 32; depth++) {
+      const split = current.indexOf(":");
+      let owner: ReturnType<OwnerOf>;
+      try {
+        owner = ownerOf(current.slice(0, split), current.slice(split + 1));
+      } catch {
+        return { owners: found, unknown: true };
+      }
+      if (owner === undefined) return { owners: found, unknown: false };
+      if (typeof owner !== "string" || owner === "" || owner === key || found.includes(owner)) return { owners: found, unknown: true };
+      found.push(owner);
+      current = owner;
+    }
+    return { owners: found, unknown: true };
+  };
+  return (a, b) => {
+    const above = { a: owners(a), b: owners(b) };
+    if (above.a.owners.includes(b) || above.b.owners.includes(a)) return "related";
+    return above.a.unknown || above.b.unknown ? "unknown" : "none";
+  };
+}
+
+// ---- storage ----
+
+export interface ReviewRow {
+  id: string;
+  proposal: string;
+  claim: string;
+  task: string;
+  project: string;
+  revision: number;
+  session: string;
+  integration: string;
+  principal: string;
+  designation: string;
+  state: ReviewState;
+  reason: string | null;
+  /** review/1 as stored. */
+  review: string | null;
+  /** The identity trust observed when the verdict was given. */
+  trust: string | null;
+  verdict_seq: number | null;
+  taken_at: number;
+  lapses_at: number;
+  verdict_at: number | null;
+  ended_at: number | null;
+  decision: string | null;
+}
+
+/** What a review needs of a proposal: read from the claims' own table. */
+interface ProposalRow {
+  id: string;
+  claim: string;
+  task: string;
+  revision: number;
+  evidence: string;
+  report: string | null;
+  state: string;
+  at: number;
+}
+
+/** What the reviews need of the engine that owns the transactions (src/working-claims.ts). */
+export interface ReviewHost {
+  db: Db;
+  event(actor: Actor, e: WorkEvent, at: number): void;
+  settings(project: string): ProjectWorkSettings;
+  task(id: string): TaskRecord | null;
+  /** Whether a session's access to Agent Connector holds now. */
+  access(principal: AgentSessionPrincipal, integration: string): boolean;
+  /** Refuses a caller whose access doesn't hold now, with its reason. */
+  admit(caller: AgentCaller): void;
+  /** The designated-write check (M1), inside the write's transaction. */
+  checkDesignation(caller: AgentCaller, project: string | null, designation: unknown, action: string): DesignationGrant;
+  actorOf(caller: AgentCaller): Actor;
+  /**
+   * Whether two sessions are in an owning or subordinate relation (hierarchyRelation). Without it nothing can be
+   * told, so no review is let through.
+   */
+  related?: (a: string, b: string) => "none" | "related" | "unknown";
+}
+
+type Reviewer = { session: string; integration: string };
+type Independence = ReviewView["independence"];
+
+export class WorkReviews {
+  private readonly host: ReviewHost;
+  private readonly db: Db;
+
+  constructor(host: ReviewHost) {
+    this.host = host;
+    this.db = host.db;
+  }
+
+  // ---- reads ----
+
+  get(id: unknown): ReviewRow | undefined {
+    return typeof id === "string" ? this.row<ReviewRow>("SELECT * FROM work_reviews WHERE id = ?", id) : undefined;
+  }
+
+  /** Every review of a proposal, oldest first. */
+  of(proposal: string): ReviewRow[] {
+    return this.rows<ReviewRow>("SELECT * FROM work_reviews WHERE proposal = ? ORDER BY taken_at, coalesce(verdict_seq, 0), id", proposal);
+  }
+
+  /** A proposal's verdicts, in the order they were given. */
+  verdicts(proposal: string): ReviewRow[] {
+    return this.rows<ReviewRow>("SELECT * FROM work_reviews WHERE proposal = ? AND verdict_seq IS NOT NULL ORDER BY verdict_seq", proposal);
+  }
+
+  /**
+   * The reviews of one task, or taken by one session, newest first: every one the ledger keeps, whatever became of
+   * its proposal or claim. For the owner's pages only.
+   */
+  listed(by: { task: string } | { session: string }, limit: number): ReviewRow[] {
+    const [column, value] = "task" in by ? ["task", by.task] : ["session", by.session];
+    return this.rows<ReviewRow>(`SELECT * FROM work_reviews WHERE ${column} = ? ORDER BY taken_at DESC, id LIMIT ?`, value, limit);
+  }
+
+  activeOn(proposal: string): ReviewRow | undefined {
+    return this.row<ReviewRow>("SELECT * FROM work_reviews WHERE proposal = ? AND state = 'active'", proposal);
+  }
+
+  /** A session's active reviews under one designation. */
+  activeUnder(designation: string): ReviewRow[] {
+    return this.rows<ReviewRow>("SELECT * FROM work_reviews WHERE designation = ? AND state = 'active' ORDER BY taken_at, id", designation);
+  }
+
+  /** The verdicts on a claim's proposals other than `except`, newest first. */
+  earlier(claim: string, except: string | null, limit: number): ReviewRow[] {
+    return this.rows<ReviewRow>(
+      "SELECT * FROM work_reviews WHERE claim = ? AND proposal IS NOT ? AND verdict_seq IS NOT NULL ORDER BY verdict_at DESC, verdict_seq DESC LIMIT ?",
+      claim,
+      except,
+      limit,
+    );
+  }
+
+  /**
+   * Two in a row (design §7, "Disagreement goes to the owner"): the claim's newest proposal that has a verdict, and
+   * the proposal just before it, each have `changes-requested` as their latest verdict. A newer proposal nobody has
+   * reviewed yet doesn't clear it: the next verdict does. Worked out when read; nothing is stored.
+   */
+  disagreement(claim: string): boolean {
+    const latest = this.rows<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? ORDER BY at, rowid", claim).map(
+      (p) => this.verdicts(p.id).at(-1)?.state,
+    );
+    const reviewed = latest.findLastIndex((state) => state !== undefined);
+    return reviewed >= 1 && latest[reviewed] === "changes-requested" && latest[reviewed - 1] === "changes-requested";
+  }
+
+  /** Whether a verdict given with `trust` counts toward a required review under the project's setting now. */
+  counts(trust: string | null, settings: ProjectWorkSettings): boolean {
+    return trust !== null && meetsTrust(trust as TrustLevel, settings.reviewTrust);
+  }
+
+  /**
+   * How separate a session is from every session that ever held a claim on a task, as far as the engine can show
+   * now. The hierarchy is read from the ledger at this moment, never cached.
+   */
+  independence(reviewer: Reviewer, task: string): Independence {
+    const holders = this.rows<Reviewer>("SELECT DISTINCT session, integration FROM work_claims WHERE task = ?", task);
+    if (holders.some((h) => h.session === reviewer.session)) return "none";
+    let unknown = false;
+    for (const h of holders) {
+      const relation = this.host.related ? this.host.related(reviewer.session, h.session) : "unknown";
+      if (relation === "related") return "none";
+      if (relation === "unknown") unknown = true;
+    }
+    if (unknown) return "unknown";
+    return holders.some((h) => h.integration === reviewer.integration) ? "same-integration" : "cross-integration";
+  }
+
+  /**
+   * Conditions 2 to 4 of "Who may review", as they are now: null when they hold, else `separation`, or
+   * `separation-unknown` when the hierarchy can't answer. Integrations are compared for equality only.
+   */
+  separate(reviewer: Reviewer, task: string, required: ReviewSeparation): "separation" | "separation-unknown" | null {
+    const found = this.independence(reviewer, task);
+    if (found === "none") return "separation";
+    if (required === "integration" && found === "same-integration") return "separation";
+    return found === "unknown" ? "separation-unknown" : null;
+  }
+
+  /**
+   * What the owner's confirmation of a proposal needs that it doesn't have, under `owner-after-review` (the
+   * specification's four conditions, in order), or null. Read in the confirming transaction, as everything is then.
+   */
+  confirmationNeeds(p: { id: string; task: string; report: string | null }, settings: ProjectWorkSettings): string | null {
+    if (settings.acceptance !== "owner-after-review") return null;
+    if (p.report === null) return "needs-report";
+    // A verdict that doesn't count is shown and can't replace one that does: only the counting ones are read.
+    const latest = this.verdicts(p.id)
+      .filter((v) => this.counts(v.trust, settings))
+      .at(-1);
+    if (latest?.state !== "approved") return "needs-approving-review";
+    if (!this.host.access(JSON.parse(latest.principal) as AgentSessionPrincipal, latest.integration)) return "reviewer-revoked";
+    return this.separate(latest, p.task, settings.reviewSeparation);
+  }
+
+  view(r: ReviewRow, settings = this.host.settings(r.project)): ReviewView {
+    return {
+      id: r.id,
+      proposal: r.proposal,
+      claim: r.claim,
+      task: r.task,
+      revision: r.revision,
+      reviewer: r.session,
+      integration: r.integration,
+      designation: r.designation,
+      state: r.state,
+      reason: r.reason,
+      review: storedReview(r.review),
+      trust: r.trust,
+      counts: r.verdict_seq === null ? null : this.counts(r.trust, settings),
+      independence: this.independence(r, r.task),
+      takenAt: r.taken_at,
+      lapsesAt: r.lapses_at,
+      verdictAt: r.verdict_at,
+      endedAt: r.ended_at,
+    };
+  }
+
+  /** A proposal a caller placed in `project` could take a review of, with what it needs; refuses with the one answer otherwise. */
+  pendingProposal(project: string | null, proposalId: unknown): { p: ProposalRow; task: TaskRecord; settings: ProjectWorkSettings } {
+    const p = typeof proposalId === "string" ? this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", proposalId) : undefined;
+    if (p?.state !== "pending" || !project) throw noProposal();
+    const claim = this.row<{ state: string; project: string }>("SELECT state, project FROM work_claims WHERE id = ?", p.claim);
+    const task = this.host.task(p.task);
+    if (claim?.state !== "active" || claim.project !== project || !task || task.project !== project || task.revision !== p.revision) throw noProposal();
+    return { p, task, settings: this.host.settings(project) };
+  }
+
+  /**
+   * What a reviewer placed in `project` sees of a task it could review now (design §7, "A reviewer gets no access"):
+   * the pending proposal's id and revision, its evidence links and report as inert text, and its own active review.
+   * Never who holds the task. Nothing when it couldn't review it: no proposal, its own task, not separate, or a
+   * separation that can't be told now.
+   */
+  reviewable(
+    reviewer: Reviewer,
+    project: string,
+    task: TaskRecord,
+    claim: { id: string; session: string },
+  ): { proposal: ProposalRow; mine?: ReviewRow; underReview?: true } | null {
+    if (claim.session === reviewer.session) return null;
+    const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
+    if (!p || p.revision !== task.revision) return null;
+    if (this.separate(reviewer, task.id, this.host.settings(project).reviewSeparation) !== null) return null;
+    const active = this.activeOn(p.id);
+    return { proposal: p, ...(active && (active.session === reviewer.session ? { mine: active } : { underReview: true as const })) };
+  }
+
+  // ---- inside a transaction: what is due ----
+
+  /** Reviews past their lapse time lapse, and those whose reviewer's access was revoked end: each frees its proposal. */
+  settleDue(at: number) {
+    for (const r of this.rows<ReviewRow>("SELECT * FROM work_reviews WHERE state = 'active'")) {
+      if (!this.host.access(JSON.parse(r.principal) as AgentSessionPrincipal, r.integration)) this.end(r, "ended", "revoked", ENGINE, at);
+      else if (at >= r.lapses_at) this.end(r, "lapsed", "no-verdict", ENGINE, at);
+    }
+  }
+
+  /** Ends an active review without a verdict. Storage refuses any later change to it. */
+  end(
+    r: ReviewRow,
+    state: "lapsed" | "stale" | "ended",
+    reason: string,
+    actor: Actor,
+    at: number,
+    extra: { decision?: string | null; request?: string | null } = {},
+  ) {
+    const endedAt = Math.max(at, r.taken_at);
+    this.db
+      .prepare("UPDATE work_reviews SET state = ?, reason = ?, ended_at = ?, decision = ? WHERE id = ? AND state = 'active'")
+      .run(state, reason, endedAt, extra.decision ?? null, r.id);
+    this.host.event(
+      actor,
+      {
+        action: "review-end",
+        outcome: state,
+        reason,
+        request: extra.request,
+        task: r.task,
+        revision: r.revision,
+        proposal: r.proposal,
+        review: r.id,
+        designation: r.designation,
+        decision: extra.decision,
+      },
+      endedAt,
+    );
+  }
+
+  /** Ends every active review a condition selects, each with its own event. */
+  endWhere(where: string, args: Array<string | number>, state: "stale" | "ended", reason: string, actor: Actor, at: number, decision: string | null = null) {
+    for (const r of this.rows<ReviewRow>(`SELECT * FROM work_reviews WHERE state = 'active' AND ${where}`, ...args))
+      this.end(r, state, reason, actor, at, { decision });
+  }
+
+  // ---- inside an agent write ----
+
+  /**
+   * Takes a review (specification, "Taking a review"): the designated-write check first, so a caller without the
+   * designation learns nothing of any proposal; then the proposal, the separation conditions, that no one else is
+   * reviewing it, and an early check of room so a reviewer isn't set to work that can't be recorded.
+   */
+  take(caller: AgentCaller, project: string | null, args: { designation?: unknown; proposal?: unknown }, at: number): AgentOutcome {
+    const h = this.host;
+    const grant = h.checkDesignation(caller, project, args.designation, REVIEW_ACTION);
+    const { p, task, settings } = this.pendingProposal(project, args.proposal);
+    const me: Reviewer = { session: sessionKey(caller.principal), integration: caller.integration };
+    this.requireSeparate(me, task.id, settings.reviewSeparation);
+    const active = this.activeOn(p.id);
+    // Its own review of this proposal, asked for again: the one it has, unchanged.
+    if (active?.session === me.session)
+      return { ok: true, review: active.id, proposal: p.id, task: task.id, revision: p.revision, lapsesAt: iso(active.lapses_at), existing: true };
+    if (active) throw underReview();
+    if (!this.room(p.id, caller.principal.trust, settings)) throw reviewLimit();
+    const id = randomUUID();
+    const lapsesAt = at + settings.limits.reviewLapsesAfterMs;
+    this.db
+      .prepare(
+        `INSERT INTO work_reviews(id, proposal, claim, task, project, revision, session, integration, principal, designation, state, taken_at, lapses_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+      )
+      .run(id, p.id, p.claim, task.id, grant.project, p.revision, me.session, me.integration, JSON.stringify(caller.principal), grant.id, at, lapsesAt);
+    h.event(
+      h.actorOf(caller),
+      {
+        action: "review-take",
+        outcome: "active",
+        request: caller.request,
+        task: task.id,
+        revision: p.revision,
+        proposal: p.id,
+        review: id,
+        designation: grant.id,
+      },
+      at,
+    );
+    return {
+      ok: true,
+      review: id,
+      proposal: p.id,
+      task: task.id,
+      revision: p.revision,
+      lapsesAt: iso(lapsesAt),
+      // Said now so the reviewer knows what its verdict would be: the binding answer is the trust at the verdict's own call.
+      wouldCount: this.counts(caller.principal.trust, settings),
+    };
+  }
+
+  /**
+   * Every check of "Giving a verdict", read-only: the review is the caller's, active and not past its lapse; its own
+   * designation live and usable by this call; the proposal still pending, its claim active, the revision unchanged;
+   * the separation conditions; and the verdict itself a valid review/1. Returns what recording it needs.
+   */
+  private checkVerdict(
+    caller: AgentCaller,
+    project: string | null,
+    args: { review?: unknown; verdict?: unknown; findings?: unknown; summary?: unknown },
+    at: number,
+  ): { r: ReviewRow; settings: ProjectWorkSettings; review: Review } {
+    const h = this.host;
+    h.admit(caller);
+    const me: Reviewer = { session: sessionKey(caller.principal), integration: caller.integration };
+    const r = this.get(args.review);
+    if (!r || r.session !== me.session || !project || r.project !== project) throw noReview();
+    if (r.state !== "active") throw ended(r.state);
+    if (at >= r.lapses_at) throw ended("lapsed");
+    h.checkDesignation(caller, project, r.designation, REVIEW_ACTION);
+    let found: ReturnType<WorkReviews["pendingProposal"]>;
+    try {
+      found = this.pendingProposal(project, r.proposal);
+    } catch {
+      throw ended("stale");
+    }
+    this.requireSeparate(me, r.task, found.settings.reviewSeparation);
+    return { r, settings: found.settings, review: reviewOf(args, found.task.acceptance.length) };
+  }
+
+  /**
+   * The narrow settlement of a verdict refused for room (specification, "Classes, room and counting"). Called for a
+   * fresh verdict call, after the replay, request-conflict and rate checks and outside the operation's savepoint.
+   * Only when every other check holds and the class this verdict would fall in is full: the review ends as `ended`
+   * with the reason `review-limit`, stays ended, and the call is refused with that reason. A call that would be
+   * refused for anything else ends nothing here.
+   */
+  settleRoom(
+    caller: AgentCaller,
+    project: string | null,
+    args: { review?: unknown; verdict?: unknown; findings?: unknown; summary?: unknown },
+    at: number,
+  ): ClaimError | null {
+    let checked: ReturnType<WorkReviews["checkVerdict"]>;
+    try {
+      checked = this.checkVerdict(caller, project, args, at);
+    } catch (error) {
+      if (error instanceof ClaimError) return null;
+      throw error;
+    }
+    if (this.room(checked.r.proposal, caller.principal.trust, checked.settings)) return null;
+    this.end(checked.r, "ended", "review-limit", ENGINE, at, { request: caller.request });
+    return reviewLimit();
+  }
+
+  /** Records a verdict, with the identity trust observed at this call. It is final, and it closes nothing. */
+  verdict(
+    caller: AgentCaller,
+    project: string | null,
+    args: { review?: unknown; verdict?: unknown; findings?: unknown; summary?: unknown },
+    at: number,
+  ): AgentOutcome {
+    const { r, settings, review } = this.checkVerdict(caller, project, args, at);
+    const trust = caller.principal.trust;
+    if (!this.room(r.proposal, trust, settings)) throw reviewLimit();
+    const seq = 1 + this.verdicts(r.proposal).length;
+    this.db
+      .prepare("UPDATE work_reviews SET state = ?, review = ?, trust = ?, verdict_seq = ?, verdict_at = ? WHERE id = ? AND state = 'active'")
+      .run(review.verdict, JSON.stringify(review), trust, seq, at, r.id);
+    this.host.event(
+      this.host.actorOf(caller),
+      {
+        action: "review-verdict",
+        outcome: review.verdict,
+        request: caller.request,
+        task: r.task,
+        revision: r.revision,
+        proposal: r.proposal,
+        review: r.id,
+        designation: r.designation,
+      },
+      at,
+    );
+    const counts = this.counts(trust, settings);
+    return {
+      ok: true,
+      review: r.id,
+      verdict: review.verdict,
+      counts,
+      note: counts
+        ? "Recorded. It advises the owner, who alone confirms or declines the proposal."
+        : "Recorded as advice. At this session's identity level it doesn't count toward a review this project requires.",
+    };
+  }
+
+  // ---- private ----
+
+  /** Whether the class a verdict given with `trust` would fall in still has room on this proposal, under the setting now. */
+  private room(proposal: string, trust: TrustLevel, settings: ProjectWorkSettings): boolean {
+    const counting = this.counts(trust, settings);
+    const held = this.verdicts(proposal).filter((v) => this.counts(v.trust, settings) === counting).length;
+    return held < settings.limits.verdictsPerClass;
+  }
+
+  private requireSeparate(reviewer: Reviewer, task: string, required: ReviewSeparation) {
+    const failed = this.separate(reviewer, task, required);
+    if (failed === "separation") throw notSeparate();
+    if (failed === "separation-unknown") throw separationUnknown();
+  }
+
+  private row<T>(sql: string, ...args: Array<string | number | null>): T | undefined {
+    return this.db.prepare(sql).get(...args) as T | undefined;
+  }
+
+  private rows<T>(sql: string, ...args: Array<string | number | null>): T[] {
+    return this.db.prepare(sql).all(...args) as unknown as T[];
+  }
+}

@@ -47,6 +47,8 @@ import { WorkClaims } from "./working-claims.ts";
 import { workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
 import { guidelinesTool } from "./working-guidelines-tools.ts";
+import { ledgerOwners } from "./session-hierarchy.ts";
+import { hierarchyRelation } from "./working-reviews.ts";
 import { WorkingState } from "./working-state.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
@@ -165,6 +167,9 @@ const workClaims = new WorkClaims(db, workingState, {
     records: { projects, access, exchanges: messenger.exchanges, journal: messenger.journal },
     policy: () => policy.get(),
   }),
+  // For a review: whether the reviewer owns, or works for, a session that held the task, as the ledger's session
+  // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
+  related: hierarchyRelation(ledgerOwners(db, TRANSCRIPT_AGENTS)),
   onChange: () => engine.emit("change"),
 });
 // Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:

@@ -81,6 +81,7 @@ export function grokIntegration(
       "report_progress",
       "release_task",
       "assign_task",
+      "review_task",
       "get_guidelines",
     ],
     workbench: {

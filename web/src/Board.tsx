@@ -9,6 +9,7 @@ import type { AgentWriteMode, Board, BoardColumn, BoardTask } from "../../src/ap
 import { api, ApiReadError, type Session, timeAgo } from "./api.ts";
 import { BoardGuidelinesList } from "./BoardGuidelines.tsx";
 import { OffersSetting, offersSupported, TaskOffers } from "./BoardOffers.tsx";
+import { ProposalReviews, ReviewSettings, reviewsSupported } from "./BoardReviews.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OperationApprovals } from "./OperationApprovals.tsx";
@@ -81,6 +82,8 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
   const cancelled = board?.tasks.filter((t) => t.column === "cancelled") ?? [];
   // A running engine older than this page keeps no offers: nothing of them is drawn, and the rest works as it did.
   const offers = board && offersSupported(board) ? { modeOf, sessions } : undefined;
+  // Nor reviews: their settings aren't drawn for an engine that doesn't know them.
+  const reviews = !!board && reviewsSupported(board);
   return (
     <div className="stats board">
       <div className="stats-head">
@@ -118,6 +121,7 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
                 <option value="allow">Allow</option>
               </select>
               {offers && <OffersSetting project={project} settings={board?.projects.find((p) => p.project === project)} act={act} />}
+              {reviews && <ReviewSettings project={project} settings={board?.projects.find((p) => p.project === project)} act={act} />}
             </label>
           ))}
         </div>
@@ -252,6 +256,7 @@ function TaskCard({
                 ))}
               </ul>
               {proposal.report && <ReportView task={task} completion={proposal.report} evidence={proposal.evidence} />}
+              <ProposalReviews task={task} proposal={proposal} />
               <div className="board-actions">
                 <button type="button" className="set-button" onClick={() => act(() => api.decideProposal(proposal.id, "confirm"))}>
                   Confirm done

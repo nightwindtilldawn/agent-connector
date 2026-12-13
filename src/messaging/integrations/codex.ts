@@ -199,6 +199,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
       "report_progress",
       "release_task",
       "assign_task",
+      "review_task",
       "get_guidelines",
     ],
     identity: codexIdentity(db, deps),
