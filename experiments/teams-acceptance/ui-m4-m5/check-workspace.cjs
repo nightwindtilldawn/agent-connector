@@ -76,10 +76,56 @@ app
     await win.loadURL(await pairingLink(engine, readWorkbenchKey(data)));
     try {
       await wait(() => !!document.querySelector(".selectTask"), "real board");
-      await wait(() => document.querySelector(".collections")?.innerText.includes("1"), "synthetic sessions listed");
-      await byText("Unassigned", ".collections summary");
-      await wait(() => !!document.querySelector(".sessionBranch .sessionBranch"), "native parent-child hierarchy");
-      await click(".collections .sessionBranch .person");
+      await wait(
+        () => /General sessions\s*1$/.test(document.querySelector(".projectNav .generalGroup summary")?.innerText.trim() ?? ""),
+        "synthetic sessions listed under their project",
+      );
+      await wait(() => /Unassigned\s*0$/.test(document.querySelector(".collections summary")?.innerText.trim() ?? ""), "no session with a known project is unassigned");
+      const sidebar = () => {
+        const modes = [...document.querySelectorAll(".navModes button")];
+        const look = modes.map((b) => getComputedStyle(b));
+        const box = modes.map((b) => b.getBoundingClientRect());
+        const input = document.querySelector(".search input");
+        const pen = document.createElement("canvas").getContext("2d");
+        pen.font = getComputedStyle(input).fontWeight + " " + getComputedStyle(input).fontSize + " " + getComputedStyle(input).fontFamily;
+        return {
+          equal: Math.abs(box[0].width - box[1].width) < 0.5 && box[0].height === box[1].height && box[0].top === box[1].top,
+          sameType: ["fontSize", "fontWeight", "fontFamily", "lineHeight", "padding"].every((k) => look[0][k] === look[1][k]),
+          byColour: look[0].color !== look[1].color && look[0].backgroundColor !== look[1].backgroundColor,
+          fits: modes.every((b) => b.scrollWidth <= b.clientWidth),
+          label: modes[1].innerText.replace(/\s+/g, " ").trim(),
+          keys: getComputedStyle(document.querySelector(".search .keys")).display !== "none",
+          caps: [...document.querySelectorAll(".search .keys kbd")].map((k) => k.textContent).join("+"),
+          room: input.clientWidth - Math.ceil(pen.measureText(input.placeholder).width),
+          rail: document.querySelector(".rail").getBoundingClientRect().width,
+        };
+      };
+      const resize = (key) =>
+        c((k) => document.querySelector(".rail [role=separator]").dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })), key);
+      const balanced = (v) => v.equal && v.sameType && v.byColour && v.fits && v.room >= 0;
+      let seen = await c(sidebar);
+      if (!balanced(seen) || !seen.keys || seen.caps !== "Ctrl+K" || !/^Active sessions \d+$/.test(seen.label)) throw Error("sidebar controls " + JSON.stringify(seen));
+      console.log("PASS", "equal navigation segments, chosen by colour only; search shortcut as keycaps");
+      await byText("Active", ".navModes button");
+      seen = await c(sidebar);
+      if (!balanced(seen)) throw Error("sidebar controls with the other segment chosen " + JSON.stringify(seen));
+      await byText("Projects", ".navModes button");
+      for (const key of ["ArrowLeft", "ArrowLeft", "Home"]) {
+        await resize(key);
+        await pause(160);
+        seen = await c(sidebar);
+        if (!balanced(seen) || seen.keys || !/^Active \d+$/.test(seen.label)) throw Error("narrow sidebar " + JSON.stringify(seen));
+      }
+      console.log("PASS", "a narrow sidebar drops the shortcut hint and keeps equal segments");
+      await c(() => document.querySelector(".rail [role=separator]").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+      await pause(160);
+      seen = await c(sidebar);
+      if (!balanced(seen) || !seen.keys) throw Error("sidebar at its default width " + JSON.stringify(seen));
+      await c(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })));
+      await wait(() => document.activeElement === document.querySelector(".search input"), "Ctrl+K focuses the search field");
+      await byText("General sessions", ".generalGroup summary");
+      await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "native parent-child hierarchy");
+      await click(".generalGroup .sessionBranch .person");
       await wait(() => !!document.querySelector(".run-plan")?.innerText.includes("Verify sample"), "real session plan");
       await click(".run-plan button");
       await wait(() => !!document.querySelector(".transcript")?.innerText.includes("Synthetic handoff"), "native transcript");

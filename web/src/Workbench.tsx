@@ -827,7 +827,7 @@ function Workspace({
               ...streams.map((x) => ({ id: x.id, name: x.name, live: activeSessions.filter((p) => displayStream(p) === x.id) })),
               ...projects.map((x) => ({
                 id: JSON.stringify([x.id]),
-                name: x.name + " · General sessions",
+                name: x.name + " · General",
                 live: activeSessions.filter((p) => displayProject(p) === x.id),
               })),
               { id: "", name: "Unassigned", live: activeSessions.filter((p) => !displayStream(p) && displayProject(p) === undefined) },

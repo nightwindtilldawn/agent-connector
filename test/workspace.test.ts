@@ -213,7 +213,8 @@ test("missing historical criteria never borrow text from today's task", () => {
 
 const keys = (rows: { key: string }[]) => rows.map((s) => s.key);
 const claim = (holder: string, id = "c") => ({ id, holder, acquiredAt: 1 }) as BoardTask["claim"];
-const ended = (holder: string, id: string) => ({ id, holder, acquiredAt: 1, endedAt: 2, reason: "released", notes: [] }) as unknown as BoardTask["endedClaims"][number];
+const ended = (holder: string, id: string) =>
+  ({ id, holder, acquiredAt: 1, endedAt: 2, reason: "released", notes: [] }) as unknown as BoardTask["endedClaims"][number];
 
 test("a session with a known project and no workstream is general to that project; only an unresolved one is unassigned", () => {
   const rows = [
@@ -323,10 +324,15 @@ test("a session that only reviews stays with its reviews: never general, never u
   // Its current review places it; with reviews in two workstreams and no current one it would be in neither list.
   assert.equal(v.displayStream(v.sessions[1]), v.tasks[0].stream);
   assert.equal(v.reviewFor("other:r")?.id, "r");
-  const idle = workspace(board(task({ ...t, proposal: null }), earlier, task({ id: "e", project: "/one/same", earlierReviews: [review({ id: "r4", task: "e" })] })), rows, [], {
-    tasks,
-    sessions: {},
-  });
+  const idle = workspace(
+    board(task({ ...t, proposal: null }), earlier, task({ id: "e", project: "/one/same", earlierReviews: [review({ id: "r4", task: "e" })] })),
+    rows,
+    [],
+    {
+      tasks,
+      sessions: {},
+    },
+  );
   assert.equal(idle.displayStream(idle.sessions[1]), undefined);
   assert.equal(idle.displayProject(idle.sessions[1]), "/one/same");
   assert.equal(keys(idle.general("/one/same")).includes("other:r"), false);

@@ -836,8 +836,8 @@
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
-  padding: 0 8px;
-  gap: 6px;
+  padding: 0 6px;
+  gap: 5px;
   border-radius: 5px;
   color: var(--quiet);
   white-space: nowrap;
@@ -857,7 +857,7 @@
 }
 /* A project's sessions outside every workstream: a row like a workstream's, folded until asked for. */
 .wb .generalGroup > summary {
-  padding-inline: 4px 8px;
+  padding-inline: 3px 8px;
   font-weight: 500;
   color: inherit;
 }
@@ -1419,19 +1419,15 @@
 .rail {
   container-type: inline-size;
 }
-@container (max-width: 270px) {
-  .search .keys {
+/* Below this width the placeholder and a three-digit count no longer fit beside them: the shortcut hint and the
+   second word of "Active sessions" leave. Sizes and weights stay as they are. */
+@container (max-width: 264px) {
+  .search .keys,
+  .navModes .wide {
     display: none;
   }
 }
 @container (max-width: 252px) {
-  .wb .navModes .wb-btn {
-    padding-inline: 4px;
-    gap: 4px;
-  }
-  .navModes .wide {
-    display: none;
-  }
   .wb .nested .reviewGroup > summary {
     gap: 4px;
     padding-inline: 0;
