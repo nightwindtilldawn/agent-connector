@@ -61,12 +61,16 @@ const WORK_REVOCATION = (() => {
             FROM work_claim_requests r WHERE r.state = 'pending' AND ${of("r")} AND ${which};
           UPDATE work_claim_requests SET state = '${state}', reason = '${reason}', decided_at = NEW.revoked_at
             WHERE id IN (SELECT r.id FROM work_claim_requests r WHERE r.state = 'pending' AND ${of("r")} AND ${which});`;
+  /** What was already due when the revocation is recorded: due requests expire and due claims lapse, as the engine's act. */
+  const dueClaims = `${closeCards("r.expires_at <= NEW.revoked_at", "expired", "expired", ENGINE, SYSTEM)}${endClaims(lapseDue, "lapsed", "no-progress", ENGINE, SYSTEM)}`;
+  /** What the revocation itself ends: the subject's claims, and its requests still pending. */
+  const revokedClaims = `${endClaims("1", "revoked", "access-revoked", OWNER, USER)}${closeCards("1", "stale", "access-revoked", OWNER, USER)}`;
   /** Migration 18's statements, in their order: due requests expire, due claims lapse, then the revoked claims and stale requests. */
-  const claims = `${closeCards("r.expires_at <= NEW.revoked_at", "expired", "expired", ENGINE, SYSTEM)}${endClaims(lapseDue, "lapsed", "no-progress", ENGINE, SYSTEM)}${endClaims("1", "revoked", "access-revoked", OWNER, USER)}${closeCards("1", "stale", "access-revoked", OWNER, USER)}`;
+  const claims = dueClaims + revokedClaims;
   /** The trigger with `body` as its statements. */
   const trigger = (body: string) => `CREATE TRIGGER work_access_revoked AFTER INSERT ON agent_access_revocations BEGIN${body}
         END;`;
-  return { claims, trigger };
+  return { claims, dueClaims, revokedClaims, trigger };
 })();
 /** As migration 18 creates it. This text is what ledgers at versions 18 and 19 hold: it must not change. */
 const WORK_ACCESS_REVOKED = WORK_REVOCATION.trigger(WORK_REVOCATION.claims);
@@ -182,7 +186,10 @@ const WORK_OFFER_ENDINGS = (() => {
   const off = end((o) => `${o}project = NEW.project`, settingAt, "ended", "project-off", "owner");
   return `
         DROP TRIGGER work_access_revoked;
-        ${WORK_REVOCATION.trigger(WORK_REVOCATION.claims + due + end(to, revokedAt, "ended", "revoked", "owner") + WORK_DESIGNATION_ENDINGS.whenRevoked)}
+        -- In order: what was already due (requests, claims, then offers); the revoked session's offers, each closing the
+        -- request bound to it as stale for the reason offer-ended, with the offer on the record; then its claims and the
+        -- requests still pending, which are those bound to no offer; then its designations.
+        ${WORK_REVOCATION.trigger(WORK_REVOCATION.dueClaims + due + end(to, revokedAt, "ended", "revoked", "owner") + WORK_REVOCATION.revokedClaims + WORK_DESIGNATION_ENDINGS.whenRevoked)}
         -- A designation's end is always the owner's act (removed, replaced, revoked, or the project turned Off). The
         -- engine's own path ends its offers first, with the same records; this is for every other way one can end.
         CREATE TRIGGER work_offers_designation_ended AFTER UPDATE OF state ON work_designations WHEN OLD.state = 'live' AND NEW.state = 'ended' BEGIN${end(
@@ -194,20 +201,27 @@ const WORK_OFFER_ENDINGS = (() => {
           "NEW.decision",
         )}
         END;
+        -- A project with no setting is Off. Its setting can't be deleted while a task in it is offered, as it can't
+        -- while a session is designated in it: an offer never outlives the setting it was made under.
+        CREATE TRIGGER work_project_settings_kept_offers BEFORE DELETE ON work_project_settings
+          WHEN EXISTS (SELECT 1 FROM work_offers WHERE project = OLD.project AND state IN ('held', 'pending'))
+          BEGIN SELECT RAISE(ABORT, 'A project''s setting is kept while a task in it is offered.'); END;
         DROP TRIGGER work_designations_project_off;
         DROP TRIGGER work_designations_project_set_off;
         CREATE TRIGGER work_designations_project_off AFTER UPDATE ON work_project_settings WHEN NEW.mode = 'off' BEGIN${off}${WORK_DESIGNATION_ENDINGS.off}
         END;
         CREATE TRIGGER work_designations_project_set_off AFTER INSERT ON work_project_settings WHEN NEW.mode = 'off' BEGIN${off}${WORK_DESIGNATION_ENDINGS.off}
         END;
-        -- Who may offer changed to the owner alone: the offers a leader made end.
-        CREATE TRIGGER work_offers_owner_only AFTER UPDATE OF offers ON work_project_settings WHEN NEW.offers = 'owner' AND OLD.offers IS NOT 'owner' BEGIN${end(
-          (o) => `${o}project = NEW.project AND ${o}maker = 'designated'`,
-          settingAt,
-          "ended",
-          "owner-only",
-          "owner",
-        )}
+        -- Who may offer changed to the owner alone: the offers a leader made end. Not when the same statement turns the
+        -- project Off: then every offer ends for that reason, as the engine's own path records it.
+        CREATE TRIGGER work_offers_owner_only AFTER UPDATE OF offers ON work_project_settings
+          WHEN NEW.offers = 'owner' AND OLD.offers IS NOT 'owner' AND NEW.mode IS NOT 'off' BEGIN${end(
+            (o) => `${o}project = NEW.project AND ${o}maker = 'designated'`,
+            settingAt,
+            "ended",
+            "owner-only",
+            "owner",
+          )}
         END;
         -- An offer is valid for one revision of its task: every owner edit ends the task's open offers.
         CREATE TRIGGER work_offers_task_edited AFTER UPDATE ON work_tasks WHEN NEW.revision IS NOT OLD.revision BEGIN${end(
@@ -1072,8 +1086,21 @@ export const MIGRATIONS: Migration[] = [
         CREATE INDEX work_offers_session ON work_offers(session, state);
         CREATE INDEX work_offers_designation ON work_offers(designation, state) WHERE designation IS NOT NULL;
 
-        CREATE TRIGGER work_offers_new_id BEFORE INSERT ON work_offers WHEN EXISTS (SELECT 1 FROM work_offers WHERE id = NEW.id)
+        -- Every id an offer ever had, kept after the offer is deleted with its task, as work_designation_ids keeps a
+        -- designation's: a later offer can't take the id of an earlier one, so a call that names an old offer can
+        -- never speak for a new one.
+        CREATE TABLE work_offer_ids (id TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TRIGGER work_offer_ids_new BEFORE INSERT ON work_offer_ids WHEN EXISTS (SELECT 1 FROM work_offer_ids WHERE id = NEW.id)
           BEGIN SELECT RAISE(ABORT, 'An offer id is never reused.'); END;
+        CREATE TRIGGER work_offer_ids_fixed BEFORE UPDATE ON work_offer_ids
+          BEGIN SELECT RAISE(ABORT, 'An offer id, once used, is kept.'); END;
+        CREATE TRIGGER work_offer_ids_kept BEFORE DELETE ON work_offer_ids
+          BEGIN SELECT RAISE(ABORT, 'An offer id, once used, is kept.'); END;
+        CREATE TRIGGER work_offers_new_id BEFORE INSERT ON work_offers
+          WHEN EXISTS (SELECT 1 FROM work_offers WHERE id = NEW.id) OR EXISTS (SELECT 1 FROM work_offer_ids WHERE id = NEW.id)
+          BEGIN SELECT RAISE(ABORT, 'An offer id is never reused.'); END;
+        CREATE TRIGGER work_offers_id_used AFTER INSERT ON work_offers
+          BEGIN INSERT INTO work_offer_ids(id) VALUES (NEW.id); END;
         CREATE TRIGGER work_offers_new_open BEFORE INSERT ON work_offers
           WHEN NEW.state NOT IN ('held', 'pending') OR (NEW.state = 'held') IS NOT (NEW.held_until IS NOT NULL)
           BEGIN SELECT RAISE(ABORT, 'An offer is pending or held when it is made.'); END;
