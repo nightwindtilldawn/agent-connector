@@ -1,0 +1,1767 @@
+import { useState, useEffect, useRef, useLayoutEffect, useMemo } from "react";
+import "./workspace.css";
+import { AgentLogo } from "./AgentLogo.tsx";
+import { ResizeHandle } from "./ResizeHandle.tsx";
+import { ReportView } from "./ReportView.tsx";
+import { completionReportView } from "./report-view.ts";
+import { servedLine } from "./guidelines-view.ts";
+import { AGENTS, api, messaging, type Session, type PendingRequest } from "./api.ts";
+import { watchQuery } from "./watchQuery.ts";
+import { TaskCard } from "./Board.tsx";
+import { BoardRoles } from "./BoardRoles.tsx";
+import type { Board, GuidelinesView } from "../../src/api-types.ts";
+import {
+  workspace,
+  activityOf,
+  current,
+  active,
+  needsOwner,
+  reviewClass,
+  reviewLabel,
+  latestReview,
+  ownerOf,
+  done,
+  placementKey,
+  type Layout,
+  type Task,
+  type Review,
+} from "./workspace.ts";
+
+type Props = {
+  changes: EventTarget;
+  input: Session[];
+  requests: PendingRequest[];
+  aliases: Record<string, { name?: string; hidden?: boolean }>;
+  session?: string;
+  openSession: (key?: string) => void;
+  conversation: React.ReactNode;
+  inspector: (assignment: React.ReactNode, onSource: () => void) => React.ReactNode;
+  inbox: React.ReactNode;
+  onBoard: () => void;
+  onSessions: () => void;
+  onSettings: () => void;
+  disconnected: boolean;
+};
+const storage = "connector.workspace.v1";
+function preferences(): Layout {
+  try {
+    const data = JSON.parse(localStorage.getItem(storage) ?? "null");
+    if (
+      data?.sessions &&
+      data.tasks &&
+      Object.values(data.sessions).every((v) => typeof v === "string") &&
+      Object.values(data.tasks).every((v: any) => typeof v?.stream === "string" && typeof v?.milestone === "string")
+    )
+      return data;
+  } catch {}
+  return { tasks: {}, sessions: {} };
+}
+export function Workbench(props: Props) {
+  const [board, receive] = useState<Board>();
+  const [registered, register] = useState<{ root: string; display: string }[]>([]);
+  const [error, fail] = useState(false);
+  useEffect(
+    () =>
+      watchQuery(
+        props.changes,
+        (signal) => api.workspace(signal),
+        (result) => {
+          receive(result);
+          fail(false);
+        },
+        () => fail(true),
+      ),
+    [props.changes],
+  );
+  useEffect(
+    () =>
+      watchQuery(
+        props.changes,
+        (signal) => messaging.get<{ registered: { root: string; display: string }[] }>("projects", signal),
+        (data) => register(data.registered),
+        () => register([]),
+      ),
+    [props.changes],
+  );
+  if (!board || error || props.disconnected || board.tasks.some((t) => !t.context))
+    return (
+      <main className="workspaceRoot pad">
+        {props.inbox}
+        <p role="status">
+          {error || props.disconnected
+            ? "Workspace unavailable. Check the engine connection."
+            : board
+              ? "This engine does not provide task context."
+              : "Loading workspace…"}
+        </p>
+        <button className="set-button" onClick={props.onSessions}>
+          Sessions
+        </button>
+        <button className="set-button" onClick={props.onBoard}>
+          Planning board
+        </button>
+      </main>
+    );
+  return <Workspace {...props} board={board} registered={registered} />;
+}
+const date = (at: number | null) => (at === null ? "Unknown" : new Date(at).toLocaleString());
+function ProjectSettings({
+  id,
+  board,
+  input,
+  changes,
+  onBoard,
+  act,
+}: {
+  id: string;
+  board: Board;
+  input: Session[];
+  changes: EventTarget;
+  onBoard: () => void;
+  act: (run: () => Promise<unknown>) => void;
+}) {
+  const settings = board.projects.find((p) => p.project === id);
+  const [guide, read] = useState<GuidelinesView | null>();
+  useEffect(
+    () =>
+      id
+        ? watchQuery(
+            changes,
+            (signal) => api.guidelines(id, signal),
+            read,
+            () => read(null),
+          )
+        : undefined,
+    [id, changes],
+  );
+  const g = guide?.project === id ? guide.current : null;
+  if (!id) return <p>Tasks without a project have no project roles or guidelines.</p>;
+  return (
+    <>
+      <code>{id}</code>
+      <section>
+        <h3>Project settings</h3>Agent claims · {settings?.mode ?? "off"}
+        <br />
+        Offers · {settings?.offers ?? "owner"}
+        <br />
+        Acceptance · {settings?.acceptance ?? "owner"}
+        <p>Workstream membership only changes navigation.</p>
+        <button className="wb-btn outline" onClick={onBoard}>
+          Manage on planning board
+        </button>
+      </section>
+      <section>
+        <h3>Guidelines {g && "· v" + g.version}</h3>
+        <p style={{ whiteSpace: "pre-wrap" }}>
+          {guide === null || g?.unreadable ? "Guidelines unavailable" : guide === undefined ? "Loading…" : g?.text || "No current guidance"}
+        </p>
+        {g && <small>Advice only · {servedLine(g, date)}</small>}
+      </section>
+      <section>
+        <h3>Designations</h3>
+        <BoardRoles project={id} board={board} sessions={input} mode={settings?.mode ?? "off"} changes={changes} act={act} />
+      </section>
+    </>
+  );
+}
+const icons = {
+  next: "m9 6 6 6-6 6",
+  back: "m11 5-7 7 7 7M4 12h16",
+  close: "M6 6l12 12M6 18 18 6",
+  panel: "M3 4h18v16H3zM9 4v16",
+  right: "M3 4h18v16H3zM15 4v16",
+  folder: "M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2z",
+  layers: "m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  plan: "M9 6h12M9 12h12M9 18h12M2 5l2 2 2-3M2 12l2 2 2-3M2 19l2 2 2-3",
+  activity: "M2 12h5l3-8 4 16 3-8h5",
+  sessions: "M3 4h15v12H8l-5 4zM21 8v13l-4-3h-5",
+  shield: "M12 2l9 4v5q0 7-9 11-9-4-9-11V6zM8 12l3 3 5-6",
+  check: "m5 12 5 5L20 7",
+  alert: "M12 7v6m0 3v.5M12 2a10 10 0 1 0 .01 0",
+  box: "M3 4h18v5H3zM5 9v11h14V9m-9 4h4",
+  diamond: "M12 2l10 10-10 10L2 12z",
+  report: "M5 2h10l5 5v15H5zM14 2v6h6M9 12h7m-7 4h5",
+  link: "m9 15 6-6m-4-3 2-2a5 5 0 1 1 7 7l-3 3M7 10l-3 3a5 5 0 1 0 7 7l2-2",
+  clock: "M12 2a10 10 0 1 0 .01 0M12 6v6l4 2",
+  search: "M10 3a7 7 0 1 0 .01 0M15 15l6 6",
+  moon: "M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10z",
+};
+function I({ name, size = 16 }: { name: keyof typeof icons; size?: number }) {
+  return (
+    <svg
+      aria-hidden
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={icons[name]} />
+    </svg>
+  );
+}
+function Tool({ name, hint, action }: { name: keyof typeof icons; hint: string; action: () => void }) {
+  return (
+    <button className="wb-btn square" aria-label={hint} title={hint} onClick={action}>
+      <I name={name} size={18} />
+    </button>
+  );
+}
+const status = (t: Task) =>
+  ({ in_progress: "In progress", blocked: "Blocked", waiting: "Waiting", ready: "Ready", done: "Done", cancelled: "Cancelled" })[t.column];
+function Tag({ t }: { t: Task }) {
+  return <span className={"wb-tag " + t.column}>{status(t)}</span>;
+}
+type StatusSource = { session: string } | { task: Task } | { workingReviewers: number };
+function byArrows(e: React.KeyboardEvent) {
+  if (!["ArrowDown", "ArrowUp", "Home", "End", "ArrowRight", "ArrowLeft"].includes(e.key)) return;
+  const target = e.target as HTMLElement;
+  if (target.matches("input,select")) return;
+  const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled),summary")).filter((n) => n.getClientRects().length);
+  const i = nodes.indexOf(target);
+  if (i < 0) return;
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    const toggle = target.tagName === "SUMMARY" ? (target.parentElement as HTMLDetailsElement).open : target.getAttribute("aria-expanded");
+    if (toggle !== null && String(toggle) === String(e.key === "ArrowLeft")) {
+      e.preventDefault();
+      target.click();
+    }
+    return;
+  }
+  e.preventDefault();
+  nodes[e.key === "Home" ? 0 : e.key === "End" ? nodes.length - 1 : Math.max(0, Math.min(nodes.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
+}
+function Meter({ list }: { list: Task[] }) {
+  return (
+    <div className="wbMeter">
+      <progress value={done(list)} max={list.length || 1} aria-label="Tasks complete" />
+      {done(list)} of {list.length} done
+    </div>
+  );
+}
+const views = ["Plan", "Activity", "Sessions"] as const;
+type View = (typeof views)[number];
+type Place = { stream: string; project?: string; view: View; task?: string; review?: Review; event?: string };
+function Workspace({
+  board,
+  registered,
+  input,
+  requests,
+  aliases,
+  changes,
+  session,
+  openSession,
+  conversation,
+  inspector,
+  inbox,
+  onBoard,
+  onSessions,
+  onSettings,
+}: Props & { board: Board; registered: { root: string; display: string }[] }) {
+  const [layout, arrange] = useState(preferences);
+  const [notice, notify] = useState("");
+  function save(next: Layout) {
+    try {
+      localStorage.setItem(storage, JSON.stringify(next));
+      arrange(next);
+      notify("");
+    } catch {
+      notify("Could not save display preferences.");
+    }
+  }
+  async function act(run: () => Promise<unknown>) {
+    notify("");
+    try {
+      const done = (await run()) as { result?: { state?: string; reason?: string } };
+      const result = done?.result;
+      if (result?.reason) notify("Not applied (" + result.state + ") · " + result.reason.replaceAll("-", " "));
+      else {
+        notify("Board updated.");
+        popup("");
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not apply that change.");
+    } finally {
+      changes.dispatchEvent(new Event("change"));
+    }
+  }
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    const expiry = Math.min(...input.map((s) => s.executionUntil ?? Infinity).filter((at) => at > now));
+    if (!Number.isFinite(expiry)) return;
+    const timer = setTimeout(() => tick(Date.now()), Math.max(0, expiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [now, input]);
+  const data = useMemo(
+    () => workspace(board, input, requests, layout, aliases, registered, Math.max(now, Date.now())),
+    [board, input, requests, layout, aliases, registered, now],
+  );
+  const {
+    projects,
+    streams,
+    tasks,
+    taskById,
+    scope,
+    complete,
+    reviews,
+    related,
+    reviewFor,
+    currentTask,
+    sessions,
+    tree,
+    personFor,
+    titleOf,
+    label,
+    running,
+    liveLabel,
+    workingReviewers,
+    displayStream,
+    activeSessions,
+  } = data;
+  const activity = useMemo(() => activityOf(tasks, reviews), [tasks, reviews]);
+  const record = (id: string) => projects.find((p) => p.id === id) ?? projects[0];
+  const projectFor = (id: string) => streams.find((s) => s.id === id) ?? streams[0];
+  const reviewerGroup = (stream: string) => reviews.filter((r) => taskById(r.task).stream === stream);
+  const mainMembers = (stream: string) =>
+    tree.roots.filter(
+      (p) =>
+        !p.archived &&
+        displayStream(p) === stream &&
+        (!reviewerGroup(stream).some((r) => r.reviewer === p.key) || currentTask(p.key)?.claim?.holder === p.key || tree.children.has(p.key)),
+    );
+  const unassigned = tree.roots.filter((p) => !displayStream(p) && !p.archived && (!reviewFor(p.key) || tree.children.has(p.key)));
+  const agent = (id: string) => personFor(id)?.agent ?? id.split(":")[0];
+  const provider = (id: string) => AGENTS[agent(id)]?.short ?? agent(id);
+  const face = (id: string) => <AgentLogo agent={agent(id)} label={provider(id)} size={16} />;
+  function role(id: string) {
+    if (tree.parentOf.has(id)) return "Native subagent";
+    if (currentTask(id)?.claim?.holder === id) return "Claim holder";
+    if (reviewFor(id)) return "Independent reviewer";
+    return board.designations.find((d) => d.session === id && d.project === project.id && d.state === "live")?.label ?? "Session";
+  }
+  const start: Place = { stream: streams.find((s) => scope(s.id).length && !complete(s.id))?.id ?? streams[0].id, view: "Plan" };
+  const [saved, set] = useState(start);
+  const loc = streams.some((s) => s.id === saved.stream) ? saved : start;
+  function indicatorStatus(source: StatusSource) {
+    if ("session" in source) {
+      const session = source.session;
+      return { state: liveLabel(session), moving: running(session) };
+    }
+    if ("workingReviewers" in source) {
+      const count = source.workingReviewers;
+      return { state: "Reviewing", moving: count > 0, title: count + (count === 1 ? " reviewer working" : " reviewers working") };
+    }
+    const task = source.task;
+    if (task.column !== "in_progress") return { state: status(task), moving: false };
+
+    // A live session on an old report or a different task is not evidence for this row.
+    const working = workingReviewers(task.proposal?.reviews ?? []);
+    for (const id of task.participants) {
+      if (currentTask(id) === task && running(id)) working.add(id);
+    }
+    const activity = [...working].map((id) => titleOf(id) + " · " + liveLabel(id));
+    return {
+      state: working.size ? "Working" : "Idle",
+      moving: working.size > 0,
+      title: status(task) + " · " + (activity.join(", ") || "No active execution reported"),
+    };
+  }
+
+  const [left, L] = useState(true),
+    [right, R] = useState(true),
+    [width, W] = useState(innerWidth);
+  const [lw, setLW] = useState(282),
+    [rw, setRW] = useState(336);
+  const [overlay, show] = useState<"left" | "right">(),
+    [modal, showModal] = useState(""),
+    [reference, focusEvidence] = useState<number>();
+  const binding = useRef("");
+  function identity() {
+    return t
+      ? JSON.stringify([
+          placementKey(t),
+          t.revision,
+          t.claim?.id,
+          t.proposal?.id,
+          t.confirmed?.id,
+          t.notes[0]?.seq,
+          t.requests.map((r) => r.id),
+          t.offers.map((o) => o.id),
+        ])
+      : "";
+  }
+  function popup(name: string) {
+    binding.current = identity();
+    showModal(name);
+  }
+  const [expanded, expand] = useState<string[]>([]),
+    [folded, fold] = useState<string[]>([
+      ...tasks
+        .filter((q) => tasks.filter((x) => x.stream === q.stream && x.milestone === q.milestone).every((t) => t.column === "done"))
+        .map((t) => JSON.stringify([t.stream, t.milestone])),
+    ]);
+  const [query, search] = useState("");
+  const scroller = useRef<HTMLDivElement>(null),
+    rail = useRef<HTMLDivElement>(null),
+    searchInput = useRef<HTMLInputElement>(null);
+  const positions = useRef(new Map<string, number>()),
+    selections = useRef(new Map<string, Place>());
+  const [activeOnly, activeMode] = useState(false),
+    [filter, filterBy] = useState("All tasks"),
+    [feed, feedBy] = useState("All"),
+    [display, displayOptions] = useState(false);
+  const [props, columns] = useState<string[]>([]);
+  const scrollKey = loc.project ?? loc.stream + loc.view,
+    navKey = query ? "search" : activeOnly ? "live" : "tree";
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = positions.current.get(scrollKey) ?? 0;
+  }, [scrollKey, session]);
+  useLayoutEffect(() => {
+    if (rail.current) rail.current.scrollTop = positions.current.get(navKey) ?? 0;
+  }, [navKey, left, overlay, width < 760]);
+  const remember = (key: string) => (e: React.UIEvent<HTMLDivElement>) => positions.current.set(key, e.currentTarget.scrollTop);
+  function visible(q: Task) {
+    return (
+      filter === "All tasks" ||
+      (filter === "Open" ? q.column !== "done" : filter === "Needs you" ? needsOwner(q) : filter === "Blocked" ? q.column === "blocked" : related(q).length > 0)
+    );
+  }
+  const [focusRequest, requestFocus] = useState(0);
+  function reveal() {
+    if (tiny) show("left");
+    else L(true);
+    requestFocus((x) => x + 1);
+  }
+  useLayoutEffect(() => {
+    if (focusRequest) {
+      searchInput.current?.focus();
+      searchInput.current?.select();
+    }
+  }, [focusRequest]);
+  useEffect(() => {
+    const quick = (e: KeyboardEvent) => {
+      if (modal || document.querySelector("dialog[open]")) return;
+      if (
+        ((e.ctrlKey || e.metaKey) && ["k", "p"].includes(e.key.toLowerCase())) ||
+        (e.key === "/" && !(e.target as HTMLElement).matches("input,select,textarea"))
+      ) {
+        e.preventDefault();
+        reveal();
+      }
+      if (e.key === "Escape") {
+        displayOptions(false);
+        search("");
+      }
+    };
+    window.addEventListener("keydown", quick);
+    return () => window.removeEventListener("keydown", quick);
+  }, [modal, width]);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const small = width < 1020,
+    tiny = width < 760;
+  useEffect(() => {
+    show(undefined);
+  }, [small, tiny]);
+  const nav = tiny ? overlay === "left" : left,
+    inspect = small ? overlay === "right" : right;
+  const leftMax = Math.min(390, width - (inspect && !small ? 270 : 0) - 420);
+  const rightMax = Math.min(520, width - (nav ? Math.min(lw, leftMax) : 0) - 420);
+  const a = tiny ? Math.min(width - 30, 310) : Math.max(218, Math.min(lw, leftMax)),
+    b = small ? Math.min(width - 30, 380) : Math.max(270, Math.min(rw, rightMax));
+  useEffect(() => {
+    const resize = () => W(innerWidth);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  useEffect(() => {
+    if (modal) dialog.current?.showModal();
+    else dialog.current?.close();
+  }, [modal]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !modal) show(undefined);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [modal]);
+  const stream = projectFor(loc.stream),
+    project = record(loc.project ?? stream.project),
+    list = scope(stream.id);
+  const t = tasks.find((x) => x.id === loc.task && x.stream === loc.stream),
+    r = t && related(t).find((x) => x.id === loc.review?.id),
+    s = session ? { key: session, title: titleOf(session) } : undefined;
+  function savePosition() {
+    if (scroller.current) positions.current.set(scrollKey, scroller.current.scrollTop);
+  }
+  function go(place: Place, details = false) {
+    savePosition();
+    if (place.project === undefined && (place.task || !selections.current.has(place.stream + place.view)))
+      selections.current.set(place.stream + place.view, place);
+    displayOptions(false);
+    set(place);
+    if (session) openSession(undefined);
+    popup("");
+    search("");
+    show(small && details ? "right" : undefined);
+    if (details) R(true);
+  }
+  function visit(id: string) {
+    if (id !== loc.stream) filterBy("All tasks");
+    fold((old) => old.filter((k) => k !== id && k !== projectFor(id).project));
+    go(
+      loc.stream === id && loc.project === undefined && !s
+        ? { stream: id, view: "Plan" }
+        : (selections.current.get(id + "Plan") ?? { stream: id, view: "Plan" }),
+    );
+  }
+  const revealTask = useRef("");
+  useLayoutEffect(() => {
+    if (revealTask.current) {
+      document.getElementById(revealTask.current)?.scrollIntoView({ block: "nearest" });
+      revealTask.current = "";
+    }
+  });
+  function pick(task: Task, review?: Review, view: View = loc.view) {
+    go({ stream: task.stream, view, task: task.id, review }, true);
+    if (view === "Plan") {
+      if (!visible(task)) filterBy("All tasks");
+      fold((old) => old.filter((m) => m !== JSON.stringify([task.stream, task.milestone])));
+      revealTask.current = task.id;
+    }
+  }
+  function chat(key: string) {
+    savePosition();
+    displayOptions(false);
+    openSession(key);
+    popup("");
+    show(undefined);
+    R(true);
+    search("");
+  }
+  function panel(side: "left" | "right") {
+    const on = side === "left" ? nav : inspect;
+    if (side === "left" ? tiny : small) show(on ? undefined : side);
+    else (side === "left" ? L : R)(!on);
+  }
+  function disclosure(key: string, title: React.ReactNode, body: React.ReactNode, cls = "") {
+    const open = expanded.includes(key);
+    return (
+      <details key={key} className={cls} open={open}>
+        <summary
+          onClick={(e) => {
+            e.preventDefault();
+            toggle(expanded, expand, key);
+          }}
+        >
+          {title}
+        </summary>
+        {open && body}
+      </details>
+    );
+  }
+  function person(id: string, detail?: string, forTask?: Task) {
+    const p = id;
+    const showStatus = !forTask || currentTask(id) === forTask;
+    return (
+      <button
+        key={id}
+        data-id={id}
+        title={showStatus ? label(id) + " · " + role(id) + " · " + liveLabel(p) : label(id)}
+        className={"wb-btn person " + (session === id ? "chosen" : "")}
+        onClick={() => chat(id)}
+      >
+        {face(id)}
+        <span className="sessionName">{titleOf(id)}</span>
+        {detail && <small>{detail}</small>}
+        {showStatus ? <StatusIndicator {...indicatorStatus({ session: id })} /> : <I name="next" size={14} />}
+      </button>
+    );
+  }
+  function memberRow(id: string, context: "nav" | "sessions" | Task = "nav", depth = 0): React.ReactNode {
+    const q = typeof context === "object" ? context : undefined;
+    const children = (tree.children.get(id) ?? []).filter((c) => !q || q.participants.includes(c.key));
+    const key = "children-" + (typeof context === "string" ? context : context.id) + "-" + id;
+    const open = !folded.includes(key);
+    const detail = q && (tree.parentOf.get(id) ? "Native subagent" : id === q.claim?.holder ? "Claim holder" : "Reported by");
+    const branch = (name: React.ReactNode) => (
+      <div className="branchLine" style={{ paddingInlineStart: depth * 18 }}>
+        {children.length ? (
+          <button
+            className="wb-btn square branchToggle"
+            aria-expanded={open}
+            aria-label={"Toggle children of " + titleOf(id)}
+            title={(open ? "Collapse" : "Expand") + " native subagents"}
+            onClick={() => toggle(folded, fold, key)}
+          >
+            <I name="next" size={14} />
+          </button>
+        ) : (
+          <span className="branchSlot" />
+        )}
+        {name}
+      </div>
+    );
+    return (
+      <div className="sessionBranch" key={id}>
+        {context === "sessions" ? sessionLine(id, undefined, branch) : branch(person(id, detail, q))}
+        {open && children.map((c) => memberRow(c.key, context, depth + 1))}
+      </div>
+    );
+  }
+  function reviewRow(v: Review) {
+    return (
+      <button className={"wb-btn reviewLine " + (r === v && !s ? "chosen" : "")} key={v.id} onClick={() => pick(taskById(v.task), v)}>
+        {face(v.reviewer)}
+        <span>
+          <b className={active(v) ? "blue" : ""}>
+            {reviewLabel(v)}
+            {v.counts === false && " · Advisory"}
+          </b>
+          <small>
+            {v.proposal} · rev {v.revision} · {v.id}
+          </small>
+        </span>
+        {active(v) && current(taskById(v.task), v) ? <StatusIndicator {...indicatorStatus({ session: v.reviewer })} /> : <I name="next" size={14} />}
+      </button>
+    );
+  }
+  function group(rows: Review[], compact = false, context = "sessions") {
+    if (!rows.length) return null;
+    const key = JSON.stringify(["history", context, compact ? rows[0].task : taskById(rows[0].task).stream]);
+    const live = rows.filter(active),
+      past = rows.filter((v) => !active(v));
+    const sessionRows = context === "sessions";
+    const history = [...new Set(past.map((v) => v.task))].map((id) => {
+      const subset = past.filter((v) => v.task === id);
+      const groups = [...new Set(subset.map((v) => JSON.stringify([v.proposal, v.revision])))].map((pid) => {
+        const vs = subset.filter((v) => JSON.stringify([v.proposal, v.revision]) === pid);
+        return (
+          <div key={pid} className="proposalGroup">
+            <small>
+              {vs[0].proposal} · rev {vs[0].revision}
+              {current(taskById(id), vs[0]) ? "" : " · Historical"}
+            </small>
+            {vs.map((v) => (sessionRows ? sessionLine(v.reviewer, v) : reviewRow(v)))}
+          </div>
+        );
+      });
+      return compact ? groups : disclosure(key + id, taskById(id).title + " · " + subset.length, groups, "historyTask");
+    });
+    return (
+      <>
+        {live.map((v) =>
+          sessionRows ? (
+            sessionLine(v.reviewer, v)
+          ) : (
+            <div key={v.id} className="reviewNode">
+              {!compact && <small>{taskById(v.task).title}</small>}
+              {reviewRow(v)}
+            </div>
+          ),
+        )}
+        {!!past.length && disclosure(key, "Review history · " + past.length, history, "history")}
+      </>
+    );
+  }
+  function navStream(id: string) {
+    const st = projectFor(id),
+      all = reviewerGroup(id),
+      busy = workingReviewers(all).size;
+    const key = "reviewGroup" + id,
+      open = expanded.includes(key),
+      n = all.filter(active).length;
+    return (
+      <div className="streamNav" key={id}>
+        <div className={"line " + (loc.project === undefined && loc.stream === id && !s ? "chosen" : "")}>
+          <button
+            className="wb-btn square streamToggle"
+            aria-expanded={!folded.includes(id)}
+            aria-label={"Toggle " + st.name}
+            onClick={() => toggle(folded, fold, id)}
+          >
+            <I name="next" size={14} />
+          </button>
+          <button className="wb-btn streamLink" onClick={() => visit(id)}>
+            {st.name}
+          </button>
+          {scope(id).some(needsOwner) && (
+            <span className="attentionDot" role="img" aria-label="Task decision needed" title="Task decision needed in this workstream" />
+          )}
+        </div>
+        {!folded.includes(id) && (
+          <div className="nested">
+            {mainMembers(id).map((p) => memberRow(p.key))}
+            {!!all.length &&
+              disclosure(
+                key,
+                <>
+                  <I name="next" size={14} />
+                  Reviews
+                  <span className="reviewCount" title={busy + " reviewers working across " + n + " open reviews"}>
+                    {busy ? busy + " working" : n ? n + " open" : "History"}
+                  </span>
+                  {!open && busy > 0 && <StatusIndicator {...indicatorStatus({ workingReviewers: busy })} />}
+                </>,
+                <>
+                  {!!n && (
+                    <small className="reviewScope">
+                      {n} open {n === 1 ? "review" : "reviews"}
+                    </small>
+                  )}
+                  {group(all, false, "nav")}
+                </>,
+                "reviewGroup",
+              )}
+          </div>
+        )}
+      </div>
+    );
+  }
+  function navBody() {
+    return (
+      <>
+        <div className="navHead">
+          <strong>Workspace</strong>
+          <Tool name="panel" hint="Collapse navigation" action={() => panel("left")} />
+        </div>
+        <label className="search">
+          <I name="search" />
+          <input
+            ref={searchInput}
+            type="search"
+            placeholder="Find tasks or sessions"
+            aria-label="Find tasks or sessions"
+            aria-keyshortcuts="Control+K Meta+K"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || e.key === "Enter") {
+                e.preventDefault();
+                const first = rail.current?.querySelector("button");
+                if (e.key === "Enter" && query) first?.click();
+                else first?.focus();
+              }
+            }}
+          />
+          <kbd>Ctrl K</kbd>
+        </label>
+        <div className="navModes">
+          <button
+            className="wb-btn"
+            aria-pressed={!activeOnly}
+            onClick={() => {
+              activeMode(false);
+              search("");
+            }}
+          >
+            Projects
+          </button>
+          <button
+            className="wb-btn"
+            aria-pressed={activeOnly}
+            onClick={() => {
+              activeMode(true);
+              search("");
+            }}
+          >
+            Active sessions <b>{activeSessions.length}</b>
+          </button>
+        </div>
+        <div ref={rail} className="navScroll" key={navKey} onKeyDown={byArrows} onScroll={remember(navKey)}>
+          {query.trim() ? (
+            results(query.trim().toLowerCase())
+          ) : activeOnly ? (
+            [...streams, { id: undefined, name: "Unassigned" }].map((x) => {
+              const live = activeSessions.filter((p) => (displayStream(p) || undefined) === x.id);
+              return live.length ? (
+                <div key={x.id}>
+                  <div className="eyebrow">{x.name}</div>
+                  {live.map((p) => person(p.key, reviewFor(p.key) ? "Review" : p.parentKey ? "Subagent" : undefined))}
+                </div>
+              ) : null;
+            })
+          ) : (
+            <>
+              {disclosure(
+                "attention",
+                <>
+                  <I name="alert" />
+                  Task decisions
+                  <span className="count" title="Tasks requiring your decision across all projects">
+                    {tasks.filter(needsOwner).length}
+                  </span>
+                </>,
+                <>
+                  <small>All projects · The top bar counts sessions waiting for your input.</small>
+                  {tasks.filter(needsOwner).map((q) => (
+                    <button key={q.id} className="wb-btn" onClick={() => pick(q, undefined, "Plan")}>
+                      {q.title}
+                    </button>
+                  ))}
+                </>,
+                "attentionList",
+              )}
+              {projects.map((p) => (
+                <div key={p.id} className="projectNav">
+                  <div className={"line " + (loc.project === p.id && !s ? "chosen" : "")}>
+                    <button
+                      className="wb-btn square"
+                      aria-expanded={!folded.includes(p.id)}
+                      aria-label={"Toggle " + p.name}
+                      onClick={() => toggle(folded, fold, p.id)}
+                    >
+                      <I name="next" size={14} />
+                    </button>
+                    <button
+                      className="wb-btn"
+                      title={p.path}
+                      onClick={() => go({ project: p.id, stream: streams.find((x) => x.project === p.id)!.id, view: "Plan" })}
+                    >
+                      <I name="folder" size={17} />
+                      {p.name}
+                    </button>
+                  </div>
+                  {!folded.includes(p.id) && streams.filter((x) => x.project === p.id && !complete(x.id)).map((x) => navStream(x.id))}
+                </div>
+              ))}
+              <div className="collections">
+                {disclosure(
+                  "unassigned",
+                  <>
+                    <I name="sessions" /> Unassigned <span className="count">{unassigned.length}</span>
+                  </>,
+                  unassigned.length ? unassigned.map((x) => memberRow(x.key)) : <small>All sessions grouped</small>,
+                )}
+                {disclosure(
+                  "completed",
+                  <>
+                    <I name="check" /> Completed work
+                  </>,
+                  streams.filter((x) => complete(x.id)).map((x) => navStream(x.id)),
+                )}
+                {disclosure(
+                  "archived",
+                  <>
+                    <I name="box" /> Archived sessions
+                  </>,
+                  tree.roots.filter((x) => x.archived).map((x) => memberRow(x.key)),
+                )}
+              </div>
+            </>
+          )}
+        </div>
+        <div className="workspaceFooter">
+          <button className="wb-btn" onClick={onSessions}>
+            All sessions · {sessions.length}
+          </button>
+          <Tool name="moon" hint="Settings and theme" action={onSettings} />
+        </div>{" "}
+      </>
+    );
+  }
+  function results(q: string) {
+    const ts = tasks.filter((t) => (t.id + " " + t.title).toLowerCase().includes(q)),
+      ps = sessions.map((s) => s.key).filter((id) => (label(id) + " " + provider(id) + " " + (reviewFor(id)?.proposal ?? "")).toLowerCase().includes(q));
+    return (
+      <>
+        <small role="status">
+          {ts.length} tasks · {ps.length} sessions
+        </small>
+        {ts.map((x) => (
+          <button key={x.id} className="wb-btn" onClick={() => pick(x, undefined, "Plan")}>
+            {x.title}
+          </button>
+        ))}
+        {ps.map((k) => person(k, reviewFor(k)?.proposal))}
+      </>
+    );
+  }
+
+  function taskLink(q: Task) {
+    if (!q) return <small>Task unavailable</small>;
+    return (
+      <button key={q.id} className="wb-btn refBtn" title={"Open " + q.id + " · " + q.title} onClick={() => pick(q, undefined, "Plan")}>
+        <I name="link" size={14} />
+        <span>
+          {q.id} · {q.title}
+        </span>
+        <small>{status(q)}</small>
+      </button>
+    );
+  }
+  function participants(q: Task) {
+    const rows = related(q);
+    const busy = workingReviewers(rows).size;
+    const key = "reviews" + q.id;
+    return (
+      <div className="agents">
+        {q.participants.filter((id) => !q.participants.includes(tree.parentOf.get(id) ?? "")).map((id) => memberRow(id, q))}
+        {!q.participants.length && <small>No participants yet</small>}
+        {!!rows.length &&
+          disclosure(
+            key,
+            <>
+              Independent reviews
+              {!expanded.includes(key) && busy > 0 && <StatusIndicator {...indicatorStatus({ workingReviewers: busy })} />}
+            </>,
+            group(rows, true, "task"),
+          )}
+      </div>
+    );
+  }
+
+  function plan() {
+    if (!list.length)
+      return (
+        <button className="wb-btn blue" onClick={onBoard}>
+          No tasks · Open planning board
+        </button>
+      );
+    const selected = list.filter(visible);
+    if (!selected.length)
+      return (
+        <button className="wb-btn blue" onClick={() => filterBy("All tasks")}>
+          No matches · Clear filter
+        </button>
+      );
+    return (
+      <div className={"listPlan " + (props.includes("Sessions") ? "showWho" : "")}>
+        {props.includes("Sessions") && (
+          <div className="gridTitles">
+            <span>Task</span>
+            <span>Review</span>
+            <span className="ownerCol">Session</span>
+            <span title="Owner decision" aria-label="Owner decision">
+              <I name="alert" size={13} />
+            </span>
+          </div>
+        )}
+        {[...new Set(selected.map((q) => q.milestone))].map((m) => {
+          const rows = selected.filter((q) => q.milestone === m),
+            all = list.filter((q) => q.milestone === m);
+          return (
+            <section className="milestone" key={m}>
+              <button
+                className="wb-btn milestoneName"
+                aria-expanded={!folded.includes(JSON.stringify([stream.id, m]))}
+                onClick={() => toggle(folded, fold, JSON.stringify([stream.id, m]))}
+              >
+                <I name="next" size={15} />
+                {m}
+                <small>
+                  {done(all)} / {all.length}
+                </small>
+              </button>
+              {!folded.includes(JSON.stringify([stream.id, m])) && (
+                <div className="taskList">
+                  {rows.map((q) => {
+                    const owner = ownerOf(q),
+                      review = latestReview(q);
+                    const canExpand = q.participants.length > 0 || related(q).length > 0;
+                    const blockedOn = q.column === "blocked" && q.claim?.blockedOn && taskById(q.claim.blockedOn) && q.claim.blockedOn;
+                    const dependencies = props.includes("Dependencies") ? q.dependencies : q.waitingOn;
+                    return (
+                      <div id={q.id} className={"taskItem " + (t === q ? "chosen" : "")} key={q.id}>
+                        <div className="taskRow">
+                          <div className="taskMain">
+                            {canExpand ? (
+                              <button
+                                className="wb-btn square"
+                                aria-label={"Participants for " + q.title}
+                                aria-expanded={expanded.includes(q.id)}
+                                onClick={() => toggle(expanded, expand, q.id)}
+                              >
+                                <I name="next" size={13} />
+                              </button>
+                            ) : (
+                              <span className="taskSpacer" />
+                            )}
+                            <button
+                              className="wb-btn selectTask"
+                              aria-pressed={t === q}
+                              onClick={() => pick(q)}
+                              title={q.id + " · " + status(q) + " · " + q.title}
+                            >
+                              <StatusIndicator {...indicatorStatus({ task: q })} />
+                              <span className="taskName">
+                                {q.title}
+                                {q.column === "blocked" && !blockedOn && <small className="error">Blocked</small>}
+                              </span>
+                              {props.includes("Task IDs") && <small className="taskKey">{q.id}</small>}
+                            </button>
+                            {blockedOn && (
+                              <button
+                                className="wb-btn blockerRef"
+                                title={"Open " + blockedOn.toUpperCase() + " · " + taskById(blockedOn).title}
+                                onClick={() => pick(taskById(blockedOn))}
+                              >
+                                Blocked by {blockedOn.toUpperCase()}
+                              </button>
+                            )}
+                            {dependencies.length > 0 && (
+                              <span className="deps">
+                                <span>Needs</span>
+                                {dependencies.map((id) => {
+                                  const dep = taskById(id);
+                                  if (!dep) return <small key={id}>{id} unavailable</small>;
+                                  const hint = "Depends on " + id.toUpperCase() + " · " + dep.title + " (" + status(dep) + ")";
+                                  return (
+                                    <button
+                                      className="wb-btn"
+                                      title={hint + " · Open task"}
+                                      aria-label={"Open dependency · " + hint}
+                                      key={id}
+                                      onClick={() => pick(dep)}
+                                    >
+                                      {id.toUpperCase()}
+                                    </button>
+                                  );
+                                })}
+                              </span>
+                            )}
+                          </div>
+                          {review ? (
+                            <button
+                              className={"wb-btn verdict " + review.state}
+                              onClick={() => pick(q, review)}
+                              title={review.proposal + " · rev " + review.revision}
+                            >
+                              {reviewLabel(review)}
+                            </button>
+                          ) : (
+                            <span />
+                          )}
+                          {props.includes("Sessions") ? (
+                            owner ? (
+                              <button className="wb-btn ownerCol" onClick={() => chat(owner)} title={label(owner)}>
+                                {face(owner)}
+                                <span>{titleOf(owner)}</span>
+                              </button>
+                            ) : (
+                              <small className="ownerCol">{q.reservedFor ? "Reserved" : "Unassigned"}</small>
+                            )
+                          ) : (
+                            <span className="participantMarks">
+                              {q.participants.map((id) => {
+                                const name = label(id) + " · " + provider(id) + " · " + (q.claim?.holder === id ? "Claim holder" : role(id));
+                                return (
+                                  <button className="wb-btn" key={id} title={name} aria-label={"Open session · " + name} onClick={() => chat(id)}>
+                                    {face(id)}
+                                  </button>
+                                );
+                              })}
+                            </span>
+                          )}
+                          {needsOwner(q) ? (
+                            <button className="wb-btn decision" aria-label={"Needs you · " + q.title} title={"Open task decisions"} onClick={() => pick(q)}>
+                              <I name="alert" />
+                            </button>
+                          ) : (
+                            <span />
+                          )}
+                        </div>
+                        {expanded.includes(q.id) && participants(q)}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    );
+  }
+  function sessionLine(id: string, v?: Review, branch = (node: React.ReactNode) => node) {
+    const p = id,
+      task = v ? taskById(v.task) : currentTask(id);
+    return (
+      <div key={v?.id ?? id} className={"sessionLine " + (r && r === v ? "chosen" : "")}>
+        {branch(
+          <button className="wb-btn sessionOpen" title={label(id)} onClick={() => chat(id)}>
+            {face(id)}
+            <span>
+              {titleOf(id)}
+              <small>
+                {provider(id)} · {role(id)}
+              </small>
+            </span>
+          </button>,
+        )}
+        {task ? (
+          <button className="wb-btn sessionTask" onClick={() => pick(task, v, v ? "Sessions" : "Plan")}>
+            <span>
+              {v ? reviewLabel(v) : task.title}
+              {v && <small>{active(v) ? task.title : v.proposal + " · rev " + v.revision}</small>}
+            </span>
+          </button>
+        ) : (
+          <small>No current task</small>
+        )}
+        <span className="liveText">
+          {liveLabel(p)}
+          <StatusIndicator {...indicatorStatus({ session: id })} />
+        </span>
+      </div>
+    );
+  }
+  function timeline() {
+    const rows = activity.filter((e) => taskById(e.task).stream === stream.id && (feed === "All" || feed === e.kind));
+    return (
+      <div className="timeline">
+        <small>Recent board activity · Messages have no task links.</small>
+        <div className="filters">
+          {["All", "Tasks", "Reviews"].map((x) => (
+            <button className="wb-btn" aria-pressed={feed === x} key={x} onClick={() => feedBy(x)}>
+              {x}
+            </button>
+          ))}
+        </div>
+        {!rows.length && <p>No matching activity in this workstream.</p>}
+        {[...new Set(rows.map((e) => new Date(e.at).toLocaleDateString()))].map((day) => (
+          <section key={day}>
+            <h3>{day}</h3>
+            {rows
+              .filter((e) => new Date(e.at).toLocaleDateString() === day)
+              .map((e) => {
+                const q = taskById(e.task),
+                  v = e.review;
+                return (
+                  <button
+                    key={e.id}
+                    className={"wb-btn eventLine " + (loc.event === e.id ? "chosen" : "")}
+                    onClick={() => go({ stream: stream.id, view: "Activity", task: q.id, review: v, event: e.id }, true)}
+                  >
+                    <time>{new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+                    <span className="actorMark">{e.actor === "owner" ? <I name="check" /> : face(e.actor)}</span>
+                    <span>
+                      <b>{e.actor === "owner" ? "Owner" : titleOf(e.actor)}</b> · {e.text}
+                      <small>
+                        {q.title} · {e.kind}
+                        {e.proposal ? " · " + (v && !current(q, v) ? "Historical proposal · " : "") + e.proposal : ""}
+                        {e.revision && " · rev " + e.revision}
+                      </small>
+                    </span>
+                  </button>
+                );
+              })}
+          </section>
+        ))}
+      </div>
+    );
+  }
+  function controls() {
+    return (
+      <div className="listControls">
+        <select value={filter} aria-label="Filter tasks" onChange={(e) => filterBy(e.target.value)}>
+          {["All tasks", "Open", "Needs you", "Blocked", "With reviews"].map((f) => (
+            <option key={f}>{f}</option>
+          ))}
+        </select>
+        <div
+          className="options"
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) displayOptions(false);
+          }}
+        >
+          <button className="wb-btn" aria-expanded={display} onClick={() => displayOptions(!display)}>
+            Display <I name="next" size={13} />
+          </button>
+          {display && (
+            <div className="optionsMenu">
+              {["Sessions", "Dependencies", "Task IDs"].map((x) => (
+                <label key={x}>
+                  <input type="checkbox" checked={props.includes(x)} onChange={() => toggle(props, columns, x)} />
+                  {x}
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+  function center() {
+    if (s)
+      return (
+        <>
+          <div className="sessionTitle">
+            {face(s.key)}
+            <h2>{s.title}</h2>
+            <small>
+              {provider(s.key)} · {liveLabel(s.key)}
+            </small>
+          </div>
+          <div className="workspaceConversation">{conversation}</div>{" "}
+        </>
+      );
+    if (loc.project !== undefined)
+      return (
+        <div className="content" ref={scroller} onScroll={remember(scrollKey)}>
+          <h1>{project.name}</h1>
+          <p>Workstreams</p>
+          {streams
+            .filter((x) => x.project === project.id)
+            .map((x) => (
+              <button key={x.id} className="wb-btn listing" onClick={() => visit(x.id)}>
+                <I name="layers" />
+                <span>
+                  <b>{x.name}</b>
+                  <small>{scope(x.id).filter(needsOwner).length} decisions</small>
+                  <Meter list={scope(x.id)} />
+                </span>
+                <I name="next" />
+              </button>
+            ))}
+        </div>
+      );
+    return (
+      <>
+        <div className="titleArea">
+          <div className="titleLine">
+            <h1>{stream.name}</h1>
+            <Meter list={list} />
+          </div>
+          <div className="viewBar">
+            {views.map((v) => (
+              <button
+                key={v}
+                className="wb-btn"
+                aria-pressed={loc.view === v}
+                onClick={() => go(selections.current.get(stream.id + v) ?? { stream: stream.id, view: v })}
+              >
+                <I name={v === "Plan" ? "plan" : v === "Activity" ? "activity" : "sessions"} />
+                {v}
+              </button>
+            ))}
+            {loc.view === "Plan" && controls()}
+          </div>
+        </div>
+        <div className="content" ref={scroller} onKeyDown={byArrows} onScroll={remember(scrollKey)} key={loc.stream + loc.view}>
+          {loc.view === "Plan" ? (
+            plan()
+          ) : loc.view === "Activity" ? (
+            timeline()
+          ) : (
+            <>
+              <h3>Workstream sessions</h3>
+              {mainMembers(stream.id).map((x) => memberRow(x.key, "sessions"))}
+              {!!reviewerGroup(stream.id).length && (
+                <>
+                  <h3>Independent reviews · {reviewerGroup(stream.id).filter(active).length} open</h3>
+                  {group(reviewerGroup(stream.id))}
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </>
+    );
+  }
+  function taskDetails(q: Task) {
+    const p = q.proposal ?? q.confirmed;
+    const latest = (p?.reviews ?? []).filter((v) => current(q, v));
+    const visibleReviews = [...latest.filter((v) => v.counts === true), ...latest.filter(active), ...latest.filter((v) => v.counts === false)];
+    const attempts = related(q).filter((v) => !active(v) && !v.review);
+    const historical = related(q).filter((v) => v.review && !current(q, v));
+    const owner = ownerOf(q),
+      blocked = q.claim?.blockedOn;
+    const selected = activity.find((e) => e.id === loc.event);
+    return (
+      <>
+        <div className="idLine">
+          {q.id} · Rev {q.revision}
+          <Tag t={q} />
+        </div>
+        <h2>{q.title}</h2>
+        {q.participants.length ? (
+          q.participants.map((id) => (
+            <button key={id} className="wb-btn owner" title={label(id) + " · " + provider(id)} onClick={() => chat(id)}>
+              {face(id)}
+              {titleOf(id)}
+              <small>{id === owner ? (q.confirmed ? "Reported by" : "Claim holder") : role(id)}</small>
+              {currentTask(id) === q ? <StatusIndicator {...indicatorStatus({ session: id })} /> : <I name="next" size={14} />}
+            </button>
+          ))
+        ) : (
+          <p>Unassigned</p>
+        )}
+        {selected && (
+          <p className="contextNote">
+            {selected.kind} · {date(selected.at)}
+            <br />
+            {selected.text}
+          </p>
+        )}
+        {q.blocker && (
+          <div className="notice">
+            <b>Reported blocker</b>
+            <p>{q.blocker}</p>
+            {blocked && taskLink(taskById(blocked))}
+          </div>
+        )}
+        <p>{q.objective}</p>
+        <details>
+          <summary>Display grouping</summary>
+          <form
+            key={placementKey(q)}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const f = new FormData(e.currentTarget);
+              const name = String(f.get("stream")).trim() || "Task plan";
+              const milestone = String(f.get("milestone")).trim() || "Tasks";
+              save({ ...layout, tasks: { ...layout.tasks, [placementKey(q)]: { stream: name, milestone } } });
+              set({ stream: JSON.stringify([q.project ?? "", name]), view: "Plan", task: q.id });
+            }}
+          >
+            <label>
+              Workstream
+              <input name="stream" defaultValue={stream.name} maxLength={80} />
+            </label>
+            <label>
+              Milestone
+              <input name="milestone" defaultValue={q.milestone} maxLength={80} />
+            </label>
+            <small>Only changes navigation on this device.</small>
+            <button className="wb-btn outline">Save grouping</button>
+          </form>
+        </details>
+        {!p &&
+          q.evidence.map((e, i) => (
+            <p key={i}>
+              {e.label} · <code>{e.ref}</code>
+            </p>
+          ))}
+        {q.context?.more && <small>Earlier history is incomplete · newest 200 reviews plus the current proposal.</small>}
+        {q.reviewDisagreement && <p className="notice">Repeated changes requested · owner decision needed</p>}
+        {q.offers.map((offer) => (
+          <div className={offer.state === "held" ? "ownerPrompt" : "notice"} key={offer.id}>
+            {offer.from === "owner" ? "Owner" : label(offer.from.session) + " · " + offer.from.designation} · rev {offer.revision}
+            <p>
+              {offer.state === "held"
+                ? "First contact for " + label(offer.to) + " · No reservation · expires " + date(offer.heldUntil)
+                : "Reserved for " + label(offer.to) + " · expires " + date(offer.expiresAt)}
+            </p>
+          </div>
+        ))}
+        {q.requests.map((request) => (
+          <p key={request.id}>
+            Claim requested by {label(request.session)} · rev {request.revision}
+          </p>
+        ))}
+        {(!!q.offers.length || !!q.requests.length || !!q.claim) && (
+          <button
+            className="wb-btn outline"
+            onClick={() => {
+              notify("");
+              popup("Board decisions");
+            }}
+          >
+            Board decisions
+          </button>
+        )}
+        {q.proposal && (
+          <div className={needsOwner(q) ? "ownerPrompt" : "contextNote"}>
+            <b>
+              {q.proposal.confirmationNeeds === null ? (
+                <>
+                  <I name="alert" size={15} /> Owner decision needed
+                </>
+              ) : (
+                "Confirmation requirements"
+              )}
+            </b>
+            <p>
+              {q.proposal.confirmationNeeds === null
+                ? "Confirm completion or decline proposal " + q.proposal.id + "."
+                : "Confirmation blocked · " + q.proposal.confirmationNeeds + ". You can still decline."}
+            </p>
+            <button className="wb-btn outline reviewReport" onClick={() => popup("Completion report")}>
+              Review report <I name="next" size={14} />
+            </button>
+          </div>
+        )}
+        {q.confirmed && (
+          <section>
+            <h3>Confirmed completion · {q.confirmed.id}</h3>
+            <p>{q.confirmed.report?.summary}</p>
+            <button className="wb-btn primary" onClick={() => popup("Completion report")}>
+              Open report
+            </button>
+          </section>
+        )}
+        <section>
+          <h3>Acceptance criteria</h3>
+          <ol>
+            {q.acceptance.map((a, i) => (
+              <li key={i}>{a}</li>
+            ))}
+          </ol>
+        </section>
+        {!!related(q).length && (
+          <section>
+            <h3>Independent review</h3>
+            {visibleReviews.map((v) => (
+              <div key={v.id}>
+                {reviewRow(v)}
+                {v.review?.findings.map((f, i) => (
+                  <p key={i}>
+                    <b>{f.blocking ? "Blocking" : "Suggestion"}</b> · {f.text}
+                  </p>
+                ))}
+              </div>
+            ))}
+            {!!attempts.length && disclosure("attempts-" + q.id, "Closed without verdict · " + attempts.length, attempts.map(reviewRow), "attempts")}
+            {!!historical.length && disclosure("verdicts-" + q.id, "Historical verdicts · " + historical.length, historical.map(reviewRow), "history")}
+          </section>
+        )}
+        {p && (
+          <section>
+            <h3>Evidence · {p.id}</h3>
+            {p.evidence.map((e, index) => (
+              <button
+                className="wb-btn evidenceRef"
+                key={index}
+                title={"Show evidence in " + p.id + " · rev " + p.revision}
+                onClick={() => {
+                  focusEvidence(index);
+                  popup("Report evidence");
+                }}
+              >
+                <I name="link" size={14} />
+                {e.label} <code>{e.ref}</code>
+                <I name="next" size={14} />
+              </button>
+            ))}
+          </section>
+        )}
+        {!!q.blocking.length && (
+          <section>
+            <h3>Reported as blocking</h3>
+            {q.blocking.map((id) => taskLink(taskById(id)))}
+          </section>
+        )}
+        {!!q.dependencies.length && (
+          <section>
+            <h3>Dependencies</h3>
+            {q.dependencies.map((id) => taskLink(taskById(id)))}
+          </section>
+        )}
+        {q.progress && (
+          <button className="wb-btn outline" onClick={() => popup("Progress report")}>
+            <I name="report" />
+            Progress report · rev {q.progress.revision}
+          </button>
+        )}
+      </>
+    );
+  }
+  function detailBody() {
+    if (s)
+      return inspector(
+        !tree.parentOf.has(s.key) ? (
+          <label>
+            Display under
+            <select
+              aria-label="Display under"
+              value={layout.sessions[s.key] ?? "auto"}
+              onChange={(e) => {
+                const sessions = { ...layout.sessions };
+                if (e.target.value === "auto") delete sessions[s.key];
+                else sessions[s.key] = e.target.value;
+                save({ ...layout, sessions });
+              }}
+            >
+              <option value="auto">Current claim or review</option>
+              <option value="">Unassigned</option>
+              {streams.map((x) => (
+                <option value={x.id} key={x.id}>
+                  {record(x.project).name} / {x.name}
+                </option>
+              ))}
+            </select>
+            <small>Navigation only. Access and roles stay unchanged.</small>
+          </label>
+        ) : null,
+        () => show(undefined),
+      );
+    if (loc.project !== undefined)
+      return <ProjectSettings key={loc.project} id={loc.project} board={board} input={input} changes={changes} act={act} onBoard={onBoard} />;
+    if (r && t)
+      return (
+        <>
+          <button className="wb-btn blue" onClick={() => pick(t)}>
+            <I name="back" />
+            {t.title}
+          </button>
+          <h2>{reviewLabel(r)}</h2>
+          <p>
+            {r.id} · Proposal {r.proposal} · Rev {r.revision}
+          </p>
+          <small>{current(t, r) ? (t.confirmed ? "Confirmed proposal" : "Pending proposal") : "Historical proposal · no effect on this decision"}</small>
+          <section>
+            <h3>Independent reviewer</h3>
+            {person(r.reviewer)}
+            <code>{r.reviewer}</code>
+            <p>Separation · {r.independence}</p>
+          </section>
+          {active(r) ? (
+            <p>
+              Taken {date(r.takenAt)} · Lapses {date(r.lapsesAt)}
+            </p>
+          ) : r.counts !== null ? (
+            <section>
+              <h3>{reviewClass(r)} under current policy</h3>
+              <small>Recorded trust · {r.trust}</small>
+              <p>{r.review?.summary}</p>
+              {r.review?.findings.map((f, i) => (
+                <div key={i} className={f.blocking ? "notice" : ""}>
+                  <b>{f.blocking ? "Blocking" : "Non-blocking"}</b>
+                  {f.criterion !== undefined && (
+                    <small>
+                      Criterion {f.criterion + 1} of revision {r.revision}
+                    </small>
+                  )}
+                  <p>{f.text}</p>
+                </div>
+              ))}
+            </section>
+          ) : (
+            <p>No verdict recorded.{r.reason && <small>End reason · {r.reason}</small>}</p>
+          )}
+          {current(t, r) && (
+            <button className="wb-btn outline" onClick={() => popup("Completion report")}>
+              View reviewed report
+            </button>
+          )}
+        </>
+      );
+    if (t) return taskDetails(t);
+    return (
+      <>
+        <h2>{stream.name}</h2>
+        <p>{list.length === 1 ? list[0].objective : project.name}</p>
+        <section>
+          <h3>Task decisions in this workstream</h3>
+          {list.some(needsOwner) ? list.filter(needsOwner).map(taskLink) : "No pending decisions"}
+        </section>
+        <section>
+          <h3>Blockers</h3>
+          {list.some((q) => q.blocker) ? list.filter((q) => q.blocker).map(taskLink) : "None reported"}
+        </section>
+        {disclosure(
+          "directories" + stream.id,
+          "Working directories",
+          mainMembers(stream.id).map((x) => (
+            <p key={x.key}>
+              <code>{x.cwd}</code>
+            </p>
+          )),
+        )}
+        <button className="wb-btn outline" onClick={() => go({ ...loc, project: project.id }, true)}>
+          Project details
+        </button>
+      </>
+    );
+  }
+  function modalBody() {
+    if (!modal) return null;
+    if (binding.current !== identity()) return <p role="alert">The task changed. Close and reopen to inspect the latest record.</p>;
+    if (!t) return <p>Task no longer available.</p>;
+    if (modal === "Board decisions")
+      return (
+        <TaskCard
+          task={board.tasks.find((x) => x.id === t.id)!}
+          act={act}
+          byId={new Map(board.tasks.map((x) => [x.id, x]))}
+          offers={{ sessions: input, modeOf: (id) => board.projects.find((x) => x.project === id)?.mode ?? "off" }}
+        />
+      );
+    if (modal === "Progress report")
+      return t.progress ? (
+        <>
+          <h2>{t.title}</h2>
+          <p>{label(t.claim!.holder)}</p>
+          <ReportView task={t} progress={t.progress} />
+        </>
+      ) : (
+        <p>Progress report no longer available.</p>
+      );
+    const p = t.proposal ?? t.confirmed;
+    if (!p) return <p>Proposal no longer available.</p>;
+    const rev = p.revision;
+    const snapshot = rev === p.revision && t.confirmed?.snapshot;
+    const target = snapshot ? { revision: rev, acceptance: snapshot } : t;
+    const evidence = modal === "Report evidence" && reference !== undefined ? p.evidence[reference] : undefined;
+    const cited =
+      evidence && p.report && completionReportView(p.report, target, p.evidence)?.criteria.filter((c) => c.evidence.some((e) => e.position === reference));
+    return (
+      <>
+        <h2>{t.title}</h2>
+        <p>{label(t.participants[0])}</p>
+        <p>
+          Proposal {p.id} · {t.confirmed ? "Confirmed by owner" : "Pending owner decision"}
+        </p>
+        {rev !== t.revision && (
+          <div className="notice">
+            {t.confirmed && rev === p.revision ? "Completion raised the task revision" : "Earlier task revision"} · {rev} → {t.revision}.{" "}
+            {snapshot ? "Showing saved criteria from revision " + rev + "." : "No saved criteria for this revision."}
+          </div>
+        )}
+        {evidence && (
+          <div className="contextNote">
+            <strong>
+              {evidence.label} · <code>{evidence.ref}</code>
+            </strong>
+            <p>
+              Reported evidence · {p.id} · rev {rev}
+            </p>
+            {cited?.length ? (
+              <>
+                Cited for
+                <ul>
+                  {cited.map((c) => (
+                    <li key={c.index}>{c.criterion}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              "No criteria cite this reference."
+            )}
+          </div>
+        )}
+
+        {p.report ? <ReportView task={target} completion={p.report} evidence={p.evidence} /> : <p>No structured report available.</p>}
+        {t.proposal && (
+          <button className="wb-btn outline" onClick={() => popup("Board decisions")}>
+            Review board decisions
+          </button>
+        )}
+      </>
+    );
+  }
+  return (
+    <div className="workspaceRoot">
+      {notice && (
+        <div className="pad" role="status">
+          {notice}
+          <button className="wb-btn" onClick={() => notify("")}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      <div className="wb">
+        {((tiny && nav) || (small && inspect)) && <button aria-label="Dismiss panel" className="shade" onClick={() => show(undefined)} />}
+        {nav && (
+          <nav className="rail" style={{ width: a }}>
+            {navBody()}
+            {!tiny && (
+              <ResizeHandle
+                width={a}
+                bounds={{ min: 218, max: Math.max(218, leftMax), step: 16, reset: 282 }}
+                onWidth={(n) => setLW(Math.max(218, Math.min(n, leftMax)))}
+              />
+            )}
+          </nav>
+        )}
+        <main className="stage">
+          <div className="crumb">
+            {!nav && <Tool name="panel" hint="Open navigation" action={() => panel("left")} />}
+            {s ? (
+              <button className="wb-btn" onClick={() => go(loc)}>
+                <I name="back" />
+                Back to {loc.project !== undefined ? project.name : stream.name}
+              </button>
+            ) : (
+              <>
+                <button className="wb-btn" onClick={() => go({ project: project.id, stream: stream.id, view: "Plan" })}>
+                  <I name="folder" />
+                  {project.name}
+                </button>
+                <I name="next" size={13} />
+                {loc.project !== undefined ? (
+                  "Overview"
+                ) : (
+                  <button className="wb-btn" onClick={() => visit(stream.id)}>
+                    Task plan
+                  </button>
+                )}
+              </>
+            )}
+            {!inspect && <Tool name="right" hint="Open inspector" action={() => panel("right")} />}
+          </div>
+          {inbox}
+          {center()}
+        </main>
+        {inspect && (
+          <div className="inspection" style={{ width: b }}>
+            {!small && (
+              <ResizeHandle
+                rightPanel
+                width={b}
+                bounds={{ min: 270, max: Math.max(270, rightMax), step: 16, reset: 336 }}
+                onWidth={(n) => setRW(Math.max(270, Math.min(n, rightMax)))}
+              />
+            )}
+            <div className="navHead">
+              <strong>{s ? "Session" : loc.project !== undefined ? "Project" : r ? "Review" : t ? "Task" : "Workstream"} details</strong>
+              {s && <StatusIndicator {...indicatorStatus({ session: s.key })} />}
+              <Tool name="right" hint="Collapse inspector" action={() => panel("right")} />
+            </div>
+            <div className={s ? "native" : "detailScroll"} key={session ?? r?.id ?? t?.id ?? loc.project ?? stream.id}>
+              {detailBody()}
+            </div>
+          </div>
+        )}
+      </div>
+      <dialog
+        className="wb-dialog"
+        ref={dialog}
+        onClose={(e) => {
+          if (!e.currentTarget.open) popup("");
+        }}
+        aria-label={modal}
+      >
+        <div className="navHead">
+          <strong>{modal}</strong>
+          <Tool name="close" hint="Close" action={() => popup("")} />
+        </div>
+        <div className="reading" key={modal}>
+          {notice && <p role="status">{notice}</p>}
+          {modalBody()}
+        </div>
+      </dialog>
+    </div>
+  );
+}
+function toggle(values: string[], setter: (xs: string[]) => void, id: string) {
+  setter(values.includes(id) ? values.filter((x) => x !== id) : [...values, id]);
+}
+function StatusIndicator({ state, moving, title = state }: { state: string; moving: boolean; title?: string }) {
+  return (
+    <span className="signal" title={title} role="img" aria-label={title} data-state={state}>
+      {moving ? (
+        <svg className="spinner" aria-hidden="true" viewBox="0 0 16 16" width="15" height="15">
+          {Array.from({ length: 8 }, (_, i) => (
+            <circle key={i} transform={"rotate(" + i * 45 + " 8 8)"} cx="8" cy="2.4" r="1.23" fill="currentColor" opacity={0.22 + i * 0.11} />
+          ))}
+        </svg>
+      ) : state === "Done" ? (
+        <I name="check" size={14} />
+      ) : state === "Waiting" ? (
+        <I name="clock" size={13} />
+      ) : state === "Blocked" ? (
+        <I name="alert" size={14} />
+      ) : state === "Needs you" ? (
+        <b>!</b>
+      ) : state === "Unknown" ? (
+        "?"
+      ) : (
+        <i />
+      )}
+    </span>
+  );
+}

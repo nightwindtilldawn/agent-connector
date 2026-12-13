@@ -169,7 +169,7 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
   );
 }
 
-function TaskCard({
+export function TaskCard({
   task,
   byId,
   act,

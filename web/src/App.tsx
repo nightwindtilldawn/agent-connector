@@ -29,6 +29,7 @@ import { UpdateNotice } from "./UpdateNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
+import { Workbench } from "./Workbench.tsx";
 import { BoardPage } from "./Board.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
@@ -51,7 +52,7 @@ function linkedKey() {
 /** The Statistics page is open (?view=stats), in place of a conversation. */
 function linkedView() {
   const view = new URL(window.location.href).searchParams.get("view");
-  return view === "messages" || view === "stats" || view === "board" ? view : null;
+  return view === "workspace" || (!view && !linkedKey()) ? "workspace" : view === "messages" || view === "stats" || view === "board" ? view : null;
 }
 
 export function App() {
@@ -60,16 +61,17 @@ export function App() {
   const [today, setToday] = useState<Summary | null>(null);
   const [selected, setSelected] = useState(linkedKey);
   const [view, setView] = useState(linkedView);
-  const select = useCallback((key: string | null, replace = false) => {
+  const select = useCallback((key: string | null, replace = false, workspace = false) => {
     if (key !== linkedKey() || linkedView()) {
       const url = new URL(window.location.href);
       if (key) url.searchParams.set("session", key);
       else url.searchParams.delete("session");
-      url.searchParams.delete("view");
+      if (workspace) url.searchParams.set("view", "workspace");
+      else url.searchParams.delete("view");
       if (replace) window.history.replaceState(window.history.state, "", url);
       else window.history.pushState(null, "", url);
     }
-    setView(null);
+    setView(workspace ? "workspace" : null);
     setSelected(key);
   }, []);
   // The sidebar's own pick when the page opens (`replace`) doesn't take over an open Statistics page; a click does.
@@ -80,8 +82,8 @@ export function App() {
     },
     [select],
   );
-  const openView = useCallback((next: "messages" | "stats" | "board") => {
-    if (linkedView() === next) return;
+  const openView = useCallback((next: "workspace" | "messages" | "stats" | "board") => {
+    if (linkedView() === next && !linkedKey()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
     url.searchParams.set("view", next);
@@ -263,13 +265,83 @@ export function App() {
     document.title = title;
   }, [title]);
 
+  const inWorkspace = view === "workspace";
+  const inbox = (
+    <>
+      {" "}
+      {held.length + shownRefused.length > 0 && (
+        <div className="pad held-messages">
+          {held.map((m) => (
+            <HeldMessageCard key={m.id} message={m} onRefused={(reason) => rememberRefusal(m, reason)} />
+          ))}
+          {shownRefused.map((r) => (
+            <HeldMessageCard key={r.message.id} message={r.message} refused={r.reason} onDismiss={() => dismissRefusal(r.message.id)} />
+          ))}
+        </div>
+      )}
+    </>
+  );
+  const conversation = current ? (
+    <>
+      {excerpt && (
+        <div className="plan-source-notice" role="status">
+          {excerpt.items ? "Viewing the source event" : "The source event is unavailable."}{" "}
+          <button type="button" onClick={() => setSourceJump(null)}>
+            Return to latest
+          </button>
+        </div>
+      )}
+      <ConversationPane
+        key={current.key}
+        session={current}
+        items={excerpt?.items ?? (conv.key === current.key ? conv.items : [])}
+        cards={cards}
+        jump={jump}
+        onJumpHandled={excerpt ? undefined : clearJump}
+      />
+    </>
+  ) : selected ? (
+    <div className="pad">
+      <p className="muted" role="status">
+        {linked?.error ?? (cards.length ? "Waiting for session details…" : linked ? "This conversation is not available." : "Loading conversation…")}
+      </p>
+      {cards.map((card) => (
+        <RequestCard key={card.id} request={card} />
+      ))}
+    </div>
+  ) : (
+    <p className="muted pad">Pick a session.</p>
+  );
+  const inspector = (assignment?: React.ReactNode, onSource?: () => void) =>
+    current ? (
+      <RunInspector
+        key={current.key}
+        tab={inspectorTab}
+        setTab={setInspectorTab}
+        supported={conv.supported}
+        view={conv.key === current.key ? conv : null}
+        loading={conv.key !== current.key}
+        failed={planError === current.key}
+        onSource={(id) => {
+          onSource?.();
+          if (shownPlan) setSourceJump({ key: current.key, run: shownPlan.id, id });
+        }}
+      >
+        <LimitsPanel quotas={quotas} onChange={setQuotas} />
+        <Details s={current} />
+        {assignment}
+      </RunInspector>
+    ) : null;
+  const openSession = (key: string) => select(key, false, inWorkspace);
   return (
-    <div className="app">
+    <div className={inWorkspace ? "app workspace-open" : "app"}>
       <TopBar
         quotas={quotas}
         today={today}
         waiting={waitingNow}
-        onOpenWaiting={(key) => select(key)}
+        onOpenWaiting={openSession}
+        onOpenWorkspace={() => openView("workspace")}
+        workspaceOpen={inWorkspace}
         hooks={hooks}
         onOpenSettings={openSettings}
         onOpenStats={() => openView("stats")}
@@ -282,7 +354,7 @@ export function App() {
       <SettingsDialog
         onOpenSession={(key) => {
           closeSettings();
-          select(key);
+          openSession(key);
         }}
         open={settingsOpen}
         onClose={closeSettings}
@@ -297,115 +369,87 @@ export function App() {
       {error && <div className="error">{error}</div>}
       <UpdateNotice />
 
-      <Sidebar
-        arrangement={arrangement}
-        sessions={!listed && current ? [...sessions, current] : sessions}
-        onlyOpen={onlyOpen}
-        setOnlyOpen={setOnlyOpen}
-        selected={selected}
-        onSelect={selectFromSidebar}
-      />
-
-      {view === "messages" ? (
-        <MessagesPage
-          divider={<RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} defaultWidth={420} />}
-          onOpenSession={select}
+      {inWorkspace ? (
+        <Workbench
           changes={changes}
-          sessions={sessions}
+          input={!listed && current ? [...sessions, current] : sessions}
+          requests={requests}
           aliases={arrangement.prefs.sessions}
-          onRefused={rememberRefusal}
-          refusedNotices={shownRefused.map((r) => (
-            <div key={r.message.id} className="msg-feedback" role="alert">
-              Allowed, but not sent. {r.reason}{" "}
-              <button className="msg-link" onClick={() => dismissRefusal(r.message.id)}>
-                Dismiss
-              </button>
-            </div>
-          ))}
-          planLimits={
-            <LimitsPanel
-              inspector
-              loading={quotaRead === "loading"}
-              unavailable={quotaRead === "unavailable"}
-              quotas={quotas}
-              onChange={(values) => {
-                setQuotas(values);
-                setQuotaRead("available");
-              }}
-            />
-          }
+          session={selected ?? undefined}
+          openSession={(key) => {
+            setInspectorTab("Plan");
+            select(key ?? null, false, true);
+          }}
+          conversation={conversation}
+          inspector={inspector}
+          inbox={inbox}
+          onBoard={() => openView("board")}
+          onSessions={() => select(currentKey ?? sessions[0]?.key ?? null)}
+          onSettings={openSettings}
+          disconnected={!!error}
         />
       ) : (
         <>
-          <RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} />
-          <main className="conversation">
-            {held.length + shownRefused.length > 0 && (
-              <div className="pad held-messages">
-                {held.map((m) => (
-                  <HeldMessageCard key={m.id} message={m} onRefused={(reason) => rememberRefusal(m, reason)} />
-                ))}
-                {shownRefused.map((r) => (
-                  <HeldMessageCard key={r.message.id} message={r.message} refused={r.reason} onDismiss={() => dismissRefusal(r.message.id)} />
-                ))}
-              </div>
-            )}
-            {view === "stats" ? (
-              <StatsPage changes={changes} onOpen={(key) => select(key)} />
-            ) : view === "board" ? (
-              <BoardPage changes={changes} sessions={sessions} />
-            ) : current ? (
-              <>
-                {excerpt && (
-                  <div className="plan-source-notice" role="status">
-                    {excerpt.items ? "Viewing the source event" : "The source event is unavailable."}{" "}
-                    <button type="button" onClick={() => setSourceJump(null)}>
-                      Return to latest
-                    </button>
-                  </div>
-                )}
-                <ConversationPane
-                  key={current.key}
-                  session={current}
-                  items={excerpt?.items ?? (conv.key === current.key ? conv.items : [])}
-                  cards={cards}
-                  jump={jump}
-                  onJumpHandled={excerpt ? undefined : clearJump}
-                />
-              </>
-            ) : selected ? (
-              <div className="pad">
-                <p className="muted" role="status">
-                  {linked?.error ?? (cards.length ? "Waiting for session details…" : linked ? "This conversation is not available." : "Loading conversation…")}
-                </p>
-                {cards.map((card) => (
-                  <RequestCard key={card.id} request={card} />
-                ))}
-              </div>
-            ) : (
-              <p className="muted pad">Pick a session.</p>
-            )}
-          </main>
+          <Sidebar
+            arrangement={arrangement}
+            sessions={!listed && current ? [...sessions, current] : sessions}
+            onlyOpen={onlyOpen}
+            setOnlyOpen={setOnlyOpen}
+            selected={selected}
+            onSelect={selectFromSidebar}
+          />
 
-          {current && view !== "stats" && view !== "board" ? (
-            <RunInspector
-              key={current.key}
-              tab={inspectorTab}
-              setTab={setInspectorTab}
-              supported={conv.supported}
-              view={conv.key === current.key ? conv : null}
-              loading={conv.key !== current.key}
-              failed={planError === current.key}
-              onSource={(id) => {
-                if (shownPlan) setSourceJump({ key: current.key, run: shownPlan.id, id });
-              }}
-            >
-              <LimitsPanel quotas={quotas} onChange={setQuotas} />
-              <Details s={current} />
-            </RunInspector>
+          {view === "messages" ? (
+            <MessagesPage
+              divider={<RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} defaultWidth={420} />}
+              onOpenSession={select}
+              changes={changes}
+              sessions={sessions}
+              aliases={arrangement.prefs.sessions}
+              onRefused={rememberRefusal}
+              refusedNotices={shownRefused.map((r) => (
+                <div key={r.message.id} className="msg-feedback" role="alert">
+                  Allowed, but not sent. {r.reason}{" "}
+                  <button className="msg-link" onClick={() => dismissRefusal(r.message.id)}>
+                    Dismiss
+                  </button>
+                </div>
+              ))}
+              planLimits={
+                <LimitsPanel
+                  inspector
+                  loading={quotaRead === "loading"}
+                  unavailable={quotaRead === "unavailable"}
+                  quotas={quotas}
+                  onChange={(values) => {
+                    setQuotas(values);
+                    setQuotaRead("available");
+                  }}
+                />
+              }
+            />
           ) : (
-            <aside className="details">
-              <LimitsPanel quotas={quotas} onChange={setQuotas} />
-            </aside>
+            <>
+              <RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} />
+              <main className="conversation">
+                {inbox}
+                {view === "stats" ? (
+                  <StatsPage changes={changes} onOpen={(key) => select(key)} />
+                ) : view === "board" ? (
+                  <BoardPage changes={changes} sessions={sessions} />
+                ) : (
+                  conversation
+                )}
+              </main>
+
+              {current && view !== "stats" && view !== "board" ? (
+                inspector()
+              ) : (
+                <aside className="details">
+                  <LimitsPanel quotas={quotas} onChange={setQuotas} />
+                </aside>
+              )}
+            </>
           )}
         </>
       )}
