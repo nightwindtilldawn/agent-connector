@@ -1,6 +1,6 @@
 // A request waiting for the user, from any agent: a tool call to allow or
 // deny, questions to answer, or a plan to approve. The card names the agent.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, type Decision, type PendingRequest } from "./api.ts";
 
@@ -10,12 +10,16 @@ const DENY_WITH_WORDS = new Set(["claude", "codex"]);
 export function RequestCard({ request }: { request: PendingRequest }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submitting = useRef(false);
   const send = async (decision: Decision) => {
+    if (submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     setError(null);
     try {
       await api.decide(request.id, decision);
     } catch (e) {
+      submitting.current = false;
       setError((e as Error).message);
       setBusy(false);
     }
@@ -24,12 +28,12 @@ export function RequestCard({ request }: { request: PendingRequest }) {
     <section
       className="card"
       role="group"
-      aria-label={`${AGENTS[request.agent]?.name ?? request.agent} waits for you: ${request.kind === "question" ? "question" : request.kind === "plan" ? "plan" : request.toolName}, ${request.summary}`}
+      aria-label={`${AGENTS[request.agent]?.name ?? request.agent} ${request.delivery ? "answer delivery" : "waits for you"}: ${request.kind === "question" ? "question" : request.kind === "plan" ? "plan" : request.toolName}, ${request.summary}`}
     >
       <div className="card-head">
         <AgentLogo agent={request.agent} size={16} />
         <span className="card-kind">{request.kind === "question" ? "Question" : request.kind === "plan" ? "Plan" : request.toolName}</span>
-        <span className="card-title">{request.summary}</span>
+        <span className="card-title">{request.delivery ? "Your answers" : request.summary}</span>
       </div>
       {request.kind === "question" ? (
         <Questions request={request} busy={busy} send={send} />
@@ -38,7 +42,7 @@ export function RequestCard({ request }: { request: PendingRequest }) {
       ) : (
         <Permission request={request} busy={busy} send={send} />
       )}
-      {error && (
+      {error && (!request.delivery || request.delivery.state === "failed") && (
         <div className="card-error" role="alert">
           {error}
         </div>
@@ -110,19 +114,51 @@ function Permission({ request, busy, send }: Props) {
 }
 
 function Questions({ request, busy, send }: Props) {
-  const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [custom, setCustom] = useState<Record<string, string>>({});
+  const delivery = request.delivery;
+  const previous = Object.entries(delivery?.answers ?? {});
+  const [picked, setPicked] = useState<Record<string, string[]>>(() => Object.fromEntries(previous.map(([k, v]) => [k, v.selected ?? []])));
+  const [custom, setCustom] = useState<Record<string, string>>(() => Object.fromEntries(previous.map(([k, v]) => [k, v.custom ?? ""])));
+  if (delivery && !delivery.retryable) {
+    const label = {
+      failed: "Delivery failed · This question is no longer open for retry.",
+      submitting: "Submitting · Waiting for the native queue",
+      queued: "Queued · Waiting for the thread to record your answers",
+      delivered: "Delivered · Recorded in this thread",
+      uncertain: "Delivery uncertain · No receipt yet. Checking without resending.",
+    }[delivery.state];
+    return (
+      <>
+        <p role="status">{label}</p>
+        {request.questions.map((q) => {
+          const key = q.answerKey ?? q.question;
+          const a = delivery.answers[key];
+          return (
+            <div className="question" key={key}>
+              <span className="muted">{q.question}</span>
+              <div>{[...(a?.selected ?? []), a?.custom?.trim()].filter(Boolean).join(", ")}</div>
+            </div>
+          );
+        })}
+      </>
+    );
+  }
   const toggle = (q: string, label: string, multi: boolean) =>
     setPicked((p) => {
       const now = p[q] ?? [];
       return { ...p, [q]: multi ? (now.includes(label) ? now.filter((l) => l !== label) : [...now, label]) : [label] };
     });
-  const complete = request.questions.every((q) => (picked[q.question]?.length ?? 0) > 0 || custom[q.question]?.trim());
+  const complete = request.questions.every((q) => (picked[q.answerKey ?? q.question]?.length ?? 0) > 0 || custom[q.answerKey ?? q.question]?.trim());
   return (
     <>
+      {delivery && (
+        <p className="card-error" role="alert">
+          Delivery failed. {delivery.reason} Your answers are saved.
+        </p>
+      )}
+      {busy && <p role="status">Submitting answers…</p>}
       {request.answerBlocked && <p role="status">{request.answerBlocked}</p>}
       {request.questions.map((q) => (
-        <fieldset key={q.question} className="question" disabled={!!request.answerBlocked}>
+        <fieldset key={q.answerKey ?? q.question} className="question" disabled={busy || !!request.answerBlocked}>
           <legend>
             {q.header && <span className="q-header">{q.header}</span>} {q.question}
           </legend>
@@ -130,9 +166,9 @@ function Questions({ request, busy, send }: Props) {
             <label key={o.label} className="option">
               <input
                 type={q.multiSelect ? "checkbox" : "radio"}
-                name={q.question}
-                checked={picked[q.question]?.includes(o.label) ?? false}
-                onChange={() => toggle(q.question, o.label, q.multiSelect)}
+                name={request.id + ":" + (q.answerKey ?? q.question)}
+                checked={picked[q.answerKey ?? q.question]?.includes(o.label) ?? false}
+                onChange={() => toggle(q.answerKey ?? q.question, o.label, q.multiSelect)}
               />
               <span>
                 <strong>{o.label}</strong>
@@ -144,15 +180,17 @@ function Questions({ request, busy, send }: Props) {
             className="other"
             aria-label={`Other answer to: ${q.question}`}
             placeholder={q.options.length ? "Other answer (optional)" : "Your answer"}
-            value={custom[q.question] ?? ""}
-            onChange={(e) => setCustom((c) => ({ ...c, [q.question]: e.target.value }))}
+            value={custom[q.answerKey ?? q.question] ?? ""}
+            onChange={(e) => setCustom((c) => ({ ...c, [q.answerKey ?? q.question]: e.target.value }))}
           />
         </fieldset>
       ))}
       <div className="card-actions">
-        <button disabled={busy} onClick={() => send({ kind: "deny", message: "The user chose not to answer." })}>
-          Skip
-        </button>
+        {request.canSkip !== false && (
+          <button disabled={busy} onClick={() => send({ kind: "deny", message: "The user chose not to answer." })}>
+            Skip
+          </button>
+        )}
         <span className="spacer" />
         <button
           disabled={busy || !!request.answerBlocked || !complete}
@@ -160,11 +198,16 @@ function Questions({ request, busy, send }: Props) {
           onClick={() =>
             send({
               kind: "answer",
-              answers: Object.fromEntries(request.questions.map((q) => [q.question, { selected: picked[q.question] ?? [], custom: custom[q.question] }])),
+              answers: Object.fromEntries(
+                request.questions.map((q) => [
+                  q.answerKey ?? q.question,
+                  { selected: picked[q.answerKey ?? q.question] ?? [], custom: custom[q.answerKey ?? q.question] },
+                ]),
+              ),
             })
           }
         >
-          Send answers
+          {delivery ? "Retry answers" : "Send answers"}
         </button>
       </div>
     </>

@@ -153,7 +153,13 @@ export function ConversationPane({
   };
 
   const live = showExecution && session.state === "running";
-  const status = live ? doing(items) : session.state === "waiting" ? (cards.length ? "Waiting for your approval…" : "Waiting…") : null;
+  const status = live
+    ? doing(items)
+    : session.state === "waiting"
+      ? cards.some((r) => !r.delivery || r.delivery.retryable)
+        ? "Waiting for your response…"
+        : "Waiting…"
+      : null;
   const empty = !items.length && !cards.length;
 
   return (
@@ -172,7 +178,7 @@ export function ConversationPane({
                 </div>
               )}
               {cards.length > 0 && (
-                <div className="t-cards" role="region" aria-label={`${cards.length} request${cards.length === 1 ? "" : "s"} waiting for you`}>
+                <div className="t-cards" role="region" aria-label="Requests and answer delivery">
                   {cards.map((r, i) => (
                     <div key={r.id} ref={i === 0 ? firstCard : undefined}>
                       <RequestCard request={r} />

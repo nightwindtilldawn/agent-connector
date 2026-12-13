@@ -670,7 +670,7 @@ export function startServer({
           const edges = parseEdges(url.searchParams.get("edges"));
           return edges ? json(res, 200, stats(db, edges)) : json(res, 400, { error: "edges: 2 to 400 increasing times" });
         }
-        if (path === "/api/requests") return json(res, 200, requests.list());
+        if (path === "/api/requests") return json(res, 200, requests.cards());
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
         if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
         // Exchange rates for approximate summaries, fetched only when the page asks (the user turned conversion on).
@@ -785,6 +785,17 @@ export function startServer({
           if (!isDecision(body)) return json(res, 400, { error: "Invalid request decision." });
           if (body.kind === "always" && requests.get(decide[1])?.sessionRead && !desktopOwner)
             return json(res, 403, { error: "Allow session reads in the desktop app." });
+          const pending = requests.get(decide[1]);
+          if (
+            body.kind === "answer" &&
+            pending?.agent === "claude" &&
+            pending.transcriptPath &&
+            watch.answered(pending.id, pending.transcriptPath, pending.toolName, pending.input, pending.createdAt)
+          ) {
+            watch.forget(pending.id);
+            requests.settle(pending.id);
+            return json(res, 409, { error: "This question has already been answered in Claude Code." });
+          }
           const error = requests.decide(decide[1], body);
           return error ? json(res, 409, { error }) : json(res, 200, { ok: true });
         }

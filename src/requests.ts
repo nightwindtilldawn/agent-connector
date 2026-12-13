@@ -18,11 +18,23 @@ interface Entry {
   request: PendingRequest;
   answer: (output: object | undefined) => void;
   respond: Respond;
-  beforeAnswer?: (output: object) => string | undefined;
+  beforeAnswer?: (output: object, decision: Decision) => string | undefined;
 }
 
 export class Requests extends EventEmitter {
   private pending = new Map<string, Entry>();
+  private submitted = new Map<string, RequestView>();
+
+  /** Receipts are visible to the owner, but never actionable or counted as waiting. */
+  receipt(id: string, card?: RequestView) {
+    if (card) this.submitted.set(id, card);
+    else if (!this.submitted.delete(id)) return;
+    this.emit("change");
+  }
+
+  cards(): RequestView[] {
+    return [...this.list(), ...this.submitted.values()];
+  }
 
   /**
    * Adds a card; `answer` is called once, with the reply or undefined if the
@@ -34,7 +46,7 @@ export class Requests extends EventEmitter {
     parsed: ParsedRequest,
     answer: (output: object | undefined) => void,
     respond: Respond = claudeResponse,
-    beforeAnswer?: (output: object) => string | undefined,
+    beforeAnswer?: (output: object, decision: Decision) => string | undefined,
   ): string {
     const id = randomUUID();
     this.pending.set(id, { request: { ...parsed, id, agent, createdAt: Date.now() }, answer, respond, beforeAnswer });
@@ -51,9 +63,30 @@ export class Requests extends EventEmitter {
   decide(id: string, decision: Decision): string | undefined {
     const entry = this.pending.get(id);
     if (!entry) return "This request is no longer waiting.";
+    if (decision.kind === "answer") {
+      const questions = entry.request.questions;
+      const keys = questions.map((q) => q.answerKey ?? q.question);
+      if (
+        !questions.length ||
+        new Set(keys).size !== keys.length ||
+        Object.keys(decision.answers).length !== questions.length ||
+        questions.some((q, i) => {
+          const a = Object.hasOwn(decision.answers, keys[i]) ? decision.answers[keys[i]] : undefined;
+          const selected = a?.selected ?? [];
+          return (
+            !a ||
+            (!selected.length && !a.custom?.trim()) ||
+            (!q.multiSelect && selected.length > 1) ||
+            new Set(selected).size !== selected.length ||
+            selected.some((label) => !q.options.some((o) => o.label === label))
+          );
+        })
+      )
+        return "Choose a valid answer for each question.";
+    }
     const output = entry.respond(entry.request, decision);
     if (!output) return "That answer does not fit this request.";
-    const refusal = entry.beforeAnswer?.(output);
+    const refusal = entry.beforeAnswer?.(output, decision);
     if (refusal) return refusal;
     this.pending.delete(id);
     entry.answer(output);

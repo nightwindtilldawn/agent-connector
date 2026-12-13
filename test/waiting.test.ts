@@ -228,3 +228,10 @@ test("strip preferences: safe defaults for missing, old or damaged values, and a
   assert.equal(changeStripPrefs(collapsed, { position: "top-left" }).manual, "collapsed"); // other changes keep it
   assert.equal(changeStripPrefs(collapsed, { mode: "expanded" }).manual, null); // a new mode starts over
 });
+
+test("submitted answers do not count as waiting, a retryable failure does", () => {
+  for (const state of ["submitting", "queued", "delivered", "uncertain", "failed"] as const) {
+    const question = card("codex", "x", 100, "question", "Question", { delivery: { state, retryable: state === "failed", answers: {} } });
+    assert.equal(waitingRows([], [question]).length, state === "failed" ? 1 : 0);
+  }
+});
