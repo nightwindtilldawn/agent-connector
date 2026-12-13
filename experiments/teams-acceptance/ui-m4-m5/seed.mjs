@@ -148,6 +148,15 @@ report(claude(D.faq), "faq proposal", { claim: faq, note: "Ten answers written."
 const glossary = await claims.offer("ds-glossary", revisionOf("ds-glossary"), key(D.faq));
 must("offered session asks to accept", await claims.claimTask(claude(D.faq)(), { task: "ds-glossary", offer: glossary.offer }));
 
+// Workspace-only synthetic confirmation followed by a Done edit with separate owner evidence.
+if (process.argv.includes("--workspace")) {
+  const id = "sf-returns-doc";
+  const claim = must("claim returns", claims.claim(claude(S.lead)(), id)).claim;
+  const proposal = report(claude(S.lead), "returns", { claim, proposal: completion(id, "Refunds and exchanges documented.", met(1)) }).proposal;
+  if (claims.decideProposal(proposal, true).state !== "confirmed") throw Error("Expected synthetic confirmation");
+  const { schema, revision, createdAt, updatedAt, ...record } = ws.task(id);
+  ws.update({ ...record, title: "Support documentation", acceptance: ["Updated owner criterion"], evidence: [{ label: "Owner record", ref: "example/guide" }] }, revision);
+}
 const board = claims.board();
 console.log("seeded", JSON.stringify({ tasks: board.tasks.length, designations: board.designations.filter((d) => d.state === "live").length, offers: db.prepare("SELECT state, count(*) AS n FROM work_offers GROUP BY state").all(), reviews: db.prepare("SELECT state, count(*) AS n FROM work_reviews GROUP BY state").all() }));
 db.close();

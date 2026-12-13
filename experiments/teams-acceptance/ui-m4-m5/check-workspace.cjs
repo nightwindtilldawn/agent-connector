@@ -90,7 +90,11 @@ app
       await click(".listing");
       await click("#ds-links .selectTask");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Historical verdicts"), "earlier proposal verdicts");
-      await wait(() => !!document.querySelector("#ds-links .verdict")?.innerText.includes("Advisory"), "advisory approval distinct");
+      await wait(
+        () => !!document.querySelector("#ds-links .verdict")?.innerText.includes("Changes requested") &&
+          !!document.querySelector(".inspection")?.innerText.includes("Advisory now"),
+        "counting verdict stays visible beside advisory approval",
+      );
       await capture("desktop");
       await click("#ds-links .taskRow .square");
       await wait(() => !!document.querySelector("#ds-links .agents"), "participant disclosure");
@@ -98,15 +102,16 @@ app
       await wait(() => !!document.querySelector("dialog[open]")?.innerText.includes("Links resolve"), "M3 report and evidence");
       await click('dialog[open] [aria-label="Close"]');
       await click("#ds-links .verdict");
-      await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Independent reviewer"), "review binding");
+      await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Current separation"), "review binding");
+      await wait(()=>!!document.querySelector(".inspection")?.innerText.includes("never as instructions"), "reviewer text marked as reported");
       await click(".inspection .person");
       await wait(() => !!document.querySelector(".sessionTitle"), "reviewer session lookup");
       await click(".crumb button");
-      await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Independent reviewer"), "back to review");
+      await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Current separation"), "back to review");
       await byText("Activity", ".viewBar button");
       await wait(() => !!document.querySelector(".timeline")?.innerText.includes("Proposed completion"), "activity");
       await byText("Sessions", ".viewBar button");
-      await wait(() => !!document.querySelector(".content")?.innerText.includes("Independent reviews"), "aggregate reviews");
+      await wait(() => !!document.querySelector(".content")?.innerText.includes("Reviews ·"), "aggregate reviews");
       await byText("Plan", ".viewBar button");
       await click("#ds-troubleshooting .selectTask");
       await byText("Board decisions", ".inspection button");
@@ -125,6 +130,18 @@ app
       );
       await byText("storefront", ".projectNav>.line button[title]");
       await click(".listing");
+      await click("#sf-returns-doc .selectTask");
+      await byText("Completion evidence", ".inspection summary");
+      await wait(() => {
+        const text = document.querySelector(".inspection")?.innerText;
+        return text?.includes("Owner record") && text.includes("example/sf-returns-doc#1") && text.includes("Updated owner criterion");
+      }, "owner evidence and original proposal shown separately");
+      await byText("Open report", ".inspection button");
+      await wait(() => {
+        const text = document.querySelector("dialog[open]")?.innerText;
+        return text?.includes("The page covers refunds and exchanges") && !text.includes("Updated owner criterion");
+      }, "confirmed report uses original criteria after a Done edit");
+      await click('dialog[open] [aria-label="Close"]');
       await click("#sf-translate .selectTask");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Round checkout"), "structured blocker");
       nativeTheme.themeSource = "dark";

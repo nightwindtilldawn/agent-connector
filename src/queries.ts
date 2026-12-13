@@ -72,7 +72,11 @@ export function listSessions(
       const integration = integrations.get(r.agent);
       const checkedIn = reachable.has(r.key);
       const observed = integration?.workbench?.state?.(r.session_id, r.file, r.updated_at, claude);
-      const state = observed ?? (r.updated_at && Date.now() - r.updated_at < RECENT_MS ? "running" : "closed");
+      const now = Date.now();
+      const source = integration?.workbench;
+      const signalAt =
+        observed === "running" && !waiting.has(r.key) ? (source?.runningObservedAt ? source.runningObservedAt(r.session_id, claude) : r.updated_at) : undefined;
+      const state = observed ?? (r.updated_at && now - r.updated_at < RECENT_MS ? "running" : "closed");
       return {
         key: r.key,
         agent: r.agent,
@@ -85,11 +89,7 @@ export function listSessions(
         // A card waiting for the user beats whatever the agent reports; a session
         // whose plugin checks in is open even when idle.
         state: waiting.has(r.key) ? "waiting" : openIfReachable(state, checkedIn),
-        ...(observed === "running" &&
-          !waiting.has(r.key) &&
-          r.updated_at > Date.now() - RECENT_MS && {
-            executionUntil: Math.min(r.updated_at + RECENT_MS, Date.now() + RECENT_MS),
-          }),
+        ...(signalAt != null && signalAt <= now && signalAt > now - RECENT_MS && { executionUntil: signalAt + RECENT_MS }),
         reachable: checkedIn || (integration?.replies?.canQueue?.() ?? false),
         model: models.get(r.key) ?? null,
         tokens: totals(r),

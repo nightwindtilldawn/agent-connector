@@ -939,6 +939,12 @@ test("a routing-level reviewer advises and doesn't count by default; it counts o
     assert.deepEqual([s.row(first).trust, s.onBoard("a").proposal!.reviews[0].counts, s.onBoard("a").proposal!.confirmationNeeds], ["routing", true, null]);
     assert.equal(s.claims.decideProposal(a.proposal, true).state, "confirmed");
     assert.equal(s.ws.task("a")!.status, "done");
+    // The current display class and separation are read anew even for a confirmed report.
+    const confirmedReview = () => s.claims.board(true).tasks.find((t) => t.id === "a")!.context!.confirmed!.reviews[0];
+    assert.equal(confirmedReview().counts, true);
+    s.open({ reviewTrust: "corroborated" });
+    s.owner.set("claude:rev", "claude:one");
+    assert.deepEqual([confirmedReview().counts, confirmedReview().independence], [false, "none"]);
     // No agent call sets it: the settings are the owner's alone, and review_task has no field for one.
     const tool = workingStateTools(s.claims).find((t) => t.name === "review_task")!;
     assert.deepEqual(Object.keys((tool.inputSchema as { properties: object }).properties), [

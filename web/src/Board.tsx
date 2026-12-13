@@ -293,27 +293,7 @@ export function TaskCard({
           ))}
         </ul>
       </details>
-      {task.evidence.length > 0 && (
-        <details>
-          <summary>Completion evidence ({task.evidence.length})</summary>
-          <ul>
-            {task.evidence.map((e) => {
-              const by = task.reportedEvidence.find((r) => r.label === e.label && r.ref === e.ref);
-              return (
-                <li key={e.label + e.ref}>
-                  {e.label}: <code>{e.ref}</code>
-                  {by && (
-                    <span className="muted">
-                      {" "}
-                      · reported by <code>{by.reportedBy}</code>, you confirmed {timeAgo(by.confirmedAt)}
-                    </span>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </details>
-      )}
+      <TaskEvidenceList task={task} />
       {task.endedClaims.length > 0 && (
         <details>
           <summary>Earlier claims ({task.endedClaims.length})</summary>
@@ -343,5 +323,30 @@ export function TaskCard({
         Revision {task.revision} · updated {timeAgo(task.updatedAt)}
       </div>
     </article>
+  );
+}
+
+export function TaskEvidenceList({ task }: { task: BoardTask }) {
+  if (!task.evidence.length) return null;
+  return (
+    <details>
+      <summary>Completion evidence ({task.evidence.length})</summary>
+      <ul>
+        {task.evidence.map((e) => {
+          const by = task.reportedEvidence.find((r) => r.label === e.label && r.ref === e.ref);
+          return (
+            <li key={e.label + e.ref}>
+              {e.label}: <code>{e.ref}</code>
+              {by && (
+                <span className="muted">
+                  {" "}
+                  · reported by <code>{by.reportedBy}</code>, you confirmed {timeAgo(by.confirmedAt)}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
   );
 }

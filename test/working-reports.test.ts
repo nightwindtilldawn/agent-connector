@@ -687,10 +687,32 @@ test("nothing reads a report to decide: the owner confirms or declines as before
     assert.equal(original?.report?.limitations, "Probably broken.");
     assert.equal(s.claims.board().tasks[0].context, undefined);
     assert.equal(JSON.stringify(s.claims.view(s.caller("one"))).includes("Probably broken"), false);
+    edit(s.ws, "a", { title: "Renamed", acceptance: ["Edited since completion"] });
+    const renamed = s.claims.board(true).tasks.find((t) => t.id === "a")!;
+    assert.deepEqual(renamed.context?.confirmed, original);
+    assert.equal(renamed.reportedEvidence[0].proposal, p.proposal);
+    edit(s.ws, "a", { title: "Changed again" });
+    assert.deepEqual(s.claims.board(true).tasks[0].context?.confirmed, original);
+    s.db.prepare("UPDATE work_task_history SET schema='unknown' WHERE task='a' AND revision=3").run();
+    assert.equal(s.claims.board(true).tasks[0].context?.confirmed, null);
+    s.db.prepare("UPDATE work_task_history SET schema=? WHERE task='a' AND revision=3").run(renamed.schema);
     edit(s.ws, "a", { status: "open", acceptance: ["Changed after confirmation"] });
     assert.equal(s.claims.board(true).tasks.find((t) => t.id === "a")?.context?.confirmed, null);
     edit(s.ws, "a", { status: "done" });
     assert.equal(s.claims.board(true).tasks.find((t) => t.id === "a")?.context?.confirmed, null);
+    edit(s.ws, "a", { status: "open", acceptance: ACCEPTANCE });
+    const next = s.claims.claim(s.caller("replacement"), "a") as unknown as { claim: string };
+    const rev = s.ws.task("a")!.revision;
+    const second = s.claims.report(s.caller("replacement"), {
+      claim: next.claim,
+      proposal: { revision: rev, evidence: EVIDENCE, report: completionAt(rev) },
+    }) as unknown as { proposal: string };
+    assert.equal(s.claims.decideProposal(second.proposal, true).state, "confirmed");
+    const after = s.claims.board(true).tasks[0].context?.confirmed;
+    assert.equal(after?.id, second.proposal);
+    assert.equal(after?.reportedBy, "claude:replacement");
+    assert.equal(after?.revision, rev);
+    assert.equal(after?.acceptedRevision, rev + 1);
     // A proposal with no report is confirmed as before: no policy asks for one.
     s.ws.create([task("b")]);
     const b = (s.claims.claim(s.caller("two"), "b") as unknown as { claim: string }).claim;

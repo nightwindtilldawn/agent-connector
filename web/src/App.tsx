@@ -29,6 +29,7 @@ import { UpdateNotice } from "./UpdateNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
+import { viewAt, sessionUrl } from "./workspace.ts";
 import { Workbench } from "./Workbench.tsx";
 import { BoardPage } from "./Board.tsx";
 
@@ -49,10 +50,8 @@ function linkedKey() {
   return new URL(window.location.href).searchParams.get("session") || null;
 }
 
-/** The Statistics page is open (?view=stats), in place of a conversation. */
 function linkedView() {
-  const view = new URL(window.location.href).searchParams.get("view");
-  return view === "workspace" || (!view && !linkedKey()) ? "workspace" : view === "messages" || view === "stats" || view === "board" ? view : null;
+  return viewAt(new URL(window.location.href));
 }
 
 export function App() {
@@ -62,12 +61,8 @@ export function App() {
   const [selected, setSelected] = useState(linkedKey);
   const [view, setView] = useState(linkedView);
   const select = useCallback((key: string | null, replace = false, workspace = false) => {
-    if (key !== linkedKey() || linkedView()) {
-      const url = new URL(window.location.href);
-      if (key) url.searchParams.set("session", key);
-      else url.searchParams.delete("session");
-      if (workspace) url.searchParams.set("view", "workspace");
-      else url.searchParams.delete("view");
+    const url = sessionUrl(window.location.href, key, workspace);
+    if (url.href !== window.location.href) {
       if (replace) window.history.replaceState(window.history.state, "", url);
       else window.history.pushState(null, "", url);
     }
@@ -265,7 +260,16 @@ export function App() {
     document.title = title;
   }, [title]);
 
-  const inWorkspace = view === "workspace";
+  const inWorkspace = view === "home" || view === "workspace";
+  const land = useCallback(
+    (empty: boolean) => {
+      const url = new URL(window.location.href);
+      if (viewAt(url) !== "home") return;
+      if (viewAt(url, empty) === null) select(null, true);
+      else setView("workspace");
+    },
+    [select],
+  );
   const inbox = (
     <>
       {" "}
@@ -373,6 +377,7 @@ export function App() {
 
       {inWorkspace ? (
         <Workbench
+          onLanding={view === "home" ? land : undefined}
           changes={changes}
           input={!listed && current ? [...sessions, current] : sessions}
           requests={requests}

@@ -53,10 +53,11 @@ import {
   type TaskEvidence,
   type TaskInput,
   type TaskRecord,
+  type TaskContext,
 } from "./api-types.ts";
 import { ClaimError } from "./working-errors.ts";
 import { type OfferContact, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
-import { storedReview, WorkReviews } from "./working-reviews.ts";
+import { storedReview, WorkReviews, type ReviewRow } from "./working-reviews.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
 import { agentText, completionReport, progressReport, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
@@ -1489,19 +1490,34 @@ export class WorkClaims {
   // ---- the owner's board ----
 
   // Read this with the board so a decision cannot race a second request for its review history.
-  private taskContext(task: Board["tasks"][number]): import("./api-types.ts").TaskContext {
+  private taskContext(task: TaskRecord, readHistory: () => ReturnType<WorkingState["history"]>): TaskContext {
     const listed = this.reviews.listed({ task: task.id }, 200);
-    const history = listed.rows.map((r) => this.reviews.view(r));
-    // Only a confirmation that actually produced the displayed Done revision can supply its report.
-    // An owner edit, reopen or direct completion must never adopt an earlier proposal.
-    const p =
+    // A task can have reviews from before a project change. Share settings only within this read and project.
+    const settings = new Map<string, ProjectWorkSettings>();
+    // Within this synchronous projection only. Actual decisions always recheck the hierarchy.
+    const separation = new Map<string, ReviewView["independence"]>();
+    const view = (r: ReviewRow) => {
+      const policy = settings.get(r.project) ?? this.settings(r.project);
+      settings.set(r.project, policy);
+      const key = JSON.stringify([r.integration, r.session]);
+      const projected = this.reviews.view(r, policy, separation.get(key));
+      separation.set(key, projected.independence);
+      return projected;
+    };
+    const history = listed.rows.map(view);
+    // Keep the original report through owner edits only while Done is continuous, with no missing revisions.
+    const last =
       task.status === "done"
         ? this.row<ProposalRow & { session: string; accepted_revision: number; decided_at: number }>(
-            "SELECT p.*, c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.task = ? AND p.state = 'confirmed' AND p.accepted_revision = ?",
+            "SELECT p.*, c.session FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.task = ? AND p.state = 'confirmed' AND p.accepted_revision IS NOT NULL ORDER BY p.accepted_revision DESC LIMIT 1",
             task.id,
-            task.revision,
           )
         : undefined;
+    const revisions = last ? readHistory() : [];
+    const span = last ? task.revision - last.accepted_revision + 1 : 0;
+    const continuous =
+      span > 0 && revisions.length >= span && revisions.slice(0, span).every((h, i) => h.revision === task.revision - i && h.status === "done");
+    const p = continuous ? last : null;
     return {
       history,
       more: listed.more,
@@ -1513,11 +1529,11 @@ export class WorkClaims {
             at: p.at,
             evidence: JSON.parse(p.evidence),
             report: storedCompletionReport(p.report),
-            reviews: this.reviews.of(p.id).map((r) => this.reviews.view(r)),
+            reviews: this.reviews.of(p.id).map(view),
             reportedBy: p.session,
             acceptedRevision: p.accepted_revision,
             confirmedAt: p.decided_at,
-            snapshot: this.state.history(task.id).find((h) => h.revision === p.revision)?.body.acceptance ?? null,
+            snapshot: revisions.find((h) => h.revision === p.revision)?.body.acceptance ?? null,
           }
         : null,
     };
@@ -1535,6 +1551,8 @@ export class WorkClaims {
       const column: BoardColumn = c && t.status === "open" ? c.progress : t.column;
       counts[column]++;
       const offers = this.offers.open(t.id);
+      let revisions: ReturnType<WorkingState["history"]> | undefined;
+      const readHistory = () => (revisions ??= this.state.history(t.id));
       return {
         ...t,
         column,
@@ -1566,8 +1584,8 @@ export class WorkClaims {
             notes: this.notes(e.id),
           }),
         ),
-        reportedEvidence: this.reportedEvidence(t.id),
-        ...(withContext && { context: this.taskContext(t) }),
+        reportedEvidence: this.reportedEvidence(t.id, readHistory),
+        ...(withContext && { context: this.taskContext(t, readHistory) }),
       };
     });
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
@@ -2283,7 +2301,7 @@ export class WorkClaims {
    * must have been present continuously since the very revision that confirmation wrote. An entry the owner added, or
    * one removed and added again since, is not attributed. A revision missing from history leaves it unattributed.
    */
-  private reportedEvidence(taskId: string): ReportedEvidence[] {
+  private reportedEvidence(taskId: string, readHistory = () => this.state.history(taskId)): ReportedEvidence[] {
     const task = this.state.task(taskId);
     if (!task) return [];
     const confirmed = this.rows<ProposalRow & { session: string; accepted_revision: number }>(
@@ -2292,7 +2310,7 @@ export class WorkClaims {
     );
     if (!confirmed.length) return [];
     const key = (e: TaskEvidence) => `${e.label}\n${e.ref}`;
-    const byRevision = new Map(this.state.history(taskId).map((h) => [h.revision, h.body.evidence.map(key)]));
+    const byRevision = new Map(readHistory().map((h) => [h.revision, h.body.evidence.map(key)]));
     byRevision.set(task.revision, task.evidence.map(key));
     return task.evidence.flatMap((e) => {
       let added = task.revision;

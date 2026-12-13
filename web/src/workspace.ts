@@ -33,7 +33,8 @@ export const done = (tasks: Task[]) => tasks.filter((t) => t.column === "done").
 export const ownerOf = (t: Task) => t.claim?.holder ?? t.confirmed?.reportedBy;
 export function latestReview(t: Task) {
   const rows = (t.proposal ?? t.confirmed)?.reviews.filter((r) => current(t, r)) ?? [];
-  return rows.find(active) ?? rows.findLast((r) => r.counts !== null) ?? rows.at(-1);
+  // A new advisory verdict cannot replace the counting verdict used at confirmation.
+  return rows.find(active) ?? rows.findLast((r) => r.counts === true) ?? rows.findLast((r) => r.counts === false) ?? rows.at(-1);
 }
 
 export function workspace(
@@ -106,11 +107,15 @@ export function workspace(
   const personFor = (id: string) => people.get(id);
   const titleOf = (id: string) => personFor(id)?.title ?? id;
   const label = (id: string) => (people.has(id) ? titleOf(id) + " · " + id : id);
-  const running = (id: string) => candidates.has(id) && (people.get(id)?.executionUntil ?? 0) > now && currentTask(id)?.column !== "blocked";
+  function blockedHolder(id: string) {
+    const task = currentTask(id);
+    return task?.claim?.holder === id && task.column === "blocked";
+  }
+  const running = (id: string) => candidates.has(id) && (people.get(id)?.executionUntil ?? 0) > now && !blockedHolder(id);
   const liveLabel = (id: string) => {
     const s = people.get(id);
     if (waiting.has(id)) return "Needs you";
-    if (currentTask(id)?.column === "blocked") return "Blocked";
+    if (blockedHolder(id)) return "Blocked";
     if (running(id)) return "Working";
     return !s || s.state === "running" ? "Unknown" : s.state === "closed" ? "Closed" : "Idle";
   };
@@ -214,4 +219,22 @@ export function activityOf(tasks: Task[], reviews: Review[]) {
       revision: r.revision,
     });
   return rows.sort((a, b) => b.at - a.at);
+}
+
+/** Only a bare landing page chooses a view based on whether the owner has tasks.
+ * Explicit workspace and session links must survive reload, Back and an empty session list. */
+export function viewAt(url: URL, emptyBoard?: boolean) {
+  const view = url.searchParams.get("view");
+  if (view === "workspace" || view === "board" || view === "messages" || view === "stats") return view;
+  if (!view && !url.searchParams.get("session")) return emptyBoard === undefined ? "home" : emptyBoard ? null : "workspace";
+  return null;
+}
+export function sessionUrl(href: string, key: string | null, workspace: boolean) {
+  const url = new URL(href);
+  if (key) url.searchParams.set("session", key);
+  else url.searchParams.delete("session");
+  if (workspace) url.searchParams.set("view", "workspace");
+  else if (key) url.searchParams.delete("view");
+  else url.searchParams.set("view", "sessions");
+  return url;
 }

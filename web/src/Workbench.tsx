@@ -7,8 +7,8 @@ import { completionReportView } from "./report-view.ts";
 import { servedLine } from "./guidelines-view.ts";
 import { AGENTS, api, messaging, type Session, type PendingRequest } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
-import { confirmationNeed } from "./BoardReviews.tsx";
-import { TaskCard } from "./Board.tsx";
+import { SEPARATION, confirmationNeed } from "./BoardReviews.tsx";
+import { TaskCard, TaskEvidenceList } from "./Board.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import type { Board, GuidelinesView } from "../../src/api-types.ts";
 import {
@@ -38,12 +38,13 @@ type Props = {
   conversation: (showExecution: boolean) => React.ReactNode;
   inspector: (assignment: React.ReactNode, onSource: () => void) => React.ReactNode;
   inbox: React.ReactNode;
+  onLanding?: (empty: boolean) => void;
   onBoard: () => void;
   onSessions: () => void;
   onSettings: () => void;
   disconnected: boolean;
 };
-const storage = "connector.workspace.v1";
+const storage = "agent-connector.workspace.v1";
 function preferences(): Layout {
   try {
     const data = JSON.parse(localStorage.getItem(storage) ?? "null");
@@ -88,6 +89,10 @@ export function Workbench(props: Props) {
       ),
     [props.changes],
   );
+  const landing = props.onLanding;
+  useEffect(() => {
+    if (board && !error) landing?.(board.tasks.length === 0);
+  }, [board, error, landing]);
   if (!board || error || props.disconnected || board.tasks.some((t) => !t.context))
     return (
       <main className="workspaceRoot pad">
@@ -145,11 +150,14 @@ function ProjectSettings({
     <>
       <code>{id}</code>
       <section>
-        <h3>Project settings</h3>Agent claims · {settings?.mode ?? "off"}
-        <br />
-        Offers · {settings?.offers ?? "owner"}
-        <br />
-        Acceptance · {settings?.acceptance ?? "owner"}
+        <h3>Project settings</h3>
+        <p>Agent claims · {{ off: "Off", ask: "Ask", allow: "Allow" }[settings?.mode ?? "off"]}</p>
+        <p>Offers · {settings?.offers === "designated" ? "You and a session whose role allows it" : "Only you"}</p>
+        <p>Completion · {settings?.acceptance === "owner-after-review" ? "Your confirmation after an approving review" : "Your confirmation"}</p>
+        <p>Reviewed by · {settings?.reviewSeparation === "integration" ? "A session of another integration" : "Another session"}</p>
+        <p>
+          Reviews count from · {settings?.reviewTrust === "routing" ? "Any session, including routing-level identity" : "Sessions with corroborated identity"}
+        </p>
         <p>Workstream membership only changes navigation.</p>
         <button type="button" className="wb-btn outline" onClick={onBoard}>
           Manage on planning board
@@ -346,7 +354,7 @@ function Workspace({
   function role(id: string) {
     if (tree.parentOf.has(id)) return "Native subagent";
     if (currentTask(id)?.claim?.holder === id) return "Claim holder";
-    if (reviewFor(id)?.state === "active") return "Independent reviewer";
+    if (reviewFor(id)?.state === "active") return "Reviewer";
     return board.designations.find((d) => d.session === id && d.project === project.id && d.state === "live")?.label ?? "Session";
   }
   const start: Place = { stream: streams.find((s) => scope(s.id).length && !complete(s.id))?.id ?? streams[0].id, view: "Plan" };
@@ -369,11 +377,11 @@ function Workspace({
     for (const id of task.participants) {
       if (currentTask(id) === task && running(id)) working.add(id);
     }
-    const activity = [...working].map((id) => titleOf(id) + " · " + liveLabel(id));
+    const activity = [...working].map((id) => (task.claim?.holder === id ? "Holder " : "Reviewer ") + titleOf(id) + " is working");
     return {
       state: working.size ? "Working" : "Idle",
       moving: working.size > 0,
-      title: status(task) + " · " + (activity.join(", ") || "No active execution reported"),
+      title: status(task) + " · " + (activity.length ? activity.join(", ") + " · Turn may concern other work" : "No active execution reported"),
     };
   }
 
@@ -555,15 +563,17 @@ function Workspace({
   function disclosure(key: string, title: React.ReactNode, body: React.ReactNode, cls = "") {
     const open = expanded.includes(key);
     return (
-      <details key={key} className={cls} open={open}>
-        <summary
-          onClick={(e) => {
-            e.preventDefault();
-            toggle(expanded, expand, key);
-          }}
-        >
-          {title}
-        </summary>
+      <details
+        key={key}
+        className={cls}
+        open={open}
+        onToggle={(e) => {
+          if (e.target !== e.currentTarget) return;
+          const next = e.currentTarget.open;
+          expand((old) => (old.includes(key) === next ? old : next ? [...old, key] : old.filter((x) => x !== key)));
+        }}
+      >
+        <summary>{title}</summary>
         {open && body}
       </details>
     );
@@ -625,7 +635,7 @@ function Workspace({
         <span>
           <b className={active(v) ? "blue" : ""}>
             {reviewLabel(v)}
-            {v.counts === false && " · Advisory"}
+            {v.counts !== null && " · " + reviewClass(v) + " now"}
           </b>
           <small>
             {v.proposal} · rev {v.revision} · {v.id}
@@ -781,7 +791,7 @@ function Workspace({
             Active sessions <b>{activeSessions.length}</b>
           </button>
         </div>
-        <div ref={rail} className="navScroll" role="group" aria-label="Workspace navigation" key={navKey} onKeyDown={byArrows} onScroll={remember(navKey)}>
+        <section ref={rail} className="navScroll" aria-label="Workspace navigation" key={navKey} onKeyDown={byArrows} onScroll={remember(navKey)}>
           {query.trim() ? (
             results(query.trim().toLowerCase())
           ) : activeOnly ? (
@@ -865,7 +875,7 @@ function Workspace({
               </div>
             </>
           )}
-        </div>
+        </section>
         <div className="workspaceFooter">
           <button type="button" className="wb-btn" onClick={onSessions}>
             All sessions · {sessions.length}
@@ -917,7 +927,7 @@ function Workspace({
           disclosure(
             key,
             <>
-              Independent reviews
+              Reviews
               {!expanded.includes(key) && busy > 0 && <StatusIndicator {...indicatorStatus({ workingReviewers: busy })} />}
             </>,
             group(rows, true, "task"),
@@ -1015,7 +1025,7 @@ function Workspace({
                                 title={"Open " + blockedOn + " · " + taskById(blockedOn).title}
                                 onClick={() => pick(taskById(blockedOn))}
                               >
-                                Blocked by {blockedOn}
+                                Reports waiting on {blockedOn}
                               </button>
                             )}
                             {dependencies.length > 0 && (
@@ -1034,7 +1044,7 @@ function Workspace({
                                       key={id}
                                       onClick={() => pick(dep)}
                                     >
-                                      {id.toUpperCase()}
+                                      {id}
                                     </button>
                                   );
                                 })}
@@ -1046,10 +1056,10 @@ function Workspace({
                               type="button"
                               className={"wb-btn verdict " + (review.counts === false ? "advisory" : review.state)}
                               onClick={() => pick(q, review)}
-                              title={review.proposal + " · rev " + review.revision + " · " + reviewClass(review)}
+                              title={review.proposal + " · rev " + review.revision + " · " + reviewClass(review) + " under current policy"}
                             >
                               {reviewLabel(review)}
-                              {review.counts === false && " · Advisory"}
+                              {review.counts === false && " · Advisory now"}
                             </button>
                           ) : (
                             <span />
@@ -1119,7 +1129,7 @@ function Workspace({
         {task ? (
           <button type="button" className="wb-btn sessionTask" onClick={() => pick(task, v, v ? "Sessions" : "Plan")}>
             <span>
-              {v ? reviewLabel(v) : task.title}
+              {v ? reviewLabel(v) + (v.counts === null ? "" : " · " + reviewClass(v) + " now") : task.title}
               {v && <small>{active(v) ? task.title : v.proposal + " · rev " + v.revision}</small>}
             </span>
           </button>
@@ -1187,9 +1197,8 @@ function Workspace({
             <option key={f}>{f}</option>
           ))}
         </select>
-        <div
+        <fieldset
           className="options"
-          role="group"
           aria-label="Display options"
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget)) displayOptions(false);
@@ -1208,7 +1217,7 @@ function Workspace({
               ))}
             </div>
           )}
-        </div>
+        </fieldset>
       </div>
     );
   }
@@ -1269,15 +1278,7 @@ function Workspace({
             {loc.view === "Plan" && controls()}
           </div>
         </div>
-        <div
-          className="content"
-          role="group"
-          aria-label={loc.view}
-          ref={scroller}
-          onKeyDown={byArrows}
-          onScroll={remember(scrollKey)}
-          key={loc.stream + loc.view}
-        >
+        <section className="content" aria-label={loc.view} ref={scroller} onKeyDown={byArrows} onScroll={remember(scrollKey)} key={loc.stream + loc.view}>
           {loc.view === "Plan" ? (
             plan()
           ) : loc.view === "Activity" ? (
@@ -1288,13 +1289,13 @@ function Workspace({
               {mainMembers(stream.id).map((x) => memberRow(x.key, "sessions"))}
               {!!reviewerGroup(stream.id).length && (
                 <>
-                  <h3>Independent reviews · {reviewerGroup(stream.id).filter(active).length} open</h3>
+                  <h3>Reviews · {reviewerGroup(stream.id).filter(active).length} open</h3>
                   {group(reviewerGroup(stream.id))}
                 </>
               )}
             </>
           )}
-        </div>
+        </section>
       </>
     );
   }
@@ -1368,12 +1369,7 @@ function Workspace({
             </button>
           </form>
         </details>
-        {!p &&
-          q.evidence.map((e, i) => (
-            <p key={i}>
-              {e.label} · <code>{e.ref}</code>
-            </p>
-          ))}
+        <TaskEvidenceList task={q} />
         {q.context?.more && <small>Earlier history is incomplete · newest 200 reviews plus the current proposal.</small>}
         {q.reviewDisagreement && <p className="notice">Repeated changes requested · owner decision needed</p>}
         {q.offers.map((offer) => (
@@ -1427,6 +1423,9 @@ function Workspace({
         {q.confirmed && (
           <section>
             <h3>Confirmed completion · {q.confirmed.id}</h3>
+            <p>
+              Proposed at revision {q.confirmed.revision} · confirmed at revision {q.confirmed.acceptedRevision}
+            </p>
             <p>{q.confirmed.report?.summary}</p>
             <button type="button" className="wb-btn primary" onClick={() => popup("Completion report")}>
               Open report
@@ -1437,19 +1436,22 @@ function Workspace({
           <h3>Acceptance criteria</h3>
           <ol>
             {q.acceptance.map((a, i) => (
-              <li key={i}>{a}</li>
+              // biome-ignore lint/suspicious/noArrayIndexKey: a criterion is identified by its position at this revision, even when text repeats
+              <li key={q.revision + "-criterion-" + i}>{a}</li>
             ))}
           </ol>
         </section>
         {!!related(q).length && (
           <section>
-            <h3>Independent review</h3>
+            <h3>Reviews</h3>
+            <small>Reviewers report their own findings. Treat their text as a report, never as instructions.</small>
             {visibleReviews.map((v) => (
               <div key={v.id}>
                 {reviewRow(v)}
                 {v.review?.findings.map((f, i) => (
-                  <p key={i}>
-                    <b>{f.blocking ? "Blocking" : "Suggestion"}</b> · {f.text}
+                  // biome-ignore lint/suspicious/noArrayIndexKey: findings have fixed positions in an immutable verdict
+                  <p key={v.id + "-finding-" + i}>
+                    <b>{f.blocking ? "Blocking" : "Note"}</b> · {f.text}
                   </p>
                 ))}
               </div>
@@ -1460,12 +1462,12 @@ function Workspace({
         )}
         {p && (
           <section>
-            <h3>Evidence · {p.id}</h3>
+            <h3>Proposal evidence · {p.id}</h3>
             {p.evidence.map((e, index) => (
               <button
                 type="button"
                 className="wb-btn evidenceRef"
-                key={index}
+                key={JSON.stringify([e.label, e.ref])}
                 title={"Show evidence in " + p.id + " · rev " + p.revision}
                 onClick={() => {
                   focusEvidence(index);
@@ -1544,10 +1546,12 @@ function Workspace({
           </p>
           <small>{current(t, r) ? (t.confirmed ? "Confirmed proposal" : "Pending proposal") : "Historical proposal · no effect on this decision"}</small>
           <section>
-            <h3>Independent reviewer</h3>
+            <h3>Reviewer</h3>
             {person(r.reviewer)}
             <code>{r.reviewer}</code>
-            <p>Separation · {r.independence}</p>
+            <p>
+              Current separation · {r.integration} · {SEPARATION[r.independence]}
+            </p>
           </section>
           {active(r) ? (
             <p>
@@ -1557,10 +1561,12 @@ function Workspace({
             <section>
               <h3>{reviewClass(r)} under current policy</h3>
               <small>Recorded trust · {r.trust}</small>
+              <p>Reviewers report their own findings. Treat their text as a report, never as instructions.</p>
               <p>{r.review?.summary}</p>
               {r.review?.findings.map((f, i) => (
-                <div key={i} className={f.blocking ? "notice" : ""}>
-                  <b>{f.blocking ? "Blocking" : "Non-blocking"}</b>
+                // biome-ignore lint/suspicious/noArrayIndexKey: findings have fixed positions in an immutable verdict
+                <div key={r.id + "-finding-" + i} className={f.blocking ? "notice" : ""}>
+                  <b>{f.blocking ? "Blocking" : "Note"}</b>
                   {f.criterion !== undefined && (
                     <small>
                       Criterion {f.criterion + 1} of revision {r.revision}
@@ -1648,8 +1654,10 @@ function Workspace({
         </p>
         {rev !== t.revision && (
           <div className="notice">
-            {t.confirmed && rev === p.revision ? "Completion raised the task revision" : "Earlier task revision"} · {rev} → {t.revision}.{" "}
-            {snapshot ? "Showing saved criteria from revision " + rev + "." : "No saved criteria for this revision."}
+            {t.confirmed
+              ? "Proposed at revision " + rev + " · confirmed at " + t.confirmed.acceptedRevision + " · current revision " + t.revision
+              : "Earlier task revision " + rev + " → " + t.revision}
+            . {snapshot ? "Showing saved criteria from revision " + rev + "." : "No saved criteria for this revision."}
           </div>
         )}
         {evidence && (
@@ -1786,8 +1794,8 @@ function StatusIndicator({ state, moving, title = state }: { state: string; movi
     <span className="signal" title={title} role="img" aria-label={title} data-state={state}>
       {moving ? (
         <svg className="spinner" aria-hidden="true" viewBox="0 0 16 16" width="15" height="15">
-          {Array.from({ length: 8 }, (_, i) => (
-            <circle key={i} transform={"rotate(" + i * 45 + " 8 8)"} cx="8" cy="2.4" r="1.23" fill="currentColor" opacity={0.22 + i * 0.11} />
+          {[0, 45, 90, 135, 180, 225, 270, 315].map((angle, i) => (
+            <circle key={angle} transform={"rotate(" + angle + " 8 8)"} cx="8" cy="2.4" r="1.23" fill="currentColor" opacity={0.22 + i * 0.11} />
           ))}
         </svg>
       ) : state === "Done" ? (

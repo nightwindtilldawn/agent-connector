@@ -13,6 +13,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Task workspace** brings the planning board, independent reviews, native session trees and run plans together.
+  The workspace opens by default when the board has tasks. Empty boards keep the session view.
+  Group tasks into workstreams and milestones on this device. Use the existing board controls for decisions.
+  The owner board option `?context=workbench` adds `TaskContext` with review history and the confirmed report
+  while the task stays Done. Session `executionUntil` expires activity indicators using registry observations or
+  recent writes to an open turn. Agent permissions and storage are unchanged.
+
 - **Independent reviews of completion proposals** (Shared Working State, increment 3, milestone 5 of
   [the approved design](docs/working-state-teams.md), built to [its specification](docs/working-state-teams-specs.md)).
   A session the owner designated to review gives a verdict on another session's completion proposal: approved or

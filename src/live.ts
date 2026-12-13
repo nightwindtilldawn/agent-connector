@@ -141,6 +141,8 @@ export function grokSessionsPresent(
 }
 
 export interface ClaudeProcess {
+  /** Time the workbench read this registry entry. */
+  observedAt?: number;
   pid: number;
   sessionId: string;
   status: LiveState;
@@ -435,7 +437,7 @@ export function claudeProcesses(evidence: ProcessEvidence = processEvidence): Ma
     if (typeof v.procStart === "string" && e === undefined) unknown.push(v.pid);
     if (e?.kind === "start" && !sameStart(v.procStart, e.start)) continue; // the pid now belongs to another program
     if (e?.kind === "none") continue; // the process is gone, or isn't the user's
-    out.set(v.sessionId, toProcess(v));
+    out.set(v.sessionId, { ...toProcess(v), observedAt: Date.now() });
   }
   if (unknown.length) void evidence.get(unknown);
   return out;

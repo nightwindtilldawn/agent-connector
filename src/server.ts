@@ -307,7 +307,9 @@ export function startServer({
     reachable = reachableKeys();
     if (ticks++ % 150 === 0) for (const integration of integrations.all()) integration.replies?.tidy?.(); // every 5 minutes
     const sig = JSON.stringify([[...live.values()].map((p) => [p.sessionId, p.status]).sort(), [...reachable].sort(), [...openGrokSessions()].sort()]);
-    if (sig !== liveSig) {
+    // Renew the Workbench's two-minute signal during a long tool call even if the transcript stays quiet.
+    const refreshBusy = ticks % 30 === 0 && [...live.values()].some((p) => p.status === "running");
+    if (sig !== liveSig || refreshBusy) {
       liveSig = sig;
       notify();
     }

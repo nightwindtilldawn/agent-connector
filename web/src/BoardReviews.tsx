@@ -73,7 +73,7 @@ const when = (at: number | null) => (at === null ? "" : new Date(at).toLocaleStr
 const words = (code: string | null) => (code ?? "").replaceAll("-", " ");
 
 /** How separate the reviewer is from the sessions that held the task, as the engine can show now. */
-const SEPARATION: Record<ReviewView["independence"], string> = {
+export const SEPARATION: Record<ReviewView["independence"], string> = {
   "cross-integration": "another integration than every session that held the task",
   "same-integration": "another session of an integration that held the task",
   none: "not separate now from a session that held the task",

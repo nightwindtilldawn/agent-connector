@@ -127,7 +127,7 @@ export interface SessionView {
   startedAt: number | null;
   updatedAt: number | null;
   state: LiveState;
-  /** A running turn observed by the integration, never the recent-activity fallback. Ignore after this time. */
+  /** Expiry of a running observation, measured from the registry reading or the transcript write. Recency alone never sets it. */
   executionUntil?: number;
   /** The workbench can send a reply into this session. */
   reachable: boolean;

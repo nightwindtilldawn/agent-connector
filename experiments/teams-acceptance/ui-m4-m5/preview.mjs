@@ -83,7 +83,7 @@ try {
   await ok(W + "projects", { project: P.legacy, mode: "off" });
   await stopEngine();
   writeFileSync(join(root, "seed.json"), JSON.stringify({ data, P }));
-  process.stdout.write(execFileSync(process.execPath, [join(here, "seed.mjs"), join(root, "seed.json")], { cwd: repo, env, encoding: "utf8" }));
+  process.stdout.write(execFileSync(process.execPath, [join(here, "seed.mjs"), join(root, "seed.json"), ...(process.argv.includes("--workspace") ? ["--workspace"] : [])], { cwd: repo, env, encoding: "utf8" }));
   if (process.argv.includes("--dry")) { console.log("DRY RUN DONE " + root); process.exit(0); }
   // Optional synthetic native hierarchy for the production Workbench test only.
   if (process.argv.includes("--workspace")) {

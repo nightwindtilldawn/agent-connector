@@ -215,6 +215,7 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
   identity: claudeIdentity(deps),
   sessions: claudeSessions(deps?.sessions),
   workbench: {
+    runningObservedAt: (id, live) => live.get(id)?.observedAt,
     state: (id, _file, _at, live) => live.get(id)?.status ?? "closed",
     footer(s) {
       if (s.state === "closed") return { kind: "ended", title: "Session ended", resumeCli: "claude" };
