@@ -252,6 +252,7 @@
   color: var(--color-warning-fg);
 }
 .wb .attentionList > summary::after,
+.wb .collections > details > summary:has(> .count)::after,
 .wb .nested > details:not(.history) > summary::after {
   margin-left: 2px;
 }
@@ -346,6 +347,41 @@
 }
 .branchLine .person small {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.branchLine .archiveAction {
+  opacity: 0;
+}
+.branchLine:hover > .archiveAction,
+.branchLine:focus-within > .archiveAction,
+.archivedGroup .branchLine .archiveAction {
+  opacity: 1;
+}
+@media (hover: none) {
+  .branchLine .archiveAction {
+    opacity: 1;
+  }
+}
+.crumb .backLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crumb .archiveAction {
+  margin-left: auto;
+  flex: none;
+  color: var(--secondary);
+}
+.crumb .archiveAction + .square:last-child {
+  margin-left: 0;
+}
+.archivedGroup > summary .signal {
+  margin-left: 0;
+}
+.archivedGroup > small {
+  display: block;
+  padding: 4px 9px;
 }
 .sessionBranch .sessionBranch .person .sessionName {
   color: var(--secondary);

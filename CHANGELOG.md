@@ -13,6 +13,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Workspace session archiving.** Archive a session from its sidebar row or conversation header and restore it from Archived sessions. The choice stays on this device and preserves conversation history, subagents and task links. Sessions already hidden in All sessions, including individually hidden subagents, now appear in Archived sessions and leave the Active list. Archiving does not stop running agents. Unassigned counts now align with the other sidebar badges.
+
 - **Task workspace** brings the planning board, independent reviews, native session trees and run plans together.
   The workspace opens by default when the board has tasks. Empty boards keep the session view.
   Group tasks into workstreams and milestones on this device. Use the existing board controls for decisions.

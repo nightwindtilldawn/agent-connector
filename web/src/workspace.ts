@@ -50,6 +50,14 @@ export function workspace(
 ) {
   const sessions = input.map((s) => ({ ...s, title: sessionName(s, aliases[s.key]?.name), archived: !!aliases[s.key]?.hidden }));
   const tree = sessionTree(sessions);
+  // Reuse the All sessions preference. A hidden native branch moves together.
+  // Keep the original tree for task participants and historical references.
+  const archiveOwner = new Map<string, string>();
+  const archived = sessions.filter((s) => {
+    const owner = ancestorsOf(tree, s.key).findLast((key) => aliases[key]?.hidden) ?? (s.archived ? s.key : undefined);
+    if (owner) archiveOwner.set(s.key, owner);
+    return owner === s.key;
+  });
   const roots = new Map(registered.map((r) => [r.root, r.display]));
   for (const root of [...board.projects, ...board.designations, ...board.tasks].map((p) => p.project)) if (root && !roots.has(root)) roots.set(root, root);
   // A project the engine places a listed session in is shown without a task or a registration: its sessions go there.
@@ -190,7 +198,7 @@ export function workspace(
   const unassigned = tree.roots.filter(
     (s) => !s.archived && !displayStream(s) && displayProject(s) === undefined && (listed(s) || layout.sessions[s.key] === ""),
   );
-  const activeSessions = sessions.filter((s) => running(s.key));
+  const activeSessions = sessions.filter((s) => !archiveOwner.has(s.key) && running(s.key));
   return {
     projects,
     streams,
@@ -217,6 +225,8 @@ export function workspace(
     displayProject,
     general,
     unassigned,
+    archived,
+    archiveOwner,
     activeSessions,
   };
 }

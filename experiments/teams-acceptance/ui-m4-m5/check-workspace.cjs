@@ -89,6 +89,8 @@ app
         const pen = document.createElement("canvas").getContext("2d");
         pen.font = getComputedStyle(input).fontWeight + " " + getComputedStyle(input).fontSize + " " + getComputedStyle(input).fontFamily;
         return {
+          aligned: modes[1].getAttribute("aria-pressed") === "true" || Math.abs(document.querySelector(".collections summary .count").getBoundingClientRect().right -
+            document.querySelector(".attentionList summary .count").getBoundingClientRect().right) < 1,
           equal: Math.abs(box[0].width - box[1].width) < 0.5 && box[0].height === box[1].height && box[0].top === box[1].top,
           sameType: ["fontSize", "fontWeight", "fontFamily", "lineHeight", "padding"].every((k) => look[0][k] === look[1][k]),
           byColour: look[0].color !== look[1].color && look[0].backgroundColor !== look[1].backgroundColor,
@@ -102,7 +104,7 @@ app
       };
       const resize = (key) =>
         c((k) => document.querySelector(".rail [role=separator]").dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })), key);
-      const balanced = (v) => v.equal && v.sameType && v.byColour && v.fits && v.room >= 0;
+      const balanced = (v) => v.aligned && v.equal && v.sameType && v.byColour && v.fits && v.room >= 0;
       let seen = await c(sidebar);
       if (!balanced(seen) || !seen.keys || seen.caps !== "Ctrl+K" || !/^Active sessions \d+$/.test(seen.label)) throw Error("sidebar controls " + JSON.stringify(seen));
       console.log("PASS", "equal navigation segments, chosen by colour only; search shortcut as keycaps");
@@ -127,11 +129,37 @@ app
       await wait(() => document.activeElement === document.querySelector(".search input"), "Ctrl+K focuses the search field");
       await byText("General sessions", ".generalGroup summary");
       await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "native parent-child hierarchy");
+      await c(() => {
+        const action = document.querySelector(".generalGroup .branchLine .archiveAction");
+        action.focus();
+        action.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      await wait(() => document.activeElement === document.querySelector(".generalGroup .sessionBranch .sessionBranch .person"),
+        "Down from Archive reaches the next session");
+      await click(".generalGroup .sessionBranch .sessionBranch .archiveAction");
+      await wait(() => document.activeElement === document.querySelector(".generalGroup .person") &&
+        document.querySelector(".sr-only[role=status]")?.textContent.includes("Archived Synthetic child"),
+        "keyboard archive announces the change and keeps focus at the parent");
+      await click(".archivedGroup summary");
+      await click(".archivedGroup .archiveAction");
+      await click(".archivedGroup summary");
       await click(".generalGroup .sessionBranch .person");
       await wait(() => !!document.querySelector(".run-plan")?.innerText.includes("Verify sample"), "real session plan");
       await click(".run-plan button");
       await wait(() => !!document.querySelector(".transcript")?.innerText.includes("Synthetic handoff"), "native transcript");
       await capture("session");
+      await click(".crumb .archiveAction");
+      await wait(() => document.querySelector(".crumb .archiveAction")?.innerText === "Restore" &&
+        document.querySelector(".archivedGroup .count")?.innerText === "1" &&
+        !document.querySelector(".generalGroup .sessionBranch") &&
+        document.querySelector(".transcript")?.innerText.includes("Synthetic handoff"), "archive leaves the selected conversation readable");
+      await click(".archivedGroup summary");
+      await wait(() => !!document.querySelector(".archivedGroup .sessionBranch .sessionBranch"), "archive keeps native child under parent");
+      await click(".archivedGroup .branchLine .archiveAction");
+      await wait(() => !document.querySelector(".archivedGroup .count") &&
+        document.querySelector(".crumb .archiveAction")?.innerText === "Archive", "restore from archived sessions");
+      if (!await c(() => document.querySelector(".generalGroup")?.open)) await byText("General sessions", ".generalGroup summary");
+      await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "restore returns the full native branch to its project");
       await click(".crumb button");
       await byText("docs-site", ".projectNav>.line button[title]");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Designations"), "project roles and settings");

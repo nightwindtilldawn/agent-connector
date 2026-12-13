@@ -169,9 +169,9 @@ function useSelectionBox(container: RefObject<HTMLElement | null>, box: RefObjec
   });
 }
 
-// ---- A small menu: Rename, Delete ----
+// ---- Rename and hide a bar or archive a session ----
 
-function ItemMenu({ label, onRename, onDelete }: { label: string; onRename: () => void; onDelete: () => void }) {
+function ItemMenu({ label, onRename, onHide, session }: { label: string; onRename: () => void; onHide: () => void; session?: boolean }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -221,8 +221,8 @@ function ItemMenu({ label, onRename, onDelete }: { label: string; onRename: () =
           <button role="menuitem" onClick={() => pick(onRename)}>
             Rename
           </button>
-          <button role="menuitem" className="danger" onClick={() => pick(onDelete)}>
-            Delete…
+          <button role="menuitem" onClick={() => pick(onHide)}>
+            {session ? "Archive session" : "Hide bar"}
           </button>
         </div>
       )}
@@ -274,7 +274,7 @@ interface RowProps {
     initial: string;
     onRename: () => void;
     onRenamed: (name: string | null) => void;
-    onDelete: () => void;
+    onArchive: () => void;
   };
   /** A press that may become a drag within its bar. */
   onPointerDown?: (e: ReactPointerEvent<HTMLDivElement>) => void;
@@ -393,7 +393,7 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
           )}
         </button>
       )}
-      {edit && !renaming && <ItemMenu label={text} onRename={edit.onRename} onDelete={edit.onDelete} />}
+      {edit && !renaming && <ItemMenu session label={text} onRename={edit.onRename} onHide={edit.onArchive} />}
     </div>
   );
 }
@@ -643,7 +643,7 @@ export function Sidebar({
     setSession(s.key, { hidden: true });
     setToast({
       id: Date.now(),
-      text: `Hidden "${nameOf(s)}"`,
+      text: `Archived "${nameOf(s)}"`,
       detail: shown.children.has(s.key) ? "The conversation isn't deleted. Its sub-agents are hidden with it." : "The conversation isn't deleted.",
       undo: () => {
         setSession(s.key, { hidden: false });
@@ -670,7 +670,9 @@ export function Sidebar({
       const s = byKey.get(key);
       return { key, name: s ? nameOf(s) : (p.name ?? "Untitled session") };
     });
-  const hiddenCount = hiddenBars.length + hiddenSessions.length;
+  const unavailable = hiddenSessions.filter((s) => !byKey.has(s.key)).length;
+  const hiddenCount = hiddenBars.length + hiddenSessions.length - unavailable;
+  const hiddenLabel = hiddenBars.length ? (hiddenSessions.length ? "Hidden and archived" : "Hidden bars") : "Archived sessions";
 
   /**
    * A session's row and, unfolded, its sub-agents' rows beneath it, indented, to any depth. Only top-level rows
@@ -730,7 +732,7 @@ export function Sidebar({
               if (name) setSession(s.key, { name: name === rowLabel(s).primary ? undefined : name });
               refocus.current = rowSel(s.key);
             },
-            onDelete: () => hideSession(s),
+            onArchive: () => hideSession(s),
           }}
         />
         {open && kids.length > 0 && (
@@ -838,7 +840,7 @@ export function Sidebar({
                     </span>
                   </button>
                 )}
-                {renaming !== `bar:${bar.id}` && <ItemMenu label={bar.name} onRename={() => setRenaming(`bar:${bar.id}`)} onDelete={() => hideBar(bar)} />}
+                {renaming !== `bar:${bar.id}` && <ItemMenu label={bar.name} onRename={() => setRenaming(`bar:${bar.id}`)} onHide={() => hideBar(bar)} />}
               </div>
               {!bar.folded &&
                 bar.sessions.map((s) =>
@@ -852,9 +854,11 @@ export function Sidebar({
             </section>
           ))}
         </div>
-        {hiddenCount > 0 && (
+        {(hiddenCount > 0 || unavailable > 0) && (
           <details className="hidden-items">
-            <summary>Show hidden ({hiddenCount})</summary>
+            <summary>
+              {hiddenLabel} ({hiddenCount}){unavailable > 0 && ` · ${unavailable} unavailable`}
+            </summary>
             {hiddenBars.length > 0 && <h4>Bars</h4>}
             <ul>
               {hiddenBars.map(([id, b]) => (
@@ -874,6 +878,7 @@ export function Sidebar({
                 <li key={key}>
                   <span className="bar-name" title={key}>
                     {name}
+                    {!byKey.has(key) && " · Unavailable"}
                   </span>
                   <button className="link" onClick={() => setSession(key, { hidden: false })} aria-label={`Restore session ${name}`}>
                     Restore
@@ -892,7 +897,7 @@ export function Sidebar({
   );
 }
 
-// ---- "Hidden … Undo" ----
+// ---- Undo hiding a bar or archiving a session ----
 
 /**
  * A short notice after a hide, with Undo. It goes after 8 seconds, waits while
