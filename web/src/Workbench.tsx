@@ -370,7 +370,8 @@ export function Workspace({
   /** Shows top sessions where the owner chose (`value`, a place as organization.ts writes one). All of them, or none. */
   function placeSessions(keys: string[], value: string, done = () => {}) {
     return regroup(async () => {
-      if (shared) await org.change({ action: "place-sessions", sessions: keys, target: placeTarget(value) });
+      // At the revision that was drawn: what the owner confirmed is no newer than what they saw.
+      if (shared) await org.change({ action: "place-sessions", sessions: keys, target: placeTarget(value) }, state.snapshot?.revision);
       else
         org.saveLocal((old) => {
           const others = Object.fromEntries(Object.entries(old.sessions).filter(([key]) => !keys.includes(key)));
@@ -1992,7 +1993,7 @@ export function Workspace({
         />
       );
     }
-    // Earlier matches the owner has placed since, here or in another window, are left out.
+    // What can be moved from here now. A chosen session that drops out of it makes the move ask for another review.
     const shown = subject.stream ? mainMembers(subject.stream) : general(subject.project ?? "");
     const keys = matched ? matched.filter(matchOf) : shown.filter((x) => !x.parentKey).map((x) => x.key);
     return (

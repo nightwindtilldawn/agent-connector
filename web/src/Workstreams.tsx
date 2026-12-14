@@ -240,10 +240,39 @@ function automatic(view: View, key: string) {
   return "Automatic: " + explained(view, otherwise);
 }
 
+/** A session in a list to confirm: its title, and its key, since two sessions can have the same title and place. */
+function SessionName({ view, id }: { view: View; id: string }) {
+  const title = view.titleOf(id);
+  return (
+    <>
+      {title}
+      {title !== id && (
+        <small>
+          <code>{id}</code>
+        </small>
+      )}
+    </>
+  );
+}
+
 const ASK = "ask";
+/** A placement that isn't saved yet, as the owner reviewed it. */
+interface Reviewed {
+  /** The place chosen. Null: none yet, or it was dropped. */
+  to: string | null;
+  /** The sessions chosen, each with what decided its place then. */
+  seen: Map<string, string>;
+  /** Something about them changed since. It holds until the owner reviews them again, even if all is as it was. */
+  stale: boolean;
+  /** The place chosen was taken back, because it or the session changed. */
+  dropped: boolean;
+}
 /**
  * Where top sessions are shown: one, in its inspector, or several in one move. A choice is only made ready here, with
  * what it comes to, and saved by its button. What is under a session moves with it.
+ *
+ * Another window may change the grouping meanwhile. What the owner reviewed is never replaced by what is left of it: a
+ * place that is no longer offered is asked for again, and a batch one of whose sessions changed is reviewed again.
  */
 export function PlaceSessions({
   view,
@@ -281,18 +310,39 @@ export function PlaceSessions({
   ];
   const offered = (to: string) => options.some((o) => o.value === to);
   const first = offered(start) ? start : ASK;
-  const [draft, setDraft] = useDraft(first);
-  const [selected, select] = useState(picked);
+  const factOf = (key: string, to: string | null) =>
+    JSON.stringify([shared, view.choiceOf(key), to === "auto" ? view.automaticOf(key) : view.placementOf(key)]);
+  const review = (sessions: string[], to: string | null): Reviewed => ({
+    to,
+    seen: new Map(sessions.map((key) => [key, factOf(key, to)])),
+    stale: false,
+    dropped: false,
+  });
+  const [held, hold] = useState(() => (one ? review([], null) : review(picked, offered(start) ? start : null)));
+  let now = held;
+  if (now.to !== null && !offered(now.to)) now = { ...now, to: null, dropped: true };
+  const differs = (key: string) => now.seen.has(key) && (!keys.includes(key) || now.seen.get(key) !== factOf(key, now.to));
+  // A batch stays as it was reviewed, and waits. One session's choice is dropped: silently, once it is what was saved.
+  if (!now.stale && [...now.seen.keys()].some(differs)) now = one ? { ...review([], null), dropped: now.dropped || now.to !== first } : { ...now, stale: true };
+  if (now !== held) hold(now);
+  const { stale, dropped } = now;
   const menu = useRef<HTMLSelectElement>(null);
-  const to = offered(draft) ? draft : first;
-  const chosen = one ? keys : selected.filter((key) => keys.includes(key));
-  const ready = to !== ASK && (one ? to !== first : chosen.length > 0);
+  const to = now.to ?? (one ? first : ASK);
+  const chosen = one ? keys : [...now.seen.keys()];
+  const select = (sessions: string[]) => hold({ ...review(sessions, now.to), dropped });
+  const ready = to !== ASK && (one ? to !== first : chosen.length > 0 && !stale);
   const explicit = to !== ASK && to !== "auto" && `${options.find((o) => o.value === to)?.text}, until you choose Automatic.`;
   const list = (
     <label>
       Display under
-      <select ref={menu} aria-label="Display under" disabled={!saves} value={to} onChange={(e) => setDraft(e.target.value)}>
-        {first === ASK && <option value={ASK}>Choose a place…</option>}
+      <select
+        ref={menu}
+        aria-label="Display under"
+        disabled={!saves || stale}
+        value={to}
+        onChange={(e) => hold(one && e.target.value === first ? review([], null) : review(chosen, e.target.value))}
+      >
+        {to === ASK && <option value={ASK}>Choose a place…</option>}
         {options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.text}
@@ -306,6 +356,7 @@ export function PlaceSessions({
     return (
       <div className="placing">
         {list}
+        {dropped && <small role="alert">This changed elsewhere, so your unsaved choice was dropped. Choose a place again.</small>}
         <small role="status">{!ready ? explained(view, view.placementOf(keys[0])) : explicit ? "Will show under " + explicit : automatic(view, keys[0])}</small>
         {ready && (
           <div className="actions">
@@ -322,7 +373,7 @@ export function PlaceSessions({
             <Action
               act={() => {
                 menu.current?.focus();
-                setDraft(first);
+                hold(review([], null));
               }}
             >
               Cancel
@@ -333,32 +384,40 @@ export function PlaceSessions({
         {readOnly}
       </div>
     );
+  // A chosen session stays listed when it can't be moved from here any more, until the owner has seen that.
+  const rows = [...new Set([...keys, ...chosen])];
   return (
     <div className="orgForm">
       <p>Navigation only. Subagents move with their session. Tasks, reviews, access and roles stay unchanged.</p>
       {list}
+      {dropped && <p role="alert">The place you chose isn't offered any more. Choose a place again.</p>}
       {explicit && <p>Each chosen session will show under {explicit}</p>}
-      {keys.length ? (
+      {stale && <p role="alert">The sessions you chose changed elsewhere. None is moved until you review them again.</p>}
+      {rows.length ? (
         <ul>
           <li>
             <span>
-              {chosen.length} of {keys.length} chosen
+              {chosen.length} of {rows.length} chosen
             </span>
             <label>
-              <input type="checkbox" checked={chosen.length === keys.length} onChange={(e) => select(e.target.checked ? keys : [])} />
+              <input type="checkbox" disabled={stale} checked={chosen.length === rows.length} onChange={(e) => select(e.target.checked ? keys : [])} />
               All
             </label>
           </li>
-          {keys.map((key) => (
+          {rows.map((key) => (
             <li key={key} data-session={key}>
               <span>
-                {view.titleOf(key)}
-                <small>{to === "auto" ? automatic(view, key) : "Now: " + explained(view, view.placementOf(key))}</small>
+                <SessionName view={view} id={key} />
+                <small>
+                  {differs(key) && "Changed since you chose it. "}
+                  {to === "auto" ? automatic(view, key) : "Now: " + explained(view, view.placementOf(key))}
+                </small>
               </span>
               <label>
                 <input
                   type="checkbox"
-                  aria-label={"Move " + view.titleOf(key)}
+                  aria-label={"Move " + view.label(key)}
+                  disabled={stale}
                   checked={chosen.includes(key)}
                   onChange={(e) => select(e.target.checked ? [...chosen, key] : chosen.filter((k) => k !== key))}
                 />
@@ -375,6 +434,17 @@ export function PlaceSessions({
         <Action primary off={locked || !ready} act={() => place(chosen, to)}>
           Move {counted(chosen.length, "session")}
         </Action>
+        {/* After the other button, so that a second click never lands on it. */}
+        {stale && (
+          <Action
+            act={() => {
+              select(chosen.filter((key) => keys.includes(key)));
+              requestAnimationFrame(() => menu.current?.focus());
+            }}
+          >
+            Review again
+          </Action>
+        )}
       </div>
     </div>
   );
@@ -494,7 +564,7 @@ export function CheckoutChange({
         {keys.map((key) => (
           <li key={key} data-session={key}>
             <span>
-              {view.titleOf(key)}
+              <SessionName view={view} id={key} />
               <small>{explained(view, view.placementOf(key))}</small>
             </span>
           </li>

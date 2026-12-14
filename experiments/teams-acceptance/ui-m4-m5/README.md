@@ -127,7 +127,10 @@ node_modules\.bin\electron.cmd experiments/teams-acceptance/ui-m4-m5/check-works
 
 It makes, renames, reorders, archives and restores workstreams with no task in them, then binds, rebinds and unbinds two
 generated checkouts with a stale preview and a double click on the way. It places sessions by Display under and by a
-move of two, and restores a workstream whose name was taken and whose checkout is gone. It checks that a failing route
+move of two, and restores a workstream whose name was taken and whose checkout is gone. While a move of two sessions
+with one title, or one session's placement, is being prepared, another window archives the chosen place or moves a
+session: nothing is sent until the owner chooses or reviews again (`move-place-gone.png`, `move-stale.png`). It checks
+that a failing route
 and a browser with a pending import send no change, and that an empty workstream is reached with no task, from `/` and
 from the workspace link. For the last one the board's answer is emptied on its way to the page. It writes light, dark
 and narrow screenshots (`workstream-*.png`, `placement-automatic.png`, `move-several.png`) to the scratch directory.

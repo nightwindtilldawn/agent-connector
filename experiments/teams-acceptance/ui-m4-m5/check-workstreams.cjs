@@ -327,6 +327,106 @@ app
     now = await ledger();
     check(treeNow().state === "retired" && treeNow().generation === 2, "its generations are kept");
 
+    // ---- another window changes what is being placed ----
+    // Two matches of one checkout, under one title: the second session is given the first one's name in this browser.
+    const { workstream: brief } = await elsewhere({ action: "create", project: docs, name: "Briefly" });
+    await elsewhere({ action: "place-sessions", sessions: [parent, author], target: { kind: "automatic" } });
+    now = await ledger();
+    check(
+      [parent, author].every((key) => matchOf(now, key)?.applies),
+      "both sessions show through the checkout",
+    );
+    await c((key) => localStorage.setItem("agent-connector.sidebar.v1", JSON.stringify({ sessions: { [key]: { name: "Synthetic handoff" } } })), author);
+    await a.load();
+    await wait(() => !!document.querySelector(".workspaceRoot .wb"), "the workspace is back");
+    await visit("Second");
+    await open(".inspection summary", "Checkouts");
+    await click("[data-binding] button", "", "Unbind " + docs);
+    await submit("Preview");
+    await wait(step, "the unbind of both is previewed", "ready");
+    check((await c(inList, "affected", parent)) && (await c(inList, "affected", author)), "the preview tells two sessions of one title apart");
+    await submit("Unbind checkout");
+    await wait(step, "their checkout is unbound", "done");
+    await submit("Move them");
+    const inDialog = "dialog[open] " + under;
+    const mover = (text, off) => {
+      const button = document.querySelector("dialog[open] button.primary");
+      return button?.innerText === text && (button.getAttribute("aria-disabled") === "true") === off;
+    };
+    const offers = (id) => !!document.querySelector(`select[aria-label="Display under"] option[value="${id}"]`);
+    const chosenPlace = () => document.querySelector('dialog[open] select[aria-label="Display under"]').value;
+    const dialogSays = (text) => !!document.querySelector("dialog[open]")?.innerText.includes(text);
+    await wait(mover, "both are offered in one move", "Move 2 sessions", false);
+    check((await c(chosenPlace)) === "general:" + docs, "with General first");
+    const names = await c(() => [...document.querySelectorAll("dialog[open] li[data-session] input")].map((e) => e.getAttribute("aria-label")));
+    check(new Set(names).size === 2 && names.every((x) => x.startsWith("Move Synthetic handoff")), "their checkboxes have names of their own");
+
+    // The place chosen is archived: no other place is taken for it, not even the one offered first.
+    const unmoved = async () => (await choiceOf(parent)) === undefined;
+    let quiet = net.posts;
+    await choose(inDialog, brief);
+    await wait(mover, "another place is chosen", "Move 2 sessions", false);
+    await elsewhere({ action: "archive", workstream: brief });
+    await wait(mover, "the chosen place is archived elsewhere, and the move waits", "Move 2 sessions", true);
+    check((await c(chosenPlace)) === "ask" && (await c(dialogSays, "isn't offered any more")), "a place is asked for again");
+    await capture("move-place-gone");
+    await submit("Move 2 sessions");
+    check(net.posts === quiet && (await unmoved()) && (await choiceOf(author)) === undefined, "nothing is sent, to General or anywhere");
+    await elsewhere({ action: "restore", workstream: brief });
+    await wait(offers, "it is restored elsewhere", brief);
+    check((await c(chosenPlace)) === "ask" && (await c(mover, "Move 2 sessions", true)), "and isn't chosen again by itself");
+    await choose(inDialog, brief);
+    await wait(mover, "until the owner does", "Move 2 sessions", false);
+
+    // One session of the batch is moved: the other isn't moved alone before the owner has seen it.
+    quiet = net.posts;
+    await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "general", project: docs } });
+    await wait(mover, "one is moved elsewhere, and the batch is kept and waits", "Move 2 sessions", true);
+    check((await c(dialogSays, "2 of 2 chosen")) && (await c(dialogSays, "Changed since you chose it")), "what was reviewed stays shown, with what changed");
+    await capture("move-stale");
+    await submit("Move 2 sessions");
+    check(net.posts === quiet && (await unmoved()), "no smaller batch is sent");
+    await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "automatic" } });
+    await wait(() => !document.querySelector("dialog[open]").innerText.includes("Changed since you chose it"), "it is moved back elsewhere");
+    check(await c(mover, "Move 2 sessions", true), "and the batch still waits for a review");
+    await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "general", project: docs } });
+    await wait(dialogSays, "it is moved once more", "Changed since you chose it");
+    await submit("Review again");
+    await wait(mover, "reviewed again, with the one that is left", "Move 1 session", false);
+    check(net.posts === quiet && (await c(chosenPlace)) === brief, "the review itself sends nothing, and keeps the place");
+    await submit("Move 1 session");
+    await wait(closed, "then it is moved");
+    check((await choiceOf(parent)).workstream === brief && (await choiceOf(author)).kind === "general", "where the owner chose, and the other stays");
+
+    // One session, in its inspector: the same two changes.
+    const spare = (await ledger()).workstreams.find((w) => w.name === "Rehearsal one" && w.project === docs && w.state === "active").id;
+    const row = `.streamNav .person[data-id="${parent}"]`;
+    await wait((s) => !!document.querySelector(s), "the session is listed there", row);
+    await click(row);
+    await wait(() => !!document.querySelector(".inspection [role=tab]"), "it is open");
+    await click(".inspection [role=tab]", "Details");
+    await wait(says, "its place is read", "You chose this place");
+    const unsaved = () => !document.querySelector(".placing button");
+    quiet = net.posts;
+    await choose(under, spare);
+    await wait(says, "a place is chosen for it", "Will show under");
+    await elsewhere({ action: "archive", workstream: spare });
+    await wait(says, "that place is archived elsewhere, and the choice is dropped in words", "your unsaved choice was dropped");
+    check(await c(unsaved), "nothing is left to save");
+    await elsewhere({ action: "restore", workstream: spare });
+    await wait(offers, "that place is back", spare);
+    check(await c(unsaved), "and isn't chosen again by itself");
+    await choose(under, spare);
+    check((await c(says, "Will show under")) && !(await c(says, "was dropped")), "it can be chosen again");
+    await elsewhere({ action: "place-sessions", sessions: [parent], target: { kind: "unassigned" } });
+    await wait(says, "the session is moved elsewhere, and the choice is dropped in words", "your unsaved choice was dropped");
+    check((await c(unsaved)) && net.posts === quiet && (await choiceOf(parent)).kind === "unassigned", "and nothing is saved over it");
+    await choose(under, spare);
+    await click(".placing button", "Save placement");
+    await wait(says, "a choice made on what is shown is saved", "You chose this place");
+    check((await choiceOf(parent)).workstream === spare && !(await c(says, "was dropped")), "and isn't taken for a change elsewhere");
+    await visit("Second");
+
     // ---- dark, narrow, and read-only ----
     nativeTheme.themeSource = "dark";
     await capture("workstream-dark");

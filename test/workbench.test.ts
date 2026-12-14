@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import type { RequestView } from "../src/api-types.ts";
+import type { Board, RequestView, SessionView, WorkstreamsSnapshot } from "../src/api-types.ts";
 import type { ConversationItem } from "../src/agents/types.ts";
 import { watchQuery } from "../web/src/watchQuery.ts";
+import { workspace } from "../web/src/workspace.ts";
 
 test("a slow read survives a burst of changes and cannot replace the next conversation", async () => {
   const changes = new EventTarget();
@@ -53,6 +54,30 @@ test("the inspector displays the last Markdown block inline and purged content h
   const purged = renderToStaticMarkup(createElement(MessageContent, { text: null }));
   assert.match(purged, /Content unavailable/);
   assert.doesNotMatch(purged, /button|dialog/);
+});
+
+test("a move tells sessions of one title apart, and waits for a review when a chosen one can't be moved from there any more", async () => {
+  const { PlaceSessions } = await vite.ssrLoadModule("/src/Workstreams.tsx");
+  const project = "C:\\synthetic\\alpha";
+  const keys = ["claude:one", "claude:two"];
+  const rows = keys.map((key) => ({ key, agent: "claude", sessionId: key.slice(7), state: "idle", title: "Same title", cwd: project, project, updatedAt: 1 }));
+  const board = { tasks: [], projects: [], designations: [] };
+  const layout = { schema: "workstreams/1", revision: 1, workstreams: [], tasks: [], sessions: [], bindings: [], matches: [], suggestions: [] };
+  const view = workspace(board as unknown as Board, rows as unknown as SessionView[], [], layout as unknown as WorkstreamsSnapshot);
+  const props = { view, shared: true, start: "general:" + project, picked: keys, saves: true, locked: false, place() {} };
+  const render = (now: string[]) => renderToStaticMarkup(createElement(PlaceSessions, { ...props, keys: now }));
+  const move = /<button[^>]*>Move 2 sessions<\/button>/;
+
+  const html = render(keys);
+  for (const key of keys) assert.ok(html.includes(`aria-label="Move Same title · ${key}"`) && html.includes(`<code>${key}</code>`), key);
+  assert.doesNotMatch(html.match(move)![0], /aria-disabled/);
+  assert.doesNotMatch(html, /Review again/);
+
+  const changed = render(keys.slice(0, 1));
+  assert.match(changed, /2 of 2 chosen/);
+  assert.match(changed.match(move)![0], /aria-disabled="true"/);
+  assert.match(changed, /None is moved until you review them again/);
+  assert.match(changed, /Review again/);
 });
 
 test("the limits inspector distinguishes shared credit contributions, balances and missing data", async () => {
