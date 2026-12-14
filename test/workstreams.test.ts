@@ -891,6 +891,7 @@ test("the organization decides nothing: only the composition root and the owner'
     "./db.ts",
     "./grouping-evidence.ts",
     "./grouping-source.ts",
+    "./initiative-names.ts",
     "./messaging/audit.ts",
     "./messaging/integration.ts",
     "./messaging/projects.ts",
@@ -898,6 +899,8 @@ test("the organization decides nothing: only the composition root and the owner'
     "./working-state.ts",
     "./workstream-checkouts.ts",
   ]);
+  const names = sources.find(([name]) => name === "initiative-names.ts")![1];
+  assert.deepEqual([...names.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort(), ["./api-types.ts", "./db.ts"]);
   // The projection reads the ledger. Only the owner organization service consumes it.
   assert.deepEqual(naming(/from "\.\.?\/(?:[\w-]+\/)*grouping-evidence\.ts"/), ["workstreams.ts"]);
   const projection = sources.find(([name]) => name === "grouping-evidence.ts")![1];

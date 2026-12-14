@@ -97,6 +97,7 @@
 // organization revision and tells no one.
 //
 // Not in this increment: the pages.
+import { reserveName } from "./initiative-names.ts";
 import { clusterEvidence } from "./grouping-source.ts";
 import { draftFor, groupFacts } from "./grouping-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -104,6 +105,7 @@ import {
   TASK_SCHEMA,
   TASK_SCHEMAS_READ,
   WORKSTREAMS_SCHEMA,
+  WORKSTREAM_NAME_LIMIT,
   type CheckoutSuggestion,
   type SessionChoiceView,
   type SessionMatchView,
@@ -153,7 +155,7 @@ export const WORKSTREAM_LIMITS = {
   /** Checkouts bound to one workstream, suspended bindings included. Retired ones don't count. */
   bindings: 100,
   /** Characters in a workstream's name, and in a milestone's. */
-  name: 80,
+  name: WORKSTREAM_NAME_LIMIT,
   milestone: 80,
   /** Tasks, or sessions, in one move. */
   batch: 200,
@@ -766,6 +768,46 @@ export class Workstreams {
     this.clock = deps.clock ?? Date.now;
   }
 
+  initiativeRevision() {
+    return this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
+  }
+  /** Owner organization and initiative intake serialize against one sequence.
+   * No new W1 action. The caller supplies a synchronous decision, never a transport. */
+  initiativeWrite<T>(
+    expected: number | null,
+    decide: (revision: number, at: number, create: (project: string, name: string) => string) => { value: T; changed: boolean },
+  ): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    let result: { value: T; changed: boolean };
+    try {
+      const current = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
+      if (expected !== null && current !== expected) throw new WorkstreamError("stale", "Refresh the initiative preview.");
+      const at = this.clock();
+      let created = false;
+      result = decide(current + 1, at, (project, name) => {
+        if (created || !this.real(project)) throw invalid("Verify the project before creating a workstream.");
+        created = true;
+        return this.add(project, label(name, "name", WORKSTREAM_LIMITS.name), current + 1, at);
+      });
+      if (created && !result.changed) throw invalid("An initiative creation needs a revision.");
+      if (result.changed) this.run("UPDATE workstream_revision SET revision = ?", current + 1);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw error;
+    }
+    if (result.changed) this.deps.onChange?.();
+    return result.value;
+  }
+
+  initiativeAvailable(session: string): boolean {
+    return (
+      this.deps.sessions(session) === "top" &&
+      !this.one(SQL.matched, session) &&
+      (this.one<ChoiceRow>(SQL.choice, session)?.target ?? "automatic") === "automatic"
+    );
+  }
+
   /** The organization as the ledger holds it now, read as one consistent view. */
   snapshot(): WorkstreamsSnapshot {
     this.db.exec("BEGIN");
@@ -1134,6 +1176,7 @@ export class Workstreams {
           if (stream.name === name) return null;
           this.nameFree(stream.project, name);
           this.run(SQL.rename, name, revision, at, id);
+          reserveName(this.db, stream.project, id, name);
           return { subject: id };
         };
       }
@@ -1168,6 +1211,15 @@ export class Workstreams {
           this.active(id);
           // Its position, its tasks, its sessions and their matches stay as they are, to be read under Archived and
           // restored. Storage suspends its bindings with it (migration 29): an archived workstream matches nothing new.
+          if (
+            this.one("SELECT 1 FROM sqlite_schema WHERE name='initiative_associations'") &&
+            this.one(
+              "SELECT 1 FROM initiative_associations WHERE stream=? AND ended IS NULL UNION ALL SELECT 1 FROM initiative_proposals WHERE stream=? AND state='pending'",
+              id,
+              id,
+            )
+          )
+            throw new WorkstreamError("initiative", "Resolve pending initiative proposals and detach active associations before archiving.");
           this.run(SQL.archive, at, revision, at, id);
           return { subject: id };
         };
@@ -1186,6 +1238,7 @@ export class Workstreams {
           // A taken name is never resolved here: the owner restores under another.
           this.nameFree(stream.project, name);
           this.run(SQL.restore, name, nearestFree(stream.position, this.positions(stream.project)), revision, at, id);
+          reserveName(this.db, stream.project, id, name);
           // Each of its suspended bindings is verified again. One whose checkout was bound elsewhere meanwhile, is
           // gone or was replaced stays inactive, with the reason: nothing is taken back, and the owner decides. Any
           // later binding of its root reassigned it, even one archived or unbound since. One another checkout was
@@ -1496,6 +1549,13 @@ export class Workstreams {
         for (const target of archive) {
           if (
             !original.streams.includes(target) ||
+            this.one(
+              "SELECT 1 FROM initiative_associations WHERE stream=? AND (ended IS NULL OR revision>?) UNION ALL SELECT 1 FROM initiative_proposals WHERE stream=? AND (state='pending' OR revision>?)",
+              target,
+              original.revision,
+              target,
+              original.revision,
+            ) ||
             this.active(target).revision !== original.revision ||
             view.matches.some((x) => x.workstream === target) ||
             view.bindings.some((x) => x.workstream === target) ||
@@ -1681,6 +1741,18 @@ export class Workstreams {
     const chose = choice && choice.target !== "automatic" ? chosen(choice) : null;
     const match = chose ? undefined : this.one<{ workstream: string }>(SQL.matched, s.session);
     const engine = chose ?? (match ? ({ kind: "workstream", workstream: match.workstream } as const) : null);
+    // Owner choices displace live facts even across roots. Historical
+    // suppression is specific to the destination project.
+    if (
+      this.one(
+        "SELECT 1 FROM initiative_associations WHERE session=? AND ended IS NULL UNION ALL SELECT 1 FROM initiative_proposals WHERE session=? AND state='pending' UNION ALL SELECT 1 FROM initiative_protected WHERE session=? AND root=?",
+        s.session,
+        s.session,
+        s.session,
+        group?.project ?? null,
+      )
+    )
+      return entry(settled(group, false, "engine-choice", decision), engine);
     const same = group ? engine?.kind === "workstream" && engine.workstream === group.workstream : engine?.kind === "unassigned";
     const conflict = chose ? "engine-choice" : choice ? "engine-cleared" : match ? "engine-match" : null;
     return entry(settled(group, same, conflict, decision), engine);
@@ -1807,6 +1879,7 @@ export class Workstreams {
     this.nameFree(project, name);
     const id = randomUUID();
     this.run(SQL.create, id, project, name, Math.max(0, ...this.positions(project)) + 1, revision, at, at);
+    reserveName(this.db, project, id, name);
     return id;
   }
 

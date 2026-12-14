@@ -60,6 +60,7 @@ export function groupFacts(db: Db, deps: EvidenceContext, view: WorkstreamsSnaps
   const valid = tasks.filter((t) => !truncated.has(t.id) && t.consistent && (!placed.has(t.id) || active.has(placed.get(t.id)!)));
   const byId = new Map(valid.map((t, i) => [t.id, { ...t, ref: "t" + i }]));
   const locked = new Set([...view.sessions, ...view.matches].map((s) => s.session));
+  for (const row of db.prepare("SELECT session FROM initiative_protected WHERE root=?").all(project)) locked.add(String(row.session));
   const facts = db
     .prepare(`WITH relevant AS (SELECT session FROM work_claims WHERE project=? UNION SELECT session FROM work_reviews WHERE project=?)
  SELECT c.session,c.project,c.task,e.revision,'claim' kind,c.id AS claim,p.id AS proposal,p.accepted_revision accepted,c.state,c.acquired_at AS at,NULL review,p.revision proposalRevision

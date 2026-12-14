@@ -513,6 +513,7 @@ export interface GuidelinesList {
 // organization of tasks and top-level sessions, kept in the engine's ledger. Display only: it authorizes nothing, and
 // no authorization, billing, messaging, role or claim decision reads it. A project of "" is work with no project.
 export const WORKSTREAMS_SCHEMA = "workstreams/1";
+export const WORKSTREAM_NAME_LIMIT = 80;
 
 export interface WorkstreamView {
   /** An engine-made UUID. A rename, reorder, archive or restore keeps it. */
