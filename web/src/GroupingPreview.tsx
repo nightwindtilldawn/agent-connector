@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { GroupDecision, GroupEffects, GroupReceipt, GroupDraft, WorkstreamsSnapshot } from "../../src/api-types.ts";
+import { previewSummary } from "./groupingMetrics.ts";
 import { archiveChoicesCurrent } from "./Sidebar.tsx";
 import type { Organization } from "./organization.ts";
 import type { workspace } from "./workspace.ts";
@@ -102,6 +103,7 @@ export function GroupingPreview({
     );
   }
   const [stats, measure] = useState("");
+  const summary = previewSummary(rows, reviewed, choices);
   const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   const actualName = (id: string) => snapshot.workstreams.find((w) => w.id === id)?.name ?? id;
 
@@ -144,25 +146,7 @@ export function GroupingPreview({
     try {
       const r = await org.change({ ...review.plan, fingerprint: review.fingerprint }, review.revision);
       if (r.groupReceipt?.id !== review.fingerprint) throw Error("Missing receipt. Check the recorded changes.");
-      if (review.plan.action === "organize") {
-        const judged = rows.filter((row) => row.target && reviewed.includes(row.session));
-        const redirected = judged.filter((row) => choices[row.session] && choices[row.session] !== row.target).length;
-        const kept = judged.filter((row) => !choices[row.session]).length;
-        measure(
-          judged.length
-            ? counted(judged.length, "proposal") +
-                " reviewed · " +
-                redirected +
-                " redirected · " +
-                kept +
-                " kept automatic" +
-                (judged.length >= 30 ? " · " + ((100 * redirected) / judged.length).toFixed(1) + "% redirected" : "") +
-                " · " +
-                rows.filter((r) => r.target && !reviewed.includes(r.session)).length +
-                " unreviewed"
-            : "",
-        );
-      } else measure("");
+      measure(review.plan.action === "organize" ? summary : "");
       const result = r.groupReceipt;
       const prior = review.plan.action === "organize" ? review.plan.creates : [];
       setTips(
@@ -293,6 +277,11 @@ export function GroupingPreview({
               {counted(rows.length, "top-level session")} shown · {draft.protected} protected or unverifiable · {draft.rows.length - rows.length} hidden or
               unavailable
             </p>
+            {!stale && !reverse && rows.length > 0 && (
+              <p className="reviewMetrics" aria-live="polite">
+                {summary}. Preview only. Close without applying to discard all choices.
+              </p>
+            )}
             {!!draft.overflow && <p>{draft.overflow} more sessions exceed the preview limit.</p>}
             {checkoutList(draft.checkouts ?? [])}
             {draft.recent?.length ? (
@@ -410,13 +399,15 @@ export function GroupingPreview({
                         {r.evidence.some((f) => f.kind === "claim") && (
                           <select
                             aria-label={"Placement for " + title}
-                            value={choices[r.session] ?? ""}
+                            value={choices[r.session] || (reviewed.includes(r.session) ? "automatic" : "")}
                             onChange={(e) => {
-                              choose({ ...choices, [r.session]: e.target.value });
-                              setReviewed([...new Set([...reviewed, r.session])]);
+                              const value = e.target.value;
+                              choose({ ...choices, [r.session]: value === "automatic" ? "" : value });
+                              setReviewed(value ? [...new Set([...reviewed, r.session])] : reviewed.filter((k) => k !== r.session));
                             }}
                           >
-                            <option value="">Keep automatic</option>
+                            <option value="">Unreviewed · Automatic</option>
+                            <option value="automatic">Keep automatic</option>
                             {options.map((o) => (
                               <option key={o.id} value={o.id}>
                                 Pin to {o.name}

@@ -44,6 +44,14 @@ module.exports = async ({ owner, STREAMS, W, D, find, browser, says, check, nati
   await b.wait(says, "shows an actual target", "Published docs");
   await b.wait(() => !!document.querySelector("dialog[open] .suggestRow select"), "confirmed top level session eligible");
   await b.click("dialog[open] .suggestions input[type=checkbox]");
+  await b.wait(says,"coverage shown before applying","1 of 1 shown have suggestions");
+  await b.choose("dialog[open] .suggestRow select","automatic");
+  await b.wait(says,"keep automatic is separate","1 proposal reviewed · 0 redirected · 1 kept automatic");
+  await b.choose("dialog[open] .suggestRow select","g0");
+  await b.wait(says,"explicit correction measured without writing","1 proposal reviewed · 1 redirected");
+  await b.choose("dialog[open] .suggestRow select","");
+  await b.wait(says,"clearing a choice removes it from reviewed","0 proposals reviewed · 0 redirected");
+  check(before.revision === (await owner(STREAMS)).revision, "preview measurement wrote nothing");
   await b.choose("dialog[open] .suggestRow select", w);
   await b.wait(says, "preview counts", "1 new workstream · 1 pin");
   check(before.revision === (await owner(STREAMS)).revision, "selection made no writes");

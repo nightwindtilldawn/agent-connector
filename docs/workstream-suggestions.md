@@ -31,7 +31,7 @@ Run `node experiments/evaluate-grouping.mjs --development` for threshold compari
 
 The selected method had 58 direct and 80 new-group placements. Its fixture accuracy was 100%, correct coverage 15.79% and ambiguity 9.84%. The experimental method had four errors among its highest-ranked 138 suggestions and remains disabled. Project resampling gave 95% ranges of 14.16–17.40% for coverage and 7.53–12.53% for ambiguity. All generated new groups follow one simple pattern. The zero observed errors and degenerate precision interval cannot estimate real-world reliability.
 
-Real owner correction rates are unavailable. Only explicit decisions on suggested destinations count as reviewed. The dialog counts redirections, keeping Automatic and unreviewed suggestions separately in memory. Redirections divided by reviewed recommendations are displayed for 30 or more reviews. Undo is a separate operation. No telemetry is sent.
+Real owner correction rates are unavailable. To measure without writing, open **Find suggestions**, leave archived sessions excluded, and review the counts before applying. Coverage uses only the displayed sample. Make explicit decisions in the dropdowns and close without applying. No choices are recorded. A manual choice on a row with no proposal is outside the correction denominator. Only explicit decisions on suggested destinations count as reviewed. The dialog counts redirections, keeping Automatic and unreviewed suggestions separately in memory. Redirections divided by reviewed recommendations are displayed for 30 or more reviews. Undo is a separate operation. No telemetry is sent.
 
 ## Rehearsal
 
