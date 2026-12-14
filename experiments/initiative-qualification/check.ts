@@ -61,7 +61,7 @@ export interface Sample {
 }
 
 const finite = (x: number) => Number.isFinite(x) && x >= 0;
-function timing(row: Sample) {
+export function timing(row: Sample) {
   check(row.status === 200, "Transport failure");
   check(finite(row.processingMs) && row.processingMs < deadline && row.missedDeadline === false, "Missed deadline");
   check(finite(row.latencyMs) && row.latencyMs >= deadline, "Invalid or early client response");
@@ -160,14 +160,19 @@ export function compare(op: Operation, control: Sample[], hidden: Sample[]) {
 // t_(1 - 0.05/12)(999), obtained by inverting the Student CDF.
 // For x >= 0, 2*CDF(x)-1 is the integral of cos(theta)^998 from 0 to
 // atan(x/sqrt(999)) divided by the same integral from 0 to pi/2.
-const critical = 2.643522759642;
+const critical = { 12: 2.643522759642, 24: 2.871878019984 } as const;
 type Pair = readonly [number, number];
 export function statistics(pairs: Pair[]) {
+  return pairedStatistics(pairs, 12);
+}
+
+// A3 uses all 24 cells as one family. A5 continues using its original 12.
+export function pairedStatistics(pairs: Pair[], family: 12 | 24) {
   check(pairs.length === trials && pairs.every(([c, h]) => finite(c) && finite(h)), "Missing or invalid pairs");
   const delta = pairs.map(([c, h]) => h - c);
   const mean = delta.every((d) => d === delta[0]) ? delta[0] : delta.reduce((sum, d) => sum + d, 0) / trials;
   const variance = delta.reduce((ss, d) => ss + (d - mean) ** 2, 0) / (trials - 1);
-  const radius = critical * Math.sqrt(variance / trials);
+  const radius = critical[family] * Math.sqrt(variance / trials);
   const lower = mean - radius,
     upper = mean + radius;
   const [control, hidden] = [0, 1].map((i) => pairs.map((pair) => pair[i]).sort((a, b) => a - b));
