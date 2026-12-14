@@ -20,6 +20,7 @@ interface Checks {
   registry: Pick<Integrations, "get">;
   // Final synchronous guards. Never resolve a provider or wait inside the write.
   current: (grant: Grant, a: DiscoveryAdmission) => boolean;
+  generation: (session: string) => string | null;
   // No owner overrides, uncertain checkout, native descendants, ambiguous role,
   // active conflicts or unverified session continuity.
   standing: (session: string, incarnation: string) => "available" | "blocked" | "lost";
@@ -87,6 +88,8 @@ export class InitiativeIntake {
       !meetsTrust(a.current.trust, "corroborated") ||
       !["ask", "allow"].includes(a.participation) ||
       !this.checks.grants.active(g) ||
+      !a.standing ||
+      this.checks.generation(a.session) !== a.standing ||
       !this.checks.current(g, a)
     )
       return null;
@@ -98,7 +101,7 @@ export class InitiativeIntake {
     const root = this.db.prepare("SELECT root FROM initiative_roots WHERE incarnation=? AND policy=? AND mode=?").get(a.incarnation, a.policy, a.mode);
     return root && (a.mode === "auto-join" || a.mode === "autonomous" || (verb !== "join" && a.mode === "suggest")) ? String(root.root) : null;
   }
-  private free(a: DiscoveryAdmission, except = "") {
+  private free(a: DiscoveryAdmission, proposal?: string, deciding = false) {
     const key = a.session;
     return (
       this.ledger.writer.initiativeAvailable(key) &&
@@ -106,10 +109,10 @@ export class InitiativeIntake {
       !this.db
         .prepare(`SELECT 1 FROM initiative_suppression WHERE session=? AND incarnation=? AND suppressed=1
  UNION ALL SELECT 1 FROM initiative_associations WHERE session=? AND ended IS NULL
- UNION ALL SELECT 1 FROM initiative_proposals WHERE session=? AND state='pending' AND receipt<>?
+ UNION ALL SELECT 1 FROM initiative_proposals WHERE session=? AND state='pending' AND (? IS NULL OR normalized=?) AND ?=0
  UNION ALL SELECT 1 FROM work_claims WHERE session=? AND state='active'
  UNION ALL SELECT 1 FROM work_reviews WHERE session=? AND state='active'`)
-        .get(key, a.incarnation, key, key, except, key, key)
+        .get(key, a.incarnation, key, key, proposal ?? null, proposal ?? null, Number(deciding), key, key)
     );
   }
   private associate(a: DiscoveryAdmission, receipt: string, stream: string, revision: number, origin: "owner" | "join") {
@@ -149,7 +152,13 @@ export class InitiativeIntake {
         const stream = entry?.target?.stream ?? null;
         const receipt = opaque();
         let outcome = "withheld";
-        if (entry && entry.observed === revision - 1 && publication.publication === a.publication && this.free(a)) {
+        if (
+          entry &&
+          entry.observed === revision - 1 &&
+          publication.publication === a.publication &&
+          a.observed === revision - 1 &&
+          this.free(a, verb === "propose" ? entry.key : undefined)
+        ) {
           if (verb === "propose") outcome = "pending";
           if (verb === "join" && stream && entry.uniqueExact && this.exact(a, entry.key, stream)) outcome = "joined";
         }
@@ -184,7 +193,22 @@ export class InitiativeIntake {
       return response("RETRY___");
     }
   }
-  // Called on owner observation and expiry sweeps. Missing grants after
+  private lost(p: Pending, a: DiscoveryAdmission | null, now: number) {
+    const caller = this.callers.get(p.receipt);
+    return (
+      !caller ||
+      !this.checks.grants.active(caller.grant) ||
+      this.checks.standing(p.session, p.incarnation) === "lost" ||
+      p.expires <= now ||
+      (!!a &&
+        (a.incarnation !== p.incarnation ||
+          a.standing !== caller.anchor ||
+          a.integration !== p.integration ||
+          a.session !== p.session ||
+          a.provider !== p.provider))
+    );
+  }
+  // Explicit maintenance only. A missing reading is not evidence of loss. Missing grants after
   // restart expire rather than adopting a later connection with the same id.
   async sweep(now = Date.now()) {
     for (const id of this.callers.keys())
@@ -193,18 +217,8 @@ export class InitiativeIntake {
         this.gaps.delete(id);
       }
     for (const p of this.db.prepare("SELECT * FROM initiative_proposals WHERE state='pending'").all() as unknown as Pending[]) {
-      const caller = this.callers.get(p.receipt);
       const a = await this.admit(p.receipt);
-      if (
-        caller &&
-        a &&
-        a.standing === caller.anchor &&
-        a.policy === p.policy &&
-        a.incarnation === p.incarnation &&
-        p.expires > now &&
-        this.scope(caller.grant, a, "propose")
-      )
-        continue;
+      if (!this.lost(p, a, now)) continue;
       this.ledger.writer.initiativeWrite(null, (revision, at) => {
         if (!this.pending(p.receipt)) return { changed: false, value: false };
         this.db.prepare("UPDATE initiative_proposals SET state='expired',revision=? WHERE receipt=?").run(revision, p.receipt);
@@ -221,6 +235,20 @@ export class InitiativeIntake {
     this.db
       .prepare("INSERT INTO initiative_suppression VALUES(?,?,?,1) ON CONFLICT(incarnation,session) DO UPDATE SET suppressed=1,revision=excluded.revision")
       .run(incarnation, session, revision);
+  }
+  private conflicts(p: Pending, target: string | null) {
+    const conflicts: string[] = [];
+    if (!this.ledger.writer.initiativeAvailable(p.session) || this.checks.standing(p.session, p.incarnation) !== "available")
+      conflicts.push("Session placement or eligibility needs review.");
+    if (target === null && this.db.prepare("SELECT 1 FROM workstream_initiative_names WHERE incarnation=? AND normalized=?").get(p.incarnation, p.normalized))
+      conflicts.push("This name is reserved. Choose another active workstream.");
+    if (
+      this.db
+        .prepare("SELECT 1 FROM work_claims WHERE session=? AND state='active' UNION ALL SELECT 1 FROM work_reviews WHERE session=? AND state='active'")
+        .get(p.session, p.session)
+    )
+      conflicts.push("The session has active work.");
+    return conflicts;
   }
   preview(receipt: string, expected: number, redirect?: string) {
     const p = this.pending(receipt);
@@ -244,6 +272,10 @@ export class InitiativeIntake {
       name,
       creating: target === null,
       requested: p.label,
+      evidence: redirect ? "Owner redirect" : target ? "Published exact match" : "Proposed name",
+      conflicts: this.conflicts(p, target),
+      unchanged: "No task assignment, checkout binding, owner pin, messaging permission or execution approval changes.",
+
       expires: p.expires,
     };
   }
@@ -256,29 +288,20 @@ export class InitiativeIntake {
     if (!original || !["approve", "decline"].includes(choice)) throw stale();
     const caller = this.callers.get(receipt);
     const a = await this.admit(receipt);
+    const verified = a && this.ledger.policy(a);
     const result = this.ledger.writer.initiativeWrite(expected, (revision, at, createStream) => {
       const p = this.pending(receipt);
       if (!p || p.revision !== original.revision) throw stale();
       const root = caller && this.scope(caller.grant, a, "propose");
       let state = "expired";
-      if (
-        caller &&
-        a &&
-        root &&
-        a.standing === caller.anchor &&
-        decision.until > at &&
-        p.expires > at &&
-        a.incarnation === p.incarnation &&
-        a.session === p.session &&
-        a.policy === p.policy &&
-        a.integration === p.integration &&
-        a.provider === p.provider
-      ) {
+      if (decision.until <= at) throw stale();
+      if (!this.lost(p, a, at)) {
+        if (!a || !root || !verified || verified.policy !== p.policy || a.policy !== p.policy || a.observed !== expected) throw stale();
         if (choice === "decline") {
           this.suppress(p.incarnation, p.session, revision);
           state = "declined";
         } else {
-          if (!this.free(a, receipt)) throw stale();
+          if (!this.free(a, undefined, true)) throw stale();
           const stream = redirect ?? p.stream;
           if (stream === null) {
             if (this.db.prepare("SELECT 1 FROM workstream_initiative_names WHERE incarnation=? AND normalized=?").get(p.incarnation, p.normalized))
@@ -288,6 +311,10 @@ export class InitiativeIntake {
           state = "approved";
         }
       }
+      if (state !== "expired")
+        this.db
+          .prepare("UPDATE initiative_proposals SET state='superseded',revision=? WHERE session=? AND state='pending' AND receipt<>?")
+          .run(revision, p.session, receipt);
       this.db.prepare("UPDATE initiative_proposals SET state=?,revision=? WHERE receipt=?").run(state, revision, receipt);
       this.audit.record(owner, "initiative-decision", receipt, state, String(revision), at);
       return { changed: true, value: state };
@@ -329,7 +356,6 @@ export class InitiativeIntake {
       a.provider !== row.provider ||
       a.session !== row.session ||
       a.integration !== row.integration ||
-      !this.ledger.policy(a) ||
       !this.ledger.writer.initiativeAvailable(row.session) ||
       this.checks.standing(row.session, row.incarnation) !== "available"
     )
@@ -343,8 +369,14 @@ export class InitiativeIntake {
       return null;
     return root;
   }
-  async observe() {
+  async maintain() {
     await this.sweep();
+    await this.project(true);
+  }
+  async observe() {
+    return this.project(false);
+  }
+  private async project(maintenance: boolean) {
     const rows = this.db.prepare("SELECT * FROM initiative_associations WHERE ended IS NULL").all() as unknown as Association[];
     const observed = new Map<string, DiscoveryAdmission | null>();
     for (const row of rows) {
@@ -356,20 +388,18 @@ export class InitiativeIntake {
         this.checks.standing(row.session, row.incarnation) === "lost" ||
         (a && a.incarnation !== row.incarnation)
       ) {
-        this.retire(row, "lost");
+        if (maintenance) this.retire(row, "lost");
+        this.gaps.add(row.receipt);
         continue;
       }
-      if (!a || a.standing !== caller.anchor) this.gaps.add(row.receipt);
+      if (!a?.eligible || !this.checks.current(caller.grant, a) || a.standing !== caller.anchor || !this.ledger.policy(a)) this.gaps.add(row.receipt);
       observed.set(row.receipt, a);
     }
     const associations = [];
     for (const row of rows) {
       if (!this.live(row.receipt)) continue;
       const project = this.display(row, observed.get(row.receipt) ?? null);
-      if (!project || this.gaps.has(row.receipt)) {
-        this.gaps.add(row.receipt);
-        continue;
-      }
+      if (!project || this.gaps.has(row.receipt)) continue;
       associations.push({ session: row.session, stream: row.stream, project, origin: row.origin });
     }
     return { revision: this.ledger.writer.initiativeRevision(), associations };
@@ -406,6 +436,7 @@ export class InitiativeIntake {
     if (!edit || edit.until <= Date.now()) throw stale();
     const { receipt, action, expected } = edit;
     const a = action === "revalidate" ? await this.admit(receipt) : null;
+    if (action === "revalidate" && (!a || a.observed !== expected || !this.ledger.policy(a))) throw stale();
     const value = this.ledger.writer.initiativeWrite(expected, (revision, at) => {
       if (edit.until <= at) throw stale();
       const row = this.live(receipt);

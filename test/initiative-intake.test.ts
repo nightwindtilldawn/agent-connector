@@ -20,14 +20,31 @@ function setup() {
     onChange: () => notices++,
   });
   const rev = () => ws.initiativeRevision();
-  const l = new InitiativeLedger(db, ws, { verify: () => inc, eligible: () => true, qualified: () => true });
+  const l = new InitiativeLedger(db, ws, {
+    verify: () => {
+      assert(!db.isTransaction);
+      return inc;
+    },
+    eligible: () => true,
+    qualified: () => true,
+  });
   const mode = (mode: DiscoveryAdmission["mode"]) => l.confirm(l.preview(project, rev(), { kind: "policy", mode }).token);
   const tools = ["discover_initiative", "propose_initiative", "join_initiative"];
   const registry = new Integrations().register({ id: "synthetic", billing: { provider: "future" }, tools });
   const grants = new Grants();
   const core = new InitiativeDiscovery(grants, registry);
-  let allowed = true;
-  const service = () => new InitiativeIntake(l, core, { grants, registry, current: () => allowed, standing: () => "available" });
+  let allowed = true,
+    available = true,
+    conflict = false,
+    generation = "running";
+  const service = () =>
+    new InitiativeIntake(l, core, {
+      grants,
+      registry,
+      current: () => allowed,
+      generation: () => generation,
+      standing: () => (conflict ? "blocked" : "available"),
+    });
   const intake = service();
   const caller = (sessionId: string, relay = "relay-" + sessionId) => {
     const g = grants.issue(
@@ -41,6 +58,7 @@ function setup() {
     const grant = g.grant;
     const recipient = { session: "synthetic:" + sessionId, integration: "synthetic", provider: "future", incarnation: inc };
     const admit = async (): Promise<DiscoveryAdmission | null> => {
+      if (!available) throw Error("unavailable");
       const scope = l.policy(recipient);
       return scope ? { ...scope, ...recipient, current: grant.principal, eligible: allowed, standing: "running", participation: "ask", observed: rev() } : null;
     };
@@ -75,6 +93,15 @@ function setup() {
     publish,
     submit,
     grants,
+    conflict: (v: boolean) => {
+      conflict = v;
+    },
+    availability: (v: boolean) => {
+      available = v;
+    },
+    bump: () => {
+      generation = "other";
+    },
     access: (v: boolean) => {
       allowed = v;
     },
@@ -176,6 +203,40 @@ test("active work and private collisions withhold auto-join without a new public
   assert.equal(db.prepare("SELECT * FROM initiative_associations").get(), undefined);
 });
 
+test("temporary eligibility outage keeps proposals pending and rejection of stale standing occurs before effect", async () => {
+  const { caller, submit, intake, rev, availability, bump } = setup();
+  const a = caller("a"),
+    r = await submit(a, await a.discover());
+  const before = rev();
+  const token = () => intake.preview(r.receipt, rev()).token;
+  availability(false);
+  await intake.sweep();
+  await assert.rejects(intake.decide(token(), "approve"));
+  assert.equal(rev(), before);
+  assert(intake.pending(r.receipt));
+  availability(true);
+  const old = token();
+  bump();
+  await assert.rejects(intake.decide(old, "approve"));
+  assert.equal(rev(), before);
+});
+test("a transient work conflict with continuously verified identity clears without a new grant", async () => {
+  const { intake, conflict } = await joined();
+  conflict(true);
+  assert.deepEqual((await intake.observe()).associations, []);
+  conflict(false);
+  assert.equal((await intake.observe()).associations.length, 1);
+});
+test("different labels can await owner review together, resolving one closes the others", async () => {
+  const { caller, submit, intake, rev } = setup();
+  const a = caller("a"),
+    r = await submit(a, await a.discover());
+  const other = await submit(a, await a.discover("Other"), "second");
+  assert(intake.pending(other.receipt));
+  assert.equal(intake.pending((await submit(a, await a.discover(" OTHER "), "third")).receipt), undefined);
+  await intake.decide(intake.preview(r.receipt, rev()).token, "approve");
+  assert.equal(intake.pending(other.receipt), undefined);
+});
 async function joined() {
   const fx = setup();
   const a = fx.caller("a");
@@ -254,7 +315,11 @@ test("termination and restart permanently retire without adopting a new connecti
     const { grants, intake, a, db, service, caller } = await joined();
     if (!restart) grants.revoke(a.grant.token);
     caller("a", "new");
-    assert.deepEqual((await (restart ? service() : intake).observe()).associations, []);
+    const next = restart ? service() : intake;
+    const before = db.prepare("SELECT total_changes() n").get()?.n;
+    assert.deepEqual((await next.observe()).associations, []);
+    assert.equal(db.prepare("SELECT total_changes() n").get()?.n, before);
+    await next.maintain();
     assert.equal(db.prepare("SELECT suppressed FROM initiative_suppression").get()?.suppressed, 1);
   }
 });

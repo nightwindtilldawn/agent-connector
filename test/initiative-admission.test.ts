@@ -42,6 +42,7 @@ function fixture() {
   const checks: Parameters<typeof admitDiscovery>[0] = {
     registry,
     grants,
+    revision: () => 1,
     generation: () => 1,
     access: { check: () => ({ ok: true }) },
     projects: {

@@ -18,7 +18,7 @@ interface Checks {
   // Engine-only gates. The policy store must compare the full incarnation.
   // Owner store bumps this durable root generation on registration changes,
   // including a folder registration shadowing an automatically detected Git root.
-  revision?: () => number;
+  revision: () => number;
   generation: (root: string) => number | null;
   policy: (recipient: Recipient) => Policy | null;
   participation: (root: string) => DiscoveryAdmission["participation"];
@@ -97,7 +97,7 @@ export async function admitDiscovery(checks: Checks, grant: Grant, context: Call
     const recipient = { session, integration: grant.integration, provider, incarnation };
     const policy = checks.policy({ ...recipient });
     if (policy?.schema !== "initiative/1" || !["suggest", "auto-join", "autonomous"].includes(policy.mode) || !live()) return null;
-    return { ...policy, ...recipient, observed: checks.revision?.(), standing: standing.version, eligible: true, current, participation };
+    return { ...policy, ...recipient, observed: checks.revision(), standing: standing.version, eligible: true, current, participation };
   } catch {
     return null;
   }
