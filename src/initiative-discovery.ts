@@ -77,6 +77,7 @@ function match(scope: Scope, key: string, rows: readonly Publication[]) {
   let exact: Match | undefined;
   const seen = new Set<string>();
   let inconsistent = false;
+  let visible = 0;
   for (const row of rows) {
     if (
       !sameRecipient(scope, row.recipient) ||
@@ -86,6 +87,7 @@ function match(scope: Scope, key: string, rows: readonly Publication[]) {
       !row.stream
     )
       continue;
+    if (++visible > 500) return null;
     const normalized = initiativeKey(row.approved);
     if (!normalized || seen.has(row.stream)) {
       inconsistent = true;
@@ -140,6 +142,7 @@ export class InitiativeDiscovery {
       !registered ||
       registered.id !== grant.integration ||
       !toolAllowed(registered, "discover_initiative") ||
+      !toolAllowed(this.registry.get(grant.principal.agent), "discover_initiative") ||
       !admission?.current ||
       admission.schema !== "initiative/1" ||
       !validIntegrationId(registered.billing?.provider) ||
@@ -178,7 +181,7 @@ export class InitiativeDiscovery {
       const scope = this.scope(grant, await admit());
       if (!scope || !key || typeof label !== "string") return response("REFUSED_");
       const rows = catalog({ ...scope });
-      const result = rows && rows.length <= 500 ? match(scope, key, rows) : null;
+      const result = rows ? match(scope, key, rows) : null;
       const fresh = this.scope(grant, await admit());
       if (!fresh || !sameScope(scope, fresh)) return response("REFUSED_");
       if (!result) return response("UNAVAIL_");

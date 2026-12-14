@@ -45,6 +45,7 @@ export async function admitDiscovery(checks: Checks, grant: Grant, context: Call
       integration === checks.registry.get(grant.integration) &&
       integration?.billing?.provider === provider &&
       toolAllowed(integration, "discover_initiative") &&
+      toolAllowed(checks.registry.get(bound.agent), "discover_initiative") &&
       checks.access.check(bound, grant.integration).ok === true &&
       checks.permitted(grant) === true;
     if (
