@@ -23,7 +23,7 @@ const PROBLEM: Record<GroupingProblem["reason"], string> = {
   malformed: "it isn't in the expected form",
   repeated: "it is written more than once",
 };
-const counted = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
+export const counted = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
 
 /** The import of this browser's grouping, in the Workbench's own dialog: what it would do, the owner's choices, and what was recorded. */
 export function ImportGrouping({

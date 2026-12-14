@@ -26,6 +26,12 @@ const empty = join(root, "empty");
 const folders = { storefront: join(root, "storefront"), docs: join(root, "docs-site"), legacy: join(root, "legacy-importer") };
 for (const d of [data, empty, ...Object.values(folders)]) mkdirSync(d);
 for (const d of Object.values(folders)) git(d, "init", "-q");
+// Workspace only: a linked worktree of the generated docs repository, for check-workstreams.cjs to bind and move away.
+if (process.argv.includes("--workspace")) {
+  const own = ["user.name=Synthetic", "user.email=synthetic@example.invalid", "commit.gpgsign=false", "core.hooksPath=" + empty].flatMap((c) => ["-c", c]);
+  git(folders.docs, ...own, "commit", "-q", "--allow-empty", "-m", "Synthetic");
+  git(folders.docs, ...own, "worktree", "add", "-q", "-b", "synthetic-tree", join(root, "docs-tree"));
+}
 const base = Object.fromEntries(["SystemRoot", "PATH", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ComSpec", "PATHEXT", "windir"].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
 const env = {
   ...base, CLAUDE_CONFIG_DIR: empty, CODEX_HOME: empty, GROK_HOME: empty, DSH_HOME: empty, ANTIGRAVITY_HOME: empty, GROK_BOT_DIR: empty,

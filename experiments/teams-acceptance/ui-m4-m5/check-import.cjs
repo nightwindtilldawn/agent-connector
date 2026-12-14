@@ -229,6 +229,8 @@ app
     await b.click(".streamNav .person", "Synthetic author");
     await b.wait(() => document.querySelector('select[aria-label="Display under"]')?.selectedOptions[0].text.includes("Handoffs"), "the imported choice in Display under");
     await b.choose('select[aria-label="Display under"]', "");
+    check((await owner(ROUTE)).sessions.find((s) => s.session === author)?.target.kind === "workstream", "choosing a place only shows what it does");
+    await b.click(".placing button", "Save placement");
     await b.wait(() => /Unassigned\s*1$/.test(document.querySelector(".collections summary")?.innerText.trim() ?? ""), "Display under saves Unassigned");
     check((await owner(ROUTE)).sessions.find((s) => s.session === author)?.target.kind === "unassigned", "the choice is in the ledger");
     check((await b.stored()) === second, "nothing was written to the browser's copy");

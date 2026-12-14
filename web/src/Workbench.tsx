@@ -10,9 +10,20 @@ import { watchQuery } from "./watchQuery.ts";
 import { SEPARATION, confirmationNeed } from "./BoardReviews.tsx";
 import { TaskCard, TaskEvidenceList } from "./Board.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
-import type { Board, GuidelinesView, OfferView, SessionTarget, WorkstreamImportEntry } from "../../src/api-types.ts";
+import type { Board, GuidelinesView, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
-import { arrange, Organization, pageStorage, type Arrangement, type GroupingState } from "./organization.ts";
+import {
+  arrange,
+  nothingToShow,
+  Organization,
+  pageStorage,
+  placeTarget,
+  placeValue,
+  type Arrangement,
+  type CheckoutRequest,
+  type GroupingState,
+} from "./organization.ts";
+import { ArchiveWorkstream, boundTo, CheckoutChange, Checkouts, ManageWorkstream, NewWorkstream, PlaceSessions } from "./Workstreams.tsx";
 import {
   workspace,
   activityOf,
@@ -49,6 +60,19 @@ type Props = {
   disconnected: boolean;
 };
 const IMPORT = "Import this browser's grouping";
+const CREATE = "New workstream";
+const ARCHIVE = "Archive workstream";
+const MOVE = "Move sessions";
+const CHECKOUT = { bind: "Bind a checkout", rebind: "Rebind a checkout", unbind: "Unbind a checkout" };
+/** What a dialog about the shared grouping is about, named by id: another task or place may be opened behind it. */
+interface Subject {
+  project?: string;
+  stream?: string;
+  checkout?: CheckoutRequest;
+  /** For a move: the earlier matches it is of, instead of all the sessions shown there, and the place offered first. */
+  matched?: string[];
+  start?: string;
+}
 /** One for the page: an import that is running, and what was last read, outlast a visit to another view. */
 let grouping: Organization | undefined;
 function organization() {
@@ -108,9 +132,10 @@ export function Workbench(props: Props) {
     [props.changes],
   );
   const landing = props.onLanding;
+  const nothing = board && !error ? nothingToShow(board.tasks.length, state, waited) : null;
   useEffect(() => {
-    if (board && !error) landing?.(board.tasks.length === 0);
-  }, [board, error, landing]);
+    if (nothing !== null) landing?.(nothing);
+  }, [nothing, landing]);
   const unsupported = !!board?.tasks.some((t) => !t.context);
   if (!board || error || props.disconnected || unsupported || (!state.snapshot && !state.problem && !waited))
     return (
@@ -210,6 +235,7 @@ const icons = {
   shield: "M12 2l9 4v5q0 7-9 11-9-4-9-11V6zM8 12l3 3 5-6",
   check: "m5 12 5 5L20 7",
   alert: "M12 7v6m0 3v.5M12 2a10 10 0 1 0 .01 0",
+  plus: "M12 5v14M5 12h14",
   box: "M3 4h18v5H3zM5 9v11h14V9m-9 4h4",
   restore: "M3 4h18v5H3zM5 9v11h14V9m-7 8v-5m-3 3 3-3 3 3",
   diamond: "M12 2l10 10-10 10L2 12z",
@@ -341,17 +367,24 @@ export function Workspace({
       show(id ?? defaultStream(project));
     });
   }
-  function saveSession(key: string, value: string) {
+  /** Shows top sessions where the owner chose (`value`, a place as organization.ts writes one). All of them, or none. */
+  function placeSessions(keys: string[], value: string, done = () => {}) {
     return regroup(async () => {
-      if (!shared)
-        return org.saveLocal((old) => {
-          const { [key]: _before, ...sessions } = old.sessions;
-          return { ...old, sessions: value === "auto" ? sessions : { ...sessions, [key]: value } };
+      if (shared) await org.change({ action: "place-sessions", sessions: keys, target: placeTarget(value) });
+      else
+        org.saveLocal((old) => {
+          const others = Object.fromEntries(Object.entries(old.sessions).filter(([key]) => !keys.includes(key)));
+          return { ...old, sessions: value === "auto" ? others : { ...others, ...Object.fromEntries(keys.map((key) => [key, value])) } };
         });
-      const target: SessionTarget | { kind: "automatic" } =
-        value === "auto" ? { kind: "automatic" } : value === "" ? { kind: "unassigned" } : { kind: "workstream", workstream: value };
-      await org.change({ action: "place-sessions", sessions: [key], target });
+      done();
     });
+  }
+  const [subject, about] = useState<Subject>({});
+  /** Opens a dialog about the shared grouping. */
+  function present(name: string, what: Subject) {
+    notify("");
+    about(what);
+    popup(name);
   }
   function bringOver() {
     popup(IMPORT);
@@ -874,10 +907,25 @@ export function Workspace({
               {rows.length}
             </span>
           </>,
-          <div className="nested">{rows.map((x) => memberRow(x.key))}</div>,
+          <div className="nested">
+            {rows.map((x) => memberRow(x.key))}
+            {shared && (
+              <button type="button" className="wb-btn moveSessions" onClick={() => present(MOVE, { project: id })}>
+                Move sessions…
+              </button>
+            )}
+          </div>,
           "generalGroup",
         )}
       </div>
+    );
+  }
+  function newWorkstream(cls = "") {
+    return (
+      <button type="button" className={"wb-btn newWorkstream " + cls} onClick={() => present(CREATE, { project: project.id })}>
+        <I name="plus" />
+        New workstream
+      </button>
     );
   }
   function navBody() {
@@ -1047,6 +1095,7 @@ export function Workspace({
                   archived.length ? archived.map((x) => memberRow(x.key)) : <small>Open a session and choose Archive to move it here on this device.</small>,
                   "archivedGroup",
                 )}
+                {shared && newWorkstream()}
                 {arranged.importable && !arranged.pending && (
                   <button type="button" className="wb-btn importOwn" title="This browser's earlier grouping is kept here as a copy" onClick={bringOver}>
                     <I name="restore" />
@@ -1441,6 +1490,7 @@ export function Workspace({
                 <I name="next" />
               </button>
             ))}
+          {shared && newWorkstream("outline")}
         </div>
       );
     return (
@@ -1758,41 +1808,21 @@ export function Workspace({
     );
   }
   function detailBody() {
-    const choice = s && choiceOf(s.key);
-    const matched = s && matchOf(s.key);
     if (s)
       return inspector(
-        !tree.parentOf.has(s.key) ? (
-          <label>
-            Display under
-            {/* A choice changed elsewhere closes an open list, so that it is never replaced unseen. */}
-            <select
-              key={shared ? JSON.stringify([s.key, choice ?? null]) : s.key}
-              aria-label="Display under"
-              disabled={locked}
-              value={!choice ? "auto" : choice.kind === "workstream" ? choice.workstream : choice.kind === "general" ? "general" : ""}
-              onChange={(e) => void saveSession(s.key, e.target.value)}
-            >
-              <option value="auto">Automatic</option>
-              <option value="">Unassigned</option>
-              {choice?.kind === "general" && <option value="general">{record(choice.project).name} / General</option>}
-              {streams
-                .filter((x) => !shared || (x.id !== defaultStream(x.project) && (!x.archived || (choice?.kind === "workstream" && choice.workstream === x.id))))
-                .map((x) => (
-                  <option value={x.id} key={x.id}>
-                    {record(x.project).name} / {x.name}
-                    {x.archived && " (archived)"}
-                  </option>
-                ))}
-            </select>
-            {!choice && matched && <small>Its verified checkout places it in {projectFor(matched).name}.</small>}
-            <small>
-              {shared
-                ? "Automatic follows its verified checkout, then its current claim or review, then its project."
-                : "Automatic follows its current claim or review, then its project."}{" "}
-              Navigation only. Access and roles stay unchanged.{!arranged.saves && " Grouping is read-only now."}
-            </small>
-          </label>
+        // Only a top session is placed. One under a session that isn't listed here is no top session either.
+        !personFor(s.key)?.parentKey ? (
+          <PlaceSessions
+            key={s.key}
+            one
+            view={data}
+            shared={shared}
+            keys={[s.key]}
+            start={placeValue(choiceOf(s.key))}
+            saves={!!arranged.saves}
+            locked={locked}
+            place={(keys, to) => void placeSessions(keys, to)}
+          />
         ) : null,
         () => show(undefined),
       );
@@ -1863,6 +1893,7 @@ export function Workspace({
           <h3>Blockers</h3>
           {list.some((q) => q.blocker) ? list.filter((q) => q.blocker).map(taskLink) : "None reported"}
         </section>
+        {workstreamControls()}
         {disclosure(
           "directories" + stream.id,
           "Working directories",
@@ -1878,6 +1909,105 @@ export function Workspace({
       </>
     );
   }
+  /** The shared grouping as it is drawn, while it is. A browser's own grouping has no workstream that can be managed. */
+  const snapshot = shared ? state.snapshot : null;
+  /** What can be done with the workstream itself. A default plan is none, and has nothing here. */
+  function workstreamControls() {
+    const kept = snapshot?.workstreams.find((w) => w.id === stream.id);
+    if (!snapshot || !kept) return null;
+    const inactive = boundTo(snapshot, kept.id).filter((b) => b.state === "inactive").length;
+    return (
+      <div key={kept.id}>
+        {disclosure(
+          "manage" + kept.id,
+          "Manage workstream",
+          <ManageWorkstream
+            org={org}
+            snapshot={snapshot}
+            stream={kept}
+            beside={(id) => complete(id) === complete(kept.id)}
+            locked={locked}
+            run={regroup}
+            say={notify}
+            archive={() => present(ARCHIVE, { stream: kept.id })}
+            move={mainMembers(kept.id).length ? () => present(MOVE, { stream: kept.id }) : undefined}
+          />,
+        )}
+        {disclosure(
+          "checkouts" + kept.id,
+          "Checkouts" + (inactive && !stream.archived ? " · " + inactive + " inactive" : ""),
+          <Checkouts snapshot={snapshot} stream={kept} locked={locked} ask={(request) => present(CHECKOUT[request.action], { checkout: request })} />,
+        )}
+      </div>
+    );
+  }
+  /** The dialogs about the shared grouping, or undefined for any other. */
+  function groupingDialog() {
+    const { checkout, matched, start = "" } = subject;
+    const binds = checkout && modal === CHECKOUT[checkout.action];
+    if (!binds && ![CREATE, ARCHIVE, MOVE].includes(modal)) return undefined;
+    if (!snapshot) return <p>The shared grouping isn't shown now.</p>;
+    if (binds)
+      return (
+        <CheckoutChange
+          org={org}
+          snapshot={snapshot}
+          view={data}
+          ask={checkout}
+          locked={locked}
+          run={regroup}
+          move={(sessions, to) => present(MOVE, { matched: sessions, start: to })}
+        />
+      );
+    if (modal === CREATE)
+      return (
+        <NewWorkstream
+          view={data}
+          project={subject.project ?? ""}
+          locked={locked}
+          create={(at, name) =>
+            void regroup(async () => {
+              const { workstream } = await org.change({ action: "create", project: at || null, name });
+              fold((old) => old.filter((k) => k !== at));
+              if (workstream) go({ stream: workstream, view: "Plan" });
+            })
+          }
+        />
+      );
+    if (modal === ARCHIVE) {
+      const kept = snapshot.workstreams.find((w) => w.id === subject.stream);
+      if (!kept) return <p>That workstream isn't listed now.</p>;
+      return (
+        <ArchiveWorkstream
+          view={data}
+          snapshot={snapshot}
+          stream={kept}
+          locked={locked}
+          confirm={() =>
+            void regroup(async () => {
+              await org.change({ action: "archive", workstream: kept.id });
+              popup("");
+            })
+          }
+        />
+      );
+    }
+    // Earlier matches the owner has placed since, here or in another window, are left out.
+    const shown = subject.stream ? mainMembers(subject.stream) : general(subject.project ?? "");
+    const keys = matched ? matched.filter(matchOf) : shown.filter((x) => !x.parentKey).map((x) => x.key);
+    return (
+      <PlaceSessions
+        view={data}
+        shared
+        keys={keys}
+        start={matched ? start : "ask"}
+        picked={matched}
+        saves={!!arranged.saves}
+        locked={locked}
+        place={(sessions, to) => void placeSessions(sessions, to, () => popup(""))}
+      />
+    );
+  }
   /** An imported entry by the name the Workbench shows for it, where it knows exactly that task or session. */
   function importedName(e: WorkstreamImportEntry) {
     if (e.kind === "session") return titleOf(e.session);
@@ -1890,6 +2020,8 @@ export function Workspace({
       return (
         <ImportGrouping org={org} state={state} nameOf={importedName} projectOf={(id) => (record(id)?.id === id ? record(id).name : id || "No project")} />
       );
+    const own = groupingDialog();
+    if (own) return own;
     if (binding.current !== identity()) return <p role="alert">The task changed. Close and reopen to inspect the latest record.</p>;
     if (!t) return <p>Task no longer available.</p>;
     if (modal === "Board decisions")

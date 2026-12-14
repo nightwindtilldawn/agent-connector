@@ -1,0 +1,390 @@
+// The owner's workstream controls, seen in the page: workstreams made before there is a task, their checkouts, where
+// sessions are shown, archive and restore. Run it with the matching private preview.mjs --workspace scratch folder,
+// alone or after the other two checks: it changes the preview's shared grouping and can't be repeated in one preview.
+// Every "browser" is a new in-memory Electron session. The only folder touched is the preview's own generated worktree,
+// which is moved away for a moment and put back. No real profile, data folder or agent is read, and no agent is started.
+const { app, BrowserWindow, nativeTheme } = require("electron");
+const { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } = require("node:fs");
+const { basename, join, resolve } = require("node:path");
+const { tmpdir } = require("node:os");
+const { pathToFileURL } = require("node:url");
+const scratch = resolve(process.argv[2]);
+const profile = mkdtempSync(join(tmpdir(), "ac-wb-streams-"));
+app.setPath("userData", profile);
+app.disableHardwareAcceleration();
+app.on("window-all-closed", () => {});
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const ROUTE = "/api/v1/workbench/workstreams";
+const check = (ok, label) => {
+  if (!ok) throw Error(label);
+  console.log("PASS", label);
+};
+
+app
+  .whenReady()
+  .then(async () => {
+    const { repo, data, pids, root } = JSON.parse(readFileSync(join(scratch, "state.json"), "utf8"));
+    if (!basename(root).startsWith("ac-teams45-preview-") || data !== join(root, "data") || resolve(repo) !== process.cwd())
+      throw Error("Expected the private M4/M5 preview");
+    const { appBearer, pairingLink, readServerFile, readWorkbenchKey, runningEngine } = await import(pathToFileURL(join(repo, "app/engine.mjs")).href);
+    const engine = await runningEngine(data);
+    if (!engine || engine.pid !== pids.engine || engine.port !== 4391) throw Error("Preview changed");
+    const tree = join(root, "docs-tree");
+    const away = tree + ".away";
+    if (!existsSync(join(tree, ".git")) || existsSync(away)) throw Error("Expected the preview's generated worktree");
+    const origin = "http://127.0.0.1:4391";
+    const owner = async (path, body) => {
+      const authorization = "Bearer " + appBearer(readWorkbenchKey(data), readServerFile(data));
+      const r = await fetch(origin + path, {
+        method: body ? "POST" : "GET",
+        headers: { authorization, "content-type": "application/json" },
+        body: body && JSON.stringify(body),
+      });
+      if (!r.ok) throw Error(path + " " + r.status + " " + (await r.text()).slice(0, 200));
+      return r.json();
+    };
+    const ledger = () => owner(ROUTE);
+    /** A change made in "another window": the owner's route, at the revision it is at now. */
+    const elsewhere = async (fields) => owner(ROUTE, { ...fields, expectedRevision: (await ledger()).revision });
+    const board = await owner("/api/v1/working-state/board");
+    const decision = board.tasks.find((t) => t.id === "ds-troubleshooting");
+    const docs = decision.project;
+    const parent = "codex:019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d74";
+    const author = parent.slice(0, -1) + "6";
+
+    async function browser(name, { raw, path = "/?view=workspace", preload } = {}) {
+      const win = new BrowserWindow({
+        ...{ show: false, width: 1420, height: 900 },
+        webPreferences: { sandbox: true, backgroundThrottling: false, partition: name, ...(preload && { preload, contextIsolation: false }) },
+      });
+      const web = win.webContents;
+      const net = { posts: 0, redirect: "" };
+      web.session.webRequest.onBeforeRequest({ urls: [origin + "/*"] }, (details, done) => {
+        const ours = new URL(details.url).pathname === ROUTE;
+        if (ours && details.method === "POST") net.posts++;
+        done(ours && net.redirect ? { redirectURL: origin + net.redirect } : {});
+      });
+      const c = (fn, ...args) => web.executeJavaScript("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
+      const wait = async (fn, label, ...args) => {
+        for (let i = 0; i < 120; i++) {
+          if (await c(fn, ...args)) return console.log("PASS", name + ": " + label);
+          await pause(100);
+        }
+        console.log(await c(() => (document.querySelector("dialog[open]") ?? document.body).innerText.slice(0, 1200)));
+        await capture("error-" + name);
+        throw Error(name + ": " + label);
+      };
+      /** Clicks the first element that has this text, or this exact label. */
+      const click = async (selector, text = "", label) => {
+        const hit = await c(
+          (s, t, l) => {
+            const el = [...document.querySelectorAll(s)].find((e) => e.innerText.includes(t) && (l === null || e.getAttribute("aria-label") === l));
+            el?.focus();
+            el?.click();
+            return !!el;
+          },
+          ...[selector, text, label ?? null],
+        );
+        if (!hit) throw Error(name + ": " + selector + " " + (label ?? text));
+        await pause(170);
+      };
+      const choose = async (selector, value) => {
+        await c(
+          (s, v) => {
+            const el = document.querySelector(s);
+            const type = el.tagName === "SELECT" ? HTMLSelectElement : HTMLInputElement;
+            Object.getOwnPropertyDescriptor(type.prototype, "value").set.call(el, v);
+            el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+          },
+          selector,
+          value,
+        );
+        await pause(170);
+      };
+      /** Opens a disclosure that isn't open yet. */
+      const open = async (selector, text) => {
+        const shut = await c((s, t) => [...document.querySelectorAll(s)].find((e) => e.innerText.includes(t))?.parentElement.open === false, selector, text);
+        if (shut) await click(selector, text);
+      };
+      const capture = async (file) => {
+        web.invalidate();
+        await pause(140);
+        await web.capturePage();
+        await pause(120);
+        writeFileSync(join(scratch, file + ".png"), (await web.capturePage()).toPNG());
+      };
+      const load = () => win.loadURL(origin + path);
+      await win.loadURL(await pairingLink(engine, readWorkbenchKey(data)));
+      await wait(() => !!document.querySelector(".topbar"), "signed in");
+      if (raw !== undefined) await c((v) => localStorage.setItem("agent-connector.workspace.v1", v), raw);
+      await load();
+      await wait(() => !!document.querySelector(".workspaceRoot .wb"), "workspace");
+      return { win, c, net, wait, click, choose, open, capture, load };
+    }
+    const title = (text) => document.querySelector(".titleLine h1")?.textContent === text;
+    const closed = () => !document.querySelector("dialog[open]");
+    const step = (s) => document.querySelector("dialog[open] .orgForm")?.dataset.step === s;
+    const inList = (list, text) => !!document.querySelector(`dialog[open] [data-list="${list}"] ul`)?.innerText.includes(text);
+
+    // The second session has the owner's own choice, which no binding may move.
+    await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "unassigned" } });
+
+    nativeTheme.themeSource = "light";
+    const a = await browser("owner");
+    const { c, wait, click, choose, open, capture, net } = a;
+    const visit = async (name) => {
+      await click(".streamLink", name);
+      await wait(title, name + " is open", name);
+    };
+    const submit = (text) => click("dialog[open] button", text);
+    const close = () => click('dialog[open] [aria-label="Close"]');
+
+    // ---- workstreams before tasks ----
+    check(net.posts === 0, "nothing is sent on load");
+    async function make(name, project) {
+      await click(".newWorkstream", "New workstream");
+      await choose("dialog[open] select[name=project]", project);
+      await choose("dialog[open] input[name=name]", name);
+      if (name === "Rehearsal") await capture("workstream-new");
+      await submit("Create workstream");
+      await wait(title, name + " is made and opened", name);
+      const { workstreams } = await ledger();
+      const made = workstreams.find((w) => w.name === name);
+      check(made.project === project && (await c(closed)), name + " is in the ledger");
+      return made.id;
+    }
+    const one = await make("Rehearsal", docs);
+    await wait(() => !!document.querySelector(".content")?.innerText.includes("No tasks"), "an empty workstream can be read");
+    const loose = await make("Loose ends", "");
+    await wait(() => [...document.querySelectorAll(".projectNav>.line")].some((e) => e.innerText.includes("No project")), "work with no project is listed");
+    const two = await make("Second", docs);
+
+    await visit("Rehearsal");
+    await open(".inspection summary", "Manage workstream");
+    await choose(".inspection input[name=name]", "Rehearsal one");
+    await click(".inspection button", "Rename");
+    await wait(title, "renamed", "Rehearsal one");
+    await click(".inspection button", "Move down");
+    await wait(() => {
+      const names = [...document.querySelectorAll(".streamLink")].map((e) => e.innerText);
+      return names.indexOf("Rehearsal one") > names.indexOf("Second");
+    }, "moved past its neighbour in the list");
+    check(await c(() => document.activeElement?.innerText === "Move down"), "the keyboard stays on the control");
+    let now = await ledger();
+    const place = (id) => now.workstreams.find((w) => w.id === id).position;
+    check(place(one) > place(two) && now.workstreams.find((w) => w.id === one).name === "Rehearsal one", "name and order are on the same id");
+    await capture("workstream-manage");
+
+    // ---- checkouts ----
+    await open(".inspection summary", "Checkouts");
+    await click(".inspection button", "Bind another checkout");
+    await choose("dialog[open] input[name=path]", tree);
+    const { revision } = await ledger();
+    await submit("Preview");
+    await wait(step, "a typed checkout is previewed", "ready");
+    check((await ledger()).revision === revision, "the preview wrote nothing");
+    await elsewhere({ action: "rename", workstream: loose, name: "Loose" });
+    await wait(step, "a change in another window makes the preview stale", "stale");
+    const sent = net.posts;
+    await submit("Bind checkout");
+    check(net.posts === sent && !(await ledger()).bindings.length, "a stale preview confirms nothing");
+    await submit("Preview again");
+    await wait(step, "previewed again", "ready");
+    await submit("Bind checkout");
+    await wait(step, "bound", "done");
+    await close();
+
+    await wait((path) => [...document.querySelectorAll("[data-suggestion]")].some((e) => e.dataset.suggestion === path), "a verified checkout is suggested", docs);
+    await click("[data-suggestion] button", "", "Bind " + docs);
+    await submit("Preview");
+    await wait(step, "the suggestion is previewed", "ready");
+    check(await c(inList, "placed", "Synthetic handoff"), "the preview names the session it places");
+    check(!(await c(inList, "placed", "Synthetic author")), "and leaves out the one the owner placed");
+    await capture("workstream-bind");
+    const before = net.posts;
+    await c(() => {
+      const confirm = [...document.querySelectorAll("dialog[open] button")].find((e) => e.innerText === "Bind checkout");
+      confirm.click();
+      confirm.click();
+    });
+    await wait(step, "the suggestion is bound", "done");
+    check(net.posts === before + 1, "two clicks are one write");
+    await close();
+    const matchOf = (view, key) => view.matches.find((m) => m.session === key);
+    now = await ledger();
+    const bound = now.bindings.find((b) => b.root === docs);
+    check(matchOf(now, parent)?.workstream === one && matchOf(now, parent).applies && !matchOf(now, author), "the session shows through its checkout");
+
+    await click("[data-binding] button", "", "Rebind " + docs);
+    await choose("dialog[open] select[name=workstream]", two);
+    await submit("Preview");
+    await wait(step, "the rebind is previewed", "ready");
+    check((await c(inList, "affected", "Synthetic handoff")) && !(await c(inList, "placed", "Synthetic")), "earlier matches are apart from new ones");
+    await capture("workstream-rebind");
+    await submit("Rebind checkout");
+    await wait(step, "rebound", "done");
+    now = await ledger();
+    check(matchOf(now, parent).workstream === one && now.bindings.findLast((b) => b.id === bound.id).workstream === two, "the earlier match stays where it was");
+    await submit("Move them");
+    await wait(() => document.querySelector("dialog[open] button.primary")?.innerText === "Move 1 session", "the move is a step of its own");
+    await submit("Move 1 session");
+    await wait(closed, "moved");
+    const choiceOf = async (key) => (await ledger()).sessions.find((s) => s.session === key)?.target;
+    check((await choiceOf(parent)).workstream === two, "the move is the owner's choice");
+
+    // ---- where a session is shown ----
+    const under = 'select[aria-label="Display under"]';
+    const says = (text) => !!document.querySelector(".placing")?.innerText.includes(text);
+    await click(".streamNav .person", "Synthetic handoff");
+    await wait(() => !!document.querySelector(".inspection [role=tab]"), "the session is open");
+    await click(".inspection [role=tab]", "Details");
+    await wait(says, "the inspector says the owner chose it", "You chose this place");
+    await choose(under, "auto");
+    await wait(says, "Automatic doesn't promise what only the engine can verify", "checks its earlier verified match again");
+    check((await choiceOf(parent)).workstream === two, "nothing is saved before it is confirmed");
+    await c(() => document.querySelector(".placing").scrollIntoView({ block: "end" }));
+    await capture("placement-automatic");
+    await click(".placing button", "Save placement");
+    await wait(says, "the engine found its match again", "verified its checkout");
+    check((await choiceOf(parent)) === undefined, "the choice is cleared");
+    for (const [value, kind, why] of [
+      ["", "unassigned", "Unassigned. You chose"],
+      ["general:" + docs, "general", "General. You chose"],
+    ]) {
+      await choose(under, value);
+      await click(".placing button", "Save placement");
+      await wait(says, "shown by choice: " + kind, why);
+      check((await choiceOf(parent)).kind === kind, kind + " is in the ledger");
+    }
+
+    await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "general", project: docs } });
+    await click(".crumb button");
+    await open(".generalGroup summary", "General sessions");
+    await wait(() => document.querySelector(".generalGroup")?.innerText.includes("Synthetic author"), "two sessions are in General");
+    await click(".moveSessions");
+    check(await c(() => !document.querySelector('dialog[open] [aria-label^="Move Synthetic child"]')), "a native subagent isn't offered on its own");
+    await click("dialog[open] li input");
+    await choose("dialog[open] " + under, one);
+    await capture("move-several");
+    await submit("Move 2 sessions");
+    await wait(closed, "both are moved at once");
+    now = await ledger();
+    check(
+      [parent, author].every((key) => now.sessions.find((s) => s.session === key).target.workstream === one),
+      "one move, both choices",
+    );
+
+    // ---- archive and restore ----
+    const subject = { project: docs, id: decision.id, createdAt: decision.createdAt, expectedTaskRevision: decision.revision };
+    await elsewhere({ action: "place-tasks", tasks: [subject], workstream: one });
+    await open(".attentionList summary", "Task decisions");
+    const waits = () => document.querySelector(".attentionList").innerText.includes("Add a troubleshooting page");
+    check(await c(waits), "a task of it waits under Task decisions");
+    await visit("Rehearsal one");
+    await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Add a troubleshooting page"), "its task waits for the owner");
+    await open(".inspection summary", "Manage workstream");
+    await click(".inspection button", "Archive…");
+    await wait(() => {
+      const text = document.querySelector("dialog[open]")?.innerText;
+      return text?.includes("1 task and 2 sessions stay") && text.includes("Task decisions") && text.includes("1 checkout will place no new session");
+    }, "archiving says what it does");
+    await capture("workstream-archive");
+    await submit("Archive workstream");
+    await wait(() => document.querySelector(".titleLine .wb-tag")?.innerText === "Archived", "archived, and still readable");
+    check(await c(waits), "and still waits there once it is archived");
+    now = await ledger();
+    check(now.tasks.some((t) => t.workstream === one) && now.sessions.filter((s) => s.target.workstream === one).length === 2, "what is in it stays in it");
+
+    await elsewhere({ action: "create", project: docs, name: "Rehearsal one" });
+    await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Type another name"), "its name was taken meanwhile");
+    renameSync(tree, away);
+    try {
+      await choose(".inspection input[name=name]", "Rehearsal restored");
+      await click(".inspection button", "Restore");
+      await wait(title, "restored under another name", "Rehearsal restored");
+    } finally {
+      renameSync(away, tree);
+    }
+    now = await ledger();
+    const treeNow = () => now.bindings.findLast((b) => b.root === tree);
+    check(now.workstreams.find((w) => w.id === one).state === "active" && now.tasks.some((t) => t.workstream === one), "on the same id, with what it held");
+    check(treeNow().state === "inactive" && treeNow().reason === "missing", "a checkout that was gone isn't taken back");
+    await open(".inspection summary", "Checkouts");
+    await wait(() => document.querySelector('[data-binding][data-state="inactive"]')?.innerText.includes("gone or can't be verified"), "and the conflict is shown");
+    await capture("workstream-restored");
+    await click("[data-binding] button", "", "Rebind " + tree);
+    await submit("Preview");
+    await wait(step, "the checkout is verified again", "ready");
+    await submit("Rebind checkout");
+    await wait(step, "and bound again", "done");
+    await close();
+    await click("[data-binding] button", "", "Unbind " + tree);
+    await submit("Preview");
+    await wait(step, "the unbind is previewed", "ready");
+    await submit("Unbind checkout");
+    await wait(step, "unbound", "done");
+    await close();
+    now = await ledger();
+    check(treeNow().state === "retired" && treeNow().generation === 2, "its generations are kept");
+
+    // ---- dark, narrow, and read-only ----
+    nativeTheme.themeSource = "dark";
+    await capture("workstream-dark");
+    a.win.setContentSize(680, 800);
+    await pause(650);
+    await click('[aria-label="Open inspector"]');
+    await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Manage workstream"), "the controls fit a narrow window");
+    await capture("workstream-narrow");
+    await click(".shade");
+    await click('[aria-label="Open navigation"]');
+    await click(".newWorkstream");
+    await wait(() => {
+      const body = document.querySelector("dialog[open] .reading");
+      return !!body?.querySelector(".orgForm") && body.scrollWidth <= body.clientWidth;
+    }, "a new workstream can be made there, with nothing cut off");
+    await capture("workstream-narrow-new");
+    const posted = net.posts;
+    net.redirect = "/api/v1/none";
+    await elsewhere({ action: "rename", workstream: loose, name: "Loose ends" });
+    await wait(() => document.querySelector("dialog[open] button.primary")?.getAttribute("aria-disabled") === "true", "a grouping that can't be read is read-only");
+    await choose("dialog[open] input[name=name]", "Never");
+    await submit("Create workstream");
+    check(net.posts === posted, "and nothing is sent");
+    net.redirect = "";
+
+    // ---- other browsers ----
+    const own = JSON.stringify({ tasks: {}, sessions: { [parent]: JSON.stringify([docs, "Mine"]) } });
+    const pending = await browser("pending", { raw: own });
+    await pending.wait(() => !!document.querySelector('.orgNotice[data-pending="true"]'), "its own grouping waits for a choice");
+    check(await pending.c(() => !document.querySelector(".newWorkstream, .moveSessions")), "and has no control that would write");
+    await pending.load();
+    check(pending.net.posts === 0, "nothing is sent while it is pending");
+
+    // An engine with workstreams and no task: the board's answer is emptied on its way to the page.
+    const preload = join(profile, "no-tasks.js");
+    writeFileSync(
+      preload,
+      `const real = window.fetch;
+      window.fetch = async (...args) => {
+        const answer = await real(...args);
+        if (!String(args[0]).startsWith("/api/v1/working-state/board")) return answer;
+        return new Response(JSON.stringify({ ...(await answer.json()), tasks: [] }), { headers: { "content-type": "application/json" } });
+      };`,
+    );
+    for (const [name, path] of [
+      ["bare", "/"],
+      ["linked", "/?view=workspace"],
+    ]) {
+      const empty = await browser(name, { path, preload });
+      await empty.click(".streamLink", "Second");
+      await empty.wait(title, "an empty workstream is reached with no task at all", "Second");
+      check(empty.net.posts === 0, "and nothing is sent");
+    }
+  })
+  .then(
+    () => app.exit(0),
+    (e) => {
+      console.error(e.message.replace(/pair=[^ ]+/g, "pair=..."));
+      app.exit(1);
+    },
+  );

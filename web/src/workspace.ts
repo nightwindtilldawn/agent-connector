@@ -32,6 +32,13 @@ export interface Layout {
   tasks: Record<string, { stream: string; milestone: string }>;
   sessions: Record<string, string>;
 }
+/** Where a top session is shown: a workstream ("" for a chosen Unassigned), else a project's general group, else Unassigned. */
+export interface Placement {
+  /** What decided it: the owner, a verified checkout, current work, the session's folder, board records, or nothing. */
+  source: "choice" | "match" | "work" | "folder" | "records" | "none";
+  stream?: string;
+  project?: string;
+}
 /** The place of a project's tasks that have no placement. It is no workstream, whatever one is named. */
 export const defaultStream = (project: string) => groupKey({ project, name: DEFAULT_GROUP });
 export const placementKey = (t: BoardTask) => JSON.stringify([t.project, t.id, t.createdAt]);
@@ -202,31 +209,44 @@ export function workspace(
   /** The workstream the engine verified a top session's checkout for. The owner's choice comes first. */
   const matchOf = (key: string) => matches.get(key);
   /**
-   * The workstream a session is shown in, with every session under it: the owner's placement of its top session
-   * ("" is their choice of Unassigned), else the engine's verified match, else the one workstream of its current
-   * claims and reviews. Current work in several workstreams names none, and so does work that has ended.
+   * Where a top session is shown, and by what: the owner's placement, else the engine's verified match, else the one
+   * workstream of its current claims and reviews, else a project's general group. Current work in several workstreams
+   * names none, and so does work that has ended. The project is where the engine places the session, else the one
+   * project of its board records and live designations. Null as the choice: as if the owner had made none.
    */
-  const displayStream = (s: Listed) => {
-    const root = rootOf(s);
-    const choice = choiceOf(root);
-    if (choice) return choice.kind === "workstream" ? choice.workstream : choice.kind === "unassigned" ? "" : undefined;
-    return matchOf(root) ?? only([...(assignments.get(root) ?? [])].map((t) => t.stream));
+  const placementOf = (key: string, choice: SessionTarget | null | undefined = choiceOf(key)): Placement => {
+    if (choice)
+      return choice.kind === "general"
+        ? { source: "choice", project: choice.project }
+        : { source: "choice", stream: choice.kind === "workstream" ? choice.workstream : "" };
+    const match = matchOf(key);
+    if (match) return { source: "match", stream: match };
+    const stream = only([...(assignments.get(key) ?? [])].map((t) => t.stream));
+    if (stream) return { source: "work", stream };
+    const home = people.get(key)?.project;
+    if (home) return { source: "folder", project: home };
+    const designated = board.designations.filter((d) => d.session === key && d.state === "live").map((d) => d.project);
+    const project = only([...(recorded.get(key) ?? []), ...designated]);
+    return project ? { source: "records", project } : { source: "none" };
   };
-  const shown = new Set(projects.map((p) => p.id));
   /**
-   * The project whose general group shows a session that has no workstream: the one the owner chose, else where the
-   * engine places its top session, else the one project of its board records and live designations. Undefined when
-   * that names none, or when the session has a workstream or is Unassigned by choice.
+   * What is known of a top session's place once the owner's choice is cleared. Only the engine can say, as it clears it,
+   * whether an earlier match still holds (`retained`, its workstream) or whether the session's folder is verified in a
+   * bound checkout (`unverified`). When neither is so, it shows in `otherwise`.
    */
+  const automaticOf = (key: string) => {
+    const chosen = !!choiceOf(key);
+    const retained = chosen ? shared?.matches.find((m) => m.session === key)?.workstream : undefined;
+    const unverified = chosen && !retained && !!shared?.bindings.some((b) => b.state === "active");
+    return { retained, unverified, otherwise: placementOf(key, null) };
+  };
+  /** The workstream a session is shown in, with every session under it. "" is the owner's choice of Unassigned. */
+  const displayStream = (s: Listed) => placementOf(rootOf(s)).stream;
+  const shown = new Set(projects.map((p) => p.id));
+  /** The project whose general group shows a session. Undefined when it has a workstream, is Unassigned, or none is known. */
   const displayProject = (s: Listed) => {
-    if (displayStream(s) !== undefined) return undefined;
-    const root = rootOf(s);
-    const choice = choiceOf(root);
-    if (choice?.kind === "general") return choice.project;
-    const home = people.get(root)?.project;
-    if (home) return shown.has(home) ? home : undefined;
-    const designated = board.designations.filter((d) => d.session === root && d.state === "live").map((d) => d.project);
-    return only([...(recorded.get(root) ?? []), ...designated]);
+    const { project } = placementOf(rootOf(s));
+    return project !== undefined && shown.has(project) ? project : undefined;
   };
   // A session that only reviews is listed with its reviews, not beside the sessions doing the work. One that holds
   // a claim, or has sessions under it, is a working session whatever it has reviewed: its reviews stay listed too.
@@ -269,6 +289,8 @@ export function workspace(
     workingReviewers,
     choiceOf,
     matchOf,
+    placementOf,
+    automaticOf,
     displayStream,
     displayProject,
     general,
@@ -347,7 +369,7 @@ export function activityOf(tasks: Task[], reviews: Review[]) {
   return rows.sort((a, b) => b.at - a.at);
 }
 
-/** Only a bare landing page chooses a view based on whether the owner has tasks.
+/** Only a bare landing page chooses a view based on whether the owner has tasks or workstreams.
  * Explicit workspace and session links must survive reload, Back and an empty session list. */
 export function viewAt(url: URL, emptyBoard?: boolean) {
   const view = url.searchParams.get("view");
