@@ -801,8 +801,6 @@ export function TopBar({
   statsOpen = false,
   onOpenWorkspace,
   workspaceOpen = false,
-  onOpenBoard,
-  boardOpen = false,
   onOpenMessages,
   messagesOpen = false,
 }: {
@@ -820,8 +818,6 @@ export function TopBar({
   statsOpen?: boolean;
   onOpenWorkspace?: () => void;
   workspaceOpen?: boolean;
-  onOpenBoard?: () => void;
-  boardOpen?: boolean;
   onOpenMessages?: () => void;
   messagesOpen?: boolean;
 }) {
@@ -876,21 +872,6 @@ export function TopBar({
           >
             <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M3 4h18v16H3zM9 4v16m3-11h6m-6 5h5" />
-            </svg>
-          </button>
-        )}
-        {onOpenBoard && (
-          <button
-            className={`icon-button${boardOpen ? " on" : ""}`}
-            onClick={onOpenBoard}
-            aria-label="Planning board"
-            aria-pressed={boardOpen}
-            title="Planning board"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="5" height="16" rx="1" />
-              <rect x="10" y="4" width="5" height="11" rx="1" />
-              <rect x="17" y="4" width="4" height="7" rx="1" />
             </svg>
           </button>
         )}

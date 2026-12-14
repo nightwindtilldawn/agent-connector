@@ -378,7 +378,8 @@ export function activityOf(tasks: Task[], reviews: Review[]) {
  * Explicit workspace and session links must survive reload, Back and an empty session list. */
 export function viewAt(url: URL, emptyBoard?: boolean) {
   const view = url.searchParams.get("view");
-  if (view === "workspace" || view === "board" || view === "messages" || view === "stats") return view;
+  if (view === "board") return "workspace";
+  if (view === "workspace" || view === "board-legacy" || view === "messages" || view === "stats") return view;
   if (!view && !url.searchParams.get("session")) return emptyBoard === undefined ? "home" : emptyBoard ? null : "workspace";
   return null;
 }

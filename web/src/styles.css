@@ -601,6 +601,9 @@ button.link:disabled { color: var(--muted); cursor: default; }
 /* ==== Settings: categories on the left, the chosen one on the right ==== */
 .modal.settings { width: min(880px, calc(100vw - 32px)); height: min(700px, calc(100vh - 12vh - 16px)); max-height: none; padding: 0; overflow: hidden; display: grid; grid-template-columns: 196px minmax(0, 1fr); }
 .settings-nav { border-right: 1px solid var(--color-border-subtle); padding: 14px 8px; display: flex; flex-direction: column; gap: 10px; background: var(--color-bg-sidebar); min-width: 0; }
+.settings-nav .settings-legacy { margin-top: auto; padding: 8px 12px; font-size: 13px; color: var(--color-fg-secondary); text-underline-offset: 3px; }
+.settings-nav .settings-legacy:hover { color: var(--color-fg-primary); }
+.settings-nav .settings-legacy:focus-visible { outline: 2px solid var(--color-focus-ring); border-radius: 6px; }
 .settings-nav h2 { margin: 0; padding: 4px 12px 6px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 .settings-nav [role=tablist] { position: relative; display: flex; flex-direction: column; gap: 2px; }
 .settings-nav [role=tab] { position: relative; z-index: 1; text-align: left; border: 0; background: none; color: var(--color-fg-primary); font: inherit; font-size: 13px; height: 32px; padding: 0 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }

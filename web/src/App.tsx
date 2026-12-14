@@ -78,7 +78,7 @@ export function App() {
     },
     [select],
   );
-  const openView = useCallback((next: "workspace" | "messages" | "stats" | "board") => {
+  const openView = useCallback((next: "workspace" | "messages" | "stats" | "board-legacy") => {
     if (linkedView() === next && !linkedKey()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
@@ -380,8 +380,6 @@ export function App() {
         onOpenSettings={openSettings}
         onOpenStats={() => openView("stats")}
         statsOpen={view === "stats"}
-        onOpenBoard={() => openView("board")}
-        boardOpen={view === "board"}
         onOpenMessages={() => openView("messages")}
         messagesOpen={view === "messages"}
       />
@@ -389,6 +387,10 @@ export function App() {
         {announcement}
       </span>
       <SettingsDialog
+        onLegacyBoard={() => {
+          closeSettings();
+          openView("board-legacy");
+        }}
         onOpenSession={(key) => {
           closeSettings();
           openSession(key);
@@ -422,7 +424,6 @@ export function App() {
           conversation={conversation}
           inspector={inspector}
           inbox={inbox}
-          onBoard={() => openView("board")}
           onSessions={() => select(currentKey ?? sessions[0]?.key ?? null)}
           onSettings={openSettings}
           disconnected={!!error}
@@ -474,14 +475,14 @@ export function App() {
                 {inbox}
                 {view === "stats" ? (
                   <StatsPage changes={changes} onOpen={(key) => select(key)} />
-                ) : view === "board" ? (
+                ) : view === "board-legacy" ? (
                   <BoardPage changes={changes} sessions={sessions} />
                 ) : (
                   conversation()
                 )}
               </main>
 
-              {current && view !== "stats" && view !== "board" ? (
+              {current && view !== "stats" && view !== "board-legacy" ? (
                 inspector()
               ) : (
                 <aside className="details">
