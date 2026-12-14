@@ -33,6 +33,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     subordinate or can't place it. Ids and keys that aren't well-formed Unicode are refused.
   - A stale write returns `409` and the current snapshot. A batch is applied whole
     or not at all. Pages are told of a change after it commits.
+  - Each task in `place-tasks` also carries a required `expectedTaskRevision`: the task's current revision on the
+    board, a positive integer. It is required to place a task and to clear it. A missing or malformed one returns
+    `400`. Any other revision than the task's current one returns `409` with code `task-changed`, and nothing in the
+    batch is written. Editing a task doesn't change the snapshot revision, so this is what stops a request prepared
+    before a task moved to another project and back from placing it. Reload the board and send again. The task's
+    key (project, id, creation time) is unchanged, and the revision is not part of it.
   - Placements are appended, never rewritten. A task edited to another project and back is not shown where it once
     was. A real project id must be exactly one the engine places folders in now.
   - Display only. Task records, sessions, authorization, messaging, billing, offers, roles, the agent API and tools

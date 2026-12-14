@@ -534,6 +534,15 @@ export interface TaskPlacementKey {
   createdAt: number;
 }
 
+/**
+ * A task named in a `place-tasks` write: its key, with the task's revision on the board the owner was looking at.
+ * The write is refused when the task is at any other revision now. The revision is a condition of the write only:
+ * it is no part of the key.
+ */
+export interface TaskPlacementSubject extends TaskPlacementKey {
+  expectedTaskRevision: number;
+}
+
 /** The owner's newest placement of one key. Keys the owner cleared are left out. */
 export interface TaskPlacementView {
   project: string;
@@ -573,8 +582,9 @@ export interface WorkstreamsSnapshot {
 /**
  * What an owner action on the organization asks for. `reorder` names every active workstream of the project, once
  * each, in the order wanted. `restore` takes a `name` to restore under when the workstream's own is taken.
- * `place-tasks` with a null workstream clears the placements, back to the project's default plan. `place-sessions`
- * with the `automatic` target clears the owner's choice.
+ * `place-tasks` with a null workstream clears the placements, back to the project's default plan. It names each
+ * task with the revision the board showed for it, to place it and to clear it alike. `place-sessions` with the
+ * `automatic` target clears the owner's choice.
  */
 export type WorkstreamRequest =
   | { action: "create"; project: string | null; name: string }
@@ -582,12 +592,13 @@ export type WorkstreamRequest =
   | { action: "reorder"; project: string | null; order: string[] }
   | { action: "archive"; workstream: string }
   | { action: "restore"; workstream: string; name?: string }
-  | { action: "place-tasks"; tasks: TaskPlacementKey[]; workstream: string | null; milestone?: string }
+  | { action: "place-tasks"; tasks: TaskPlacementSubject[]; workstream: string | null; milestone?: string }
   | { action: "place-sessions"; sessions: string[]; target: SessionTarget | { kind: "automatic" } };
 
 /**
  * An owner action, with the revision of the snapshot the owner was looking at: a write against any other revision
- * is refused. A batch is applied whole or not at all.
+ * is refused. A batch is applied whole or not at all. Editing a task doesn't change the snapshot's revision, so a
+ * `place-tasks` write also names each task's own.
  */
 export type WorkstreamAction = WorkstreamRequest & { expectedRevision: number };
 

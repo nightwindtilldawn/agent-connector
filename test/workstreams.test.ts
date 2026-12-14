@@ -99,7 +99,12 @@ function setup() {
   };
   const task = (id: string, project: string | null) => {
     const [made] = tasks.create([{ id, title: `Task ${id}`, objective: "Do it.", acceptance: ["It works."], project }], ++now);
-    return { project, id, createdAt: made.createdAt };
+    return { project, id, createdAt: made.createdAt, expectedTaskRevision: made.revision };
+  };
+  /** A task as the board shows it now: its placement key, and the revision a write prepared now names. */
+  const subject = (id: string) => {
+    const { project, createdAt, revision: expectedTaskRevision } = tasks.task(id)!;
+    return { project, id, createdAt, expectedTaskRevision };
   };
   /** The owner edits a task's project, as the task form does. */
   const retarget = (id: string, project: string | null) => {
@@ -126,6 +131,7 @@ function setup() {
     create,
     session,
     task,
+    subject,
     retarget,
     listed,
     tasksNow,
@@ -463,6 +469,22 @@ test("a task is placed only within its own project, a batch is placed whole or n
     assert.equal(s.refuse("place-tasks", { tasks: [{ ...t1, id: "missing" }], workstream: a }), "unknown-task");
     assert.equal(s.refuse("place-tasks", { tasks: [{ ...t1, createdAt: t1.createdAt + 1 }], workstream: a }), "task-changed");
     assert.equal(s.refuse("place-tasks", { tasks: [{ ...t1, project: Q }], workstream: inQ }), "task-changed");
+    // And at the revision the board showed for it. One that is absent or malformed is never read as the current one.
+    const { expectedTaskRevision: shown, ...bare } = t1;
+    assert.deepEqual([shown, s.subject("t1")], [1, t1]);
+    for (const expectedTaskRevision of [undefined, null, 0, -1, 1.5, "1", Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
+      assert.equal(s.refuse("place-tasks", { tasks: [{ ...bare, expectedTaskRevision }], workstream: second }), "invalid");
+      assert.equal(s.refuse("place-tasks", { tasks: [{ ...bare, expectedTaskRevision }], workstream: null }), "invalid");
+    }
+    assert.equal(s.refuse("place-tasks", { tasks: [bare], workstream: second }), "invalid");
+    assert.equal(s.refuse("place-tasks", { tasks: [{ ...t1, revision: 1 }], workstream: second }), "invalid");
+    // A revision the task isn't at now places nothing and clears nothing: not even the other task of a batch.
+    for (const expectedTaskRevision of [shown + 1, shown + 7]) {
+      assert.equal(s.refuse("place-tasks", { tasks: [t2, { ...t1, expectedTaskRevision }], workstream: second }), "task-changed");
+      assert.equal(s.refuse("place-tasks", { tasks: [t2, { ...t1, expectedTaskRevision }], workstream: null }), "task-changed");
+    }
+    // One task is one key: named at two revisions it is named twice.
+    assert.equal(s.refuse("place-tasks", { tasks: [t1, { ...t1, expectedTaskRevision: shown + 1 }], workstream: a }), "invalid");
     assert.equal(s.refuse("place-tasks", { tasks: [t1, t1], workstream: a }), "invalid");
     assert.equal(s.refuse("place-tasks", { tasks: [], workstream: a }), "invalid");
     assert.equal(s.refuse("place-tasks", { tasks: [t1] }), "invalid");
@@ -490,13 +512,18 @@ test("a task edited to another project and back is not shown where it once was: 
   const s = setup();
   try {
     const [a, b] = [s.create(P, "In alpha"), s.create(Q, "In beta")];
-    const inP = s.task("t1", P);
-    const inQ = { ...inP, project: Q };
-    s.act("place-tasks", { tasks: [inP], workstream: a, milestone: "First" });
+    const first = s.task("t1", P);
+    s.act("place-tasks", { tasks: [first], workstream: a, milestone: "First" });
     // The owner edits the task into Q: it keeps its own project, and its placement in P is history.
     s.retarget("t1", Q);
     assert.deepEqual(s.tasksNow(), [["t1", a, "First", false]]);
-    assert.equal(s.refuse("place-tasks", { tasks: [inP], workstream: a }), "task-changed");
+    // The board is loaded again: the task is in Q now, at its next revision. It is named by the project it is in.
+    const inQ = s.subject("t1");
+    assert.deepEqual(inQ, { ...first, project: Q, expectedTaskRevision: first.expectedTaskRevision + 1 });
+    assert.equal(s.refuse("place-tasks", { tasks: [first], workstream: a }), "task-changed");
+    assert.equal(s.refuse("place-tasks", { tasks: [{ ...inQ, project: P }], workstream: a }), "task-changed");
+    assert.equal(s.refuse("place-tasks", { tasks: [{ ...inQ, project: P }], workstream: null }), "task-changed");
+    assert.equal(s.refuse("place-tasks", { tasks: [inQ], workstream: a }), "other-project");
     s.act("place-tasks", { tasks: [inQ], workstream: b });
     // And back into P: neither earlier placement comes back.
     s.retarget("t1", P);
@@ -504,8 +531,12 @@ test("a task edited to another project and back is not shown where it once was: 
       ["t1", a, "First", false],
       ["t1", b, "", false],
     ]);
+    // Loaded again, it has the key it first had, at a later revision. There is nothing of the owner's to clear.
+    const inP = s.subject("t1");
+    assert.deepEqual(inP, { ...first, expectedTaskRevision: first.expectedTaskRevision + 2 });
+    assert.equal(s.refuse("place-tasks", { tasks: [{ ...inP, project: Q }], workstream: b }), "task-changed");
     assert.equal(s.act("place-tasks", { tasks: [inP], workstream: null }).changed, false);
-    // Placing it again is a new placement, made now.
+    // Placing it again is the owner's choice, made now: a new placement.
     s.act("place-tasks", { tasks: [inP], workstream: a });
     assert.deepEqual(s.tasksNow(), [
       ["t1", a, "", true],
@@ -523,6 +554,60 @@ test("a task edited to another project and back is not shown where it once was: 
     s.db.exec("UPDATE work_tasks SET schema = 'task/9' WHERE id = 't2'");
     assert.deepEqual(s.tasksNow()[1], ["t2", a, "", false]);
     assert.equal(s.refuse("place-tasks", { tasks: [t2], workstream: null }), "unknown-task");
+  } finally {
+    s.done();
+  }
+});
+
+test("a placement write prepared before a task left its project and came back is refused whole, and lands once the board is loaded again", () => {
+  const s = setup();
+  try {
+    const [a, b] = [s.create(P, "Alpha"), s.create(P, "Beta")];
+    const [moved, steady] = [s.task("t1", P), s.task("t2", P)];
+    s.act("place-tasks", { tasks: [moved, steady], workstream: a, milestone: "First" });
+    // A window loads the organization and the board, and prepares its writes against what it sees: each names the
+    // organization's revision, and each task's.
+    const seen = s.revision();
+    const delayed = [
+      // The placement t1 has now, asked for again: once that one is history, it would be made anew.
+      { tasks: [moved], workstream: a, milestone: "First" },
+      // With the task that doesn't change, which each of these would move or clear on its own.
+      { tasks: [steady, moved], workstream: b },
+      { tasks: [moved, steady], workstream: b, milestone: "Second" },
+      { tasks: [steady, moved], workstream: null },
+    ];
+    // Before they arrive the owner edits t1 into Q and back into P. The organization isn't changed: its revision stands.
+    s.retarget("t1", Q);
+    s.retarget("t1", P);
+    assert.equal(s.revision(), seen);
+    assert.deepEqual(s.tasksNow(), [
+      ["t1", a, "First", false],
+      ["t2", a, "First", true],
+    ]);
+    // Loaded again, t1 has the very key the delayed writes name. Only its revision tells them from a write made now.
+    const fresh = s.subject("t1");
+    assert.deepEqual(fresh, { ...moved, expectedTaskRevision: moved.expectedTaskRevision + 2 });
+    const ledger = () => [s.revision(), s.changes(), s.count("audit_log"), s.rows("workstream_task_placements"), s.rows("workstreams"), s.tasksNow()];
+    const before = ledger();
+    const [told, recorded] = [s.changes(), s.count("audit_log")];
+    // Each is refused whole: no placement is stored for either task, nothing is recorded and no page is told.
+    for (const write of delayed) assert.equal(s.refuse("place-tasks", write, seen), "task-changed");
+    assert.deepEqual(ledger(), before);
+    assert.equal(s.count("workstream_task_placements"), 2);
+
+    // Against the same organization revision, the same batch with t1 as the board shows it now is applied whole.
+    const placed = s.streams.apply({ action: "place-tasks", tasks: [steady, fresh], workstream: b, milestone: "Second", expectedRevision: seen });
+    assert.equal(placed.changed, true);
+    assert.deepEqual(s.tasksNow(), [
+      ["t1", b, "Second", true],
+      ["t2", b, "Second", true],
+    ]);
+    assert.deepEqual([s.revision(), s.changes(), s.count("audit_log"), s.count("workstream_task_placements")], [seen + 1, told + 1, recorded + 1, 4]);
+    // Clearing is held to the same: the revision the delayed window saw clears neither task, the current one both.
+    assert.equal(s.refuse("place-tasks", { tasks: [steady, moved], workstream: null }), "task-changed");
+    assert.equal(s.act("place-tasks", { tasks: [steady, fresh], workstream: null }).changed, true);
+    assert.deepEqual(s.tasksNow(), []);
+    assert.equal(s.count("workstream_task_placements"), 6);
   } finally {
     s.done();
   }

@@ -22,7 +22,10 @@
 // Concurrency. Every committed change takes the next organization revision. A write names the revision the owner was
 // looking at, and is checked with every record it touches inside one write transaction: against any other revision
 // it is refused whole. Open pages are told after the commit, never before. Asking for what already holds writes
-// nothing and tells no one.
+// nothing and tells no one. Editing a task takes no organization revision, so a write that places or clears a task
+// also names the task's revision on the board the owner was looking at, and is refused whole when the task is at any
+// other now: a write prepared before a task went to another project and back never lands. That revision is a
+// condition of the write only. It is no part of the task's key, and it is not stored apart from the placement's own.
 //
 // Not in this increment: worktree bindings, automatic matches, checkout observation, browser import, and the pages.
 import { randomUUID } from "node:crypto";
@@ -231,7 +234,8 @@ const ACTIONS: Record<string, readonly string[]> = {
 const NOT_A_PROJECT = "That isn't a project Agent Connector places folders in now. Name the project's own folder, exactly as the board shows it.";
 const TOO_MANY = `A project holds at most ${WORKSTREAM_LIMITS.workstreams} active workstreams. Archive one to make room.`;
 const ORDER_MISMATCH = "The order must name each of the project's active workstreams once. Reload them and try again.";
-const TASK_KEY = "A task is named by its project, id and createdAt.";
+const TASK_KEY = "A task is named by its project, id and createdAt, with the expectedTaskRevision the board showed for it.";
+const TASK_REVISION = "expectedTaskRevision is required for each task: its revision on the board you were looking at.";
 const TARGET = "target must be a workstream, a project's general group, unassigned or automatic.";
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what's refused
@@ -276,11 +280,26 @@ function batch<T>(value: unknown, field: string, max: number, each: (item: unkno
   return items;
 }
 
-function taskKey(value: unknown): { project: string; id: string; createdAt: number } {
+type TaskKey = { project: string; id: string; createdAt: number };
+
+const TASK_FIELDS = ["project", "id", "createdAt", "expectedTaskRevision"];
+
+/**
+ * A task as a `place-tasks` write names it: its key, and the task revision the write was prepared against. A task's
+ * revisions start at 1. One that is absent or malformed is refused, never read as whatever the task is at now.
+ */
+function taskSubject(value: unknown): TaskKey & { expectedTaskRevision: number } {
   const key = isObject(value) ? value : {};
-  const named = Object.keys(key).every((k) => k === "project" || k === "id" || k === "createdAt") && Number.isSafeInteger(key.createdAt);
+  const named = Object.keys(key).every((k) => TASK_FIELDS.includes(k)) && Number.isSafeInteger(key.createdAt);
   if (!named) throw invalid(TASK_KEY);
-  return { project: scope(key.project), id: ident(key.id, "tasks.id", TASK_LIMITS.id), createdAt: key.createdAt as number };
+  const expectedTaskRevision = key.expectedTaskRevision;
+  if (!Number.isSafeInteger(expectedTaskRevision) || (expectedTaskRevision as number) < 1) throw invalid(TASK_REVISION);
+  return {
+    project: scope(key.project),
+    id: ident(key.id, "tasks.id", TASK_LIMITS.id),
+    createdAt: key.createdAt as number,
+    expectedTaskRevision: expectedTaskRevision as number,
+  };
 }
 
 const sessionKey = (value: unknown) => ident(value, "sessions", WORKSTREAM_LIMITS.session);
@@ -467,7 +486,8 @@ export class Workstreams {
         };
       }
       case "place-tasks": {
-        const keys = batch(a.tasks, "tasks", WORKSTREAM_LIMITS.batch, taskKey, (k) => JSON.stringify([k.project, k.id, k.createdAt]));
+        // One task is one key, whatever revision it is named with: the same key at two revisions is named twice.
+        const keys = batch(a.tasks, "tasks", WORKSTREAM_LIMITS.batch, taskSubject, (k) => JSON.stringify([k.project, k.id, k.createdAt]));
         const to = a.workstream === null ? null : ident(a.workstream, "workstream");
         const milestone = a.milestone === undefined || a.milestone === "" ? "" : label(a.milestone, "milestone", WORKSTREAM_LIMITS.milestone);
         if (to === null && milestone) throw invalid("A milestone needs a workstream.");
@@ -477,8 +497,10 @@ export class Workstreams {
           for (const key of keys) {
             const task = this.one<TaskRow>(SQL.task, key.id);
             if (!task || task.project === null) throw new WorkstreamError("unknown-task", `Task ${key.id} doesn't exist.`);
-            if (task.createdAt !== key.createdAt || task.project !== key.project)
-              throw new WorkstreamError("task-changed", `Task ${key.id} changed project or was replaced since you loaded it. Reload it and try again.`);
+            // The task the owner was looking at: the same record, in the same project, at the same revision. This is
+            // checked to place and to clear alike, before anything is compared with the placement the ledger holds.
+            if (task.createdAt !== key.createdAt || task.project !== key.project || task.revision !== key.expectedTaskRevision)
+              throw new WorkstreamError("task-changed", `Task ${key.id} was edited or replaced since you loaded it. Reload it and try again.`);
             if (stream && stream.project !== task.project)
               throw new WorkstreamError("other-project", `Task ${key.id} isn't in the project of "${stream.name}". A task stays in its own project.`);
             const now = this.placement(key);
@@ -565,7 +587,7 @@ export class Workstreams {
   }
 
   /** The owner's placement of a key as it applies now, or null: none, cleared, or made before the task left the project. */
-  private placement(key: { project: string; id: string; createdAt: number }): { workstream: string; milestone: string } | null {
+  private placement(key: TaskKey): { workstream: string; milestone: string } | null {
     const row = this.one<{ workstream: string | null; milestone: string; applies: number }>(SQL.placement, key.project, key.id, key.createdAt);
     return row?.applies && row.workstream !== null ? { workstream: row.workstream, milestone: row.milestone } : null;
   }
