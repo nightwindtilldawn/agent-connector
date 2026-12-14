@@ -32,12 +32,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - The engine places a top-level session once, as it reads the agents' logs, when the session's recorded folder is
     verified in exactly a bound checkout and the session began no earlier than that checkout was made. The owner's
     own choice always comes first and is never rewritten. A match survives removal of the checkout, unbind, rebind,
-    archive and restart. Moving a matched session stays an explicit `place-sessions`.
+    archive and restart. If a record read later shows the session began too early, the match is kept as history and
+    no longer applies. Moving a matched session stays an explicit `place-sessions`.
   - The engine looks at every session once after a start, then at exactly the sessions whose records it has just
     read, named by key: a record that arrives late is looked at when it arrives, whatever times it carries.
   - A checkout made again at the same path is another checkout: its binding is suspended until the owner rebinds
-    it. Archiving a workstream suspends its bindings. Restoring verifies each again and leaves a missing, replaced
-    or reassigned checkout inactive with the reason.
+    it. Where another checkout was bound or seen at the path before, a bind or a rebind places only sessions that
+    began after the owner confirmed it, even if the checkout there is an older one moved in or one that came back.
+    Earlier sessions stay for the owner to place.
+  - Archiving a workstream suspends its bindings. Restoring verifies each again and leaves a missing, replaced or
+    reassigned checkout inactive with the reason. A checkout bound elsewhere since counts as reassigned even when that
+    later binding was archived or unbound.
   - The snapshot adds `bindings`, `matches` and `suggestions`. A suggestion is a verified, unbound checkout that a
     recent session works in. Only the owner binds it.
 

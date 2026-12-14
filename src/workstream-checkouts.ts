@@ -25,7 +25,11 @@ export interface Checkout {
   root: string;
   /** The canonical Git project the engine places it in: the main repository's root. */
   project: string;
-  /** When this checkout was made, in ms: the latest creation among its root, its administrative folder and an entry in it. */
+  /**
+   * When this checkout was made, in ms: the latest creation among its root, its administrative folder and an entry in
+   * it. It says nothing of when the checkout came to this path: one moved here keeps the times it had. Whether a
+   * session at this path can be this checkout's is decided with the path's binding history (src/workstreams.ts).
+   */
   since: number;
   /** Its folders and their file-system identities, as one text: equal only for the same checkout, never one made again. */
   identity: string;

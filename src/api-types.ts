@@ -585,7 +585,8 @@ export interface WorkstreamBindingView {
   state: "active" | "inactive" | "retired";
   /**
    * Why an inactive one matches nothing: its workstream is archived, or its checkout is gone or unverifiable
-   * (`missing`), was replaced (`changed`), or is bound elsewhere now (`reassigned`). The owner rebinds or unbinds it.
+   * (`missing`), was replaced (`changed`), or was bound elsewhere since (`reassigned`), even if that binding has ended.
+   * The owner rebinds or unbinds it. A retired one has only `changed`: another checkout was seen at its root.
    */
   reason: "archived" | "missing" | "changed" | "reassigned" | null;
   boundAt: number;
@@ -603,7 +604,10 @@ export interface SessionMatchView {
   workstream: string;
   project: string;
   at: number;
-  /** Whether it is where the session shows: a top-level session now, with no choice of the owner's, which comes first. */
+  /**
+   * Whether it is where the session shows: a top-level session now, with no choice of the owner's, which comes first,
+   * and no record read since the match that shows it began too early to be in that checkout.
+   */
   applies: boolean;
 }
 

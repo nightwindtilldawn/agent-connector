@@ -32,6 +32,16 @@
 // has one active binding. A binding keeps its id. Each bind or rebind is a generation whose facts never change, and
 // an unbind or a rebind retires it. Archiving a workstream suspends its bindings, and restoring it verifies each
 // again: one whose checkout is gone, was replaced, or was bound elsewhere meanwhile stays inactive, with the reason.
+// Bound elsewhere is any later binding of that root, under any id, whatever became of it since.
+//
+// A path used again. A checkout moved to a path keeps the creation time it had elsewhere, so that time alone never
+// says a session recorded at the path was in it. The ledger's bindings of the root, under every id and in every
+// state, are the path's history. A bind or a rebind takes up the newest one's lower bound only when that is the same
+// checkout and no other was seen there since. Otherwise the new generation matches only sessions that began once the
+// owner confirmed it, and a checkout that comes back is no exception. The engine's looks record another checkout
+// seen at the root of the newest binding, be it active, suspended or retired, and only a new bind or rebind ends
+// that. A path with no binding yet has no history: its first preview names the sessions it would place. The owner
+// can always place an earlier session with place-sessions.
 //
 // Confirming. A bind or a rebind is written only as the confirmation of its preview. The preview answers a
 // fingerprint: a digest of the action, the revision, the workstream, the checkout's identity as verified and the
@@ -40,12 +50,14 @@
 //
 // Matches. A top session with no choice of the owner's and no match yet is matched to a binding's workstream when
 // its recorded folder is verified, now, to be in exactly that checkout, with the identities the owner bound, and
-// the session began no earlier than the checkout was made. Otherwise nothing is matched: not by the project alone,
-// a title, a remote, a path used again, or the folder above one that is gone. A match is kept for good. A removed
-// checkout, a restart, an archive, an unbind or a rebind never changes or removes one, and none is ever written
-// over the owner's choice, which is always shown first. Only the owner moves a matched session, with
-// place-sessions. A bound checkout found replaced is suspended until the owner rebinds it. A verified checkout with
-// no active binding is only suggested.
+// the session began no earlier than the binding generation's lower bound. Otherwise nothing is matched: not by the
+// project alone, a title, a remote, a path used again, or the folder above one that is gone. A match is kept for
+// good. A removed checkout, a restart, an archive, an unbind or a rebind never changes or removes one, and none is
+// ever written over the owner's choice, which is always shown first. A record read later can show that a matched
+// session began before its generation's lower bound: the match is kept as history and no longer applies, which every
+// read decides again from the ledger. Only the owner moves a matched session, with place-sessions. A bound checkout
+// found replaced is suspended until the owner rebinds it. A verified checkout with no active binding is only
+// suggested.
 //
 // Looking. The engine looks as it reads the agents' logs, never because a page asked: at every session once after a
 // start, then at exactly the sessions it has just stored records for, named by their keys. Which sessions are new is
@@ -215,6 +227,17 @@ const UNPLACED = (which: string) => `
       AND NOT EXISTS (SELECT 1 FROM workstream_session_matches m WHERE m.session = s.key)
       AND ${CHOICE("s.key")} = 'automatic'`;
 
+/**
+ * Matches `m`, as SQL, each with the generation `b` it was made through and its session `s` as recorded now. And
+ * whether one still stands: the owner has chosen nothing else, and no record read since shows that the session began
+ * before that generation's lower bound.
+ */
+const MATCHED = `
+    FROM workstream_session_matches m
+    JOIN workstream_bindings b ON b.id = m.binding AND b.generation = m.generation
+    LEFT JOIN sessions s ON s.key = m.session`;
+const STANDS = `(${CHOICE("m.session")} = 'automatic' AND coalesce(s.started_at >= b.since, 1))`;
+
 const SQL = {
   bindings: `SELECT ${BINDING} FROM workstream_bindings ORDER BY root, id, generation`,
   // A binding as it is now: its newest generation.
@@ -225,18 +248,29 @@ const SQL = {
     FROM workstream_bindings b JOIN workstreams w ON w.id = b.workstream
     WHERE b.state = 'active' AND w.state = 'active'`,
   holder: `SELECT ${BINDING}, identity, since FROM workstream_bindings WHERE root = ? AND state = 'active'`,
+  // The newest binding of a root, under any id and in any state.
+  last: `SELECT ${BINDING}, identity, since FROM workstream_bindings WHERE root = ? ORDER BY bound_revision DESC LIMIT 1`,
+  // Each root's newest binding, unless another checkout was already seen there since.
+  lasts: `
+    SELECT ${BINDING}, identity, since FROM workstream_bindings AS b
+    WHERE b.reason IS NOT 'changed'
+      AND b.bound_revision = (SELECT max(n.bound_revision) FROM workstream_bindings n WHERE n.root = b.root)`,
   suspended: `SELECT ${BINDING}, identity, since FROM workstream_bindings WHERE workstream = ? AND state = 'inactive' ORDER BY id`,
   boundCount: "SELECT count(*) AS n FROM workstream_bindings WHERE workstream = ? AND state <> 'retired'",
   bind: `
-    INSERT INTO workstream_bindings(id, generation, workstream, project, root, identity, since, state, revision, bound_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-  retire: "UPDATE workstream_bindings SET state = 'retired', reason = NULL, revision = ?, ended_at = ? WHERE id = ? AND generation = ?",
+    INSERT INTO workstream_bindings(id, generation, workstream, project, root, identity, since, state, revision, bound_revision, bound_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+  // That another checkout was seen at its root is kept past its end. Any other reason ends with it.
+  retire: `
+    UPDATE workstream_bindings
+    SET state = 'retired', reason = CASE reason WHEN 'changed' THEN reason END, revision = ?, ended_at = ?
+    WHERE id = ? AND generation = ?`,
   hold: "UPDATE workstream_bindings SET state = ?, reason = ?, revision = ? WHERE id = ? AND generation = ?",
   matches: `
-    SELECT m.session, m.binding, m.generation, m.workstream, m.project, m.at, ${CHOICE("m.session")} = 'automatic' AS free
-    FROM workstream_session_matches m ORDER BY m.session`,
-  // The sessions a binding's matches show: those the owner has chosen nothing else for.
-  shown: `SELECT m.session FROM workstream_session_matches m WHERE m.binding = ? AND ${CHOICE("m.session")} = 'automatic' ORDER BY m.session`,
+    SELECT m.session, m.binding, m.generation, m.workstream, m.project, m.at, ${STANDS} AS stands
+    ${MATCHED} ORDER BY m.session`,
+  // The sessions a binding's matches show.
+  shown: `SELECT m.session ${MATCHED} WHERE m.binding = ? AND ${STANDS} ORDER BY m.session`,
   match: "INSERT INTO workstream_session_matches(session, binding, generation, workstream, project, revision, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   // Every session a look may match that was updated after a time, newest first. And one such session, read by its
   // key alone, whatever times its records carry: one the ledger lists (it has an update time).
@@ -302,8 +336,8 @@ interface TaskRow {
 }
 
 interface MatchRow extends Omit<SessionMatchView, "applies"> {
-  /** Whether the owner has chosen nothing else for the session. */
-  free: number;
+  /** Whether the owner has chosen nothing else for the session, and no later record contradicts the match. */
+  stands: number;
 }
 
 interface BindingRow extends WorkstreamBindingView {
@@ -491,7 +525,8 @@ type Param = string | number | null;
 
 /**
  * The owner's workstreams, task placements, session choices and checkout bindings: only the owner's routes write
- * them. The engine's own looks write matches, and suspend a binding whose checkout was replaced. Nothing else.
+ * them. The engine's own looks write matches, and mark a binding whose checkout was replaced, suspending an active
+ * one. Nothing else.
  */
 export class Workstreams {
   private readonly db: Db;
@@ -636,7 +671,7 @@ export class Workstreams {
       const before = JSON.stringify(this.suggested());
       const live = this.all<Live>(SQL.live);
       const { found, replaced, open } = this.look(scope, live, at);
-      const saved = found.length || replaced.length ? this.save(found, replaced, at) : { matched: [], suspended: 0 };
+      const saved = found.length || replaced.length ? this.save(found, replaced, at) : { matched: [], marked: 0 };
       // Suggestions: a look at every session finds them all again, and any other look adds to them. One is dropped
       // once its checkout is bound, or no recent look has seen it.
       if (scope === "all") this.open = open;
@@ -645,7 +680,7 @@ export class Workstreams {
       for (const [root, suggestion] of this.open) if (bound.has(root) || suggestion.at <= at - LOOK.recent) this.open.delete(root);
       while (this.open.size > LOOK.suggestions) this.open.delete(this.open.keys().next().value as string);
       if (scope === "all") this.whole = false;
-      return { changed: saved.matched.length > 0 || saved.suspended > 0 || JSON.stringify(this.suggested()) !== before, matched: saved.matched };
+      return { changed: saved.matched.length > 0 || saved.marked > 0 || JSON.stringify(this.suggested()) !== before, matched: saved.matched };
     } catch (error) {
       this.whole = true;
       throw error;
@@ -655,22 +690,24 @@ export class Workstreams {
   /**
    * What the sessions' recorded folders say now, read from the file system outside any write. Nothing is stored.
    * A session is found for a binding only when its folder is verified to be in exactly the bound checkout, with the
-   * identities the owner bound, and the session began no earlier than that checkout was made: a session recorded at
-   * a path where another checkout stood before is never attached to the one standing there now.
+   * identities the owner bound, and the session began no earlier than that generation's lower bound (`bind`): a
+   * session recorded at a path where another checkout stood before is never attached to the one standing there now.
+   * A root's newest binding is `replaced` when another checkout stands there, whether it is active or has ended.
    */
-  private look(scope: Scope, live: Live[], at: number): { found: Found[]; replaced: Live[]; open: Open } {
+  private look(scope: Scope, live: Live[], at: number): { found: Found[]; replaced: BindingRow[]; open: Open } {
     const checkouts = this.deps.checkouts as Checkouts;
-    // Every session: with nothing bound, only recent ones are read, since all a look can find for them is a
+    const bound = new Map(live.map((b) => [b.root, b]));
+    const last = new Map(this.all<BindingRow>(SQL.lasts).map((b) => [b.root, b]));
+    const roots = [...new Set([...bound.keys(), ...last.keys()])];
+    // Every session: with nothing ever bound, only recent ones are read, since all a look can find for them is a
     // suggestion. Named sessions: each is read once, by its key alone, and they are taken newest first as well.
     const rows =
       scope === "all"
-        ? this.all<Seen>(SQL.unplaced, live.length ? -1 : at - LOOK.recent)
+        ? this.all<Seen>(SQL.unplaced, roots.length ? -1 : at - LOOK.recent)
         : [...new Set(scope)].flatMap((key) => this.all<Seen>(SQL.unplacedOne, key)).sort((a, b) => b.updatedAt - a.updatedAt);
-    const bound = new Map(live.map((b) => [b.root, b]));
-    const roots = [...bound.keys()];
     const verified = new Map<string, Checkout | null>();
     const found: Found[] = [];
-    const replaced = new Map<string, Live>();
+    const replaced = new Map<string, BindingRow>();
     const open: Open = new Map();
     for (const row of rows) {
       const recent = row.updatedAt > at - LOOK.recent;
@@ -682,10 +719,11 @@ export class Workstreams {
         verified.set(row.cwd, checkout);
       }
       if (!checkout) continue;
+      // Another checkout stands where this one was bound: nothing is matched, and the ledger keeps that it was seen.
+      const before = last.get(checkout.root);
+      if (before && before.identity !== checkout.identity) replaced.set(before.root, before);
       const binding = bound.get(checkout.root);
       const same = binding?.identity === checkout.identity;
-      // Another checkout stands at a bound root: nothing is matched, and the binding is suspended.
-      if (binding && !same) replaced.set(binding.id, binding);
       if (this.deps.sessions(row.session) !== "top") continue;
       if (binding && same) {
         if (row.startedAt !== null && row.startedAt >= binding.since) found.push({ ...row, binding });
@@ -695,14 +733,15 @@ export class Workstreams {
   }
 
   /**
-   * Saves what a look found, in one write, each part checked again as the ledger is now. A binding is suspended only
-   * while that generation is still active. A session is matched only while that generation is still active in an
+   * Saves what a look found, in one write, each part checked again as the ledger is now. A binding is marked replaced
+   * only while it is still its root's newest, and once: an active one is suspended, and a suspended or retired one
+   * stays so and keeps the reason. A session is matched only while that generation is still active in an
    * active workstream, and the session is still a top session with the same recorded folder, no match and no choice
    * of the owner's. Whatever no longer holds is left out, and a write that saves nothing takes no revision.
    */
-  private save(found: Found[], replaced: Live[], at: number): { matched: Found[]; suspended: number } {
+  private save(found: Found[], replaced: BindingRow[], at: number): { matched: Found[]; marked: number } {
     const matched: Found[] = [];
-    let suspended = 0;
+    let marked = 0;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const revision = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision + 1;
@@ -711,10 +750,12 @@ export class Workstreams {
         return now?.state === "active" && now.generation === b.generation;
       };
       for (const b of replaced) {
-        if (!current(b)) continue;
-        this.run(SQL.hold, "inactive", "changed", revision, b.id, b.generation);
-        this.audit.record(SYSTEM, "workstream-suspend", b.id, `revision ${revision}`, "changed", at);
-        suspended++;
+        const now = this.one<BindingRow>(SQL.last, b.root);
+        if (!now || now.id !== b.id || now.generation !== b.generation || now.reason === "changed") continue;
+        const active = now.state === "active";
+        this.run(SQL.hold, active ? "inactive" : now.state, "changed", revision, b.id, b.generation);
+        this.audit.record(SYSTEM, active ? "workstream-suspend" : "workstream-replaced", b.id, `revision ${revision}`, "changed", at);
+        marked++;
       }
       for (const f of found) {
         const b = f.binding;
@@ -725,13 +766,13 @@ export class Workstreams {
         matched.push(f);
       }
       if (matched.length) this.audit.record(SYSTEM, "workstream-match", null, `revision ${revision}`, counted(matched.length, "session"), at);
-      if (matched.length || suspended) this.run("UPDATE workstream_revision SET revision = ?", revision);
+      if (matched.length || marked) this.run("UPDATE workstream_revision SET revision = ?", revision);
       this.db.exec("COMMIT");
     } catch (error) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
-    return { matched, suspended };
+    return { matched, marked };
   }
 
   /** Checks what an action asks for on its own, and returns the change to make inside the write transaction. */
@@ -811,11 +852,15 @@ export class Workstreams {
           this.nameFree(stream.project, name);
           this.run(SQL.restore, name, nearestFree(stream.position, this.positions(stream.project)), revision, at, id);
           // Each of its suspended bindings is verified again. One whose checkout was bound elsewhere meanwhile, is
-          // gone or was replaced stays inactive, with the reason: nothing is taken back, and the owner decides.
+          // gone or was replaced stays inactive, with the reason: nothing is taken back, and the owner decides. Any
+          // later binding of its root reassigned it, even one archived or unbound since. One another checkout was
+          // seen in the place of stays so too, though its own stands there again: only a rebind takes that up.
           let matching = false;
           for (const b of this.all<BindingRow>(SQL.suspended, id)) {
             const now = this.deps.checkouts?.verify(b.root);
-            const reason = this.one(SQL.holder, b.root) ? "reassigned" : !now ? "missing" : now.identity !== b.identity ? "changed" : null;
+            const reassigned = this.one<BindingRow>(SQL.last, b.root)?.id !== b.id;
+            const changed = b.reason === "changed" || (!!now && now.identity !== b.identity);
+            const reason = reassigned ? "reassigned" : changed ? "changed" : now ? null : "missing";
             if (reason !== b.reason) this.run(SQL.hold, reason ? "inactive" : "active", reason, revision, b.id, b.generation);
             if (!reason) matching = true;
           }
@@ -940,7 +985,7 @@ export class Workstreams {
       tasks: this.all<PlacementRow>(SQL.placements).map((r) => ({ ...r, applies: !!r.applies })),
       sessions: this.all<ChoiceRow>(SQL.choices).map((r) => choiceView(r, this.deps.sessions(r.session) === "top")),
       bindings: this.all<WorkstreamBindingView>(SQL.bindings).map((r) => ({ ...r })),
-      matches: this.all<MatchRow>(SQL.matches).map(({ free, ...r }) => ({ ...r, applies: !!free && this.deps.sessions(r.session) === "top" })),
+      matches: this.all<MatchRow>(SQL.matches).map(({ stands, ...r }) => ({ ...r, applies: !!stands && this.deps.sessions(r.session) === "top" })),
       suggestions: this.suggested(),
     };
   }
@@ -968,10 +1013,19 @@ export class Workstreams {
     return now;
   }
 
-  /** Stores the next generation of a binding, active, with the checkout's facts as they were verified. */
+  /**
+   * Stores the next generation of a binding, active, with the checkout's facts as they were verified. Its lower bound
+   * (`since`) comes from the root's newest binding, under any id and in any state. The same checkout, with no other
+   * seen there since, keeps that bound. Where another stood, only what begins from now on can be shown to be in this
+   * one, whatever its creation time says. A bound is never lowered, so a checkout that returns later keeps no
+   * earlier one. A root never bound before has the checkout's own creation time alone.
+   */
   private bind(id: string, generation: number, workstream: string, checkout: Checkout, revision: number, at: number): Live {
-    const { project, root, identity, since } = checkout;
-    this.run(SQL.bind, id, generation, workstream, project, root, identity, since, revision, at);
+    const { project, root, identity } = checkout;
+    const last = this.one<BindingRow>(SQL.last, root);
+    const continuous = last?.identity === identity && last.reason !== "changed";
+    const since = !last ? checkout.since : continuous ? last.since : Math.max(at, checkout.since, last.since);
+    this.run(SQL.bind, id, generation, workstream, project, root, identity, since, revision, revision, at);
     return { id, generation, workstream, project, root, identity, since };
   }
 

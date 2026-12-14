@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, test } from "node:test";
@@ -16,7 +16,7 @@ import { directoryId } from "../src/messaging/project-consent.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
-import { type Checkouts, checkouts } from "../src/workstream-checkouts.ts";
+import { type Checkout, type Checkouts, checkouts } from "../src/workstream-checkouts.ts";
 import { sessionStanding, WorkstreamError, Workstreams } from "../src/workstreams.ts";
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-bindings-")));
@@ -161,6 +161,59 @@ function setup(file = ":memory:") {
   return { db, deps, state, streams, revision, count, stored, act, refuse, create, bind, session, look, matches, bindingNow, done: () => db.close() };
 }
 
+/** The one path and project of the synthetic checkouts below. */
+const AT = "C:\\synthetic\\alpha";
+/** Two synthetic checkouts of it: the second one was made before the first. */
+const FIRST: Checkout = { root: AT, project: AT, since: 2000, identity: "first" };
+const OLDER: Checkout = { root: AT, project: AT, since: 1000, identity: "older" };
+
+/**
+ * An organization over a synthetic file system: `state.standing` is the checkout that stands at AT, and `state.now`
+ * the time. Workstreams Alpha and Beta are in its project. `restart` makes the store again over the same ledger.
+ */
+function synthetic() {
+  const db = openDb(":memory:");
+  const state: { standing: Checkout | null; now: number } = { standing: FIRST, now: 10_000 };
+  const open = () =>
+    new Workstreams(db, {
+      projects: { contactProject: (folder) => (folder === AT ? { id: AT, kind: "git" } : null) },
+      sessions: sessionStanding(db, ledgerOwners(db, [])),
+      checkouts: { verify: (folder) => (folder === AT ? state.standing : null), inside: (folder, roots) => roots.includes(folder) },
+      clock: () => state.now,
+    });
+  let streams = open();
+  const act = (action: string, fields: Record<string, unknown>) => {
+    const asked = { action, expectedRevision: streams.snapshot().revision, ...fields };
+    if (!CONFIRMED.includes(action)) return streams.apply(asked);
+    const shown = streams.apply({ ...asked, preview: true });
+    const done = streams.apply({ ...asked, fingerprint: shown.fingerprint });
+    assert.deepEqual(done.placed, shown.placed, "a write places what its preview showed");
+    return done;
+  };
+  const create = (name: string) => act("create", { project: AT, name }).workstream as string;
+  const [a, b] = [create("Alpha"), create("Beta")];
+  return {
+    db,
+    state,
+    a,
+    b,
+    act,
+    bind: (workstream: string) => act("bind", { workstream, path: AT }),
+    session: (id: string, startedAt: number) => {
+      db.prepare(SESSION).run(`claude:${id}`, "claude", id, AT, startedAt, startedAt, null, 1);
+    },
+    look: (...ids: string[]) => streams.observe(ids.map((id) => `claude:${id}`)),
+    restart: () => {
+      streams = open();
+    },
+    matches: () => streams.snapshot().matches.map((m) => [m.session, m.workstream, m.binding, m.generation, m.applies]),
+    bindingNow: (id: unknown) => {
+      const now = streams.snapshot().bindings.findLast((g) => g.id === id);
+      return now && [now.workstream, now.generation, now.state, now.reason];
+    },
+  };
+}
+
 // ---- the ledger ----
 
 test("migration 29 follows 28: a ledger at 28 upgrades with its organization as it was, and an interrupted upgrade changes nothing", () => {
@@ -219,8 +272,8 @@ test("storage keeps what no code path may skip: generations in order, one active
       VALUES ('a', 'P', 'A', 1, 'active', 0, 1, 1), ('b', 'P', 'B', 2, 'active', 0, 1, 1), ('q', 'Q', 'Q', 1, 'active', 0, 1, 1);
     `);
     const insert = db.prepare(`
-      INSERT INTO workstream_bindings(id, generation, workstream, project, root, identity, since, state, revision, bound_at)
-      VALUES (?, ?, ?, 'P', ?, 'identity', 1, 'active', 1, 1)`);
+      INSERT INTO workstream_bindings(id, generation, workstream, project, root, identity, since, state, revision, bound_revision, bound_at)
+      VALUES (?, ?, ?, 'P', ?, 'identity', 1, 'active', 1, (SELECT count(*) + 1 FROM workstream_bindings), 1)`);
     const bind = (id: string, generation: number, workstream: string, checkout: string) => () => insert.run(id, generation, workstream, checkout);
     const sql = (text: string) => () => db.exec(text);
     bind("x", 1, "a", "R")();
@@ -255,6 +308,12 @@ test("storage keeps what no code path may skip: generations in order, one active
     // A retired generation stays retired, and the match made through it is still there.
     db.exec("UPDATE workstream_bindings SET state = 'retired', reason = NULL, ended_at = 3");
     assert.throws(sql("UPDATE workstream_bindings SET revision = 9"), /stays retired/);
+    assert.throws(sql("UPDATE workstream_bindings SET bound_revision = 9"), /never change|stays retired/);
+    // It takes one thing more, once, and for good: that another checkout was seen at its root.
+    assert.throws(sql("UPDATE workstream_bindings SET reason = 'missing'"), /stays retired/);
+    assert.throws(sql("UPDATE workstream_bindings SET reason = 'changed', ended_at = 4"), /stays retired/);
+    db.exec("UPDATE workstream_bindings SET reason = 'changed', revision = 3");
+    assert.throws(sql("UPDATE workstream_bindings SET reason = NULL"), /stays retired/);
     assert.equal(db.prepare("SELECT count(*) AS n FROM workstream_session_matches").get()?.n, 1);
   } finally {
     db.close();
@@ -748,6 +807,183 @@ test("a match outlives its checkout, a prune and a restart; a checkout made agai
   } finally {
     otherDb.close();
     s.done();
+  }
+});
+
+test("an older repository moved to a bound path keeps its creation time, and still takes no session recorded there before", real, () => {
+  const s = setup();
+  try {
+    const [older, path] = [repository(), repository()];
+    const stream = s.create(path, "Alpha");
+    const binding = s.bind(stream, path);
+    const first = s.deps.checkouts.verify(path)!;
+    renameSync(path, join(root, `away-${++made}`));
+    renameSync(older, path);
+    const moved = s.deps.checkouts.verify(path)!;
+    // By its creation time alone, the repository there now could have held a session that began in the first one.
+    assert.ok(moved.identity !== first.identity && moved.since <= first.since);
+    s.session("claude:earlier", path, first.since);
+    assert.equal(s.look(), true);
+    assert.deepEqual([s.matches(), s.bindingNow(binding)], [[], [stream, 1, "inactive", "changed"]]);
+    const shown = s.act("rebind", { binding, workstream: stream, preview: true });
+    assert.deepEqual(shown.placed, []);
+    assert.deepEqual(s.act("rebind", { binding, workstream: stream, fingerprint: shown.fingerprint }).placed, []);
+    // A session that begins there from now on is placed. The earlier one is the owner's to place.
+    s.session("claude:later", path);
+    assert.equal(s.look(), true);
+    assert.equal(s.streams.observe("all"), false);
+    assert.deepEqual(s.matches(), [["claude:later", stream, binding, 2, true]]);
+    s.act("place-sessions", { sessions: ["claude:earlier"], target: { kind: "workstream", workstream: stream } });
+    assert.equal(s.streams.snapshot().sessions[0].applies, true);
+  } finally {
+    s.done();
+  }
+});
+
+for (const how of ["rebind", "unbind", "archive"])
+  test(`another checkout at a bound path takes only what begins once it is confirmed, and one that returns gets no earlier bound back (${how})`, () => {
+    const s = synthetic();
+    try {
+      const first = s.bind(s.a).binding;
+      if (how === "unbind") s.act("unbind", { binding: first });
+      if (how === "archive") s.act("archive", { workstream: s.a });
+      // The older checkout is moved in. No look sees it before the owner confirms it: the path's history is enough.
+      s.state.standing = OLDER;
+      s.state.now = 20_000;
+      s.session("earlier", 3000);
+      s.session("just-before", 19_999);
+      const to = how === "rebind" ? s.a : s.b;
+      const second = how === "rebind" ? s.act("rebind", { binding: first, workstream: to }) : s.bind(to);
+      const id = second.binding;
+      assert.deepEqual([second.changed, second.placed, id === first], [true, [], how === "rebind"]);
+      s.session("after", 20_000);
+      s.look("earlier", "just-before", "after");
+      const generation = how === "rebind" ? 2 : 1;
+      const after = ["claude:after", to, id, generation, true];
+      assert.deepEqual(s.matches(), [after]);
+
+      // The first checkout is put back, after a restart. It is the one bound first, and its earlier bound is not
+      // restored: what was recorded while the other stood there isn't its own.
+      s.restart();
+      s.state.standing = FIRST;
+      s.state.now = 30_000;
+      s.session("between", 25_000);
+      assert.deepEqual(s.act("rebind", { binding: id, workstream: to }).placed, []);
+      // Unbound and bound again with no other checkout there, it keeps the bound it has, neither later nor earlier.
+      s.act("unbind", { binding: id });
+      s.state.now = 40_000;
+      s.session("while-unbound", 35_000);
+      const again = s.bind(to);
+      assert.deepEqual(again.placed, ["claude:while-unbound"]);
+      assert.deepEqual(s.matches(), [after, ["claude:while-unbound", to, again.binding, 1, true]]);
+    } finally {
+      s.db.close();
+    }
+  });
+
+for (const how of ["unbind", "archive"])
+  test(`another checkout seen at a path whose binding has ended or is suspended breaks its continuity for good (${how})`, () => {
+    const s = synthetic();
+    try {
+      const binding = s.bind(s.a).binding;
+      s.act(how, how === "unbind" ? { binding } : { workstream: s.a });
+      s.state.standing = OLDER;
+      s.session("other", 12_000);
+      assert.equal(s.look("other"), true);
+      const seen = [s.a, 1, how === "unbind" ? "retired" : "inactive", "changed"];
+      assert.deepEqual(s.bindingNow(binding), seen);
+      assert.equal(s.look("other"), false);
+
+      // The first checkout stands there again. Restoring doesn't take it up, and the owner's own bind or rebind
+      // doesn't attach the session that was in the other one.
+      s.restart();
+      s.state.standing = FIRST;
+      s.state.now = 20_000;
+      if (how === "archive") {
+        s.act("restore", { workstream: s.a });
+        assert.deepEqual([s.bindingNow(binding), s.matches()], [seen, []]);
+      }
+      const again = how === "archive" ? s.act("rebind", { binding, workstream: s.a }) : s.bind(s.a);
+      assert.deepEqual([again.changed, again.placed], [true, []]);
+      s.session("after", 20_000);
+      s.look("other", "after");
+      assert.deepEqual(s.matches(), [["claude:after", s.a, again.binding, how === "archive" ? 2 : 1, true]]);
+    } finally {
+      s.db.close();
+    }
+  });
+
+for (const how of ["archive", "unbind"])
+  test(`restoring never reclaims a checkout bound elsewhere since, though that binding has ended too (${how})`, () => {
+    const s = synthetic();
+    try {
+      const first = s.bind(s.a).binding;
+      s.act("archive", { workstream: s.a });
+      const second = s.bind(s.b).binding;
+      s.act(how, how === "unbind" ? { binding: second } : { workstream: s.b });
+      s.restart();
+      s.act("restore", { workstream: s.a });
+      assert.deepEqual(s.bindingNow(first), [s.a, 1, "inactive", "reassigned"]);
+      s.session("new", 5000);
+      s.look("new");
+      assert.deepEqual(s.matches(), []);
+      // Archived and restored again, it is still reassigned.
+      s.act("archive", { workstream: s.a });
+      s.act("restore", { workstream: s.a });
+      assert.deepEqual(s.bindingNow(first), [s.a, 1, "inactive", "reassigned"]);
+      if (how === "archive") {
+        // The binding that has the checkout is the one a restore brings back.
+        s.act("restore", { workstream: s.b });
+        assert.deepEqual(s.bindingNow(second), [s.b, 1, "active", null]);
+        assert.deepEqual(s.matches(), [["claude:new", s.b, second, 1, true]]);
+        s.act("unbind", { binding: second });
+      }
+      // The owner can still take it back, explicitly.
+      assert.equal(s.act("rebind", { binding: first, workstream: s.a }).changed, true);
+      assert.deepEqual(s.bindingNow(first), [s.a, 2, "active", null]);
+    } finally {
+      s.db.close();
+    }
+  });
+
+test("a match stops applying once a later record shows the session began before the checkout was made, and is kept as history", () => {
+  const s = synthetic();
+  try {
+    const binding = s.bind(s.a).binding;
+    const log = join(root, `log-${++made}.jsonl`);
+    const agent: Agent = {
+      id: "claude",
+      name: "Synthetic",
+      discover: () => [log],
+      parseLine: (record, _line, sink) => sink.session({ sessionId: "one", cwd: AT, at: record.at }),
+    };
+    const engine = new Engine(s.db, [agent]);
+    engine.on("sessions", () => s.look("one"));
+    engine.discover();
+    const read = (at: number) => {
+      appendFileSync(log, `${JSON.stringify({ at })}\n`);
+      assert.equal(engine.poll(), 1);
+    };
+    const stored = () => JSON.stringify(s.db.prepare("SELECT * FROM workstream_session_matches").all());
+    const match = (applies: boolean) => [["claude:one", s.a, binding, 1, applies]];
+    read(3000);
+    assert.deepEqual(s.matches(), match(true));
+    const kept = stored();
+    // An earlier start that is still after the checkout was made contradicts nothing.
+    read(2000);
+    assert.deepEqual(s.matches(), match(true));
+    read(1000);
+    for (const again of [() => {}, s.restart]) {
+      again();
+      assert.deepEqual([s.matches(), stored()], [match(false), kept]);
+    }
+    // It shows nowhere through the match, so a change to the binding doesn't affect it. The owner can still place it.
+    assert.deepEqual(s.act("unbind", { binding, preview: true }).affected, []);
+    const placed = s.act("place-sessions", { sessions: ["claude:one"], target: { kind: "workstream", workstream: s.a } });
+    assert.equal(placed.snapshot.sessions[0].applies, true);
+    assert.deepEqual([s.matches(), stored()], [match(false), kept]);
+  } finally {
+    s.db.close();
   }
 });
 
