@@ -120,6 +120,7 @@ export function InitiativePanel({
               <p>
                 {p.evidence} · {p.requested} {p.stream && "→ " + p.stream}
               </p>
+              {p.destinationWarning && <p>{p.destinationWarning}</p>}
               <p>{p.unchanged}</p>
               <p>Either decision closes other proposals from this session. Declining also blocks automatic participation until you reset it.</p>
               {p.conflicts?.map((s) => (
