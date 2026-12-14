@@ -35,7 +35,7 @@ retarget any reference. Include projects known only through workstreams or their
 reports, reviews, roles and guidelines stay with their existing services. A read-only projection can combine
 these records for display. No authorization, billing, messaging, role or claim decision reads a workstream,
 binding, suggestion, placement or import receipt. Moving work never edits the task's project, grants access,
-starts an operation or changes another session's privileges. Keep agent APIs and tool output unchanged.
+starts an operation or changes another session's privileges. Keep agent APIs and tool output unchanged for W1–W6. The owner-approved [A1–A5 amendment](ongoing-initiative-organization.md) permits only separate, default-off, capability-gated tools for the caller's current initiative. Its design requires independent review before implementation.
 
 ### Owner interface and concurrency
 
