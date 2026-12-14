@@ -17,7 +17,7 @@ distinct ongoing initiative. Keep related tasks, fixes and reviews together. A n
 new initiative. Agents rely on the context already available to them. This is advice, with no hidden
 cross-session tracking or guarantee that isolated conversations know what another agent suggested.
 The guidance is fixed, separate from owner-authored project guidelines and independent of initiative
-tools or policies. No transcript is scanned and no reply triggers a write.
+tools or policies. The project selector uses the same owner display scope as manual placement, including No project. It never changes a session’s actual project access. No transcript is scanned and no reply triggers a write.
 
 In the Workbench, open the top-level session’s **Details**. For an existing workstream use
 **Display under**. For a new one choose **Create & Join Workstream**, review the session and project,

@@ -96,10 +96,17 @@ export function NewWorkstream({
       )}
       <label>
         Project
-        <select name="project" value={at} onChange={(e) => setAt(e.target.value)}>
+        <select
+          name="project"
+          value={at}
+          onChange={(e) => {
+            setAt(e.target.value);
+            setReplace(false);
+          }}
+        >
           {projects.map((id) => (
             <option key={id} value={id} title={id}>
-              {projectOf(view, id)}
+              {join && id ? id : projectOf(view, id)}
             </option>
           ))}
         </select>

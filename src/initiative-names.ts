@@ -2,7 +2,7 @@
 // retain reservations under the root only. They confer no right to publish.
 import type { Db } from "./db.ts";
 import { initiativeKey } from "./workstream-name.ts";
-export { initiativeKey } from "./workstream-name.ts";
+export { initiativeKey };
 
 export function reserveName(db: Db, root: string, id: string, name: string) {
   const row = db.prepare("SELECT incarnation FROM initiative_roots WHERE root=?").get(root);

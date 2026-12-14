@@ -11,6 +11,7 @@ import type { Checkout } from "../src/workstream-checkouts.ts";
 import { sessionStanding, WorkstreamError, Workstreams } from "../src/workstreams.ts";
 import { ApiWriteError } from "../web/src/api.ts";
 import { arrange, nothingToShow, Organization, placeTarget, placeValue, reordered } from "../web/src/organization.ts";
+import { initiativeKey } from "../src/workstream-name.ts";
 import { defaultStream, workspace } from "../web/src/workspace.ts";
 
 const P = "C:\\synthetic\\alpha";
@@ -59,12 +60,60 @@ function setup() {
       .prepare("INSERT INTO sessions(key, agent, session_id, cwd, started_at, updated_at, parent, classified) VALUES (?, 'claude', ?, ?, 2000, 2000, ?, 1)")
       .run(key, key.slice(7), cwd, parent);
   const act = (action: string, fields: Record<string, unknown>) => streams.apply({ action, expectedRevision: streams.snapshot().revision, ...fields });
-  return { streams, standing, route, browser, session, act, done: () => db.close() };
+  return { db, streams, standing, route, browser, session, act, done: () => db.close() };
 }
 const unreachable = () => {
   throw new TypeError("Failed to fetch");
 };
 const named = (snapshot: WorkstreamsSnapshot) => snapshot.workstreams.map((w) => [w.name, w.state]);
+
+test("the shared name key preserves schema 32 Unicode validation and its UTF-16 limit", () => {
+  const oldKey = (name: string) =>
+    name.length > 80 || !name.isWellFormed() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)
+      ? null
+      : name.normalize("NFKC").trim().replace(/\s+/gu, " ").toUpperCase().toLowerCase().normalize("NFC") || null;
+  for (const name of [
+    "",
+    "\u0000",
+    "a\u0085",
+    "\u2028",
+    "\u2029",
+    "\u200f",
+    "\ud800",
+    "\udfff",
+    "\ud800a\udfff",
+    "  straße   A ",
+    "𝒜".repeat(40),
+    "𝒜".repeat(40) + "a",
+    "a".repeat(80),
+    "a".repeat(81),
+  ])
+    assert.equal(initiativeKey(name), oldKey(name));
+});
+
+test("Create & Join honors Automatic, records one owner audit and checks the no-project scope", async () => {
+  const s = setup();
+  try {
+    const b = await s.browser(),
+      session = "claude:auto";
+    s.session(session, P);
+    for (const kind of ["unassigned", "automatic"] as const) await b.org.change({ action: "place-sessions", sessions: [session], target: { kind } });
+    assert.equal(b.now().sessions.length, 0);
+    const make = { action: "create-and-join", session, project: null, name: "Loose ends", replaceChoice: false } as const;
+    const first = await b.org.change(make, b.now().revision);
+    assert.equal(first.snapshot.workstreams[0].project, "");
+    const audit = () => s.db.prepare("SELECT actor,subject FROM audit_log WHERE action='workstream-create-and-join'").all();
+    assert.deepEqual(
+      audit().map((r) => [r.actor, r.subject]),
+      [['{"kind":"user"}', first.workstream]],
+    );
+    await assert.rejects(b.org.change({ ...make, name: "Loose   ENDS", replaceChoice: true }), /already uses/);
+    assert.equal(audit().length, 1);
+    assert.deepEqual(b.now(), first.snapshot);
+  } finally {
+    s.done();
+  }
+});
 
 test("Create & Join commits one owner change, refuses stale, duplicate and unconfirmed replacements", async () => {
   const s = setup();

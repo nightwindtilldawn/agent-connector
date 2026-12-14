@@ -426,8 +426,8 @@ app
     await wait(says, "a choice made on what is shown is saved", "You chose this place");
     check((await choiceOf(parent)).workstream === spare && !(await c(says, "was dropped")), "and isn't taken for a change elsewhere");
     // The shortcut is strictly owner-operated. No session text prepopulates the name.
-    const join = "Create & Join Workstream";
-    const openJoin = () => click(".placing button", join);
+    const joinLabel = "Create & Join Workstream";
+    const openJoin = () => click(".placing button", joinLabel);
     const enterName = (name) => choose("dialog[open] input[name=name]", name);
     const disabledJoin = () => !!document.querySelector("dialog[open] button.primary")?.disabled;
     quiet = net.posts;
@@ -435,7 +435,7 @@ app
     check(await c(() => document.querySelector("dialog[open] input[name=name]")?.value === ""), "the shortcut starts blank");
     await choose("dialog[open] select[name=project]", docs);
     await enterName(" REHEARSAL   ONE ");
-    check(await c(() => !!document.querySelector("#join-name-error")), "duplicate name recognized");
+    check(await c(() => !!document.querySelector("#joinLabel-name-error")), "duplicate name recognized");
     await enterName("Checkout audit");
     check(await c(disabledJoin), "a new name alone cannot replace an explicit choice");
     await click("dialog[open] input[type=checkbox]");
@@ -452,7 +452,7 @@ app
     const beforeJoin = await ledger();
     nativeTheme.themeSource = "dark";
     await capture("create-join-dark");
-    await submit(join);
+    await submit(joinLabel);
     await wait(closed, "combined action returns to the session");
     const afterJoin = await ledger();
     const joined = afterJoin.workstreams.find((w) => w.project === docs && w.name === "Checkout audit");
