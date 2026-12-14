@@ -250,14 +250,29 @@ const unconfirmed = (d: WorkstreamImportDecisions, gone: (key: string) => boolea
   sessions: d.sessions?.filter((s) => s.use !== "replace" || !gone(s.session)) ?? [],
 });
 
-/** Why a preview can't be imported any more, though nothing was decided since. */
-export function outdated({ draft, raw, unread, snapshot }: Pick<GroupingState, "draft" | "raw" | "unread" | "snapshot">): string | null {
+const CHOOSE_AGAIN = "Something changed or couldn't be read since the last preview, so choose again what to replace.";
+/**
+ * Whether what `now` would replace isn't what `shown` said of it. The revision doesn't tell: a task that is edited or
+ * leaves its project, or a session that becomes another's, takes none.
+ */
+function replacesOther(shown: WorkstreamImportView | null, now: WorkstreamImportView): boolean {
+  const facts = (e: WorkstreamImportEntry) => JSON.stringify([e.reason, e.preview]);
+  const before = new Map(shown?.entries.map((e) => [entryKey(e), facts(e)]));
+  return now.entries.some((e) => e.outcome === "placed" && e.reason !== null && before.get(entryKey(e)) !== facts(e));
+}
+
+const blocked = (problem: Problem) => PROBLEMS[problem] + " Nothing can be imported until it can be read. Choose Update preview to try again.";
+/** Why a preview can't be imported now, though nothing was decided since. An import already sent isn't concerned. */
+export function outdated({ draft, raw, unread, snapshot, problem }: Pick<GroupingState, "draft" | "raw" | "unread" | "snapshot" | "problem">): string | null {
   if (!draft?.view || (draft.step !== "ready" && draft.step !== "changed")) return null;
   if (unread) return UNREAD + " Nothing was imported.";
+  if (problem) return blocked(problem);
   if (raw !== draft.source) return "This browser's grouping changed since this preview, perhaps in another window. Update the preview.";
-  if (snapshot && snapshot.revision !== draft.revision) return "The shared grouping changed since this preview. Update the preview.";
+  if (snapshot?.revision !== draft.revision) return "The shared grouping changed since this preview. Update the preview.";
   return null;
 }
+/** Whether the preview shown can be imported now: what enables the button, and what its click is held to. */
+export const confirmable = (state: GroupingState) => state.draft?.step === "ready" && !!state.draft.confirm && !outdated(state);
 
 export class Organization {
   private readonly storage: Pick<Storage, "getItem" | "setItem">;
@@ -265,6 +280,8 @@ export class Organization {
   private readonly listeners = new Set<() => void>();
   /** Answers to writes so far: a read that began before one may be older than it. */
   private answers = 0;
+  /** Confirmations to replace stopped holding (`sync`), and no preview made since has asked for them again. */
+  private lapsed = false;
   private state: GroupingState = { raw: null, unread: false, follows: false, remembered: true, snapshot: null, problem: null, busy: false, draft: null };
 
   constructor(storage: Pick<Storage, "getItem" | "setItem">, api: GroupingApi) {
@@ -288,9 +305,13 @@ export class Organization {
   /**
    * Reads this browser's storage again: another window may have changed it. It writes nothing. When it can't be read,
    * what was last read stays shown and `unread` says so: nothing is imported or saved from it.
+   *
+   * What the owner confirmed to replace holds only while the text is found as it was previewed. Once it is absent,
+   * different or unreadable that is over, even if the same text is back later.
    */
   sync() {
-    let { raw, follows } = this.state;
+    const before = this.state;
+    let { raw, follows } = before;
     let unread = false;
     try {
       const text = this.storage.getItem(BROWSER_GROUPING);
@@ -299,7 +320,14 @@ export class Organization {
     } catch {
       unread = true;
     }
-    if (raw !== this.state.raw || follows !== this.state.follows || unread !== this.state.unread) this.set({ raw, follows, unread });
+    if (raw !== before.raw || follows !== before.follows || unread !== before.unread) this.set({ raw, follows, unread });
+    const { draft } = before;
+    // As it was found before counts too: a replacement may have been chosen while the text was already another one.
+    if (!draft || !replaces(draft.decisions) || [before, this.state].every((s) => !s.unread && s.raw === draft.source)) return;
+    this.lapsed = true;
+    // A preview on its way, or an import already sent, is left as it is: what it is answered takes this into account.
+    if (draft.step === "ready" || draft.step === "changed")
+      this.update({ decisions: unconfirmed(draft.decisions), step: "changed", confirm: null, message: CHOOSE_AGAIN });
   }
 
   /** Reads both groupings again. It never fails: what went wrong is part of the state. */
@@ -433,13 +461,21 @@ export class Organization {
    * is the only place the text is sent from, besides the confirmation of what is answered here. Nothing is written.
    */
   async preview() {
-    const before = this.state.draft?.step === "done" ? null : this.state.draft;
-    if (before && before.step !== "ready" && before.step !== "changed") return;
+    // The shared grouping couldn't be read last time: asking again here is how the owner tries again.
+    if (this.state.draft && this.state.problem) {
+      await this.refresh();
+      if (!this.state.draft) return; // closed meanwhile
+    }
+    const step = this.state.draft?.step;
+    if (step === "reading" || step === "applying" || step === "unknown") return;
     this.sync();
-    const { raw, unread, snapshot, problem } = this.state;
+    const { raw, unread, snapshot, problem, draft: shown } = this.state;
+    const before = shown?.step === "done" ? null : shown;
+    if (!before) this.lapsed = false;
     const read = readBrowserGrouping(raw);
     let decisions = before?.decisions ?? {};
-    let message: string | null = null;
+    // What is confirmed to be replaced now was confirmed since the others lapsed.
+    let message = this.lapsed && !replaces(decisions) ? CHOOSE_AGAIN : null;
     // Until there is a new view, the one before stays, with the text and the revision it was made from.
     const draft = (change: Partial<GroupingImport>): GroupingImport => ({
       source: before?.view ? before.source : (raw ?? ""),
@@ -454,7 +490,8 @@ export class Organization {
     if (unread) return this.set({ draft: draft({ message: UNREAD + " Nothing was sent." }) });
     if (!read.ok || raw === null)
       return this.set({ draft: draft({ source: raw ?? "", view: null, message: `${read.ok ? "" : read.message} Nothing was sent.` }) });
-    if (!snapshot || problem) return this.set({ draft: draft({ message: "The shared grouping can't be read now. Nothing was sent. Try again." }) });
+    if (problem) return this.set({ draft: draft({ message: blocked(problem) }) });
+    if (!snapshot) return this.set({ draft: draft({ message: "The shared grouping wasn't read yet. Nothing was sent. Try again." }) });
     const unnamed = decisions.groups?.find((g) => g.use === "create" && !g.as.trim());
     if (unnamed) return this.set({ draft: draft({ message: `Type a name for the new workstream of “${unnamed.name}”.` }) });
 
@@ -468,11 +505,12 @@ export class Organization {
     const again = () => {
       if (!replaces(decisions)) return;
       decisions = unconfirmed(decisions);
-      message = "Something changed since the last preview, so choose again what to replace.";
+      message = CHOOSE_AGAIN;
     };
-    if (before?.view && (before.source !== raw || before.revision !== snapshot.revision)) again();
+    if (before?.view && before.revision !== snapshot.revision) again();
 
     const reading = draft({ step: "reading", message: null });
+    this.lapsed = false;
     this.set({ draft: reading });
     /** Closed since, even if another preview was opened: what is answered here belongs to nothing that is shown. */
     const dropped = () => this.state.draft !== reading;
@@ -482,6 +520,11 @@ export class Organization {
       try {
         const answer = await this.send({ ...asked, preview: true });
         if (!isImport(answer.import) || typeof answer.fingerprint !== "string") throw new Error("The engine's answer was cut short.");
+        // It would replace what the owner didn't confirm as it is now. It is made again with nothing to replace.
+        if (!dropped() && replaces(decisions) && (this.lapsed || replacesOther(before?.view ?? null, answer.import))) {
+          again();
+          continue;
+        }
         const confirm = { ...asked, fingerprint: answer.fingerprint };
         current = draft({ step: "ready", source: raw, view: answer.import, revision: asked.expectedRevision, confirm });
       } catch (error) {
@@ -490,9 +533,13 @@ export class Organization {
           again();
           continue;
         }
+        if (this.lapsed) again();
         current = draft({ message: refused(error) ? sentence(error) : "The engine gave no answer this page can read. Nothing was imported. Try again." });
       }
-      if (!dropped()) this.set({ draft: current });
+      if (dropped()) return;
+      // A failure is said first. The next preview that works says what is to be chosen again.
+      this.lapsed = current.step !== "ready" && message !== null;
+      this.set({ draft: current });
       return;
     }
   }
@@ -526,20 +573,22 @@ export class Organization {
 
   /**
    * Imports exactly what the preview shows, once: a second call while it runs, or after it, does nothing. It is refused
-   * unless this browser's text can be read now and is still the one previewed.
+   * unless this browser's text can be read now and is still the one previewed, and the shared grouping could be read.
    */
   async apply() {
-    const { draft } = this.state;
-    if (draft?.step !== "ready" || !draft.confirm) return;
+    if (this.state.draft?.step !== "ready") return;
     this.sync();
     const message = outdated(this.state);
     if (message) return this.update({ step: "changed", confirm: null, message });
-    await this.confirm(draft.confirm, false);
+    // Read only now: looking at the storage may have taken the confirmation away.
+    const request = this.state.draft?.confirm;
+    if (request && confirmable(this.state)) await this.confirm(request, false);
   }
 
   /**
    * Sends an import whose answer was lost again, exactly: the engine answers what it recorded, and makes nothing twice.
-   * It asks about what was sent, so what this browser's storage holds now, or whether it can be read, doesn't matter.
+   * It asks about what was sent, so what this browser's storage holds now, or whether it or the shared grouping can be
+   * read, doesn't matter.
    */
   async retry() {
     const { draft } = this.state;
@@ -567,6 +616,7 @@ export class Organization {
         this.update({
           step: "changed",
           confirm: null,
+          ...(this.lapsed && { decisions: unconfirmed(request.decisions) }),
           message: "Nothing was imported. " + (error.code === "stale" ? "The shared grouping changed since the preview." : sentence(error)),
         });
       else this.update({ step: "unknown" });

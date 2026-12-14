@@ -1,6 +1,6 @@
 import type { WorkstreamImportEntry, WorkstreamImportGroup, WorkstreamImportReason } from "../../src/api-types.ts";
 import { type GroupingProblem, GROUPING_LIMITS, groupKey } from "../../src/browser-grouping.ts";
-import { decisionOn, entryKey, type GroupingState, type Organization, outdated } from "./organization.ts";
+import { confirmable, decisionOn, entryKey, type GroupingState, type Organization, outdated } from "./organization.ts";
 
 /** Why an entry isn't placed as this browser has it, or what it would be placed over. */
 const ENTRY: Partial<Record<WorkstreamImportReason, string>> = {
@@ -246,7 +246,7 @@ export function ImportGrouping({
               <button type="button" className="wb-btn outline" disabled={fixed} onClick={() => void org.preview()}>
                 Update preview
               </button>
-              <button type="button" className="wb-btn primary" disabled={step !== "ready" || !!stale} onClick={() => void org.apply()}>
+              <button type="button" className="wb-btn primary" disabled={!confirmable(state)} onClick={() => void org.apply()}>
                 Import
               </button>
             </>

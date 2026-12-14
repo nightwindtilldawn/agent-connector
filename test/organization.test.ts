@@ -10,7 +10,7 @@ import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { WorkingState } from "../src/working-state.ts";
 import { sessionStanding, WorkstreamError, Workstreams } from "../src/workstreams.ts";
 import { ApiReadError, ApiWriteError } from "../web/src/api.ts";
-import { arrange, FOLLOWS_ENGINE, Organization, outdated, pageStorage } from "../web/src/organization.ts";
+import { arrange, confirmable, FOLLOWS_ENGINE, Organization, outdated, pageStorage } from "../web/src/organization.ts";
 import { defaultStream, type Layout, placementKey, workspace } from "../web/src/workspace.ts";
 
 const P = "C:\\work\\alpha";
@@ -719,6 +719,203 @@ test("a replacement confirmed on an earlier text isn't carried to another one by
     assert.match(b.draft().message!, /choose again what to replace/);
   } finally {
     s.done();
+  }
+});
+
+test("a source that was absent, changed or unreadable ends what was confirmed to be replaced, even when the same one is back", async () => {
+  const losses = ["unreadable", "absent", "malformed", "another"] as const;
+  for (const lost of losses)
+    for (const look of ["preview", "sync", "apply"] as const)
+      for (const back of ["Alpha", "Beta"]) {
+        const what = [lost, look, back].join(", ");
+        const s = setup();
+        try {
+          const t1 = s.task("t1");
+          const [one, two] = [s.create("One"), s.create("Two")];
+          s.place(t1, one);
+          const b = s.browser(saved([[t1, "Alpha"]]));
+          await b.org.refresh();
+          await b.org.preview();
+          b.org.decideEntry(entry(b.draft().view!.entries, "t1"), "replace");
+          await b.org.preview();
+          assert.deepEqual([entry(b.draft().view!.entries, "t1").outcome, confirmable(b.org.get())], ["placed", true], what);
+
+          if (lost === "unreadable") b.net.blocked = true;
+          else if (lost === "absent") b.stored.delete(BROWSER_GROUPING);
+          else b.stored.set(BROWSER_GROUPING, lost === "malformed" ? "{" : saved([[t1, "Gamma"]]));
+          // Seen as a preview is asked for, by a storage event or a read of the engine, or as Import is pressed.
+          await b.org[look]();
+          if (lost === "another" && look === "preview") assert.equal(entry(b.draft().view!.entries, "t1").outcome, "kept", what);
+          else assert.deepEqual([b.draft().step, b.draft().confirm], ["changed", null], what);
+          assert.deepEqual(b.draft().decisions.tasks, [], what);
+
+          // It is back, the same or with another target. With another, the task was moved in another window too.
+          b.net.blocked = false;
+          b.stored.set(BROWSER_GROUPING, saved([[t1, back]]));
+          if (back === "Beta") s.place(t1, two);
+          const held = back === "Beta" ? two : one;
+          b.org.sync();
+          await b.org.apply();
+          assert.deepEqual([confirmable(b.org.get()), b.imports().length, s.homes().t1], [false, 0, held], what);
+          await b.org.preview();
+          assert.deepEqual([b.draft().step, entry(b.draft().view!.entries, "t1").outcome], ["ready", "kept"], what);
+          if (lost !== "another" || look !== "preview") assert.match(b.draft().message!, /choose again what to replace/, what);
+
+          // Chosen again on what is shown now, it is replaced.
+          b.org.decideEntry(entry(b.draft().view!.entries, "t1"), "replace");
+          await b.org.preview();
+          assert.deepEqual([b.draft().message, confirmable(b.org.get())], [null, true], what);
+          await b.org.apply();
+          const made = s.streams.snapshot().workstreams.find((w) => w.name === back)!.id;
+          assert.deepEqual([b.draft().step, s.homes().t1], ["done", made], what);
+        } finally {
+          s.done();
+        }
+      }
+});
+
+test("a replacement doesn't outlast a source lost while a request runs or a choice made meanwhile, nor another placement at the same revision", async () => {
+  const s = setup();
+  try {
+    const t1 = s.task("t1");
+    s.place(t1, s.create("One"));
+    const b = s.browser(saved([[t1, "Alpha"]]));
+    const replace = () => b.org.decideEntry(entry(b.draft().view!.entries, "t1"), "replace");
+    const flicker = () => {
+      b.net.blocked = true;
+      b.org.sync();
+      b.net.blocked = false;
+      b.org.sync();
+    };
+    const asksAgain = (what: string) => {
+      assert.deepEqual([b.draft().step, entry(b.draft().view!.entries, "t1").outcome, b.draft().decisions.tasks], ["ready", "kept", []], what);
+      assert.match(b.draft().message!, /choose again what to replace/, what);
+    };
+    const confirmed = async (what: string) => {
+      replace();
+      await b.org.preview();
+      assert.deepEqual([entry(b.draft().view!.entries, "t1").outcome, confirmable(b.org.get())], ["placed", true], what);
+    };
+    await b.org.refresh();
+    await b.org.preview();
+
+    // Unreadable for a moment while the preview is made.
+    replace();
+    b.net.write = (action) => {
+      b.net.write = undefined;
+      flicker();
+      return s.route(action);
+    };
+    await b.org.preview();
+    asksAgain("during a preview");
+
+    // Chosen while the source can't be read.
+    b.net.blocked = true;
+    b.org.sync();
+    replace();
+    b.net.blocked = false;
+    await b.org.preview();
+    asksAgain("chosen while unreadable");
+
+    // Unreadable for a moment while an import runs that the engine then refuses.
+    await confirmed("before a refusal");
+    b.net.write = () => {
+      flicker();
+      throw new ApiWriteError("Preview it again.", 409, { code: "preview-changed" });
+    };
+    await b.org.apply();
+    b.net.write = undefined;
+    assert.deepEqual([b.draft().step, b.draft().decisions.tasks], ["changed", []]);
+    await b.org.preview();
+    asksAgain("during a refused import");
+
+    // A preview that only failed says nothing else is there: the choice holds for exactly what was shown.
+    await confirmed("before a failure");
+    b.net.write = unreachable;
+    await b.org.preview();
+    assert.deepEqual([b.draft().step, b.draft().confirm], ["changed", null]);
+    b.net.write = undefined;
+    await b.org.preview();
+    assert.deepEqual([entry(b.draft().view!.entries, "t1").outcome, confirmable(b.org.get())], ["placed", true]);
+    // After another failure the engine, at the same revision, finds the task edited.
+    b.net.write = unreachable;
+    await b.org.preview();
+    const { revision } = b.draft();
+    b.net.write = (action) => {
+      const answer = s.route(action);
+      const found = entry(answer.import!.entries, "t1");
+      if (found.kind === "task") found.preview!.taskRevision = 99;
+      return answer;
+    };
+    await b.org.preview();
+    asksAgain("another placement");
+    assert.deepEqual([b.draft().revision, b.imports().length, s.count("workstream_imports")], [revision, 1, 0]);
+  } finally {
+    s.done();
+  }
+});
+
+test("a ready import can't be confirmed while the shared grouping can't be read, and one already sent is still asked about", async () => {
+  const failing: Array<[string, () => unknown]> = [
+    ["denied", () => Promise.reject(new ApiReadError("/", 403))],
+    ["incompatible", () => ({ schema: "workstreams/2", revision: 1 })],
+    ["unavailable", unreachable],
+    ["missing", () => Promise.reject(new ApiReadError("/", 404))],
+  ];
+  for (const [problem, read] of failing) {
+    const s = setup();
+    try {
+      const b = s.browser(saved([[s.task("t1"), "Alpha"]]));
+      await b.org.refresh();
+      await b.org.preview();
+      assert.equal(confirmable(b.org.get()), true);
+      const fail = async () => {
+        b.net.read = read;
+        await b.org.refresh();
+        assert.equal(b.org.get().problem, problem);
+      };
+
+      // The button and the click agree. Once it can be read again, unchanged, the same preview can be imported.
+      await fail();
+      assert.deepEqual([confirmable(b.org.get()), b.draft().step], [false, "ready"], problem);
+      assert.match(outdated(b.org.get())!, /Nothing can be imported until it can be read\. Choose Update preview to try again/);
+      b.net.read = undefined;
+      await b.org.refresh();
+      assert.deepEqual([confirmable(b.org.get()), outdated(b.org.get())], [true, null], problem);
+
+      await fail();
+      await b.org.apply();
+      assert.deepEqual([b.draft().step, b.draft().confirm, b.imports().length, s.count("workstream_imports")], ["changed", null, 0, 0], problem);
+      // Update preview reads the shared grouping again first. Nothing is sent while that fails, or once it is closed.
+      const sent = b.sent.length;
+      await b.org.preview();
+      assert.deepEqual([b.draft().step, b.draft().message, b.sent.length], ["changed", outdated(b.org.get()), sent], problem);
+      b.net.read = undefined;
+      const closed = b.org.preview();
+      b.org.close();
+      await closed;
+      assert.deepEqual([b.org.get().draft, b.sent.length], [null, sent], problem);
+      await b.org.preview();
+      await fail();
+      b.net.read = undefined;
+      await b.org.preview();
+      assert.equal(confirmable(b.org.get()), true, problem);
+
+      // Sent, and its answer lost: the exact request is repeated, whatever can be read by then.
+      b.net.write = (action) => {
+        s.route(action);
+        return unreachable();
+      };
+      await b.org.apply();
+      b.net.write = undefined;
+      await fail();
+      assert.deepEqual([b.draft().step, confirmable(b.org.get()), outdated(b.org.get())], ["unknown", false, null], problem);
+      await b.org.retry();
+      const [first, again, ...more] = b.imports();
+      assert.deepEqual([b.draft().step, again, more, s.count("workstream_imports")], ["done", first, [], 1], problem);
+    } finally {
+      s.done();
+    }
   }
 });
 
