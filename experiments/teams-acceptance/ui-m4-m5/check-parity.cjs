@@ -409,6 +409,23 @@ app
       await page.wait(()=>document.querySelectorAll('.settings-nav a[href="?view=board-legacy"]').length===1,"one secondary legacy link");
       if (checkLeaving) {
         checkLeaving = false;
+        for (const width of [680, 1420]) {
+          page.win.setContentSize(width, 800);
+          for (const theme of ["light", "dark"]) {
+            nativeTheme.themeSource = theme;
+            await pause(500);
+            await page.capture("legacy-" + width + "-" + theme);
+            check(await page.c(() => {
+              const a = document.querySelector(".settings-legacy");
+              const r = a?.getBoundingClientRect();
+              return !!r && r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.top >= 0 &&
+                a.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+            }), "legacy link is visible and reachable at " + width + " in " + theme);
+          }
+        }
+        nativeTheme.themeSource = "light";
+        page.win.setContentSize(1420, 900);
+        await pause(500);
         await page.click("#settings-tab-messaging");
         await page.wait(() => !!document.querySelector("#ms-open-limits"), "messaging settings loaded");
         check(await page.c(() => {
