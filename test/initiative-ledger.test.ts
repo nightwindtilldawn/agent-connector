@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { openDb } from "../src/db.ts";
+import { migrate, MIGRATIONS } from "../src/migrations.ts";
+import { InitiativeLedger, reserveName } from "../src/initiative-ledger.ts";
+import { Workstreams } from "../src/workstreams.ts";
+const root = "C:\\synthetic";
+function fixture() {
+  const db = openDb(":memory:");
+  let proof: string | null = "current";
+  let qualified = true;
+  const deps = {
+    projects: { contactProject: (folder: string) => (folder === root ? { id: root, kind: "git" as const } : null) },
+    sessions: () => "top" as const,
+    reserveName: (r: string, id: string, n: string) => reserveName(db, r, id, n),
+  };
+  const ws = new Workstreams(db, deps);
+  const revision = () => ws.snapshot().revision;
+  const stream = (name: string) => ws.apply({ action: "create", project: root, name, expectedRevision: revision() }).workstream!;
+  const l = new InitiativeLedger(db, ws, {
+    verify: (_, n) => (proof ? proof + n : null),
+    eligible: (r) => r.integration === "example" && r.provider === "provider",
+    qualified: () => qualified,
+  });
+  const self = { session: "example:self", integration: "example", provider: "provider", incarnation: "current1" };
+  const mode = (mode: "off" | "suggest" | "auto-join") => l.confirm(l.preview(root, revision(), { kind: "policy", mode }).token);
+  const publish = (id: string, name: string, audience = [self]) =>
+    l.confirm(l.preview(root, revision(), { kind: "publish", stream: id, name, audience }).token);
+  return {
+    db,
+    ws,
+    revision,
+    stream,
+    l,
+    self,
+    mode,
+    publish,
+    proof: (v: string | null) => {
+      proof = v;
+    },
+    qualify: (v: boolean) => {
+      qualified = v;
+    },
+  };
+}
+test("initiative owner controls default off, need current single-use preview and cannot enable unqualified modes", () => {
+  const { l, self, revision, qualify, mode } = fixture();
+  assert.equal(l.policy(self), null);
+  assert.equal(revision(), 0);
+  qualify(false);
+  assert.throws(() => mode("auto-join"));
+  qualify(true);
+  const preview = () => l.preview(root, revision(), { kind: "policy", mode: "suggest" });
+  const a = preview(),
+    b = preview();
+  a.edit.kind = "policy";
+  l.confirm(a.token);
+  assert.throws(() => l.confirm(a.token));
+  assert.throws(() => l.confirm(b.token));
+  assert.equal(revision(), 1);
+  assert.deepEqual(l.catalog(self), []);
+  qualify(false);
+  assert.equal(l.catalog(self), null);
+  mode("off");
+  assert.equal(l.catalog(self), null);
+});
+test("audience is explicit, recipient-scoped and invalidated across rename away and back, mode changes and withdrawal", () => {
+  const { l, ws, stream, self, publish, mode, revision } = fixture();
+  const id = stream("Search");
+  mode("suggest");
+  const other = { ...self, session: "example:other" };
+  const first = l.policy(other);
+  publish(id, "Search");
+  assert.deepEqual(l.policy(other), first);
+  assert.deepEqual(l.catalog(other), []);
+  assert.equal(l.catalog(self)?.length, 1);
+  const previous = l.policy(self);
+  for (const name of ["New", "Search"]) ws.apply({ action: "rename", workstream: id, name, expectedRevision: revision() });
+  assert.deepEqual(l.catalog(self), []);
+  assert.notDeepEqual(l.policy(self), previous);
+  publish(id, "Search");
+  publish(id, "Search", []);
+  assert.deepEqual(l.catalog(self), []);
+  publish(id, "Search");
+  mode("auto-join");
+  assert.deepEqual(l.catalog(self), []);
+});
+test("owner policy survives temporary identity failure and cannot revive after a replacement or registration change", () => {
+  const { l, db, mode, self, proof } = fixture();
+  mode("suggest");
+  proof(null);
+  assert.equal(l.observe(root), false);
+  assert.equal(l.policy(self), null);
+  proof("current");
+  assert(l.policy(self));
+  proof("other");
+  assert(l.observe(root));
+  proof("current");
+  assert(!l.policy(self));
+  mode("suggest");
+  assert.equal(l.generation(root), 2);
+  db.prepare("INSERT INTO agent_project_folders(root,display,created_at) VALUES(?,?,1)").run(root, root);
+  assert.equal(l.root(root).mode, "off");
+  assert.equal(l.generation(root), 3);
+  db.prepare("DELETE FROM agent_project_folders WHERE root=?").run(root);
+  assert.equal(l.generation(root), 4);
+});
+test("existing normalized collisions, archived members and later aliases retain the original spellings", () => {
+  const { db, stream, mode, ws, revision } = fixture();
+  const id = stream("Tests");
+  stream("TESTS");
+  mode("suggest");
+  const row = () => db.prepare("SELECT * FROM initiative_names WHERE normalized='tests'").get();
+  assert.equal(row()?.ambiguous, 1);
+  ws.apply({ action: "rename", workstream: id, name: "Renamed", expectedRevision: revision() });
+  assert.equal(db.prepare("SELECT alias FROM initiative_members WHERE spelling='Tests'").get()?.alias, 1);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM initiative_members").get()?.n, 3);
+});
+test("migration 32 is additive, interruptible and refuses older engines", () => {
+  const old = MIGRATIONS.filter((m) => m.version <= 31);
+  const db = openDb(":memory:", old);
+  db.prepare("INSERT INTO agent_pair_approvals VALUES('a:x','b:x',1)").run();
+  const next = MIGRATIONS.find((m) => m.version === 32)!;
+  assert.throws(
+    () =>
+      migrate(db, [
+        ...old,
+        {
+          ...next,
+          up(db) {
+            next.up(db);
+            throw new Error("interrupted");
+          },
+        },
+      ]),
+    /interrupted/,
+  );
+  assert.equal(db.prepare("pragma user_version").get()?.user_version, 31);
+  assert.deepEqual(migrate(db, [...old, next]), [32]);
+  assert.deepEqual(migrate(db, [...old, next]), []);
+  assert.throws(() => migrate(db, old), /newer/);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM agent_pair_approvals").get()?.n, 1);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM initiative_roots").get()?.n, 0);
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  assert.equal(db.prepare("pragma integrity_check").get()?.integrity_check, "ok");
+});

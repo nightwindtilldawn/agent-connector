@@ -1720,6 +1720,107 @@ export const MIGRATIONS: Migration[] = [
  `);
     },
   },
+  {
+    version: 32,
+    description: "Owner-controlled initiative publications, self-associations and intake receipts",
+    up(db) {
+      db.exec(`
+CREATE TABLE initiative_roots (
+ root TEXT PRIMARY KEY, generation INTEGER NOT NULL DEFAULT 1, incarnation TEXT,
+ mode TEXT NOT NULL DEFAULT 'off' CHECK(mode IN ('off','suggest','auto-join','autonomous')),
+ policy INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE initiative_publications (
+ revision INTEGER PRIMARY KEY, incarnation TEXT NOT NULL, policy INTEGER NOT NULL,
+ stream TEXT NOT NULL REFERENCES workstreams(id), spelling TEXT NOT NULL,
+ audience TEXT NOT NULL CHECK(json_type(audience)='array'), ended INTEGER
+);
+CREATE UNIQUE INDEX initiative_public_stream ON initiative_publications(stream) WHERE ended IS NULL;
+CREATE TABLE initiative_audience (
+ recipient TEXT PRIMARY KEY, publication INTEGER NOT NULL
+);
+CREATE TABLE initiative_names (
+ incarnation TEXT NOT NULL, normalized TEXT NOT NULL, ambiguous INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(incarnation,normalized)
+);
+CREATE TABLE initiative_members (
+ incarnation TEXT NOT NULL, normalized TEXT NOT NULL, stream TEXT NOT NULL REFERENCES workstreams(id),
+ spelling TEXT NOT NULL, alias INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(incarnation,normalized,stream,spelling),
+ FOREIGN KEY(incarnation,normalized) REFERENCES initiative_names
+);
+CREATE TABLE initiative_intake (
+ actor TEXT NOT NULL, request TEXT NOT NULL, digest TEXT NOT NULL, receipt TEXT NOT NULL UNIQUE,
+ incarnation TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, at INTEGER NOT NULL,
+ PRIMARY KEY(actor,request)
+);
+CREATE TABLE initiative_proposals (
+ receipt TEXT PRIMARY KEY REFERENCES initiative_intake(receipt), incarnation TEXT NOT NULL, session TEXT NOT NULL,
+ integration TEXT NOT NULL, provider TEXT NOT NULL, policy INTEGER NOT NULL, label TEXT NOT NULL, normalized TEXT NOT NULL,
+ stream TEXT REFERENCES workstreams(id), state TEXT NOT NULL, expires INTEGER NOT NULL, revision INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX initiative_pending ON initiative_proposals(incarnation,session,normalized) WHERE state='pending';
+CREATE TABLE initiative_associations (
+ receipt TEXT PRIMARY KEY REFERENCES initiative_intake(receipt), incarnation TEXT NOT NULL, session TEXT NOT NULL,
+ integration TEXT NOT NULL, provider TEXT NOT NULL, policy INTEGER NOT NULL, stream TEXT NOT NULL REFERENCES workstreams(id),
+ origin TEXT NOT NULL, revision INTEGER NOT NULL, ended TEXT, ended_at INTEGER
+);
+CREATE UNIQUE INDEX initiative_one ON initiative_associations(session) WHERE ended IS NULL;
+CREATE UNIQUE INDEX initiative_created ON initiative_associations(session,incarnation) WHERE origin='start';
+CREATE TABLE initiative_suppression (
+ incarnation TEXT NOT NULL, session TEXT NOT NULL, revision INTEGER NOT NULL, suppressed INTEGER NOT NULL,
+ PRIMARY KEY(incarnation,session)
+);
+CREATE VIEW initiative_protected AS
+ SELECT session FROM initiative_associations WHERE ended IS NULL
+ UNION SELECT session FROM initiative_proposals WHERE state='pending'
+ UNION SELECT session FROM initiative_suppression WHERE suppressed=1;
+CREATE TRIGGER initiative_superseded AFTER UPDATE OF ended ON initiative_associations
+ WHEN OLD.ended IS NULL AND NEW.ended IS NOT NULL BEGIN
+ INSERT INTO initiative_suppression VALUES(NEW.incarnation,NEW.session,NEW.ended_at,1)
+ ON CONFLICT(incarnation,session) DO UPDATE SET revision=excluded.revision,suppressed=1;
+ END;
+CREATE TRIGGER initiative_policy_change AFTER UPDATE OF policy ON initiative_roots BEGIN
+ UPDATE initiative_publications SET ended=NEW.policy WHERE incarnation=OLD.incarnation AND ended IS NULL;
+ UPDATE initiative_proposals SET state='withdrawn',revision=NEW.policy WHERE incarnation=OLD.incarnation AND state='pending';
+ UPDATE initiative_associations SET ended='policy',ended_at=NEW.policy
+ WHERE incarnation=OLD.incarnation AND ended IS NULL AND (NEW.mode='off' OR NEW.incarnation IS NOT OLD.incarnation);
+ END;
+CREATE TRIGGER initiative_archive BEFORE UPDATE OF state ON workstreams
+ WHEN NEW.state='archived' AND (EXISTS(SELECT 1 FROM initiative_associations WHERE stream=NEW.id AND ended IS NULL)
+ OR EXISTS(SELECT 1 FROM initiative_proposals WHERE stream=NEW.id AND state='pending'))
+ BEGIN SELECT RAISE(ABORT,'Resolve initiative assignments before archiving.'); END;
+CREATE TRIGGER initiative_spelling AFTER UPDATE OF name,state ON workstreams
+ WHEN OLD.name<>NEW.name OR OLD.state<>NEW.state BEGIN
+ UPDATE initiative_audience SET publication=NEW.revision WHERE recipient IN
+ (SELECT j.value FROM initiative_publications p,json_each(p.audience) j WHERE p.stream=NEW.id AND p.ended IS NULL);
+ UPDATE initiative_publications SET ended=NEW.revision WHERE stream=NEW.id AND ended IS NULL;
+ UPDATE initiative_members SET alias=1 WHERE stream=NEW.id;
+ UPDATE initiative_proposals SET state='superseded',revision=NEW.revision WHERE stream=NEW.id AND state='pending';
+ END;
+CREATE TRIGGER initiative_intake_fixed BEFORE UPDATE ON initiative_intake BEGIN SELECT RAISE(ABORT,'Immutable receipt'); END;
+CREATE TRIGGER initiative_intake_kept BEFORE DELETE ON initiative_intake BEGIN SELECT RAISE(ABORT,'Immutable receipt'); END;
+`);
+      for (const [event, prefix] of [
+        ["INSERT", "NEW"],
+        ["DELETE", "OLD"],
+      ])
+        db.exec(`
+CREATE TRIGGER initiative_boundary_${event} AFTER ${event} ON agent_project_folders
+ WHEN EXISTS (SELECT 1 FROM initiative_roots WHERE root=${prefix}.root) BEGIN
+ UPDATE workstream_revision SET revision=revision+1;
+ UPDATE initiative_roots SET generation=generation+1,incarnation=NULL,mode='off',policy=(SELECT revision FROM workstream_revision)
+ WHERE root=${prefix}.root;
+ INSERT INTO audit_log(at,actor,action,subject,outcome,reason) VALUES(unixepoch()*1000,'{"kind":"system","component":"initiatives"}','initiative-boundary',${prefix}.root,'off','registration changed');
+ END;`);
+      for (const table of ["choices", "matches"])
+        db.exec(`
+CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_${table} BEGIN
+ UPDATE initiative_associations SET ended='displaced',ended_at=NEW.revision WHERE session=NEW.session AND ended IS NULL;
+ UPDATE initiative_proposals SET state='superseded',revision=NEW.revision WHERE session=NEW.session AND state='pending';
+ END;`);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

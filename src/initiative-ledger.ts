@@ -1,0 +1,185 @@
+// Private engine service. The owner adapter supplies verified root evidence,
+// qualification and the actual recipient tuples, never an agent argument.
+import { randomBytes } from "node:crypto";
+import type { Db } from "./db.ts";
+import { AuditLog } from "./messaging/audit.ts";
+import { initiativeKey, type Recipient, type Publication, type DiscoveryAdmission } from "./initiative-discovery.ts";
+
+export interface OrganizationWrites {
+  initiativeWrite<T>(
+    expected: number | null,
+    decide: (revision: number, at: number, create: (root: string, name: string) => string) => { value: T; changed: boolean },
+  ): T;
+  initiativeAvailable(session: string): boolean;
+}
+type Mode = DiscoveryAdmission["mode"];
+interface OwnerContext {
+  verify: (root: string, generation: number) => string | null;
+  eligible: (recipient: Recipient) => boolean;
+  qualified: (mode: Mode) => boolean;
+}
+type Edit = { kind: "policy"; mode: Mode } | { kind: "publish"; stream: string; name: string; audience: Recipient[] };
+type Root = { root: string; generation: number; incarnation: string | null; policy: number; mode: Mode };
+const tuple = (r: Recipient) => JSON.stringify([r.session, r.integration, r.provider, r.incarnation]);
+const owner = { kind: "user" } as const;
+const stale = () => new Error("Refresh this project and review the current scope.");
+export function reserveName(db: Db, root: string, id: string, name: string) {
+  const row = db.prepare("SELECT incarnation FROM initiative_roots WHERE root=?").get(root);
+  if (!row?.incarnation) return;
+  const inc = String(row.incarnation);
+  const key = initiativeKey(name);
+  if (!key) return;
+  db.prepare("INSERT OR IGNORE INTO initiative_names VALUES(?,?,0)").run(inc, key);
+  db.prepare("INSERT OR IGNORE INTO initiative_members(incarnation,normalized,stream,spelling) VALUES(?,?,?,?)").run(inc, key, id, name);
+  db.prepare(
+    "UPDATE initiative_names SET ambiguous=1 WHERE incarnation=? AND normalized=? AND (SELECT count(*) FROM initiative_members WHERE incarnation=? AND normalized=?)>1",
+  ).run(inc, key, inc, key);
+}
+export class InitiativeLedger {
+  readonly db: Db;
+  readonly writer: OrganizationWrites;
+  private readonly context: OwnerContext;
+  private readonly audit: AuditLog;
+  private readonly previews = new Map<string, { root: string; inc: string; revision: number; edit: Edit; until: number }>();
+  constructor(db: Db, writer: OrganizationWrites, context: OwnerContext) {
+    this.db = db;
+    this.writer = writer;
+    this.context = context;
+    this.audit = new AuditLog(db);
+  }
+  root(root: string): Root {
+    return (
+      (this.db.prepare("SELECT * FROM initiative_roots WHERE root=?").get(root) as unknown as Root | undefined) ?? {
+        root,
+        generation: 1,
+        incarnation: null,
+        policy: 0,
+        mode: "off",
+      }
+    );
+  }
+  generation(root: string) {
+    return this.root(root).generation;
+  }
+  private verify(root: string, edit: Edit) {
+    const previous = this.root(root);
+    if (edit.kind === "policy" && edit.mode === "off") return previous.incarnation ?? "";
+    const inc = this.context.verify(root, previous.generation);
+    if (!inc || (previous.incarnation && previous.incarnation !== inc)) throw stale();
+    if (edit.kind === "policy") {
+      if (!["suggest", "auto-join", "autonomous"].includes(edit.mode) || !this.context.qualified(edit.mode)) throw stale();
+    } else {
+      if (
+        previous.mode === "off" ||
+        !this.context.qualified(previous.mode) ||
+        !initiativeKey(edit.name) ||
+        !this.db.prepare("SELECT 1 FROM workstreams WHERE id=? AND project=? AND name=? AND state='active'").get(edit.stream, root, edit.name)
+      )
+        throw stale();
+      const recipients = edit.audience;
+      if (
+        recipients.length > 100 ||
+        new Set(recipients.map(tuple)).size !== recipients.length ||
+        recipients.some((r) => r.incarnation !== inc || !this.context.eligible(r))
+      )
+        throw stale();
+    }
+    return inc;
+  }
+  preview(root: string, revision: number, request: Edit) {
+    const edit = structuredClone(request);
+    const inc = this.verify(root, edit);
+    const now = Date.now();
+    for (const [id, p] of this.previews) if (p.until <= now) this.previews.delete(id);
+    if (this.previews.size >= 100) throw stale();
+    const token = randomBytes(32).toString("base64url");
+    this.previews.set(token, { root, inc, edit, revision, until: now + 300000 });
+    return { token, root, revision, edit: structuredClone(edit), previous: this.root(root).mode };
+  }
+  confirm(token: string) {
+    const p = this.previews.get(token);
+    this.previews.delete(token);
+    if (!p || p.until <= Date.now()) throw stale();
+    const { root, edit, inc } = p;
+    return this.writer.initiativeWrite(p.revision, (revision, at) => {
+      if (this.verify(root, edit) !== inc) throw stale();
+      const prior = this.root(root);
+      if (edit.kind === "policy") {
+        if (prior.mode === edit.mode) throw stale();
+        this.db
+          .prepare(
+            "INSERT INTO initiative_roots(root,incarnation,mode,policy) VALUES(?,?,?,?) ON CONFLICT(root) DO UPDATE SET incarnation=excluded.incarnation,mode=excluded.mode,policy=excluded.policy",
+          )
+          .run(root, inc, edit.mode, revision);
+        if (edit.mode !== "off") {
+          for (const w of this.db.prepare("SELECT id,name,state FROM workstreams WHERE project=?").all(root)) {
+            reserveName(this.db, root, String(w.id), String(w.name));
+            if (w.state === "archived") this.db.prepare("UPDATE initiative_members SET alias=1 WHERE stream=?").run(w.id);
+          }
+        }
+        this.audit.record(owner, "initiative-policy", root, edit.mode, JSON.stringify({ old: prior.mode, revision, generation: prior.generation }), at);
+      } else {
+        const old = this.db.prepare("SELECT audience FROM initiative_publications WHERE stream=? AND ended IS NULL").get(edit.stream);
+        const audience = edit.audience.map(tuple).sort();
+        if (!old && !audience.length) throw stale();
+        this.db.prepare("UPDATE initiative_publications SET ended=? WHERE stream=? AND ended IS NULL").run(revision, edit.stream);
+        if (audience.length)
+          this.db
+            .prepare("INSERT INTO initiative_publications VALUES(?,?,?,?,?,?,NULL)")
+            .run(revision, inc, prior.policy, edit.stream, edit.name, JSON.stringify(audience));
+        for (const key of new Set([...audience, ...JSON.parse(String(old?.audience ?? "[]"))])) {
+          this.db
+            .prepare("INSERT INTO initiative_audience VALUES(?,?) ON CONFLICT(recipient) DO UPDATE SET publication=excluded.publication")
+            .run(key, revision);
+        }
+        this.audit.record(owner, "initiative-publication", edit.stream, audience.length ? "published" : "withdrawn", String(revision), at);
+      }
+      return { changed: true, value: revision };
+    });
+  }
+  // A temporarily unavailable proof does not destroy the stored policy.
+  observe(root: string) {
+    const prior = this.root(root);
+    if (!prior.incarnation) return false;
+    const actual = this.context.verify(root, prior.generation);
+    if (!actual || actual === prior.incarnation) return false;
+    return this.writer.initiativeWrite(null, (revision, at) => {
+      const current = this.root(root);
+      const fresh = this.context.verify(root, current.generation);
+      if (!fresh || !current.incarnation || fresh === current.incarnation) return { changed: false, value: false };
+      this.db.prepare("UPDATE initiative_roots SET mode='off',incarnation=NULL,generation=generation+1,policy=? WHERE root=?").run(revision, root);
+      this.audit.record({ kind: "system", component: "initiatives" }, "initiative-boundary", root, "off", "replacement", at);
+      return { changed: true, value: true };
+    });
+  }
+  policy(r: Recipient) {
+    const row = this.db.prepare("SELECT * FROM initiative_roots WHERE incarnation=?").get(r.incarnation) as unknown as Root | undefined;
+    if (
+      !row ||
+      row.mode === "off" ||
+      !this.context.qualified(row.mode) ||
+      !this.context.eligible(r) ||
+      this.context.verify(row.root, row.generation) !== r.incarnation
+    )
+      return null;
+    const stamp = this.db.prepare("SELECT publication FROM initiative_audience WHERE recipient=?").get(tuple(r));
+    return { schema: "initiative/1" as const, mode: row.mode, policy: row.policy, publication: Number(stamp?.publication ?? 1) };
+  }
+  catalog(r: Recipient): Publication[] | null {
+    const scope = this.policy(r);
+    if (!scope) return null;
+    const rows = this.db
+      .prepare(`SELECT p.stream,p.spelling FROM initiative_publications p JOIN workstreams w ON w.id=p.stream
+ WHERE p.incarnation=? AND p.policy=? AND p.ended IS NULL AND w.state='active' AND w.name=p.spelling AND EXISTS
+ (SELECT 1 FROM json_each(p.audience) j WHERE j.value=?) LIMIT 501`)
+      .all(r.incarnation, scope.policy, tuple(r));
+    return rows.map((row) => ({
+      recipient: r,
+      policy: scope.policy,
+      publication: scope.publication,
+      stream: String(row.stream),
+      approved: String(row.spelling),
+      activeName: String(row.spelling),
+    }));
+  }
+}
