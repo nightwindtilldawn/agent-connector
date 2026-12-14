@@ -2,116 +2,9 @@ import type { Board, SessionView } from "../src/api-types.ts";
 import { workspace } from "../web/src/workspace.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openDb } from "../src/db.ts";
-import { Workstreams } from "../src/workstreams.ts";
-import { InitiativeDiscovery, type DiscoveryAdmission } from "../src/initiative-discovery.ts";
-import { InitiativeLedger } from "../src/initiative-ledger.ts";
-import { InitiativeIntake } from "../src/initiative-intake.ts";
-import { Grants } from "../src/messaging/grants.ts";
-import { Integrations } from "../src/messaging/integration.ts";
-const project = "C:\\fake-project";
-const inc = "fixture-1";
-function setup() {
-  const db = openDb(":memory:");
-  let notices = 0;
-  const ws = new Workstreams(db, {
-    projects: { contactProject: (r) => (r === project ? { id: project, kind: "git" } : null) },
-    sessions: () => "top",
-    onChange: () => notices++,
-  });
-  const rev = () => ws.initiativeRevision();
-  const l = new InitiativeLedger(db, ws, {
-    verify: () => {
-      assert(!db.isTransaction);
-      return inc;
-    },
-    eligible: () => true,
-    qualified: () => true,
-  });
-  const mode = (mode: DiscoveryAdmission["mode"]) => l.confirm(l.preview(project, rev(), { kind: "policy", mode }).token);
-  const tools = ["discover_initiative", "propose_initiative", "join_initiative"];
-  const registry = new Integrations().register({ id: "synthetic", billing: { provider: "future" }, tools });
-  const grants = new Grants();
-  const core = new InitiativeDiscovery(grants, registry);
-  let allowed = true,
-    available = true,
-    lost = false,
-    conflict = false,
-    generation = "running";
-  const service = () =>
-    new InitiativeIntake(l, core, {
-      grants,
-      registry,
-      current: () => allowed,
-      generation: () => generation,
-      standing: () => (lost ? "lost" : conflict ? "blocked" : "available"),
-    });
-  const intake = service();
-  const caller = (sessionId: string, relay = "relay-" + sessionId) => {
-    const g = grants.issue(
-      "synthetic",
-      relay,
-      "ctx",
-      { kind: "agent-session", agent: "synthetic", sessionId, workspace: project, evidence: [], trust: "verified" },
-      { test: 1 },
-    );
-    assert(g.ok);
-    const grant = g.grant;
-    const recipient = { session: "synthetic:" + sessionId, integration: "synthetic", provider: "future", incarnation: inc };
-    const admit = async (): Promise<DiscoveryAdmission | null> => {
-      if (!available) throw Error("unavailable");
-      const scope = l.policy(recipient);
-      return scope ? { ...scope, ...recipient, current: grant.principal, eligible: allowed, standing: "running", participation: "ask", observed: rev() } : null;
-    };
-    const discover = async (label = "Database") => {
-      const r = JSON.parse(await core.discover(grant, admit, { label }, (r) => l.catalog(r)));
-      const candidate = r.candidates[0]?.candidate;
-      return { discovery: r.discovery as string, ...(candidate ? { candidate: String(candidate) } : {}) };
-    };
-    return { grant, admit, discover, recipient };
-  };
-  const publish = (stream: string, name: string, ...audience: ReturnType<typeof caller>[]) =>
-    l.confirm(l.preview(project, rev(), { kind: "publish", stream, name, audience: audience.map((c) => c.recipient) }).token);
-  const create = (name: string) => ws.apply({ action: "create", name, project, expectedRevision: rev() }).workstream!;
-  const submit = async (c: ReturnType<typeof caller>, op: object, key = "k", verb: "propose" | "join" = "propose") => {
-    const raw = await intake.submit(c, verb, key, op);
-    assert.equal(Buffer.byteLength(raw), 256);
-    const row = JSON.parse(raw);
-    assert.deepEqual(Object.keys(row), ["code", "receipt"]);
-    assert.match(row.receipt, /^[\w-]{43}$/);
-    return row as { code: string; receipt: string };
-  };
-  mode("suggest");
-  return {
-    db,
-    rev,
-    ws,
-    intake,
-    service,
-    mode,
-    create,
-    caller,
-    publish,
-    submit,
-    grants,
-    loss: (v: boolean) => {
-      lost = v;
-    },
-    conflict: (v: boolean) => {
-      conflict = v;
-    },
-    availability: (v: boolean) => {
-      available = v;
-    },
-    bump: () => {
-      generation = "other";
-    },
-    access: (v: boolean) => {
-      allowed = v;
-    },
-    notices: () => notices,
-  };
-}
+import { setup, project } from "./initiative-fixture.ts";
+import { GRANT_IDLE_MS } from "../src/messaging/grants.ts";
+
 test("a proposal is not placement or messaging consent, exact replay issues no second notice and a stale click cannot decide", async () => {
   const { db, intake, caller, submit, rev, ws, notices, create } = setup();
   const c = caller("a"),
@@ -252,6 +145,7 @@ test("a confirmed loss cannot be revalidated before maintenance even if evidence
   await intake.observe();
   loss(false);
   assert.equal(rev(), at);
+  assert.equal(db.prepare("SELECT ended FROM initiative_associations").get()?.ended, null);
   assert.throws(() => intake.previewChange(receipt, rev(), "revalidate"));
   await assert.rejects(intake.change(token));
   assert.deepEqual((await intake.observe()).associations, []);
@@ -271,6 +165,15 @@ test("100 independent exact matches remain distinct through mode downgrade and o
   mode("off");
   assert.equal((await intake.observe()).associations.length, 0);
   assert.equal(db.prepare("SELECT count(*) n FROM initiative_suppression WHERE suppressed=1").get()?.n, 100);
+});
+test("a concurrent W1 write invalidates the complete inbox including its owner-only placement", async () => {
+  const { intake, create } = await joined();
+  const old = intake.inbox();
+  create("Concurrent");
+  await assert.rejects(old);
+  const view = await intake.inbox();
+  assert.equal(view.associations.length, 1);
+  assert.equal(view.items.length, 1);
 });
 async function joined() {
   const fx = setup();
@@ -369,4 +272,34 @@ test("expiry, private abstention and lost acknowledgements never duplicate or ap
   await assert.rejects(intake.decide(token, "approve"));
   assert.equal(db.prepare("SELECT state FROM initiative_proposals").get()?.state, "expired");
   assert.equal(db.prepare("SELECT COUNT(*) n FROM workstreams").get()?.n, 0);
+});
+
+test("an idle grant expires at the actual idle limit and cannot be approved", async () => {
+  const { caller, submit, rev, intake, db } = setup();
+  const a = caller("one");
+  const r = await submit(a, await a.discover());
+  a.grant.usedAt = Date.now() - GRANT_IDLE_MS - 10;
+  const preview = intake.preview(r.receipt, rev());
+  assert.equal(await intake.decide(preview.token, "approve"), "expired");
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM workstreams").get()?.n, 0);
+});
+test("the owner inbox reads once per receipt and requires an exact preview action", async () => {
+  const { caller, submit, rev, intake, db } = setup();
+  const a = caller("one");
+  const { receipt } = await submit(a, await a.discover());
+  const before = db.prepare("SELECT total_changes() n").get()?.n;
+  const view = await intake.inbox();
+  assert.equal(view.items.length, 1);
+  assert.equal(view.items[0].state, "pending");
+  const req = { receipt, action: "preview", expected: rev() };
+  await assert.rejects(intake.ownerRequest({ ...req, session: "other" }));
+  const p = await intake.ownerRequest(req);
+  assert("token" in p);
+  assert.equal(db.prepare("SELECT total_changes() n").get()?.n, before);
+  await assert.rejects(intake.ownerRequest({ token: p.token, action: "approve", redirect: "other" }));
+  assert.equal(((await intake.ownerRequest({ token: p.token, action: "approve" })) as { state: string }).state, "approved");
+  const after = await intake.inbox();
+  assert.equal(after.items.length, 1);
+  assert.equal(after.items[0].state, "associated");
+  assert.equal(after.associations[0].origin, "owner");
 });

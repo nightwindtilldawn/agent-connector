@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import "./workspace.css";
+import { InitiativePanel } from "./InitiativePanel.tsx";
+const INITIATIVES = "Initiative decisions";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { ReportView } from "./ReportView.tsx";
@@ -328,6 +330,16 @@ export function Workspace({
   const { layout } = arranged;
   /** Whether the engine's grouping is drawn, so that ids are workstreams' own. */
   const shared = "schema" in layout;
+  const [proposals, receiveInbox] = useState<import("../../src/api-types.ts").InitiativeView | null>();
+  const currentRevision = state.snapshot?.revision;
+  // Undefined starts the read. Null means this engine has no service.
+  const inactive = proposals === null;
+  useEffect(() => {
+    if (inactive || currentRevision === undefined) return;
+    return watchQuery(changes, api.initiatives, receiveInbox, () => receiveInbox(undefined));
+  }, [changes, inactive, currentRevision]);
+  const initiatives = !state.problem && proposals && proposals.items.length && proposals.revision === currentRevision ? proposals : undefined;
+  const waitingProposals = initiatives?.items.filter((r) => r.state === "pending").length ?? 0;
   const locked = !arranged.saves || state.busy;
   const [notice, notify] = useState("");
   const [hushed, hush] = useState<string | null>(null);
@@ -413,8 +425,8 @@ export function Workspace({
     return () => clearTimeout(timer);
   }, [now, input]);
   const data = useMemo(
-    () => workspace(board, input, requests, layout, aliases, registered, Math.max(now, Date.now()), guided),
-    [board, input, requests, layout, aliases, registered, now, guided],
+    () => workspace(board, input, requests, layout, aliases, registered, Math.max(now, Date.now()), guided, shared ? initiatives : undefined),
+    [board, input, requests, layout, aliases, registered, now, guided, shared, initiatives],
   );
   const {
     projects,
@@ -1092,6 +1104,15 @@ export function Workspace({
                   ))}
                 </>,
                 "attentionList",
+              )}
+              {initiatives && (
+                <button type="button" className="wb-btn operationsEntry" onClick={() => popup(INITIATIVES)}>
+                  <I name="folder" />
+                  {INITIATIVES}
+                  <span className="count" data-waiting={waitingProposals > 0} title="Pending organization proposals">
+                    {waitingProposals}
+                  </span>
+                </button>
               )}
               {hasOperations(operations) && (
                 <button
@@ -2114,6 +2135,20 @@ export function Workspace({
   }
   function modalBody() {
     if (!modal) return null;
+    if (modal === INITIATIVES)
+      return initiatives && state.snapshot ? (
+        <InitiativePanel
+          view={initiatives}
+          streams={state.snapshot.workstreams}
+          say={notify}
+          refresh={async () => {
+            await org.refresh();
+            changes.dispatchEvent(new Event("change"));
+          }}
+        />
+      ) : (
+        <p>Refresh to see current proposals.</p>
+      );
     if (modal === IMPORT)
       return (
         <ImportGrouping org={org} state={state} nameOf={importedName} projectOf={(id) => (record(id)?.id === id ? record(id).name : id || "No project")} />
