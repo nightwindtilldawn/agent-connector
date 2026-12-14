@@ -35,6 +35,7 @@ function setup() {
   const core = new InitiativeDiscovery(grants, registry);
   let allowed = true,
     available = true,
+    lost = false,
     conflict = false,
     generation = "running";
   const service = () =>
@@ -43,7 +44,7 @@ function setup() {
       registry,
       current: () => allowed,
       generation: () => generation,
-      standing: () => (conflict ? "blocked" : "available"),
+      standing: () => (lost ? "lost" : conflict ? "blocked" : "available"),
     });
   const intake = service();
   const caller = (sessionId: string, relay = "relay-" + sessionId) => {
@@ -93,6 +94,9 @@ function setup() {
     publish,
     submit,
     grants,
+    loss: (v: boolean) => {
+      lost = v;
+    },
     conflict: (v: boolean) => {
       conflict = v;
     },
@@ -236,6 +240,37 @@ test("different labels can await owner review together, resolving one closes the
   assert.equal(intake.pending((await submit(a, await a.discover(" OTHER "), "third")).receipt), undefined);
   await intake.decide(intake.preview(r.receipt, rev()).token, "approve");
   assert.equal(intake.pending(other.receipt), undefined);
+});
+test("a confirmed loss cannot be revalidated before maintenance even if evidence returns", async () => {
+  const { intake, receipt, loss, rev, db, availability } = await joined();
+  availability(false);
+  await intake.observe();
+  availability(true);
+  const token = intake.previewChange(receipt, rev(), "revalidate").token;
+  const at = rev();
+  loss(true);
+  await intake.observe();
+  loss(false);
+  assert.equal(rev(), at);
+  assert.throws(() => intake.previewChange(receipt, rev(), "revalidate"));
+  await assert.rejects(intake.change(token));
+  assert.deepEqual((await intake.observe()).associations, []);
+  await intake.maintain();
+  assert.equal(db.prepare("SELECT ended FROM initiative_associations").get()?.ended, "lost");
+  assert.equal(db.prepare("SELECT suppressed FROM initiative_suppression").get()?.suppressed, 1);
+});
+test("100 independent exact matches remain distinct through mode downgrade and off", async () => {
+  const { mode, caller, publish, create, submit, intake, db } = setup();
+  mode("auto-join");
+  const id = create("Database");
+  const callers = Array.from({ length: 100 }, (_, i) => caller("test" + i));
+  publish(id, "Database", ...callers);
+  for (const c of callers) await submit(c, await c.discover(), "k", "join");
+  mode("suggest");
+  assert.equal((await intake.observe()).associations.length, 100);
+  mode("off");
+  assert.equal((await intake.observe()).associations.length, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM initiative_suppression WHERE suppressed=1").get()?.n, 100);
 });
 async function joined() {
   const fx = setup();

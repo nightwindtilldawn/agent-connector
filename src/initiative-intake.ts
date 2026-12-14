@@ -16,7 +16,7 @@ type Association = Pick<Pending, "receipt" | "incarnation" | "provider" | "integ
   origin: "owner" | "join";
 };
 interface Checks {
-  grants: Pick<Grants, "active" | "expiresAt">;
+  grants: Pick<Grants, "active">;
   registry: Pick<Integrations, "get">;
   // Final synchronous guards. Never resolve a provider or wait inside the write.
   current: (grant: Grant, a: DiscoveryAdmission) => boolean;
@@ -103,16 +103,22 @@ export class InitiativeIntake {
   }
   private free(a: DiscoveryAdmission, proposal?: string, deciding = false) {
     const key = a.session;
+    if (!deciding) {
+      const pending =
+        proposal === undefined
+          ? this.db.prepare("SELECT 1 FROM initiative_proposals WHERE session=? AND state='pending'").get(key)
+          : this.db.prepare("SELECT 1 FROM initiative_proposals WHERE session=? AND state='pending' AND normalized=?").get(key, proposal);
+      if (pending) return false;
+    }
     return (
       this.ledger.writer.initiativeAvailable(key) &&
       this.checks.standing(key, a.incarnation) === "available" &&
       !this.db
         .prepare(`SELECT 1 FROM initiative_suppression WHERE session=? AND incarnation=? AND suppressed=1
  UNION ALL SELECT 1 FROM initiative_associations WHERE session=? AND ended IS NULL
- UNION ALL SELECT 1 FROM initiative_proposals WHERE session=? AND state='pending' AND (? IS NULL OR normalized=?) AND ?=0
  UNION ALL SELECT 1 FROM work_claims WHERE session=? AND state='active'
  UNION ALL SELECT 1 FROM work_reviews WHERE session=? AND state='active'`)
-        .get(key, a.incarnation, key, key, proposal ?? null, proposal ?? null, Number(deciding), key, key)
+        .get(key, a.incarnation, key, key, key)
     );
   }
   private associate(a: DiscoveryAdmission, receipt: string, stream: string, revision: number, origin: "owner" | "join") {
@@ -167,19 +173,7 @@ export class InitiativeIntake {
           pending = receipt;
           this.db
             .prepare("INSERT INTO initiative_proposals VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)")
-            .run(
-              receipt,
-              a.incarnation,
-              a.session,
-              a.integration,
-              a.provider,
-              a.policy,
-              entry.label,
-              entry.key,
-              stream,
-              Math.min(at + 86400000, this.checks.grants.expiresAt(g)),
-              revision,
-            );
+            .run(receipt, a.incarnation, a.session, a.integration, a.provider, a.policy, entry.label, entry.key, stream, at + 86400000, revision);
         } else if (outcome === "joined" && stream) {
           pending = receipt;
           this.associate(a, receipt, stream, revision, "join");
@@ -388,8 +382,11 @@ export class InitiativeIntake {
         this.checks.standing(row.session, row.incarnation) === "lost" ||
         (a && a.incarnation !== row.incarnation)
       ) {
+        // A confirmed termination irreversibly severs the original grant.
+        // A read never writes. Maintenance records the loss and suppression.
+        this.callers.delete(row.receipt);
+        this.gaps.delete(row.receipt);
         if (maintenance) this.retire(row, "lost");
-        this.gaps.add(row.receipt);
         continue;
       }
       if (!a?.eligible || !this.checks.current(caller.grant, a) || a.standing !== caller.anchor || !this.ledger.policy(a)) this.gaps.add(row.receipt);
