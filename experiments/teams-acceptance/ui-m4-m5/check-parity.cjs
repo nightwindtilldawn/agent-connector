@@ -6,6 +6,14 @@
 // Every "browser" is a new in-memory Electron session. No real profile, data folder or agent is read, and no agent is
 // started. Requests to /api/v1/operations are answered inside the page and never reach the engine. So are the answers of
 // an older engine, a refusal the engine has no reason to give, and a board kept still while another window decides.
+//
+// The preview's sessions are files, not running agents. The engine gives such a session no role, offer or claim, and
+// that is what this checks of it. What the page shows when one succeeds is checked in the browser named "synthetic": its
+// answers are made up in the page, its PASS lines start with that name, and they say nothing of the engine. Roles,
+// claims and reservations that are removed, revoked or withdrawn are the seeded ones, in the engine. The reservation is
+// made anew by offer.mjs, through the engine's own modules, because housekeeping ends one within a minute: that wait
+// makes the run up to a minute longer.
+const { execFileSync } = require("node:child_process");
 const { app, BrowserWindow, nativeTheme } = require("electron");
 const { mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
 const { basename, join, resolve } = require("node:path");
@@ -20,7 +28,7 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const W = "/api/v1/working-state/";
 const STREAMS = "/api/v1/workbench/workstreams";
 const GUIDED = "C:\\synthetic\\guided-only";
-// Listed by the preview's own generated Codex records (preview.mjs --workspace).
+// Listed by the preview's own generated Codex records (preview.mjs --workspace). Neither is open in Codex.
 const HANDOFF = "codex:019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d74";
 const AUTHOR = "codex:019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d76";
 const check = (ok, label) => {
@@ -33,7 +41,43 @@ const fixture = (start) => `
   const real = window.fetch;
   const fake = (window.__fake = { posts: [], ...${JSON.stringify(start)} });
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  // fake.made, in the "synthetic" browser only: successes the engine would give a running session. Nothing is sent to it.
+  const opened = Date.now();
+  const later = opened + 24 * 60 * 60_000;
+  const make = (body) => {
+    if (body.action === "designate") {
+      fake.made.role = body;
+      return { state: "live", designation: "synthetic-role", replaced: [] };
+    }
+    if (body.action === "offer") {
+      fake.made.offer = body;
+      return { state: "pending", offer: "synthetic-offer" };
+    }
+    if (body.action === "approve" && body.request === "synthetic-request") {
+      fake.made.claimed = true;
+      return { state: "approved", claim: "synthetic-claim" };
+    }
+    return null;
+  };
+  const withMade = (board) => {
+    const { role, offer, requested, claimed } = fake.made;
+    const tasks = board.tasks.map((t) => {
+      if (t.id !== offer?.task) return t;
+      const held = { task: t.id, trust: "routing", offer: "synthetic-offer" };
+      if (claimed)
+        return { ...t, column: "in_progress", claim: { ...held, id: "synthetic-claim", holder: offer.session, basis: "owner-approved", state: "active", progress: "in_progress", blocker: null, blockedOn: null, acquiredAt: opened, lapsesAt: later } };
+      return {
+        ...t,
+        offers: [{ id: "synthetic-offer", task: t.id, revision: offer.revision, to: offer.session, from: "owner", state: "pending", reason: null, createdAt: opened, heldUntil: null, pendingAt: opened, expiresAt: later, endedAt: null, claim: null }],
+        reservedFor: offer.session,
+        requests: requested ? [{ ...held, id: "synthetic-request", session: offer.session, revision: offer.revision, createdAt: opened, expiresAt: later }] : [],
+      };
+    });
+    const given = role && { id: "synthetic-role", project: role.project, session: role.session, role: role.role, label: board.roles.find((r) => r.id === role.role).label, actions: [{ action: "review", requires: "routing", usable: null }], state: "live", reason: null, createdAt: opened, endedAt: null, lastSeenAt: null, lastTrust: null };
+    return { ...board, tasks, designations: [...board.designations, ...(given ? [given] : [])] };
+  };
   const shape = (board) => {
+    if (fake.made) return withMade(board);
     if (fake.board === "older") return { schema: board.schema, at: board.at, tasks: [], counts: board.counts, projects: board.projects.map(({ project, mode }) => ({ project, mode })) };
     if (fake.board === "settings") return { ...board, tasks: [], designations: [] };
     if (fake.board === "nothing") return { ...board, tasks: [], designations: [], projects: [] };
@@ -45,8 +89,13 @@ const fixture = (start) => `
     const post = args[1]?.method === "POST";
     if (url.startsWith("/api/v1/operations")) return post ? json({ error: "Not part of this check." }, 403) : json({ canApprove: false, open: [], closed: [] });
     if (post && url.startsWith("${W}")) {
-      fake.posts.push({ url, body: JSON.parse(args[1].body) });
+      const body = JSON.parse(args[1].body);
+      fake.posts.push({ url, body });
       if (fake.refuse) return json({ error: fake.refuse }, 409);
+      if (fake.made) {
+        const result = make(body);
+        return result ? json({ ok: true, result }) : json({ error: "Not part of this check." }, 403);
+      }
     }
     if (!post && url.startsWith("${W}guidelines")) {
       if (fake.guidelines === "older") return json({}, 404);
@@ -94,8 +143,8 @@ app
     const settingsOf = async (project) => (await read()).projects.find((p) => p.project === project);
     const liveRoles = async (project) => (await read()).designations.filter((d) => d.project === project && d.state === "live");
     /** Waits for the engine's own record to say so. */
-    const until = async (fn, label) => {
-      for (let i = 0; i < 100; i++) {
+    const until = async (fn, label, tries = 100) => {
+      for (let i = 0; i < tries; i++) {
         if (await fn()) return console.log("PASS engine:", label);
         await pause(100);
       }
@@ -117,6 +166,18 @@ app
       const task = { id, title: "Synthetic tick " + ++ticks, objective, acceptance, assignee, dependencies, status, blocker, evidence, project };
       await owner(W + "tasks", { action: "update", task, expectedRevision: revision });
     };
+    /** Reserves sf-cart-cap and ds-glossary again, the second with a claim request, for sessions that aren't running. */
+    const reserve = () => {
+      const empty = join(root, "empty");
+      const homes = Object.fromEntries(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "DSH_HOME", "ANTIGRAVITY_HOME", "GROK_BOT_DIR"].map((k) => [k, empty]));
+      const out = execFileSync("node", [join(__dirname, "offer.mjs"), join(root, "seed.json"), "--workspace"], {
+        ...{ cwd: repo, encoding: "utf8", windowsHide: true },
+        env: { ...process.env, ...homes, AGENT_CONNECTOR_DATA: data },
+      });
+      const { cart, glossary, request } = JSON.parse(out);
+      check(cart === "pending" && glossary === "pending" && request === "pending-approval", "the fixture made two reservations, one with a claim request");
+    };
+    const reservations = async () => (await Promise.all(["sf-cart-cap", "ds-glossary"].map(find))).flatMap((t) => [...t.offers, ...t.requests]).length;
 
     let problems = 0;
     async function browser(name, start = {}, ready = () => !!document.querySelector(".workspaceRoot .wb")) {
@@ -197,6 +258,30 @@ app
       const el = [...document.querySelectorAll(".inspection .board-project")].find((x) => x.firstChild.textContent.trim() === label)?.querySelector("select");
       return what === "missing" ? !el : what === "focused" ? document.activeElement === el : el[what];
     };
+    /** The page's last change named this session, and its answer is shown where the owner made it. */
+    const answered = (text, session) =>
+      window.__fake.posts.at(-1)?.body.session === session && !!(document.querySelector("dialog[open]") ?? document.querySelector(".workspaceRoot"))?.innerText.includes(text);
+    const isOffered = (selector, session) => !!document.querySelector(selector + ' option[value="' + session + '"]');
+    const roleRow = (name) => [...document.querySelectorAll(".inspection .board-roles > ul > li")].some((li) => li.innerText.includes(name));
+    const roleForm = (n) => ".inspection .board-role-form label:nth-of-type(" + n + ") ";
+    const offerForm = "dialog[open] .board-role-form ";
+    /** Whether a button of the open dialog is disabled; undefined when it isn't there. */
+    const button = (text) => [...document.querySelectorAll("dialog[open] button")].find((b) => b.innerText === text)?.disabled;
+    /** How a page opens a task and decides on it. */
+    const tasksOf = ({ wait, click, choose }) => ({
+      openTask: async (id, title) => {
+        await choose(".search input", id);
+        await wait((x) => [...document.querySelectorAll(".navScroll .wb-btn")].some((e) => e.innerText.includes(x)), id + " is found", title);
+        await click(".navScroll .wb-btn", title);
+        await wait((x) => !!document.querySelector(".inspection .idLine")?.innerText.includes(x), id + " is open", id + " · Rev");
+      },
+      decisions: async () => {
+        await click(".inspection button", "Board decisions");
+        await wait(() => !!document.querySelector("dialog[open] .board-card"), "its board decisions are open");
+      },
+      press: (text) => click("dialog[open] button", text),
+      close: () => click('dialog[open] [aria-label="Close"]'),
+    });
     const advice = () => document.querySelector(".inspection .board-guidelines textarea")?.value ?? null;
 
     nativeTheme.themeSource = "light";
@@ -214,18 +299,7 @@ app
       );
       await pause(170);
     };
-    const openTask = async (id, title) => {
-      await choose(".search input", id);
-      await wait((x) => [...document.querySelectorAll(".navScroll .wb-btn")].some((e) => e.innerText.includes(x)), id + " is found", title);
-      await click(".navScroll .wb-btn", title);
-      await wait((x) => !!document.querySelector(".inspection .idLine")?.innerText.includes(x), id + " is open", id + " · Rev");
-    };
-    const decisions = async () => {
-      await click(".inspection button", "Board decisions");
-      await wait(() => !!document.querySelector("dialog[open] .board-card"), "its board decisions are open");
-    };
-    const press = (text) => click("dialog[open] button", text);
-    const close = () => click('dialog[open] [aria-label="Close"]');
+    const { openTask, decisions, press, close } = tasksOf(a);
 
     // ---- write mode: nothing is changed by choosing, and what it ends is said first ----
     const counts = await read();
@@ -255,6 +329,24 @@ app
     // ---- offers and reviews ----
     const led = counts.tasks.filter((t) => t.project === S).flatMap((t) => t.offers.filter((o) => o.from !== "owner")).length;
     check(led === 2 && (await c(detailsSay, "ends the 2 open offers such a session made")), "what returning offers to the owner ends is said beside the setting");
+
+    // ---- done after a required review: before anything else in that project is changed, removed or revoked ----
+    const reviewed = (await find("ds-troubleshooting")).proposal;
+    check(
+      (await settingsOf(D)).acceptance === "owner-after-review" && reviewed.confirmationNeeds === null && reviewed.reviews.some((r) => r.counts && r.state === "approved"),
+      "the docs project requires an approving review, and one proposal has one that counts",
+    );
+    await openTask("ds-troubleshooting", "Add a troubleshooting page");
+    await decisions();
+    check((await c(button, "Confirm done")) === false && (await c(says, "Reviews of this proposal")) && (await c(says, "Counts now")), "Confirm is offered, with the review that counts");
+    await press("Confirm done");
+    await until(
+      async () => (({ status, claim, endedClaims }) => status === "done" && claim === null && endedClaims[0].state === "completed")(await find("ds-troubleshooting")),
+      "a proposal with the required review is confirmed, and its claim completes",
+    );
+    await wait(closed, "and the dialog closes");
+    await wait(detailsSay, "the confirmed report and its reviews stay", "Confirmed completion");
+
     await project("docs-site");
     await wait(detailsSay, "another project's settings", "Guidelines for agents in");
     await set("reviews count from", "routing");
@@ -272,29 +364,31 @@ app
     check((await c(picker, "offers by", "disabled")) && (await c(picker, "done needs", "disabled")) && !(await c(picker, "Agent claims", "disabled")), "its other settings are disabled");
     check(!(await c(() => !!document.querySelector(".inspection .board-role-form"))), "and no role can be given there");
 
-    // ---- roles ----
-    const roleForm = (n) => ".inspection .board-role-form label:nth-of-type(" + n + ") ";
+    // ---- roles: none for a session that isn't running, and a seeded one removed ----
     await project("storefront");
     await click(".inspection .board-roles > summary");
     await choose(roleForm(3) + "select", "leader");
     await wait(detailsSay, "giving an exclusive role names the one it ends", "This ends: Leader, held by");
     await project("docs-site");
     await click(".inspection .board-roles > summary");
-    await wait((key) => !!document.querySelector('.inspection .board-role-form optgroup option[value="' + key + '"]'), "the picker lists the project's sessions", HANDOFF);
+    await wait(isOffered, "the picker names a session the Workbench lists", ...[roleForm(1), HANDOFF]);
+    const held = JSON.stringify((await liveRoles(D)).map((d) => d.id));
     await choose(roleForm(2) + "input", "codex:nobody");
     await choose(roleForm(3) + "select", "reviewer");
     await click(".inspection .board-role-form button", "Give role");
-    await wait(pageSays, "a session that isn't listed is refused", "That session isn't listed by its agent now");
-    const before = (await liveRoles(D)).length;
+    await wait(answered, "a session nobody knows is refused a role", ...["That session isn't listed by its agent now", "codex:nobody"]);
     await choose(roleForm(1) + "select", HANDOFF);
-    await capture("parity-roles");
     await click(".inspection .board-role-form button", "Give role");
-    await until(async () => (await liveRoles(D)).some((d) => d.session === HANDOFF), "a role is given");
-    const roleRow = (name) => [...document.querySelectorAll(".inspection .board-roles > ul > li")].some((li) => li.innerText.includes(name));
-    await wait(roleRow, "and listed", "Synthetic handoff");
-    await c(() => [...document.querySelectorAll(".inspection .board-roles > ul > li")].find((li) => li.innerText.includes("Synthetic handoff")).querySelector("button").click());
-    await until(async () => (await liveRoles(D)).length === before && !(await liveRoles(D)).some((d) => d.session === HANDOFF), "and removed");
-    await wait(detailsSay, "it stays readable", "Earlier roles (");
+    await wait(answered, "so is a listed session that isn't open in Codex", ...["That session isn't listed by its agent now", HANDOFF]);
+    check(JSON.stringify((await liveRoles(D)).map((d) => d.id)) === held, "and no role was given or ended");
+    await capture("parity-roles");
+    const authors = (await liveRoles(D)).find((d) => d.session === AUTHOR);
+    check(!!authors && (await c(roleRow, "Synthetic author")), "a seeded role is listed with its session");
+    await c(() => [...document.querySelectorAll(".inspection .board-roles > ul > li")].find((li) => li.innerText.includes("Synthetic author")).querySelector("button").click());
+    await until(async () => (await read()).designations.some((d) => d.id === authors.id && d.state === "ended" && d.reason === "removed"), "it is removed");
+    check((await liveRoles(D)).length === JSON.parse(held).length - 1, "and no other is");
+    await wait((name) => ![...document.querySelectorAll(".inspection .board-roles > ul > li")].some((li) => li.innerText.includes(name)), "it leaves the list", "Synthetic author");
+    await wait(detailsSay, "and stays readable", "Earlier roles (1)");
 
     // ---- guidelines: a draft outlasts other views, and is never saved over a newer version ----
     await click(".inspection .board-guidelines > summary");
@@ -314,6 +408,10 @@ app
     await click(".inspection .board-guidelines button", "Save");
     await until(async () => (await guidelinesOf(D))?.text === "First words.", "version 1 is saved");
     await wait(() => document.querySelector(".inspection")?.innerText.includes("Guidelines · v1") === true, "and shown");
+    await wait(
+      () => ((e) => !e.querySelector("textarea").readOnly && !e.innerText.includes("unsaved changes") && e.innerText.includes("Version 1, saved"))(document.querySelector(".inspection .board-guidelines")),
+      "the editor holds nothing unsaved",
+    );
     await choose(".inspection .board-guidelines textarea", "My second thoughts.");
     await owner(W + "guidelines", { project: D, text: "Saved in another window.", expectedVersion: 1 });
     await wait(detailsSay, "a version saved elsewhere is said", "These guidelines were saved again since you started editing");
@@ -348,33 +446,69 @@ app
     await decisions();
     await press("Let this offer through");
     await wait(says, "an offer whose maker isn't running is refused where it was decided", "maker ineligible");
+    const shipping = await find("sf-shipping");
+    check(!shipping.offers.length && shipping.reservedFor === null && shipping.endedOffers[0].state === "ended", "the offer ends and reserves nothing");
     await close();
     await openTask("w6-offer", "Ready to be offered");
     await decisions();
     await click("dialog[open] summary", "Offer this task to a session");
-    await choose("dialog[open] .board-role-form input", "claude:00000000-0000-4000-8000-000000000099");
-    await click("dialog[open] .board-role-form button", "Offer");
-    await wait(says, "an offer to a session that isn't running is refused", "isn't listed by its agent now");
-    check((await find("w6-offer")).offers.length === 0, "and reserves nothing");
-    await choose("dialog[open] .board-role-form select", AUTHOR);
+    const stranger = "claude:00000000-0000-4000-8000-000000000099";
+    await choose(offerForm + "input", stranger);
+    await click(offerForm + "button", "Offer");
+    await wait(answered, "an offer to a session nobody knows is refused", ...["isn't listed by its agent now", stranger]);
+    check(await c(isOffered, ...[offerForm, AUTHOR]), "the form names the sessions the Workbench lists");
+    await choose(offerForm + "select", AUTHOR);
+    await click(offerForm + "button", "Offer");
+    await wait(answered, "so is one to a listed session that isn't open in Codex", ...["isn't listed by its agent now", AUTHOR]);
+    const unoffered = await find("w6-offer");
+    check(!unoffered.offers.length && !unoffered.endedOffers.length && unoffered.reservedFor === null, "and nothing was offered or reserved");
     await capture("parity-offer");
-    await click("dialog[open] .board-role-form button", "Offer");
-    await until(async () => (await find("w6-offer")).reservedFor === AUTHOR, "a Ready task is offered from the Workbench");
-    await wait(detailsSay, "the reservation is shown", "Pending reservation");
+    await close();
+
+    // ---- reservations: the engine ends one whose session isn't running, and the owner withdraws one ----
+    // Seen to end, the next housekeeping pass is a minute away: what is made then is there for the steps that follow.
+    if (!(await reservations())) reserve();
+    await until(async () => !(await reservations()), "housekeeping ends the reservations of sessions that aren't running, and the claim request bound to one", 900);
+    check(
+      (await Promise.all(["sf-cart-cap", "ds-glossary"].map(find))).every((t) => t.endedOffers[0].reason === "ineligible" && !t.claim),
+      "as ineligible, with no claim",
+    );
+    reserve();
+    await poke();
+    await openTask("sf-cart-cap", "Cap the quantity of one item in a cart");
+    await wait(detailsSay, "a reservation is shown", "Pending reservation");
     await decisions();
     await press("Withdraw offer");
-    await until(async () => (({ reservedFor, endedOffers }) => reservedFor === null && endedOffers[0].state === "withdrawn")(await find("w6-offer")), "and withdrawn");
+    await until(
+      async () => (({ offers, reservedFor, endedOffers }) => !offers.length && reservedFor === null && endedOffers[0].state === "withdrawn")(await find("sf-cart-cap")),
+      "the owner withdraws it, and the task is free",
+    );
+    await wait(closed, "and the dialog closes");
 
-    // ---- a claim request, a claim and its record ----
+    // ---- a claim request of a session that isn't running, a seeded claim revoked, and its record ----
     await openTask("ds-glossary", "Add a glossary");
+    await wait(detailsSay, "the request names its session", "Claim requested by Synthetic handoff");
     await decisions();
     await press("Approve this claim");
-    await until(async () => (({ claim }) => claim?.holder === HANDOFF && claim.basis === "owner-approved")(await find("ds-glossary")), "a claim request is approved");
-    await wait(() => document.querySelector(".inspection .owner")?.innerText.includes("Claim holder") === true, "its holder is shown");
+    await wait(says, "approving it is refused where it was decided", "Not applied (stale) · session ineligible");
+    const glossary = await find("ds-glossary");
+    check(
+      !glossary.claim && !glossary.endedClaims.length && !glossary.requests.length && ![...glossary.offers, ...glossary.endedOffers].some((o) => o.state === "accepted" || o.claim),
+      "the request closes, with no claim made and no offer accepted",
+    );
+    await capture("parity-claim-refused");
+    await close();
+    await openTask("ds-sitemap", "Regenerate the sitemap");
+    await wait(() => document.querySelector(".inspection .owner")?.innerText.includes("Claim holder") === true, "a claim's holder is shown");
     await decisions();
     await press("Revoke claim");
-    await until(async () => (({ claim, endedClaims }) => claim === null && endedClaims[0].state === "revoked")(await find("ds-glossary")), "a claim is revoked");
-    await wait(closed, "and the dialog closes");
+    await until(
+      async () => (({ claim, endedClaims }) => claim === null && endedClaims[0].holder === AUTHOR && endedClaims[0].state === "revoked")(await find("ds-sitemap")),
+      "a seeded claim is revoked",
+    );
+    check((await find("ds-redirects")).claim?.holder === AUTHOR, "and its session's other claim goes on");
+    await wait(closed, "the dialog closes");
+    await wait(() => !document.querySelector(".inspection .owner"), "the task has no holder");
     await decisions();
     check(await c(says, "Earlier claims (1)"), "the ended claim stays readable");
     await close();
@@ -387,7 +521,6 @@ app
     // ---- proposals: what confirming needs, a decision that came too late, declining ----
     await openTask("ds-links", "Fix broken links in the install guide");
     await decisions();
-    const button = (text) => [...document.querySelectorAll("dialog[open] button")].find((b) => b.innerText === text)?.disabled;
     check((await c(button, "Confirm done")) === true && (await c(says, "Confirming needs an approving review")), "Confirm is disabled, with the missing requirement");
     await fake({ hold: true });
     await owner(W + "proposals", { action: "decline", proposal: (await find("ds-links")).proposal.id });
@@ -403,6 +536,42 @@ app
     await decisions();
     await press("Decline");
     await until(async () => (({ proposal, claim }) => proposal === null && !!claim)(await find("ds-faq")), "a proposal is declined, and its claim goes on");
+
+    // ---- made up in the page: what it shows when a role, an offer and a claim approval succeed ----
+    const b = await browser("synthetic", { made: {} });
+    const synthetic = tasksOf(b);
+    await b.project("docs-site");
+    await b.click(".inspection .board-roles > summary");
+    await b.wait(isOffered, "the picker names the session", ...[roleForm(1), HANDOFF]);
+    await b.choose(roleForm(1) + "select", HANDOFF);
+    await b.choose(roleForm(3) + "select", "reviewer");
+    await b.click(".inspection .board-role-form button", "Give role");
+    await b.wait(roleRow, "a role given is listed", "Synthetic handoff");
+    await b.wait(detailsSay, "with what isn't known of it yet", "Not seen since it was designated");
+    await b.capture("parity-synthetic-role");
+    await synthetic.openTask("w6-offer", "Ready to be offered");
+    await synthetic.decisions();
+    await b.click("dialog[open] summary", "Offer this task to a session");
+    await b.choose(offerForm + "select", HANDOFF);
+    await b.click(offerForm + "button", "Offer");
+    await b.wait(closed, "an offer made closes the dialog");
+    await b.wait(detailsSay, "and the reservation is shown", "Pending reservation");
+    await b.c(() => void (window.__fake.made.requested = true));
+    await poke();
+    await b.wait(detailsSay, "a claim request for it is shown", "Claim requested by Synthetic handoff");
+    await synthetic.decisions();
+    await synthetic.press("Approve this claim");
+    await b.wait(closed, "an approval closes the dialog");
+    await b.wait(() => document.querySelector(".inspection .owner")?.innerText.includes("Claim holder") === true, "and the claim's holder is shown");
+    await b.capture("parity-synthetic-claim");
+    const sent = await b.c(() => window.__fake.posts.map((p) => p.body.action).join());
+    check(sent === "designate,offer,approve", "the synthetic page asked for those three alone");
+    const untouched = await find("w6-offer");
+    check(
+      !untouched.claim && !untouched.offers.length && !untouched.endedOffers.length && !(await liveRoles(D)).some((d) => d.session === HANDOFF),
+      "and the engine has none of it",
+    );
+    b.win.destroy();
 
     // ---- a decision on archived work ----
     const stream = async (body) => owner(STREAMS, { ...body, expectedRevision: (await owner(STREAMS)).revision });

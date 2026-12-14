@@ -77,7 +77,8 @@ One step is a separate command, run while the preview is up, with the checkout a
 
     node <this folder>/offer.mjs <generated folder>/seed.json     # two new pending offers and a request bound to one
 
-The engine ends those offers at its next housekeeping pass, so reload the page and act within a minute.
+The engine ends those offers at its next housekeeping pass, so reload the page and act within a minute. In a preview
+started with `--workspace`, add `--workspace` here too: the second offer then goes to a session the Workbench lists.
 
 Creating a file named `stop` beside the scripts ends the preview and stops the engine it started, nothing else. The generated folder under the temporary directory and the `stop` file are left behind.
 
@@ -179,39 +180,61 @@ try {
 ```
 
 It uses the real controls against the preview's engine and compares the engine's record after each step. Choosing Off, Ask
-or Allow must send nothing until the effects were shown and the change is confirmed. These parts are made up inside
-the page: an older engine's answers, a refusal of a mode change, guidelines that can't be read, a project that only has
-guidelines, and a board kept still while another window declines a proposal. It writes light, dark and narrow screenshots
-(`parity-*.png`). Project controls, roles, guidelines, offers and decisions are covered in this one run.
+or Allow must send nothing until the effects were shown and the change is confirmed. It writes light, dark and narrow
+screenshots (`parity-*.png`). Project controls, roles, guidelines, offers and decisions are covered in this one run.
+
+The preview's sessions are records, not running agents. The Workbench lists three of them, and none is open in Codex, so
+the engine gives them no role, offer or claim. The check keeps these kinds of evidence apart:
+
+- **Refused by the engine.** A role, an offer and the approval of a claim request, each for a listed session that isn't
+  running. The page shows the reason where the owner decided, and the engine's record has no role, reservation or claim.
+- **Done by the engine, on seeded work.** A role is removed, a reservation withdrawn, a claim revoked, proposals are
+  confirmed and declined. One confirmation is in the project that requires an approving review, made before any of that
+  project's settings, roles or claims change. These show the owner's decision, not how an agent came to hold the work.
+- **Made up in the page.** What the Workbench shows when a role, an offer or a claim approval succeeds. One browser, named
+  `synthetic`, answers those three itself, and its result lines start with that name. The check then confirms that the
+  engine recorded none of it. Also made up: an older engine's answers, a refusal of a mode change, guidelines that can't
+  be read, a project that only has guidelines, and a board kept still while another window declines a proposal.
+
+The engine's housekeeping ends a reservation for a session that isn't running, within a minute. The check waits to see
+that, then has `offer.mjs --workspace` make two new reservations, one with a claim request, through the engine's own
+modules. So a run can take a minute longer than its steps. `node` has to be on the path.
 
 ### Parity before the planning board is retired
 
 Functional and visual checklist for "Parity and retirement" in [the plan](../../../docs/workbench-workstreams-and-board-transition.md#parity-and-retirement).
-The columns name what would show each item, not a result. **`check-parity.cjs` and the unit tests added with it have not
-been run as this is written**, and the older checks have to be run again at the revision that is reviewed. An item counts
-as shown only after its check passed there. Retiring the board's navigation stays a separate decision and release.
+The columns name what would show each item, not a result. At `22dad82` the unit tests and the build passed. The first run
+of `check-parity.cjs` there stopped after 26 checks, twice, because it expected the engine to give a role to a session
+that isn't running. The engine was right, and the check was corrected as described above. **The corrected
+`check-parity.cjs` has not been run as this is written**, and the older checks have to be run again at the revision that
+is reviewed. An item counts as shown only after its check passed there. Retiring the board's navigation stays a separate
+decision and release.
 
 Checks: **W** `check-workspace.cjs`, **I** `check-import.cjs`, **S** `check-workstreams.cjs`, **O** `check-owner-controls.cjs`,
-**P** `check-parity.cjs` (new), **U** unit tests.
+**P** `check-parity.cjs` (new) against the engine, **P\*** the same check with answers made up in the page, **U** unit tests.
 
 | Area | In the Workbench | Check |
 |---|---|---|
 | Tasks | Whole-file import, New, Edit, Cancel and Reopen, validation, a stale revision, a lost answer | O, U |
 | Tasks | Every status with Cancelled, dependencies, blockers, evidence, a task of no project | O, W |
 | Tasks | Empty plan, empty workstream, no task at all | O, S |
-| Decisions | Claim request approved, claim revoked (new) | P |
+| Decisions | Claim request whose approval is refused because its session isn't running, a seeded claim revoked (new) | P |
+| Decisions | Claim request approved, and its holder shown (new) | P\* only |
 | Decisions | Held first contact: declined, and let through but refused because its maker isn't running (new) | P |
-| Decisions | A Ready task offered, refused for a session that isn't listed, withdrawn (new: there was no way to it) | P, U |
-| Decisions | Proposal confirmed, declined, Confirm disabled with the missing requirement, a decision made too late (new) | P; the disabled state also W |
+| Decisions | A Ready task's offer refused for a session that isn't running, a reservation withdrawn (new: there was no way to it) | P, U |
+| Decisions | A Ready task offered, and its reservation shown (new) | P\* only; a seeded reservation P, W |
+| Decisions | Proposal confirmed, also where an approving review is required, and declined (new) | P |
+| Decisions | Confirm disabled with the missing requirement, a decision made too late (new) | P, with the page's board kept still for the late one; the disabled state also W |
 | Decisions | On archived work, from Task decisions (new) | P |
 | History | Earlier claims on every task, under Board decisions or Board record (new: not reachable on a finished task) | P |
 | History | Earlier offers, review history, verdicts on an earlier proposal, confirmed report after a later edit | W |
-| Project settings | Off, Ask and Allow with their effects before the change, kept, refused and made (new: was read-only) | P, U |
+| Project settings | Off, Ask and Allow with their effects before the change, kept and made (new: was read-only) | P, U; refused P\* |
 | Project settings | Who may offer, what done needs, who reviews, whose reviews count (new: was read-only) | P; the offers that end with it only U |
-| Project settings | Roles given, refused, removed, the exclusive role it would end, earlier roles | P |
-| Project settings | Guidelines: first version, stale text, text kept across views, can't be read (new: was read-only) | P, U |
-| Project settings | Older engine: without offers, reviews, roles, guidelines or task context | P, U |
-| Project settings | Projects known only by settings or by guidelines (new for guidelines) | P, U |
+| Project settings | Role refused for a session that isn't running, a seeded role removed, the exclusive role it would end, earlier roles | P |
+| Project settings | Role given, and listed | P\* only |
+| Project settings | Guidelines: first version, stale text, text kept across views (new: was read-only) | P, U; can't be read P\* |
+| Project settings | Older engine: without offers, reviews, roles, guidelines or task context | P\*, U |
+| Project settings | Projects known only by settings or by guidelines (new for guidelines) | P\*, U |
 | Owner attention | Operations waiting, approved, closed, refused, failing, missing, with no task or no board | O (fixtures only), U |
 | Navigation | Back, reload, the saved link, the board's own link and buttons | P, O |
 | Navigation | Nested sessions, several claims, review-only sessions, archived sessions | W, U |
@@ -226,9 +249,11 @@ Not verified by any of these:
   focus and press buttons by script, not with real keys.
 - Choosing Grok Build, DeepSeek, Antigravity or an unknown provider as a session for a role or an offer, and the provider
   fallback marks and limits strip beside these controls. They are unchanged.
-- **Let this offer through** succeeding, which needs a running session on both sides. The
-  [runtime acceptance](../README.md#offers-reservations-blockers-and-reviews-milestones-4-and-5) covers it through the owner's routes.
-- A proposal confirmed where done needs an approving review, from the Workbench. It is the same card and route.
+- A role given, an offer made, a claim request approved or **Let this offer through** succeeding in the engine from the
+  Workbench. Each needs a running session. The
+  [runtime acceptance](../README.md#offers-reservations-blockers-and-reviews-milestones-4-and-5) covers these through the
+  owner's routes, not from this page. P\* shows only what the page does with such an answer, and doesn't include a first
+  contact let through.
 - A real operation approval: the operations here are fixtures.
 
 Differences that are meant: the Workbench asks for a second step before a mode change, the board makes it at once. A
@@ -237,9 +262,10 @@ guidelines text not saved yet outlasts a visit to another view on both pages, an
 In `check-workspace.cjs` a new profile has no grouping of its own, so its saved display group goes to the preview's ledger.
 
 The workspace checks also cover first contact, a pending reservation with a bound request, and a failed
-eligibility recheck. The reservation names the synthetic parent in the docs project so the engine can verify
-it during housekeeping. Review checks compare a superseded proposal with a later one after a change to
-criterion 1. The inspector and board decisions use the engine’s current classification. Confirm is disabled
+eligibility recheck. The reservation names the synthetic parent in the docs project, which the Workbench lists. That
+session isn't open in Codex, so housekeeping ends the reservation within a minute of the engine's start: run
+`check-workspace.cjs` as soon as the preview says READY. Review checks compare a superseded proposal with a later one
+after a change to criterion 1. The inspector and board decisions use the engine’s current classification. Confirm is disabled
 when the engine reports a missing requirement. Decline stays available. The December 12 observations above
 describe the earlier build.
 
