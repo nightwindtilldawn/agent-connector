@@ -44,7 +44,7 @@ export interface Publication {
 interface Match {
   stream: string;
   name: string;
-  reason: "exact" | "similar";
+  reason: "exact";
 }
 
 interface Discovery {
@@ -58,6 +58,8 @@ interface Discovery {
 
 export function initiativeKey(value: unknown): string | null {
   if (typeof value !== "string" || value.length > WORKSTREAM_NAME_LIMIT || !value.isWellFormed() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return null;
+  // Compatibility normalization followed by case expansion also compares
+  // German sharp s with SS. Retain the exact approved spelling for display.
   const key = value.normalize("NFKC").trim().replace(/\s+/gu, " ").toUpperCase().toLowerCase().normalize("NFC");
   return key || null;
 }
@@ -72,8 +74,8 @@ const tokens = (key: string) => new Set(key.match(/[\p{L}\p{N}]+/gu));
 
 function match(scope: Scope, key: string, rows: readonly Publication[]) {
   const wanted = tokens(key);
-  const matches: Match[] = [];
-  const members = new Map<string, number>();
+  let exact: Match | undefined;
+  const seen = new Set<string>();
   let inconsistent = false;
   for (const row of rows) {
     if (
@@ -85,24 +87,19 @@ function match(scope: Scope, key: string, rows: readonly Publication[]) {
     )
       continue;
     const normalized = initiativeKey(row.approved);
-    members.set(row.stream, (members.get(row.stream) ?? 0) + 1);
-    if (!normalized || members.get(row.stream) !== 1) {
+    if (!normalized || seen.has(row.stream)) {
       inconsistent = true;
       continue;
     }
-    if (normalized === key) matches.push({ stream: row.stream, name: row.approved, reason: "exact" });
-    else if ([...tokens(normalized)].some((word) => wanted.has(word))) matches.push({ stream: row.stream, name: row.approved, reason: "similar" });
+    seen.add(row.stream);
+    if (normalized === key) {
+      if (exact) inconsistent = true;
+      exact = { stream: row.stream, name: row.approved, reason: "exact" };
+    } else if ([...tokens(normalized)].some((word) => wanted.has(word))) inconsistent = true;
   }
-  // Never break a tie by a private id, creation order or owner-defined order.
-  // Identical displayed names cannot identify a unique owner choice. Withhold
-  // every tied candidate, including ties across the five-candidate boundary.
-  const counts = new Map<string, number>();
-  for (const m of matches) counts.set(m.name, (counts.get(m.name) ?? 0) + 1);
-  const visible = matches.filter((m) => counts.get(m.name) === 1 && members.get(m.stream) === 1);
-  return {
-    ambiguous: inconsistent || visible.length !== matches.length,
-    items: visible.sort((a, b) => (a.reason !== b.reason ? (a.reason === "exact" ? -1 : 1) : a.name === b.name ? 0 : a.name < b.name ? -1 : 1)).slice(0, 5),
-  };
+  // Overlap is owner-only evidence. Ambiguity discloses no selectable
+  // target, even when one exact name is among the plausible names.
+  return { ambiguous: inconsistent, items: exact && !inconsistent ? [exact] : [] };
 }
 
 type Code = "REFUSED_" | "RETRY___" | "UNAVAIL_" | "MATCHED_" | "AMBIG___" | "NO_MATCH";
@@ -181,7 +178,7 @@ export class InitiativeDiscovery {
       const scope = this.scope(grant, await admit());
       if (!scope || !key || typeof label !== "string") return response("REFUSED_");
       const rows = catalog({ ...scope });
-      const result = rows ? match(scope, key, rows) : null;
+      const result = rows && rows.length <= 500 ? match(scope, key, rows) : null;
       const fresh = this.scope(grant, await admit());
       if (!fresh || !sameScope(scope, fresh)) return response("REFUSED_");
       if (!result) return response("UNAVAIL_");

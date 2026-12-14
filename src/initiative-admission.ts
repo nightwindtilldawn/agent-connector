@@ -1,5 +1,6 @@
 // A1 engine adapter. Use only with the authenticated server-side grant and
 // transport context. No HTTP request field can select the session or project.
+import { validIntegrationId } from "./agents/types.ts";
 import type { DiscoveryAdmission, Recipient } from "./initiative-discovery.ts";
 import type { AgentAccess } from "./messaging/access.ts";
 import type { Grant, Grants } from "./messaging/grants.ts";
@@ -15,6 +16,9 @@ interface Checks {
   access: Pick<AgentAccess, "check">;
   projects: Pick<Projects, "placeUncached" | "contactProject" | "registered" | "commonDirectory">;
   // Engine-only gates. The policy store must compare the full incarnation.
+  // Owner store bumps this durable root generation on registration changes,
+  // including a folder registration shadowing an automatically detected Git root.
+  generation: (root: string) => number | null;
   policy: (recipient: Recipient) => Policy | null;
   participation: (root: string) => DiscoveryAdmission["participation"];
   standing: (session: string) => { kind: "top" | "subordinate" | "unknown"; reviewerOnly: boolean; version: string } | null;
@@ -46,7 +50,7 @@ export async function admitDiscovery(checks: Checks, grant: Grant, context: Call
     if (
       !integration ||
       !identity ||
-      !provider ||
+      !validIntegrationId(provider) ||
       !integration.sessions ||
       context.integration !== grant.integration ||
       integration.id !== grant.integration ||
@@ -85,10 +89,12 @@ export async function admitDiscovery(checks: Checks, grant: Grant, context: Call
     const git = metadata && directoryId(metadata, false);
     const registeredAt = project.kind === "folder" ? projects.registered().find((r) => r.root === root)?.createdAt : null;
     if ((project.kind === "git" && !git) || (project.kind === "folder" && !Number.isSafeInteger(registeredAt))) return null;
-    const incarnation = JSON.stringify([root, project.kind, registeredAt, directory, metadata, git]);
+    const generation = checks.generation(root);
+    if (!generation || !Number.isSafeInteger(generation) || generation < 1) return null;
+    const incarnation = JSON.stringify([root, project.kind, generation, registeredAt, directory, metadata, git]);
     const recipient = { session, integration: grant.integration, provider, incarnation };
     const policy = checks.policy({ ...recipient });
-    if (policy?.schema !== "initiative/1" || !["suggest", "auto-join", "autonomous"].includes(policy.mode) || !live()) return null;
+    if (!policy || policy.schema !== "initiative/1" || !["suggest", "auto-join", "autonomous"].includes(policy.mode) || !live()) return null;
     return { ...policy, ...recipient, standing: standing.version, eligible: true, current, participation };
   } catch {
     return null;

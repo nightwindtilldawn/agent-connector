@@ -42,6 +42,7 @@ function fixture() {
   const checks: Parameters<typeof admitDiscovery>[0] = {
     registry,
     grants,
+    generation: () => 1,
     access: { check: () => ({ ok: true }) },
     projects: {
       contactProject: (folder) => (folder === root ? project : null),
@@ -84,6 +85,8 @@ test("engine admission requires current top-level standing, strict placement and
   for (const change of [
     { standing: () => ({ kind: "subordinate" as const, version: "v", reviewerOnly: false }) },
     { standing: () => ({ kind: "top" as const, version: "v", reviewerOnly: true }) },
+    { generation: () => null },
+    { generation: () => 2 },
     { permitted: () => false },
     { participation: () => "off" as const },
     { policy: () => null },

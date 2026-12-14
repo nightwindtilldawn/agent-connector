@@ -79,10 +79,9 @@ test("initiative matches retain spelling and treat any other plausible match as 
   assert.equal((await run([publish("Desk two")])).code, "AMBIG___");
   const many = await run([...Array.from({ length: 9 }, (_, i) => publish("Desk " + (9 - i), String(i))), exact]);
   assert.equal(many.code, "AMBIG___");
-  assert.deepEqual(
-    many.candidates.map((m: { name: string }) => m.name),
-    ["Ｄesk", "Desk 1", "Desk 2", "Desk 3", "Desk 4"],
-  );
+  assert.deepEqual(many.candidates, []);
+  assert.deepEqual((await run([publish("Desk soft")])).candidates, []);
+  assert.equal((await run([exact])).candidates[0].name, "Ｄesk");
   assert.equal((await run([exact, publish("Desk", "second")])).code, "AMBIG___");
   assert.equal((await run([publish("other")])).code, "NO_MATCH");
 });
@@ -160,10 +159,10 @@ test("a handle belongs to one discovery, audience, grant and five-minute interva
 test("eviction counts candidate handles and never crosses a grant partition", async () => {
   const { run, publish, core, admission: a, grant, issue, grants } = fixture();
   const second = issue("two");
-  const rows = Array.from({ length: 5 }, (_, i) => publish("Desk " + i, String(i)));
+  const rows = [publish("Desk")];
   const old = await run(rows);
   const parallel = await run(rows, undefined, a, second);
-  for (let i = 0; i < 9; i++) await run(rows);
+  for (let i = 0; i < 29; i++) await run(rows);
   assert(core.resolve(grant, a, old.discovery));
   await run([]);
   assert.equal(core.resolve(grant, a, old.discovery), null);
