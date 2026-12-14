@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { openDb } from "../src/db.ts";
 import { migrate, MIGRATIONS } from "../src/migrations.ts";
+import { backfillNames } from "../src/initiative-names.ts";
 import { InitiativeLedger } from "../src/initiative-ledger.ts";
 import { Workstreams } from "../src/workstreams.ts";
 const root = "C:\\synthetic";
@@ -169,4 +170,19 @@ test("old labels are reserved before first opt-in and publication stamps end wit
   mode("suggest");
   assert.notEqual(l.policy(self)?.publication, old?.publication);
   assert.deepEqual(l.catalog(self), []);
+});
+
+test("retired suppression stays protected for history at its own root only", () => {
+  const { db, l, mode, proof, self, stream } = fixture();
+  stream("Untouched");
+  assert.throws(() => backfillNames(db, root));
+  assert.equal(db.prepare("SELECT count(*) AS n FROM workstream_initiative_names").get()?.n, 1);
+  mode("suggest");
+  db.prepare("INSERT INTO initiative_suppression VALUES(?,?,1,1)").run(self.incarnation, self.session);
+  proof("new");
+  assert(l.observe(root));
+  mode("suggest");
+  assert.equal(db.prepare("SELECT root FROM initiative_protected WHERE session=?").get(self.session)?.root, root);
+  assert.equal(db.prepare("SELECT 1 FROM initiative_protected WHERE session=? AND root='another'").get(self.session), undefined);
+  assert.equal(l.policy(self), null);
 });

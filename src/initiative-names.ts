@@ -24,6 +24,8 @@ export function reserveName(db: Db, root: string, id: string, name: string) {
 }
 
 export function backfillNames(db: Db, root?: string) {
+  if (root && !db.prepare("SELECT incarnation FROM initiative_roots WHERE root=?").get(root)?.incarnation)
+    throw new Error("A verified incarnation is required to reconcile names.");
   const entries = db.prepare("SELECT id,name,project,state FROM workstreams WHERE (? IS NULL OR project=?)").all(root ?? null, root ?? null);
   for (const row of entries) {
     const project = String(row.project),

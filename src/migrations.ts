@@ -1772,8 +1772,10 @@ CREATE TABLE initiative_suppression (
  incarnation TEXT NOT NULL, session TEXT NOT NULL, revision INTEGER NOT NULL, suppressed INTEGER NOT NULL,
  PRIMARY KEY(incarnation,session)
 );
+-- Permanent owner-history lookup, including superseded project incarnations.
+CREATE TABLE initiative_incarnations (incarnation TEXT PRIMARY KEY, root TEXT NOT NULL, generation INTEGER NOT NULL, UNIQUE(root,generation));
 CREATE VIEW initiative_protected AS
- SELECT root,session,incarnation FROM initiative_roots JOIN (
+ SELECT root,session,incarnation FROM initiative_incarnations JOIN (
  SELECT session,incarnation FROM initiative_associations WHERE ended IS NULL
  UNION SELECT session,incarnation FROM initiative_proposals WHERE state='pending'
  UNION SELECT session,incarnation FROM initiative_suppression WHERE suppressed=1

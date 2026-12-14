@@ -99,6 +99,12 @@ export class InitiativeLedger {
       const prior = this.root(root);
       if (edit.kind === "policy") {
         if (prior.mode === edit.mode) throw stale();
+        if (edit.mode !== "off") {
+          if (!inc || inc.startsWith("unverified:")) throw stale();
+          this.db.prepare("INSERT OR IGNORE INTO initiative_incarnations VALUES(?,?,?)").run(inc, root, p.generation);
+          if (!this.db.prepare("SELECT 1 FROM initiative_incarnations WHERE incarnation=? AND root=? AND generation=?").get(inc, root, p.generation))
+            throw stale();
+        }
         this.db
           .prepare(
             "INSERT INTO initiative_roots(root,incarnation,mode,policy) VALUES(?,?,?,?) ON CONFLICT(root) DO UPDATE SET incarnation=excluded.incarnation,mode=excluded.mode,policy=excluded.policy",
@@ -165,6 +171,8 @@ export class InitiativeLedger {
       this.context.verify(row.root, row.generation) !== r.incarnation
     )
       return null;
+    // One is the positive sentinel for no publication. Encode every stored
+    // stamp once at this boundary. Neither value leaves the private scope.
     const stamp = this.db.prepare("SELECT publication FROM initiative_audience WHERE recipient=?").get(tuple(r));
     return { schema: "initiative/1" as const, mode: row.mode, policy: row.policy, publication: Number(stamp?.publication ?? 0) + 1 };
   }
