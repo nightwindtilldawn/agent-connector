@@ -337,11 +337,12 @@ export function Workspace({
   const shared = "schema" in layout;
   const [proposals, receiveInbox] = useState<import("../../src/api-types.ts").InitiativeView | null>();
   const currentRevision = state.snapshot?.revision;
-  const available = proposals !== null;
+  // Undefined starts the read. Null means this engine has no service.
+  const inactive = proposals === null;
   useEffect(() => {
-    if (!available || currentRevision === undefined) return;
+    if (inactive || currentRevision === undefined) return;
     return watchQuery(changes, api.initiatives, receiveInbox, () => receiveInbox(undefined));
-  }, [changes, available, currentRevision]);
+  }, [changes, inactive, currentRevision]);
   const initiatives = !state.problem && proposals && proposals.items.length && proposals.revision === currentRevision ? proposals : undefined;
   const waitingProposals = initiatives?.items.filter((r) => r.state === "pending").length ?? 0;
   const locked = !arranged.saves || state.busy;

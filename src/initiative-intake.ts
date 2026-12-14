@@ -448,11 +448,13 @@ export class InitiativeIntake {
     if (!handle(receipt) || typeof expected !== "number" || !Number.isSafeInteger(expected)) throw stale();
     if (action === "preview" && only("action", "receipt", "expected", "redirect") && (redirect === undefined || typeof redirect === "string")) {
       const preview = this.preview(receipt, expected, redirect);
-      return { ...preview, project: String(preview.project), name: String(preview.name), action };
+      if (typeof preview.project !== "string" || typeof preview.name !== "string") throw stale();
+      return { ...preview, project: preview.project, name: preview.name, action };
     }
     if ((action === "detach" || action === "reset" || action === "revalidate") && only("action", "receipt", "expected")) {
       const preview = this.previewChange(receipt, expected, action);
-      return { ...preview, project: String(preview.project), session: String(preview.session) };
+      if (typeof preview.project !== "string" || typeof preview.session !== "string") throw stale();
+      return { ...preview, project: preview.project, session: preview.session };
     }
     throw stale();
   }

@@ -6,7 +6,7 @@ import {randomBytes} from "node:crypto";
 import {spawn} from "node:child_process";
 import assert from "node:assert/strict";
 import {freePort} from "../../test/workbench-client.ts";
-import {pairingLink} from "../../app/engine.mjs";
+import {appBearer,pairingLink} from "../../app/engine.mjs";
 
 const home=mkdtempSync(join(tmpdir(),"ac-decisions-"));
 for(const name of ["CLAUDE_CONFIG_DIR","CODEX_HOME","GROK_HOME","GROK_BOT_DIR","DSH_HOME","AGENT_CONNECTOR_DATA"])process.env[name]=join(home,name);
@@ -33,6 +33,12 @@ const res=await fetch(endpoint,{method:"POST",headers,body:"{}"});
 assert.equal(res.status,401);
 assert.equal((await fetch(endpoint,{headers})).status,401);
 }
+const owner={authorization:"Bearer "+appBearer(key,{pid:process.pid,instance})};
+const view=await fetch(endpoint,{headers:owner});
+assert.equal(view.status,200);
+assert.equal((await view.json()).items.length,2);
+const w1=await fetch(endpoint.replace("/initiative",""),{headers:owner});
+assert.deepEqual(await w1.json(),ws.snapshot());
 console.log("PASS only owner credentials can reach the decision surface");
 const links=await Promise.all([1,2].map(()=>pairingLink({port,pid:process.pid,instance},key)));
 const child=spawn(process.argv[2]??resolve("node_modules/electron/dist/electron.exe"),[join(import.meta.dirname,"page.cjs")],{windowsHide:true,stdio:["ignore","inherit","inherit","ipc"]});

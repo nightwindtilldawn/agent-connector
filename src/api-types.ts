@@ -620,7 +620,6 @@ export interface CheckoutSuggestion {
   project: string;
 }
 
-/** The whole organization at one revision: every workstream, archived ones included, and the owner's placements. */
 /** Separate owner-only projection valid at exactly one W1 revision. Never part of the agent registry. */
 export interface InitiativeView {
   revision: number;
@@ -657,6 +656,7 @@ export type InitiativeReply =
       evidence?: string;
       unchanged?: string;
     };
+/** The whole organization at one revision: every workstream, archived ones included, and the owner's placements. */
 export interface WorkstreamsSnapshot {
   schema: typeof WORKSTREAMS_SCHEMA;
   revision: number;

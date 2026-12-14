@@ -16,6 +16,16 @@ async function run(){
  web.on("console-message",e=>{if(e.level==="error"){errors++;console.log("renderer error",e.message.slice(0,120))}});
  await web.loadURL(links[i]);
  const read=fn=>web.executeJavaScript(fn);
+ const until=async text=>{
+ for(let i=0;i<120;++i){
+ if(await read("document.body.innerText.includes("+JSON.stringify(text)+")"))return;
+ await wait(60);
+ }
+ throw Error("Missing status "+text);
+ };
+ await until("Initiative decisions");
+ await read("localStorage.setItem('theme',"+JSON.stringify(theme)+")");
+ await web.loadURL(new URL("/",links[i]).href);
  const click=async text=>{
  for(let i=0;i<60;i++){
  if(await read(`(()=>{const b=[...document.querySelectorAll("button")].find(x=>x.offsetWidth&&!x.disabled&&x.innerText.includes(${JSON.stringify(text)}));if(!b)return false;b.click();return true;})()`)){await wait(180);console.log("PASS",theme,text);return;}
@@ -26,21 +36,26 @@ async function run(){
  };
  await click("Initiative decisions");
  await click("Review proposal");
+ await until("Approve creation and association");
+ if(await read("document.documentElement.dataset.theme")!==theme)throw Error("Incorrect theme");
  await wait(300);web.invalidate();await web.capturePage();await wait(300);
  writeFileSync(join(home,theme+".png"),(await web.capturePage()).toPNG());
- return {click,read};
+ return {click,read,until};
  };
  const one=await make(0,"light"),two=await make(1,"dark");
  await one.click("Approve creation and association");
  await two.click("Approve creation and association");
- if(!(await two.read('document.body.innerText.includes("could not be verified")')))throw Error("Stale window did not refresh");
+ await two.until("could not be verified");
  console.log("PASS rejected stale decision on second device");
  await one.click("Preview detach");
  await one.click("Detach session");
+ await one.until("Decision recorded · detach");
  await two.click("Review proposal");
  // A detach advanced W1. Refresh a stale preview and check the new scope.
- if(await two.read('document.body.innerText.includes("could not be verified")'))await two.click("Review proposal");
+ await two.until("could not be verified");
+ await two.click("Review proposal");
  await two.click("Decline and block");
+ await two.until("Decision recorded · declined");
  if(errors)throw Error("Renderer errors "+errors);
  console.log("PASS zero renderer errors",home);
 }

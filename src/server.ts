@@ -618,6 +618,7 @@ export function startServer({
           // tells open pages of a committed change itself, once (its onChange, src/main.ts): no notify() here.
           if (workstreams && path === "/api/v1/workbench/workstreams/initiative") {
             if (method === "GET") {
+              // A disabled service answers the owner capability probe once. There is no writer to POST to.
               if (!initiativeIntake) return json(res, 200, null);
               try {
                 return json(res, 200, await initiativeIntake.inbox());
