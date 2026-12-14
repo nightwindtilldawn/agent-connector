@@ -104,3 +104,25 @@ test("engine admission requires current top-level standing, strict placement and
   mkdirSync(metadata);
   assert.equal(await read(), null);
 });
+test("the adapter refuses either missing declaration before resolving the relay identity", async () => {
+  const { checks, grant, context, integration } = fixture();
+
+  const relay = { ...integration, id: "transport" };
+  let resolved = false;
+  relay.identity = {
+    ...integration.identity!,
+    resolve: async () => {
+      resolved = true;
+      return { ok: false, reason: "should not resolve" };
+    },
+  };
+  const grants = new Grants();
+  const issued = grants.issue(relay.id, "relay", "context", grant.principal, grant.anchor);
+  assert(issued.ok);
+  for (const omit of [relay.id, integration.id]) {
+    const registry = new Integrations();
+    for (const i of [relay, integration]) registry.register({ ...i, tools: i.id === omit ? [] : ["discover_initiative"] });
+    assert.equal(await admitDiscovery({ ...checks, grants, registry }, issued.grant, { ...context, integration: relay.id }), null);
+    assert.equal(resolved, false);
+  }
+});

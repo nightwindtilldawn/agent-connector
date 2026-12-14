@@ -275,12 +275,17 @@ test("caller-visible rows alone contribute to the W1 bound", async () => {
   const rows = Array.from({ length: 500 }, (_, i) => publish("other", String(i)));
   const hidden = rows.map((r) => ({ ...r, recipient: { ...r.recipient, session: "future:someone-else" } }));
   assert.equal((await run([...hidden, publish("Desk")])).code, "MATCHED_");
+  const inactive = Array.from({ length: 501 }, (_, i) => ({ ...publish("Desk", String(i)), activeName: null }));
+  assert.equal((await run([...inactive, publish("Desk")])).code, "MATCHED_");
   assert.equal((await run([...rows, publish("Desk")])).code, "UNAVAIL_");
 });
 test("both transport and principal must still declare discovery for each reference", async () => {
   const { core, registry, run, grant, admission, publish } = fixture();
   const r = await run([publish("Desk")]);
   const original = registry.get;
+  registry.get = (id) => (id === grant.integration ? { ...original(id), tools: [] } : original(id));
+  assert.equal(core.resolve(grant, admission, r.discovery), null);
+  assert.equal((await run([publish("Desk")])).code, "REFUSED_");
   const lookup: (id: string) => ReturnType<typeof original> | undefined = original;
   Object.assign(registry, { get: (id: string) => (id === grant.principal.agent ? undefined : lookup(id)) });
   assert.equal(core.resolve(grant, admission, r.discovery), null);
