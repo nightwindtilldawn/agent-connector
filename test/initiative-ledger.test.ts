@@ -55,6 +55,7 @@ test("initiative owner controls default off, need current single-use preview and
   qualify(false);
   assert.throws(() => mode("auto-join"));
   qualify(true);
+  assert.throws(() => l.preview(root, revision(), { kind: "policy", mode: "autonomous" }));
   const preview = () => l.preview(root, revision(), { kind: "policy", mode: "suggest" });
   const a = preview(),
     b = preview();

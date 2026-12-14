@@ -1,6 +1,7 @@
 // A1 discovery core. Not registered with the relay. Only the engine may supply
 // fresh admission facts and the recipient-scoped catalog. Never use a W1 snapshot
 // as that catalog. The dispatch deadline and rate gates belong outside this core.
+import { supportedInitiativeMode } from "./api-types.ts";
 import { validIntegrationId } from "./agents/types.ts";
 import { randomBytes } from "node:crypto";
 import type { Grant, Grants } from "./messaging/grants.ts";
@@ -143,7 +144,7 @@ export class InitiativeDiscovery {
       !validIntegrationId(registered.billing?.provider) ||
       registered.billing?.provider !== admission.provider ||
       admission.eligible !== true ||
-      !["suggest", "auto-join", "autonomous"].includes(admission.mode) ||
+      !supportedInitiativeMode(admission.mode) ||
       !["ask", "allow"].includes(admission.participation) ||
       !meetsTrust(grant.principal.trust, "corroborated") ||
       !meetsTrust(admission.current.trust, "corroborated") ||

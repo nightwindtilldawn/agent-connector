@@ -1,5 +1,6 @@
 // Private engine service. The owner adapter supplies verified root evidence,
 // qualification and the actual recipient tuples, never an agent argument.
+import { supportedInitiativeMode } from "./api-types.ts";
 import { randomBytes } from "node:crypto";
 import type { InitiativeMode, InitiativeSettingResult, InitiativeSettings } from "./api-types.ts";
 import type { Db } from "./db.ts";
@@ -162,10 +163,10 @@ export class InitiativeLedger {
     const inc = this.context.verify(root, previous.generation);
     if (!inc || (previous.incarnation && previous.incarnation !== inc)) throw stale();
     if (edit.kind === "policy") {
-      if (!["suggest", "auto-join", "autonomous"].includes(edit.mode) || !this.context.qualified(edit.mode)) throw stale();
+      if (previous.mode === "autonomous" || !supportedInitiativeMode(edit.mode) || !this.context.qualified(edit.mode)) throw stale();
     } else {
       if (
-        previous.mode === "off" ||
+        !supportedInitiativeMode(previous.mode) ||
         !this.context.qualified(previous.mode) ||
         !initiativeKey(edit.name) ||
         !this.db.prepare("SELECT 1 FROM workstreams WHERE id=? AND project=? AND name=? AND state='active'").get(edit.stream, root, edit.name)
@@ -274,7 +275,7 @@ export class InitiativeLedger {
     const row = this.db.prepare("SELECT * FROM initiative_roots WHERE incarnation=?").get(r.incarnation) as unknown as Root | undefined;
     if (
       !row ||
-      row.mode === "off" ||
+      !supportedInitiativeMode(row.mode) ||
       !available(() => this.context.qualified(row.mode)) ||
       !available(() => this.context.eligible(r)) ||
       !available(() => this.context.verify(row.root, row.generation) === r.incarnation)

@@ -622,6 +622,8 @@ export interface CheckoutSuggestion {
 
 /** Owner settings candidates are derived by the engine and never posted as assertions. */
 export type InitiativeMode = "off" | "suggest" | "auto-join";
+/** A positive provider qualification cannot unlock a later release. */
+export const supportedInitiativeMode = (value: unknown): value is Exclude<InitiativeMode, "off"> => value === "suggest" || value === "auto-join";
 export type InitiativePerson = { session: string; integration: string; provider: string };
 export type InitiativeSettings = {
   project: string;
