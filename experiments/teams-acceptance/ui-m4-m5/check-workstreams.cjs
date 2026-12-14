@@ -451,6 +451,13 @@ app
     await click("dialog[open] input[type=checkbox]");
     const beforeJoin = await ledger();
     nativeTheme.themeSource = "dark";
+    await wait(
+      () => window.matchMedia("(prefers-color-scheme: dark)").matches && document.querySelector("dialog[open] input[name=name]")?.value === "Checkout audit",
+      "dark theme and reviewed name are applied",
+    );
+    // Force the hidden window to paint at a new size. Otherwise capturePage can return the previous light frame.
+    a.win.setContentSize(1150, 830);
+    await pause(650);
     await capture("create-join-dark");
     await submit(joinLabel);
     await wait(closed, "combined action returns to the session");
