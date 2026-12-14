@@ -1530,9 +1530,9 @@
 .taskForm [data-effects] li{display:list-item;padding:2px 0}
 .taskForm .actions{align-items:center}
 .taskForm .actions small{margin-top:11px}
-.operationsEntry{width:100%;margin-bottom:8px;padding:6px 8px;font-size:13px;font-weight:600;color:var(--secondary)}
-.operationsEntry small{margin-left:auto}
-.operationsEntry [data-waiting="true"]{background:var(--color-warning-bg);color:var(--color-warning-fg)}
+:is(.operationsEntry,.initiativeEntry){width:100%;margin-bottom:8px;padding:6px 8px;font-size:13px;font-weight:600;color:var(--secondary)}
+:is(.operationsEntry,.initiativeEntry) small{margin-left:auto}
+:is(.operationsEntry,.initiativeEntry) [data-waiting="true"]{background:var(--color-warning-bg);color:var(--color-warning-fg)}
 /* The planning board's project controls in the inspector: one under the other, at its width. */
 .detailScroll .board-project{display:block;margin:10px 0}
 .detailScroll .board-project select{margin-left:0}

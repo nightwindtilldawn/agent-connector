@@ -32,6 +32,7 @@ for(const headers of [{},{"x-agent-key":"fixture"},{"x-hook-key":"fixture"}]){
 const res=await fetch(endpoint,{method:"POST",headers,body:"{}"});
 assert.equal(res.status,401);
 assert.equal((await fetch(endpoint,{headers})).status,401);
+assert.equal((await fetch(endpoint+"/settings",{method:"POST",headers,body:"{}"})).status,401);
 }
 const owner={authorization:"Bearer "+appBearer(key,{pid:process.pid,instance})};
 const view=await fetch(endpoint,{headers:owner});
@@ -48,6 +49,7 @@ assert.equal(code,0);
 assert.equal(db.prepare("SELECT count(*) n FROM initiative_associations WHERE ended='detached'").get().n,1);
 assert.equal(db.prepare("SELECT count(*) n FROM initiative_proposals WHERE state='declined'").get().n,1);
 assert.equal(db.prepare("SELECT count(*) n FROM initiative_suppression WHERE suppressed=1").get().n,2);
+assert.equal(db.prepare("SELECT mode FROM initiative_roots").get().mode,"off");
 assert.equal(db.prepare("SELECT count(*) n FROM agent_pair_approvals").get().n,0);
 console.log("PASS receipt history, two independent suppressions, no consent changes");
 }finally{server.close();server.closeAllConnections();db.close()}

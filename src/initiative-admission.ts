@@ -1,5 +1,6 @@
 // A1 engine adapter. Use only with the authenticated server-side grant and
 // transport context. No HTTP request field can select the session or project.
+import { supportedInitiativeMode } from "./api-types.ts";
 import { validIntegrationId } from "./agents/types.ts";
 import type { DiscoveryAdmission, Recipient } from "./initiative-discovery.ts";
 import type { AgentAccess } from "./messaging/access.ts";
@@ -96,7 +97,7 @@ export async function admitDiscovery(checks: Checks, grant: Grant, context: Call
     const incarnation = JSON.stringify([root, project.kind, generation, registeredAt, directory, metadata, git]);
     const recipient = { session, integration: grant.integration, provider, incarnation };
     const policy = checks.policy({ ...recipient });
-    if (policy?.schema !== "initiative/1" || !["suggest", "auto-join", "autonomous"].includes(policy.mode) || !live()) return null;
+    if (policy?.schema !== "initiative/1" || !supportedInitiativeMode(policy.mode) || !live()) return null;
     return { ...policy, ...recipient, observed: checks.revision(), standing: standing.version, eligible: true, current, participation };
   } catch {
     return null;

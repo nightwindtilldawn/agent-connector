@@ -1,5 +1,6 @@
 // Internal domain logic, never a route. The relay must enforce its own
 // dispatch rate and release deadline before it may advertise these verbs.
+import { supportedInitiativeMode } from "./api-types.ts";
 import type { InitiativeView, InitiativeReply } from "./api-types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type { Grant, Grants } from "./messaging/grants.ts";
@@ -100,7 +101,7 @@ export class InitiativeIntake {
       if (!toolAllowed(i, "discover_initiative") || (verb !== "display" && !toolAllowed(i, verb + "_initiative"))) return null;
     }
     const root = this.db.prepare("SELECT root FROM initiative_roots WHERE incarnation=? AND policy=? AND mode=?").get(a.incarnation, a.policy, a.mode);
-    return root && (a.mode === "auto-join" || a.mode === "autonomous" || (verb !== "join" && a.mode === "suggest")) ? String(root.root) : null;
+    return root && supportedInitiativeMode(a.mode) && (verb !== "join" || a.mode === "auto-join") ? String(root.root) : null;
   }
   private free(a: DiscoveryAdmission, proposal?: string, deciding = false) {
     const key = a.session;
@@ -423,6 +424,7 @@ export class InitiativeIntake {
     if (this.ledger.writer.initiativeRevision() !== view.revision) throw stale();
     return {
       ...view,
+      settings: this.ledger.settings(),
       items: items.map((r) => ({
         receipt: String(r.receipt),
         project: String(r.project),
@@ -437,6 +439,9 @@ export class InitiativeIntake {
         gap: this.gaps.has(String(r.receipt)),
       })),
     };
+  }
+  settings(body: Record<string, unknown>) {
+    return this.ledger.ownerSettings(body);
   }
   async ownerRequest(body: Record<string, unknown>): Promise<InitiativeReply> {
     const { action, token, receipt, expected, redirect } = body;
