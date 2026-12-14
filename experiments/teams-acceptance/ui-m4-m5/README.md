@@ -105,6 +105,20 @@ try {
 }
 ```
 
+To check the import of a browser's grouping as well, run this in the same preview before creating `stop`, and after
+`check-workspace.cjs`, because it changes the preview's shared grouping. It can't be repeated in one preview.
+
+```powershell
+node_modules\.bin\electron.cmd experiments/teams-acceptance/ui-m4-m5/check-import.cjs dist/workspace-run
+```
+
+It opens three in-memory browser sessions with groupings the script makes up. It checks that loading sends and stores
+nothing, the preview and its choices, the import, a rename and a reload, a second browser's conflict and confirmed
+replacement, an answer lost after the engine recorded it, Save grouping and Display under on the ledger, a failing
+route after the cutover, and an engine without the route. The browser's stored text is compared after each step.
+
+In `check-workspace.cjs` a new profile has no grouping of its own, so its saved display group goes to the preview's ledger.
+
 The workspace checks also cover first contact, a pending reservation with a bound request, and a failed
 eligibility recheck. The reservation names the synthetic parent in the docs project so the engine can verify
 it during housekeeping. Review checks compare a superseded proposal with a later one after a change to

@@ -158,6 +158,20 @@ export class ApiReadError extends Error {
   }
 }
 
+/** A write the engine answered with a refusal. Any other failure of a write leaves its outcome unknown. */
+export class ApiWriteError extends Error {
+  readonly status: number;
+  /** The refusal's code, and the organization as it is now, where the route answers them. */
+  readonly code?: string;
+  readonly snapshot?: unknown;
+  constructor(message: string, status: number, answer: { code?: unknown; snapshot?: unknown } = {}) {
+    super(message);
+    this.status = status;
+    if (typeof answer.code === "string") this.code = answer.code;
+    this.snapshot = answer.snapshot;
+  }
+}
+
 /** A network or temporary service failure can be retried with the same editor state. */
 export function isTransientReadError(error: unknown): boolean {
   return error instanceof TypeError || (error instanceof ApiReadError && (error.status >= 500 || error.status === 408 || error.status === 429));
@@ -229,9 +243,11 @@ async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promi
   const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json", ...authHeaders() }, body: JSON.stringify(body), signal });
   noteStatus(res.status);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error ?? `${path}: ${res.status}`);
+  if (!res.ok) throw new ApiWriteError(data.error ?? `${path}: ${res.status}`, res.status, data);
   return data;
 }
+
+const WORKSTREAMS = "/api/v1/workbench/workstreams";
 
 export const messaging = {
   get: <T>(route: string, signal?: AbortSignal) => get<T>("/api/v1/messaging/" + route, signal),
@@ -276,6 +292,10 @@ export const api = {
   /** The planning board (Shared Working State), with agents' claims, requests and proposals. */
   workspace: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board?context=workbench", signal),
   board: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board", signal),
+  /** The owner's workstreams and placements. The answer is checked by its reader (organization.ts). Neither waits forever. */
+  workstreams: (signal?: AbortSignal) => get<unknown>(WORKSTREAMS, AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])])),
+  changeWorkstreams: (action: import("../../src/api-types.ts").WorkstreamAction) =>
+    post<import("../../src/api-types.ts").WorkstreamsChange>(WORKSTREAMS, action, AbortSignal.timeout(30_000)),
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
   setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, mode }),

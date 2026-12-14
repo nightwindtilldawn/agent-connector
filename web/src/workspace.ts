@@ -1,7 +1,18 @@
 // Display-only joins. All identifiers come from the owner's board or session registry.
 // Never resolve membership by matching titles, folders, labels or Git remotes: a session's project is the id the
-// engine gives it (SessionView.project), and its workstream comes from the owner's placement or the board's records.
-import type { Board, BoardTask, ReviewView, TaskContext, SessionView, RequestView as PendingRequest } from "../../src/api-types.ts";
+// engine gives it (SessionView.project), and its workstream comes from the owner's placement, the engine's verified
+// match or the board's records, in that order.
+import type {
+  Board,
+  BoardTask,
+  ReviewView,
+  SessionTarget,
+  SessionView,
+  TaskContext,
+  RequestView as PendingRequest,
+  WorkstreamsSnapshot,
+} from "../../src/api-types.ts";
+import { DEFAULT_GROUP, groupKey } from "../../src/browser-grouping.ts";
 import { matchesProposal } from "./report-view.ts";
 import { projectName } from "./api.ts";
 import { workingRows } from "./activity.ts";
@@ -16,10 +27,13 @@ export type Task = BoardTask & {
   confirmed: TaskContext["confirmed"];
   progress: NonNullable<BoardTask["notes"][number]["report"]> | null;
 };
+/** A browser's own grouping (src/browser-grouping.ts). The engine's is a WorkstreamsSnapshot, whose ids are UUIDs. */
 export interface Layout {
   tasks: Record<string, { stream: string; milestone: string }>;
   sessions: Record<string, string>;
 }
+/** The place of a project's tasks that have no placement. It is no workstream, whatever one is named. */
+export const defaultStream = (project: string) => groupKey({ project, name: DEFAULT_GROUP });
 export const placementKey = (t: BoardTask) => JSON.stringify([t.project, t.id, t.createdAt]);
 export const active = (r: Review) => r.state === "active";
 export function current(t: Task, v: Review) {
@@ -43,11 +57,13 @@ export function workspace(
   board: Board,
   input: SessionView[],
   requests: PendingRequest[],
-  layout: Layout,
+  layout: Layout | WorkstreamsSnapshot,
   aliases: Record<string, { name?: string; hidden?: boolean }> = {},
   registered: { root: string; display: string }[] = [],
   now = Date.now(),
 ) {
+  const shared = "schema" in layout ? layout : null;
+  const local = "schema" in layout ? null : layout;
   const sessions = input.map((s) => ({ ...s, title: sessionName(s, aliases[s.key]?.name), archived: !!aliases[s.key]?.hidden }));
   const tree = sessionTree(sessions);
   // Reuse the All sessions preference. A hidden native branch moves together.
@@ -63,17 +79,32 @@ export function workspace(
   // A project the engine places a listed session in is shown without a task or a registration: its sessions go there.
   // In the order of their names, not of the sessions, so the list doesn't move as sessions are used.
   const placed = new Set(tree.roots.filter((s) => s.project && !s.archived).map((s) => s.project as string));
+  // So is one known only by its workstreams, empty and archived ones included, or by the owner's General choice.
+  for (const w of shared?.workstreams ?? []) placed.add(w.project);
+  for (const c of shared?.sessions ?? []) if (c.applies && c.target.kind === "general") placed.add(c.target.project);
   const byName = (a: string, b: string) => projectName(a).localeCompare(projectName(b)) || (a < b ? -1 : a > b ? 1 : 0);
-  for (const id of [...placed].sort(byName)) if (!roots.has(id)) roots.set(id, id);
-  if (!roots.size || board.tasks.some((t) => !t.project)) roots.set("", "");
+  for (const id of [...placed].sort(byName)) if (id && !roots.has(id)) roots.set(id, id);
+  if (!roots.size || placed.has("") || board.tasks.some((t) => !t.project)) roots.set("", "");
   const projects = [...roots].map(([id, path]) => ({ id, path: id, name: id ? projectName(path || id) : "No project" }));
-  const streams: { id: string; project: string; name: string }[] = [];
+  const streams: { id: string; project: string; name: string; archived: boolean }[] = (shared?.workstreams ?? []).map((w) => ({
+    id: w.id,
+    project: w.project,
+    name: w.name,
+    archived: w.state === "archived",
+  }));
+  /** The default plan, told apart from a workstream of the same name. */
+  const fallback = (project: string) => {
+    const doubled = !!shared && streams.some((s) => s.project === project && s.name === DEFAULT_GROUP && s.id !== defaultStream(project));
+    return { id: defaultStream(project), project, name: doubled ? DEFAULT_GROUP + " · Not placed" : DEFAULT_GROUP, archived: false };
+  };
+  const homes = new Map((shared?.tasks ?? []).filter((p) => p.applies).map((p) => [JSON.stringify([p.project || null, p.task, p.createdAt]), p]));
   const tasks = board.tasks.map((t): Task => {
-    const link = layout.tasks[placementKey(t)];
-    const name = link?.stream || "Task plan";
     const project = t.project ?? "";
-    const stream = JSON.stringify([project, name]);
-    if (!streams.some((s) => s.id === stream)) streams.push({ id: stream, project, name });
+    const home = homes.get(placementKey(t));
+    const link = home ? { stream: home.workstream, milestone: home.milestone } : local?.tasks[placementKey(t)];
+    const named = link?.stream && !home ? { ...fallback(project), id: groupKey({ project, name: link.stream }), name: link.stream } : fallback(project);
+    const stream = home?.workstream ?? named.id;
+    if (!streams.some((s) => s.id === stream)) streams.push(named);
     const confirmed = t.context?.confirmed ?? null;
     const owner = t.claim?.holder ?? confirmed?.reportedBy;
     return {
@@ -86,13 +117,14 @@ export function workspace(
       progress: t.notes.find((n) => n.report)?.report ?? null,
     };
   });
-  for (const p of projects)
-    if (!streams.some((s) => s.project === p.id)) streams.push({ id: JSON.stringify([p.id, "Task plan"]), project: p.id, name: "Task plan" });
+  // Every project has a place that isn't archived.
+  for (const p of projects) if (!streams.some((s) => s.project === p.id && !s.archived)) streams.push(fallback(p.id));
   const index = new Map(tasks.map((t) => [t.id, t]));
   const taskById = (id: string) => index.get(id)!;
   const scope = (id: string) => tasks.filter((t) => t.stream === id);
   const complete = (id: string) => scope(id).length > 0 && scope(id).every((t) => t.column === "done");
-  streams.sort((a, b) => Number(complete(a.id)) - Number(complete(b.id)));
+  const last = (s: (typeof streams)[number]) => (s.archived ? 2 : Number(complete(s.id)));
+  streams.sort((a, b) => last(a) - last(b));
   const reviews = [
     ...new Map(
       tasks.flatMap((t) =>
@@ -158,26 +190,39 @@ export function workspace(
   type Listed = (typeof sessions)[number];
   const rootOf = (s: Listed) => ancestorsOf(tree, s.key).at(-1) ?? s.key;
   const only = <T>(values: T[]) => (new Set(values).size === 1 ? values[0] : undefined);
+  const choices = new Map((shared?.sessions ?? []).flatMap((c) => (c.applies ? [[c.session, c.target] as const] : [])));
+  const matches = new Map((shared?.matches ?? []).flatMap((m) => (m.applies ? [[m.session, m.workstream] as const] : [])));
+  /** The owner's own choice for a top session, or undefined: it is placed automatically. */
+  const choiceOf = (key: string): SessionTarget | undefined => {
+    if (!local) return choices.get(key);
+    const placement = local.sessions[key];
+    if (placement === "") return { kind: "unassigned" };
+    return streams.some((x) => x.id === placement) ? { kind: "workstream", workstream: placement } : undefined;
+  };
+  /** The workstream the engine verified a top session's checkout for. The owner's choice comes first. */
+  const matchOf = (key: string) => matches.get(key);
   /**
    * The workstream a session is shown in, with every session under it: the owner's placement of its top session
-   * ("" is their choice of Unassigned), else the one workstream of its current claims and reviews. Current work in
-   * several workstreams names none, and so does work that has ended.
+   * ("" is their choice of Unassigned), else the engine's verified match, else the one workstream of its current
+   * claims and reviews. Current work in several workstreams names none, and so does work that has ended.
    */
   const displayStream = (s: Listed) => {
     const root = rootOf(s);
-    const placement = layout.sessions[root];
-    if (placement === "" || streams.some((x) => x.id === placement)) return placement;
-    return only([...(assignments.get(root) ?? [])].map((t) => t.stream));
+    const choice = choiceOf(root);
+    if (choice) return choice.kind === "workstream" ? choice.workstream : choice.kind === "unassigned" ? "" : undefined;
+    return matchOf(root) ?? only([...(assignments.get(root) ?? [])].map((t) => t.stream));
   };
   const shown = new Set(projects.map((p) => p.id));
   /**
-   * The project whose general group shows a session that has no workstream: where the engine places its top
-   * session, else the one project of its board records and live designations. Undefined when that names none, or
-   * when the session has a workstream or the owner's placement.
+   * The project whose general group shows a session that has no workstream: the one the owner chose, else where the
+   * engine places its top session, else the one project of its board records and live designations. Undefined when
+   * that names none, or when the session has a workstream or is Unassigned by choice.
    */
   const displayProject = (s: Listed) => {
     if (displayStream(s) !== undefined) return undefined;
     const root = rootOf(s);
+    const choice = choiceOf(root);
+    if (choice?.kind === "general") return choice.project;
     const home = people.get(root)?.project;
     if (home) return shown.has(home) ? home : undefined;
     const designated = board.designations.filter((d) => d.session === root && d.state === "live").map((d) => d.project);
@@ -193,10 +238,11 @@ export function workspace(
       (s) => !s.archived && displayStream(s) === stream && (works(s) || !reviews.some((r) => r.reviewer === s.key && taskById(r.task).stream === stream)),
     );
   /** A project's sessions that belong to no workstream. */
-  const general = (project: string) => tree.roots.filter((s) => listed(s) && displayProject(s) === project);
+  const general = (project: string) =>
+    tree.roots.filter((s) => !s.archived && (listed(s) || choiceOf(s.key)?.kind === "general") && displayProject(s) === project);
   /** Sessions no project is known for, and those the owner placed there. */
   const unassigned = tree.roots.filter(
-    (s) => !s.archived && !displayStream(s) && displayProject(s) === undefined && (listed(s) || layout.sessions[s.key] === ""),
+    (s) => !s.archived && !displayStream(s) && displayProject(s) === undefined && (listed(s) || choiceOf(s.key)?.kind === "unassigned"),
   );
   const activeSessions = sessions.filter((s) => !archiveOwner.has(s.key) && running(s.key));
   return {
@@ -221,6 +267,8 @@ export function workspace(
     running,
     liveLabel,
     workingReviewers,
+    choiceOf,
+    matchOf,
     displayStream,
     displayProject,
     general,
