@@ -621,7 +621,7 @@ export interface CheckoutSuggestion {
 }
 
 /** The whole organization at one revision: every workstream, archived ones included, and the owner's placements. */
-/** Owner-only metadata carried with exactly one W1 snapshot. Never part of the agent registry. */
+/** Separate owner-only projection valid at exactly one W1 revision. Never part of the agent registry. */
 export interface InitiativeView {
   revision: number;
   associations: { session: string; stream: string; project: string; origin: "owner" | "join" }[];
@@ -658,7 +658,6 @@ export type InitiativeReply =
       unchanged?: string;
     };
 export interface WorkstreamsSnapshot {
-  initiatives?: InitiativeView;
   schema: typeof WORKSTREAMS_SCHEMA;
   revision: number;
   workstreams: WorkstreamView[];

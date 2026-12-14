@@ -31,6 +31,7 @@ const endpoint="http://127.0.0.1:"+port+"/api/v1/workbench/workstreams/initiativ
 for(const headers of [{},{"x-agent-key":"fixture"},{"x-hook-key":"fixture"}]){
 const res=await fetch(endpoint,{method:"POST",headers,body:"{}"});
 assert.equal(res.status,401);
+assert.equal((await fetch(endpoint,{headers})).status,401);
 }
 console.log("PASS only owner credentials can reach the decision surface");
 const links=await Promise.all([1,2].map(()=>pairingLink({port,pid:process.pid,instance},key)));

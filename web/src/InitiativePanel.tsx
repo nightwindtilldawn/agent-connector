@@ -15,13 +15,14 @@ export function InitiativePanel({
   view,
   streams,
   refresh,
+  say,
 }: {
+  say: (notice: string) => void;
   view: InitiativeView;
   streams: WorkstreamsSnapshot["workstreams"];
   refresh: () => Promise<void>;
 }) {
-  const [pending, setPending] = useState(false),
-    [notice, say] = useState("");
+  const [pending, setPending] = useState(false);
   const [preview, show] = useState<{ receipt: string; revision: number; response: Preview } | null>(null);
   const active = view.items.filter(live);
   const history = view.items.filter((r) => !live(r));
@@ -150,7 +151,7 @@ export function InitiativePanel({
     <fieldset disabled={pending} className="suggestions orgForm">
       <legend>Session organization only</legend>
       <p>Closing or restarting the original connection can end eligibility. Tasks, messages and permissions stay unchanged.</p>
-      <p role="status">{pending ? "Checking…" : notice || (preview && preview.revision !== view.revision ? "The grouping changed. Preview again." : "")}</p>
+      <p role="status">{pending ? "Checking…" : preview && preview.revision !== view.revision ? "The grouping changed. Preview again." : ""}</p>
       {active.map(item)}
       {!!history.length && (
         <details>

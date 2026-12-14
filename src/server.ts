@@ -616,7 +616,16 @@ export function startServer({
           // included, as for every route here. It is for display: it authorizes nothing, and changes no task or session.
           // A refused write answers with the organization as it is now, so the page can show what changed. The store
           // tells open pages of a committed change itself, once (its onChange, src/main.ts): no notify() here.
-          if (workstreams && initiativeIntake && path === "/api/v1/workbench/workstreams/initiative") {
+          if (workstreams && path === "/api/v1/workbench/workstreams/initiative") {
+            if (method === "GET") {
+              if (!initiativeIntake) return json(res, 200, null);
+              try {
+                return json(res, 200, await initiativeIntake.inbox());
+              } catch {
+                return json(res, 409, { error: "Refresh the initiative view." });
+              }
+            }
+            if (!initiativeIntake) return json(res, 404, { error: "Unavailable." });
             if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
             const body = await readBody(req);
             try {
@@ -626,12 +635,7 @@ export function startServer({
             }
           }
           if (workstreams && path === "/api/v1/workbench/workstreams") {
-            if (method === "GET") {
-              const initiatives = await initiativeIntake?.inbox();
-              const snapshot = workstreams.snapshot();
-              if (initiatives && initiatives.revision === snapshot.revision && initiatives.items.length) snapshot.initiatives = initiatives;
-              return json(res, 200, snapshot);
-            }
+            if (method === "GET") return json(res, 200, workstreams.snapshot());
             if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
             try {
               return json(res, 200, { ok: true, ...workstreams.apply(await readBody(req)) });

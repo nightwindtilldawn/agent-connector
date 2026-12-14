@@ -335,7 +335,14 @@ export function Workspace({
   const { layout } = arranged;
   /** Whether the engine's grouping is drawn, so that ids are workstreams' own. */
   const shared = "schema" in layout;
-  const initiatives = state.problem ? undefined : state.snapshot?.initiatives;
+  const [proposals, receiveInbox] = useState<import("../../src/api-types.ts").InitiativeView | null>();
+  const currentRevision = state.snapshot?.revision;
+  const available = proposals !== null;
+  useEffect(() => {
+    if (!available || currentRevision === undefined) return;
+    return watchQuery(changes, api.initiatives, receiveInbox, () => receiveInbox(undefined));
+  }, [changes, available, currentRevision]);
+  const initiatives = !state.problem && proposals && proposals.items.length && proposals.revision === currentRevision ? proposals : undefined;
   const waitingProposals = initiatives?.items.filter((r) => r.state === "pending").length ?? 0;
   const locked = !arranged.saves || state.busy;
   const [notice, notify] = useState("");
@@ -2151,8 +2158,10 @@ export function Workspace({
         <InitiativePanel
           view={initiatives}
           streams={state.snapshot.workstreams}
+          say={notify}
           refresh={async () => {
             await org.refresh();
+            changes.dispatchEvent(new Event("change"));
           }}
         />
       ) : (

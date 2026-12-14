@@ -166,6 +166,15 @@ test("100 independent exact matches remain distinct through mode downgrade and o
   assert.equal((await intake.observe()).associations.length, 0);
   assert.equal(db.prepare("SELECT count(*) n FROM initiative_suppression WHERE suppressed=1").get()?.n, 100);
 });
+test("a concurrent W1 write invalidates the complete inbox including its owner-only placement", async () => {
+  const { intake, create } = await joined();
+  const old = intake.inbox();
+  create("Concurrent");
+  await assert.rejects(old);
+  const view = await intake.inbox();
+  assert.equal(view.associations.length, 1);
+  assert.equal(view.items.length, 1);
+});
 async function joined() {
   const fx = setup();
   const a = fx.caller("a");

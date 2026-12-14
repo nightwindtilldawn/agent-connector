@@ -372,6 +372,7 @@ export class InitiativeIntake {
     return this.project(false);
   }
   private async project(maintenance: boolean) {
+    const revision = this.ledger.writer.initiativeRevision();
     const rows = this.db.prepare("SELECT * FROM initiative_associations WHERE ended IS NULL").all() as unknown as Association[];
     const observed = new Map<string, DiscoveryAdmission | null>();
     for (const row of rows) {
@@ -400,7 +401,8 @@ export class InitiativeIntake {
       if (!project || this.gaps.has(row.receipt)) continue;
       associations.push({ session: row.session, stream: row.stream, project, origin: row.origin });
     }
-    return { revision: this.ledger.writer.initiativeRevision(), associations };
+    if (!maintenance && revision !== this.ledger.writer.initiativeRevision()) throw stale();
+    return { revision, associations };
   }
 
   // Called only through the authenticated Workbench. Skip any partial read if
