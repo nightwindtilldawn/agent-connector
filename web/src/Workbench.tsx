@@ -1953,11 +1953,6 @@ export function Workspace({
     if (loc.project !== undefined)
       return (
         <>
-          {loc.project && shared && arranged.saves === "engine" && (
-            <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
-              {SUGGEST}
-            </button>
-          )}
           {initiativeProject && state.snapshot && (
             <InitiativeSettingsPanel
               project={initiativeProject}
@@ -1966,6 +1961,11 @@ export function Workspace({
               key={JSON.stringify([loc.project, state.snapshot.revision])}
               refresh={() => changes.dispatchEvent(new Event("change"))}
             />
+          )}
+          {loc.project && shared && arranged.saves === "engine" && (
+            <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
+              {SUGGEST}
+            </button>
           )}
           <ProjectSettings
             key={loc.project}
