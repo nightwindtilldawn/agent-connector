@@ -48,6 +48,7 @@ import { TaskError, WorkingState } from "./working-state.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
+import { WorkstreamError, type Workstreams } from "./workstreams.ts";
 import type { ClaudeReadPilot } from "./knowledge/claude-read-pilot.ts";
 import type { AccessSubject } from "./messaging/access.ts";
 
@@ -169,6 +170,8 @@ export interface ServerOptions {
   workClaims?: WorkClaims;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
+  /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
+  workstreams?: Workstreams;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {
     resetAgentKey?: () => void;
@@ -201,6 +204,7 @@ export function startServer({
   workingState = new WorkingState(db),
   workClaims,
   workGuidelines,
+  workstreams,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
   fx = new FxRates(dataDir),
@@ -602,6 +606,22 @@ export function startServer({
             } catch (error) {
               if (error instanceof GuidelinesError) return json(res, 409, { error: error.message });
               throw error;
+            }
+          }
+          // The owner's organization of the Workbench: workstreams, and where tasks and top sessions are shown
+          // (docs/workbench-workstreams-and-board-transition.md). The owner's own credential, a paired browser's
+          // included, as for every route here. It is for display: it authorizes nothing, and changes no task or session.
+          // A refused write answers with the organization as it is now, so the page can show what changed. The store
+          // tells open pages of a committed change itself, once (its onChange, src/main.ts): no notify() here.
+          if (workstreams && path === "/api/v1/workbench/workstreams") {
+            if (method === "GET") return json(res, 200, workstreams.snapshot());
+            if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
+            try {
+              return json(res, 200, { ok: true, ...workstreams.apply(await readBody(req)) });
+            } catch (error) {
+              if (!(error instanceof WorkstreamError)) throw error;
+              if (error.code === "invalid") return json(res, 400, { error: error.message, code: error.code });
+              return json(res, 409, { error: error.message, code: error.code, snapshot: workstreams.snapshot() });
             }
           }
           if (path === "/api/v1/working-state/tasks" && method === "POST") {

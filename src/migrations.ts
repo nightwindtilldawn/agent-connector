@@ -1437,6 +1437,93 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 28,
+    description:
+      "Workbench workstreams, increment W1: the owner's workstreams, task placements and top-session choices under one organization revision (src/workstreams.ts)",
+    up(db) {
+      // The owner's organization of the Workbench (docs/workbench-workstreams-and-board-transition.md). It is display
+      // only: nothing that authorizes, bills, messages, claims or assigns a role reads these tables, and they hold no
+      // task record and no session record. Storage enforces what no code path may skip. The organization revision
+      // only moves to the next. A workstream keeps its id and project and is archived, never deleted, so an id is
+      // never reused and a rename or a reused name retargets nothing. Active workstreams of a project have distinct
+      // names and positions; an archived one keeps its own. Placements and session choices are appended, never
+      // changed or removed: the newest row for a subject is the owner's choice, and the earlier ones are its history.
+      // A task is placed only in an active workstream of the project in its own placement key, and a session only
+      // in an active workstream. '' is the scope of work that has no project.
+      db.exec(`
+        CREATE TABLE workstream_revision (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          revision INTEGER NOT NULL CHECK (revision >= 0)
+        );
+        INSERT INTO workstream_revision(singleton, revision) VALUES (1, 0);
+        CREATE TRIGGER workstream_revision_next BEFORE UPDATE ON workstream_revision
+          WHEN NEW.singleton IS NOT OLD.singleton OR NEW.revision IS NOT OLD.revision + 1
+          BEGIN SELECT RAISE(ABORT, 'The organization revision only moves to the next.'); END;
+        CREATE TRIGGER workstream_revision_kept BEFORE DELETE ON workstream_revision
+          BEGIN SELECT RAISE(ABORT, 'The organization revision is kept.'); END;
+
+        CREATE TABLE workstreams (
+          id TEXT PRIMARY KEY,               -- a UUID the engine made
+          project TEXT NOT NULL,             -- the engine's project id; '' for work with no project
+          name TEXT NOT NULL CHECK (name <> ''),
+          position INTEGER NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('active', 'archived')),
+          revision INTEGER NOT NULL,         -- the organization revision that last changed it
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER,
+          CHECK ((state = 'archived') = (archived_at IS NOT NULL))
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX workstreams_active_name ON workstreams(project, name) WHERE state = 'active';
+        CREATE UNIQUE INDEX workstreams_active_position ON workstreams(project, position) WHERE state = 'active';
+        CREATE TRIGGER workstreams_fixed BEFORE UPDATE OF id, project, created_at ON workstreams
+          BEGIN SELECT RAISE(ABORT, 'A workstream''s id and project never change.'); END;
+        CREATE TRIGGER workstreams_kept BEFORE DELETE ON workstreams
+          BEGIN SELECT RAISE(ABORT, 'A workstream is archived, never deleted.'); END;
+
+        -- The key is the task's own project, id and creation time when placed. task_revision is the task's revision
+        -- then: a later revision in another project ends the placement for good (src/workstreams.ts).
+        CREATE TABLE workstream_task_placements (
+          seq INTEGER PRIMARY KEY,
+          project TEXT NOT NULL, task TEXT NOT NULL, task_created_at INTEGER NOT NULL,
+          task_revision INTEGER NOT NULL,
+          workstream TEXT,                   -- NULL: the owner cleared it, back to the project's default plan
+          milestone TEXT NOT NULL DEFAULT '',
+          revision INTEGER NOT NULL, at INTEGER NOT NULL,
+          CHECK (workstream IS NOT NULL OR milestone = '')
+        );
+        CREATE INDEX workstream_task_placements_key ON workstream_task_placements(project, task, task_created_at, seq);
+        CREATE TRIGGER workstream_task_placements_target BEFORE INSERT ON workstream_task_placements
+          WHEN NEW.workstream IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id = NEW.workstream AND w.project = NEW.project AND w.state = 'active')
+          BEGIN SELECT RAISE(ABORT, 'A task is placed in an active workstream of its own project.'); END;
+        CREATE TRIGGER workstream_task_placements_fixed BEFORE UPDATE ON workstream_task_placements
+          BEGIN SELECT RAISE(ABORT, 'A placement is history: it never changes.'); END;
+        CREATE TRIGGER workstream_task_placements_kept BEFORE DELETE ON workstream_task_placements
+          BEGIN SELECT RAISE(ABORT, 'A placement is history: it is kept.'); END;
+
+        -- A top-level session's key ("<integration>:<id>", whatever its provider) and the owner's target for it.
+        -- 'automatic' records that the owner cleared the choice.
+        CREATE TABLE workstream_session_choices (
+          seq INTEGER PRIMARY KEY,
+          session TEXT NOT NULL,
+          target TEXT NOT NULL CHECK (target IN ('workstream', 'general', 'unassigned', 'automatic')),
+          workstream TEXT, project TEXT,
+          revision INTEGER NOT NULL, at INTEGER NOT NULL,
+          CHECK ((target = 'workstream') = (workstream IS NOT NULL)),
+          CHECK ((target = 'general') = (project IS NOT NULL)),
+          CHECK (project IS NULL OR project <> '')
+        );
+        CREATE INDEX workstream_session_choices_session ON workstream_session_choices(session, seq);
+        CREATE TRIGGER workstream_session_choices_target BEFORE INSERT ON workstream_session_choices
+          WHEN NEW.workstream IS NOT NULL AND NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id = NEW.workstream AND w.state = 'active')
+          BEGIN SELECT RAISE(ABORT, 'A session is placed in an active workstream.'); END;
+        CREATE TRIGGER workstream_session_choices_fixed BEFORE UPDATE ON workstream_session_choices
+          BEGIN SELECT RAISE(ABORT, 'A session choice is history: it never changes.'); END;
+        CREATE TRIGGER workstream_session_choices_kept BEFORE DELETE ON workstream_session_choices
+          BEGIN SELECT RAISE(ABORT, 'A session choice is history: it is kept.'); END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

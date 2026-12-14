@@ -50,6 +50,7 @@ import { guidelinesTool } from "./working-guidelines-tools.ts";
 import { ledgerOwners } from "./session-hierarchy.ts";
 import { hierarchyRelation } from "./working-reviews.ts";
 import { WorkingState } from "./working-state.ts";
+import { sessionStanding, Workstreams } from "./workstreams.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
 import { Messenger } from "./messaging/messenger.ts";
@@ -177,6 +178,15 @@ const workClaims = new WorkClaims(db, workingState, {
 const workGuidelines = new WorkGuidelines(db, { access, projectOf, onChange: () => engine.emit("change") });
 for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool);
 tools.register(guidelinesTool(workGuidelines));
+// Workstreams: the owner's organization of tasks and top sessions in the Workbench
+// (docs/workbench-workstreams-and-board-transition.md). A store of its own, for display: no tool is registered for it,
+// and nothing that authorizes, bills, messages or claims reads it. A project id is checked by strict resolution, and
+// a session's standing is the ledger's session hierarchy, read at each write.
+const workstreams = new Workstreams(db, {
+  projects,
+  sessions: sessionStanding(db, ledgerOwners(db, TRANSCRIPT_AGENTS), integrations),
+  onChange: () => engine.emit("change"),
+});
 const grants = new Grants();
 const bindLimiter = new BindLimiter();
 let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
@@ -255,6 +265,7 @@ const server = startServer({
   workingState,
   workClaims,
   workGuidelines,
+  workstreams,
   workbenchKey: ensureWorkbenchKey(config.dataDir),
 });
 process.once("exit", () => directoryLock.close());
