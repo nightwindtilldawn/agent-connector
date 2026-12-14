@@ -2,6 +2,8 @@
 
 December 14, 2026. The owner approved this direction and a narrow amendment to the [W1–W6 architecture](workbench-workstreams-and-board-transition.md). This document specifies the proposed implementation. Require independent design review and close material findings before code. No migration number, production opt-in, merge, deployment or new provider is authorized by this document.
 
+The [asynchronous intake proposal](initiative-durable-intake.md) records the failed release experiment and proposes replacement timing and acknowledgement semantics. Its approval and implementation are separate decisions.
+
 ## Architectural amendment
 
 W1–W6 keeps the organization API for owners. The sole change to its rule about agent tools is to permit capability-gated discovery, proposals and restricted self-association for an ongoing initiative under an explicitly enabled project policy. Only Autonomous may create an active workstream without a per-request owner decision. This exception grants no agent access to the owner endpoint, history, other sessions, project controls, arbitrary metadata, placement imports, billing or consent. Nothing in the organization store may satisfy, weaken or select an identity, project-access, messaging, role, task, execution, approval or billing decision. No tool starts another turn, wakes a session, runs a model, inspects a conversation or spends money. All existing restrictions remain necessary.
