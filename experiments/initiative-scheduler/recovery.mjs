@@ -125,7 +125,9 @@ async function check(scenario){
     }
     assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check,"ok");
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
-    console.log(JSON.stringify({scenario,unresolved:expected,committed:submitted,late:outcome?.late,locked:sawLock}));
+    const evidence={scenario,unresolved:expected,committed:submitted,late:outcome?.late,internalCode:outcome?.code,locked:sawLock};
+    console.log(JSON.stringify(evidence));
+    return evidence;
   }finally{other.db.close();db.close()}
 }
 
@@ -134,6 +136,7 @@ if(process.send){
   assert(cases.includes(scenario));
   await runFault(scenario);
 }else{
-  for(const scenario of cases)await check(scenario);
-  console.log("Negative control: delay after the final SQL or commit authorization check permitted a late commit. Qualification failed.");
+  const evidence=[];
+  for(const scenario of cases)evidence.push(await check(scenario));
+  console.log("Negative controls with late internal commits",evidence.filter(r=>r.late&&r.committed).length);
 }

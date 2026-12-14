@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hrtime } from "node:process";
+import { constants } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { openDb } from "../../src/db.ts";
 import { setup } from "../../test/initiative-fixture.ts";
@@ -51,7 +52,7 @@ async function trial(method,scenario){
   const job={method,port,discovery:verb==="discover",pauseWriter:scenario==="writer-stall"?1220:0};
   const client=new Worker(new URL("client.mjs",import.meta.url),{workerData:{port}});
   const writer=fork(new URL("writer.mjs",import.meta.url),[],{serialization:"advanced",windowsHide:true,env:{SystemRoot:process.env.SystemRoot}});
-  let cancel, reserved, payload, mutations=0;
+  let cancel, reserved, payload, completedAt, clientCode=null, mutations=0;
   const workerExit=once(writer,"exit");
   try{
     const [hi]=await once(client,"message");
@@ -74,7 +75,20 @@ async function trial(method,scenario){
             stall(950);
             while(clock()<m.deadline-5_000_000n) { /* deliver close to the gate */ }
           }
+          let paused=false;
+          if(scenario==="late-commit"){
+            db.setAuthorizer((action,statement)=>{
+              if(action===constants.SQLITE_TRANSACTION && statement==="COMMIT" && !paused){
+                if(clock()>=m.deadline)return constants.SQLITE_DENY;
+                paused=true;
+                stall(1200);
+              }
+              return constants.SQLITE_OK;
+            });
+          }
           payload=await guard.execute(reserved,()=>job.discovery?read():mutate(actor));
+          completedAt=clock();
+          if(scenario==="late-commit")assert(paused && completedAt>m.deadline);
           if(scenario==="after-commit")stall(1250);
           if(writer.connected && clock()<m.deadline)writer.send({event:"result",payload});
         }catch(error){reject(error)}
@@ -106,9 +120,11 @@ async function trial(method,scenario){
       assert(header.startsWith("HTTP/1.1 200 OK"));
       assert.equal(m.deadline-m.t0,1000000000n);
       assert(receipt.last>=m.deadline);
-      if(m.fallback)assert.equal(JSON.parse(bytes).code,"RETRY___");
+      clientCode=JSON.parse(bytes).code;
+      if(m.fallback)assert.equal(clientCode,"RETRY___");
       else assert.equal(bytes,payload);
-      if(scenario.includes("stall")||scenario==="after-commit")assert(m.fallback);
+      if(scenario.includes("stall")||scenario==="after-commit"||scenario==="late-commit")assert(m.fallback);
+      if(scenario==="late-commit")assert(receipt.last<completedAt);
     }
     mutations=db.prepare("SELECT count(*) n FROM initiative_intake").get().n;
     if(job.discovery||scenario==="engine-stall")assert.equal(mutations,0);
@@ -133,10 +149,13 @@ async function trial(method,scenario){
     assert.equal(fence(fresh,true).canWrite(),false);fresh.close();
     const offset=v=>v===undefined?null:Number(v-m.deadline);
     const status=cancel?"cancelled":m.before>m.deadline?"late":m.after<m.deadline?"early":"inconclusive";
-    console.log(JSON.stringify({scenario,method,mutations,status,...(cancel?{}:{
+    const record={scenario,method,mutations,status,internalCode:JSON.parse(payload).code,clientCode,...(cancel?{}:{
+      domainCompletionNs:offset(completedAt),
       readyNs:offset(m.ready),wakeNs:offset(m.firstWake),decisionNs:offset(m.decision),gateNs:offset(m.observed),beforeNs:offset(m.before),
       afterNs:offset(m.after),finishNs:offset(m.finished),firstNs:offset(receipt.first),lastNs:offset(receipt.last),fallback:m.fallback
-    })}));
+    })};
+    console.log(JSON.stringify(record));
+    return record;
   }finally{
     if(writer.exitCode===null)writer.kill();
     await client.terminate();db.close();
@@ -146,11 +165,23 @@ const timeout=setTimeout(()=>{console.error("fixture watchdog");process.exit(1)}
 try{
   for(const name of ["discover","propose","join","start"])assert.equal((await fetch(root+"/api/v1/agent/tools/"+name+"_initiative",{method:"POST"})).status,404);
   assert.equal(dispatched,0);
+  // No private test-side ticket, so negotiation alone grants nothing.
+  const ordinary=new Worker(new URL("client.mjs",import.meta.url),{workerData:{port}});
+  await once(ordinary,"message");
+  const closed=once(ordinary,"message");
+  ordinary.postMessage({});
+  assert.equal((await closed)[0].bytes.length,0);
+  assert.equal(dispatched,0);
+  await ordinary.terminate();
+  const observations=[];
   for(const method of ["timer","poll","armed"]){
-    for(const scenario of ["discovery","propose","join","near","engine-stall","after-commit","writer-stall","disconnect"]){
-      await trial(method,scenario);
+    for(const scenario of ["discovery","propose","join","near","engine-stall","after-commit","late-commit","writer-stall","disconnect"]){
+      observations.push(await trial(method,scenario));
       assert.equal((await fetch(root+"/health")).status,200);
     }
   }
-  console.log("Control checks complete. No qualification claimed.");
+  const late=observations.filter(r=>r.status==="late").length;
+  console.log("Negative experiment only. Late writes",late,"of",observations.filter(r=>r.clientCode).length,
+    "cancelled",observations.filter(r=>r.status==="cancelled").length,
+    "fallbacks",observations.filter(r=>r.clientCode==="RETRY___").length);
 }finally{clearTimeout(timeout);server.closeAllConnections();server.close()}
