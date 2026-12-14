@@ -1740,15 +1740,15 @@ CREATE UNIQUE INDEX initiative_public_stream ON initiative_publications(stream) 
 CREATE TABLE initiative_audience (
  recipient TEXT PRIMARY KEY, publication INTEGER NOT NULL
 );
-CREATE TABLE initiative_names (
+CREATE TABLE workstream_initiative_names (
  incarnation TEXT NOT NULL, normalized TEXT NOT NULL, ambiguous INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(incarnation,normalized)
 );
-CREATE TABLE initiative_members (
+CREATE TABLE workstream_initiative_members (
  incarnation TEXT NOT NULL, normalized TEXT NOT NULL, stream TEXT NOT NULL REFERENCES workstreams(id),
  spelling TEXT NOT NULL, alias INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(incarnation,normalized,stream,spelling),
- FOREIGN KEY(incarnation,normalized) REFERENCES initiative_names
+ FOREIGN KEY(incarnation,normalized) REFERENCES workstream_initiative_names
 );
 CREATE TABLE initiative_intake (
  actor TEXT NOT NULL, request TEXT NOT NULL, digest TEXT NOT NULL, receipt TEXT NOT NULL UNIQUE,
@@ -1773,9 +1773,16 @@ CREATE TABLE initiative_suppression (
  PRIMARY KEY(incarnation,session)
 );
 CREATE VIEW initiative_protected AS
- SELECT session FROM initiative_associations WHERE ended IS NULL
- UNION SELECT session FROM initiative_proposals WHERE state='pending'
- UNION SELECT session FROM initiative_suppression WHERE suppressed=1;
+ SELECT root,session,incarnation FROM initiative_roots JOIN (
+ SELECT session,incarnation FROM initiative_associations WHERE ended IS NULL
+ UNION SELECT session,incarnation FROM initiative_proposals WHERE state='pending'
+ UNION SELECT session,incarnation FROM initiative_suppression WHERE suppressed=1
+ ) USING(incarnation);
+CREATE TRIGGER initiative_publication_fixed BEFORE UPDATE ON initiative_publications
+ WHEN NEW.revision<>OLD.revision OR NEW.incarnation<>OLD.incarnation OR NEW.policy<>OLD.policy
+ OR NEW.stream<>OLD.stream OR NEW.spelling<>OLD.spelling OR NEW.audience<>OLD.audience OR OLD.ended IS NOT NULL OR NEW.ended IS NULL
+ BEGIN SELECT RAISE(ABORT,'Immutable publication'); END;
+CREATE TRIGGER initiative_publication_kept BEFORE DELETE ON initiative_publications BEGIN SELECT RAISE(ABORT,'Immutable publication'); END;
 CREATE TRIGGER initiative_superseded AFTER UPDATE OF ended ON initiative_associations
  WHEN OLD.ended IS NULL AND NEW.ended IS NOT NULL BEGIN
  INSERT INTO initiative_suppression VALUES(NEW.incarnation,NEW.session,NEW.ended_at,1)
@@ -1798,7 +1805,7 @@ CREATE TRIGGER initiative_spelling AFTER UPDATE OF name,state ON workstreams
  UPDATE initiative_audience SET publication=NEW.revision WHERE recipient IN
  (SELECT j.value FROM initiative_publications p,json_each(p.audience) j WHERE p.stream=NEW.id AND p.ended IS NULL);
  UPDATE initiative_publications SET ended=NEW.revision WHERE stream=NEW.id AND ended IS NULL;
- UPDATE initiative_members SET alias=1 WHERE stream=NEW.id;
+ UPDATE workstream_initiative_members SET alias=1 WHERE stream=NEW.id;
  UPDATE initiative_proposals SET state='superseded',revision=NEW.revision WHERE stream=NEW.id AND state='pending';
  END;
 CREATE TRIGGER initiative_intake_fixed BEFORE UPDATE ON initiative_intake BEGIN SELECT RAISE(ABORT,'Immutable receipt'); END;
@@ -1814,9 +1821,12 @@ CREATE TRIGGER initiative_boundary_${event} AFTER ${event} ON agent_project_fold
  BEGIN
  INSERT OR IGNORE INTO initiative_roots(root) VALUES(${prefix}.root);
  UPDATE workstream_revision SET revision=revision+1 WHERE EXISTS (SELECT 1 FROM initiative_roots WHERE root=${prefix}.root AND policy>0);
+ INSERT INTO audit_log(at,actor,action,subject,outcome,reason)
+ SELECT unixepoch()*1000,'{"kind":"system","component":"initiatives"}','initiative-boundary',root,'off',
+ json_object('old',mode,'incarnation',incarnation,'revision',(SELECT revision FROM workstream_revision))
+ FROM initiative_roots WHERE root=${prefix}.root AND policy>0;
  UPDATE initiative_roots SET generation=generation+1,incarnation=NULL,mode='off',policy=CASE WHEN policy>0 THEN (SELECT revision FROM workstream_revision) ELSE 0 END
  WHERE root=${prefix}.root;
- INSERT INTO audit_log(at,actor,action,subject,outcome,reason) VALUES(unixepoch()*1000,'{"kind":"system","component":"initiatives"}','initiative-boundary',${prefix}.root,'off','registration changed');
  END;`);
       for (const table of ["choices", "matches"])
         db.exec(`

@@ -103,7 +103,7 @@ export class InitiativeLedger {
           .prepare(
             "INSERT INTO initiative_roots(root,incarnation,mode,policy) VALUES(?,?,?,?) ON CONFLICT(root) DO UPDATE SET incarnation=excluded.incarnation,mode=excluded.mode,policy=excluded.policy",
           )
-          .run(root, inc, edit.mode, revision);
+          .run(root, inc || null, edit.mode, revision);
         if (edit.mode !== "off") backfillNames(this.db, root);
         this.audit.record(
           owner,
@@ -144,7 +144,8 @@ export class InitiativeLedger {
     const prior = this.root(root);
     if (!prior.incarnation) return false;
     const actual = this.context.verify(root, prior.generation);
-    if (!actual || actual === prior.incarnation) return false;
+    if (!actual) return null;
+    if (actual === prior.incarnation) return false;
     return this.writer.initiativeWrite(null, (revision, at) => {
       const current = this.root(root);
       const fresh = current.policy === prior.policy && current.generation === prior.generation ? actual : null;
@@ -165,7 +166,7 @@ export class InitiativeLedger {
     )
       return null;
     const stamp = this.db.prepare("SELECT publication FROM initiative_audience WHERE recipient=?").get(tuple(r));
-    return { schema: "initiative/1" as const, mode: row.mode, policy: row.policy, publication: Number(stamp?.publication ?? 1) };
+    return { schema: "initiative/1" as const, mode: row.mode, policy: row.policy, publication: Number(stamp?.publication ?? 0) + 1 };
   }
   catalog(r: Recipient): Publication[] | null {
     const scope = this.policy(r);

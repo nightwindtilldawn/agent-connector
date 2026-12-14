@@ -1212,6 +1212,7 @@ export class Workstreams {
           // Its position, its tasks, its sessions and their matches stay as they are, to be read under Archived and
           // restored. Storage suspends its bindings with it (migration 29): an archived workstream matches nothing new.
           if (
+            this.one("SELECT 1 FROM sqlite_schema WHERE name='initiative_associations'") &&
             this.one(
               "SELECT 1 FROM initiative_associations WHERE stream=? AND ended IS NULL UNION ALL SELECT 1 FROM initiative_proposals WHERE stream=? AND state='pending'",
               id,
@@ -1548,7 +1549,13 @@ export class Workstreams {
         for (const target of archive) {
           if (
             !original.streams.includes(target) ||
-            this.one("SELECT 1 FROM initiative_associations WHERE stream=? UNION ALL SELECT 1 FROM initiative_proposals WHERE stream=?", target, target) ||
+            this.one(
+              "SELECT 1 FROM initiative_associations WHERE stream=? AND (ended IS NULL OR revision>?) UNION ALL SELECT 1 FROM initiative_proposals WHERE stream=? AND (state='pending' OR revision>?)",
+              target,
+              original.revision,
+              target,
+              original.revision,
+            ) ||
             this.active(target).revision !== original.revision ||
             view.matches.some((x) => x.workstream === target) ||
             view.bindings.some((x) => x.workstream === target) ||
@@ -1734,7 +1741,8 @@ export class Workstreams {
     const chose = choice && choice.target !== "automatic" ? chosen(choice) : null;
     const match = chose ? undefined : this.one<{ workstream: string }>(SQL.matched, s.session);
     const engine = chose ?? (match ? ({ kind: "workstream", workstream: match.workstream } as const) : null);
-    if (this.one("SELECT 1 FROM initiative_protected WHERE session=?", s.session)) return entry(settled(group, false, "engine-choice", decision), engine);
+    if (this.one("SELECT 1 FROM initiative_protected WHERE session=? AND (? IS NULL OR root=?)", s.session, group?.project ?? null, group?.project ?? null))
+      return entry(settled(group, false, "engine-choice", decision), engine);
     const same = group ? engine?.kind === "workstream" && engine.workstream === group.workstream : engine?.kind === "unassigned";
     const conflict = chose ? "engine-choice" : choice ? "engine-cleared" : match ? "engine-match" : null;
     return entry(settled(group, same, conflict, decision), engine);

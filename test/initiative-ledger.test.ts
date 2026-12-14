@@ -91,7 +91,7 @@ test("owner policy survives temporary identity failure and cannot revive after a
   const { l, db, mode, self, proof } = fixture();
   mode("suggest");
   proof(null);
-  assert.equal(l.observe(root), false);
+  assert.equal(l.observe(root), null);
   assert.equal(l.policy(self), null);
   proof("current");
   assert(l.policy(self));
@@ -112,11 +112,11 @@ test("existing normalized collisions, archived members and later aliases retain 
   const id = stream("Tests");
   stream("TESTS");
   mode("suggest");
-  const row = () => db.prepare("SELECT * FROM initiative_names WHERE incarnation='current1' AND normalized='tests'").get();
+  const row = () => db.prepare("SELECT * FROM workstream_initiative_names WHERE incarnation='current1' AND normalized='tests'").get();
   assert.equal(row()?.ambiguous, 1);
   ws.apply({ action: "rename", workstream: id, name: "Renamed", expectedRevision: revision() });
-  assert.equal(db.prepare("SELECT alias FROM initiative_members WHERE spelling='Tests'").get()?.alias, 1);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM initiative_members WHERE incarnation='current1'").get()?.n, 3);
+  assert.equal(db.prepare("SELECT alias FROM workstream_initiative_members WHERE spelling='Tests'").get()?.alias, 1);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM workstream_initiative_members WHERE incarnation='current1'").get()?.n, 3);
 });
 test("migration 32 is additive, interruptible and refuses older engines", () => {
   const old = MIGRATIONS.filter((m) => m.version <= 31);
@@ -163,7 +163,7 @@ test("old labels are reserved before first opt-in and publication stamps end wit
   const id = stream("Before");
   ws.apply({ action: "rename", workstream: id, name: "After", expectedRevision: revision() });
   mode("auto-join");
-  assert.equal(db.prepare("SELECT alias FROM initiative_members WHERE incarnation='current1' AND spelling='Before'").get()?.alias, 1);
+  assert.equal(db.prepare("SELECT alias FROM workstream_initiative_members WHERE incarnation='current1' AND spelling='Before'").get()?.alias, 1);
   publish(id, "After");
   const old = l.policy(self);
   mode("suggest");
