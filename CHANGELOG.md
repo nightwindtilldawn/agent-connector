@@ -13,6 +13,18 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **A project's settings can be changed in the Workbench** (W6 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
+  The inspector of a project uses the planning board's own controls and routes. The planning board keeps everything it had.
+  - Choosing **Off**, **Ask** or **Allow** first says which claims, proposals, requests, offers and roles would end. Nothing is
+    changed until you confirm it, and a refused change stays on the page with the reason.
+  - Who may offer, what done needs and whose reviews count can be set there, and guidelines can be written there. Guidelines
+    you typed and didn't save now outlast a visit to another view, on the planning board too, until you save or discard
+    them or reload the page. They are still never saved over a newer version.
+  - A Ready task can be offered from its inspector. Every task opens its board record, so earlier claims and their notes
+    stay readable after it is done.
+  - A project that only has guidelines is listed. With an older engine the page offers what that engine keeps and says
+    what needs a restart. In a narrow window a refusal is shown inside the inspector, which used to cover it.
+
 - **Tasks and operations can be handled in the Workbench** (W5 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
   It uses the engine's existing routes and rules. The planning board keeps everything it had.
   - **New task**, **Edit…**, **Cancel task…** and **Reopen…** say what the change does to offers, claims and proposals

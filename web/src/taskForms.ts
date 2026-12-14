@@ -65,7 +65,7 @@ export interface TaskDraft {
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+export const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 export const isClosed = (status: TaskStatus) => status === "done" || status === "cancelled";
 /** Whether a form applies to a task at this status. Only an unfinished task is cancelled, and only a closed one reopened. */
 export const applies = (kind: TaskFormKind, status: TaskStatus) => (kind === "cancel" ? !isClosed(status) : kind === "reopen" ? isClosed(status) : true);

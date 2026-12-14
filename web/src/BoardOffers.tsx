@@ -43,6 +43,9 @@ export function OffersSetting({
   );
 }
 
+/** Whether the form to offer a task is shown: it is Ready, agents aren't Off in its project, and it is reserved for no session. */
+export const canOffer = (task: BoardTask, mode: AgentWriteMode) => task.column === "ready" && !!task.project && mode !== "off" && !task.reservedFor;
+
 const when = (at: number | null) => (at === null ? "" : new Date(at).toLocaleString());
 const words = (code: string | null) => (code ?? "").replaceAll("-", " ");
 
@@ -70,7 +73,6 @@ export function TaskOffers({
   const listed = sessions.filter((s) => s.parentKey === undefined && SESSION_KEY.test(s.key));
   const entered = typed.trim();
   const session = entered ? (SESSION_KEY.test(entered) ? entered : "") : picked;
-  const canOffer = task.column === "ready" && !!task.project && mode !== "off" && !task.reservedFor;
   return (
     <>
       {offers.map((o) =>
@@ -102,7 +104,7 @@ export function TaskOffers({
           </div>
         ),
       )}
-      {canOffer && (
+      {canOffer(task, mode) && (
         <details>
           <summary>Offer this task to a session</summary>
           <form

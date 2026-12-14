@@ -163,6 +163,77 @@ fails, and an engine without the route. Operations are also shown with no task, 
 the planning board. The engine's own check of who may approve is covered by `experiments/operation-acceptance`.
 It writes light, dark and narrow screenshots (`task-*.png`, `operations-*.png`, `no-tasks.png`, `board-failing.png`).
 
+To check the planning board's project controls and decisions in the Workbench, start a fresh preview in a new scratch
+directory and run only this in it. It decides and ends the preview's synthetic work and turns a project Off, so no other
+check can come before or after it, and it can't be repeated.
+
+```powershell
+New-Item -ItemType Directory -Path dist/parity-run -ErrorAction Stop
+node experiments/teams-acceptance/ui-m4-m5/preview.mjs . dist/parity-run --workspace
+# after READY, in a second terminal
+try {
+  node_modules\.bin\electron.cmd experiments/teams-acceptance/ui-m4-m5/check-parity.cjs dist/parity-run
+} finally {
+  New-Item -ItemType File -Path dist/parity-run/stop
+}
+```
+
+It uses the real controls against the preview's engine and compares the engine's record after each step. Choosing Off, Ask
+or Allow must send nothing until the effects were shown and the change is confirmed. These parts are made up inside
+the page: an older engine's answers, a refusal of a mode change, guidelines that can't be read, a project that only has
+guidelines, and a board kept still while another window declines a proposal. It writes light, dark and narrow screenshots
+(`parity-*.png`). Project controls, roles, guidelines, offers and decisions are covered in this one run.
+
+### Parity before the planning board is retired
+
+Functional and visual checklist for "Parity and retirement" in [the plan](../../../docs/workbench-workstreams-and-board-transition.md#parity-and-retirement).
+The columns name what would show each item, not a result. **`check-parity.cjs` and the unit tests added with it have not
+been run as this is written**, and the older checks have to be run again at the revision that is reviewed. An item counts
+as shown only after its check passed there. Retiring the board's navigation stays a separate decision and release.
+
+Checks: **W** `check-workspace.cjs`, **I** `check-import.cjs`, **S** `check-workstreams.cjs`, **O** `check-owner-controls.cjs`,
+**P** `check-parity.cjs` (new), **U** unit tests.
+
+| Area | In the Workbench | Check |
+|---|---|---|
+| Tasks | Whole-file import, New, Edit, Cancel and Reopen, validation, a stale revision, a lost answer | O, U |
+| Tasks | Every status with Cancelled, dependencies, blockers, evidence, a task of no project | O, W |
+| Tasks | Empty plan, empty workstream, no task at all | O, S |
+| Decisions | Claim request approved, claim revoked (new) | P |
+| Decisions | Held first contact: declined, and let through but refused because its maker isn't running (new) | P |
+| Decisions | A Ready task offered, refused for a session that isn't listed, withdrawn (new: there was no way to it) | P, U |
+| Decisions | Proposal confirmed, declined, Confirm disabled with the missing requirement, a decision made too late (new) | P; the disabled state also W |
+| Decisions | On archived work, from Task decisions (new) | P |
+| History | Earlier claims on every task, under Board decisions or Board record (new: not reachable on a finished task) | P |
+| History | Earlier offers, review history, verdicts on an earlier proposal, confirmed report after a later edit | W |
+| Project settings | Off, Ask and Allow with their effects before the change, kept, refused and made (new: was read-only) | P, U |
+| Project settings | Who may offer, what done needs, who reviews, whose reviews count (new: was read-only) | P; the offers that end with it only U |
+| Project settings | Roles given, refused, removed, the exclusive role it would end, earlier roles | P |
+| Project settings | Guidelines: first version, stale text, text kept across views, can't be read (new: was read-only) | P, U |
+| Project settings | Older engine: without offers, reviews, roles, guidelines or task context | P, U |
+| Project settings | Projects known only by settings or by guidelines (new for guidelines) | P, U |
+| Owner attention | Operations waiting, approved, closed, refused, failing, missing, with no task or no board | O (fixtures only), U |
+| Navigation | Back, reload, the saved link, the board's own link and buttons | P, O |
+| Navigation | Nested sessions, several claims, review-only sessions, archived sessions | W, U |
+| Appearance | Light and dark, wide and narrow, for tasks, decisions, workstreams and operations | W, S, O (screenshots to compare by eye) |
+| Appearance | The same for a project's controls | P (screenshots, and that they fit the narrow inspector) |
+| Keyboard | Arrow keys and focus in the sidebar, Ctrl+K | W |
+| Keyboard | Focus back on the setting after a mode change is kept or made | P |
+
+Not verified by any of these:
+
+- The desktop app's own window, a screen reader, and the order of the Tab key through a project's controls. The checks move
+  focus and press buttons by script, not with real keys.
+- Choosing Grok Build, DeepSeek, Antigravity or an unknown provider as a session for a role or an offer, and the provider
+  fallback marks and limits strip beside these controls. They are unchanged.
+- **Let this offer through** succeeding, which needs a running session on both sides. The
+  [runtime acceptance](../README.md#offers-reservations-blockers-and-reviews-milestones-4-and-5) covers it through the owner's routes.
+- A proposal confirmed where done needs an approving review, from the Workbench. It is the same card and route.
+- A real operation approval: the operations here are fixtures.
+
+Differences that are meant: the Workbench asks for a second step before a mode change, the board makes it at once. A
+guidelines text not saved yet outlasts a visit to another view on both pages, and is lost on a reload on both.
+
 In `check-workspace.cjs` a new profile has no grouping of its own, so its saved display group goes to the preview's ledger.
 
 The workspace checks also cover first contact, a pending reservation with a bound request, and a failed

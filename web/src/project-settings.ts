@@ -1,0 +1,64 @@
+// What a change of a project's settings would do to the work under way, said before the owner makes it. The engine
+// decides what ends (src/working-claims.ts, setSettings); this counts what the board shows now, and changes nothing.
+// A board from an engine older than this page can leave out offers, roles and reviews: what is missing counts as none.
+import type { AgentWriteMode, Board } from "../../src/api-types.ts";
+import { counted } from "./taskForms.ts";
+
+/** Each choice of the setting, and what agents may do under it. */
+export const MODES: Record<AgentWriteMode, { label: string; says: string }> = {
+  off: { label: "Off", says: "No agent claims a task here. Agents can still read the tasks and the guidelines." },
+  ask: { label: "Ask", says: "Each claim waits for your approval." },
+  allow: { label: "Allow", says: "A claim by a session with corroborated identity takes effect at once. Any other claim waits for your approval." },
+};
+
+/** The verb for a count of things: "1 role ends", "2 roles end". */
+const does = (n: number, verb: string) => (n === 1 ? verb + "s" : verb);
+
+/** What changing a project to `next` ends or leaves, one line each. None when that is its setting already. */
+export function modeEffects(board: Board, project: string, next: AgentWriteMode): string[] {
+  const mode = board.projects.find((p) => p.project === project)?.mode ?? "off";
+  if (next === mode) return [];
+  const tasks = board.tasks.filter((t) => t.project === project);
+  const claimed = tasks.filter((t) => t.claim);
+  const requests = tasks.reduce((n, t) => n + t.requests.length, 0);
+  const roles = (board.designations ?? []).filter((d) => d.project === project);
+  const live = roles.filter((d) => d.state === "live").length;
+  const lines: string[] = [];
+  /** The claims that end, and the proposals on them, which can't be confirmed afterwards. */
+  const claims = (ending: typeof claimed, which: string) => {
+    if (!ending.length) return;
+    const proposals = ending.filter((t) => t.proposal).length;
+    lines.push(`${counted(ending.length, "live claim")}${which} ${does(ending.length, "end")}.`);
+    if (proposals) lines.push(`${counted(proposals, "completion proposal")} on ${ending.length === 1 ? "it" : "them"} can’t be confirmed any more.`);
+  };
+  if (next === "off") {
+    const offers = tasks.reduce((n, t) => n + (t.offers?.length ?? 0), 0);
+    claims(claimed, "");
+    if (requests) lines.push(`${counted(requests, "claim request")} waiting for you ${does(requests, "close")}.`);
+    if (offers) lines.push(`${counted(offers, "open offer")} ${does(offers, "end")}.`);
+    if (live) {
+      lines.push(`${counted(live, "role")} ${does(live, "end")}, with any review under way.`);
+      lines.push("Turning agents on again doesn’t bring roles back.");
+    }
+    return lines.length ? lines : ["No claim, request, offer or role is open here now, so nothing ends."];
+  }
+  if (mode === "allow") {
+    const own = claimed.filter((t) => t.claim?.basis === "allow-corroborated");
+    const approved = claimed.length - own.length;
+    claims(own, " that took effect without your approval");
+    if (approved) lines.push(`${counted(approved, "claim")} you approved ${does(approved, "continue")}.`);
+    if (!claimed.length) lines.push("No claim is live here now, so nothing ends.");
+  } else lines.push("Nothing under way ends.");
+  if (requests) lines.push(`${counted(requests, "claim request")} already waiting still ${does(requests, "wait")} for you.`);
+  if (mode === "off" && roles.length && !live) lines.push("Roles that ended here don’t come back. Give them again where you want them.");
+  return lines;
+}
+
+/** What returning offers to the owner alone would end, or null when a designated session can't offer here anyway. */
+export function offersEffect(board: Board, project: string): string | null {
+  const settings = board.projects.find((p) => p.project === project);
+  if (settings?.offers !== "designated" || settings.mode === "off") return null;
+  const open = board.tasks.filter((t) => t.project === project).flatMap((t) => (t.offers ?? []).filter((o) => o.from !== "owner")).length;
+  const ending = open ? `the ${counted(open, "open offer")} such a session made.` : "the offers such a session has open. It has none now.";
+  return "Returning offers to you alone ends " + ending;
+}

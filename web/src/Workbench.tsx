@@ -4,13 +4,15 @@ import { AgentLogo } from "./AgentLogo.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { ReportView } from "./ReportView.tsx";
 import { completionReportView, reportTarget, verdictBody, findingCriterion } from "./report-view.ts";
-import { servedLine } from "./guidelines-view.ts";
+import { guidelineProjects, type GuidelinesListState } from "./guidelines-view.ts";
 import { AGENTS, api, messaging, type Session, type PendingRequest } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
+import { guidelineDrafts, useGuidelinesList } from "./BoardGuidelines.tsx";
+import { canOffer } from "./BoardOffers.tsx";
 import { SEPARATION, confirmationNeed } from "./BoardReviews.tsx";
 import { TaskCard, TaskEvidenceList } from "./Board.tsx";
-import { BoardRoles } from "./BoardRoles.tsx";
-import type { Board, GuidelinesView, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
+import { ProjectSettings } from "./ProjectSettings.tsx";
+import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
   arrange,
@@ -69,6 +71,9 @@ const MOVE = "Move sessions";
 const CHECKOUT = { bind: "Bind a checkout", rebind: "Rebind a checkout", unbind: "Unbind a checkout" };
 const TASK_FORM = "Task form";
 const OPERATIONS = "Operations";
+/** One task as the planning board shows it. The second when nothing in it is for the owner to decide. */
+const DECISIONS = "Board decisions";
+const RECORD = "Board record";
 /** What a dialog about the shared grouping is about, named by id: another task or place may be opened behind it. */
 interface Subject {
   project?: string;
@@ -152,6 +157,9 @@ export function Workbench(props: Props) {
       ),
     [props.changes],
   );
+  const guidelines = useGuidelinesList(props.changes);
+  const held = useSyncExternalStore(guidelineDrafts.subscribe, guidelineDrafts.held);
+  const guided = useMemo(() => guidelineProjects([], guidelines.list?.projects ?? [], held), [guidelines.list, held]);
   const landing = props.onLanding;
   const asked = operations.view?.open.length ?? (operations.problem ? 0 : null);
   const nothing = board && !error ? nothingToShow(board.tasks.length, state, waited, asked) : null;
@@ -167,7 +175,7 @@ export function Workbench(props: Props) {
           {error || props.disconnected
             ? "Workspace unavailable. Check the engine connection."
             : unsupported
-              ? "This engine does not provide task context."
+              ? "This engine does not provide task context. Restart Agent Connector, or use the planning board."
               : "Loading workspace…"}
         </p>
         <button type="button" className="set-button" onClick={props.onSessions}>
@@ -186,6 +194,8 @@ export function Workbench(props: Props) {
       {...props}
       board={board}
       registered={registered}
+      guidelines={guidelines}
+      guided={guided}
       org={org}
       state={state}
       arranged={arranged}
@@ -196,68 +206,6 @@ export function Workbench(props: Props) {
   );
 }
 const date = (at: number | null) => (at === null ? "Unknown" : new Date(at).toLocaleString());
-function ProjectSettings({
-  id,
-  board,
-  input,
-  changes,
-  onBoard,
-  act,
-}: {
-  id: string;
-  board: Board;
-  input: Session[];
-  changes: EventTarget;
-  onBoard: () => void;
-  act: (run: () => Promise<unknown>) => void;
-}) {
-  const settings = board.projects.find((p) => p.project === id);
-  const [guide, read] = useState<GuidelinesView | null>();
-  useEffect(
-    () =>
-      id
-        ? watchQuery(
-            changes,
-            (signal) => api.guidelines(id, signal),
-            read,
-            () => read(null),
-          )
-        : undefined,
-    [id, changes],
-  );
-  const g = guide?.project === id ? guide.current : null;
-  if (!id) return <p>Tasks without a project have no project roles or guidelines.</p>;
-  return (
-    <>
-      <code>{id}</code>
-      <section>
-        <h3>Project settings</h3>
-        <p>Agent claims · {{ off: "Off", ask: "Ask", allow: "Allow" }[settings?.mode ?? "off"]}</p>
-        <p>Offers · {settings?.offers === "designated" ? "You and a session whose role allows it" : "Only you"}</p>
-        <p>Completion · {settings?.acceptance === "owner-after-review" ? "Your confirmation after an approving review" : "Your confirmation"}</p>
-        <p>Reviewed by · {settings?.reviewSeparation === "integration" ? "A session of another integration" : "Another session"}</p>
-        <p>
-          Reviews count from · {settings?.reviewTrust === "routing" ? "Any session, including routing-level identity" : "Sessions with corroborated identity"}
-        </p>
-        <p>Workstream membership only changes navigation.</p>
-        <button type="button" className="wb-btn outline" onClick={onBoard}>
-          Manage on planning board
-        </button>
-      </section>
-      <section>
-        <h3>Guidelines {g && "· v" + g.version}</h3>
-        <p style={{ whiteSpace: "pre-wrap" }}>
-          {guide === null || g?.unreadable ? "Guidelines unavailable" : guide === undefined ? "Loading…" : g?.text || "No current guidance"}
-        </p>
-        {g && <small>Advice only · {servedLine(g, date)}</small>}
-      </section>
-      <section>
-        <h3>Designations</h3>
-        <BoardRoles project={id} board={board} sessions={input} mode={settings?.mode ?? "off"} changes={changes} act={act} />
-      </section>
-    </>
-  );
-}
 const icons = {
   next: "m9 6 6 6-6 6",
   back: "m11 5-7 7 7 7M4 12h16",
@@ -347,6 +295,8 @@ type Place = { stream: string; project?: string; view: View; task?: string; revi
 export function Workspace({
   board,
   registered,
+  guidelines,
+  guided,
   input,
   requests,
   aliases,
@@ -369,6 +319,9 @@ export function Workspace({
 }: Props & {
   board: Board;
   registered: { root: string; display: string }[];
+  guidelines: GuidelinesListState;
+  /** The projects that have guidelines, or an unsaved text of them, whatever else is known of them. */
+  guided: string[];
   org: Organization;
   state: GroupingState;
   arranged: Arrangement;
@@ -464,8 +417,8 @@ export function Workspace({
     return () => clearTimeout(timer);
   }, [now, input]);
   const data = useMemo(
-    () => workspace(board, input, requests, layout, aliases, registered, Math.max(now, Date.now())),
-    [board, input, requests, layout, aliases, registered, now],
+    () => workspace(board, input, requests, layout, aliases, registered, Math.max(now, Date.now()), guided),
+    [board, input, requests, layout, aliases, registered, now, guided],
   );
   const {
     projects,
@@ -513,7 +466,7 @@ export function Workspace({
     if (tree.parentOf.has(id)) return "Native subagent";
     if (holding(id).length) return "Claim holder";
     if (reviewFor(id)?.state === "active") return "Reviewer";
-    return board.designations.find((d) => d.session === id && d.project === project.id && d.state === "live")?.label ?? "Session";
+    return board.designations?.find((d) => d.session === id && d.project === project.id && d.state === "live")?.label ?? "Session";
   }
   const start: Place = { stream: streams.find((s) => !s.archived && scope(s.id).length && !complete(s.id))?.id ?? streams[0].id, view: "Plan" };
   const [saved, set] = useState(start);
@@ -1675,6 +1628,7 @@ export function Workspace({
       </>
     );
   }
+  const modeOf = (project: string | null): AgentWriteMode => board.projects.find((p) => p.project === project)?.mode ?? "off";
   function offerDetails(o: OfferView) {
     const ended = o.endedAt !== null;
     const reason =
@@ -1725,6 +1679,7 @@ export function Workspace({
     const historical = related(q).filter((v) => v.counts !== null && !current(q, v));
     const owner = ownerOf(q),
       blocked = q.claim?.blockedOn;
+    const decidable = !!q.offers.length || !!q.requests.length || !!q.claim || canOffer(q, modeOf(q.project));
     const selected = activity.find((e) => e.id === loc.event && e.task === q.id);
     return (
       <>
@@ -1832,18 +1787,17 @@ export function Workspace({
             {request.offer && <small>Accepting offer {request.offer}</small>}
           </p>
         ))}
-        {(!!q.offers.length || !!q.requests.length || !!q.claim) && (
-          <button
-            type="button"
-            className="wb-btn outline"
-            onClick={() => {
-              notify("");
-              popup("Board decisions");
-            }}
-          >
-            Board decisions
-          </button>
-        )}
+        {/* Always there: the board's card also has the earlier claims with their notes, and the form to offer a Ready task. */}
+        <button
+          type="button"
+          className="wb-btn outline"
+          onClick={() => {
+            notify("");
+            popup(decidable ? DECISIONS : RECORD);
+          }}
+        >
+          {decidable ? DECISIONS : RECORD}
+        </button>
         {q.proposal && (
           <div className={needsOwner(q) ? "ownerPrompt" : "contextNote"}>
             <b>
@@ -1971,7 +1925,9 @@ export function Workspace({
         () => show(undefined),
       );
     if (loc.project !== undefined)
-      return <ProjectSettings key={loc.project} id={loc.project} board={board} input={input} changes={changes} act={act} onBoard={onBoard} />;
+      return (
+        <ProjectSettings key={loc.project} id={loc.project} board={board} input={input} changes={changes} guidelines={guidelines} act={act} onBoard={onBoard} />
+      );
     if (r && t) {
       const body = verdictBody(r);
       return (
@@ -2181,13 +2137,13 @@ export function Workspace({
     if (own) return own;
     if (binding.current !== identity()) return <p role="alert">The task changed. Close and reopen to inspect the latest record.</p>;
     if (!t) return <p>Task no longer available.</p>;
-    if (modal === "Board decisions")
+    if (modal === DECISIONS || modal === RECORD)
       return (
         <TaskCard
           task={board.tasks.find((x) => x.id === t.id)!}
           act={act}
           byId={new Map(board.tasks.map((x) => [x.id, x]))}
-          offers={{ sessions: input, modeOf: (id) => board.projects.find((x) => x.project === id)?.mode ?? "off" }}
+          offers={{ sessions: input, modeOf }}
         />
       );
     if (modal === "Progress report")
@@ -2265,7 +2221,7 @@ export function Workspace({
           </>
         )}
         {t.proposal && (
-          <button type="button" className="wb-btn outline" onClick={() => popup("Board decisions")}>
+          <button type="button" className="wb-btn outline" onClick={() => popup(DECISIONS)}>
             Review board decisions
           </button>
         )}
@@ -2404,6 +2360,8 @@ export function Workspace({
               {s && <StatusIndicator {...indicatorStatus({ session: s.key })} />}
               <Tool name="right" hint="Collapse inspector" action={() => panel("right")} />
             </div>
+            {/* A narrow window's inspector covers the page's own notice. */}
+            {small && notice && <p className="inspectorNotice">{notice}</p>}
             <div className={s ? "native" : "detailScroll"} key={session ?? r?.id ?? t?.id ?? loc.project ?? stream.id}>
               {detailBody()}
             </div>

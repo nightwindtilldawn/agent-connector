@@ -31,7 +31,7 @@ export function Action({ off, act, label, primary, children }: { off?: boolean; 
 }
 
 /** What the owner typed or chose over `from`. It is dropped when that changes elsewhere, so nothing is saved over unseen. */
-function useDraft(from: string) {
+export function useDraft(from: string) {
   const [draft, set] = useState({ from, value: from });
   if (draft.from !== from) set({ from, value: from });
   return [draft.from === from ? draft.value : from, (value: string) => set({ from, value })] as const;
