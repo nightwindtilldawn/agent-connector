@@ -409,11 +409,12 @@ app
       await page.wait(()=>document.querySelectorAll('.settings-nav a[href="?view=board-legacy"]').length===1,"one secondary legacy link");
       if (checkLeaving) {
         checkLeaving = false;
+        page.win.webContents.setBackgroundThrottling(false);
         for (const width of [680, 1420]) {
           page.win.setContentSize(width, 800);
           for (const theme of ["light", "dark"]) {
             nativeTheme.themeSource = theme;
-            await pause(500);
+            await pause(800);
             await page.capture("legacy-" + width + "-" + theme);
             check(await page.c(() => {
               const a = document.querySelector(".settings-legacy");
