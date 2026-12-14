@@ -208,7 +208,7 @@ export function SettingsDialog({
           ...dialog.current.querySelectorAll<HTMLElement>(
             "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex='0']",
           ),
-        ].filter((el) => el.offsetParent !== null);
+        ].filter((el) => el.tabIndex >= 0 && el.offsetParent !== null);
         if (!items.length) return;
         const first = items[0];
         const last = items[items.length - 1];

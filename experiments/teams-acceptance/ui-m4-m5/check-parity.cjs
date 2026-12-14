@@ -402,11 +402,32 @@ app
     await project("storefront");
     await project("docs-site");
     await wait((t) => document.querySelector(".inspection .board-guidelines textarea")?.value === t, "unsaved text outlasts a look at another project", "First words.");
+    let checkLeaving = true;
     const legacy = async (page) => {
       check(await page.c(()=> !document.querySelector('.topbar [aria-label="Planning board"]')), "no top-level board shortcut");
       await page.click('.topbar [aria-label="Settings"]');
       await page.wait(()=>document.querySelectorAll('.settings-nav a[href="?view=board-legacy"]').length===1,"one secondary legacy link");
-      await page.click('.settings-nav a',"Legacy Planning Board");
+      if (checkLeaving) {
+        checkLeaving = false;
+        await page.click("#settings-tab-messaging");
+        await page.wait(() => !!document.querySelector("#ms-open-limits"), "messaging settings loaded");
+        check(await page.c(() => {
+          const tab = document.querySelector("#settings-tab-messaging");
+          tab.focus();
+          const key = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
+          tab.dispatchEvent(key);
+          return key.defaultPrevented && document.activeElement !== tab && !!document.activeElement.closest(".settings");
+        }), "Shift+Tab wraps from the active Settings category");
+        await page.click("#ms-open-limits");
+        await page.wait(() => !!document.querySelector(".ms-num"), "limits available on synthetic engine");
+        await page.choose(".ms-num", "");
+        await page.click(".settings-nav a","Legacy Planning Board");
+        await page.wait(() => !!document.querySelector(".ms-footer.held") && location.search.includes("view=workspace"), "unsaved changes prevent leaving Settings");
+        await page.click(".ms-actions button", "Discard");
+        await page.c(() => document.querySelector(".settings-nav a").focus());
+        for (const type of ["keyDown","keyUp"]) page.win.webContents.sendInputEvent({type,keyCode:"Enter"});
+        await page.wait(() => location.search === "?view=board-legacy", "Enter activates the legacy link after discard");
+      } else await page.click('.settings-nav a',"Legacy Planning Board");
     };
     await legacy(a);
     await wait((t) => [...document.querySelectorAll(".board .board-guidelines textarea")].some((e) => e.value === t), "and is in the planning board's editor", "First words.");
