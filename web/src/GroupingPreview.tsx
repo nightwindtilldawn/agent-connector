@@ -3,6 +3,7 @@ import type { GroupDecision, GroupEffects, GroupReceipt, GroupDraft, Workstreams
 import type { Organization } from "./organization.ts";
 import type { workspace } from "./workspace.ts";
 
+const counted = (n: number, what: string) => n + " " + what + (n === 1 ? "" : "s");
 export const SUGGEST = "Suggest grouping";
 export function GroupingPreview({
   project,
@@ -138,23 +139,28 @@ export function GroupingPreview({
         const kept = judged.filter((row) => !choices[row.session]).length;
         measure(
           judged.length
-            ? judged.length +
-                " proposals reviewed · " +
+            ? counted(judged.length, "proposal") +
+                " reviewed · " +
                 redirected +
                 " redirected · " +
                 kept +
                 " kept automatic" +
-                (judged.length >= 30 ? " · " + ((100 * (redirected + kept)) / judged.length).toFixed(1) + "% corrected" : "")
+                (judged.length >= 30 ? " · " + ((100 * redirected) / judged.length).toFixed(1) + "% redirected" : "") +
+                " · " +
+                rows.filter((r) => r.target && !reviewed.includes(r.session)).length +
+                " unreviewed"
             : "",
         );
       } else measure("");
       const result = r.groupReceipt;
       const prior = review.plan.action === "organize" ? review.plan.creates : [];
       setTips(
-        (draft?.checkouts ?? []).map((t) => {
-          const i = prior.findIndex((c) => c.ref === t.target);
-          return i < 0 ? t : { ...t, target: result.streams[i] };
-        }),
+        (draft?.checkouts ?? [])
+          .filter((t) => review.plan.action === "organize" && t.sessions.every((k) => !reviewed.includes(k) || choices[k] === t.target))
+          .map((t) => {
+            const i = prior.findIndex((c) => c.ref === t.target);
+            return i < 0 ? t : { ...t, target: result.streams[i] };
+          }),
       );
       report(result);
       reset();
@@ -242,10 +248,11 @@ export function GroupingPreview({
     <div className="orgForm">
       {last && (
         <p role="status">
-          Recorded · batch {last.revision} · {last.pins.length} placements · {last.streams.length} workstreams. {stats} Refresh to review undo.
+          Recorded · batch {last.revision} · {counted(last.pins.length, "placement")} · {counted(last.streams.length, "workstream")}. {stats} Refresh to review
+          undo.
         </p>
       )}
-      {last && checkoutList(tips, true)}
+      {last && last.revision === snapshot.revision && scope === visibility && checkoutList(tips, true)}
       <p>Uses task relationships in this project on this device. No conversations or provider calls. Placements are shared. Tasks stay put.</p>
       <label>
         <input
@@ -271,7 +278,8 @@ export function GroupingPreview({
           {stale && <p role="alert">The organization changed. Refresh before continuing.</p>}
           <fieldset disabled={busy || stale} className="suggestions">
             <p>
-              {rows.length} top sessions shown · {draft.protected} protected or unverifiable · {draft.rows.length - rows.length} hidden or unavailable
+              {counted(rows.length, "top-level session")} shown · {draft.protected} protected or unverifiable · {draft.rows.length - rows.length} hidden or
+              unavailable
             </p>
             {!!draft.overflow && <p>{draft.overflow} more sessions exceed the preview limit.</p>}
             {checkoutList(draft.checkouts ?? [])}
@@ -410,7 +418,7 @@ export function GroupingPreview({
                   })}
                 <div className="actions">
                   <p>
-                    {creates.length} new workstreams · {pins.length} pins · selected
+                    {counted(creates.length, "new workstream")} · {counted(pins.length, "pin")} selected
                   </p>
                   <button className="wb-btn primary" type="button" disabled={conflict || !(creates.length + pins.length)} onClick={() => void preview()}>
                     Review selected changes

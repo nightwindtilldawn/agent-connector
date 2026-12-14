@@ -55,6 +55,8 @@ async function owner(path, body) {
 const ok = async (path, body) => { const r = await owner(path, body); if (r.status !== 200) throw Error(path + " " + r.status + " " + JSON.stringify(r.body)); return r.body; };
 const W = "/api/v1/working-state/";
 const state = () => writeFileSync(join(scratch, "state.json"), JSON.stringify({ revision, root, data, repo, pids: { script: process.pid, engine: engine?.pid } }, null, 2));
+// The synthetic author starts after checkout creation and before taking the seeded claims.
+const began = process.argv.includes("--suggestions") ? new Date().toISOString() : undefined;
 const task = (id, project, title, objective, acceptance, more = {}) => ({ id, title, objective, acceptance, project, ...more });
 async function shutdown(code) {
   if (engine && engine.exitCode === null && engine.signalCode === null) await stopEngine();
@@ -107,7 +109,7 @@ try {
     // A parent, its native child, and a session of its own that the seed gives two claims and an earlier review.
     const child = parent.slice(0, -1) + "5";
     for (const id of [parent, child, parent.slice(0, -1) + "6"]) {
-      const timestamp = new Date().toISOString(),
+      const timestamp = began ?? new Date().toISOString(),
         title = id === parent ? "Synthetic handoff" : id === child ? "Synthetic child" : "Synthetic author";
       const items = [];
       const add = (type, payload) => items.push(JSON.stringify({ timestamp, type, payload }));

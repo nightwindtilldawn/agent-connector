@@ -182,8 +182,9 @@ test("undo a subset now and the remaining eligible rows later", () => {
 });
 test("verified checkout suggestion requires consistent evidence, a known start and separate W2 confirmation", () => {
   const { db, deps, visible, top, w } = setup();
-  let since = 1;
-  const checkouts = { verify: () => ({ project, root: project, since, identity: "test" }), inside: () => true };
+  let since = 1,
+    identity = "test";
+  const checkouts = { verify: () => ({ project, root: project, since, identity }), inside: () => true };
   const streams = new Workstreams(db, { ...deps, checkouts, clock: () => 5 });
   const read = (keys: string[]) =>
     streams.apply({ action: "suggest", expectedRevision: streams.snapshot().revision, preview: true, project, visible: keys }).draft!.checkouts;
@@ -198,6 +199,11 @@ test("verified checkout suggestion requires consistent evidence, a known start a
   const detail = streams.apply({ action: "bind", path: project, workstream: w, preview: true, expectedRevision: before.revision });
   assert.ok(detail.fingerprint);
   assert.deepEqual(streams.snapshot(), before);
+  identity = "replacement";
+  assert.deepEqual(read(keys), []);
+  identity = "test";
+  assert.throws(() => streams.apply({ action: "bind", path: project, workstream: w, expectedRevision: before.revision, fingerprint: detail.fingerprint }));
+  assert.deepEqual(read(keys), []);
   since = 2;
   assert.deepEqual(read(keys), []);
   db.close();
@@ -228,5 +234,20 @@ test("schema 31 rolls back cleanly and preserves the existing workstream revisio
   assert.equal(db.prepare("SELECT revision FROM workstream_revision").get()?.revision, 1);
   assert.equal(db.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  db.close();
+});
+test("large project limits the owner preview and discloses overflow without writing", () => {
+  const { db, streams, tasks, visible, claim, suggest } = setup();
+  for (let i = 0; i < 215; i++) {
+    const id = "topic" + i;
+    tasks.create([{ id, title: "Synthetic work " + i, dependencies: [], objective: "Fixture", acceptance: ["Read"], project }], 1);
+    visible.push(claim("session" + i, id));
+  }
+  const before = streams.snapshot();
+  const draft = suggest();
+  assert.equal(draft.rows.length, 200);
+  assert.equal(draft.overflow, 17);
+  assert.equal(new Set(draft.rows.map((r) => r.session)).size, 200);
+  assert.deepEqual(streams.snapshot(), before);
   db.close();
 });

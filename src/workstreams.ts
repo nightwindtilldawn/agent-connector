@@ -1316,8 +1316,7 @@ export class Workstreams {
   // History contains only confirmed results. Every eligible input pin was Automatic, never a prior explicit choice.
   // W2 is the only authority for checkout identity. The candidate is advice, never a binding or a match.
   private suggestCheckouts(snapshot: WorkstreamsSnapshot, draft: GroupDraft) {
-    const verify = this.deps.checkouts;
-    if (!verify) return [];
+    if (!this.deps.checkouts) return [];
     const open = new Set(snapshot.suggestions.filter((s) => s.project === draft.project).map((s) => s.root));
     if (!open.size) return [];
     const support = new Map<string, GroupDraft["rows"]>();
@@ -1325,7 +1324,7 @@ export class Workstreams {
     for (const row of draft.rows) {
       const seen = this.one<{ cwd: string; started: number | null }>("SELECT cwd,started_at started FROM sessions WHERE key=?", row.session);
       if (!seen?.cwd || seen.started === null) continue;
-      if (!verified.has(seen.cwd)) verified.set(seen.cwd, verify.verify(seen.cwd));
+      if (!verified.has(seen.cwd)) verified.set(seen.cwd, this.see(seen.cwd));
       const c = verified.get(seen.cwd);
       if (
         !c ||
@@ -1485,7 +1484,7 @@ export class Workstreams {
           if (!row) throw invalid("This branch has conflicting or unverifiable work. Deselect it and review again.");
           const bindings = view.bindings.filter((b) => b.state === "active" && b.project === project);
           if (bindings.length) {
-            const verified = this.deps.checkouts?.verify(s.cwd);
+            const verified = this.see(s.cwd);
             if (!verified || verified.project !== project || bindings.some((b) => b.root === verified.root))
               throw invalid("Automatic may match a checkout. Review this session separately using Display under.");
           }
