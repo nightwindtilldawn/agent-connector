@@ -2,7 +2,7 @@
 // in taskForms.ts. They say what a change does to offers, claims and proposals before it is saved, and never choose for
 // the owner between their draft and a record that changed meanwhile.
 import { useState } from "react";
-import type { BoardTask, TaskStatus } from "../../src/api-types.ts";
+import type { BoardTask, TaskStatus, WorkstreamsSnapshot } from "../../src/api-types.ts";
 import {
   applies,
   changedFields,
@@ -14,6 +14,7 @@ import {
   isClosed,
   openAs,
   ownerRecord,
+  placementChanged,
   standing,
   STATUS_NAMES,
   TASK_FIELDS,
@@ -60,6 +61,7 @@ export function TaskFormBody({
   state: { form, tasks },
   projects,
   places,
+  grouping,
   refresh,
   close,
 }: {
@@ -68,6 +70,8 @@ export function TaskFormBody({
   projects: Project[];
   /** The workstreams that take new tasks now, of every project. None when the shared grouping can't be changed. */
   places: Place[];
+  /** The shared grouping as it was last read. */
+  grouping: Pick<WorkstreamsSnapshot, "revision" | "tasks" | "workstreams"> | null;
   /** Reads the board again. */
   refresh: () => void;
   close: () => void;
@@ -80,14 +84,16 @@ export function TaskFormBody({
   const elsewhere = base && latest ? changedFields(base.input, latest.input) : [];
   const statusOf = (id: string) => tasks.find((t) => t.id === id)?.status;
   const next = wanted(form);
-  // The engine may name a new task's project by another path than the one typed.
-  const here = places.filter((p) => p.project === (base?.input.project ?? next.project ?? ""));
+  // The engine may name a new task's project by another path than the one typed. Its record says which, once it is made.
+  const made = form.basis?.task;
+  const here = places.filter((p) => p.project === ((made ? made.project : next.project) ?? ""));
   const lostPlace = kind === "new" && !!form.stream && !here.some((p) => p.id === form.stream);
   const why = held(form, tasks) ?? (lostPlace ? "Choose a workstream again." : null);
   const settled = step === "unplaced" || step === "placing";
+  const unreviewed = step === "unplaced" && placementChanged(form, tasks, grouping);
   const does =
     kind !== "new" && now && stands === "current"
-      ? [`Saves revision ${now.revision + 1}. Earlier revisions are kept.`, ...effects(now, next, statusOf)]
+      ? effects(now, next, statusOf)
       : kind === "new" && next.status === "open"
         ? [openAs(next.dependencies.filter((d) => statusOf(d) !== "done"))]
         : [];
@@ -128,7 +134,18 @@ export function TaskFormBody({
         </p>
       )}
       {settled ? (
-        <Placement form={form} forms={forms} places={here} lost={lostPlace} />
+        <>
+          {unreviewed ? (
+            <div className="notice" role="alert" data-review>
+              <b>Review where this task is first</b>
+              <p>{form.basis ? "The task or the shared grouping changed since. Nothing is placed over that." : "Nothing is placed until you have seen it."}</p>
+              <Action act={() => forms.review()}>Show where it is now</Action>
+            </div>
+          ) : (
+            <Reviewed form={form} tasks={tasks} workstreams={grouping?.workstreams ?? []} />
+          )}
+          <Placement form={form} forms={forms} places={here} lost={lostPlace} />
+        </>
       ) : (
         <>
           <Conflicts form={form} forms={forms} />
@@ -151,9 +168,14 @@ export function TaskFormBody({
       )}
       <div className="actions">
         {settled ? (
-          <Action primary off={step === "placing" || lostPlace} act={() => send(() => forms.place())}>
-            Place the task
-          </Action>
+          <>
+            <Action primary off={step === "placing" || unreviewed || lostPlace} act={() => send(() => forms.place())}>
+              Place the task
+            </Action>
+            <Action off={step === "placing"} act={() => forms.leave()}>
+              Leave it where it is
+            </Action>
+          </>
         ) : (
           <>
             <Action primary off={why !== null} act={() => send(() => forms.save())}>
@@ -198,6 +220,20 @@ function Conflicts({ form, forms }: { form: TaskForm; forms: TaskForms }) {
       </div>
     </fieldset>
   ));
+}
+
+/** The task and the place that the owner reviewed, which is what placing it is held to. */
+function Reviewed({ form: { basis }, tasks, workstreams }: { form: TaskForm; tasks: BoardTask[]; workstreams: WorkstreamsSnapshot["workstreams"] }) {
+  if (!basis?.task || !basis.from) return null;
+  const { id, expectedTaskRevision } = basis.task;
+  const { workstream, milestone } = basis.from;
+  const name = workstream ? `“${workstreams.find((w) => w.id === workstream)?.name ?? workstream}”` : "its project's default plan";
+  return (
+    <p className="contextNote" data-reviewed>
+      {id} · Rev {expectedTaskRevision} · {tasks.find((t) => t.id === id)?.title}. It is shown in {name}
+      {milestone && `, milestone “${milestone}”`}. Placing it moves it from there.
+    </p>
+  );
 }
 
 /** Where a new task is shown. It only changes navigation, and can fail or be repeated without touching the task. */

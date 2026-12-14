@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { Board, RequestView, SessionView, WorkstreamsSnapshot } from "../src/api-types.ts";
 import type { ConversationItem } from "../src/agents/types.ts";
+import { emptyDraft } from "../web/src/taskForms.ts";
 import { watchQuery } from "../web/src/watchQuery.ts";
 import { workspace } from "../web/src/workspace.ts";
 
@@ -78,6 +79,35 @@ test("a move tells sessions of one title apart, and waits for a review when a ch
   assert.match(changed.match(move)![0], /aria-disabled="true"/);
   assert.match(changed, /None is moved until you review them again/);
   assert.match(changed, /Review again/);
+});
+
+test("a new task that may be another window's, or was changed, is placed only after its present place was shown", async () => {
+  const { TaskFormBody } = await vite.ssrLoadModule("/src/TaskForms.tsx");
+  const project = "C:\\synthetic\\alpha";
+  const tasks = [{ id: "a", title: "Shown title", project, revision: 3, createdAt: 5, status: "open", dependencies: [] }];
+  const workstreams = [
+    { id: "one", name: "One" },
+    { id: "two", name: "Two" },
+  ];
+  const task = { project, id: "a", createdAt: 5, expectedTaskRevision: 3 };
+  const reviewed = { revision: 7, task, from: { workstream: "two", milestone: "First" } };
+  const render = (basis: object | null, revision = 7) => {
+    const form = { kind: "new", base: null, draft: { ...emptyDraft(project), id: "a" }, stream: "one", milestone: "", conflicts: [], taken: [] };
+    const state = { form: { ...form, step: "unplaced", unsure: null, added: true, basis, message: null }, tasks, outcome: null };
+    const places = [{ id: "one", name: "One", project }];
+    const props = { forms: {}, state, projects: [], places, grouping: { revision, tasks: [], workstreams }, refresh() {}, close() {} };
+    return renderToStaticMarkup(createElement(TaskFormBody, props));
+  };
+  const place = (html: string) => html.match(/<button[^>]*>Place the task<\/button>/)![0];
+  for (const html of [render(null), render(reviewed, 8), render({ ...reviewed, task: { ...task, expectedTaskRevision: 2 } })]) {
+    assert.match(html, /Review where this task is first/);
+    assert.match(place(html), /aria-disabled="true"/);
+    assert.match(html, /Leave it where it is/);
+  }
+  const html = render(reviewed);
+  assert.doesNotMatch(html, /Review where this task is first/);
+  assert.match(html.replaceAll("<!-- -->", ""), /a · Rev 3 · Shown title\. It is shown in “Two”, milestone “First”\./);
+  assert.doesNotMatch(place(html), /aria-disabled/);
 });
 
 test("operations show their exact scope, and only the desktop app's page offers to approve", async () => {

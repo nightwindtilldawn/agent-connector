@@ -151,6 +151,11 @@ of the board, and sent once. A form left open when the board fails keeps what wa
 agent reported never appears in the form, what cancelling does to a claim, its proposal and a dependent task, the Cancelled
 filter, the import of a whole file, and a cancelled task of no project.
 
+A new task whose answer is lost, while another window has the very same record, isn't moved: the owner is shown where it
+is first (`task-unproven.png`). The same holds for a new task that another window places while this page's placement is on
+its way (`task-place-changed.png`). An edit that arrives late, after the owner typed another one, leaves the second one to
+be reconciled. Another folder typed for a claimed task names both outcomes for the claim.
+
 The operations are fixtures. Every request a page makes to `/api/v1/operations` is answered inside that page and none
 reaches the engine, so no operation is asked for, approved or run. The fixtures cover a waiting, an approved and an
 earlier operation, a page that may approve and one that may not, a refused decision, a failed refresh, a first read that

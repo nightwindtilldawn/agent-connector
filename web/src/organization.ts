@@ -518,15 +518,17 @@ export class Organization {
    * Into a new workstream it is two writes. The second holds only at the revision the first one left: the page may have
    * read a newer one meanwhile, with a placement of this very task that the owner hasn't seen here. Then the task stays
    * where it is, and the owner is told that the workstream was made.
+   *
+   * It is against the revision shown, or against `expected`: the one the owner decided on, when that may be older.
    */
-  async placeTask(task: TaskPlacementSubject, to: { workstream: string | null; create: string; milestone: string }): Promise<string | null> {
+  async placeTask(task: TaskPlacementSubject, to: { workstream: string | null; create: string; milestone: string }, expected?: number): Promise<string | null> {
     let { workstream } = to;
-    let revision: number | undefined;
+    let revision = expected;
     if (to.create) {
       const held = (this.state.snapshot?.workstreams ?? []).filter((w) => w.project === (task.project ?? "") && w.name === to.create);
       if (held.some((w) => w.state === "active")) throw new Error(`“${to.create}” exists already. Choose it from the list, or type another name.`);
       if (held.length) throw new Error(`An archived workstream is named “${to.create}”. Type another name.`);
-      const made = await this.change({ action: "create", project: task.project, name: to.create });
+      const made = await this.change({ action: "create", project: task.project, name: to.create }, revision);
       if (typeof made.workstream !== "string" || !made.workstream) throw new Error(NO_ANSWER);
       workstream = made.workstream;
       revision = made.snapshot.revision;

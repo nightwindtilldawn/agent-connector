@@ -27,7 +27,7 @@ const check = (ok, label) => {
 /** Runs in the page before its own code. `start` is what the page's answers are at first (window.__fake changes it). */
 const fixture = (start) => `
   const real = window.fetch;
-  const fake = (window.__fake = { posts: [], decisions: [], ...${JSON.stringify(start)} });
+  const fake = (window.__fake = { posts: [], moves: [], decisions: [], ...${JSON.stringify(start)} });
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const decide = (body) => {
     fake.decisions.push(body);
@@ -53,11 +53,22 @@ const fixture = (start) => `
     if (url.startsWith("/api/v1/working-state/board") && fake.board === "failing") return json({}, 503);
     if (url === "${TASKS}" && post) {
       fake.posts.push(JSON.parse(args[1].body));
-      if (fake.lose) {
-        fake.lose = false;
+      const { lose, arrive, late } = fake;
+      Object.assign(fake, { lose: false, arrive: false });
+      if (lose === "before") {
+        fake.late = args[1].body;
+        throw new TypeError("Failed to fetch");
+      }
+      // The request that was lost on its way arrives after all, just ahead of this one.
+      if (arrive) await real(args[0], { ...args[1], body: late });
+      if (lose) {
         await real(...args);
         throw new TypeError("Failed to fetch");
       }
+    }
+    if (url === "${STREAMS}" && post) {
+      fake.moves.push(JSON.parse(args[1].body));
+      while (fake.hold) await new Promise((r) => setTimeout(r, 50));
     }
     const answer = await real(...args);
     if (url.startsWith("/api/v1/working-state/board") && fake.board === "empty") return json({ ...(await answer.json()), tasks: [] });
@@ -386,6 +397,87 @@ app
     await submit("Reopen this task");
     await wait(closed, "and reopened");
     check((await find("w5-dropped")).project === null, "still of no project");
+
+    // ---- a new task's place: neither another window's task nor the place it chose is overruled unseen ----
+    const at = (await owner(STREAMS)).revision;
+    const { workstream: other } = await owner(STREAMS, { action: "create", project: docs, name: "Other place", expectedRevision: at });
+    const placeOf = async (id) => (await owner(STREAMS)).tasks.find((p) => p.task === id && p.applies)?.workstream;
+    const placeElsewhere = async (id, to) => {
+      const { project, createdAt, revision: expectedTaskRevision } = await find(id);
+      const { revision: expectedRevision } = await owner(STREAMS);
+      await owner(STREAMS, { action: "place-tasks", tasks: [{ project, id, createdAt, expectedTaskRevision }], workstream: to, expectedRevision });
+    };
+    const moves = () => c(() => window.__fake.moves.length);
+    const unreviewed = () => !!document.querySelector("dialog[open] [data-review]");
+    const reviewed = (text) => !!document.querySelector("dialog[open] [data-reviewed]")?.innerText.includes(text);
+    const fill = async (id, title) => {
+      await click(".newTask", "New task");
+      for (const [name, text] of Object.entries({ id, title, objective: plain.objective, acceptance: plain.acceptance[0], project: docs })) await field(name, text);
+      await wait((w) => !!document.querySelector(`dialog[open] [name="workstream"] option[value="${w}"]`), id + " can go to a workstream", workstream);
+      await field("workstream", workstream);
+    };
+    const twin = { id: "w5-twin", title: "Added by another window", project: docs, ...plain };
+    await owner(TASKS, { action: "import", file: { schema: "tasks/1", tasks: [twin] } });
+    await placeElsewhere("w5-twin", other);
+    await fill(twin.id, twin.title);
+    let moved = await moves();
+    await fake({ lose: "before" });
+    await submit("Add task");
+    await wait(unreviewed, "a lost answer and the same record don't prove that this form added the task");
+    check((await c(off)) && (await c(says, "another window added it isn't known")), "it is said, and nothing can be placed yet");
+    await capture("task-unproven");
+    await submit("Show where it is now");
+    await wait(reviewed, "its present place is shown", "Other place");
+    await submit("Leave it where it is");
+    await wait(closed, "and it can stay there");
+    check((await moves()) === moved && (await placeOf("w5-twin")) === other, "no move was sent");
+
+    await fill("w5-raced", "Placed meanwhile");
+    moved = await moves();
+    await fake({ hold: true });
+    await submit("Add task");
+    await wait((n) => window.__fake.moves.length > n, "a new task's placement is on its way", moved);
+    await placeElsewhere("w5-raced", other);
+    await fake({ hold: false });
+    await wait(unreviewed, "a place chosen in another window meanwhile stops it");
+    check((await c(off)) && (await c(says, "w5-raced was added")) && (await placeOf("w5-raced")) === other, "that place stands");
+    await capture("task-place-changed");
+    await submit("Show where it is now");
+    await wait(reviewed, "the owner sees it", "Other place");
+    await submit("Place the task");
+    await wait(closed, "and places the task after all");
+    check((await placeOf("w5-raced")) === workstream, "where they chose");
+
+    // ---- a lost edit that arrives late, after another one was typed ----
+    await openTask("w5-raced", "Placed meanwhile");
+    await openForm("Edit…");
+    await field("title", "First try");
+    await fake({ lose: "before" });
+    await submit("Save changes");
+    await wait(says, "an edit that never arrived isn't said to be saved", "the board doesn't show the change");
+    await field("title", "Second try");
+    await fake({ arrive: true });
+    await submit("Save changes");
+    await wait(
+      () => document.querySelector("dialog[open] .taskForm")?.dataset.step === "open" && !!document.querySelector("dialog[open] [data-stale]"),
+      "the first one arrives late, and the second is refused for it",
+    );
+    check((await c(value, "title")) === "Second try" && (await find("w5-raced")).title === "First try", "what was typed since stays");
+    await submit("Load the latest record");
+    await wait(() => !!document.querySelector('dialog[open] [data-conflict="title"]'), "and is compared");
+    await submit("Keep mine");
+    await submit("Save changes");
+    await wait(closed, "then saved");
+    check((await find("w5-raced")).title === "Second try", "as the owner decided");
+
+    // ---- another folder of a claimed task: only the engine knows whether it is another project ----
+    await openTask("sf-translate", claimed.title);
+    await openForm("Edit…");
+    await field("project", "other:");
+    await field("folder", join(claimed.project, "pages"));
+    await wait(says, "both outcomes for the claim are named", "If this folder is in another project: The active claim ends");
+    check(await c(says, "If this folder is in the task's present project: Nothing is saved"), "and that a folder of the same project changes nothing");
+    await submit("Discard");
 
     // ---- operations, in a browser ----
     const counts = () => ["operationsEntry", "attentionList"].map((x) => Number(document.querySelector("." + x + " .count").innerText));

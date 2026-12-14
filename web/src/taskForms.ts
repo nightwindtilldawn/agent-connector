@@ -5,7 +5,12 @@
 //
 // Nothing is sent twice by itself. After a refusal the draft stays, and nothing can be saved until the board was read
 // again. A record that changed meanwhile has to be reconciled first. A lost answer says nothing about what was saved:
-// the next read of the board does. Plain data and an injected API, no React, tested from Node.
+// the next read of the board shows whether an edit stands, and only that very edit, never one typed since.
+//
+// That a new task was made is known from the engine's answer only. A task of the same ID, even with the same record, may
+// be another window's: the page says so, and places it only where the owner reviewed it. A placement is held to the
+// shared grouping as it was when the task was sent, and to the task as it was made, or to both as the owner last
+// reviewed them. Plain data and an injected API, no React, tested from Node.
 import {
   type Board,
   type BoardTask,
@@ -15,6 +20,7 @@ import {
   type TaskInput,
   type TaskPlacementSubject,
   type TaskStatus,
+  type WorkstreamsSnapshot,
 } from "../../src/api-types.ts";
 import { refused } from "./organization.ts";
 
@@ -177,13 +183,29 @@ export function problem(t: TaskInput): string | null {
   return null;
 }
 
-/** What saving `next` does to everything beside the record (docs/working-state-claiming.md), as the board shows it now. */
+/**
+ * What saving `next` does, as the board shows the task now (docs/working-state-claiming.md). The engine names a project
+ * by its own folder, whichever folder inside it is given, and only the engine knows which one that is. So another path
+ * may still be the task's present project, and what depends on that is said for both cases.
+ */
 export function effects(task: BoardTask, next: TaskInput, statusOf: (id: string) => TaskStatus | undefined): string[] {
-  const said: string[] = [];
+  const moves = next.project !== task.project;
+  if (!moves || !next.project || !task.project) return effectsOf(task, next, statusOf, moves);
+  const more = changedFields(task, { ...next, project: task.project }).length > 0;
+  const stays = more ? effectsOf(task, next, statusOf, false) : ["Nothing is saved, and nothing changes."];
+  const leaves = effectsOf(task, next, statusOf, true);
+  return [
+    ...stays.filter((text) => leaves.includes(text)),
+    ...stays.filter((text) => !leaves.includes(text)).map((text) => `If this folder is in the task's present project: ${text}`),
+    ...leaves.filter((text) => !stays.includes(text)).map((text) => `If this folder is in another project: ${text}`),
+  ];
+}
+/** The same, once it is settled whether the task leaves its project (`moved`). */
+function effectsOf(task: BoardTask, next: TaskInput, statusOf: (id: string) => TaskStatus | undefined, moved: boolean): string[] {
+  const said = [`Saves revision ${task.revision + 1}. Earlier revisions are kept.`];
   const { claim, proposal, offers, requests, dependents } = task;
   const unmet = next.dependencies.filter((d) => statusOf(d) !== "done");
   const added = unmet.filter((d) => !task.dependencies.includes(d));
-  const moved = next.project !== task.project;
   if (offers.length) said.push(`${counted(offers.length, "open offer")} will end. An offer is for one revision of a task, and isn't made again by itself.`);
   if (claim) {
     const proposed = proposal ? " Its waiting proposal closes without your confirmation." : "";
@@ -221,9 +243,25 @@ export const openAs = (unmet: string[]) =>
     ? `It will show as Waiting, until ${unmet.join(", ")} ${unmet.length === 1 ? "is" : "are"} done.`
     : "It will show as Ready: it waits for no other task.";
 
+/** Where a task is shown: a workstream's id, or null for its project's default plan. */
+export interface TaskPlace {
+  workstream: string | null;
+  milestone: string;
+}
+/** What the placement of a new task is held to. Anything newer has to be reviewed before the task is placed. */
+export interface PlacementBasis {
+  /** The shared grouping's revision. */
+  revision: number;
+  /** The task. Null until the board showed the one that was just made: it is taken at its first revision only. */
+  task: TaskPlacementSubject | null;
+  /** Where the task was shown when the owner reviewed it. Null: nothing was reviewed, it was just made. */
+  from: TaskPlace | null;
+}
+type Grouping = Pick<WorkstreamsSnapshot, "revision" | "tasks">;
+
 export interface TaskForm {
   kind: TaskFormKind;
-  /** The record the form stands on. Null for a new task, until it is made. */
+  /** The record the form stands on. Null for a new task. */
   base: OwnerRecord | null;
   draft: TaskDraft;
   /** Where a new task is shown: a workstream's id, or "" for the project's default plan. */
@@ -234,11 +272,15 @@ export interface TaskForm {
   taken: TaskField[];
   /**
    * `reread`: refused, until the board is read again. `unknown`: the answer was lost, until the board says what was
-   * recorded. `unplaced`: the task was made, and only its placement is left.
+   * recorded. `unplaced`: the task is on the board, and only its placement is left.
    */
   step: "open" | "sending" | "reread" | "unknown" | "placing" | "unplaced";
-  /** The last record sent whose answer was lost. */
+  /** The last record sent whose answer was lost. It settles the form only while the form still says exactly that. */
   unsure: TaskInput | null;
+  /** Whether the engine answered that it made the new task. */
+  added: boolean;
+  /** Null: the task isn't placed before the owner has reviewed where it is. */
+  basis: PlacementBasis | null;
   message: string | null;
 }
 export interface TaskFormsState {
@@ -252,13 +294,21 @@ export interface TaskFormsApi {
   add(file: unknown): Promise<{ added: string[] }>;
   update(task: TaskInput, expectedRevision: number): Promise<{ task: { id: string; revision: number } }>;
   board(): Promise<Pick<Board, "tasks">>;
-  place(task: TaskPlacementSubject, to: { workstream: string; milestone: string }): Promise<unknown>;
+  /** The shared grouping as the page shows it now, or null before it was read. */
+  grouping(): Grouping | null;
+  /** Places the task, only while the shared grouping is at `expectedRevision`. */
+  place(task: TaskPlacementSubject, to: TaskPlace, expectedRevision: number): Promise<unknown>;
 }
 
 const NO_ANSWER = "The engine didn't answer, so this may or may not be recorded. Nothing is sent again by itself.";
 const NOT_SEEN = "The engine didn't answer, and the board doesn't show the change. You can save again: the engine never records it twice.";
+const CHANGED = "The engine didn't answer, and the task changed since. Load the latest record to compare it with what you typed.";
+const TAKEN =
+  "The engine didn't answer, and the board has a task with this ID now. Whether this form added it isn't known, so nothing was placed. Compare the two before you discard this form, or choose another ID.";
+const found = (id: string) =>
+  `The board has ${id} exactly as you typed it. The engine's answer was lost, so whether this form or another window added it isn't known.`;
 const KEPT = "This form was still open. Save it or discard it before you start another.";
-const DONE = { new: "Added", edit: "Saved", cancel: "Cancelled", reopen: "Reopened" };
+const DONE = { edit: "Saved", cancel: "Cancelled", reopen: "Reopened" };
 
 /** What the form would send now. */
 export function wanted({ kind, base, draft }: TaskForm): TaskInput {
@@ -277,7 +327,7 @@ export function standing({ kind, base }: TaskForm, tasks: BoardTask[]): "current
 export function held(form: TaskForm, tasks: BoardTask[]): string | null {
   if (form.step === "sending") return "Sending…";
   if (form.step === "unknown" || form.step === "reread") return "Waiting for the board to be read again.";
-  if (form.step !== "open") return "The task is added.";
+  if (form.step !== "open") return "Only the task's place is left.";
   const stands = standing(form, tasks);
   if (stands === "gone") return "This task can't be saved from here any more.";
   if (stands === "changed") return "Load the latest record first.";
@@ -286,6 +336,16 @@ export function held(form: TaskForm, tasks: BoardTask[]): string | null {
   const next = wanted(form);
   if (form.base && !changedFields(form.base.input, next).length) return "Nothing is changed.";
   return problem(next);
+}
+/**
+ * Whether the owner has to review where a new task is before it can be placed: nothing is known for certain, or the task
+ * or the shared grouping isn't what the placement is held to any more. A task is made at revision 1 and never removed.
+ */
+export function placementChanged({ basis, draft }: TaskForm, tasks: BoardTask[], grouping: Grouping | null): boolean {
+  if (!basis || grouping?.revision !== basis.revision) return true;
+  const now = tasks.find((t) => t.id === draft.id.trim());
+  if (!now) return false;
+  return now.revision !== (basis.task?.expectedTaskRevision ?? 1) || (!!basis.task && now.createdAt !== basis.task.createdAt);
 }
 /** Whether closing the form would lose something. */
 export function unfinished({ kind, base, draft, step, unsure }: TaskForm): boolean {
@@ -323,7 +383,8 @@ export class TaskForms {
   private open(form: Pick<TaskForm, "kind" | "base" | "draft" | "stream">) {
     const kept = this.state.form;
     if (kept && unfinished(kept)) return this.update({ message: kept.message ?? KEPT });
-    this.set({ form: { milestone: "", conflicts: [], taken: [], step: "open", unsure: null, message: null, ...form }, outcome: null });
+    const fresh = { milestone: "", conflicts: [], taken: [], step: "open" as const, unsure: null, added: false, basis: null, message: null };
+    this.set({ form: { ...fresh, ...form }, outcome: null });
   }
   openNew(project: string, stream = "") {
     this.open({ kind: "new", base: null, draft: emptyDraft(project), stream });
@@ -364,10 +425,21 @@ export class TaskForms {
     const { form } = this.state;
     if (!form || (form.step !== "unknown" && form.step !== "reread")) return;
     const { unsure, base } = form;
-    const now = unsure && ownerRecord(tasks.find((t) => t.id === unsure.id));
-    const later = !base || (now?.createdAt === base.createdAt && now.revision > base.revision);
-    if (now && later && same(now.input, unsure)) void this.recorded(form, now.revision);
-    else this.update({ step: "open", message: form.step === "unknown" ? NOT_SEEN : form.message });
+    const next = wanted(form);
+    const task = tasks.find((t) => t.id === next.id);
+    const now = ownerRecord(task);
+    // An earlier attempt that was recorded says nothing of what was typed after it: that stays, to be reconciled.
+    if (now && unsure && same(next, unsure) && same(now.input, unsure)) {
+      if (!base) return this.found(form, next.id);
+      if (now.createdAt === base.createdAt && now.revision > base.revision) return this.saved(form, now.revision);
+    }
+    const lost = !base ? (task ? TAKEN : NOT_SEEN) : standing(form, tasks) === "current" ? NOT_SEEN : CHANGED;
+    this.update({ step: "open", message: form.step === "unknown" ? lost : form.message });
+  }
+  /** The board has the new task, and nothing says who made it: it isn't moved, and only the owner can have it placed. */
+  private found(form: TaskForm, id: string) {
+    if (!form.stream) return this.finish(id, found(id));
+    this.update({ step: "unplaced", basis: null, unsure: null, message: `${found(id)} It wasn't placed.` });
   }
   /** Takes the record as it is now, with what the owner typed laid over it. Only the owner asks for this. */
   reload() {
@@ -375,12 +447,13 @@ export class TaskForms {
     if (form?.step !== "open" || !form.base || standing(form, tasks) !== "changed") return;
     const now = ownerRecord(tasks.find((t) => t.id === form.base?.input.id));
     if (!now) return;
-    if (form.kind !== "edit") return this.update({ base: now, draft: draftOf(now.input), message: null });
+    // An earlier attempt was made on an earlier revision: it is in this record, or it is refused if it still arrives.
+    if (form.kind !== "edit") return this.update({ base: now, draft: draftOf(now.input), unsure: null, message: null });
     const next = rebase(form.base.input, form.draft, now.input);
     // A field left undecided by an earlier reload is still undecided, unless both sides now say the same.
     const differs = changedFields(inputFrom(next.draft, now.input), now.input);
     const conflicts = FIELDS.filter((f) => next.conflicts.includes(f) || (form.conflicts.includes(f) && differs.includes(f)));
-    this.update({ base: now, draft: next.draft, conflicts, taken: next.taken, message: null });
+    this.update({ base: now, draft: next.draft, conflicts, taken: next.taken, unsure: null, message: null });
   }
   /** The owner's decision on a field changed on both sides. */
   resolve(field: TaskField, keep: "mine" | "latest") {
@@ -395,7 +468,9 @@ export class TaskForms {
     const { form, tasks } = this.state;
     if (!form || held(form, tasks)) return;
     const task = wanted(form);
-    this.update({ step: "sending", message: null });
+    // What the owner sees of the shared grouping now is what a new task's placement is held to, whatever is read later.
+    const grouping = form.base ? null : this.api.grouping();
+    this.update({ step: "sending", message: null, basis: grouping && { revision: grouping.revision, task: null, from: null } });
     let revision = 1;
     try {
       if (form.base) {
@@ -412,38 +487,67 @@ export class TaskForms {
       else this.update({ step: "unknown", unsure: task, message: NO_ANSWER });
       return;
     }
-    await this.recorded(form, revision);
+    if (form.base) return this.saved(form, revision);
+    if (!form.stream) return this.finish(task.id, `Added ${task.id}.`);
+    this.update({ step: "unplaced", added: true, unsure: null });
+    await this.place();
   }
-  private async recorded(form: TaskForm, revision: number) {
-    if (form.kind === "new" && form.stream) {
-      this.update({ step: "unplaced", unsure: null, message: null });
-      return this.place();
-    }
-    const id = form.base?.input.id ?? form.draft.id.trim();
-    this.finish(id, `${DONE[form.kind]} ${id}${form.kind === "edit" ? `, now at revision ${revision}` : ""}.`);
+  private saved({ kind, base, draft }: TaskForm, revision: number) {
+    const id = base?.input.id ?? draft.id.trim();
+    if (kind !== "new") this.finish(id, `${DONE[kind]} ${id}${kind === "edit" ? `, now at revision ${revision}` : ""}.`);
   }
   private finish(task: string, message: string) {
     this.set({ form: null, outcome: { task, message } });
   }
-  /** Places the task that was just made, and only that: the task itself is never sent again. */
+  /**
+   * Places the new task, and only that: the task itself is never sent again. It is sent only as `basis` has it. The
+   * engine refuses it once the task or the shared grouping is at another revision, and then the owner reviews it.
+   */
   async place() {
+    const { form, tasks } = this.state;
+    if (form?.step !== "unplaced") return;
+    const { basis, added, stream } = form;
+    const id = form.draft.id.trim();
+    if (!basis || placementChanged(form, tasks, this.api.grouping()))
+      return this.update({ message: added ? `${id} was added, and isn't placed yet.` : form.message });
+    this.update({ step: "placing", message: null });
+    try {
+      let { task } = basis;
+      if (!task) {
+        const read = await this.api.board();
+        this.set({ tasks: read.tasks });
+        const made = ownerRecord(read.tasks.find((t) => t.id === id));
+        if (!made) throw new Error("The board doesn't show the new task yet.");
+        if (made.revision !== 1) throw new Error("It was edited since.");
+        task = { project: made.input.project, id, createdAt: made.createdAt, expectedTaskRevision: 1 };
+        this.update({ basis: { ...basis, task } });
+      }
+      await this.api.place(task, { workstream: stream || null, milestone: stream && form.milestone.trim() }, basis.revision);
+      this.finish(id, `${added ? "Added" : "Placed"} ${id}${stream ? "" : ", in the default plan"}.`);
+    } catch (error) {
+      const what = added ? `${id} was added, but its place` : `The place of ${id}`;
+      this.update({ step: "unplaced", message: `${what} wasn't confirmed. ${error instanceof Error ? error.message : ""}`.trim() });
+    }
+  }
+  /** Takes the task and the shared grouping as they are shown now, for the owner to decide on. Nothing is sent. */
+  review() {
+    const { form, tasks } = this.state;
+    const grouping = this.api.grouping();
+    const id = form?.draft.id.trim();
+    const now = ownerRecord(tasks.find((t) => t.id === id));
+    if (form?.step !== "unplaced" || !grouping || !now) return;
+    const { createdAt, revision, input } = now;
+    const at = grouping.tasks.find((t) => t.applies && t.task === input.id && t.createdAt === createdAt && t.project === (input.project ?? ""));
+    const task = { project: input.project, id: input.id, createdAt, expectedTaskRevision: revision };
+    const from = { workstream: at?.workstream ?? null, milestone: at?.milestone ?? "" };
+    this.update({ basis: { revision: grouping.revision, task, from }, message: null });
+  }
+  /** Ends the form with the task where it is. */
+  leave() {
     const { form } = this.state;
     if (form?.step !== "unplaced") return;
     const id = form.draft.id.trim();
-    if (!form.stream) return this.finish(id, `Added ${id}, in the default plan.`);
-    this.update({ step: "placing", message: null });
-    try {
-      const { tasks } = await this.api.board();
-      const made = ownerRecord(tasks.find((t) => t.id === id));
-      if (!made) throw new Error("The board doesn't show the new task yet.");
-      if (form.base && form.base.createdAt !== made.createdAt) throw new Error("Another task has this ID now.");
-      this.update({ base: made });
-      const subject = { project: made.input.project, id, createdAt: made.createdAt, expectedTaskRevision: made.revision };
-      await this.api.place(subject, { workstream: form.stream, milestone: form.milestone.trim() });
-      this.finish(id, `Added ${id}.`);
-    } catch (error) {
-      this.update({ step: "unplaced", message: `${id} was added, but its place wasn't confirmed. ${error instanceof Error ? error.message : ""}`.trim() });
-    }
+    this.finish(id, form.added ? `Added ${id}. It stays where it is shown now.` : `${id} stays where it is shown now. Whether this form added it isn't known.`);
   }
 }
 

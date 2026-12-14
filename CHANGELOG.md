@@ -19,7 +19,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     before it is saved. **Import tasks…** takes a whole file. Both are there with no task on the board too.
   - When a task changed meanwhile, what you typed is kept and nothing is saved over it. You load the latest record and
     choose between the two values of each field changed on both sides. A lost answer is never sent again by itself.
-  - A new task can go straight into a workstream. If only that step fails, only that step is repeated.
+    It settles only the very edit that was sent: what you typed since stays.
+  - A new task can go straight into a workstream. If only that step fails, only that step is repeated. When the task or
+    the shared grouping changed meanwhile, or a lost answer leaves open who added the task, nothing is placed until you
+    have seen where the task is.
+  - For another project folder, a form names both outcomes: only the engine knows whether it is the task's own project.
   - The task filter has **Cancelled**, and **Open** no longer counts cancelled tasks.
   - **Operations** waiting for your approval stand beside Task decisions with a count of their own, also with no task or
     when the tasks can't be read. Approving still needs the desktop app, and its hint now points to the Workbench.

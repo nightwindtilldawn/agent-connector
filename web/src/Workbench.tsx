@@ -91,7 +91,8 @@ function ownerForms() {
     add: api.importTasks,
     update: api.updateTask,
     board: () => api.workspace(AbortSignal.timeout(15_000)),
-    place: (task, { workstream, milestone }) => organization().placeTask(task, { workstream, create: "", milestone }),
+    grouping: () => organization().get().snapshot,
+    place: (task, to, expectedRevision) => organization().placeTask(task, { ...to, create: "" }, expectedRevision),
   });
   return taskForms;
 }
@@ -2170,6 +2171,7 @@ export function Workspace({
           state={formState}
           projects={projects}
           places={shared && arranged.saves ? streams.filter((x) => !x.archived && x.id !== defaultStream(x.project)) : []}
+          grouping={state.snapshot}
           refresh={() => changes.dispatchEvent(new Event("change"))}
           close={() => popup("")}
         />

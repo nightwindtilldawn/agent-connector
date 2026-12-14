@@ -51,6 +51,9 @@ change is written to the audit log as the owner's.
   **Cancel task…** (an unfinished task) and **Reopen…** (a done or cancelled one, back to `open`). Each form says what
   the new revision does to open offers, the active claim and its proposal. When the task changed meanwhile, nothing is
   saved until you load the latest record and choose between the two values of each field both sides changed.
+  A new task goes into the chosen workstream only as it was made, and only while the shared grouping is as it was when
+  you added it. Otherwise, or when the engine's answer was lost and another window may have added the task, you first see
+  where the task is, and then place it or leave it there.
 
 ## Limits
 
