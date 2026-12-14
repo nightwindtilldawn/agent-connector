@@ -144,7 +144,7 @@ function isImport(value: unknown): value is WorkstreamImportView {
 }
 
 /** The engine answered no. Anything else says nothing about what it did. */
-const refused = (error: unknown): error is ApiWriteError => error instanceof ApiWriteError && error.status < 500 && error.status !== 408;
+export const refused = (error: unknown): error is ApiWriteError => error instanceof ApiWriteError && error.status < 500 && error.status !== 408;
 const sentence = (error: unknown) => {
   if (!refused(error)) return NO_ANSWER;
   return error.code === "stale" ? STALE : error.code ? error.message : "The engine refused this: " + error.message;
@@ -203,11 +203,16 @@ export function reordered({ workstreams }: WorkstreamsSnapshot, id: string, by: 
 }
 
 /**
- * Whether a bare landing page has nothing to show in the Workbench: no task and no workstream, empty and archived ones
- * included. Null until the engine's grouping was read, or won't be waited for any longer.
+ * Whether a bare landing page has nothing to show in the Workbench: no task, no open operation and no workstream, empty
+ * and archived ones included. Null until the engine's grouping and its operations (null: not answered yet) were read,
+ * or won't be waited for any longer.
  */
-export const nothingToShow = (tasks: number, { snapshot, problem }: Pick<GroupingState, "snapshot" | "problem">, waited: boolean) =>
-  tasks || snapshot?.workstreams.length ? false : snapshot || problem || waited ? true : null;
+export const nothingToShow = (
+  tasks: number,
+  { snapshot, problem }: Pick<GroupingState, "snapshot" | "problem">,
+  waited: boolean,
+  operations: number | null = 0,
+) => (tasks || operations || snapshot?.workstreams.length ? false : waited || ((snapshot || problem) && operations !== null) ? true : null);
 
 /** Whether a browser's text says anything: one that can't be read does, and is never taken for an empty one. */
 export function hasGrouping(raw: string | null): boolean {

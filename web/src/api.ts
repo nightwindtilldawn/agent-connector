@@ -248,6 +248,7 @@ async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promi
 }
 
 const WORKSTREAMS = "/api/v1/workbench/workstreams";
+const TASKS = "/api/v1/working-state/tasks";
 
 export const messaging = {
   get: <T>(route: string, signal?: AbortSignal) => get<T>("/api/v1/messaging/" + route, signal),
@@ -342,7 +343,10 @@ export const api = {
   decideOperation: (r: import("../../src/api-types.ts").OperationRequestView, action: "approve" | "decline" | "revoke") =>
     post<{ ok: true }>("/api/v1/operations/decisions", { action, request: r.id, operation: r.operation, digest: r.digest }),
   /** Adds the tasks of an owner-curated `tasks/1` file, all or none. */
-  importTasks: (file: unknown) => post<{ ok: true; added: string[] }>("/api/v1/working-state/tasks", { action: "import", file }),
+  importTasks: (file: unknown) => post<{ ok: true; added: string[] }>(TASKS, { action: "import", file }, AbortSignal.timeout(30_000)),
+  /** Replaces one task's whole record, only at the revision it was read at (docs/working-state.md). */
+  updateTask: (task: import("../../src/api-types.ts").TaskInput, expectedRevision: number) =>
+    post<{ ok: true; task: import("../../src/api-types.ts").TaskRecord }>(TASKS, { action: "update", task, expectedRevision }, AbortSignal.timeout(30_000)),
   /** Every project that has guidelines saved, without their text: what the board lists (docs/working-state-teams.md §8). */
   guidelinesList: (signal?: AbortSignal) => get<import("../../src/api-types.ts").GuidelinesList>("/api/v1/working-state/guidelines", signal),
   /** A project's guidelines with their text: your advice to its agents, which Agent Connector doesn't enforce. */

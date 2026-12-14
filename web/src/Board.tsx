@@ -15,6 +15,7 @@ import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { OperationApprovals } from "./OperationApprovals.tsx";
 import { reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
+import { importTaskFile } from "./taskForms.ts";
 import { watchQuery } from "./watchQuery.ts";
 
 const COLUMNS: Array<{ id: BoardColumn; label: string; help: string }> = [
@@ -53,15 +54,8 @@ export function BoardPage({ changes, sessions }: { changes: EventTarget; session
   async function importFile(chosen: File | undefined) {
     if (!chosen) return;
     setNotice(null);
-    try {
-      const parsed = JSON.parse(await chosen.text());
-      const { added } = await api.importTasks(parsed);
-      setNotice(`Added ${added.length} ${added.length === 1 ? "task" : "tasks"}.`);
-    } catch (cause) {
-      setNotice(cause instanceof SyntaxError ? "That file isn’t JSON." : `Nothing was added. ${cause instanceof Error ? cause.message : ""}`);
-    } finally {
-      if (file.current) file.current.value = "";
-    }
+    setNotice(await importTaskFile(chosen, api.importTasks));
+    if (file.current) file.current.value = "";
   }
 
   async function act(run: () => Promise<{ result?: { state?: string; reason?: string } } | unknown>) {

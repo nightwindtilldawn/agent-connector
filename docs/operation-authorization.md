@@ -15,8 +15,8 @@ and one set of rules.
 | Who | Credential | May |
 |---|---|---|
 | Requester (R1's runner) | The hook key, plus a secret it makes for its own request | Ask, read its own request, record a step, end its own request |
-| Desktop app's planning board | The app's bearer | Approve, decline, revoke |
-| The board in a browser | A browser session | View, decline, revoke. Not approve |
+| Desktop app's Workbench or planning board | The app's bearer | Approve, decline, revoke |
+| Either of them in a browser | A browser session | View, decline, revoke. Not approve |
 | Agent tools | Agent key and grants | Nothing. No agent tool or route touches an authorization |
 
 - **Anyone holding the hook key can ask**, and every agent's hooks can read it. Asking shows a card on the board and does

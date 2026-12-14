@@ -24,6 +24,9 @@ import {
   type GroupingState,
 } from "./organization.ts";
 import { ArchiveWorkstream, boundTo, CheckoutChange, Checkouts, ManageWorkstream, NewWorkstream, PlaceSessions } from "./Workstreams.tsx";
+import { hasOperations, OperationsPanel, pendingOperations, useOperations, type Operations } from "./OperationApprovals.tsx";
+import { importTaskFile, TaskForms, type TaskFormKind, type TaskFormsState, unfinished } from "./taskForms.ts";
+import { FORM_TITLES, TaskActions, TaskFormBody } from "./TaskForms.tsx";
 import {
   workspace,
   activityOf,
@@ -64,6 +67,8 @@ const CREATE = "New workstream";
 const ARCHIVE = "Archive workstream";
 const MOVE = "Move sessions";
 const CHECKOUT = { bind: "Bind a checkout", rebind: "Rebind a checkout", unbind: "Unbind a checkout" };
+const TASK_FORM = "Task form";
+const OPERATIONS = "Operations";
 /** What a dialog about the shared grouping is about, named by id: another task or place may be opened behind it. */
 interface Subject {
   project?: string;
@@ -79,8 +84,22 @@ function organization() {
   grouping ??= new Organization(pageStorage, { read: api.workstreams, write: api.changeWorkstreams });
   return grouping;
 }
+/** One for the page as well: what the owner typed outlasts the board failing to load and a visit to another view. */
+let taskForms: TaskForms | undefined;
+function ownerForms() {
+  taskForms ??= new TaskForms({
+    add: api.importTasks,
+    update: api.updateTask,
+    board: () => api.workspace(AbortSignal.timeout(15_000)),
+    place: (task, { workstream, milestone }) => organization().placeTask(task, { workstream, create: "", milestone }),
+  });
+  return taskForms;
+}
 export function Workbench(props: Props) {
   const [org] = useState(organization);
+  const [forms] = useState(ownerForms);
+  const formState = useSyncExternalStore(forms.subscribe, forms.get);
+  const operations = useOperations(props.changes);
   const state = useSyncExternalStore(org.subscribe, org.get);
   const arranged = useMemo(() => arrange(state), [state]);
   useEffect(() => {
@@ -115,11 +134,12 @@ export function Workbench(props: Props) {
         (signal) => api.workspace(signal),
         (result) => {
           receive(result);
+          forms.observe(result.tasks);
           fail(false);
         },
         () => fail(true),
       ),
-    [props.changes],
+    [props.changes, forms],
   );
   useEffect(
     () =>
@@ -132,7 +152,8 @@ export function Workbench(props: Props) {
     [props.changes],
   );
   const landing = props.onLanding;
-  const nothing = board && !error ? nothingToShow(board.tasks.length, state, waited) : null;
+  const asked = operations.view?.open.length ?? (operations.problem ? 0 : null);
+  const nothing = board && !error ? nothingToShow(board.tasks.length, state, waited, asked) : null;
   useEffect(() => {
     if (nothing !== null) landing?.(nothing);
   }, [nothing, landing]);
@@ -154,9 +175,24 @@ export function Workbench(props: Props) {
         <button type="button" className="set-button" onClick={props.onBoard}>
           Planning board
         </button>
+        {formState.form && unfinished(formState.form) && <p>Your unfinished task form is kept. You can go on with it once the board can be read.</p>}
+        {/* Operations are read on their own: one can be waiting whatever became of the tasks. */}
+        {hasOperations(operations) && <OperationsPanel changes={props.changes} operations={operations} />}
       </main>
     );
-  return <Workspace {...props} board={board} registered={registered} org={org} state={state} arranged={arranged} />;
+  return (
+    <Workspace
+      {...props}
+      board={board}
+      registered={registered}
+      org={org}
+      state={state}
+      arranged={arranged}
+      forms={forms}
+      formState={formState}
+      operations={operations}
+    />
+  );
 }
 const date = (at: number | null) => (at === null ? "Unknown" : new Date(at).toLocaleString());
 function ProjectSettings({
@@ -326,7 +362,19 @@ export function Workspace({
   org,
   state,
   arranged,
-}: Props & { board: Board; registered: { root: string; display: string }[]; org: Organization; state: GroupingState; arranged: Arrangement }) {
+  forms,
+  formState,
+  operations,
+}: Props & {
+  board: Board;
+  registered: { root: string; display: string }[];
+  org: Organization;
+  state: GroupingState;
+  arranged: Arrangement;
+  forms: TaskForms;
+  formState: TaskFormsState;
+  operations: Operations;
+}) {
   const { layout } = arranged;
   /** Whether the engine's grouping is drawn, so that ids are workstreams' own. */
   const shared = "schema" in layout;
@@ -521,6 +569,7 @@ export function Workspace({
   }
   function popup(name: string) {
     if (modal === IMPORT && !name) org.close();
+    if (modal === TASK_FORM && !name) forms.close();
     binding.current = identity();
     showModal(name);
   }
@@ -553,7 +602,15 @@ export function Workspace({
   function visible(q: Task) {
     return (
       filter === "All tasks" ||
-      (filter === "Open" ? q.column !== "done" : filter === "Needs you" ? needsOwner(q) : filter === "Blocked" ? q.column === "blocked" : related(q).length > 0)
+      (filter === "Open"
+        ? q.column !== "done" && q.column !== "cancelled"
+        : filter === "Needs you"
+          ? needsOwner(q)
+          : filter === "Blocked"
+            ? q.column === "blocked"
+            : filter === "Cancelled"
+              ? q.column === "cancelled"
+              : related(q).length > 0)
     );
   }
   const [focusRequest, requestFocus] = useState(0);
@@ -650,6 +707,48 @@ export function Workspace({
       document.getElementById(revealTask.current)?.scrollIntoView({ block: "nearest" });
       revealTask.current = "";
     }
+  });
+  // ---- the owner's task forms ----
+  const { form, outcome } = formState;
+  const file = useRef<HTMLInputElement>(null);
+  /** A new task starts in the project that is open, and in the workstream where the shared grouping can take it. */
+  function newTask() {
+    notify("");
+    const placed = loc.project === undefined && shared && !!arranged.saves && !stream.archived && stream.id !== defaultStream(stream.project);
+    forms.openNew(project.id, placed ? stream.id : "");
+    popup(TASK_FORM);
+  }
+  function editTask(kind: Exclude<TaskFormKind, "new">, id: string) {
+    notify("");
+    forms.openFor(
+      kind,
+      board.tasks.find((x) => x.id === id),
+    );
+    popup(TASK_FORM);
+  }
+  async function importFile(chosen: File | undefined) {
+    if (!chosen) return;
+    notify("");
+    notify(await importTaskFile(chosen, api.importTasks));
+    if (file.current) file.current.value = "";
+    changes.dispatchEvent(new Event("change"));
+  }
+  // A form that was saved closes its dialog, and its task is opened as soon as the board shows it.
+  const toOpen = useRef("");
+  useEffect(() => {
+    if (!outcome) return;
+    notify(outcome.message);
+    if (modal === TASK_FORM) {
+      toOpen.current = outcome.task;
+      showModal("");
+    }
+    forms.seen();
+  }, [outcome, modal, forms]);
+  useEffect(() => {
+    const made = toOpen.current && tasks.find((x) => x.id === toOpen.current);
+    if (!made) return;
+    toOpen.current = "";
+    pick(made, undefined, "Plan");
   });
   function pick(task: Task, review?: Review, view: View = loc.view) {
     go({ stream: task.stream, view, task: task.id, review }, true);
@@ -929,6 +1028,21 @@ export function Workspace({
       </button>
     );
   }
+  /** What adds tasks, offered with none on the board too. */
+  function addTasks(cls = "") {
+    return (
+      <>
+        <button type="button" className={"wb-btn newTask " + cls} onClick={newTask}>
+          <I name="plus" />
+          New task
+        </button>
+        <button type="button" className={"wb-btn importTasks " + cls} title="Adds a tasks/1 file, all or none" onClick={() => file.current?.click()}>
+          <I name="restore" />
+          Import tasks…
+        </button>
+      </>
+    );
+  }
   function navBody() {
     return (
       <>
@@ -1029,6 +1143,26 @@ export function Workspace({
                 </>,
                 "attentionList",
               )}
+              {hasOperations(operations) && (
+                <button
+                  type="button"
+                  className="wb-btn operationsEntry"
+                  onClick={() => {
+                    notify("");
+                    popup(OPERATIONS);
+                  }}
+                >
+                  <I name="shield" />
+                  Operations
+                  {operations.view ? (
+                    <span className="count" data-waiting={pendingOperations(operations) > 0} title="Operations waiting for your approval">
+                      {pendingOperations(operations)}
+                    </span>
+                  ) : (
+                    <small>Unavailable</small>
+                  )}
+                </button>
+              )}
               {projects.map((p) => (
                 <div key={p.id} className="projectNav">
                   <div className={"line " + (loc.project === p.id && !s ? "chosen" : "")}>
@@ -1096,6 +1230,7 @@ export function Workspace({
                   archived.length ? archived.map((x) => memberRow(x.key)) : <small>Open a session and choose Archive to move it here on this device.</small>,
                   "archivedGroup",
                 )}
+                {addTasks()}
                 {shared && newWorkstream()}
                 {arranged.importable && !arranged.pending && (
                   <button type="button" className="wb-btn importOwn" title="This browser's earlier grouping is kept here as a copy" onClick={bringOver}>
@@ -1170,9 +1305,15 @@ export function Workspace({
   function plan() {
     if (!list.length)
       return (
-        <button type="button" className="wb-btn blue" onClick={onBoard}>
-          No tasks · Open planning board
-        </button>
+        <div className="emptyPlan">
+          <p>No tasks {board.tasks.length ? "here" : "yet"}. Add one, or import a file of them.</p>
+          <div className="taskActions">
+            {addTasks("outline")}
+            <button type="button" className="wb-btn outline" onClick={onBoard}>
+              Open planning board
+            </button>
+          </div>
+        </div>
       );
     const selected = list.filter(visible);
     if (!selected.length)
@@ -1429,7 +1570,7 @@ export function Workspace({
     return (
       <div className="listControls">
         <select value={filter} aria-label="Filter tasks" onChange={(e) => filterBy(e.target.value)}>
-          {["All tasks", "Open", "Needs you", "Blocked", "With reviews"].map((f) => (
+          {["All tasks", "Open", "Needs you", "Blocked", "With reviews", "Cancelled"].map((f) => (
             <option key={f}>{f}</option>
           ))}
         </select>
@@ -1620,7 +1761,8 @@ export function Workspace({
             {blocked && taskLink(taskById(blocked))}
           </div>
         )}
-        <p>{q.objective}</p>
+        <p className="objective">{q.objective}</p>
+        <TaskActions task={board.tasks.find((x) => x.id === q.id)} open={(kind) => editTask(kind, q.id)} />
         <details>
           <summary>Display grouping</summary>
           {/* A placement changed elsewhere starts the form again, so that it is never saved over unseen. So does a change
@@ -2021,6 +2163,18 @@ export function Workspace({
       return (
         <ImportGrouping org={org} state={state} nameOf={importedName} projectOf={(id) => (record(id)?.id === id ? record(id).name : id || "No project")} />
       );
+    if (modal === TASK_FORM)
+      return (
+        <TaskFormBody
+          forms={forms}
+          state={formState}
+          projects={projects}
+          places={shared && arranged.saves ? streams.filter((x) => !x.archived && x.id !== defaultStream(x.project)) : []}
+          refresh={() => changes.dispatchEvent(new Event("change"))}
+          close={() => popup("")}
+        />
+      );
+    if (modal === OPERATIONS) return <OperationsPanel changes={changes} operations={operations} />;
     const own = groupingDialog();
     if (own) return own;
     if (binding.current !== identity()) return <p role="alert">The task changed. Close and reopen to inspect the latest record.</p>;
@@ -2116,6 +2270,7 @@ export function Workspace({
       </>
     );
   }
+  const dialogTitle = modal === TASK_FORM && form ? FORM_TITLES[form.kind] : modal;
   return (
     <div className="workspaceRoot">
       <span className="sr-only" role="status">
@@ -2127,6 +2282,23 @@ export function Workspace({
           <button type="button" className="wb-btn" onClick={() => notify("")}>
             Dismiss
           </button>
+        </div>
+      )}
+      <input ref={file} type="file" accept=".json,application/json" aria-label="Task file" hidden onChange={(e) => void importFile(e.target.files?.[0])} />
+      {modal !== TASK_FORM && form && unfinished(form) && (
+        <div className="orgNotice" role="status" data-task-form={form.kind}>
+          <span>
+            {FORM_TITLES[form.kind]}
+            {form.draft.id && " · " + form.draft.id}: this form isn't finished. It is kept until this page is reloaded.
+          </span>
+          <button type="button" className="wb-btn outline" onClick={() => popup(TASK_FORM)}>
+            Continue
+          </button>
+          {form.step !== "sending" && form.step !== "placing" && (
+            <button type="button" className="wb-btn" onClick={() => forms.discard()}>
+              Discard
+            </button>
+          )}
         </div>
       )}
       {modal !== IMPORT && state.draft && ["applying", "unknown", "done"].includes(state.draft.step) && (
@@ -2242,10 +2414,10 @@ export function Workspace({
         onClose={(e) => {
           if (!e.currentTarget.open) popup("");
         }}
-        aria-label={modal}
+        aria-label={dialogTitle}
       >
         <div className="navHead">
-          <strong>{modal}</strong>
+          <strong>{dialogTitle}</strong>
           <Tool name="close" hint="Close" action={() => popup("")} />
         </div>
         <div className="reading" key={modal}>
