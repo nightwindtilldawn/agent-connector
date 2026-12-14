@@ -16,7 +16,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **A project's settings can be changed in the Workbench** (W6 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
   The inspector of a project uses the planning board's own controls and routes. The planning board keeps everything it had.
   - Choosing **Off**, **Ask** or **Allow** first says which claims, proposals, requests, offers and roles would end. Nothing is
-    changed until you confirm it, and a refused change stays on the page with the reason.
+    changed until you confirm it, and a refused change stays on the page with the reason. For a claim request from before
+    its task's last edit, the page says that Off closes it only if the task was in that project then.
   - Who may offer, what done needs and whose reviews count can be set there, and guidelines can be written there. Guidelines
     you typed and didn't save now outlast a visit to another view, on the planning board too, until you save or discard
     them or reload the page. They are still never saved over a newer version.

@@ -14,6 +14,17 @@ export const MODES: Record<AgentWriteMode, { label: string; says: string }> = {
 /** The verb for a count of things: "1 role ends", "2 roles end". */
 const does = (n: number, verb: string) => (n === 1 ? verb + "s" : verb);
 
+/**
+ * How many requests on these tasks may have been made while the task was in another project. Off closes the requests
+ * made in its project, wherever their tasks are now, and the board doesn't say where one was made. Only an edit moves a
+ * task, so a request at its task's present revision was made where the task is now.
+ */
+const madeBeforeEdit = (tasks: Board["tasks"]) => tasks.reduce((n, t) => n + t.requests.filter((r) => r.revision !== t.revision).length, 0);
+const ifMadeHere = (n: number, where: "in" | "outside") =>
+  n === 1
+    ? `1 claim request on a task ${where} this project is from before the task’s last edit. It closes only if the task was in this project then.`
+    : `${n} claim requests on tasks ${where} this project are from before the task’s last edit. Each closes only if its task was in this project then.`;
+
 /** What changing a project to `next` ends or leaves, one line each. None when that is its setting already. */
 export function modeEffects(board: Board, project: string, next: AgentWriteMode): string[] {
   const mode = board.projects.find((p) => p.project === project)?.mode ?? "off";
@@ -34,7 +45,12 @@ export function modeEffects(board: Board, project: string, next: AgentWriteMode)
   if (next === "off") {
     const offers = tasks.reduce((n, t) => n + (t.offers?.length ?? 0), 0);
     claims(claimed, "");
-    if (requests) lines.push(`${counted(requests, "claim request")} waiting for you ${does(requests, "close")}.`);
+    const unsure = madeBeforeEdit(tasks);
+    const elsewhere = madeBeforeEdit(board.tasks.filter((t) => t.project !== project));
+    const sure = requests - unsure;
+    if (sure) lines.push(`${counted(sure, "claim request")} waiting for you ${does(sure, "close")}.`);
+    if (unsure) lines.push(ifMadeHere(unsure, "in"));
+    if (elsewhere) lines.push(ifMadeHere(elsewhere, "outside"));
     if (offers) lines.push(`${counted(offers, "open offer")} ${does(offers, "end")}.`);
     if (live) {
       lines.push(`${counted(live, "role")} ${does(live, "end")}, with any review under way.`);

@@ -1,16 +1,20 @@
 // What the Workbench says a change of a project's settings would do, before the owner makes it
 // (web/src/project-settings.ts), and the projects it can be made for. What the engine does is tested in
-// test/working-claims.test.ts and test/working-offers.test.ts.
+// test/working-claims.test.ts and test/working-offers.test.ts; a request whose task moved is checked against it here.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Board, SessionView } from "../src/api-types.ts";
+import { openDb } from "../src/db.ts";
+import { AgentAccess } from "../src/messaging/access.ts";
+import { WorkClaims } from "../src/working-claims.ts";
+import { WorkingState } from "../src/working-state.ts";
 import { modeEffects, offersEffect } from "../web/src/project-settings.ts";
 import { workspace } from "../web/src/workspace.ts";
 
 const P = "C:\\synthetic\\alpha";
 const OTHER = "C:\\synthetic\\beta";
 const task = (id: string, change: object = {}, project: string | null = P) => ({
-  ...{ id, title: id, project, createdAt: 1, column: "ready", claim: null, proposal: null, requests: [], offers: [], endedOffers: [] },
+  ...{ id, title: id, project, revision: 1, createdAt: 1, column: "ready", claim: null, proposal: null, requests: [], offers: [], endedOffers: [] },
   ...{ notes: [], endedClaims: [], earlierReviews: [], ...change },
 });
 const claim = (basis: string) => ({ id: "c-" + basis, holder: "claude:one", basis, acquiredAt: 1 });
@@ -21,9 +25,9 @@ const busy = [
   task("auto", { claim: claim("allow-corroborated"), proposal: { id: "p", confirmationNeeds: null } }),
   task("auto-2", { claim: claim("allow-corroborated") }),
   task("approved", { claim: claim("owner-approved") }),
-  task("asked", { requests: [{ id: "r" }] }),
+  task("asked", { requests: [{ id: "r", revision: 1 }] }),
   task("offered", { offers: [{ id: "o", from: "owner" }] }),
-  task("elsewhere", { claim: claim("allow-corroborated"), requests: [{ id: "r2" }], offers: [{ id: "o2", from: "owner" }] }, OTHER),
+  task("elsewhere", { claim: claim("allow-corroborated"), requests: [{ id: "r2", revision: 1 }], offers: [{ id: "o2", from: "owner" }] }, OTHER),
 ];
 const role = (project: string, state: string) => ({ id: project + state, project, state, session: "claude:lead" });
 
@@ -38,6 +42,75 @@ test("turning agents Off names everything that ends in that project, and that ro
     "Turning agents on again doesn’t bring roles back.",
   ]);
   assert.deepEqual(modeEffects(board("ask", [task("idle")]), P, "off"), ["No claim, request, offer or role is open here now, so nothing ends."]);
+});
+
+test("a request whose task moved since is the project's it was made in: Off says so in both projects, and closes it only there", () => {
+  const db = openDb(":memory:");
+  try {
+    const ws = new WorkingState(db);
+    const claims = new WorkClaims(db, ws, {
+      access: new AgentAccess(db),
+      projectOf: (workspace) => workspace,
+      sessionNow: async (p) => ({ workspace: p.workspace }),
+      clock: () => 1_000_000,
+    });
+    claims.setSettings(P, { mode: "ask" });
+    claims.setSettings(OTHER, { mode: "ask" });
+    const add = (id: string, project: string) => ws.create([{ id, title: id, objective: "Do it.", acceptance: ["It works"], project }]);
+    const ask = (id: string, workspace: string) => {
+      const principal = { kind: "agent-session" as const, agent: "claude", sessionId: id, workspace, evidence: [], trust: "corroborated" as const };
+      const answer = claims.claim({ principal, integration: "claude", request: "ask-" + id }, id);
+      assert.equal(answer.ok && answer.state, "pending-approval");
+    };
+    const waiting = () =>
+      claims
+        .board()
+        .tasks.filter((t) => t.requests.length)
+        .map((t) => t.id)
+        .sort();
+    add("moved", P);
+    ask("moved", P);
+    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...record } = ws.task("moved")!;
+    ws.update({ ...record, project: OTHER }, revision);
+    add("stayed", OTHER);
+    ask("stayed", OTHER);
+    assert.deepEqual(waiting(), ["moved", "stayed"]);
+
+    // Where the task is now: the request made there closes, and the other one isn't said to.
+    assert.deepEqual(modeEffects(claims.board(), OTHER, "off"), [
+      "1 claim request waiting for you closes.",
+      "1 claim request on a task in this project is from before the task’s last edit. It closes only if the task was in this project then.",
+    ]);
+    claims.setSettings(OTHER, { mode: "off" });
+    assert.deepEqual(waiting(), ["moved"]);
+
+    // Where it was made: no task is left there, and that nothing ends would be wrong.
+    assert.deepEqual(modeEffects(claims.board(), P, "off"), [
+      "1 claim request on a task outside this project is from before the task’s last edit. It closes only if the task was in this project then.",
+    ]);
+    claims.setSettings(P, { mode: "off" });
+    assert.deepEqual(waiting(), []);
+  } finally {
+    db.close();
+  }
+});
+
+test("requests from before an edit are counted apart from those that surely close, and don't change the other effects", () => {
+  const tasks = [
+    task("edited", { revision: 3, claim: claim("owner-approved"), requests: [1, 2, 3].map((revision) => ({ id: "r" + revision, revision })) }),
+    task("away", { revision: 2, requests: [{ id: "a", revision: 1 }], offers: [{ id: "o", from: "owner" }] }, OTHER),
+    task("nowhere", { revision: 2, requests: [{ id: "n", revision: 1 }] }, null),
+  ];
+  assert.deepEqual(modeEffects(board("ask", tasks, { designations: [role(P, "live")] }), P, "off"), [
+    "1 live claim ends.",
+    "1 claim request waiting for you closes.",
+    "2 claim requests on tasks in this project are from before the task’s last edit. Each closes only if its task was in this project then.",
+    "2 claim requests on tasks outside this project are from before the task’s last edit. Each closes only if its task was in this project then.",
+    "1 role ends, with any review under way.",
+    "Turning agents on again doesn’t bring roles back.",
+  ]);
+  // Ask and Allow close no request, wherever it was made.
+  assert.deepEqual(modeEffects(board("ask", tasks), P, "allow"), ["Nothing under way ends.", "3 claim requests already waiting still wait for you."]);
 });
 
 test("leaving Allow ends only the claims that took effect without the owner, and entering it ends nothing", () => {

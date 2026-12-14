@@ -203,12 +203,18 @@ modules. So a run can take a minute longer than its steps. `node` has to be on t
 ### Parity before the planning board is retired
 
 Functional and visual checklist for "Parity and retirement" in [the plan](../../../docs/workbench-workstreams-and-board-transition.md#parity-and-retirement).
-The columns name what would show each item, not a result. At `22dad82` the unit tests and the build passed. The first run
-of `check-parity.cjs` there stopped after 26 checks, twice, because it expected the engine to give a role to a session
-that isn't running. The engine was right, and the check was corrected as described above. **The corrected
-`check-parity.cjs` has not been run as this is written**, and the older checks have to be run again at the revision that
-is reviewed. An item counts as shown only after its check passed there. Retiring the board's navigation stays a separate
-decision and release.
+The columns name what shows each item. At `22dad82` the first run of `check-parity.cjs` stopped after 26 checks, twice,
+because it expected the engine to give a role to a session that isn't running. The engine was right, and the check was
+corrected as described above.
+
+**Run at `998dff9`, and all passed:** 1107 unit tests, and in the private Electron preview **W** 45 checks, **I** 53,
+**S** 124, **O** 139 and **P** 170. The 170 include the **P\*** ones, which show the page and not the engine.
+
+The independent review of `998dff9` then found that the effects of Off counted a claim request under its task's present
+project, while the engine closes it by the project it was made in. The page now says which requests surely close and which
+close only if they were made in that project (`test/project-settings.test.ts`). The results above are from before that
+correction. **This isn't full parity**: what is listed below as not verified is still open, and so is the final visual
+comparison. Retiring the board's navigation stays a separate decision and release.
 
 Checks: **W** `check-workspace.cjs`, **I** `check-import.cjs`, **S** `check-workstreams.cjs`, **O** `check-owner-controls.cjs`,
 **P** `check-parity.cjs` (new) against the engine, **P\*** the same check with answers made up in the page, **U** unit tests.
@@ -228,7 +234,7 @@ Checks: **W** `check-workspace.cjs`, **I** `check-import.cjs`, **S** `check-work
 | Decisions | On archived work, from Task decisions (new) | P |
 | History | Earlier claims on every task, under Board decisions or Board record (new: not reachable on a finished task) | P |
 | History | Earlier offers, review history, verdicts on an earlier proposal, confirmed report after a later edit | W |
-| Project settings | Off, Ask and Allow with their effects before the change, kept and made (new: was read-only) | P, U; refused P\* |
+| Project settings | Off, Ask and Allow with their effects before the change, kept and made (new: was read-only) | P, U; refused P\*; a request whose task moved to another project only U |
 | Project settings | Who may offer, what done needs, who reviews, whose reviews count (new: was read-only) | P; the offers that end with it only U |
 | Project settings | Role refused for a session that isn't running, a seeded role removed, the exclusive role it would end, earlier roles | P |
 | Project settings | Role given, and listed | P\* only |
