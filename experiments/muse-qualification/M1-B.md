@@ -1,0 +1,23 @@
+# Remaining M1-A checks and conditional M1-B proposal
+
+[Results and boundary](README.md) · No authenticated or hosted work is authorized.
+
+## First finish the offline phase
+
+The present constraint is a suitable Windows environment. There has been no evidence of an authentication refusal from a running host. Do not move to M1-B simply because a fixture is insufficient.
+
+1. Use an existing disposable Windows guest meeting the stated minimum or obtain a separate decision on provisioning one. Do not enable OS features, add an account, install virtualization software or change auditing on the owner machine for this test. Verify the isolation controls and the denied-egress log using synthetic negative controls first.
+2. Import only the verified release files and the reviewed harness into the guest. Recheck the hashes and pin the absolute binary path. Give the empty test profile no browser login, credentials, environment keys, inherited hooks, trusted projects, plugins or MCP servers. Disable telemetry, feedback, search, fetch and Contributor Mode in test settings. Do not assume the settings took effect.
+3. Record discovery, CLI version, help, stable schema export, SDK load and stdio initialization with no model request. Apply the [three-way fingerprint check](README.md#scope-of-the-comparison) before qualifying operations. If any input is absent or disagrees, stop qualification and restrict follow-up to inspection. Diff the actual export against the documentation snapshot before carrying forward capability claims. Check `museHome`, workspace, capabilities, sandbox availability and session durability. Refuse unexpected startup effects, prompts, egress attempts or a schema change. Keep host shutdown and tree confirmation separately observable.
+4. Only on empty, synthetic state, test a new idle root, scoped metadata list/read, exclusive lease, clean close, fresh process, durable resume and cursor continuity. Contrast ephemeral loss. Capture lifecycle events without starting a turn. Avoid tasks, goals, model selection changes, automatic recovery of work and any usage refresh. Stop on a credential requirement. Verify no remaining processes or unexpected writes before destroying the guest.
+5. Record versions, digests, sanitized field presence, typed errors, logs of denied egress attempts, process exits and cleanup results. Seek independent review before expanding scope.
+
+## M1-B only if a named operation requires it
+
+| Proposed arm | Separate owner decision before execution | Evidence and stopping condition |
+|---|---|---|
+| B1 · Authentication only | Name the refused operation and the dedicated disposable account. Authorize sign-in, specific network destinations and scope of read-only account checks. No purchases or inference. | Owner signs in directly inside a fresh guest. Never transfer personal profile state or paste credentials into chat, logs or fixtures. Confirm Contributor Mode posture before content, record only sanitized credential lane and retry the single refused operation. Stop on subscription or model requirement. |
+| B2 · Existing subscription only | Identify a separately authorized existing test subscription and clarify how the supported onboarding credential reaches a private profile. Approve any online usage check separately. | Establish effective account and route, key precedence, auxiliary calls and absence of paid fallback. A plan badge, CLI usage reading, changed quota or `subscriptionActive` cannot prove inclusion. Stop if a new purchase or payment method is needed. |
+| B3 · Bounded inference | Only if essential, authorize a specific hosted operation, endpoint, model, one synthetic prompt, permitted data retention, exact spending and quota limits, and cancellation policy. | First require effective training opt-out, qualified billing and independently enforceable limits. No tools, descendants, automatic retries, upgrades, refill or fallback. Deny unknown costs. Capture only redacted correlation and settlement evidence. Stop on unexpected work or missing controls. |
+
+A first interactive login can default Contributor Mode on. Establish an effective off state before any submission, including after a profile change. Keep project data, real sessions and production credentials outside every arm. A successful test never changes Connector policy. Subscription Only still requires included-use proof at execution, Provider Managed a separately qualified route and desktop opt-in, Strict Budget an enforceable operation maximum and meter, and Monitored Budget explicit overshoot acceptance plus metering, active stop and settlement. None is qualified here. Destroy the disposable environment after each approved trial.
