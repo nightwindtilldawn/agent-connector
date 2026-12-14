@@ -78,6 +78,8 @@ export interface GroupingState {
 const READ_ONLY = "The grouping can't be changed now, so this wasn't saved.";
 const NO_ANSWER = "The engine didn't answer, so this may or may not be saved. Check the grouping before trying again.";
 const STALE = "The shared grouping changed in another window, so this wasn't saved. It is up to date now: check it and try again.";
+const NO_PREVIEW = "The engine gave no preview this page can read. Nothing was changed. Try again.";
+const OLD_PREVIEW = "The shared grouping changed since this preview, so nothing was changed. Preview it again.";
 const UNREAD = "This browser's storage can't be read now. Allow this site to store data in the browser, or reload the page, then try again.";
 
 // What the engine answers is checked as far as the page reads it. One bad row makes the whole answer unreadable: a
@@ -110,7 +112,12 @@ function isSnapshot(value: unknown): value is WorkstreamsSnapshot {
       ({ session, applies, target }) =>
         isText(session) && typeof applies === "boolean" && isTarget(target) && (target.kind !== "workstream" || listed.has(target.workstream)),
     ) &&
-    areRows(value.matches, (m) => isText(m.session) && typeof m.applies === "boolean" && listed.has(m.workstream))
+    areRows(value.matches, (m) => isText(m.session) && typeof m.applies === "boolean" && listed.has(m.workstream)) &&
+    areRows(
+      value.bindings,
+      (b) => isText(b.id, b.root) && ["active", "inactive", "retired"].includes(b.state as string) && isTextOrNull(b.reason) && listed.has(b.workstream),
+    ) &&
+    areRows(value.suggestions, (s) => isText(s.root, s.project))
   );
 }
 
@@ -142,6 +149,65 @@ const sentence = (error: unknown) => {
   if (!refused(error)) return NO_ANSWER;
   return error.code === "stale" ? STALE : error.code ? error.message : "The engine refused this: " + error.message;
 };
+
+// ---- managing workstreams ----
+
+/** A change to a checkout's binding, as the owner asks for it. */
+export type CheckoutRequest =
+  | { action: "bind"; workstream: string; path: string }
+  | { action: "rebind"; binding: string; workstream: string }
+  | { action: "unbind"; binding: string };
+
+/** What a preview answered, with exactly what confirms it: its request, the revision it is of and its fingerprint. */
+export interface CheckoutPreview {
+  request: CheckoutRequest;
+  revision: number;
+  /** Null for an unbind, which the revision alone confirms. */
+  fingerprint: string | null;
+  /** Top sessions shown through the binding's earlier matches. They stay where they are. */
+  affected: string[];
+  /** Top sessions with no choice and no match that the binding places. */
+  placed: string[];
+}
+export interface CheckoutOutcome {
+  changed: boolean;
+  affected: string[];
+  /** Null: the engine hasn't looked yet, and does at its next pass. */
+  placed: string[] | null;
+}
+const areKeys = (value: unknown): value is string[] => Array.isArray(value) && value.every((key) => typeof key === "string");
+
+const GENERAL = "general:";
+/** A session's place as the value of a list of places: "auto" when the owner chose none, "" for Unassigned. */
+export const placeValue = (choice: SessionTarget | undefined) =>
+  !choice ? "auto" : choice.kind === "workstream" ? choice.workstream : choice.kind === "general" ? GENERAL + choice.project : "";
+export function placeTarget(value: string): SessionTarget | { kind: "automatic" } {
+  if (value === "auto") return { kind: "automatic" };
+  if (value === "") return { kind: "unassigned" };
+  return value.startsWith(GENERAL) ? { kind: "general", project: value.slice(GENERAL.length) } : { kind: "workstream", workstream: value };
+}
+
+/**
+ * A project's whole order with one workstream moved past its neighbour among those listed with it (`beside`), or null
+ * at the end of that list. It names every active workstream of the project, as the engine asks, in the engine's order.
+ */
+export function reordered({ workstreams }: WorkstreamsSnapshot, id: string, by: -1 | 1, beside: (id: string) => boolean): string[] | null {
+  const project = workstreams.find((w) => w.id === id)?.project;
+  const order = workstreams.filter((w) => w.project === project && w.state === "active").map((w) => w.id);
+  const listed = order.filter((x) => x === id || beside(x));
+  const neighbour = listed[listed.indexOf(id) + by];
+  if (!listed.includes(id) || neighbour === undefined) return null;
+  const rest = order.filter((x) => x !== id);
+  rest.splice(rest.indexOf(neighbour) + (by > 0 ? 1 : 0), 0, id);
+  return rest;
+}
+
+/**
+ * Whether a bare landing page has nothing to show in the Workbench: no task and no workstream, empty and archived ones
+ * included. Null until the engine's grouping was read, or won't be waited for any longer.
+ */
+export const nothingToShow = (tasks: number, { snapshot, problem }: Pick<GroupingState, "snapshot" | "problem">, waited: boolean) =>
+  tasks || snapshot?.workstreams.length ? false : snapshot || problem || waited ? true : null;
 
 /** Whether a browser's text says anything: one that can't be read does, and is never taken for an empty one. */
 export function hasGrouping(raw: string | null): boolean {
@@ -403,22 +469,41 @@ export class Organization {
 
   /**
    * One change to the shared grouping, against the revision shown, or against `revision`: the one an earlier step of
-   * the same act was answered with. It fails with words for the owner.
+   * the same act was answered with. A preview is asked for the same way and changes nothing, here either. It fails with
+   * words for the owner.
    */
   async change(request: WorkstreamRequest, revision?: number): Promise<WorkstreamsChange> {
     const { snapshot, busy } = this.state;
     if (!snapshot || arrange(this.state).saves !== "engine") throw new Error(READ_ONLY);
     if (busy) throw new Error("Another change is being saved. Try again in a moment.");
+    const preview = "preview" in request;
     this.set({ busy: true });
     try {
       const answer = await this.send({ ...request, expectedRevision: revision ?? snapshot.revision } as WorkstreamAction);
-      this.follow();
+      if (!preview) this.follow();
       return answer;
     } catch (error) {
-      throw new Error(sentence(error));
+      throw new Error(preview && !refused(error) ? NO_PREVIEW : sentence(error));
     } finally {
       this.set({ busy: false });
     }
+  }
+
+  /** Asks what a change to a checkout's binding would do. Nothing is written, here or in the engine. */
+  async previewCheckout(request: CheckoutRequest): Promise<CheckoutPreview> {
+    const revision = this.state.snapshot?.revision ?? 0;
+    const { preview, fingerprint = null, affected = [], placed = [] } = await this.change({ ...request, preview: true }, revision);
+    const confirms = request.action === "unbind" ? fingerprint === null : typeof fingerprint === "string";
+    if (preview !== true || !confirms || !areKeys(affected) || !areKeys(placed)) throw new Error(NO_PREVIEW);
+    return { request, revision, fingerprint, affected, placed };
+  }
+
+  /** Makes exactly the change a preview showed, against the revision it was of. Nothing is sent once that one has passed. */
+  async confirmCheckout({ request, revision, fingerprint }: CheckoutPreview): Promise<CheckoutOutcome> {
+    if (this.state.snapshot?.revision !== revision) throw new Error(OLD_PREVIEW);
+    const { changed, affected, placed } = await this.change({ ...request, ...(fingerprint !== null && { fingerprint }) } as WorkstreamRequest, revision);
+    const looked = request.action === "unbind" || !changed ? [] : null;
+    return { changed, affected: areKeys(affected) ? affected : [], placed: areKeys(placed) ? placed : looked };
   }
 
   /**

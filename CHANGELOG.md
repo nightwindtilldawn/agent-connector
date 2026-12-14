@@ -13,6 +13,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Workstreams can be managed in the Workbench** (W4 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
+  It uses the engine's existing routes. These controls appear only with the shared grouping, and only change navigation.
+  - **New workstream** makes an empty one, with or without a project, before there is any task. **Manage workstream** in
+    the inspector renames, reorders, archives and restores it. Archived work stays readable, its decisions stay under
+    Task decisions, and a restore keeps the same workstream and asks for another name when its own was taken.
+  - **Checkouts** lists a workstream's checkouts, why any is inactive, and verified ones it could take. Bind, rebind and
+    unbind are previewed first, with new matches apart from earlier ones, and a change made meanwhile needs a new preview.
+    Earlier matches stay where they are until you move them in a step of their own.
+  - **Display under** offers Automatic, Unassigned, each project's General and its workstreams, and says what decided the
+    present place. Choosing one shows what it comes to, and **Save placement** saves it. What only the engine can verify
+    is said to be so. **Move sessions…** moves several top sessions of General or of a workstream at once.
+  - The main page opens the Workbench when there is a workstream, even with no task.
+
 - **The Workbench shows the shared grouping, and imports a browser's own** (W3 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
   Workstreams, placements and verified matches now come from the engine, the same in every window and paired browser.
   - A browser with a grouping of its own keeps showing it, read-only, until you choose **Import this browser's

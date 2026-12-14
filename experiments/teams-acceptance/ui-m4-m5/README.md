@@ -83,7 +83,7 @@ Creating a file named `stop` beside the scripts ends the preview and stops the e
 
 ## Task workspace rehearsal
 
-The main page opens the task workspace if the board contains tasks. An empty board keeps the original session layout. The workspace button opens it explicitly even on an empty board. The top bar still opens the planning board. **All sessions** returns to the original session layout. The task inspector uses the board card for decisions. Local display groups are keyed by project, task id and creation time. A session placement only affects navigation on this device. Native children stay under the parent reported by the integration.
+The main page opens the task workspace if the board contains tasks or there is a workstream. With neither, it keeps the original session layout. The workspace button opens it explicitly even on an empty board. The top bar still opens the planning board. **All sessions** returns to the original session layout. The task inspector uses the board card for decisions. Local display groups are keyed by project, task id and creation time. A session placement only affects navigation on this device. Native children stay under the parent reported by the integration.
 
 The workspace requests owner board context for the current completion and up to 200 recent reviews per task, supplemented by the current proposal. History can be incomplete. Earlier approvals never become approvals for a replacement proposal. A confirmed report keeps its original criteria and evidence while the task remains continuously Done. Reopening breaks that link. The plan prioritizes the latest counting verdict over a later advisory one. Review class and separation reflect the current policy and hierarchy. Activity uses recent board records. There is no inferred link between messages and tasks. Execution animation identifies a working holder or reviewer. It cannot identify the subject of that turn. Registry activity expires two minutes after observation, transcript activity two minutes after the last write to an open turn. Unavailable signals stay static.
 
@@ -116,6 +116,26 @@ It opens three in-memory browser sessions with groupings the script makes up. It
 nothing, the preview and its choices, the import, a rename and a reload, a second browser's conflict and confirmed
 replacement, an answer lost after the engine recorded it, Save grouping and Display under on the ledger, a failing
 route after the cutover, and an engine without the route. The browser's stored text is compared after each step.
+Display under is saved by its **Save placement** button. Choosing a place alone must leave the ledger as it was.
+
+To check the owner's workstream controls, run this in the same preview before creating `stop`, alone or after the
+checks above. It changes the preview's shared grouping and can't be repeated in one preview.
+
+```powershell
+node_modules\.bin\electron.cmd experiments/teams-acceptance/ui-m4-m5/check-workstreams.cjs dist/workspace-run
+```
+
+It makes, renames, reorders, archives and restores workstreams with no task in them, then binds, rebinds and unbinds two
+generated checkouts with a stale preview and a double click on the way. It places sessions by Display under and by a
+move of two, and restores a workstream whose name was taken and whose checkout is gone. While a move of two sessions
+with one title, or one session's placement, is being prepared, another window archives the chosen place or moves a
+session: nothing is sent until the owner chooses or reviews again (`move-place-gone.png`, `move-stale.png`). It checks
+that a failing route
+and a browser with a pending import send no change, and that an empty workstream is reached with no task, from `/` and
+from the workspace link. For the last one the board's answer is emptied on its way to the page. It writes light, dark
+and narrow screenshots (`workstream-*.png`, `placement-automatic.png`, `move-several.png`) to the scratch directory.
+Its Git fixture is one empty commit and one linked worktree, which `--workspace` makes inside the generated folder. The
+check renames that worktree away and back, and touches no other folder.
 
 In `check-workspace.cjs` a new profile has no grouping of its own, so its saved display group goes to the preview's ledger.
 

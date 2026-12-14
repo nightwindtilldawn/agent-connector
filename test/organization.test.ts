@@ -942,6 +942,9 @@ test("an engine answer with a row the page can't read is refused whole, and leav
       ["a general target without a project", { ...good, sessions: [{ ...good.sessions[0], target: { kind: "general" } }] }],
       ["an empty match", { ...good, matches: [null] }],
       ["a match in a workstream that isn't listed", { ...good, matches: [{ ...match, workstream: "none" }] }],
+      ["no bindings", { ...good, bindings: undefined }],
+      ["a binding in an unknown state", { ...good, bindings: [{ id: "b", root: P, state: "gone", reason: null, workstream: one }] }],
+      ["a suggestion without a project", { ...good, suggestions: [{ root: P }] }],
     ];
     const b = s.browser();
     b.net.read = () => ({ ...good, matches: [match] });
