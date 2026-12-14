@@ -11,6 +11,7 @@ import { guidelineDrafts, useGuidelinesList } from "./BoardGuidelines.tsx";
 import { canOffer } from "./BoardOffers.tsx";
 import { SEPARATION, confirmationNeed } from "./BoardReviews.tsx";
 import { TaskCard, TaskEvidenceList } from "./Board.tsx";
+import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
@@ -1926,7 +1927,23 @@ export function Workspace({
       );
     if (loc.project !== undefined)
       return (
-        <ProjectSettings key={loc.project} id={loc.project} board={board} input={input} changes={changes} guidelines={guidelines} act={act} onBoard={onBoard} />
+        <>
+          {loc.project && shared && arranged.saves === "engine" && (
+            <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
+              {SUGGEST}
+            </button>
+          )}
+          <ProjectSettings
+            key={loc.project}
+            id={loc.project}
+            board={board}
+            input={input}
+            changes={changes}
+            guidelines={guidelines}
+            act={act}
+            onBoard={onBoard}
+          />
+        </>
       );
     if (r && t) {
       const body = verdictBody(r);
@@ -2132,6 +2149,8 @@ export function Workspace({
           close={() => popup("")}
         />
       );
+    if (modal === SUGGEST && shared && state.snapshot && loc.project)
+      return <GroupingPreview key={loc.project} project={loc.project} view={data} snapshot={state.snapshot} org={org} busy={locked} />;
     if (modal === OPERATIONS) return <OperationsPanel changes={changes} operations={operations} />;
     const own = groupingDialog();
     if (own) return own;

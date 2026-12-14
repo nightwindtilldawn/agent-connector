@@ -650,7 +650,32 @@ export interface WorkstreamsSnapshot {
  * `import` brings over a browser's own grouping (src/browser-grouping.ts). `source` is the text exactly as that
  * browser stored it. It is previewed and confirmed as a `bind` is, and the source in the browser is never changed.
  */
+export interface GroupEvidence {
+  task: string;
+  revision: number;
+  role: "holder" | "reviewer";
+  claim: string;
+  proposal?: string;
+  accepted?: number;
+}
+export interface GroupRow {
+  session: string;
+  target: string | null;
+  alternatives: string[];
+  reason: "direct" | "related" | "cluster" | "ambiguous" | "insufficient";
+  evidence: GroupEvidence[];
+  children: string[];
+}
+export interface GroupDraft {
+  id: string;
+  project: string;
+  protected: number;
+  overflow: number;
+  groups: { ref: string; name: string; tasks: string[] }[];
+  rows: GroupRow[];
+}
 export type WorkstreamRequest =
+  | { action: "suggest"; project: string; visible: string[]; preview: true }
   | { action: "create"; project: string | null; name: string }
   | { action: "rename"; workstream: string; name: string }
   | { action: "reorder"; project: string | null; order: string[] }
@@ -793,6 +818,7 @@ export type WorkstreamAction = WorkstreamRequest & { expectedRevision: number };
 
 /** What an applied action answers. An action that asks for what already holds changes nothing and notifies no one. */
 export interface WorkstreamsChange {
+  draft?: GroupDraft;
   changed: boolean;
   /** The workstream a create made. */
   workstream?: string;

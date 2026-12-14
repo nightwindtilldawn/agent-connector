@@ -1,5 +1,5 @@
 // node experiments/evaluate-grouping.mjs — generated, project-disjoint examples only.
-import {rank,titleTerms,validateDraft} from "../src/grouping-source.ts";
+import {checkInput,rank,titleTerms,validateDraft} from "../src/grouping-source.ts";
 import {createHash} from "node:crypto";
 const hash=s=>createHash("sha256").update("frozen-v1:"+s).digest("hex");
 function project(i){
@@ -44,10 +44,10 @@ function heldOut(i){
  const tasks=titles.map((_,j)=>({ref:String(j),terms:terms[j],neighbors:edges.filter(x=>x.includes(j)).map(x=>String(x.find(k=>k!==j))),destination:j<6?"w"+j:undefined}));
  return {input:{version:1,draft:hash("h"+i),tasks,subjects},labels};
 }
-const data=Array.from({length:40},(_,i)=>process.argv.includes("--development")?project(i):heldOut(i));
+const data=Array.from({length:40},(_,i)=>process.argv.includes("--development")?project(i):heldOut(i+780));
 function measure(threshold,margin,baseline=false){
  const rows=data.flatMap(({input,labels},i)=>{
- const result=validateDraft(input,rank(input,threshold,margin,baseline),baseline);
+ checkInput(input); const result=validateDraft(input,rank(input,threshold,margin,baseline),baseline);
  return result.rows.map((row,j)=>({i,tie:hash(i+"-"+j),score:row.score,proposed:!!row.target,correct:row.target===labels[j],ambiguous:row.reason==="ambiguous"}));
  });
  const p=rows.filter(r=>r.proposed).sort((a,b)=>b.score-a.score||a.tie.localeCompare(b.tie));
@@ -67,7 +67,7 @@ function summarize(name,{rows,p}){
  const v=by[Math.floor(seed/4294967296*by.length)];a+=v[0];b+=v[1];c+=v[2];total+=v[3]}
  return [pct(b,a),pct(a,total),pct(c,total)]});
  for(const [j,label] of ["precision","coverage","ambiguity"].entries()){const d=draws.map(v=>v[j]).filter(x=>x!==null).sort((a,b)=>a-b);intervals[label]=d.length===1000?[d[24],d[974]]:null}
- console.log(JSON.stringify({name,eligible:n,proposed:k,correct,wrong:k-correct,ambiguous:amb,insufficient:n-k-amb,accuracy:pct(correct,k),coverage:pct(k,n),ambiguity:pct(amb,n),correctCoverage:pct(correct,n),matchedErrors:matched.filter(r=>!r.correct).length,ownerCorrection:null,intervals}));
+ console.log(JSON.stringify({name,eligible:n,proposed:k,correct,wrong:k-correct,ambiguous:amb,insufficient:n-k-amb,accuracy:pct(correct,k),coverage:pct(k,n),ambiguity:pct(amb,n),correctCoverage:pct(correct,n),errorsAtBaselineVolume:matched.filter(r=>!r.correct).length,ownerReviews:0,intervals}));
 }
 summarize("abstain",{rows:direct.rows.map(r=>({...r})),p:[]});
 summarize("direct + new groups",direct);

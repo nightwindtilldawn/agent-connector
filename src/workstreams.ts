@@ -97,6 +97,7 @@
 // organization revision and tells no one.
 //
 // Not in this increment: the pages.
+import { draftFor } from "./grouping-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   TASK_SCHEMA,
@@ -456,6 +457,7 @@ const SYSTEM = { kind: "system", component: "workstreams" } as const;
 
 /** The fields each action takes, besides `action` and `expectedRevision`. Any other field is refused. */
 const ACTIONS: Record<string, readonly string[]> = {
+  suggest: ["project", "visible"],
   create: ["project", "name"],
   rename: ["workstream", "name"],
   reorder: ["project", "order"],
@@ -469,7 +471,7 @@ const ACTIONS: Record<string, readonly string[]> = {
   import: ["source", "decisions"],
 };
 /** The actions that take `preview: true`: checked as the write would be, and nothing written. */
-const PREVIEWED = ["bind", "unbind", "rebind", "import"];
+const PREVIEWED = ["suggest", "bind", "unbind", "rebind", "import"];
 /** The actions written only as the confirmation of a preview: the write names the fingerprint the preview answered. */
 const CONFIRMED = ["bind", "rebind", "import"];
 const FINGERPRINT = /^[0-9a-f]{64}$/;
@@ -554,6 +556,10 @@ function taskSubject(value: unknown): TaskKey & { expectedTaskRevision: number }
   };
 }
 
+function visibleKeys(value: unknown) {
+  if (!Array.isArray(value) || value.length > 5000) throw invalid("Expected a bounded session selection.");
+  return [...new Set(value.map(sessionKey))].sort();
+}
 const sessionKey = (value: unknown) => ident(value, "sessions", WORKSTREAM_LIMITS.session);
 
 type Target = SessionTarget | { kind: "automatic" };
@@ -792,6 +798,19 @@ export class Workstreams {
     if (confirms ? typeof given !== "string" || !FINGERPRINT.test(given) : given !== undefined) throw invalid(FINGERPRINT_FIELD);
     if (!Number.isSafeInteger(expectedRevision) || (expectedRevision as number) < 0)
       throw invalid("expectedRevision is required: the revision of the snapshot you were looking at.");
+    if (action === "suggest") {
+      const project = scope(fields.project);
+      if (!preview || !project || !this.real(project)) throw invalid("Select a verifiable project for the preview.");
+      this.db.exec("BEGIN");
+      try {
+        const snapshot = this.view();
+        if (snapshot.revision !== expectedRevision) throw new WorkstreamError("stale", "Refresh the project before suggesting.");
+        const draft = draftFor(this.db, this.deps, snapshot, project, visibleKeys(fields.visible));
+        return { changed: false, preview: true, draft, snapshot };
+      } finally {
+        this.db.exec("ROLLBACK");
+      }
+    }
     const asked = action === "import" ? importRequest(fields) : null;
     const change = asked ? this.importing(asked) : this.plan(action, fields);
     const at = this.clock();

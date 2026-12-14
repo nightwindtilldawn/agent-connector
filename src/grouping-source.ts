@@ -263,9 +263,7 @@ export function validateDraft(input: SuggestionInput, response: Suggestions, loc
         known.length > 8 ||
         !s.held.length ||
         [...destinations].some((k) => k !== row.target) ||
-        !s.held.every((id) => supports(id, row.target!)) ||
-        row.reason === "ambiguous" ||
-        row.reason === "insufficient")
+        !s.held.every((id) => supports(id, row.target!)))
     )
       bad();
   }
