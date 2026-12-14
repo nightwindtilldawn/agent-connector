@@ -880,7 +880,7 @@ test("the organization decides nothing: only the composition root and the owner'
   const sources = sourceFiles(SRC).map((file) => [relative(SRC, file).replaceAll("\\", "/"), readFileSync(file, "utf8")] as const);
   const naming = (pattern: RegExp) => sources.filter(([, text]) => pattern.test(text)).map(([name]) => name);
   assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstreams\.ts"/).sort(), ["main.ts", "server.ts"]);
-  const tables = /\bworkstream_(revision|task_placements|session_choices|bindings|sightings|session_matches|imports|import_groups|import_entries)\b/;
+  const tables = /\bworkstream_(revision|task_placements|session_choices|bindings|sightings|session_matches|imports|import_groups|import_entries|batches)\b/;
   assert.deepEqual(naming(tables).sort(), ["migrations.ts", "workstreams.ts"]);
   // What it imports: types, the audit log, and one table of limits. No module that authorizes, bills, messages or claims.
   const own = sources.find(([name]) => name === "workstreams.ts")![1];
@@ -889,6 +889,8 @@ test("the organization decides nothing: only the composition root and the owner'
     "./api-types.ts",
     "./browser-grouping.ts",
     "./db.ts",
+    "./grouping-evidence.ts",
+    "./grouping-source.ts",
     "./messaging/audit.ts",
     "./messaging/integration.ts",
     "./messaging/projects.ts",
@@ -896,6 +898,12 @@ test("the organization decides nothing: only the composition root and the owner'
     "./working-state.ts",
     "./workstream-checkouts.ts",
   ]);
+  // The projection reads the ledger. Only the owner organization service consumes it.
+  assert.deepEqual(naming(/from "\.\.?\/(?:[\w-]+\/)*grouping-evidence\.ts"/), ["workstreams.ts"]);
+  const projection = sources.find(([name]) => name === "grouping-evidence.ts")![1];
+  assert.deepEqual([...projection.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort(), ["./api-types.ts", "./db.ts", "./grouping-source.ts", "node:crypto"]);
+  assert.deepEqual(naming(/from "\.\.?\/(?:[\w-]+\/)*grouping-source\.ts"/).sort(), ["grouping-evidence.ts", "workstreams.ts"]);
+  assert.doesNotMatch(sources.find(([name]) => name === "grouping-source.ts")![1], /^import |\bimport\(|\brequire\(|\bfetch\(/m);
   // The checkout verifier (W2) is for display too: the composition root builds it, the organization takes its types,
   // and all it imports is the engine's own placement of folders.
   assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstream-checkouts\.ts"/).sort(), ["main.ts", "workstreams.ts"]);

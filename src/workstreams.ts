@@ -1430,7 +1430,7 @@ export class Workstreams {
         }
         for (const p of pins) {
           const row = facts.selected.find((s) => s.session === p.session);
-          if (!row?.evidence.some((e) => e.role === "holder")) throw invalid("This session is not eligible to pin.");
+          if (!row?.evidence.some((e) => e.kind === "claim")) throw invalid("This session is not eligible to pin.");
           const target = mapped.get(p.target) ?? p.target;
           if (this.active(target).project !== project) throw invalid("Choose an active workstream of this project.");
           effects.placements.push({ session: p.session, children: row.children, before: "Automatic", after: this.active(target).name });

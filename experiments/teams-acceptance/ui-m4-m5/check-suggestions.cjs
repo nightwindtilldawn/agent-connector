@@ -12,6 +12,29 @@ module.exports = async ({ owner, STREAMS, W, D, find, browser, says, check, nati
   }
   await group({ action: "place-tasks", tasks: keys, workstream: w });
   const before = await owner(STREAMS);
+  // Second paired window, with an independent simulated device archive.
+  const second = await browser("archived");
+  const archive = (page,hidden) => page.c((value)=>{
+    const key="agent-connector.sidebar.v1";
+    const prefs=JSON.parse(localStorage.getItem(key));
+    const id="codex:019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d76";
+    if(value) prefs.sessions[id]={hidden:true};
+    else delete prefs.sessions[id];
+    localStorage.setItem(key,JSON.stringify(prefs));
+  },hidden);
+  await archive(second,true);
+  await second.load();
+  await second.wait(()=>!!document.querySelector(".archivedGroup .count"),"archive fixture applied");
+  await second.project("docs-site");
+  await second.click(".inspection button","Suggest grouping");
+  await second.click("dialog[open] button","Find suggestions");
+  await second.wait(says,"archived session withheld","No eligible historical sessions");
+  await second.click("dialog[open] .orgForm>label input[type=checkbox]");
+  await second.click("dialog[open] button","Find suggestions");
+  await second.wait(says,"explicit inclusion retains device archive","Synthetic author · Archived");
+  await second.choose("dialog[open] .suggestRow select",w);
+  await second.click("dialog[open] button","Review selected changes");
+  await second.wait(says,"another window has a preview","Apply selected changes");
   const b = await browser("suggestions");
   await b.project("docs-site");
   await b.click(".inspection button", "Suggest grouping");
@@ -32,8 +55,15 @@ module.exports = async ({ owner, STREAMS, W, D, find, browser, says, check, nati
   await b.click("dialog[open] button", "Review selected changes");
   await b.wait(says, "exact selection", "Apply selected changes");
   check(before.revision === (await owner(STREAMS)).revision, "engine preview rolled back");
+  await archive(b,true);
+  await b.click("dialog[open] button","Apply selected changes");
+  await b.wait(says,"another tab archived the selection","Archive settings changed");
+  check(before.revision===(await owner(STREAMS)).revision,"device archive change prevents confirmation");
+  await archive(b,false);
   await b.click("dialog[open] button", "Apply selected changes");
   await b.wait(says, "owner changes recorded", "Recorded · batch");
+  await second.wait(says,"other window sees stale confirmation","Refresh suggestions");
+  check(await second.c(()=>[...document.querySelectorAll("dialog[open] button")].find(x=>x.innerText==="Apply selected changes")?.disabled),"stale changes disabled");
   const committed = await owner(STREAMS);
   check(committed.revision === before.revision + 1 && committed.sessions.some((c) => c.target.workstream === w), "one atomic grouping");
   await b.wait(says, "review measures explicit choice", "1 proposal reviewed · 0 redirected");

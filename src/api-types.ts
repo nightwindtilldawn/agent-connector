@@ -655,7 +655,7 @@ export interface GroupEvidence {
   proposalRevision?: number;
   task: string;
   revision: number;
-  role: "holder" | "reviewer";
+  kind: "claim" | "review";
   claim: string;
   proposal?: string;
   accepted?: number;

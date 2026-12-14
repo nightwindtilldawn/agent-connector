@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { type GroupDraft, type GroupEvidence, TASK_SCHEMA, type WorkstreamsSnapshot } from "./api-types.ts";
 import type { Db } from "./db.ts";
-import type { WorkstreamDeps } from "./workstreams.ts";
+interface EvidenceContext {
+  projects: { contactProject(folder: string): { id: string } | null };
+  sessions(key: string): string;
+}
 import { localSource, MAX_ROWS, titleTerms, validateDraft, type SuggestionInput } from "./grouping-source.ts";
 
 function dependencyIds(raw: string) {
@@ -16,7 +19,7 @@ interface Fact {
   project: string;
   task: string;
   revision: number;
-  role: "holder" | "reviewer";
+  kind: "claim" | "review";
   claim: string;
   proposal: string | null;
   accepted: number | null;
@@ -35,7 +38,7 @@ const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).dige
 
 // Read structured fields only. A claim's activation event anchors it to a revision; a review names the proposal revision.
 // Reject missing history and moves even if the task has since come back to this project.
-export function groupFacts(db: Db, deps: WorkstreamDeps, view: WorkstreamsSnapshot, project: string, visible: string[]) {
+export function groupFacts(db: Db, deps: EvidenceContext, view: WorkstreamsSnapshot, project: string, visible: string[]) {
   const tasks = db
     .prepare(`SELECT id,revision,created_at created,json_extract(body,'$.title') title,json_extract(body,'$.dependencies') dependencies,
  (SELECT count(*) FROM work_task_history h WHERE h.task=t.id AND h.schema=t.schema AND h.revision BETWEEN 1 AND t.revision
@@ -59,12 +62,12 @@ export function groupFacts(db: Db, deps: WorkstreamDeps, view: WorkstreamsSnapsh
   const locked = new Set([...view.sessions, ...view.matches].map((s) => s.session));
   const facts = db
     .prepare(`WITH relevant AS (SELECT session FROM work_claims WHERE project=? UNION SELECT session FROM work_reviews WHERE project=?)
- SELECT c.session,c.project,c.task,e.revision,'holder' role,c.id AS claim,p.id AS proposal,p.accepted_revision accepted,c.state,c.acquired_at AS at,NULL review,p.revision proposalRevision
+ SELECT c.session,c.project,c.task,e.revision,'claim' kind,c.id AS claim,p.id AS proposal,p.accepted_revision accepted,c.state,c.acquired_at AS at,NULL review,p.revision proposalRevision
  FROM relevant JOIN work_claims c USING(session)
  LEFT JOIN work_events e ON e.task=c.task AND e.claim=c.id AND e.action='claim' AND e.outcome='active'
  LEFT JOIN work_proposals p ON p.claim=c.id AND p.task=c.task AND p.state='confirmed'
  UNION ALL
- SELECT r.session,r.project,r.task,r.revision,'reviewer',r.claim,p.id,p.accepted_revision,r.state,r.taken_at,r.id,p.revision
+ SELECT r.session,r.project,r.task,r.revision,'review',r.claim,p.id,p.accepted_revision,r.state,r.taken_at,r.id,p.revision
  FROM relevant JOIN work_reviews r USING(session) LEFT JOIN work_proposals p ON p.id=r.proposal AND p.claim=r.claim AND p.task=r.task AND p.revision=r.revision
  ORDER BY 1,10,3,6`)
     .all(project, project) as unknown as Fact[];
@@ -122,7 +125,7 @@ export function groupFacts(db: Db, deps: WorkstreamDeps, view: WorkstreamsSnapsh
       skip();
       continue;
     }
-    const used = links.filter((f) => f.role === "holder" || f.state === "approved" || f.state === "changes-requested");
+    const used = links.filter((f) => f.kind === "claim" || f.state === "approved" || f.state === "changes-requested");
     if (
       !used.length ||
       used.length > 8 ||
@@ -136,7 +139,7 @@ export function groupFacts(db: Db, deps: WorkstreamDeps, view: WorkstreamsSnapsh
           f.revision > t.revision ||
           t.created > f.at ||
           (s.started !== null && s.started > f.at) ||
-          (f.role === "reviewer" && !f.proposal)
+          (f.kind === "review" && !f.proposal)
         );
       })
     ) {
@@ -149,7 +152,7 @@ export function groupFacts(db: Db, deps: WorkstreamDeps, view: WorkstreamsSnapsh
       evidence: used.map((f) => ({
         task: f.task,
         claim: f.claim,
-        role: f.role,
+        kind: f.kind,
         revision: f.revision,
         ...(f.review ? { review: f.review } : {}),
         ...(f.proposal ? { proposal: f.proposal, proposalRevision: f.proposalRevision! } : {}),
@@ -190,13 +193,13 @@ export function groupFacts(db: Db, deps: WorkstreamDeps, view: WorkstreamsSnapsh
       destination: placed.has(t.id) ? "w" + destinations.indexOf(placed.get(t.id)!) : undefined,
     })),
     subjects: selected.map((s, i) => {
-      const ids = (role: string) => [...new Set(s.evidence.filter((e) => e.role === role).map((e) => byId.get(e.task)!.ref))];
-      return { ref: "s" + i, held: ids("holder"), reviewed: ids("reviewer") };
+      const ids = (kind: string) => [...new Set(s.evidence.filter((e) => e.kind === kind).map((e) => byId.get(e.task)!.ref))];
+      return { ref: "s" + i, held: ids("claim"), reviewed: ids("review") };
     }),
   };
   return { input, draft, valid, selected, protectedCount, destinations, overflow: eligible.length - selected.length };
 }
-export function draftFor(db: Db, deps: WorkstreamDeps, view: WorkstreamsSnapshot, project: string, visible: string[]): GroupDraft {
+export function draftFor(db: Db, deps: EvidenceContext, view: WorkstreamsSnapshot, project: string, visible: string[]): GroupDraft {
   const { input, draft, valid, selected, protectedCount, destinations, overflow } = groupFacts(db, deps, view, project, visible);
   const response = localSource.suggest(input);
   if (response instanceof Promise) throw Error("Only the local source is enabled");

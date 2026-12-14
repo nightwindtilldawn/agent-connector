@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { GroupDecision, GroupEffects, GroupReceipt, GroupDraft, WorkstreamsSnapshot } from "../../src/api-types.ts";
+import { archiveChoicesCurrent } from "./Sidebar.tsx";
 import type { Organization } from "./organization.ts";
 import type { workspace } from "./workspace.ts";
 
@@ -112,6 +113,9 @@ export function GroupingPreview({
     lost(false);
     setReviewed([]);
   }
+  function verifyArchive() {
+    if (!archiveChoicesCurrent(view.sessions)) throw Error("Archive settings changed or could not be verified. Reload this window before grouping.");
+  }
   async function preview() {
     if (!draft || stale || busy) return;
     const plan: GroupDecision = reverse
@@ -119,6 +123,7 @@ export function GroupingPreview({
       : { action: "organize", draft: draft.id, project, visible, creates, pins };
     fail("");
     try {
+      verifyArchive();
       const result = await org.change({ ...plan, preview: true }, revision);
       if (result.preview !== true || !result.effects || !result.fingerprint || result.changed || result.snapshot.revision !== revision)
         throw Error("Preview changed. Refresh suggestions.");
@@ -129,6 +134,12 @@ export function GroupingPreview({
   }
   async function commit() {
     if (!review || busy || review.visibility !== visibility || (!uncertain && stale)) return;
+    try {
+      verifyArchive();
+    } catch (e) {
+      fail(String(e));
+      return;
+    }
     fail("");
     try {
       const r = await org.change({ ...review.plan, fingerprint: review.fingerprint }, review.revision);
@@ -233,6 +244,7 @@ export function GroupingPreview({
     clear();
     setDraft(undefined);
     try {
+      verifyArchive();
       const { draft } = await org.change({ action: "suggest", project, visible, preview: true }, snapshot.revision);
       if (request !== sequence.current) return;
       record(visibility);
@@ -384,7 +396,7 @@ export function GroupingPreview({
                           <summary>Evidence · {r.evidence.length}</summary>
                           {r.evidence.map((f) => (
                             <div key={f.review ?? f.claim}>
-                              {f.task} · {f.role} · revision {f.revision} · claim {f.claim}
+                              {f.task} · {f.kind === "claim" ? "Held" : "Reviewed"} · revision {f.revision} · claim {f.claim}
                               {f.proposal && " · proposal " + f.proposal + " at revision " + f.proposalRevision}
                               {f.review && " · review " + f.review}
                               {f.accepted && " · accepted at revision " + f.accepted}
@@ -395,7 +407,7 @@ export function GroupingPreview({
                           ))}
                           {r.alternatives.length > 1 && <div>Alternatives · {r.alternatives.map(name).join(", ")}</div>}
                         </details>
-                        {r.evidence.some((f) => f.role === "holder") && (
+                        {r.evidence.some((f) => f.kind === "claim") && (
                           <select
                             aria-label={"Placement for " + title}
                             value={choices[r.session] ?? ""}
