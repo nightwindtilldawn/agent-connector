@@ -6,7 +6,7 @@ The orchestration process models the stdio relay. A worker hosts a disposable SQ
 
 Both callers discover the same version. The first exact join takes effect. The concurrent join receives the same acknowledgement shape but its private precondition is stale. The rehearsal checks the independent receipt namespaces, immediate exact replay, changed payload, malformed submission, ambiguous and absent matches, no placement signal in the response and no transaction held during the wait.
 
-The negative case simulates a 1,250 ms engine stall after a committed proposal. The separate timer returns one padded transient response and ignores the late result. Its local latch blocks forwarding the next request. This explicitly fails a production deadline gate. The process does not persist the latch or demonstrate a bound on timer scheduling delay. No timing sample from this rehearsal may substitute for paired A5 evidence.
+The negative case simulates a 1,250 ms engine stall after a committed proposal. The separate timer returns one padded transient response and ignores the late result. A latch in a generated temporary folder blocks forwarding and a new relay reading that same folder refuses to start. Missing evidence fails closed. Processing time includes the dispatch queue and the round trip. This explicitly fails a production deadline gate. This test does not demonstrate crash-safe production coordination or a bound on timer scheduling delay. The worker stall tests late completion only. No timing sample from this rehearsal may substitute for paired A5 evidence.
 
 ## Outstanding boundary
 

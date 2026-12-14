@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import {Worker} from "node:worker_threads";
 import {once} from "node:events";
 import {release} from "./wire.mjs";
+import {mkdtempSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+const record=join(mkdtempSync(join(tmpdir(),"ac-timing-")),"synthetic");
 const engine=new Worker(new URL("./engine.mjs",import.meta.url));
 const pending=new Map();
 let next=0;
@@ -14,7 +18,9 @@ try{
  const send=message=>new Promise(resolve=>{
   const n=++next;pending.set(n,resolve);engine.postMessage({...message,n});
  });
- const relay=release(send);
+ assert(release(send,record).disabled());
+ writeFileSync(record,"fixture-ready",{flag:"wx"});
+ const relay=release(send,record);
  const status=()=>send({verb:"status",who:0});
  const base=await status();
  assert.deepEqual(base.advertised,["discover_initiative","propose_initiative","join_initiative"]);
@@ -51,6 +57,7 @@ try{
  const previous=next;
  await call("propose",1,{discovery:miss.discovery},"RETRY___","new",1250);
  assert(relay.disabled());
+ assert(release(send,record).disabled());
  await call("propose",1,{discovery:miss.discovery},"RETRY___","new");
  assert.equal(next,previous+1);
  assert.equal(relay.late(),1);
