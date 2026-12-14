@@ -414,7 +414,21 @@ app
           page.win.setContentSize(width, 800);
           for (const theme of ["light", "dark"]) {
             nativeTheme.themeSource = theme;
-            await pause(800);
+            // Hidden windows can defer the first paint until capture. Wait for
+            // the actual theme and selection paint before taking evidence.
+            await page.capture("legacy-first-paint");
+            await page.wait((dark) => {
+              const selected = document.querySelector(".settings-nav-indicator");
+              const surface = getComputedStyle(document.documentElement).getPropertyValue("--color-bg-selected").trim();
+              const probe = document.createElement("span");
+              probe.style.backgroundColor = surface;
+              document.body.appendChild(probe);
+              const expected = getComputedStyle(probe).backgroundColor;
+              probe.remove();
+              return matchMedia("(prefers-color-scheme: dark)").matches === dark &&
+                getComputedStyle(selected).backgroundColor === expected;
+            }, "selection follows the active theme", theme === "dark");
+            await pause(300);
             await page.capture("legacy-" + width + "-" + theme);
             check(await page.c(() => {
               const a = document.querySelector(".settings-legacy");
