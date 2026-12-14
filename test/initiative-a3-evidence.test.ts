@@ -161,7 +161,20 @@ test("A3 treats 24 cells as one family and preserves A5 critical value", () => {
   const pairs = Array.from({ length: 1000 }, (_, i) => [1000, i < 500 ? 1000 : 1002] as const);
   const a3 = pairedStatistics(pairs, 24),
     a5 = statistics(pairs);
-  assert.ok(Math.abs(a3.upper - 1 - 2.871878019983 / Math.sqrt(999)) < 1e-12);
+  // This fixture has mean 1 and standard error 1/sqrt(999). Independently
+  // integrate the unnormalized Student density by Simpson's rule. The
+  // normalizer cancels and mass beyond 16 is negligible at this precision.
+  const critical = (a3.upper - 1) * Math.sqrt(999);
+  function integrate(from: number) {
+    const n = 16384;
+    const step = (16 - from) / n;
+    const density = (t: number) => Math.exp(-500 * Math.log1p((t * t) / 999));
+    let sum = density(from) + density(16);
+    for (let i = 1; i < n; i++) sum += (i % 2 === 0 ? 2 : 4) * density(from + i * step);
+    return (step * sum) / 3;
+  }
+  const tail = integrate(critical) / (2 * integrate(0));
+  assert.ok(Math.abs(tail - 0.05 / 24) < 1e-12);
   assert.ok(Math.abs(a5.upper - 1 - 2.643522759642 / Math.sqrt(999)) < 1e-12);
   assert.ok(a3.upper > a5.upper);
   assert.equal(
@@ -204,6 +217,9 @@ test("reject missing, duplicate, malformed or wrong-version evidence", async () 
   }
   await assert.rejects(a3Evidence(stream(first)), /Missing/);
   await assert.rejects(a3Evidence(stream(first, first)), /schedule/);
+  for (const wrong of [{ index: 3 }, { index: 2, operation: "submission" }, { index: 2, difference: "revision" }, { index: 2, matrix: "propose" }]) {
+    await assert.rejects(a3Evidence(stream(first, JSON.stringify({ ...row, ...all[1], ...wrong }))), /schedule/);
+  }
   await assert.rejects(a3Evidence(stream(first.replace(schema, "initiative-a3/2"))), /schedule/);
   await assert.rejects(a3Evidence(stream(first.replace("{", '{"matrix":"join",'))), /JSON.stringify/);
 });
@@ -219,6 +235,7 @@ test("a complete manufactured stream is never a qualification verdict", async ()
   }
   const result = await a3Evidence(records());
   assert.equal(result.cases.length, 24);
+  assert.equal(new Set(result.cases.map((c) => JSON.stringify([c.matrix, c.difference, c.operation]))).size, 24);
   assert.equal(result.withinBounds, true);
   assert.equal(result.maxProcessingMs, 4);
   assert.equal(result.qualification, "inconclusive");

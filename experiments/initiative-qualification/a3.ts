@@ -145,23 +145,35 @@ export async function a3Evidence(lines: AsyncIterable<string>) {
     }
   }
   const cases = [];
+  const completed = new Set<string>();
+  let cell: string | undefined;
   let pairs: Pair[] = [];
   for (const assignment of a3Schedule()) {
     const row = await next();
     fields(row, [...Object.keys(assignment), "control", "hidden"]);
     for (const [key, value] of Object.entries(assignment)) check(row[key] === value, "Unexpected A3 schedule at line " + line);
+    const key = JSON.stringify([row.matrix, row.difference, row.operation]);
+    check(row.index === pairs.length + 1 && row.index <= 1000, "Noncontiguous A3 trial index");
+    if (row.index === 1) {
+      check(!completed.has(key) && completed.size < 24, "Duplicate or extra A3 cell");
+      cell = key;
+    }
+    check(key === cell, "Mixed A3 trial cells");
     pairs.push(a3Pair(assignment, row.control, row.hidden));
     if (assignment.index === 1000) {
       const { matrix, difference, operation } = assignment;
       cases.push({ matrix, difference, operation, ...pairedStatistics(pairs, 24) });
+      completed.add(key);
       pairs = [];
+      cell = undefined;
     }
   }
+  check(cell === undefined && pairs.length === 0 && completed.size === 24 && cases.length === 24, "Incomplete A3 cell family");
   let maxProcessingMs = 0;
   for (const verb of workloads)
     for (let index = 1; index <= 2500; index++) maxProcessingMs = Math.max(maxProcessingMs, workloadSample(verb, index, await next()));
   check((await iterator.next()).done, "Extra A3 evidence");
-  const withinBounds = cases.length === 24 && cases.every((row) => row.withinBounds);
+  const withinBounds = cases.every((row) => row.withinBounds);
   return { schema, cases, maxProcessingMs, withinBounds, qualification: withinBounds ? "inconclusive" : "failed" };
 }
 
