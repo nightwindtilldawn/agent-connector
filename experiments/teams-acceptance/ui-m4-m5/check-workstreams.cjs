@@ -435,7 +435,7 @@ app
     check(await c(() => document.querySelector("dialog[open] input[name=name]")?.value === ""), "the shortcut starts blank");
     await choose("dialog[open] select[name=project]", docs);
     await enterName(" REHEARSAL   ONE ");
-    check(await c(() => !!document.querySelector("#joinLabel-name-error")), "duplicate name recognized");
+    check(await c(() => !!document.querySelector("#join-name-error")), "duplicate name recognized");
     await enterName("Checkout audit");
     check(await c(disabledJoin), "a new name alone cannot replace an explicit choice");
     await click("dialog[open] input[type=checkbox]");
