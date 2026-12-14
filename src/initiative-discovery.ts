@@ -4,7 +4,8 @@
 import { randomBytes } from "node:crypto";
 import type { Grant, Grants } from "./messaging/grants.ts";
 import { type AgentSessionPrincipal, meetsTrust, sessionKey } from "./messaging/principal.ts";
-import { WORKSTREAM_LIMITS } from "./workstreams.ts";
+import { WORKSTREAM_NAME_LIMIT } from "./api-types.ts";
+import { toolAllowed, type Integrations } from "./messaging/integration.ts";
 
 export interface Recipient {
   session: string;
@@ -14,6 +15,8 @@ export interface Recipient {
 }
 
 interface Scope extends Recipient {
+  mode: "off" | "suggest" | "auto-join" | "autonomous";
+  schema: "initiative/1";
   policy: number;
   // Changes only for changes to what this recipient is authorized to see.
   publication: number;
@@ -21,7 +24,6 @@ interface Scope extends Recipient {
 }
 
 export interface DiscoveryAdmission extends Scope {
-  mode: "off" | "suggest" | "auto-join" | "autonomous";
   participation: "off" | "ask" | "allow";
   current: AgentSessionPrincipal;
   // Engine evidence from fresh identity, anchor, listing, access, capability,
@@ -54,7 +56,7 @@ interface Discovery {
 }
 
 export function initiativeKey(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > WORKSTREAM_LIMITS.name || !value.isWellFormed() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return null;
+  if (typeof value !== "string" || value.length > WORKSTREAM_NAME_LIMIT || !value.isWellFormed() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return null;
   const key = value.normalize("NFKC").trim().replace(/\s+/gu, " ").toUpperCase().toLowerCase().normalize("NFC");
   return key || null;
 }
@@ -62,7 +64,8 @@ export function initiativeKey(value: unknown): string | null {
 const opaque = () => randomBytes(32).toString("base64url");
 const sameRecipient = (a: Recipient, b: Recipient) =>
   a.session === b.session && a.integration === b.integration && a.provider === b.provider && a.incarnation === b.incarnation;
-const sameScope = (a: Scope, b: Scope) => sameRecipient(a, b) && a.policy === b.policy && a.publication === b.publication && a.standing === b.standing;
+const sameScope = (a: Scope, b: Scope) =>
+  sameRecipient(a, b) && a.mode === b.mode && a.policy === b.policy && a.publication === b.publication && a.standing === b.standing;
 const positive = (v: number) => Number.isSafeInteger(v) && v > 0;
 const tokens = (key: string) => new Set(key.match(/[\p{L}\p{N}]+/gu));
 
@@ -86,14 +89,24 @@ function match(scope: Scope, key: string, rows: readonly Publication[]) {
     else if ([...tokens(normalized)].some((word) => wanted.has(word))) matches.push({ stream: row.stream, name: row.approved, reason: "similar" });
   }
   // Never break a tie by a private id, creation order or owner-defined order.
-  return matches.sort((a, b) => (a.reason !== b.reason ? (a.reason === "exact" ? -1 : 1) : a.name === b.name ? 0 : a.name < b.name ? -1 : 1)).slice(0, 5);
+  // Identical displayed names cannot identify a unique owner choice. Withhold
+  // every tied candidate, including ties across the five-candidate boundary.
+  const counts = new Map<string, number>();
+  for (const m of matches) counts.set(m.name, (counts.get(m.name) ?? 0) + 1);
+  const visible = matches.filter((m) => counts.get(m.name) === 1);
+  return {
+    ambiguous: visible.length !== matches.length,
+    items: visible.sort((a, b) => (a.reason !== b.reason ? (a.reason === "exact" ? -1 : 1) : a.name === b.name ? 0 : a.name < b.name ? -1 : 1)).slice(0, 5),
+  };
 }
 
 type Code = "REFUSED_" | "RETRY___" | "UNAVAIL_" | "MATCHED_" | "AMBIG___" | "NO_MATCH";
 function response(code: Code, discovery = opaque(), matches = new Map<string, Match>()) {
   const candidates = Array.from(matches, ([candidate, { name, reason }]) => ({ candidate, name, reason }));
   const json = JSON.stringify({ code, discovery, candidates });
-  return json + " ".repeat(8192 - Buffer.byteLength(json));
+  const bytes = Buffer.byteLength(json);
+  if (bytes > 8192) return response("RETRY___");
+  return json + " ".repeat(8192 - bytes);
 }
 
 export class InitiativeDiscovery {
@@ -101,9 +114,14 @@ export class InitiativeDiscovery {
   // produces a different partition even when the session key is unchanged.
   private readonly live = new WeakMap<Grant, Map<string, Discovery>>();
   private readonly grants: Pick<Grants, "active">;
+  private readonly registry: Pick<Integrations, "get">;
+  discard(grant: Grant) {
+    this.live.delete(grant);
+  }
   private readonly clock: () => number;
-  constructor(grants: Pick<Grants, "active">, clock: () => number = () => performance.now()) {
+  constructor(grants: Pick<Grants, "active">, registry: Pick<Integrations, "get">, clock: () => number = () => performance.now()) {
     this.grants = grants;
+    this.registry = registry;
     this.clock = clock;
   }
 
@@ -112,8 +130,14 @@ export class InitiativeDiscovery {
       this.live.delete(grant);
       return null;
     }
+    const registered = this.registry.get(grant.integration);
     if (
+      !registered ||
+      registered.id !== grant.integration ||
+      !toolAllowed(registered, "discover_initiative") ||
       !admission?.current ||
+      admission.schema !== "initiative/1" ||
+      registered.billing?.provider !== admission.provider ||
       admission.eligible !== true ||
       !["suggest", "auto-join", "autonomous"].includes(admission.mode) ||
       !["ask", "allow"].includes(admission.participation) ||
@@ -131,23 +155,29 @@ export class InitiativeDiscovery {
     )
       return null;
     const { session, integration, provider, incarnation, policy, publication, standing } = admission;
-    return { session, integration, provider, incarnation, policy, publication, standing };
+    return { session, integration, provider, incarnation, policy, publication, standing, mode: admission.mode, schema: admission.schema };
   }
 
-  discover(grant: Grant, admission: DiscoveryAdmission | null, args: unknown, catalog: (recipient: Recipient) => readonly Publication[] | null): string {
+  async discover(
+    grant: Grant,
+    admit: () => DiscoveryAdmission | null | Promise<DiscoveryAdmission | null>,
+    args: unknown,
+    catalog: (recipient: Recipient) => readonly Publication[] | null,
+  ): Promise<string> {
     try {
       if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label"))
         return response("REFUSED_");
       const label = (args as { label: unknown }).label;
       const key = initiativeKey(label);
-      const scope = this.scope(grant, admission);
+      const scope = this.scope(grant, await admit());
       if (!scope || !key || typeof label !== "string") return response("REFUSED_");
       const rows = catalog({ ...scope });
-      if (!rows) return response("UNAVAIL_");
-      const matches = new Map(match(scope, key, rows).map((m) => [opaque(), m]));
-      const fresh = this.scope(grant, admission);
+      const result = rows ? match(scope, key, rows) : null;
+      const fresh = this.scope(grant, await admit());
       if (!fresh || !sameScope(scope, fresh)) return response("REFUSED_");
-      const automatic = matches.size === 1 && [...matches.values()][0].reason === "exact";
+      if (!result) return response("UNAVAIL_");
+      const matches = new Map(result.items.map((m) => [opaque(), m]));
+      const automatic = !result.ambiguous && matches.size === 1 && [...matches.values()][0].reason === "exact";
       const now = this.clock();
       const partition = this.live.get(grant) ?? new Map<string, Discovery>();
       let size = 1 + matches.size;
@@ -163,7 +193,7 @@ export class InitiativeDiscovery {
       const discovery = opaque();
       partition.set(discovery, { scope, label: label.trim(), key, matches, automatic, expires: now + 300000 });
       this.live.set(grant, partition);
-      return response(automatic ? "MATCHED_" : matches.size ? "AMBIG___" : "NO_MATCH", discovery, matches);
+      return response(automatic ? "MATCHED_" : matches.size || result.ambiguous ? "AMBIG___" : "NO_MATCH", discovery, matches);
     } catch {
       return response("RETRY___");
     }

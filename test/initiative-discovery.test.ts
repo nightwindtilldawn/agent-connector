@@ -21,10 +21,12 @@ function fixture() {
   };
   const grant = issue("one");
   let now = 0;
-  const core = new InitiativeDiscovery(grants, () => now);
+  const registry = { get: (id: string) => ({ id, billing: { provider: "synthetic" }, tools: ["discover_initiative"] }) };
+  const core = new InitiativeDiscovery(grants, registry, () => now);
   const recipient = { session: "future:self", integration: "transport", provider: "synthetic", incarnation: "verified:1" };
   const admission: DiscoveryAdmission = {
     ...recipient,
+    schema: "initiative/1",
     current: { ...principal },
     eligible: true,
     mode: "suggest",
@@ -34,8 +36,13 @@ function fixture() {
     publication: 5,
   };
   const publish = (name: string, id = "private-id"): Publication => ({ recipient, approved: name, activeName: name, stream: id, policy: 3, publication: 5 });
-  const run = (rows: Publication[], args: unknown = { label: "Desk" }, a: DiscoveryAdmission | null = admission, g = grant) => {
-    const raw = core.discover(g, a, args, () => rows);
+  const run = async (rows: Publication[], args: unknown = { label: "Desk" }, a: DiscoveryAdmission | null = admission, g = grant) => {
+    const raw = await core.discover(
+      g,
+      () => a,
+      args,
+      () => rows,
+    );
     assert.equal(Buffer.byteLength(raw), 8192);
     const result = JSON.parse(raw);
     assert.equal(raw, JSON.stringify(result) + " ".repeat(8192 - Buffer.byteLength(JSON.stringify(result))));
@@ -50,6 +57,7 @@ function fixture() {
   };
   return {
     core,
+    registry,
     run,
     grant,
     grants,
@@ -61,24 +69,24 @@ function fixture() {
     },
   };
 }
-test("initiative matches retain spelling and treat any other plausible match as ambiguous", () => {
+test("initiative matches retain spelling and treat any other plausible match as ambiguous", async () => {
   const { run, publish } = fixture();
   assert.equal(initiativeKey("Straße"), initiativeKey("STRASSE"));
   assert.equal(initiativeKey("  Ｄesk \u00a0  Test "), "desk test");
   assert.equal(initiativeKey("É"), initiativeKey("E\u0301"));
   const exact = publish("Ｄesk");
-  assert.equal(run([exact]).code, "MATCHED_");
-  assert.equal(run([publish("Desk two")]).code, "AMBIG___");
-  const many = run([...Array.from({ length: 9 }, (_, i) => publish("Desk " + (9 - i), String(i))), exact]);
+  assert.equal((await run([exact])).code, "MATCHED_");
+  assert.equal((await run([publish("Desk two")])).code, "AMBIG___");
+  const many = await run([...Array.from({ length: 9 }, (_, i) => publish("Desk " + (9 - i), String(i))), exact]);
   assert.equal(many.code, "AMBIG___");
   assert.deepEqual(
     many.candidates.map((m: { name: string }) => m.name),
     ["Ｄesk", "Desk 1", "Desk 2", "Desk 3", "Desk 4"],
   );
-  assert.equal(run([exact, publish("Desk", "second")]).code, "AMBIG___");
-  assert.equal(run([publish("other")]).code, "NO_MATCH");
+  assert.equal((await run([exact, publish("Desk", "second")])).code, "AMBIG___");
+  assert.equal((await run([publish("other")])).code, "NO_MATCH");
 });
-test("audience, active spelling, incarnation and publication filter before matching or truncation", () => {
+test("audience, active spelling, incarnation and publication filter before matching or truncation", async () => {
   const { run, publish } = fixture();
   const row = publish("Desk private");
   const hidden = [
@@ -88,16 +96,21 @@ test("audience, active spelling, incarnation and publication filter before match
     { ...row, publication: 4 },
     ...["provider", "incarnation", "session", "integration"].map((k) => ({ ...row, recipient: { ...row.recipient, [k]: "other" } })),
   ];
-  assert.equal(run(hidden).code, "NO_MATCH");
-  const shown = run([...hidden, publish("Desk")]);
+  assert.equal((await run(hidden)).code, "NO_MATCH");
+  const shown = await run([...hidden, publish("Desk")]);
   assert.equal(shown.code, "MATCHED_");
   assert.equal(shown.candidates.length, 1);
   assert(!JSON.stringify(shown).includes("private"));
 });
-test("missing or weak admission and unsupported input cannot reach the scoped catalog", () => {
+test("missing or weak admission and unsupported input cannot reach the scoped catalog", async () => {
   const { core, admission: a, grant } = fixture();
-  const denied = (args: unknown, ac: DiscoveryAdmission | null = a) => {
-    const r = core.discover(grant, ac, args, () => assert.fail("read before admission"));
+  const denied = async (args: unknown, ac: DiscoveryAdmission | null = a) => {
+    const r = await core.discover(
+      grant,
+      () => ac,
+      args,
+      () => assert.fail("read before admission"),
+    );
     assert.equal(JSON.parse(r).code, "REFUSED_");
     assert.equal(Buffer.byteLength(r), 8192);
   };
@@ -109,7 +122,7 @@ test("missing or weak admission and unsupported input cannot reach the scoped ca
     { label: "a", session: "x" },
     ...["\u202e", "a\n", "x\u0000", "\ud800", " ", "a".repeat(81), 1].map((label) => ({ label })),
   ])
-    denied(arg);
+    await denied(arg);
   for (const ac of [
     null,
     { ...a, mode: "off" as const },
@@ -121,15 +134,15 @@ test("missing or weak admission and unsupported input cannot reach the scoped ca
     { ...a, integration: "other" },
     { ...a, provider: "" },
   ])
-    denied({ label: "Desk" }, ac);
+    await denied({ label: "Desk" }, ac);
   grant.principal.trust = "routing";
-  denied({ label: "Desk" });
+  await denied({ label: "Desk" });
 });
-test("a handle belongs to one discovery, audience, grant and five-minute interval", () => {
-  const { run, publish, core, admission: a, grant, issue, tick, grants } = fixture();
+test("a handle belongs to one discovery, audience, grant and five-minute interval", async () => {
+  const { run, publish, core, admission: a, grant, issue, tick, grants, registry } = fixture();
   const row = publish("Desk");
-  const one = run([row]),
-    two = run([row]);
+  const one = await run([row]),
+    two = await run([row]);
   const candidate = one.candidates[0].candidate;
   const resolve = (g = grant, b = a) => core.resolve(g, b, one.discovery, candidate);
   assert(resolve()?.uniqueExact);
@@ -138,50 +151,106 @@ test("a handle belongs to one discovery, audience, grant and five-minute interva
   assert.equal(resolve(issue("two")), null);
   for (const updated of [{ policy: 4 }, { publication: 6 }, { standing: "later" }, { incarnation: "elsewhere" }, { provider: "other" }])
     assert.equal(resolve(grant, { ...a, ...updated }), null);
-  assert.equal(new InitiativeDiscovery(grants).resolve(grant, a, one.discovery, candidate), null);
+  assert.equal(new InitiativeDiscovery(grants, registry).resolve(grant, a, one.discovery, candidate), null);
   tick(299999);
   assert(resolve());
   tick(1);
   assert.equal(resolve(), null);
 });
-test("eviction counts candidate handles and never crosses a grant partition", () => {
+test("eviction counts candidate handles and never crosses a grant partition", async () => {
   const { run, publish, core, admission: a, grant, issue, grants } = fixture();
   const second = issue("two");
   const rows = Array.from({ length: 5 }, (_, i) => publish("Desk " + i, String(i)));
-  const old = run(rows);
-  const parallel = run(rows, undefined, a, second);
-  for (let i = 0; i < 9; i++) run(rows);
+  const old = await run(rows);
+  const parallel = await run(rows, undefined, a, second);
+  for (let i = 0; i < 9; i++) await run(rows);
   assert(core.resolve(grant, a, old.discovery));
-  run([]);
+  await run([]);
   assert.equal(core.resolve(grant, a, old.discovery), null);
   assert(core.resolve(second, a, parallel.discovery));
   grants.revoke(second.token);
   assert.equal(core.resolve(second, a, parallel.discovery), null);
-  assert.equal(run(rows, undefined, a, second).code, "REFUSED_");
+  assert.equal((await run(rows, undefined, a, second)).code, "REFUSED_");
 });
-test("unavailable and interrupted catalogs stay generic and a revoked grant never releases matches", () => {
+test("unavailable and interrupted catalogs stay generic and a revoked grant never releases matches", async () => {
   const { core, grant, admission: a, grants, publish } = fixture();
-  const read = (fn: () => Publication[] | null) => {
-    const raw = core.discover(grant, a, { label: "Desk" }, fn);
+  const read = async (fn: () => Publication[] | null) => {
+    const raw = await core.discover(grant, () => a, { label: "Desk" }, fn);
     assert.equal(Buffer.byteLength(raw), 8192);
     assert(!raw.includes("private-id"));
     return JSON.parse(raw).code;
   };
+  assert.equal(await read(() => null), "UNAVAIL_");
   assert.equal(
-    read(() => null),
-    "UNAVAIL_",
-  );
-  assert.equal(
-    read(() => {
+    await read(() => {
       throw Error("private-id");
     }),
     "RETRY___",
   );
   assert.equal(
-    read(() => {
+    await read(() => {
       grants.revoke(grant.token);
       return [publish("Desk")];
     }),
     "REFUSED_",
   );
+});
+test("admission is independently derived again after matching and fails closed on change", async () => {
+  const { grant, admission: a, core, publish, registry } = fixture();
+  const row = publish("Desk");
+  for (const after of [
+    null,
+    { ...a, mode: "off" as const },
+    { ...a, mode: "auto-join" as const },
+    { ...a, current: { ...a.current, sessionId: "changed" } },
+    { ...a, current: { ...a.current, trust: "routing" as const } },
+    { ...a, policy: 9 },
+    { ...a, publication: 6 },
+    { ...a, standing: "changed" },
+  ]) {
+    let calls = 0;
+    const r = await core.discover(
+      grant,
+      async () => (++calls === 1 ? a : after),
+      { label: "Desk" },
+      () => [row],
+    );
+    assert.equal(calls, 2);
+    assert.equal(JSON.parse(r).code, "REFUSED_");
+    assert(!r.includes("Desk"));
+  }
+  for (const other of [{ ...a, provider: "fake" }, { ...a, schema: "initiative/2" } as unknown as DiscoveryAdmission]) {
+    assert.equal(
+      JSON.parse(
+        await core.discover(
+          grant,
+          () => other,
+          { label: "Desk" },
+          () => assert.fail(),
+        ),
+      ).code,
+      "REFUSED_",
+    );
+  }
+  registry.get = (id) => ({ id, billing: { provider: "synthetic" }, tools: [] });
+  assert.equal(
+    JSON.parse(
+      await core.discover(
+        grant,
+        () => a,
+        { label: "Desk" },
+        () => assert.fail(),
+      ),
+    ).code,
+    "REFUSED_",
+  );
+});
+test("indistinguishable duplicate labels have no order-dependent selectable reference", async () => {
+  const { run, publish } = fixture();
+  const ties = Array.from({ length: 7 }, (_, i) => publish("Desk", String(i)));
+  for (const rows of [ties, [...ties].reverse()]) {
+    const r = await run(rows);
+    assert.equal(r.code, "AMBIG___");
+    assert.deepEqual(r.candidates, []);
+  }
 });

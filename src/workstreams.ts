@@ -104,6 +104,7 @@ import {
   TASK_SCHEMA,
   TASK_SCHEMAS_READ,
   WORKSTREAMS_SCHEMA,
+  WORKSTREAM_NAME_LIMIT,
   type CheckoutSuggestion,
   type SessionChoiceView,
   type SessionMatchView,
@@ -153,7 +154,7 @@ export const WORKSTREAM_LIMITS = {
   /** Checkouts bound to one workstream, suspended bindings included. Retired ones don't count. */
   bindings: 100,
   /** Characters in a workstream's name, and in a milestone's. */
-  name: 80,
+  name: WORKSTREAM_NAME_LIMIT,
   milestone: 80,
   /** Tasks, or sessions, in one move. */
   batch: 200,
