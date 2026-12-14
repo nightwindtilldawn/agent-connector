@@ -900,7 +900,14 @@ test("the organization decides nothing: only the composition root and the owner'
     "./workstream-checkouts.ts",
   ]);
   const names = sources.find(([name]) => name === "initiative-names.ts")![1];
-  assert.deepEqual([...names.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort(), ["./api-types.ts", "./db.ts"]);
+  assert.deepEqual([...names.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort(), ["./db.ts", "./workstream-name.ts"]);
+  // The name key is shared with the inspector. It can only read the frozen API limit.
+  const key = sources.find(([name]) => name === "workstream-name.ts")![1];
+  assert.deepEqual(
+    [...key.matchAll(/from "([^"]+)"/g)].map((m) => m[1]),
+    ["./api-types.ts"],
+  );
+  assert.doesNotMatch(key, /\bimport\(|\brequire\(|\bfetch\(/);
   // The projection reads the ledger. Only the owner organization service consumes it.
   assert.deepEqual(naming(/from "\.\.?\/(?:[\w-]+\/)*grouping-evidence\.ts"/), ["workstreams.ts"]);
   const projection = sources.find(([name]) => name === "grouping-evidence.ts")![1];

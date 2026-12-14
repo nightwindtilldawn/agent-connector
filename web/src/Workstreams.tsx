@@ -3,6 +3,7 @@
 // Every change goes through Organization (organization.ts), at the revision shown. They only change navigation.
 import { type ReactNode, useRef, useState } from "react";
 import type { WorkstreamBindingView, WorkstreamsSnapshot, WorkstreamView } from "../../src/api-types.ts";
+import { initiativeKey } from "../../src/workstream-name.ts";
 import { GROUPING_LIMITS } from "../../src/browser-grouping.ts";
 import { projectName } from "./api.ts";
 import { counted } from "./ImportGrouping.tsx";
@@ -41,19 +42,38 @@ export function useDraft(from: string) {
 
 const projectOf = (view: View, id: string) => view.projects.find((p) => p.id === id)?.name ?? (id ? projectName(id) : "No project");
 
+export const CREATE_JOIN = "Create & Join Workstream";
+
 export function NewWorkstream({
   view,
   project,
   locked,
   create,
+  join,
 }: {
   view: View;
   project: string;
   locked: boolean;
   create: (project: string, name: string) => void;
+  join?: string;
 }) {
   const [at, setAt] = useState(project);
+  const [replace, setReplace] = useState(false);
   const [name, setName] = useState("");
+  const prior = join ? view.choiceOf(join) : undefined;
+  const key = join && initiativeKey(name.trim());
+  const duplicate = key && view.streams.find((s) => s.project === at && s.id !== defaultStream(s.project) && initiativeKey(s.name) === key);
+  const problem =
+    !join || !name.trim()
+      ? ""
+      : !key
+        ? "Use a plain name without formatting controls."
+        : duplicate
+          ? duplicate.archived
+            ? "That name is archived. Review archived workstreams before creating another."
+            : "That workstream already exists. Select it under Display under instead."
+          : "";
+  const ready = !locked && !!name.trim() && !problem && (!prior || replace);
   // Work with no project is always offered, and the project chosen never leaves the list by itself.
   const projects = [...new Set([...view.projects.map((p) => p.id), at, ""])];
   return (
@@ -61,27 +81,69 @@ export function NewWorkstream({
       className="orgForm"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!locked && name.trim()) create(at, name.trim());
+        if (ready) create(at, name.trim());
       }}
     >
-      <p>It groups tasks and sessions of one project, and can stay empty. It only changes navigation.</p>
+      {join ? (
+        <>
+          <p>
+            <SessionName view={view} id={join} />
+          </p>
+          <p>Current placement: {explained(view, view.placementOf(join))}</p>
+        </>
+      ) : (
+        <p>It groups tasks and sessions of one project, and can stay empty. It only changes navigation.</p>
+      )}
       <label>
         Project
-        <select name="project" value={at} onChange={(e) => setAt(e.target.value)}>
+        <select
+          name="project"
+          value={at}
+          onChange={(e) => {
+            setAt(e.target.value);
+            setReplace(false);
+          }}
+        >
           {projects.map((id) => (
             <option key={id} value={id} title={id}>
-              {projectOf(view, id)}
+              {join && id ? id : projectOf(view, id)}
             </option>
           ))}
         </select>
       </label>
       <label>
         Name
-        <input name="name" required maxLength={GROUPING_LIMITS.label} value={name} onChange={(e) => setName(e.target.value)} />
+        <input
+          name="name"
+          required
+          maxLength={GROUPING_LIMITS.label}
+          value={name}
+          aria-invalid={!!problem || undefined}
+          aria-describedby={problem ? "join-name-error" : undefined}
+          onChange={(e) => setName(e.target.value)}
+        />
       </label>
+      {problem && (
+        <small role="alert" id="join-name-error">
+          {problem}
+        </small>
+      )}
+      {join && (
+        <>
+          <p>
+            This pins the session to the new workstream until you change its placement or choose Automatic. Child sessions follow it. Permissions and tasks stay
+            unchanged.
+          </p>
+          {prior && (
+            <label>
+              <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> Replace my current placement
+            </label>
+          )}
+        </>
+      )}
       <div className="actions">
-        <button type="submit" className="wb-btn primary" aria-disabled={locked || undefined}>
-          Create workstream
+        <button type="submit" className="wb-btn primary" aria-disabled={(join ? !ready : locked) || undefined} disabled={join ? !ready : undefined}>
+          {join ? CREATE_JOIN : "Create workstream"}
         </button>
       </div>
     </form>

@@ -11,6 +11,7 @@ import type { Checkout } from "../src/workstream-checkouts.ts";
 import { sessionStanding, WorkstreamError, Workstreams } from "../src/workstreams.ts";
 import { ApiWriteError } from "../web/src/api.ts";
 import { arrange, nothingToShow, Organization, placeTarget, placeValue, reordered } from "../web/src/organization.ts";
+import { initiativeKey } from "../src/workstream-name.ts";
 import { defaultStream, workspace } from "../web/src/workspace.ts";
 
 const P = "C:\\synthetic\\alpha";
@@ -59,12 +60,132 @@ function setup() {
       .prepare("INSERT INTO sessions(key, agent, session_id, cwd, started_at, updated_at, parent, classified) VALUES (?, 'claude', ?, ?, 2000, 2000, ?, 1)")
       .run(key, key.slice(7), cwd, parent);
   const act = (action: string, fields: Record<string, unknown>) => streams.apply({ action, expectedRevision: streams.snapshot().revision, ...fields });
-  return { streams, standing, route, browser, session, act, done: () => db.close() };
+  return { db, streams, standing, route, browser, session, act, done: () => db.close() };
 }
 const unreachable = () => {
   throw new TypeError("Failed to fetch");
 };
 const named = (snapshot: WorkstreamsSnapshot) => snapshot.workstreams.map((w) => [w.name, w.state]);
+
+test("the shared name key preserves schema 32 Unicode validation and its UTF-16 limit", () => {
+  const oldKey = (name: string) =>
+    name.length > 80 || !name.isWellFormed() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)
+      ? null
+      : name.normalize("NFKC").trim().replace(/\s+/gu, " ").toUpperCase().toLowerCase().normalize("NFC") || null;
+  for (const name of [
+    "",
+    "\u0000",
+    "a\u0085",
+    "\u2028",
+    "\u2029",
+    "\u200f",
+    "\ud800",
+    "\udfff",
+    "\ud800a\udfff",
+    "  straße   A ",
+    "𝒜".repeat(40),
+    "𝒜".repeat(40) + "a",
+    "a".repeat(80),
+    "a".repeat(81),
+  ])
+    assert.equal(initiativeKey(name), oldKey(name));
+});
+
+test("Create & Join honors Automatic, records one owner audit and checks the no-project scope", async () => {
+  const s = setup();
+  try {
+    const b = await s.browser(),
+      session = "claude:auto";
+    s.session(session, P);
+    for (const kind of ["unassigned", "automatic"] as const) await b.org.change({ action: "place-sessions", sessions: [session], target: { kind } });
+    assert.equal(b.now().sessions.length, 0);
+    const make = { action: "create-and-join", session, project: null, name: "Loose ends", replaceChoice: false } as const;
+    const first = await b.org.change(make, b.now().revision);
+    assert.equal(first.snapshot.workstreams[0].project, "");
+    const audit = () => s.db.prepare("SELECT actor,subject FROM audit_log WHERE action='workstream-create-and-join'").all();
+    assert.deepEqual(
+      audit().map((r) => [r.actor, r.subject]),
+      [['{"kind":"user"}', first.workstream]],
+    );
+    await assert.rejects(b.org.change({ ...make, name: "Loose   ENDS", replaceChoice: true }), /already uses/);
+    assert.equal(audit().length, 1);
+    assert.deepEqual(b.now(), first.snapshot);
+  } finally {
+    s.done();
+  }
+});
+
+test("Create & Join commits one owner change, refuses stale, duplicate and unconfirmed replacements", async () => {
+  const s = setup();
+  try {
+    const owner = await s.browser();
+    const session = "claude:one";
+    s.session(session, P);
+    const make = { action: "create-and-join", project: P, session, name: "Release checks", replaceChoice: false } as const;
+    const start = owner.now().revision;
+    const first = await owner.org.change(make, start);
+    const id = first.workstream!;
+    assert.equal(first.snapshot.revision, start + 1);
+    assert.equal(first.snapshot.workstreams[0].id, id);
+    assert.deepEqual(
+      first.snapshot.sessions.map((r) => [r.session, r.target]),
+      [[session, { kind: "workstream", workstream: id }]],
+    );
+    await assert.rejects(owner.org.change(make, start));
+    await assert.rejects(owner.org.change({ ...make, name: "Another" }));
+    const confirmed = { ...make, replaceChoice: true };
+    for (const name of [" RELEASE   checks ", "Ｒelease checks", "Bad\u202ename", "  "]) {
+      await assert.rejects(owner.org.change({ ...confirmed, name }));
+    }
+    assert.deepEqual(owner.now(), first.snapshot);
+    const newer = await s.browser();
+    await newer.org.change({ action: "place-sessions", sessions: [session], target: { kind: "unassigned" } });
+    await assert.rejects(owner.org.change({ ...confirmed, name: "Another" }, first.snapshot.revision));
+    assert.deepEqual(owner.now().sessions[0].target, { kind: "unassigned" });
+    const replacement = await owner.org.change({ ...confirmed, name: "Another" }, owner.now().revision);
+    assert.deepEqual(replacement.snapshot.sessions[0].target, { kind: "workstream", workstream: replacement.workstream });
+    await owner.org.change({ action: "rename", workstream: id, name: "Checks renamed" });
+    await owner.org.change({ action: "archive", workstream: id });
+    for (const name of ["release checks", "Checks Renamed"]) await assert.rejects(owner.org.change({ ...confirmed, name }), /already uses|previously used/);
+    assert.equal(owner.now().workstreams.length, 2);
+    assert.deepEqual(owner.now().sessions, replacement.snapshot.sessions);
+  } finally {
+    s.done();
+  }
+});
+
+test("Create & Join rolls back after creation if placement fails and never duplicates a lost success", async () => {
+  const s = setup();
+  try {
+    const b = await s.browser();
+    const session = "claude:parent";
+    s.session(session, P);
+    s.session("claude:child", P, session);
+    const request = { action: "create-and-join", project: P, name: "Shipping", session, replaceChoice: false } as const;
+    const before = b.now();
+    for (const bad of ["claude:child", "claude:missing"]) {
+      await assert.rejects(b.org.change({ ...request, session: bad }));
+      assert.deepEqual(s.streams.snapshot(), before);
+    }
+    await assert.rejects(b.org.change({ ...request, project: P + "-missing" }));
+    await assert.rejects(b.org.change({ ...request, replaceChoice: true }));
+    assert.deepEqual(s.streams.snapshot(), before);
+    b.net.write = (action) => {
+      s.route(action);
+      return unreachable();
+    };
+    await assert.rejects(b.org.change(request, before.revision), /may or may not/);
+    const committed = s.streams.snapshot();
+    assert.equal(committed.workstreams.length, 1);
+    assert.deepEqual(committed.sessions[0].target, { kind: "workstream", workstream: committed.workstreams[0].id });
+    delete b.net.write;
+    await assert.rejects(b.org.change(request, before.revision));
+    assert.deepEqual(b.now(), committed);
+    assert.equal(committed.revision, before.revision + 1);
+  } finally {
+    s.done();
+  }
+});
 
 test("an empty workstream is made, named, ordered, archived and restored on one id, with or without a project", async () => {
   const s = setup();

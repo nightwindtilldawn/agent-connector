@@ -182,7 +182,13 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
       name: "list_tasks",
       description:
         "Lists the planning board's tasks in your own project: status, dependencies, acceptance criteria, and whether a task is claimed. Says whether agents may claim tasks here, and shows the designations the owner gave this session in this project, each with its id and whether its actions are usable now. A designation belongs to this session only and grants no other access. A task offered to this session shows the offer's id; a task reserved for another session says so. Your own completion proposal shows the verdicts reviewers gave on it; if the owner designated this session to review, a task it could review shows the proposal's id, evidence and report. Changes no task or claim; the owner sees, to the minute, when a designated session last listed its tasks.",
-      guidance: "To find work the owner planned for this project, call list_tasks; claim a ready task with claim_task before working on it.",
+      // Fixed advice for capable integrations. Never fetch or inject owner text or organization state.
+      guidance:
+        "To find work the owner planned for this project, call list_tasks; claim a ready task with claim_task before working on it. " +
+        "In a normal owner-facing reply from a top-level session, suggest a Workstream for this session only if a distinct, ongoing initiative would benefit. " +
+        "Prefer an existing fit. Suggest at most once per initiative across the context you already have. Skip if already suggested, declined, grouped or uncertain. " +
+        "Keep related tasks, fixes, reviews and follow-ups together. A new session alone is no reason to suggest again. " +
+        "Use one plain sentence with a short non-sensitive name. Never look up private groupings, call tools, send messages or start a turn for this. Only the owner decides and saves placement.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       requiredTrust: "routing",
       async run(call) {
