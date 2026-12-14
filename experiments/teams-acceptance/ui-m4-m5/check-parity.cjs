@@ -402,7 +402,66 @@ app
     await project("storefront");
     await project("docs-site");
     await wait((t) => document.querySelector(".inspection .board-guidelines textarea")?.value === t, "unsaved text outlasts a look at another project", "First words.");
-    await click('.topbar [aria-label="Planning board"]');
+    let checkLeaving = true;
+    const legacy = async (page) => {
+      check(await page.c(()=> !document.querySelector('.topbar [aria-label="Planning board"]')), "no top-level board shortcut");
+      await page.click('.topbar [aria-label="Settings"]');
+      await page.wait(()=>document.querySelectorAll('.settings-nav a[href="?view=board-legacy"]').length===1,"one secondary legacy link");
+      if (checkLeaving) {
+        checkLeaving = false;
+        page.win.webContents.setBackgroundThrottling(false);
+        for (const width of [680, 1420]) {
+          page.win.setContentSize(width, 800);
+          for (const theme of ["light", "dark"]) {
+            nativeTheme.themeSource = theme;
+            // Hidden windows can defer the first paint until capture. Wait for
+            // the actual theme and selection paint before taking evidence.
+            await page.capture("legacy-first-paint");
+            await page.wait((dark) => {
+              const selected = document.querySelector(".settings-nav-indicator");
+              const surface = getComputedStyle(document.documentElement).getPropertyValue("--color-bg-selected").trim();
+              const probe = document.createElement("span");
+              probe.style.backgroundColor = surface;
+              document.body.appendChild(probe);
+              const expected = getComputedStyle(probe).backgroundColor;
+              probe.remove();
+              return matchMedia("(prefers-color-scheme: dark)").matches === dark &&
+                getComputedStyle(selected).backgroundColor === expected;
+            }, "selection follows the active theme", theme === "dark");
+            await pause(300);
+            await page.capture("legacy-" + width + "-" + theme);
+            check(await page.c(() => {
+              const a = document.querySelector(".settings-legacy");
+              const r = a?.getBoundingClientRect();
+              return !!r && r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.top >= 0 &&
+                a.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+            }), "legacy link is visible and reachable at " + width + " in " + theme);
+          }
+        }
+        nativeTheme.themeSource = "light";
+        page.win.setContentSize(1420, 900);
+        await pause(500);
+        await page.click("#settings-tab-messaging");
+        await page.wait(() => !!document.querySelector("#ms-open-limits"), "messaging settings loaded");
+        check(await page.c(() => {
+          const tab = document.querySelector("#settings-tab-messaging");
+          tab.focus();
+          const key = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
+          tab.dispatchEvent(key);
+          return key.defaultPrevented && document.activeElement !== tab && !!document.activeElement.closest(".settings");
+        }), "Shift+Tab wraps from the active Settings category");
+        await page.click("#ms-open-limits");
+        await page.wait(() => !!document.querySelector(".ms-num"), "limits available on synthetic engine");
+        await page.choose(".ms-num", "");
+        await page.click(".settings-nav a","Legacy Planning Board");
+        await page.wait(() => !!document.querySelector(".ms-footer.held") && location.search.includes("view=workspace"), "unsaved changes prevent leaving Settings");
+        await page.click(".ms-actions button", "Discard");
+        await page.c(() => document.querySelector(".settings-nav a").focus());
+        for (const type of ["keyDown","keyUp"]) page.win.webContents.sendInputEvent({type,keyCode:"Enter"});
+        await page.wait(() => location.search === "?view=board-legacy", "Enter activates the legacy link after discard");
+      } else await page.click('.settings-nav a',"Legacy Planning Board");
+    };
+    await legacy(a);
     await wait((t) => [...document.querySelectorAll(".board .board-guidelines textarea")].some((e) => e.value === t), "and is in the planning board's editor", "First words.");
     await c(() => history.back());
     await wait(() => !!document.querySelector(".workspaceRoot .wb") && location.search.includes("view=workspace"), "Back returns to the Workbench");
@@ -650,9 +709,10 @@ app
     await wait(() => !!document.querySelector(".workspaceRoot .wb"), "a reload keeps the Workbench");
     await project("docs-site");
     await wait(() => document.querySelector(".inspection .board-project select")?.value === "ask", "with the setting as saved");
-    await click(".inspection button", "Manage on planning board");
-    await wait(() => !!document.querySelector(".board-columns") && document.querySelectorAll(".board .board-projects > label").length >= 3, "the planning board is still one click away, with its settings");
-    check(await c(() => location.search.includes("view=board")), "at its own link");
+    check(await c(()=> !document.querySelector(".inspection")?.innerText.includes("Manage on planning board")),"project controls have no routine board shortcut");
+    await legacy(a);
+    await wait(() => !!document.querySelector(".board-columns") && document.querySelectorAll(".board .board-projects > label").length >= 3, "Settings reaches the compatibility page with its project controls");
+    check(await c(() => location.search === "?view=board-legacy"), "at its own link");
     await c(() => history.back());
     await wait(() => !!document.querySelector(".workspaceRoot .wb"), "and Back returns");
 
@@ -665,7 +725,7 @@ app
     check((await older.c(picker, "Agent claims")) === "allow", "its own setting is");
     await older.capture("parity-older");
     const contextless = await browser("contextless", { board: "contextless" }, () => document.querySelector("main.workspaceRoot")?.innerText.includes("does not provide task context") === true);
-    await contextless.click("main.workspaceRoot button", "Planning board");
+    await legacy(contextless);
     await contextless.wait(() => !!document.querySelector(".board-columns"), "an engine without task context leaves the planning board");
     const settings = await browser("settings", { board: "settings" });
     await settings.project("legacy-importer");

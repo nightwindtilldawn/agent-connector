@@ -81,7 +81,6 @@ export function ProjectSettings({
   input,
   changes,
   guidelines,
-  onBoard,
   act,
 }: {
   id: string;
@@ -90,7 +89,6 @@ export function ProjectSettings({
   changes: EventTarget;
   /** The last list of guidelines read: it says whether the running engine keeps any. */
   guidelines: GuidelinesListState;
-  onBoard: () => void;
   act: Act;
 }) {
   const settings = board.projects.find((p) => p.project === id);
@@ -127,9 +125,6 @@ export function ProjectSettings({
           <small>{mode === "off" ? "Agents are Off here: set Ask or Allow to change the rest." : "Only you confirm a task done. A review advises you."}</small>
         )}
         <p>Workstream membership only changes navigation.</p>
-        <button type="button" className="wb-btn outline" onClick={onBoard}>
-          Manage on planning board
-        </button>
       </section>
       <section>
         <h3>Guidelines {g && "· v" + g.version}</h3>

@@ -117,7 +117,7 @@ test("a project's settings, guidelines and roles are the board's own controls, a
   const role = { id: "reviewer", label: "Reviewer", summary: "Reviews.", actions: ["review"], exclusive: false };
   const listed = { list: { schema: "guidelines/1", projects: [] }, problem: null };
   const render = (board: object, guidelines: object = listed, id = project) => {
-    const props = { id, board: { tasks: [], ...board }, input: [], changes: new EventTarget(), guidelines, onBoard() {}, act() {} };
+    const props = { id, board: { tasks: [], ...board }, input: [], changes: new EventTarget(), guidelines, act() {} };
     return renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
   };
   const picker = (html: string, label: string) => html.match(new RegExp(`<label class="board-project">${label}<select[^>]*>`))?.[0];
@@ -125,8 +125,8 @@ test("a project's settings, guidelines and roles are the board's own controls, a
 
   const now = render({ projects: [current], designations: [], roles: [role] });
   for (const label of ["Agent claims", ...LABELS]) assert.doesNotMatch(picker(now, label) ?? "disabled", /disabled/, label);
-  for (const text of ["takes effect at once", "Returning offers to you alone", "Give role", "Guidelines for agents in", "Manage on planning board"])
-    assert.ok(now.includes(text), text);
+  for (const text of ["takes effect at once", "Returning offers to you alone", "Give role", "Guidelines for agents in"]) assert.ok(now.includes(text), text);
+  assert.doesNotMatch(now, /Manage on planning board/i);
   assert.doesNotMatch(now, /data-mode-change/, "nothing is about to change");
 
   // Off: the setting itself can be changed, and the rest says why it can't.

@@ -32,7 +32,7 @@ change is written to the audit log as the owner's.
 
 ## Using it
 
-- **The board.** The workbench's **Planning board** button shows every task in a column:
+- **The board.** Use **Task workspace** for routine work. For this compatibility release, **Settings → Legacy Planning Board** opens the preserved page. It shows every task in a column:
 
   | Column | Holds |
   |---|---|

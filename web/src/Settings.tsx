@@ -141,6 +141,7 @@ function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefO
 }
 
 export function SettingsDialog({
+  onLegacyBoard,
   open,
   onClose,
   section,
@@ -155,6 +156,7 @@ export function SettingsDialog({
   open: boolean;
   onClose: () => void;
   section: SettingsSection;
+  onLegacyBoard: () => void;
   onOpenSession: (key: string) => void;
   onSection: (s: SettingsSection) => void;
   changes: EventTarget;
@@ -203,8 +205,10 @@ export function SettingsDialog({
       } else if (e.key === "Tab" && dialog.current) {
         // Keep Tab inside the dialog.
         const items = [
-          ...dialog.current.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex='0']"),
-        ].filter((el) => el.offsetParent !== null);
+          ...dialog.current.querySelectorAll<HTMLElement>(
+            "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex='0']",
+          ),
+        ].filter((el) => el.tabIndex >= 0 && el.offsetParent !== null);
         if (!items.length) return;
         const first = items[0];
         const last = items[items.length - 1];
@@ -266,6 +270,16 @@ export function SettingsDialog({
               </button>
             ))}
           </div>
+          <a
+            className="settings-legacy"
+            href="?view=board-legacy"
+            onClick={(event) => {
+              event.preventDefault();
+              if (mayLeave()) onLegacyBoard();
+            }}
+          >
+            Legacy Planning Board
+          </a>
         </nav>
         <div className="settings-main">
           <div className="settings-head">

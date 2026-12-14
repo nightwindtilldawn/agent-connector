@@ -60,7 +60,6 @@ type Props = {
   inspector: (assignment: React.ReactNode, onSource: () => void) => React.ReactNode;
   inbox: React.ReactNode;
   onLanding?: (empty: boolean) => void;
-  onBoard: () => void;
   onSessions: () => void;
   onSettings: () => void;
   disconnected: boolean;
@@ -174,16 +173,13 @@ export function Workbench(props: Props) {
         {props.inbox}
         <p role="status">
           {error || props.disconnected
-            ? "Workspace unavailable. Check the engine connection."
+            ? "Workspace unavailable. Check the engine connection or open Legacy Planning Board in Settings."
             : unsupported
-              ? "This engine does not provide task context. Restart Agent Connector, or use the planning board."
+              ? "This engine does not provide task context. Restart Agent Connector or open Legacy Planning Board in Settings."
               : "Loading workspace…"}
         </p>
         <button type="button" className="set-button" onClick={props.onSessions}>
           Sessions
-        </button>
-        <button type="button" className="set-button" onClick={props.onBoard}>
-          Planning board
         </button>
         {formState.form && unfinished(formState.form) && <p>Your unfinished task form is kept. You can go on with it once the board can be read.</p>}
         {/* Operations are read on their own: one can be waiting whatever became of the tasks. */}
@@ -308,7 +304,6 @@ export function Workspace({
   conversation,
   inspector,
   inbox,
-  onBoard,
   onSessions,
   onSettings,
   org,
@@ -1262,12 +1257,7 @@ export function Workspace({
       return (
         <div className="emptyPlan">
           <p>No tasks {board.tasks.length ? "here" : "yet"}. Add one, or import a file of them.</p>
-          <div className="taskActions">
-            {addTasks("outline")}
-            <button type="button" className="wb-btn outline" onClick={onBoard}>
-              Open planning board
-            </button>
-          </div>
+          <div className="taskActions">{addTasks("outline")}</div>
         </div>
       );
     const selected = list.filter(visible);
@@ -1933,16 +1923,7 @@ export function Workspace({
               {SUGGEST}
             </button>
           )}
-          <ProjectSettings
-            key={loc.project}
-            id={loc.project}
-            board={board}
-            input={input}
-            changes={changes}
-            guidelines={guidelines}
-            act={act}
-            onBoard={onBoard}
-          />
+          <ProjectSettings key={loc.project} id={loc.project} board={board} input={input} changes={changes} guidelines={guidelines} act={act} />
         </>
       );
     if (r && t) {

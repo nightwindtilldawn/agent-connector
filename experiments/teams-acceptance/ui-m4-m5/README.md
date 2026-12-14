@@ -84,7 +84,7 @@ Creating a file named `stop` beside the scripts ends the preview and stops the e
 
 ## Task workspace rehearsal
 
-The main page opens the task workspace if the board contains tasks, there is a workstream, or an operation is open. With none of them, it keeps the original session layout. The workspace button opens it explicitly even on an empty board. The top bar still opens the planning board. **All sessions** returns to the original session layout. The task inspector uses the board card for decisions. Local display groups are keyed by project, task id and creation time. A session placement only affects navigation on this device. Native children stay under the parent reported by the integration.
+The main page opens the task workspace if the board contains tasks, there is a workstream, or an operation is open. With none of them, it keeps the original session layout. The workspace button opens it explicitly even on an empty board. Saved `?view=board` URLs open the Workbench. For this compatibility release, Settings contains one **Legacy Planning Board** link to `?view=board-legacy`, even when the Workbench fails to load. **All sessions** returns to the original session layout. The task inspector uses the board card for decisions. Shared placements live in the engine ledger. Browser grouping data stays local until the owner confirms an import. Hiding a session stays local to the device. Native children stay under the parent reported by the integration.
 
 The workspace requests owner board context for the current completion and up to 200 recent reviews per task, supplemented by the current proposal. History can be incomplete. Earlier approvals never become approvals for a replacement proposal. A confirmed report keeps its original criteria and evidence while the task remains continuously Done. Reopening breaks that link. The plan prioritizes the latest counting verdict over a later advisory one. Review class and separation reflect the current policy and hierarchy. Activity uses recent board records. There is no inferred link between messages and tasks. Execution animation identifies a working holder or reviewer. It cannot identify the subject of that turn. Registry activity expires two minutes after observation, transcript activity two minutes after the last write to an open turn. Unavailable signals stay static.
 
@@ -249,7 +249,11 @@ Checks: **W** `check-workspace.cjs`, **I** `check-import.cjs`, **S** `check-work
 | Keyboard | Arrow keys and focus in the sidebar, Ctrl+K | W |
 | Keyboard | Focus back on the setting after a mode change is kept or made | P |
 
-Not verified by any of these:
+**Later parity evidence, December 14, 2026.** At efbdc5b the five desktop rehearsals passed 531 checks. Ten additional checks covered keyboard focus, provider fallbacks and the limits strip. A visual review verified the same narrow inspector controls and refusal in both themes and the wide owner controls. Disposable live sessions exercised role assignment, offers, claim approval and first contact. The desktop approval ended unused with zero execution steps. See the [release evidence](../../../docs/workstream-suggestions.md#local-results-on-december-14-2026). These results supersede the earlier gaps below for those cases only. They do not qualify a runner or constitute a screen reader audit.
+
+The first compatibility release routes saved board links to the Workbench and keeps one link in Settings. Repeat the parity check above to exercise reload, Back, unsaved changes, error recovery and keyboard navigation. Inspect the four legacy-*.png captures for the link and top bar at 680 and 1420 pixels in light and dark themes.
+
+The following limits describe only the earlier rehearsal:
 
 - The desktop app's own window, a screen reader, and the order of the Tab key through a project's controls. The checks move
   focus and press buttons by script, not with real keys.

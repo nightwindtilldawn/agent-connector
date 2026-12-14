@@ -247,7 +247,11 @@ test("the landing page follows board availability and explicit session and works
   const legacy = sessionUrl(chat.href, key, false);
   assert.equal(viewAt(legacy, false), null);
   assert.equal(legacy.searchParams.get("theme"), "dark");
-  for (const v of ["board", "stats", "messages"]) assert.equal(viewAt(new URL("?view=" + v, root), true), v);
+  for (const empty of [true, false, undefined]) {
+    assert.equal(viewAt(new URL("?view=board", root), empty), "workspace");
+    assert.equal(viewAt(new URL("?view=board-legacy", root), empty), "board-legacy");
+  }
+  for (const v of ["stats", "messages"]) assert.equal(viewAt(new URL("?view=" + v, root), true), v);
 });
 
 test("a review body requires a verdict and the same task, proposal, claim and revision for current display", () => {

@@ -16,6 +16,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Suggest grouping** in the Workbench project inspector offers local, evidence-based Workstream names,
   historical session placements and separately confirmed checkout bindings. Owners can review and undo selected
   changes. Migration 31 stores the organization receipts. See [local suggestions](docs/workstream-suggestions.md).
+- **Legacy Planning Board** remains in Settings for one compatibility release. Saved `?view=board`
+  links open the Workbench. Use `?view=board-legacy` for the preserved page and its shared controls.
 - **A project's settings can be changed in the Workbench** (W6 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
   The inspector of a project uses the planning board's own controls and routes. The planning board keeps everything it had.
   - Choosing **Off**, **Ask** or **Allow** first says which claims, proposals, requests, offers and roles would end. Nothing is
@@ -496,10 +498,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
-- **Workbench workstreams and Planning Board transition** (direction approved 13 December 2026, planned).
-  Keep workstreams and placements in the engine ledger, preserve verified history and bring task forms and
-  operation approvals into the Workbench. Retain a legacy link for one release after verified parity.
-  See the [architecture plan](docs/workbench-workstreams-and-board-transition.md).
 - **Shared Working State, increment 3** (design approved by the owner on 12 December 2026; nothing built). Owner-designated
   leaders and reviewers, stored as grants of specific working-state actions; task offers that reserve a task and
   approve nothing; structured progress and completion reports; peer review that advises the owner, required only

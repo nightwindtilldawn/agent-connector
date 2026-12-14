@@ -545,7 +545,9 @@ app
     a.win.setContentSize(1420, 900);
     await pause(400);
     await a.load("/?view=board");
-    await wait(() => !!document.querySelector(".board-columns") && !!document.querySelector(".board-operations"), "the old link opens the planning board with its operations");
+    await wait(()=> !!document.querySelector(".workspaceRoot .wb"),"saved board links open the Workbench");
+    await a.load("/?view=board-legacy");
+    await wait(() => !!document.querySelector(".board-columns") && !!document.querySelector(".board-operations"), "the compatibility URL opens the planning board with its operations");
     check(await c(() => [...document.querySelectorAll(".board button")].some((b) => b.innerText === "Import tasks…")), "and its import");
 
     // ---- other pages: nothing but an operation, a board that never answers, an engine without operations ----
@@ -561,7 +563,9 @@ app
     await failing.wait(pageSays, "an operation is shown without any board", "Synthetic run 11111111");
     await failing.click("main.workspaceRoot button", "Decline");
     await failing.wait(pageSays, "and can be decided", "Declined.");
-    check(await failing.c(() => [...document.querySelectorAll("main.workspaceRoot button")].some((b) => b.innerText === "Planning board")), "the planning board stays reachable");
+    await failing.click('.topbar [aria-label="Settings"]');
+    await failing.click('.settings-nav a', "Legacy Planning Board");
+    await failing.wait(()=>location.search==="?view=board-legacy" && !!document.querySelector(".board"),"secondary navigation works during a Workbench load failure");
 
     const silent = await browser("silent", { operations: "failing" });
     await silent.wait(() => document.querySelector(".operationsEntry")?.innerText.includes("Unavailable") === true, "operations that can't be read aren't taken for none");
