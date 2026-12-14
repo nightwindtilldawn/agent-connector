@@ -1631,6 +1631,73 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 30,
+    description: "Workbench workstreams, increment W3: receipts of the browser groupings the owner imported (src/workstreams.ts)",
+    up(db) {
+      // Display only, as the tables of 28 and 29 are. A receipt is written in the transaction of the import it records,
+      // and never changes: what each group and each entry came to. The placements themselves are rows of 28's tables.
+      //
+      // A group's row with a workstream is also the accepted mapping of that project and label to an immutable id. The
+      // newest one for a label is the one that holds, whatever the workstream is named since. Nothing of the browser's
+      // own text is kept but its digest: no source, no entry that couldn't be read, and only exact keys and labels.
+      db.exec(`
+        CREATE TABLE workstream_imports (
+          id TEXT PRIMARY KEY,               -- the digest the owner confirmed: one request, at one organization revision
+          format TEXT NOT NULL,
+          source TEXT NOT NULL,              -- a digest of what the source said, in one order
+          decisions TEXT NOT NULL,           -- a digest of the owner's decisions
+          expected_revision INTEGER NOT NULL CHECK (expected_revision >= 0),
+          revision INTEGER NOT NULL,         -- the organization revision it left: the same one when it moved nothing
+          at INTEGER NOT NULL,
+          CHECK (revision IN (expected_revision, expected_revision + 1))
+        ) WITHOUT ROWID;
+        CREATE TRIGGER workstream_imports_fixed BEFORE UPDATE ON workstream_imports
+          BEGIN SELECT RAISE(ABORT, 'An import receipt never changes.'); END;
+        CREATE TRIGGER workstream_imports_kept BEFORE DELETE ON workstream_imports
+          BEGIN SELECT RAISE(ABORT, 'An import receipt is kept.'); END;
+
+        CREATE TABLE workstream_import_groups (
+          seq INTEGER PRIMARY KEY,
+          receipt TEXT NOT NULL,
+          project TEXT NOT NULL, name TEXT NOT NULL CHECK (name <> ''),
+          outcome TEXT NOT NULL CHECK (outcome IN ('created', 'used', 'skipped')),
+          reason TEXT, workstream TEXT,
+          UNIQUE (receipt, project, name),
+          CHECK ((outcome = 'skipped') = (workstream IS NULL))
+        );
+        CREATE INDEX workstream_import_groups_mapping ON workstream_import_groups(project, name, seq);
+        CREATE TRIGGER workstream_import_groups_target BEFORE INSERT ON workstream_import_groups
+          WHEN NOT EXISTS (SELECT 1 FROM workstream_imports i WHERE i.id = NEW.receipt)
+            OR (NEW.workstream IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id = NEW.workstream AND w.project = NEW.project AND w.state = 'active'))
+          BEGIN SELECT RAISE(ABORT, 'An imported group maps to an active workstream of its own project.'); END;
+        CREATE TRIGGER workstream_import_groups_fixed BEFORE UPDATE ON workstream_import_groups
+          BEGIN SELECT RAISE(ABORT, 'An import receipt never changes.'); END;
+        CREATE TRIGGER workstream_import_groups_kept BEFORE DELETE ON workstream_import_groups
+          BEGIN SELECT RAISE(ABORT, 'An import receipt is kept.'); END;
+
+        -- A task by its placement key, the text of [project, id, createdAt], or a session by its key. 'placed' with no
+        -- workstream is a session set to Unassigned.
+        CREATE TABLE workstream_import_entries (
+          receipt TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('task', 'session')),
+          subject TEXT NOT NULL,
+          outcome TEXT NOT NULL CHECK (outcome IN ('placed', 'same', 'kept', 'skipped', 'unavailable')),
+          reason TEXT, workstream TEXT,
+          PRIMARY KEY (receipt, kind, subject),
+          CHECK (workstream IS NULL OR outcome IN ('placed', 'same'))
+        ) WITHOUT ROWID;
+        CREATE TRIGGER workstream_import_entries_receipt BEFORE INSERT ON workstream_import_entries
+          WHEN NOT EXISTS (SELECT 1 FROM workstream_imports i WHERE i.id = NEW.receipt)
+          BEGIN SELECT RAISE(ABORT, 'An imported entry belongs to a receipt.'); END;
+        CREATE TRIGGER workstream_import_entries_fixed BEFORE UPDATE ON workstream_import_entries
+          BEGIN SELECT RAISE(ABORT, 'An import receipt never changes.'); END;
+        CREATE TRIGGER workstream_import_entries_kept BEFORE DELETE ON workstream_import_entries
+          BEGIN SELECT RAISE(ABORT, 'An import receipt is kept.'); END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

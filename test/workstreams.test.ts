@@ -855,6 +855,13 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
     const malformed = await send("POST", ROUTE, app, { action: "delete", expectedRevision: 2 });
     assert.deepEqual([malformed.status, malformed.body.code, "snapshot" in malformed.body], [400, "invalid", false]);
     assert.equal((await send("PUT", ROUTE, app, {})).status, 405);
+    // A paired browser previews an import of its own grouping on the same route. One that can't be read answers 400.
+    const source = JSON.stringify({ tasks: {}, sessions: { "claude:gone": "" } });
+    const previewed = await send("POST", ROUTE, browser, { action: "import", source, preview: true, expectedRevision: 2 });
+    assert.deepEqual([previewed.status, previewed.body.changed, previewed.body.import.entries[0].outcome], [200, false, "unavailable"]);
+    assert.equal((await send("POST", ROUTE, {}, { action: "import", source, preview: true, expectedRevision: 2 })).status, 401);
+    const unreadable = await send("POST", ROUTE, browser, { action: "import", source: "{", preview: true, expectedRevision: 2 });
+    assert.deepEqual([unreadable.status, unreadable.body.code], [400, "invalid"]);
     // Pages were told of the two committed changes, and of nothing that was refused.
     assert.equal(changes, 2);
   } finally {
@@ -873,15 +880,14 @@ test("the organization decides nothing: only the composition root and the owner'
   const sources = sourceFiles(SRC).map((file) => [relative(SRC, file).replaceAll("\\", "/"), readFileSync(file, "utf8")] as const);
   const naming = (pattern: RegExp) => sources.filter(([, text]) => pattern.test(text)).map(([name]) => name);
   assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstreams\.ts"/).sort(), ["main.ts", "server.ts"]);
-  assert.deepEqual(naming(/\bworkstream_(revision|task_placements|session_choices|bindings|sightings|session_matches)\b/).sort(), [
-    "migrations.ts",
-    "workstreams.ts",
-  ]);
+  const tables = /\bworkstream_(revision|task_placements|session_choices|bindings|sightings|session_matches|imports|import_groups|import_entries)\b/;
+  assert.deepEqual(naming(tables).sort(), ["migrations.ts", "workstreams.ts"]);
   // What it imports: types, the audit log, and one table of limits. No module that authorizes, bills, messages or claims.
   const own = sources.find(([name]) => name === "workstreams.ts")![1];
   const imports = [...own.matchAll(/from "(\.[^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(imports.sort(), [
     "./api-types.ts",
+    "./browser-grouping.ts",
     "./db.ts",
     "./messaging/audit.ts",
     "./messaging/integration.ts",
@@ -896,4 +902,6 @@ test("the organization decides nothing: only the composition root and the owner'
   const verifier = sources.find(([name]) => name === "workstream-checkouts.ts")![1];
   const reads = [...verifier.matchAll(/from "(\.[^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(reads, ["./messaging/projects.ts"]);
+  // The reader of a browser's grouping (W3) runs in the page too: it imports nothing at all.
+  assert.doesNotMatch(sources.find(([name]) => name === "browser-grouping.ts")![1], /^import |\bimport\(|\brequire\(/m);
 });

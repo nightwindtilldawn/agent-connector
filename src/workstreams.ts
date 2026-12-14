@@ -76,7 +76,25 @@
 // commits only what still holds. Open pages are told after the commit. Looking again at what hasn't changed writes
 // nothing and tells no one.
 //
-// Not in this increment: browser import, and the pages.
+// Importing, increment W3. The owner brings over the grouping a browser kept for itself (src/browser-grouping.ts): its
+// labels become workstreams, and its tasks and top sessions are placed in them. Only an explicit request does it. The
+// browser sends the text as it stored it, which is read again here by the same function, and is never stored. As for a
+// bind, a preview answers what would happen and its fingerprint, and the write is refused unless it finds the same
+// source, decisions, revision and outcome, with every task at the revision shown. It is applied whole or not at all.
+//
+// The engine comes first. A label is never taken for a workstream because their names agree: it goes where an earlier
+// import recorded, by id, whatever that workstream is named now, or where the owner says. An archived workstream is
+// never revived nor doubled under its name. An entry is never placed over the owner's choice here, one they cleared
+// here, or a verified match, unless the owner says so for that entry. Nor is a task that was elsewhere since it was
+// first in its project: the browser's key doesn't say which of its two stays there the placement is from. What an
+// absent entry would mean is nothing: an import clears no choice.
+//
+// A receipt is stored with each import, in its transaction: what every group and entry came to, and where each label
+// went. The same request again, from any window, is looked up before its revision is compared, answers that receipt
+// and writes nothing, so a lost answer is repeated safely and no old placement comes back over a newer one. An import
+// that moves nothing is recorded too, takes no organization revision and tells no one.
+//
+// Not in this increment: the pages.
 import { createHash, randomUUID } from "node:crypto";
 import {
   TASK_SCHEMA,
@@ -88,10 +106,26 @@ import {
   type SessionTarget,
   type TaskPlacementView,
   type WorkstreamBindingView,
+  type WorkstreamImportEntry,
+  type WorkstreamImportGroup,
+  type WorkstreamImportOutcome,
+  type WorkstreamImportReason,
+  type WorkstreamImportSession,
+  type WorkstreamImportTask,
+  type WorkstreamImportView,
   type WorkstreamsChange,
   type WorkstreamsSnapshot,
   type WorkstreamView,
 } from "./api-types.ts";
+import {
+  BROWSER_GROUPING,
+  type BrowserGrouping,
+  type GroupedSession,
+  type GroupedTask,
+  type GroupName,
+  groupKey,
+  readBrowserGrouping,
+} from "./browser-grouping.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { Integrations } from "./messaging/integration.ts";
@@ -330,6 +364,24 @@ const SQL = {
     ORDER BY session`,
   choice: "SELECT session, target, workstream, project, at FROM workstream_session_choices WHERE session = ? ORDER BY seq DESC LIMIT 1",
   choose: "INSERT INTO workstream_session_choices(session, target, workstream, project, revision, at) VALUES (?, ?, ?, ?, ?, ?)",
+  // Whether a task was in a project, then in another one (or in a record whose project can't be read), at some revision.
+  left: `
+    SELECT 1 FROM work_task_history h WHERE h.task = ? AND ${projectSql("h")} IS NOT ?
+      AND EXISTS (SELECT 1 FROM work_task_history e WHERE e.task = h.task AND e.revision < h.revision AND ${projectSql("e")} IS ?)`,
+  // The workstream a session's match shows it in, when the match still stands.
+  matched: `SELECT m.workstream ${MATCHED} WHERE m.session = ? AND ${STANDS}`,
+  // A project's workstream of this exact name, the active one before any archived.
+  holding: `SELECT ${STREAM} FROM workstreams WHERE project = ? AND name = ? ORDER BY state, archived_at DESC, id LIMIT 1`,
+  // Where the owner's newest import that took a label sent it.
+  mapping: `
+    SELECT workstream FROM workstream_import_groups WHERE project = ? AND name = ? AND workstream IS NOT NULL
+    ORDER BY seq DESC LIMIT 1`,
+  receipt: "SELECT source, decisions, expected_revision AS expected, revision, at FROM workstream_imports WHERE id = ?",
+  receiptGroups: "SELECT project, name, outcome, reason, workstream FROM workstream_import_groups WHERE receipt = ?",
+  receiptEntries: "SELECT kind, subject, outcome, reason, workstream FROM workstream_import_entries WHERE receipt = ?",
+  record: "INSERT INTO workstream_imports(id, format, source, decisions, expected_revision, revision, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  recordGroup: "INSERT INTO workstream_import_groups(receipt, project, name, outcome, reason, workstream) VALUES (?, ?, ?, ?, ?, ?)",
+  recordEntry: "INSERT INTO workstream_import_entries(receipt, kind, subject, outcome, reason, workstream) VALUES (?, ?, ?, ?, ?, ?)",
 };
 
 interface PlacementRow extends Omit<TaskPlacementView, "applies"> {
@@ -412,15 +464,17 @@ const ACTIONS: Record<string, readonly string[]> = {
   bind: ["workstream", "path"],
   unbind: ["binding"],
   rebind: ["binding", "workstream"],
+  import: ["source", "decisions"],
 };
 /** The actions that take `preview: true`: checked as the write would be, and nothing written. */
-const PREVIEWED = ["bind", "unbind", "rebind"];
+const PREVIEWED = ["bind", "unbind", "rebind", "import"];
 /** The actions written only as the confirmation of a preview: the write names the fingerprint the preview answered. */
-const CONFIRMED = ["bind", "rebind"];
+const CONFIRMED = ["bind", "rebind", "import"];
 const FINGERPRINT = /^[0-9a-f]{64}$/;
 
-const FINGERPRINT_FIELD = "fingerprint is what a preview of this bind or rebind answered. A write of either names it, and nothing else does.";
-const PREVIEW_CHANGED = "The checkout, its binding or the organization isn't what the preview showed. Preview it again.";
+const FINGERPRINT_FIELD = "fingerprint is what a preview of this bind, rebind or import answered. A write of one names it, and nothing else does.";
+const PREVIEW_CHANGED = "What this would change isn't what the preview showed. Preview it again.";
+const DECISIONS = "decisions holds groups, tasks and sessions, each a list of what the import holds, with the use the owner chose for it.";
 const UNSUPPORTED = "This engine can't verify checkouts.";
 const UNVERIFIED = "That folder isn't a checkout Agent Connector can verify now. Name the checkout's own root folder, exactly as it is suggested.";
 const NOT_ITS_PROJECT = "That checkout isn't in the workstream's project. A checkout is bound within its own project.";
@@ -524,6 +578,114 @@ function chosen(r: ChoiceRow): SessionTarget {
 
 const choiceView = (r: ChoiceRow, applies: boolean): SessionChoiceView => ({ session: r.session, target: chosen(r), at: r.at, applies });
 
+// ---- an import: what is asked for, checked on its own ----
+
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
+type GroupDecision = { use: "skip" } | { use: "workstream"; workstream: string } | { use: "create"; as: string };
+type EntryDecision = "keep" | "replace";
+
+interface ImportRequest {
+  grouping: BrowserGrouping;
+  groups: Map<string, GroupDecision>;
+  tasks: Map<string, EntryDecision>;
+  sessions: Map<string, EntryDecision>;
+  /** Digests of what the source says and of the decisions, each in one order: how the same request is known again. */
+  source: string;
+  decided: string;
+}
+
+/**
+ * An import as it was asked for: the source, read here as the browser reads it, and the owner's decisions. A decision
+ * on something the source doesn't hold, or two on one thing, make the request ambiguous, and it is refused.
+ */
+function importRequest(a: Record<string, unknown>): ImportRequest {
+  const read = readBrowserGrouping(a.source);
+  if (!read.ok) throw invalid(read.message);
+  const { grouping } = read;
+  const given = a.decisions === undefined ? {} : a.decisions;
+  if (!isObject(given) || Object.keys(given).some((k) => k !== "groups" && k !== "tasks" && k !== "sessions")) throw invalid(DECISIONS);
+  function decisions<T>(field: string, held: string[], each: (item: Record<string, unknown>) => [string, T]): Map<string, T> {
+    const list = (given as Record<string, unknown>)[field];
+    if (list === undefined) return new Map();
+    const known = new Set(held);
+    if (!Array.isArray(list) || list.length > known.size) throw invalid(DECISIONS);
+    const out = new Map<string, T>();
+    for (const item of list) {
+      if (!isObject(item)) throw invalid(DECISIONS);
+      const [key, use] = each(item);
+      if (!known.has(key) || out.has(key)) throw invalid(`decisions.${field} names something the import doesn't hold, or names one twice.`);
+      out.set(key, use);
+    }
+    return out;
+  }
+  const exactly = (item: Record<string, unknown>, ...fields: string[]) => {
+    if (Object.keys(item).length !== fields.length || !fields.every((f) => Object.hasOwn(item, f))) throw invalid(DECISIONS);
+  };
+  const entry = (use: unknown): EntryDecision => {
+    if (use !== "keep" && use !== "replace") throw invalid(DECISIONS);
+    return use;
+  };
+  const groups = decisions("groups", grouping.groups.map(groupKey), (item): [string, GroupDecision] => {
+    if (typeof item.name !== "string") throw invalid(DECISIONS);
+    const key = groupKey({ project: scope(item.project), name: item.name });
+    if (item.use === "workstream") {
+      exactly(item, "project", "name", "use", "workstream");
+      return [key, { use: "workstream", workstream: ident(item.workstream, "decisions.groups.workstream") }];
+    }
+    if (item.use === "create") {
+      exactly(item, "project", "name", "use", "as");
+      return [key, { use: "create", as: label(item.as, "decisions.groups.as", WORKSTREAM_LIMITS.name) }];
+    }
+    exactly(item, "project", "name", "use");
+    if (item.use !== "skip") throw invalid(DECISIONS);
+    return [key, { use: "skip" }];
+  });
+  const tasks = decisions(
+    "tasks",
+    grouping.tasks.map((t) => t.key),
+    (item): [string, EntryDecision] => {
+      exactly(item, "project", "id", "createdAt", "use");
+      return [JSON.stringify([scope(item.project) || null, item.id, item.createdAt]), entry(item.use)];
+    },
+  );
+  const sessions = decisions(
+    "sessions",
+    grouping.sessions.map((s) => s.session),
+    (item): [string, EntryDecision] => {
+      exactly(item, "session", "use");
+      return [sessionKey(item.session), entry(item.use)];
+    },
+  );
+  const ordered = [groups, tasks, sessions].map((m) => [...m].sort(([x], [y]) => (x < y ? -1 : 1)));
+  return { grouping, groups, tasks, sessions, source: digest(grouping.canonical), decided: digest(JSON.stringify(ordered)) };
+}
+
+/** The page shows a task with no milestone under this one, and writes it when the owner names none. */
+const milestoneShown = (milestone: string) => milestone || "Tasks";
+
+/**
+ * What becomes of an entry that could be placed, with the workstream its group goes to. `same`: the engine shows it
+ * there already. `conflict`: what the engine holds instead, which only the owner's explicit `replace` is placed over.
+ */
+function settled(
+  group: WorkstreamImportGroup | null,
+  same: boolean,
+  conflict: WorkstreamImportReason | null,
+  decision: EntryDecision | undefined,
+): WorkstreamImportOutcome {
+  const workstream = group?.workstream ?? null;
+  if (same) return { outcome: "same", reason: null, workstream };
+  if (group?.outcome === "skipped") return { outcome: "skipped", reason: "group", workstream: null };
+  if (conflict) return decision === "replace" ? { outcome: "placed", reason: conflict, workstream } : { outcome: "kept", reason: conflict, workstream: null };
+  return decision === "keep" ? { outcome: "skipped", reason: "owner", workstream: null } : { outcome: "placed", reason: null, workstream };
+}
+
+const unavailable = (reason: WorkstreamImportReason): WorkstreamImportOutcome => ({ outcome: "unavailable", reason, workstream: null });
+
+/** An entry's subject, as its receipt names it. */
+const subjectOf = (e: WorkstreamImportEntry) => (e.kind === "task" ? JSON.stringify([e.project || null, e.id, e.createdAt]) : e.session);
+
 /** `saved` when no active workstream holds it, else the nearest position none holds: the one after before the one before. */
 function nearestFree(saved: number, taken: number[]): number {
   const held = new Set(taken);
@@ -538,15 +700,27 @@ const counted = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
 /**
  * What a committed change is recorded as: its subject, a count for a batch, and the workstream a create made. For a
  * binding: its id, the sessions its earlier matches show, the generation a bind or a rebind made, and what to look
- * at once the change is committed.
+ * at once the change is committed. For an import: what it was shown to do, and whether the organization stays as it
+ * was (`still`), so that the act is recorded but takes no revision and tells no one.
  */
-type Done = { subject: string | null; note?: string; workstream?: string; binding?: string; affected?: string[]; bound?: Live; look?: Scope } | null;
+type Done = {
+  subject: string | null;
+  note?: string;
+  workstream?: string;
+  binding?: string;
+  affected?: string[];
+  bound?: Live;
+  look?: Scope;
+  shown?: WorkstreamImportView;
+  still?: boolean;
+} | null;
 /**
- * What a bind or a rebind calls inside the write, once nothing else refuses it, with the facts it has just read: the
- * workstream, the checkout's identity as verified now, and the binding as the ledger holds it. They are digested
- * with the action and the revision. A preview answers the digest. A write that doesn't name the same one is refused.
+ * What a bind, a rebind or an import calls inside the write, once nothing else refuses it, with the facts it has just
+ * read: for a checkout, the workstream, its identity as verified now, and the binding as the ledger holds it. They are
+ * digested with the action and the revision. A preview answers the digest. A write that doesn't name the same one is
+ * refused. It returns the digest, which an import's receipt is stored under.
  */
-type Confirm = (...facts: unknown[]) => void;
+type Confirm = (...facts: unknown[]) => string;
 /** A change, made inside the write transaction at the revision it takes. Null: what was asked already holds. */
 type Change = (revision: number, at: number, confirm: Confirm) => Done;
 
@@ -601,30 +775,43 @@ export class Workstreams {
    * A bind or a rebind is written only with the fingerprint its preview answered, compared inside the write with the
    * digest of the facts as the write reads them. One that is missing or malformed is `invalid`. One that no longer
    * matches is refused as `preview-changed`: the owner previews again, and confirms what stands there now.
+   *
+   * An import is written the same way. One already made is found by its fingerprint first, before its revision is
+   * compared, and answers its receipt: nothing is written, recorded or announced.
    */
   apply(raw: unknown): WorkstreamsChange {
     if (!isObject(raw)) throw invalid("An action must be an object.");
     const { action, expectedRevision, preview, fingerprint: given, ...fields } = raw;
     if (typeof action !== "string" || !Object.hasOwn(ACTIONS, action)) throw invalid("Unsupported workstream action.");
     for (const field of Object.keys(fields)) if (!ACTIONS[action].includes(field)) throw invalid(`Unknown field for ${action}: ${field}.`);
-    if (preview !== undefined && (preview !== true || !PREVIEWED.includes(action))) throw invalid("preview is true, and for bind, unbind and rebind only.");
+    if (preview !== undefined && (preview !== true || !PREVIEWED.includes(action)))
+      throw invalid("preview is true, and for bind, unbind, rebind and import only.");
     const confirms = CONFIRMED.includes(action) && !preview;
     if (confirms ? typeof given !== "string" || !FINGERPRINT.test(given) : given !== undefined) throw invalid(FINGERPRINT_FIELD);
     if (!Number.isSafeInteger(expectedRevision) || (expectedRevision as number) < 0)
       throw invalid("expectedRevision is required: the revision of the snapshot you were looking at.");
-    const change = this.plan(action, fields);
+    const asked = action === "import" ? importRequest(fields) : null;
+    const change = asked ? this.importing(asked) : this.plan(action, fields);
     const at = this.clock();
     let done: Done = null;
     let snapshot: WorkstreamsSnapshot | null = null;
+    let imported: WorkstreamImportView | null = null;
     const printed: { fingerprint?: string } = {};
     const confirm: Confirm = (...facts) => {
-      printed.fingerprint = createHash("sha256")
-        .update(JSON.stringify([action, expectedRevision, ...facts]))
-        .digest("hex");
-      if (confirms && printed.fingerprint !== given) throw new WorkstreamError("preview-changed", PREVIEW_CHANGED);
+      const print = digest(JSON.stringify([action, expectedRevision, ...facts]));
+      printed.fingerprint = print;
+      if (confirms && print !== given) throw new WorkstreamError("preview-changed", PREVIEW_CHANGED);
+      return print;
     };
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // An import already made answers its receipt, whatever the revision is by now, and nothing is written.
+      imported = asked && confirms ? this.receipt(given as string, expectedRevision as number, asked) : null;
+      if (imported) {
+        const now = this.view();
+        this.db.exec("COMMIT");
+        return { changed: false, import: imported, snapshot: now };
+      }
       const revision = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
       if (revision !== expectedRevision)
         throw new WorkstreamError("stale", `The organization changed since you loaded it (it is at revision ${revision}). Reload it and try again.`);
@@ -632,9 +819,11 @@ export class Workstreams {
       if (preview) this.db.exec("ROLLBACK");
       else {
         if (done) {
-          this.run("UPDATE workstream_revision SET revision = ?", revision + 1);
-          this.audit.record({ kind: "user" }, `workstream-${action}`, done.subject, `revision ${revision + 1}`, done.note ?? null, at);
+          const next = done.still ? revision : revision + 1;
+          if (next !== revision) this.run("UPDATE workstream_revision SET revision = ?", next);
+          this.audit.record({ kind: "user" }, `workstream-${action}`, done.subject, `revision ${next}`, done.note ?? null, at);
         }
+        if (asked) imported = this.receipt(given as string, revision, asked);
         snapshot = this.view();
         this.db.exec("COMMIT");
       }
@@ -647,6 +836,7 @@ export class Workstreams {
       // the binding's earlier matches show, which an unbind or a rebind leaves where they are. `placed`: the sessions
       // with no match and no choice that a bind's or a rebind's new generation would place, looked for outside the
       // write, with that generation in the place of the one bound at its root now.
+      if (done?.shown) return { changed: false, preview: true, ...printed, import: done.shown, snapshot: this.snapshot() };
       const bound = done?.bound;
       const placed = bound ? placedBy(this.look("all", [...this.all<Live>(SQL.live), bound], at).found, bound) : [];
       return {
@@ -659,7 +849,8 @@ export class Workstreams {
       };
     }
     const result: WorkstreamsChange = {
-      changed: !!done,
+      changed: !!done && !done.still,
+      ...(imported && { import: imported }),
       ...(done?.workstream && { workstream: done.workstream }),
       ...(done?.binding && { binding: done.binding }),
       ...(done?.affected && { affected: done.affected }),
@@ -871,11 +1062,7 @@ export class Workstreams {
         const name = label(a.name, "name", WORKSTREAM_LIMITS.name);
         return (revision, at) => {
           if (project && !this.real(project)) throw new WorkstreamError("unknown-project", NOT_A_PROJECT);
-          this.roomFor(project);
-          this.nameFree(project, name);
-          const id = randomUUID();
-          // After the project's last active workstream. An archived one's saved position is not held for it.
-          this.run(SQL.create, id, project, name, Math.max(0, ...this.positions(project)) + 1, revision, at, at);
+          const id = this.add(project, name, revision, at);
           return { subject: id, workstream: id };
         };
       }
@@ -1066,6 +1253,195 @@ export class Workstreams {
     }
   }
 
+  // ---- importing a browser's grouping ----
+
+  /** The change an import makes: what `converted` finds it comes to, confirmed, then written with its receipt. */
+  private importing(request: ImportRequest): Change {
+    return (revision, at, confirm) => {
+      const { grouping, source, decided } = request;
+      const { groups, entries } = this.converted(request);
+      const shown: WorkstreamImportView = { format: BROWSER_GROUPING, source, at: null, revision: null, groups, entries, problems: grouping.problems };
+      const id = confirm(source, decided, groups, entries);
+      // A preview of an import already made at this revision. Its write would answer the receipt.
+      if (this.one(SQL.receipt, id)) return { subject: id, shown, still: true };
+      const made = new Map<string, string>();
+      for (const g of groups) if (g.outcome === "created") made.set(groupKey(g), this.add(g.project, g.preview?.as ?? g.name, revision, at));
+      const where = (e: WorkstreamImportEntry) => e.workstream ?? (e.outcome === "placed" && e.group ? (made.get(groupKey(e.group)) ?? null) : null);
+      const moved = { task: 0, session: 0 };
+      for (const e of entries) {
+        if (e.outcome !== "placed") continue;
+        const to = where(e);
+        if (e.kind === "task") this.run(SQL.place, e.project, e.id, e.createdAt, e.preview?.taskRevision ?? null, to, e.milestone, revision, at);
+        else this.run(SQL.choose, e.session, to ? "workstream" : "unassigned", to, null, revision, at);
+        moved[e.kind]++;
+      }
+      const still = made.size + moved.task + moved.session === 0;
+      this.run(SQL.record, id, BROWSER_GROUPING, source, decided, revision - 1, still ? revision - 1 : revision, at);
+      for (const g of groups) this.run(SQL.recordGroup, id, g.project, g.name, g.outcome, g.reason, g.workstream ?? made.get(groupKey(g)) ?? null);
+      for (const e of entries) this.run(SQL.recordEntry, id, e.kind, subjectOf(e), e.outcome, e.reason, where(e));
+      const note = [counted(made.size, "workstream"), counted(moved.task, "task"), counted(moved.session, "session")].join(", ");
+      return { subject: id, note, shown, still };
+    };
+  }
+
+  /**
+   * What an import comes to with the ledger, the tasks and the sessions as they are now. Nothing is written. A
+   * workstream is made only for an entry that will be placed in it, or when the owner asked for it: labels whose tasks
+   * and sessions are gone leave no empty ones behind.
+   */
+  private converted({ grouping, ...decisions }: ImportRequest): { groups: WorkstreamImportGroup[]; entries: WorkstreamImportEntry[] } {
+    const groups = new Map(grouping.groups.map((g) => [groupKey(g), this.importGroup(g, decisions.groups.get(groupKey(g)))]));
+    const groupOf = (g: GroupName) => groups.get(groupKey(g)) as WorkstreamImportGroup;
+    const entries: WorkstreamImportEntry[] = [
+      ...grouping.tasks.map((t) => this.importTask(t, groupOf(t.group), decisions.tasks.get(t.key))),
+      ...grouping.sessions.map((s) => this.importSession(s, s.group && groupOf(s.group), decisions.sessions.get(s.session))),
+    ];
+    const placing = new Map<string, WorkstreamImportEntry[]>();
+    for (const e of entries) {
+      if (e.outcome !== "placed" || !e.group) continue;
+      const key = groupKey(e.group);
+      const others = placing.get(key);
+      if (others) others.push(e);
+      else placing.set(key, [e]);
+    }
+    const room = new Map<string, number>();
+    for (const [key, g] of groups) {
+      if (g.outcome !== "created") continue;
+      const placed = placing.get(key) ?? [];
+      const chosen = decisions.groups.has(key);
+      const left = room.get(g.project) ?? WORKSTREAM_LIMITS.workstreams - this.one<{ n: number }>(SQL.activeCount, g.project)!.n;
+      if (left <= 0 && chosen) throw new WorkstreamError("limit", TOO_MANY);
+      if (left > 0 && (chosen || placed.length)) {
+        room.set(g.project, left - 1);
+        continue;
+      }
+      Object.assign(g, { outcome: "skipped", reason: placed.length ? "limit" : "nothing-to-place" });
+      for (const e of placed) Object.assign(e, { outcome: "skipped", reason: "group" });
+    }
+    return { groups: [...groups.values()], entries };
+  }
+
+  /**
+   * Where a label goes. By default: to the workstream an earlier import recorded for it, by id, while that is active;
+   * to a new one when no workstream of the project has or had the label as its name; nowhere otherwise.
+   */
+  private importGroup({ project, name }: GroupName, decision?: GroupDecision): WorkstreamImportGroup {
+    const recorded = this.one<{ workstream: string }>(SQL.mapping, project, name);
+    const mapped = recorded && this.stream(recorded.workstream);
+    const named = this.one<WorkstreamView>(SQL.holding, project, name);
+    const existing = mapped ?? named;
+    const status = existing
+      ? existing.state === "archived"
+        ? ("archived" as const)
+        : mapped
+          ? ("mapped" as const)
+          : ("same-name" as const)
+      : !project || this.real(project)
+        ? ("new" as const)
+        : ("unavailable" as const);
+    const sameName = named?.state === "active" && named.id !== existing?.id ? named.id : null;
+    const group = (
+      outcome: WorkstreamImportGroup["outcome"],
+      more: { reason?: WorkstreamImportReason; workstream?: string; as?: string },
+    ): WorkstreamImportGroup => ({
+      project,
+      name,
+      outcome,
+      reason: more.reason ?? null,
+      workstream: more.workstream ?? null,
+      preview: { status, existing: existing?.id ?? null, sameName, as: more.as ?? null },
+    });
+    if (!decision) {
+      if (status === "new") return group("created", { as: name });
+      if (status === "mapped") return group("used", { workstream: existing?.id });
+      return group("skipped", { reason: status === "unavailable" ? "unknown-project" : status });
+    }
+    if (decision.use === "skip") return group("skipped", { reason: "owner" });
+    if (decision.use === "workstream") {
+      const to = this.active(decision.workstream);
+      if (to.project !== project) throw new WorkstreamError("other-project", `"${to.name}" isn't in the project of "${name}".`);
+      return group("used", { workstream: to.id });
+    }
+    if (project && !this.real(project)) throw new WorkstreamError("unknown-project", NOT_A_PROJECT);
+    // Distinct from every workstream the project has or had: none is doubled under a name, and none kept from a restore.
+    if (this.one(SQL.holding, project, decision.as))
+      throw new WorkstreamError("name-taken", `A workstream in this project, active or archived, is already named "${decision.as}". Choose another name.`);
+    return group("created", { as: decision.as });
+  }
+
+  /** A task's entry, by its exact key and as the task is now. */
+  private importTask({ key: _key, ...t }: GroupedTask, group: WorkstreamImportGroup, decision?: EntryDecision): WorkstreamImportTask {
+    const task = this.one<TaskRow>(SQL.task, t.id);
+    const entry = (came: WorkstreamImportOutcome, engine: { workstream: string | null; milestone: string } | null): WorkstreamImportTask => ({
+      kind: "task",
+      ...t,
+      ...came,
+      preview: { engine, taskRevision: task?.revision ?? null },
+    });
+    if (!task || task.project === null) return entry(unavailable("unknown-task"), null);
+    if (task.createdAt !== t.createdAt) return entry(unavailable("replaced-task"), null);
+    if (task.project !== t.project) return entry(unavailable("project-changed"), null);
+    // The owner's newest act on this key, a clearing included, while it applies to the task as it is now.
+    const row = this.one<{ workstream: string | null; milestone: string; applies: number }>(SQL.placement, t.project, t.id, t.createdAt);
+    const engine = row?.applies ? { workstream: row.workstream, milestone: row.milestone } : null;
+    const same = !!engine?.workstream && engine.workstream === group.workstream && milestoneShown(engine.milestone) === milestoneShown(t.milestone);
+    const left = !engine && !!this.one(SQL.left, t.id, t.project, t.project);
+    const conflict = engine ? (engine.workstream ? "engine-choice" : "engine-cleared") : left ? "left-project" : null;
+    return entry(settled(group, same, conflict, decision), engine);
+  }
+
+  /** A session's entry: a top session only, with the owner's choice here first, then a match that still stands. */
+  private importSession(s: GroupedSession, group: WorkstreamImportGroup | null, decision?: EntryDecision): WorkstreamImportSession {
+    const entry = (came: WorkstreamImportOutcome, engine: SessionTarget | null): WorkstreamImportSession => ({
+      kind: "session",
+      ...s,
+      ...came,
+      preview: { engine },
+    });
+    const standing = this.deps.sessions(s.session);
+    if (standing !== "top") return entry(unavailable(standing === "subordinate" ? "subordinate-session" : "unknown-session"), null);
+    const choice = this.one<ChoiceRow>(SQL.choice, s.session);
+    const chose = choice && choice.target !== "automatic" ? chosen(choice) : null;
+    const match = chose ? undefined : this.one<{ workstream: string }>(SQL.matched, s.session);
+    const engine = chose ?? (match ? ({ kind: "workstream", workstream: match.workstream } as const) : null);
+    const same = group ? engine?.kind === "workstream" && engine.workstream === group.workstream : engine?.kind === "unassigned";
+    const conflict = chose ? "engine-choice" : choice ? "engine-cleared" : match ? "engine-match" : null;
+    return entry(settled(group, same, conflict, decision), engine);
+  }
+
+  /**
+   * What is recorded of an import made with this fingerprint, or null. It must be this very request: the same source,
+   * decisions and revision. What couldn't be read is never stored, and is answered from the source given.
+   */
+  private receipt(id: string, expected: number, { grouping, source, decided }: ImportRequest): WorkstreamImportView | null {
+    const made = this.one<{ source: string; decisions: string; expected: number; revision: number; at: number }>(SQL.receipt, id);
+    if (!made || made.source !== source || made.decisions !== decided || made.expected !== expected) return null;
+    const groups = new Map(this.all<WorkstreamImportGroup>(SQL.receiptGroups, id).map((g) => [groupKey(g), g]));
+    const rows = this.all<WorkstreamImportOutcome & { kind: string; subject: string }>(SQL.receiptEntries, id);
+    const entries = new Map(rows.map((e) => [JSON.stringify([e.kind, e.subject]), e]));
+    // The same source has the same groups and entries, so each has its row.
+    const groupNow = ({ project, name }: GroupName): WorkstreamImportGroup => {
+      const { outcome, reason, workstream } = groups.get(groupKey({ project, name })) as WorkstreamImportGroup;
+      return { project, name, outcome, reason, workstream };
+    };
+    const came = (kind: WorkstreamImportEntry["kind"], subject: string): WorkstreamImportOutcome => {
+      const { outcome, reason, workstream } = entries.get(JSON.stringify([kind, subject])) as WorkstreamImportOutcome;
+      return { outcome, reason, workstream };
+    };
+    return {
+      format: BROWSER_GROUPING,
+      source,
+      at: made.at,
+      revision: made.revision,
+      groups: grouping.groups.map(groupNow),
+      entries: [
+        ...grouping.tasks.map(({ key, ...t }): WorkstreamImportTask => ({ kind: "task", ...t, ...came("task", key) })),
+        ...grouping.sessions.map((s): WorkstreamImportSession => ({ kind: "session", ...s, ...came("session", s.session) })),
+      ],
+      problems: grouping.problems,
+    };
+  }
+
   private view(): WorkstreamsSnapshot {
     return {
       schema: WORKSTREAMS_SCHEMA,
@@ -1146,6 +1522,15 @@ export class Workstreams {
     const stream = this.stream(id);
     if (stream.state !== "active") throw new WorkstreamError("archived", `"${stream.name}" is archived. Restore it first.`);
     return stream;
+  }
+
+  /** Makes a workstream after the project's last active one. An archived one's saved position is not held for it. */
+  private add(project: string, name: string, revision: number, at: number): string {
+    this.roomFor(project);
+    this.nameFree(project, name);
+    const id = randomUUID();
+    this.run(SQL.create, id, project, name, Math.max(0, ...this.positions(project)) + 1, revision, at, at);
+    return id;
   }
 
   /** The positions the project's active workstreams hold. */
