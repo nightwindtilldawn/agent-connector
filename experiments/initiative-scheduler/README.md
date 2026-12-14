@@ -28,7 +28,7 @@ This is not a complete persistent failure mechanism. Triggers are local to each 
 
 ## Observations
 
-A complete three-method run included 27 attempts. The three deliberate disconnects committed once each. All 24 socket writes were late and only a single padded transient result reached each connected client. In all 12 prompt or near-deadline cases the answer was ready before the gate. The time from the target to the earliest possible socket call ranged as follows.
+A complete three-method run included 27 attempts. The three deliberate disconnects committed once each. All 24 socket writes were late and only a single padded transient result reached each connected client. In all 12 prompt or near-deadline cases the answer was ready before the gate. The table summarizes only the four cases per method with a ready result before the deadline, namely `discovery`, `propose`, `join` and `near`. It reports the time from target to the lower bound on the socket call.
 
 | Method | Minimum delay | Maximum delay |
 | --- | ---: | ---: |
@@ -36,6 +36,6 @@ A complete three-method run included 27 attempts. The three deliberate disconnec
 | Early polling | 0.0454 ms | 0.1144 ms |
 | Preselected answer | 0.0295 ms | 0.1285 ms |
 
-These descriptive ranges exclude the intentional stalls and disconnects. All failures count. For the three late-commit injections the client completed the transient response before the engine returned the internal receipt. In the recovery run, a later authorization check stopped the delayed final statement. Another delay immediately after authorization still allowed a late commit. No success-path or maximum-load claim follows from these observations.
+The other five cases per method are excluded from these descriptive ranges only. They are `engine-stall`, `after-commit`, `late-commit` (1,200 ms stall in commit authorization), `writer-stall` and `disconnect`. All failures count. The [27 raw attempts](observations.jsonl) and [nine recovery observations](recovery.jsonl) are synthetic. The disconnect case deliberately closes the client after 450 ms, after its initial dispatch and commit. It does not model cancellation before dispatch. For the three late-commit injections the client completed the transient response before the engine returned the internal receipt. In the recovery run, a later authorization check stopped the delayed final statement. Another delay immediately after authorization still allowed a late commit. No success-path or maximum-load claim follows from these observations.
 
 The original timing experiment and A5 protocol remain unchanged. None of these measurements count toward the additional A3 paired or workload gates. Do not proceed to A4 on this evidence.

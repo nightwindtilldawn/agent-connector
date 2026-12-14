@@ -1,0 +1,9 @@
+{"scenario":"before","unresolved":0,"committed":false,"locked":false}
+{"scenario":"reserved","unresolved":1,"committed":false,"locked":false}
+{"scenario":"partial","unresolved":1,"committed":false,"locked":false}
+{"scenario":"committed","unresolved":1,"committed":true,"late":false,"internalCode":"RECEIVED","locked":false}
+{"scenario":"before-final-fence","unresolved":1,"committed":false,"late":true,"internalCode":"RETRY___","locked":false}
+{"scenario":"after-final-fence","unresolved":1,"committed":true,"late":true,"internalCode":"RECEIVED","locked":false}
+{"scenario":"commit-check","unresolved":1,"committed":false,"late":true,"internalCode":"RETRY___","locked":false}
+{"scenario":"after-commit-check","unresolved":1,"committed":true,"late":true,"internalCode":"RECEIVED","locked":false}
+{"scenario":"writer-locked","unresolved":1,"committed":false,"locked":true}
