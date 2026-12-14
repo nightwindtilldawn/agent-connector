@@ -468,9 +468,9 @@ try {
   const card5 = b.first?.cards?.[0] ?? { text: "", buttons: [] };
   const has = (text, ...parts) => parts.every((p) => text.includes(p));
   check("in a browser, the page shows the request's number and the engine's wording, with Decline and no Approve",
-    b.first.cards.length === 1 && has(card5.text, r5.r.id.slice(0, 8), "Experiment R1: rehearsal", "Waiting for you", "Claude Code probe: reads.scope", BILLING, "it lasts 35 min", r5.r.id, digestOf(R, scope(R, use5)), binds[R].revision, binds[R].cases, "To approve this, open the planning board in the Agent Connector app.") &&
+    b.first.cards.length === 1 && has(card5.text, r5.r.id.slice(0, 8), "Experiment R1: rehearsal", "Waiting for you", "Claude Code probe: reads.scope", BILLING, "it lasts 35 min", r5.r.id, digestOf(R, scope(R, use5)), binds[R].revision, binds[R].cases, "To approve this, open the Workbench in the Agent Connector app.") &&
       JSON.stringify(card5.buttons) === JSON.stringify(["Decline"]) && b.overflow === false && b.errors.length === 0,
-    { buttons: card5.buttons, showsNumber: card5.text.includes(r5.r.id.slice(0, 8)), showsScopeDigest: card5.text.includes(digestOf(R, scope(R, use5))), tellsToUseTheApp: card5.text.includes("open the planning board in the Agent Connector app"), pageErrors: b.errors });
+    { buttons: card5.buttons, showsNumber: card5.text.includes(r5.r.id.slice(0, 8)), showsScopeDigest: card5.text.includes(digestOf(R, scope(R, use5))), tellsToUseTheApp: card5.text.includes("open the Workbench in the Agent Connector app"), pageErrors: b.errors });
   const sent5 = b.steps[0];
   check("an approval sent by the signed-in browser page itself is refused by the engine, and the card stays waiting",
     sent5.answer?.status === 409 && sent5.answer.body?.code === "approve-in-the-app" && sent5.after.cards.length === 1 && sent5.after.cards[0].text.includes("Waiting for you") && JSON.stringify(sent5.after.cards[0].buttons) === JSON.stringify(["Decline"]),

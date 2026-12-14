@@ -144,7 +144,7 @@ function isImport(value: unknown): value is WorkstreamImportView {
 }
 
 /** The engine answered no. Anything else says nothing about what it did. */
-const refused = (error: unknown): error is ApiWriteError => error instanceof ApiWriteError && error.status < 500 && error.status !== 408;
+export const refused = (error: unknown): error is ApiWriteError => error instanceof ApiWriteError && error.status < 500 && error.status !== 408;
 const sentence = (error: unknown) => {
   if (!refused(error)) return NO_ANSWER;
   return error.code === "stale" ? STALE : error.code ? error.message : "The engine refused this: " + error.message;
@@ -203,11 +203,16 @@ export function reordered({ workstreams }: WorkstreamsSnapshot, id: string, by: 
 }
 
 /**
- * Whether a bare landing page has nothing to show in the Workbench: no task and no workstream, empty and archived ones
- * included. Null until the engine's grouping was read, or won't be waited for any longer.
+ * Whether a bare landing page has nothing to show in the Workbench: no task, no open operation and no workstream, empty
+ * and archived ones included. Null until the engine's grouping and its operations (null: not answered yet) were read,
+ * or won't be waited for any longer.
  */
-export const nothingToShow = (tasks: number, { snapshot, problem }: Pick<GroupingState, "snapshot" | "problem">, waited: boolean) =>
-  tasks || snapshot?.workstreams.length ? false : snapshot || problem || waited ? true : null;
+export const nothingToShow = (
+  tasks: number,
+  { snapshot, problem }: Pick<GroupingState, "snapshot" | "problem">,
+  waited: boolean,
+  operations: number | null = 0,
+) => (tasks || operations || snapshot?.workstreams.length ? false : waited || ((snapshot || problem) && operations !== null) ? true : null);
 
 /** Whether a browser's text says anything: one that can't be read does, and is never taken for an empty one. */
 export function hasGrouping(raw: string | null): boolean {
@@ -513,15 +518,17 @@ export class Organization {
    * Into a new workstream it is two writes. The second holds only at the revision the first one left: the page may have
    * read a newer one meanwhile, with a placement of this very task that the owner hasn't seen here. Then the task stays
    * where it is, and the owner is told that the workstream was made.
+   *
+   * It is against the revision shown, or against `expected`: the one the owner decided on, when that may be older.
    */
-  async placeTask(task: TaskPlacementSubject, to: { workstream: string | null; create: string; milestone: string }): Promise<string | null> {
+  async placeTask(task: TaskPlacementSubject, to: { workstream: string | null; create: string; milestone: string }, expected?: number): Promise<string | null> {
     let { workstream } = to;
-    let revision: number | undefined;
+    let revision = expected;
     if (to.create) {
       const held = (this.state.snapshot?.workstreams ?? []).filter((w) => w.project === (task.project ?? "") && w.name === to.create);
       if (held.some((w) => w.state === "active")) throw new Error(`“${to.create}” exists already. Choose it from the list, or type another name.`);
       if (held.length) throw new Error(`An archived workstream is named “${to.create}”. Type another name.`);
-      const made = await this.change({ action: "create", project: task.project, name: to.create });
+      const made = await this.change({ action: "create", project: task.project, name: to.create }, revision);
       if (typeof made.workstream !== "string" || !made.workstream) throw new Error(NO_ANSWER);
       workstream = made.workstream;
       revision = made.snapshot.revision;

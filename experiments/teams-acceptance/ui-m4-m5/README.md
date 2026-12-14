@@ -83,7 +83,7 @@ Creating a file named `stop` beside the scripts ends the preview and stops the e
 
 ## Task workspace rehearsal
 
-The main page opens the task workspace if the board contains tasks or there is a workstream. With neither, it keeps the original session layout. The workspace button opens it explicitly even on an empty board. The top bar still opens the planning board. **All sessions** returns to the original session layout. The task inspector uses the board card for decisions. Local display groups are keyed by project, task id and creation time. A session placement only affects navigation on this device. Native children stay under the parent reported by the integration.
+The main page opens the task workspace if the board contains tasks, there is a workstream, or an operation is open. With none of them, it keeps the original session layout. The workspace button opens it explicitly even on an empty board. The top bar still opens the planning board. **All sessions** returns to the original session layout. The task inspector uses the board card for decisions. Local display groups are keyed by project, task id and creation time. A session placement only affects navigation on this device. Native children stay under the parent reported by the integration.
 
 The workspace requests owner board context for the current completion and up to 200 recent reviews per task, supplemented by the current proposal. History can be incomplete. Earlier approvals never become approvals for a replacement proposal. A confirmed report keeps its original criteria and evidence while the task remains continuously Done. Reopening breaks that link. The plan prioritizes the latest counting verdict over a later advisory one. Review class and separation reflect the current policy and hierarchy. Activity uses recent board records. There is no inferred link between messages and tasks. Execution animation identifies a working holder or reviewer. It cannot identify the subject of that turn. Registry activity expires two minutes after observation, transcript activity two minutes after the last write to an open turn. Unavailable signals stay static.
 
@@ -136,6 +136,32 @@ from the workspace link. For the last one the board's answer is emptied on its w
 and narrow screenshots (`workstream-*.png`, `placement-automatic.png`, `move-several.png`) to the scratch directory.
 Its Git fixture is one empty commit and one linked worktree, which `--workspace` makes inside the generated folder. The
 check renames that worktree away and back, and touches no other folder.
+
+To check the owner's task forms and the operations, run this in the same preview before creating `stop`, alone or after
+the checks above, and last: it adds, changes and cancels the preview's tasks. It can't be repeated in one preview.
+
+```powershell
+node_modules\.bin\electron.cmd experiments/teams-acceptance/ui-m4-m5/check-owner-controls.cjs dist/workspace-run
+```
+
+It adds a task into a workstream after a refused ID, then edits, blocks, cancels, reopens and finishes it. Another window
+changes the task under an open form: nothing is sent until the owner loads the latest record and chooses for the field
+changed on both sides (`task-stale.png`, `task-conflict.png`). A save whose answer is lost is settled by the next read
+of the board, and sent once. A form left open when the board fails keeps what was typed. It checks that a blocker only an
+agent reported never appears in the form, what cancelling does to a claim, its proposal and a dependent task, the Cancelled
+filter, the import of a whole file, and a cancelled task of no project.
+
+A new task whose answer is lost, while another window has the very same record, isn't moved: the owner is shown where it
+is first (`task-unproven.png`). The same holds for a new task that another window places while this page's placement is on
+its way (`task-place-changed.png`). An edit that arrives late, after the owner typed another one, leaves the second one to
+be reconciled. Another folder typed for a claimed task names both outcomes for the claim.
+
+The operations are fixtures. Every request a page makes to `/api/v1/operations` is answered inside that page and none
+reaches the engine, so no operation is asked for, approved or run. The fixtures cover a waiting, an approved and an
+earlier operation, a page that may approve and one that may not, a refused decision, a failed refresh, a first read that
+fails, and an engine without the route. Operations are also shown with no task, with a board that can't be read, and on
+the planning board. The engine's own check of who may approve is covered by `experiments/operation-acceptance`.
+It writes light, dark and narrow screenshots (`task-*.png`, `operations-*.png`, `no-tasks.png`, `board-failing.png`).
 
 In `check-workspace.cjs` a new profile has no grouping of its own, so its saved display group goes to the preview's ledger.
 

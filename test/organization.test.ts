@@ -480,6 +480,14 @@ test("saved groupings go to the ledger by id: a taken name is never matched, a s
     assert.deepEqual([s.homes().t1, b.org.get().snapshot!.tasks[0].workstream], [taken, taken], "the newer one stands, and is shown");
     assert.equal(await to(null), null);
     assert.deepEqual(s.homes(), {});
+    // Held to an earlier revision, it isn't placed at the one shown now, and no workstream is made for it.
+    const earlierRevision = b.org.get().snapshot!.revision - 1;
+    for (const create of ["", "Late"])
+      await assert.rejects(
+        b.org.placeTask(subject, { workstream: create ? null : taken, create, milestone: "" }, earlierRevision),
+        /changed in another window/,
+      );
+    assert.deepEqual([s.homes(), s.streams.snapshot().workstreams.some((w) => w.name === "Late")], [{}, false]);
     await assert.rejects(b.org.placeTask({ ...subject, expectedTaskRevision: 2 }, { workstream: taken, create: "", milestone: "" }), /edited or replaced/);
 
     await b.org.change({ action: "place-sessions", sessions: ["claude:one"], target: { kind: "workstream", workstream: taken } });

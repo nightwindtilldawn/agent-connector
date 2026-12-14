@@ -1,9 +1,11 @@
 // Operations only the owner can start (docs/operation-authorization.md). Everything shown comes from the engine's
 // registry and ledger. A decision sends back the digest of what was shown, and the engine enforces all of it: this page
-// only offers the buttons that could succeed.
-import { useEffect, useState } from "react";
+// only offers the buttons that could succeed. The Workbench shows them beside its task decisions, counted apart, and
+// also when it has no tasks or can't read them: the operations are read on their own. The planning board shows them too.
+import { useEffect, useRef, useState } from "react";
 import type { OperationRequestView, OperationState, OperationsView } from "../../src/api-types.ts";
-import { api, timeAgo } from "./api.ts";
+import { api, ApiReadError, timeAgo } from "./api.ts";
+import { refused } from "./organization.ts";
 import { watchQuery } from "./watchQuery.ts";
 
 const STATES: Record<OperationState, string> = {
@@ -22,23 +24,87 @@ const duration = (ms: number) => {
 };
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-export function OperationApprovals({ changes, act }: { changes: EventTarget; act: (run: () => Promise<unknown>) => void }) {
+type Act = (run: () => Promise<unknown>) => void;
+export interface Operations {
+  /** As last read. */
+  view: OperationsView | null;
+  /** Why the last read failed. `missing`: the engine is from before this, and has no such route. */
+  problem: "missing" | "unavailable" | null;
+}
+
+export function useOperations(changes: EventTarget): Operations {
   const [view, setView] = useState<OperationsView | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<Operations["problem"]>(null);
   useEffect(
     () =>
       watchQuery(
         changes,
         (signal) => api.operations(signal),
         (result) => {
-          setFailed(false);
+          setProblem(null);
           setView(result);
         },
-        () => setFailed(true),
+        (error) => setProblem(error instanceof ApiReadError && error.status === 404 ? "missing" : "unavailable"),
       ),
     [changes],
   );
-  // An engine from before this has no such route; the rest of the board says so when it matters.
+  return { view, problem };
+}
+export const pendingOperations = ({ view }: Operations) => view?.open.filter((r) => r.state === "pending").length ?? 0;
+/** Whether there is anything to show: open or earlier operations, or that they can't be read. */
+export const hasOperations = ({ view, problem }: Operations) => (view ? view.open.length + view.closed.length > 0 || !!problem : problem === "unavailable");
+
+/** The operations in the Workbench, with what came of the last decision made there. */
+export function OperationsPanel({ changes, operations }: { changes: EventTarget; operations: Operations }) {
+  const [said, say] = useState("");
+  const busy = useRef(false);
+  /** Sends one decision, once. What is shown is read again whatever the answer. */
+  async function decide(run: () => Promise<unknown>) {
+    if (busy.current) return;
+    busy.current = true;
+    say("");
+    try {
+      const state = ((await run()) as { result?: { state?: OperationState } }).result?.state;
+      say(state ? `${STATES[state]}.` : "Your decision is recorded.");
+    } catch (error) {
+      say(
+        refused(error)
+          ? `Nothing changed. ${error.message}`
+          : "The engine didn’t answer, so your decision may or may not be recorded. Check the request before you decide again.",
+      );
+    } finally {
+      busy.current = false;
+      changes.dispatchEvent(new Event("change"));
+    }
+  }
+  return (
+    <>
+      {said && (
+        <p className="board-notice" role="status">
+          {said}
+        </p>
+      )}
+      {!operations.view && operations.problem === "unavailable" && (
+        <p role="status">Operations couldn’t be loaded, so whether one is waiting for you isn’t known. Check the engine connection.</p>
+      )}
+      {!operations.view && !operations.problem && <p role="status">Loading operations…</p>}
+      {operations.view && operations.view.open.length + operations.view.closed.length === 0 && (
+        <p role="status">
+          {operations.problem ? "Couldn’t refresh. No operation was waiting for you when they were last read." : "No operation is waiting for you."}
+        </p>
+      )}
+      <OperationList operations={operations} act={decide} />
+    </>
+  );
+}
+
+/** The operations on the planning board, whose own notice says what came of a decision. */
+export function OperationApprovals({ changes, act }: { changes: EventTarget; act: Act }) {
+  return <OperationList operations={useOperations(changes)} act={act} />;
+}
+
+function OperationList({ operations: { view, problem }, act }: { operations: Operations; act: Act }) {
+  const failed = !!problem;
   if (!view) return null;
   if (view.open.length === 0 && view.closed.length === 0) return null;
   return (
@@ -65,7 +131,7 @@ export function OperationApprovals({ changes, act }: { changes: EventTarget; act
   );
 }
 
-function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApprove: boolean; act: (run: () => Promise<unknown>) => void }) {
+function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApprove: boolean; act: Act }) {
   const pending = r.state === "pending";
   return (
     <article className="board-card">
@@ -126,7 +192,7 @@ function OpenOperation({ r, canApprove, act }: { r: OperationRequestView; canApp
         )}
       </div>
       {pending && canApprove && <div className="board-meta muted">Approve only a request you expect: its number must match the one the program printed.</div>}
-      {pending && !canApprove && <div className="board-meta muted">To approve this, open the planning board in the Agent Connector app.</div>}
+      {pending && !canApprove && <div className="board-meta muted">To approve this, open the Workbench in the Agent Connector app.</div>}
     </article>
   );
 }

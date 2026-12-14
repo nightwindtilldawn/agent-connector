@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { Board, RequestView, SessionView, WorkstreamsSnapshot } from "../src/api-types.ts";
 import type { ConversationItem } from "../src/agents/types.ts";
+import { emptyDraft } from "../web/src/taskForms.ts";
 import { watchQuery } from "../web/src/watchQuery.ts";
 import { workspace } from "../web/src/workspace.ts";
 
@@ -78,6 +79,78 @@ test("a move tells sessions of one title apart, and waits for a review when a ch
   assert.match(changed.match(move)![0], /aria-disabled="true"/);
   assert.match(changed, /None is moved until you review them again/);
   assert.match(changed, /Review again/);
+});
+
+test("a new task that may be another window's, or was changed, is placed only after its present place was shown", async () => {
+  const { TaskFormBody } = await vite.ssrLoadModule("/src/TaskForms.tsx");
+  const project = "C:\\synthetic\\alpha";
+  const tasks = [{ id: "a", title: "Shown title", project, revision: 3, createdAt: 5, status: "open", dependencies: [] }];
+  const workstreams = [
+    { id: "one", name: "One" },
+    { id: "two", name: "Two" },
+  ];
+  const task = { project, id: "a", createdAt: 5, expectedTaskRevision: 3 };
+  const reviewed = { revision: 7, task, from: { workstream: "two", milestone: "First" } };
+  const render = (basis: object | null, revision = 7) => {
+    const form = { kind: "new", base: null, draft: { ...emptyDraft(project), id: "a" }, stream: "one", milestone: "", conflicts: [], taken: [] };
+    const state = { form: { ...form, step: "unplaced", unsure: null, added: true, basis, message: null }, tasks, outcome: null };
+    const places = [{ id: "one", name: "One", project }];
+    const props = { forms: {}, state, projects: [], places, grouping: { revision, tasks: [], workstreams }, refresh() {}, close() {} };
+    return renderToStaticMarkup(createElement(TaskFormBody, props));
+  };
+  const place = (html: string) => html.match(/<button[^>]*>Place the task<\/button>/)![0];
+  for (const html of [render(null), render(reviewed, 8), render({ ...reviewed, task: { ...task, expectedTaskRevision: 2 } })]) {
+    assert.match(html, /Review where this task is first/);
+    assert.match(place(html), /aria-disabled="true"/);
+    assert.match(html, /Leave it where it is/);
+  }
+  const html = render(reviewed);
+  assert.doesNotMatch(html, /Review where this task is first/);
+  assert.match(html.replaceAll("<!-- -->", ""), /a · Rev 3 · Shown title\. It is shown in “Two”, milestone “First”\./);
+  assert.doesNotMatch(place(html), /aria-disabled/);
+});
+
+test("operations show their exact scope, and only the desktop app's page offers to approve", async () => {
+  const { OperationsPanel, hasOperations, pendingOperations } = await vite.ssrLoadModule("/src/OperationApprovals.tsx");
+  const request = {
+    id: "5f0c2a1b-0000-4000-8000-000000000000",
+    operation: "rehearsal",
+    title: "A made-up run",
+    summary: "Runs nothing.",
+    billing: "Included usage only.",
+    digest: "sha256-synthetic",
+    state: "pending",
+    uses: [{ name: "probe", label: "One probe" }],
+    binds: [{ name: "rev", label: "Revision", value: "abc123" }],
+    approvalMs: 3_600_000,
+    createdAt: 1,
+    expiresAt: 2,
+    decidedAt: null,
+    validUntil: null,
+    endedAt: null,
+    steps: [],
+  };
+  const approved = { ...request, id: "6f0c2a1b", state: "approved", validUntil: 3 };
+  const closed = { ...request, id: "7f0c2a1b", state: "expired", endedAt: 3 };
+  const shown = (canApprove: boolean, problem: string | null = null) => ({ view: { canApprove, open: [request, approved], closed: [closed] }, problem });
+  const render = (operations: object) => renderToStaticMarkup(createElement(OperationsPanel, { changes: new EventTarget(), operations }));
+
+  const app = render(shown(true));
+  for (const text of ["Approve this run", "Decline", "Revoke approval", request.id, request.digest, "abc123", request.billing, "it lasts 1 h", "Earlier (1)"])
+    assert.ok(app.includes(text), text);
+  const browser = render(shown(false));
+  assert.doesNotMatch(browser, /Approve this run/);
+  assert.match(browser, /To approve this, open the Workbench in the Agent Connector app\./);
+  assert.match(browser, /Decline/);
+  assert.match(browser, /Revoke approval/);
+  assert.equal(pendingOperations(shown(true)), 1, "an approval that runs is not waiting");
+
+  // What was read stays, and says it may be old. Nothing read is never taken for nothing waiting.
+  assert.match(render(shown(true, "unavailable")), /Couldn’t refresh these/);
+  const unread = { view: null, problem: "unavailable" };
+  assert.match(render(unread), /couldn’t be loaded, so whether one is waiting for you isn’t known/);
+  assert.equal(hasOperations(unread), true);
+  for (const problem of ["missing", null]) assert.equal(hasOperations({ view: null, problem }), false);
 });
 
 test("the limits inspector distinguishes shared credit contributions, balances and missing data", async () => {

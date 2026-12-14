@@ -13,6 +13,21 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Tasks and operations can be handled in the Workbench** (W5 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
+  It uses the engine's existing routes and rules. The planning board keeps everything it had.
+  - **New task**, **Edit…**, **Cancel task…** and **Reopen…** say what the change does to offers, claims and proposals
+    before it is saved. **Import tasks…** takes a whole file. Both are there with no task on the board too.
+  - When a task changed meanwhile, what you typed is kept and nothing is saved over it. You load the latest record and
+    choose between the two values of each field changed on both sides. A lost answer is never sent again by itself.
+    It settles only the very edit that was sent: what you typed since stays.
+  - A new task can go straight into a workstream. If only that step fails, only that step is repeated. When the task or
+    the shared grouping changed meanwhile, or a lost answer leaves open who added the task, nothing is placed until you
+    have seen where the task is.
+  - For another project folder, a form names both outcomes: only the engine knows whether it is the task's own project.
+  - The task filter has **Cancelled**, and **Open** no longer counts cancelled tasks.
+  - **Operations** waiting for your approval stand beside Task decisions with a count of their own, also with no task or
+    when the tasks can't be read. Approving still needs the desktop app, and its hint now points to the Workbench.
+
 - **Workstreams can be managed in the Workbench** (W4 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
   It uses the engine's existing routes. These controls appear only with the shared grouping, and only change navigation.
   - **New workstream** makes an empty one, with or without a project, before there is any task. **Manage workstream** in
