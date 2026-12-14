@@ -13,6 +13,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Suggest grouping** in the Workbench project inspector offers local, evidence-based Workstream names,
+  historical session placements and separately confirmed checkout bindings. Owners can review and undo selected
+  changes. Migration 31 stores the organization receipts. See [local suggestions](docs/workstream-suggestions.md).
 - **A project's settings can be changed in the Workbench** (W6 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
   The inspector of a project uses the planning board's own controls and routes. The planning board keeps everything it had.
   - Choosing **Off**, **Ask** or **Allow** first says which claims, proposals, requests, offers and roles would end. Nothing is
