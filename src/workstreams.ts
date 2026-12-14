@@ -1741,7 +1741,17 @@ export class Workstreams {
     const chose = choice && choice.target !== "automatic" ? chosen(choice) : null;
     const match = chose ? undefined : this.one<{ workstream: string }>(SQL.matched, s.session);
     const engine = chose ?? (match ? ({ kind: "workstream", workstream: match.workstream } as const) : null);
-    if (this.one("SELECT 1 FROM initiative_protected WHERE session=? AND (? IS NULL OR root=?)", s.session, group?.project ?? null, group?.project ?? null))
+    // Owner choices displace live facts even across roots. Historical
+    // suppression is specific to the destination project.
+    if (
+      this.one(
+        "SELECT 1 FROM initiative_associations WHERE session=? AND ended IS NULL UNION ALL SELECT 1 FROM initiative_proposals WHERE session=? AND state='pending' UNION ALL SELECT 1 FROM initiative_protected WHERE session=? AND root=?",
+        s.session,
+        s.session,
+        s.session,
+        group?.project ?? null,
+      )
+    )
       return entry(settled(group, false, "engine-choice", decision), engine);
     const same = group ? engine?.kind === "workstream" && engine.workstream === group.workstream : engine?.kind === "unassigned";
     const conflict = chose ? "engine-choice" : choice ? "engine-cleared" : match ? "engine-match" : null;

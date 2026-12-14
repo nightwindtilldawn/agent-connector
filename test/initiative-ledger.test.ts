@@ -186,3 +186,29 @@ test("retired suppression stays protected for history at its own root only", () 
   assert.equal(db.prepare("SELECT 1 FROM initiative_protected WHERE session=? AND root='another'").get(self.session), undefined);
   assert.equal(l.policy(self), null);
 });
+test("a placeholder or missing project cannot reconcile deferred reservations", () => {
+  const { db, stream } = fixture();
+  stream("Old");
+  db.exec("BEGIN");
+  try {
+    db.prepare("INSERT INTO initiative_roots(root,incarnation,mode) VALUES(?,?,'suggest')").run(root, "unverified:" + root);
+    db.prepare("INSERT INTO initiative_incarnations VALUES(?,?,1)").run("unverified:" + root, root);
+    assert.throws(() => backfillNames(db, root), /verified/);
+    assert.throws(() => backfillNames(db, ""), /project/);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM workstream_initiative_names").get()?.n, 1);
+  } finally {
+    db.exec("ROLLBACK");
+  }
+});
+test("same-root registration churn retains historical suppression without activating the retired incarnation", () => {
+  const { l, db, mode, self } = fixture();
+  mode("suggest");
+  db.prepare("INSERT INTO initiative_suppression VALUES(?,?,1,1)").run(self.incarnation, self.session);
+  const add = db.prepare("INSERT INTO agent_project_folders(root,display,created_at) VALUES(?,?,?)");
+  add.run(root, root, 1);
+  db.prepare("DELETE FROM agent_project_folders WHERE root=?").run(root);
+  add.run(root, root, 2);
+  mode("suggest");
+  assert.equal(l.policy(self), null);
+  assert.equal(db.prepare("SELECT incarnation FROM initiative_protected WHERE session=? AND root=?").get(self.session, root)?.incarnation, self.incarnation);
+});

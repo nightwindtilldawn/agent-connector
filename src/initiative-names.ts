@@ -23,25 +23,30 @@ export function reserveName(db: Db, root: string, id: string, name: string) {
   ).run(inc, key, inc, key);
 }
 
-export function backfillNames(db: Db, root?: string) {
-  if (root && !db.prepare("SELECT incarnation FROM initiative_roots WHERE root=?").get(root)?.incarnation)
-    throw new Error("A verified incarnation is required to reconcile names.");
-  const entries = db.prepare("SELECT id,name,project,state FROM workstreams WHERE (? IS NULL OR project=?)").all(root ?? null, root ?? null);
-  for (const row of entries) {
-    const project = String(row.project),
-      id = String(row.id);
-    reserveName(db, project, id, String(row.name));
+/** Migration 32 only. Preserve original names before any project opts in.
+ * Does not reconcile, delete, enable or disclose anything. */
+export function seedUnverifiedNames(db: Db) {
+  if (db.prepare("SELECT 1 FROM initiative_roots LIMIT 1").get()) throw new Error("Only valid on initial upgrade.");
+  for (const row of db.prepare("SELECT id,name,project,state FROM workstreams").all()) {
+    reserveName(db, String(row.project), String(row.id), String(row.name));
+    if (row.state === "archived") db.prepare("UPDATE workstream_initiative_members SET alias=1 WHERE stream=?").run(row.id);
+  }
+}
+export function backfillNames(db: Db, root: string) {
+  if (!root || !db.isTransaction) throw new Error("Reconciliation requires a project transaction.");
+  const inc = db
+    .prepare("SELECT incarnation FROM initiative_roots JOIN initiative_incarnations USING(root,incarnation,generation) WHERE root=? AND mode<>'off'")
+    .get(root)?.incarnation;
+  if (typeof inc !== "string" || !inc || inc.startsWith("unverified:")) throw new Error("A verified incarnation is required to reconcile names.");
+  for (const row of db.prepare("SELECT id,name,state FROM workstreams WHERE project=?").all(root)) {
+    const id = String(row.id);
+    reserveName(db, root, id, String(row.name));
     if (row.state === "archived") db.prepare("UPDATE workstream_initiative_members SET alias=1 WHERE stream=?").run(id);
-    if (root) {
-      const inc = db.prepare("SELECT incarnation FROM initiative_roots WHERE root=?").get(root)?.incarnation;
-      for (const old of db.prepare("SELECT DISTINCT spelling FROM workstream_initiative_members WHERE stream=? AND alias=1").all(id)) {
-        reserveName(db, root, id, String(old.spelling));
-        db.prepare("UPDATE workstream_initiative_members SET alias=1 WHERE incarnation=? AND stream=? AND spelling=?").run(inc ?? null, id, old.spelling);
-      }
+    for (const old of db.prepare("SELECT DISTINCT spelling FROM workstream_initiative_members WHERE stream=? AND alias=1").all(id)) {
+      reserveName(db, root, id, String(old.spelling));
+      db.prepare("UPDATE workstream_initiative_members SET alias=1 WHERE incarnation=? AND stream=? AND spelling=?").run(inc, id, old.spelling);
     }
   }
-  if (root) {
-    db.prepare("DELETE FROM workstream_initiative_members WHERE incarnation=?").run("unverified:" + root);
-    db.prepare("DELETE FROM workstream_initiative_names WHERE incarnation=?").run("unverified:" + root);
-  }
+  db.prepare("DELETE FROM workstream_initiative_members WHERE incarnation=?").run("unverified:" + root);
+  db.prepare("DELETE FROM workstream_initiative_names WHERE incarnation=?").run("unverified:" + root);
 }

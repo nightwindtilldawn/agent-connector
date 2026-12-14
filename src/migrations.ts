@@ -5,7 +5,7 @@
 // `PRAGMA user_version`. A database from a newer Agent Connector (a higher
 // version than this list knows) is refused rather than written to.
 import type { Db } from "./db.ts";
-import { backfillNames } from "./initiative-names.ts";
+import { seedUnverifiedNames } from "./initiative-names.ts";
 
 export interface Migration {
   version: number;
@@ -1813,7 +1813,7 @@ CREATE TRIGGER initiative_spelling AFTER UPDATE OF name,state ON workstreams
 CREATE TRIGGER initiative_intake_fixed BEFORE UPDATE ON initiative_intake BEGIN SELECT RAISE(ABORT,'Immutable receipt'); END;
 CREATE TRIGGER initiative_intake_kept BEFORE DELETE ON initiative_intake BEGIN SELECT RAISE(ABORT,'Immutable receipt'); END;
 `);
-      backfillNames(db);
+      seedUnverifiedNames(db);
       for (const [event, prefix] of [
         ["INSERT", "NEW"],
         ["DELETE", "OLD"],
