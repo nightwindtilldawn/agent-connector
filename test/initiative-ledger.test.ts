@@ -4,6 +4,8 @@ import { openDb } from "../src/db.ts";
 import { migrate, MIGRATIONS } from "../src/migrations.ts";
 import { backfillNames } from "../src/initiative-names.ts";
 import { InitiativeLedger } from "../src/initiative-ledger.ts";
+import type { Board, SessionView } from "../src/api-types.ts";
+import { workspace } from "../web/src/workspace.ts";
 import { Workstreams } from "../src/workstreams.ts";
 const root = "C:\\synthetic";
 function fixture() {
@@ -201,7 +203,7 @@ test("a placeholder or missing project cannot reconcile deferred reservations", 
   }
 });
 test("same-root registration churn retains historical suppression without activating the retired incarnation", () => {
-  const { l, db, mode, self } = fixture();
+  const { l, db, mode, self, ws } = fixture();
   mode("suggest");
   db.prepare("INSERT INTO initiative_suppression VALUES(?,?,1,1)").run(self.incarnation, self.session);
   const add = db.prepare("INSERT INTO agent_project_folders(root,display,created_at) VALUES(?,?,?)");
@@ -210,5 +212,15 @@ test("same-root registration churn retains historical suppression without activa
   add.run(root, root, 2);
   mode("suggest");
   assert.equal(l.policy(self), null);
+  const current = l.root(root);
+  assert.equal(current.mode, "suggest");
+  assert.notEqual(current.incarnation, self.incarnation);
+  assert.equal(current.generation, 4);
+  const subject = { key: self.session, agent: "example", sessionId: "self", state: "running", project: root, cwd: root, updatedAt: 100 } as SessionView;
+  const v = workspace({ tasks: [], projects: [], designations: [] } as unknown as Board, [subject], [], ws.snapshot());
+  assert.deepEqual(
+    v.general(root).map((s) => s.key),
+    [self.session],
+  );
   assert.equal(db.prepare("SELECT incarnation FROM initiative_protected WHERE session=? AND root=?").get(self.session, root)?.incarnation, self.incarnation);
 });
