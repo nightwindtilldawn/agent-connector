@@ -40,7 +40,7 @@ function setup() {
   call("place-sessions", { sessions: [override], target: { kind: "unassigned" } });
   const visible = [top, other, "test:child", "test:live", override];
   const suggest = () => call("suggest", { project, visible, preview: true }).draft!;
-  return { db, streams, tasks, call, w, top, other, suggest, claim };
+  return { db, streams, tasks, call, w, top, other, suggest, claim, visible };
 }
 test("draft is owner invoked, read-only and grounded in eligible task revisions", () => {
   const { db, streams, w, call, suggest, top, other } = setup();
@@ -63,5 +63,83 @@ test("draft is owner invoked, read-only and grounded in eligible task revisions"
   assert.equal(suggest().rows.length, 1);
   db.prepare("DELETE FROM work_task_history WHERE task='b'").run();
   assert.equal(suggest().rows.length, 0);
+  db.close();
+});
+test("no truncated claims, pre-session claims or conflicting descendant project", () => {
+  const { db, suggest, claim, top } = setup();
+  const found = () => suggest().rows.some((r) => r.session === top);
+  db.prepare("UPDATE sessions SET started_at=20 WHERE key=?").run(top);
+  assert.equal(found(), false);
+  db.prepare("UPDATE sessions SET started_at=1 WHERE key=?").run(top);
+  db.prepare("UPDATE sessions SET cwd=NULL WHERE key='test:child'").run();
+  assert.equal(found(), false);
+  db.prepare("UPDATE sessions SET cwd=? WHERE key='test:child'").run(project);
+  assert.ok(found());
+  db.prepare(
+    "INSERT INTO work_claims(id,task,project,session,integration,principal,trust,basis,state,progress,acquired_at,renewed_at) VALUES ('gone','outside','other','test:child','test','self','routing','owner-approved','active','in_progress',2,2)",
+  ).run();
+  assert.equal(found(), false);
+  claim("3", "a");
+  claim("4", "a");
+  assert.equal(
+    suggest().rows.some((r) => r.evidence.some((f) => f.task === "a")),
+    false,
+  );
+  db.close();
+});
+function batchSetup() {
+  const s = setup(),
+    { streams, suggest, visible, top, other, w } = s;
+  const plan = {
+    action: "organize",
+    project,
+    visible,
+    expectedRevision: streams.snapshot().revision,
+    draft: suggest().id,
+    creates: [{ ref: "g0", name: "New group" }],
+    pins: [
+      { session: top, target: w },
+      { session: other, target: "g0" },
+    ],
+  };
+  const preview = streams.apply({ ...plan, preview: true });
+  assert.equal(preview.changed, false);
+  assert.equal(streams.snapshot().revision, plan.expectedRevision);
+  const apply = { ...plan, fingerprint: preview.fingerprint };
+  return { ...s, plan, apply };
+}
+test("owner-confirmed grouping, same-revision replay, rollback and guarded undo", () => {
+  const { db, streams, apply, visible, top, other } = batchSetup();
+  const before = streams.snapshot();
+  assert.throws(() => streams.apply({ ...apply, pins: [...apply.pins, { session: "test:child", target: "g0" }] }));
+  assert.deepEqual(streams.snapshot(), before);
+  const r = streams.apply(apply).groupReceipt!;
+  assert.equal(r.streams.length, 1);
+  assert.equal(r.pins[1].target, r.streams[0]);
+  assert.equal(streams.snapshot().revision, before.revision + 1);
+  assert.deepEqual(streams.apply(apply).groupReceipt, r);
+  assert.throws(() => streams.apply({ ...apply, creates: [{ ref: "g0", name: "Another" }] }));
+  const undo = { action: "undo-grouping", project, visible, receipt: r.id, unpin: [top, other], archive: r.streams, expectedRevision: r.revision };
+  const fingerprint = streams.apply({ ...undo, preview: true }).fingerprint;
+  const out = streams.apply({ ...undo, fingerprint });
+  assert.equal(out.groupReceipt?.undoOf, r.id);
+  assert.deepEqual(out.snapshot.sessions, before.sessions);
+  assert.equal(out.snapshot.workstreams.find((w) => w.id === r.streams[0])?.state, "archived");
+  assert.equal(streams.apply({ ...undo, fingerprint }).changed, false);
+  assert.equal(streams.apply(apply).changed, false);
+  assert.deepEqual(streams.snapshot(), out.snapshot);
+  db.close();
+});
+test("fresh eligibility, atomic refusal and ABA even after a new preview", () => {
+  const { db, streams, apply, call, visible, top, w } = batchSetup();
+  const before = streams.snapshot();
+  db.prepare("UPDATE sessions SET parent='test:new' WHERE key=?").run(top);
+  assert.throws(() => streams.apply(apply));
+  assert.equal(streams.snapshot().revision, before.revision);
+  db.prepare("UPDATE sessions SET parent=NULL WHERE key=?").run(top);
+  const r = streams.apply(apply).groupReceipt!;
+  call("place-sessions", { sessions: [top], target: { kind: "automatic" } });
+  call("place-sessions", { sessions: [top], target: { kind: "workstream", workstream: w } });
+  assert.throws(() => call("undo-grouping", { project, visible, receipt: r.id, unpin: [top], archive: [], preview: true }), /choice changed/);
   db.close();
 });

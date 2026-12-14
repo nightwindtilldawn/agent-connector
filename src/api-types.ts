@@ -651,6 +651,8 @@ export interface WorkstreamsSnapshot {
  * browser stored it. It is previewed and confirmed as a `bind` is, and the source in the browser is never changed.
  */
 export interface GroupEvidence {
+  review?: string;
+  proposalRevision?: number;
   task: string;
   revision: number;
   role: "holder" | "reviewer";
@@ -666,7 +668,21 @@ export interface GroupRow {
   evidence: GroupEvidence[];
   children: string[];
 }
+export interface GroupReceipt {
+  id: string;
+  revision: number;
+  at: number;
+  streams: string[];
+  pins: { session: string; target: string }[];
+  undoOf: string | null;
+}
+export type GroupDecision = { project: string; visible: string[] } & (
+  | { action: "organize"; draft: string; creates: { ref: string; name: string }[]; pins: { session: string; target: string }[] }
+  | { action: "undo-grouping"; receipt: string; unpin: string[]; archive: string[] }
+);
+
 export interface GroupDraft {
+  recent?: GroupReceipt[];
   id: string;
   project: string;
   protected: number;
@@ -675,6 +691,7 @@ export interface GroupDraft {
   rows: GroupRow[];
 }
 export type WorkstreamRequest =
+  | (GroupDecision & CheckoutConfirmation)
   | { action: "suggest"; project: string; visible: string[]; preview: true }
   | { action: "create"; project: string | null; name: string }
   | { action: "rename"; workstream: string; name: string }
@@ -819,6 +836,7 @@ export type WorkstreamAction = WorkstreamRequest & { expectedRevision: number };
 /** What an applied action answers. An action that asks for what already holds changes nothing and notifies no one. */
 export interface WorkstreamsChange {
   draft?: GroupDraft;
+  groupReceipt?: GroupReceipt;
   changed: boolean;
   /** The workstream a create made. */
   workstream?: string;

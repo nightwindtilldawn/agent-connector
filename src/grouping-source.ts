@@ -126,7 +126,8 @@ export function rank(input: SuggestionInput, threshold = 0.9, margin = 0.2, dire
     }
     const alternatives = unique([...scores.keys(), ...reviewed.flatMap((id) => tasks.get(id)?.destination ?? novel.get(id) ?? [])]);
     // Never average away conflicting work. Reviews can veto a placement, never establish one.
-    const ambiguous = competing || winners.size > 1 || reviewed.some((id) => !winners.has(tasks.get(id)?.destination ?? novel.get(id) ?? ""));
+    const ambiguous = competing || winners.size > 1 || (reviewed.length > 0 && alternatives.length > 1);
+    if (reviewed.some((id) => !tasks.get(id)?.destination && !novel.has(id))) missing = true;
     const target = !ambiguous && !missing && held.length && evidence.length <= 8 ? ([...winners][0] ?? null) : null;
     return {
       ref,
