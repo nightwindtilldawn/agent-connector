@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { WORKSTREAM_NAME_LIMIT } from "../src/api-types.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compare, evaluate, expected, schedule, statistics, Trace, verbs, type Sample } from "../experiments/initiative-qualification/check.ts";
@@ -125,4 +128,60 @@ test("a missing pair or repeated trial cannot contribute to qualification", asyn
   }
   await assert.rejects(evaluate(input(false)), /Missing trial/);
   await assert.rejects(evaluate(input(true)), /schedule/);
+});
+
+test("direct CLI execution fails closed on an empty evidence stream", () => {
+  const file = fileURLToPath(new URL("../experiments/initiative-qualification/check.ts", import.meta.url));
+  const run = spawnSync(process.execPath, [file], { encoding: "utf8", input: "", windowsHide: true });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /Missing trial/);
+});
+
+test("non-success responses still need dummy handles, and A1 never returns near-match targets", () => {
+  const trace = new Trace();
+  assert.throws(() => trace.read(encode({ code: "REFUSED_" }), "join", "denied"));
+  assert.throws(() => trace.read(encode({ code: "RETRY___", candidates: [] }, 8192), "discovery", "unreliable"));
+  const matched = (code: string, name: string) => encode({ code, discovery: handle(1), candidates: [{ candidate: handle(2), name, reason: "exact" }] }, 8192);
+  assert.throws(() => trace.read(matched("AMBIG___", "Other"), "discovery", "ambiguous"));
+  const max = "x".repeat(WORKSTREAM_NAME_LIMIT);
+  assert.doesNotThrow(() => trace.read(matched("MATCHED_", max), "discovery", "exact"));
+  assert.throws(() => trace.read(matched("MATCHED_", max + "x"), "discovery", "exact"));
+});
+
+// Manufactured records only. These exercise the parser at full cardinality,
+// never the engine or any runtime qualification.
+async function* records(mode: "complete" | "malformed" | "extra") {
+  function arm(seed: number) {
+    const [discovery1, submission, follow] = start(seed);
+    return {
+      discovery: [discovery1, follow],
+      submission: [discovery1, submission, follow],
+      replay: [discovery1, submission, submission, follow],
+      second: [discovery1, submission, sample(discovery("NO_MATCH", seed + 3)), sample(mutation("RECEIVED", seed + 4)), follow],
+    };
+  }
+  const control = arm(1),
+    hidden = arm(17);
+  const cache = new Map<string, string>();
+  for (const row of schedule()) {
+    const op = row.operation;
+    if (!cache.has(op)) cache.set(op, JSON.stringify({ control: control[op], hidden: hidden[op] }).slice(1));
+    yield JSON.stringify(row).slice(0, -1) + "," + cache.get(op);
+  }
+  for (const verb of verbs) {
+    const observed = sample(verb === "discovery" ? discovery() : mutation());
+    for (let index = 1; index <= 2500; index++) {
+      if (mode === "malformed" && verb === "start" && index === 2500) observed.missedDeadline = true;
+      yield JSON.stringify({ verb, index, workload: "maximum", sample: observed });
+    }
+  }
+  if (mode === "extra") yield "{}";
+}
+test("all 12,000 manufactured pairs plus 10,000 workload records remain inconclusive, late failures reject the stream", async () => {
+  const result = await evaluate(records("complete"));
+  assert.equal(result.cases.length, 12);
+  assert.equal(result.withinBounds, true);
+  assert.equal(result.qualification, "inconclusive");
+  await assert.rejects(evaluate(records("malformed")), /Missed deadline/);
+  await assert.rejects(evaluate(records("extra")), /extra records/);
 });

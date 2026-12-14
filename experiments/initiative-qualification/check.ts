@@ -1,6 +1,9 @@
 // A5 offline paired-trial verifier. This file imports no engine, ledger or agent.
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { WORKSTREAM_NAME_LIMIT } from "../../src/api-types.ts";
 
 export const differences = ["reservation", "suppression", "revision"] as const;
 export const operations = ["discovery", "submission", "replay", "second"] as const;
@@ -92,12 +95,13 @@ export class Trace {
       const id = (v: string) => (mask ? this.ordinal(v) : v);
       let body;
       if (verb === "discovery") {
+        // A1 emits at most one unique exact candidate. Even ambiguity reveals no target.
         check(Array.isArray(row.candidates) && row.candidates.length === (code === "MATCHED_" ? 1 : 0), "Unexpected candidates");
         const discovery = id(row.discovery);
         const candidates = row.candidates.map(({ candidate, name, reason }: { candidate: string; name: string; reason: string }) => {
           check(
             typeof name === "string" &&
-              name.length <= 80 &&
+              name.length <= WORKSTREAM_NAME_LIMIT &&
               name.trim() &&
               name.isWellFormed() &&
               !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) &&
@@ -213,8 +217,12 @@ export async function evaluate(lines: AsyncIterable<string>) {
   return { cases, maxProcessingMs, withinBounds, qualification: withinBounds ? "inconclusive" : "failed" };
 }
 
-if (import.meta.main) {
+// Node 24.0 and 24.1 predate import.meta.main. A direct invocation must
+// never return success by merely loading the exported functions.
+const direct = import.meta.main ?? (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url);
+if (direct) {
   try {
+    check(Number(process.versions.node.split(".")[0]) >= 24, "This checker requires Node 24 or later");
     if (process.argv[2] === "schedule") {
       for (const row of schedule()) console.log(JSON.stringify(row));
     } else {
