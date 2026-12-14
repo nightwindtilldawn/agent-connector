@@ -45,6 +45,18 @@ test("the server requires the active W1 spelling and Off ends every publication 
   assert.deepEqual((await intake.inbox()).settings[0].shared, []);
   assert.equal(db.prepare("SELECT ended FROM initiative_publications").get()?.ended, snapshot.revision + 1);
 });
+test("a saved mode outside this release is withdrawable only", async () => {
+  const { intake, db, rev } = setup();
+  // Simulate opening a future row. No mode setter or autonomous operation exists here.
+  db.prepare("UPDATE initiative_roots SET mode='autonomous' WHERE root=?").run(project);
+  const view = (await intake.inbox()).settings[0];
+  assert.deepEqual(view.allowed, ["off"]);
+  assert.deepEqual(view.recipients, []);
+  assert.throws(() => intake.settings({ action: "policy", project, mode: "suggest", expected: rev() }));
+  const preview = entry(intake.settings({ action: "policy", project, mode: "off", expected: rev() }));
+  intake.settings({ action: "save", token: preview.token });
+  assert.equal(db.prepare("SELECT mode FROM initiative_roots WHERE root=?").get(project)?.mode, "off");
+});
 function entry(r: InitiativeSettingResult) {
   assert("token" in r);
   return r;

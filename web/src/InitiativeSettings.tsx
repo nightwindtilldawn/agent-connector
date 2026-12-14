@@ -8,7 +8,12 @@ import type {
   WorkstreamsSnapshot,
 } from "../../src/api-types.ts";
 import { api } from "./api.ts";
-const modeName: Record<InitiativeMode, string> = { off: "Off", suggest: "Suggest", "auto-join": "Auto-join" };
+const modeName: Record<InitiativeSettings["mode"], string> = {
+  autonomous: "Autonomous (unavailable)",
+  off: "Off",
+  suggest: "Suggest",
+  "auto-join": "Auto-join",
+};
 const effect: Record<InitiativeMode, string> = {
   off: "Retire existing session associations, block automatic reassociation and keep their history.",
   suggest: "Let eligible sessions request an association. Only you can approve it.",
@@ -76,7 +81,7 @@ export function InitiativeSettingsPanel({
             </button>
           ))}
       </div>
-      {project.mode !== "off" && active.length > 0 && (
+      {project.mode !== "off" && project.mode !== "autonomous" && active.length > 0 && (
         <details>
           <summary>Published workstream names · {project.shared.length}</summary>
           <label>
@@ -143,8 +148,8 @@ export function InitiativeSettingsPanel({
               </strong>
               <p>{effect[change.mode]}</p>
               <p>
-                Withdraw {preview.prior.pending} pending proposals and {preview.prior.shared.length} publications. Losing the original grant can end
-                participation, including after restart.
+                Withdraw {preview.prior.pending} pending proposals and {preview.prior.shared.length} publications. If the original grant expires or the engine
+                restarts, affected sessions stop participating.
               </p>
             </>
           ) : (

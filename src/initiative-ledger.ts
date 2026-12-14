@@ -77,7 +77,6 @@ export class InitiativeLedger {
     const rows: InitiativeSettings[] = [];
     for (const [root, list] of projects) {
       const r = this.root(root);
-      if (r.mode === "autonomous") continue;
       let inc: string | null = null;
       try {
         inc = this.context.verify(root, r.generation);
@@ -86,9 +85,10 @@ export class InitiativeLedger {
       }
       const verified = Boolean(inventoried.has(root) && inc && (!r.incarnation || inc === r.incarnation));
       const allowed: InitiativeMode[] = ["off"];
-      if (verified) for (const mode of ["suggest", "auto-join"] as const) if (available(() => this.context.qualified(mode))) allowed.push(mode);
+      if (verified && r.mode !== "autonomous")
+        for (const mode of ["suggest", "auto-join"] as const) if (available(() => this.context.qualified(mode))) allowed.push(mode);
       if (r.mode === "off" && allowed.length === 1) continue;
-      const active = r.mode !== "off" && allowed.includes(r.mode);
+      const active = r.mode !== "off" && r.mode !== "autonomous" && allowed.includes(r.mode);
       const recipients = active
         ? list
             .filter((p) => p.incarnation === inc && available(() => this.context.eligible(p)))
@@ -137,7 +137,8 @@ export class InitiativeLedger {
       audience.length > 100 ||
       typeof stream !== "string" ||
       typeof name !== "string" ||
-      prior.mode === "off"
+      prior.mode === "off" ||
+      prior.mode === "autonomous"
     )
       throw stale();
     const incarnation = this.root(project).incarnation;

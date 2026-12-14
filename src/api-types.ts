@@ -625,7 +625,8 @@ export type InitiativeMode = "off" | "suggest" | "auto-join";
 export type InitiativePerson = { session: string; integration: string; provider: string };
 export type InitiativeSettings = {
   project: string;
-  mode: InitiativeMode;
+  /** A later ledger mode is readable for withdrawal, never selectable here. */
+  mode: InitiativeMode | "autonomous";
   allowed: InitiativeMode[];
   pending: number;
   generation: number;
