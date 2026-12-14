@@ -254,3 +254,20 @@ test("indistinguishable duplicate labels have no order-dependent selectable refe
     assert.deepEqual(r.candidates, []);
   }
 });
+
+test("duplicate visible rows for a stream are withheld in both input orders", async () => {
+  const { run, publish } = fixture();
+  for (const name of ["Desks", "Desk", "bad\u202e"]) {
+    const pairs = [publish("Desk"), publish(name)];
+    for (const rows of [pairs, [...pairs].reverse()]) {
+      const r = await run(rows);
+      assert.equal(r.code, "AMBIG___");
+      assert.deepEqual(r.candidates, []);
+    }
+  }
+});
+test("a registered integration cannot use an invalid provider declaration even when admission echoes it", async () => {
+  const { run, admission, registry } = fixture();
+  registry.get = (id) => ({ id, billing: { provider: "invalid provider!" }, tools: ["discover_initiative"] });
+  assert.equal((await run([], undefined, { ...admission, provider: "invalid provider!" })).code, "REFUSED_");
+});

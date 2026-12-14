@@ -1,6 +1,7 @@
 // A1 discovery core. Not registered with the relay. Only the engine may supply
 // fresh admission facts and the recipient-scoped catalog. Never use a W1 snapshot
 // as that catalog. The dispatch deadline and rate gates belong outside this core.
+import { validIntegrationId } from "./agents/types.ts";
 import { randomBytes } from "node:crypto";
 import type { Grant, Grants } from "./messaging/grants.ts";
 import { type AgentSessionPrincipal, meetsTrust, sessionKey } from "./messaging/principal.ts";
@@ -72,7 +73,8 @@ const tokens = (key: string) => new Set(key.match(/[\p{L}\p{N}]+/gu));
 function match(scope: Scope, key: string, rows: readonly Publication[]) {
   const wanted = tokens(key);
   const matches: Match[] = [];
-  const seen = new Set<string>();
+  const members = new Map<string, number>();
+  let inconsistent = false;
   for (const row of rows) {
     if (
       !sameRecipient(scope, row.recipient) ||
@@ -83,8 +85,11 @@ function match(scope: Scope, key: string, rows: readonly Publication[]) {
     )
       continue;
     const normalized = initiativeKey(row.approved);
-    if (!normalized || seen.has(row.stream)) continue;
-    seen.add(row.stream);
+    members.set(row.stream, (members.get(row.stream) ?? 0) + 1);
+    if (!normalized || members.get(row.stream) !== 1) {
+      inconsistent = true;
+      continue;
+    }
     if (normalized === key) matches.push({ stream: row.stream, name: row.approved, reason: "exact" });
     else if ([...tokens(normalized)].some((word) => wanted.has(word))) matches.push({ stream: row.stream, name: row.approved, reason: "similar" });
   }
@@ -93,9 +98,9 @@ function match(scope: Scope, key: string, rows: readonly Publication[]) {
   // every tied candidate, including ties across the five-candidate boundary.
   const counts = new Map<string, number>();
   for (const m of matches) counts.set(m.name, (counts.get(m.name) ?? 0) + 1);
-  const visible = matches.filter((m) => counts.get(m.name) === 1);
+  const visible = matches.filter((m) => counts.get(m.name) === 1 && members.get(m.stream) === 1);
   return {
-    ambiguous: visible.length !== matches.length,
+    ambiguous: inconsistent || visible.length !== matches.length,
     items: visible.sort((a, b) => (a.reason !== b.reason ? (a.reason === "exact" ? -1 : 1) : a.name === b.name ? 0 : a.name < b.name ? -1 : 1)).slice(0, 5),
   };
 }
@@ -130,6 +135,9 @@ export class InitiativeDiscovery {
       this.live.delete(grant);
       return null;
     }
+    // Integrations is the capability registry. Billing.view groups by
+    // billing.provider ?? id. Here require the explicit provider declaration
+    // AND the verb on this integration. Never infer support from the id.
     const registered = this.registry.get(grant.integration);
     if (
       !registered ||
@@ -137,6 +145,7 @@ export class InitiativeDiscovery {
       !toolAllowed(registered, "discover_initiative") ||
       !admission?.current ||
       admission.schema !== "initiative/1" ||
+      !validIntegrationId(registered.billing?.provider) ||
       registered.billing?.provider !== admission.provider ||
       admission.eligible !== true ||
       !["suggest", "auto-join", "autonomous"].includes(admission.mode) ||
