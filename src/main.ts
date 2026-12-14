@@ -39,6 +39,7 @@ import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
 import { Projects } from "./messaging/projects.ts";
+import { directoryId } from "./messaging/project-consent.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
@@ -51,6 +52,7 @@ import { ledgerOwners } from "./session-hierarchy.ts";
 import { hierarchyRelation } from "./working-reviews.ts";
 import { WorkingState } from "./working-state.ts";
 import { sessionStanding, Workstreams } from "./workstreams.ts";
+import { checkouts } from "./workstream-checkouts.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
 import { Messenger } from "./messaging/messenger.ts";
@@ -181,10 +183,12 @@ tools.register(guidelinesTool(workGuidelines));
 // Workstreams: the owner's organization of tasks and top sessions in the Workbench
 // (docs/workbench-workstreams-and-board-transition.md). A store of its own, for display: no tool is registered for it,
 // and nothing that authorizes, bills, messages or claims reads it. A project id is checked by strict resolution, and
-// a session's standing is the ledger's session hierarchy, read at each write.
+// a session's standing is the ledger's session hierarchy, read at each write. A checkout is verified with the same
+// strict placement and the folder identities project consent uses: a volume is qualified outside a write only.
 const workstreams = new Workstreams(db, {
   projects,
   sessions: sessionStanding(db, ledgerOwners(db, TRANSCRIPT_AGENTS), integrations),
+  checkouts: checkouts({ projects, identify: (path) => directoryId(path, !db.isTransaction) }),
   onChange: () => engine.emit("change"),
 });
 const grants = new Grants();
@@ -321,7 +325,21 @@ function begin() {
   const found = engine.discover();
   const read = engine.poll();
   console.log(`[engine] ${found} new files, ${read} read in ${Date.now() - t0} ms`);
-  setInterval(() => engine.poll(), config.pollMs);
+  // Workstreams: sessions in a bound checkout are placed as their records are read, whether or not a page is open.
+  // Every session once after the start, then exactly the sessions each pass stored records for, by the keys the
+  // engine names: when their records were read, never the times the records carry. A look that fails is made again.
+  const lookAtCheckouts = (read: readonly string[] = []) => {
+    try {
+      workstreams.observe(read);
+    } catch (error) {
+      logOnce("workstreams:look", "[workstreams] couldn't look at the sessions' checkouts", error);
+    }
+  };
+  setTimeout(lookAtCheckouts, 3000);
+  engine.on("sessions", lookAtCheckouts);
+  setInterval(() => {
+    engine.poll();
+  }, config.pollMs);
   // The delivery follower: settles messages from the recipients' own evidence; at start it reconciles
   // whatever a previous run left unsettled, never resending (docs/stage-7-design.md §7.6).
   messenger.retryCleanup();

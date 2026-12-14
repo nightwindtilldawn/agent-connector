@@ -183,7 +183,9 @@ test("migration 28 follows 27: ledgers at 26 and 27 upgrade with their records a
         assert.deepEqual(schema(db), schema(fresh));
         assert.equal(db.prepare("SELECT revision FROM workstream_revision").get()?.revision, 0);
         assert.equal(db.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
-        // The upgraded ledger keeps an organization.
+        // That was schema 28 exactly. The store reads the schema this Agent Connector writes, so the ledger goes
+        // the rest of the way before it is used. The upgraded ledger keeps an organization.
+        assert.ok(migrate(db).includes(29));
         const streams = new Workstreams(db, { projects: { contactProject: () => null }, sessions: () => "unknown" });
         assert.equal(streams.apply({ action: "create", project: null, name: "After the upgrade", expectedRevision: 0 }).changed, true);
         assert.equal(streams.snapshot().revision, 1);
@@ -247,7 +249,8 @@ test("storage refuses what the store never does, organizing changes nothing else
 test("workstreams are made empty, in a project or with none, and keep their ids through a rename and a reorder", () => {
   const s = setup();
   try {
-    assert.deepEqual(s.streams.snapshot(), { schema: "workstreams/1", revision: 0, workstreams: [], tasks: [], sessions: [] });
+    const empty = { schema: "workstreams/1", revision: 0, workstreams: [], tasks: [], sessions: [], bindings: [], matches: [], suggestions: [] };
+    assert.deepEqual(s.streams.snapshot(), empty);
     const a = s.create(P, "  Checkout  ");
     const b = s.create(P, "Billing");
     const c = s.create(P, "Search");
@@ -870,7 +873,7 @@ test("the organization decides nothing: only the composition root and the owner'
   const sources = sourceFiles(SRC).map((file) => [relative(SRC, file).replaceAll("\\", "/"), readFileSync(file, "utf8")] as const);
   const naming = (pattern: RegExp) => sources.filter(([, text]) => pattern.test(text)).map(([name]) => name);
   assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstreams\.ts"/).sort(), ["main.ts", "server.ts"]);
-  assert.deepEqual(naming(/\bworkstream_(revision|task_placements|session_choices)\b/).sort(), ["migrations.ts", "workstreams.ts"]);
+  assert.deepEqual(naming(/\bworkstream_(revision|task_placements|session_choices|bindings|session_matches)\b/).sort(), ["migrations.ts", "workstreams.ts"]);
   // What it imports: types, the audit log, and one table of limits. No module that authorizes, bills, messages or claims.
   const own = sources.find(([name]) => name === "workstreams.ts")![1];
   const imports = [...own.matchAll(/from "(\.[^"]+)"/g)].map((m) => m[1]);
@@ -882,5 +885,12 @@ test("the organization decides nothing: only the composition root and the owner'
     "./messaging/projects.ts",
     "./session-hierarchy.ts",
     "./working-state.ts",
+    "./workstream-checkouts.ts",
   ]);
+  // The checkout verifier (W2) is for display too: the composition root builds it, the organization takes its types,
+  // and all it imports is the engine's own placement of folders.
+  assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstream-checkouts\.ts"/).sort(), ["main.ts", "workstreams.ts"]);
+  const verifier = sources.find(([name]) => name === "workstream-checkouts.ts")![1];
+  const reads = [...verifier.matchAll(/from "(\.[^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(reads, ["./messaging/projects.ts"]);
 });

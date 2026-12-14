@@ -54,26 +54,32 @@ export class Engine extends EventEmitter {
     return added;
   }
 
-  /** Reads every file that grew. Returns how many files changed. */
+  /**
+   * Reads every file that grew. Returns how many files changed. The sessions whose records were stored in this pass
+   * are then named once, by key ("sessions" event): whatever times the records carry, they were read now.
+   */
   poll(): number {
     const rows = this.db.prepare("SELECT * FROM files").all() as unknown as FileRow[];
     let changed = 0;
+    const sessions = new Set<string>();
     for (const row of rows) {
       const agent = this.agents.get(row.agent);
       const st = statOrNull(row.path);
       if (!agent || !st) continue;
       if (st.size === row.size && st.mtimeMs === row.mtime) continue;
       try {
-        if (this.read(agent, row, st.size, st.mtimeMs)) changed++;
+        if (this.read(agent, row, st.size, st.mtimeMs, sessions)) changed++;
       } catch (error) {
         console.error(`[engine] could not read ${row.path}:`, error);
       }
     }
     if (changed) this.emit("change");
+    if (sessions.size) this.emit("sessions", [...sessions]);
     return changed;
   }
 
-  private read(agent: Agent, row: FileRow, fileSize: number, mtime: number): boolean {
+  /** Reads what is new in one file. The keys of the sessions it stored records for are added to `sessions` once committed. */
+  private read(agent: Agent, row: FileRow, fileSize: number, mtime: number, sessions: Set<string>): boolean {
     let offset = row.offset;
     let state: Record<string, any> = JSON.parse(row.state || "{}");
     // A compressed log (.jsonl.zstd) is read as its text: offsets count
@@ -86,7 +92,8 @@ export class Engine extends EventEmitter {
       offset = 0;
       state = {};
     }
-    const sink = this.sink(agent.id);
+    const seen = new Set<string>();
+    const sink = this.sink(agent.id, seen);
     const fd = text ? -1 : openSync(row.path, "r");
     let any = false;
     try {
@@ -127,6 +134,7 @@ export class Engine extends EventEmitter {
         .prepare("UPDATE files SET offset = ?, size = ?, mtime = ?, state = ? WHERE path = ?")
         .run(offset, fileSize, mtime, JSON.stringify(state), row.path);
       this.db.exec("COMMIT");
+      for (const key of seen) sessions.add(key);
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
@@ -136,7 +144,8 @@ export class Engine extends EventEmitter {
     return any;
   }
 
-  private sink(agent: string): Sink {
+  /** What a parser stores through. `seen` collects the key of each session it stores a record for. */
+  private sink(agent: string, seen: Set<string>): Sink {
     const db = this.db;
     const ensure = db.prepare("INSERT OR IGNORE INTO sessions (key, agent, session_id) VALUES (?, ?, ?)");
     const fields = db.prepare(`
@@ -169,7 +178,6 @@ export class Engine extends EventEmitter {
     const replaceEvent = db.prepare(`
       INSERT OR REPLACE INTO events (key, session, agent, model, at, input, output, reasoning, cache_read, cache_write)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const seen = new Set<string>();
     const keyOf = (id: string) => {
       const key = `${agent}:${id}`;
       if (!seen.has(key)) {

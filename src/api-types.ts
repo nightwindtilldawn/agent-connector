@@ -570,6 +570,49 @@ export interface SessionChoiceView {
   applies: boolean;
 }
 
+/**
+ * One generation of a verified Git checkout's binding to a workstream of the checkout's own project. A rebind keeps
+ * the id, retires the generation and takes the next. Every generation is kept, so a match can name its source.
+ */
+export interface WorkstreamBindingView {
+  id: string;
+  generation: number;
+  workstream: string;
+  project: string;
+  /** The checkout's canonical root. */
+  root: string;
+  /** `active` matches sessions. `inactive` is kept and matches nothing. `retired` was ended by an unbind or a rebind. */
+  state: "active" | "inactive" | "retired";
+  /**
+   * Why an inactive one matches nothing: its workstream is archived, or its checkout is gone or unverifiable
+   * (`missing`), was replaced (`changed`), or is bound elsewhere now (`reassigned`). The owner rebinds or unbinds it.
+   */
+  reason: "archived" | "missing" | "changed" | "reassigned" | null;
+  boundAt: number;
+  endedAt: number | null;
+}
+
+/**
+ * A top-level session's automatic placement: the binding generation the engine verified its folder against, and that
+ * generation's workstream. Kept for good, whatever becomes of the checkout or the binding.
+ */
+export interface SessionMatchView {
+  session: string;
+  binding: string;
+  generation: number;
+  workstream: string;
+  project: string;
+  at: number;
+  /** Whether it is where the session shows: a top-level session now, with no choice of the owner's, which comes first. */
+  applies: boolean;
+}
+
+/** A verified checkout with no active binding that a recent top-level session works in. Only the owner binds it. */
+export interface CheckoutSuggestion {
+  root: string;
+  project: string;
+}
+
 /** The whole organization at one revision: every workstream, archived ones included, and the owner's placements. */
 export interface WorkstreamsSnapshot {
   schema: typeof WORKSTREAMS_SCHEMA;
@@ -577,6 +620,12 @@ export interface WorkstreamsSnapshot {
   workstreams: WorkstreamView[];
   tasks: TaskPlacementView[];
   sessions: SessionChoiceView[];
+  /** Every binding generation, retired ones included. */
+  bindings: WorkstreamBindingView[];
+  /** Every automatic placement. The owner's choice in `sessions` comes first. */
+  matches: SessionMatchView[];
+  /** What the engine has seen lately. Not part of the ledger: it changes without a revision. */
+  suggestions: CheckoutSuggestion[];
 }
 
 /**
@@ -585,6 +634,12 @@ export interface WorkstreamsSnapshot {
  * `place-tasks` with a null workstream clears the placements, back to the project's default plan. It names each
  * task with the revision the board showed for it, to place it and to clear it alike. `place-sessions` with the
  * `automatic` target clears the owner's choice.
+ *
+ * `bind` names a checkout by its canonical root, exactly, and an active workstream of the checkout's own project.
+ * `rebind` verifies a binding's checkout again and binds it, at the next generation, to the workstream named.
+ * `unbind` retires a binding. None of them moves a session already placed: `place-sessions` does. With
+ * `preview: true` each is checked as the write would be and answers the sessions concerned, and nothing is written.
+ * A `bind` or a `rebind` is written only as the confirmation of its preview (`CheckoutConfirmation`).
  */
 export type WorkstreamRequest =
   | { action: "create"; project: string | null; name: string }
@@ -593,7 +648,20 @@ export type WorkstreamRequest =
   | { action: "archive"; workstream: string }
   | { action: "restore"; workstream: string; name?: string }
   | { action: "place-tasks"; tasks: TaskPlacementSubject[]; workstream: string | null; milestone?: string }
-  | { action: "place-sessions"; sessions: string[]; target: SessionTarget | { kind: "automatic" } };
+  | { action: "place-sessions"; sessions: string[]; target: SessionTarget | { kind: "automatic" } }
+  | ({ action: "bind"; workstream: string; path: string } & CheckoutConfirmation)
+  | { action: "unbind"; binding: string; preview?: true }
+  | ({ action: "rebind"; binding: string; workstream: string } & CheckoutConfirmation);
+
+/**
+ * A `bind` or a `rebind` is a preview, or the write that confirms one: it names the `fingerprint` the preview
+ * answered. The engine makes the fingerprint from the action, the revision, the workstream, the checkout's identity
+ * as it verified it and the binding as the ledger holds it, and the write compares it with those facts as it reads
+ * them itself. A write with none is refused as `invalid`. One whose facts differ (a checkout replaced since the
+ * preview, another revision, another workstream) is refused as `preview-changed`, and the owner previews again.
+ * It is a digest of what was shown, not a credential: nothing is stored for it.
+ */
+export type CheckoutConfirmation = { preview: true; fingerprint?: never } | { preview?: never; fingerprint: string };
 
 /**
  * An owner action, with the revision of the snapshot the owner was looking at: a write against any other revision
@@ -607,6 +675,25 @@ export interface WorkstreamsChange {
   changed: boolean;
   /** The workstream a create made. */
   workstream?: string;
+  /** The binding a bind made, or an unbind or a rebind changed. */
+  binding?: string;
+  /** Set on the answer to a preview: nothing was written. */
+  preview?: true;
+  /** On the preview of a `bind` or a `rebind`: what the write that confirms it names (`CheckoutConfirmation`). */
+  fingerprint?: string;
+  /**
+   * `unbind` and `rebind`: the top-level sessions shown through the binding's earlier matches, the owner's own
+   * choices left out. They stay where they are, each with the generation that matched it, until the owner moves
+   * them with `place-sessions`. Never a session the change places.
+   */
+  affected?: string[];
+  /**
+   * `bind` and `rebind`: the top-level sessions the new generation placed (in a preview: would place, as the
+   * checkout and the sessions are now). Only sessions that had no match and no choice of the owner's: none in
+   * `affected`, and none already placed. Left out of a write's answer when the look after it failed: the engine
+   * looks again at its next pass.
+   */
+  placed?: string[];
   snapshot: WorkstreamsSnapshot;
 }
 
