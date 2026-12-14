@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { openDb } from "../src/db.ts";
 import { WorkingState } from "../src/working-state.ts";
 import { Workstreams } from "../src/workstreams.ts";
@@ -40,7 +41,7 @@ function setup() {
   call("place-sessions", { sessions: [override], target: { kind: "unassigned" } });
   const visible = [top, other, "test:child", "test:live", override];
   const suggest = () => call("suggest", { project, visible, preview: true }).draft!;
-  return { db, streams, tasks, call, w, top, other, suggest, claim, visible };
+  return { db, deps, streams, tasks, call, w, top, other, suggest, claim, visible };
 }
 test("draft is owner invoked, read-only and grounded in eligible task revisions", () => {
   const { db, streams, w, call, suggest, top, other } = setup();
@@ -141,5 +142,91 @@ test("fresh eligibility, atomic refusal and ABA even after a new preview", () =>
   call("place-sessions", { sessions: [top], target: { kind: "automatic" } });
   call("place-sessions", { sessions: [top], target: { kind: "workstream", workstream: w } });
   assert.throws(() => call("undo-grouping", { project, visible, receipt: r.id, unpin: [top], archive: [], preview: true }), /choice changed/);
+  db.close();
+});
+test("reject fabricated clusters and newly conflicting work on a child during undo", () => {
+  const { db, streams, apply, visible, top, plan } = batchSetup();
+  assert.throws(() => streams.apply({ ...plan, pins: [], creates: [{ ref: "g99", name: "Forged" }], preview: true }), /Unknown proposed/);
+  const receipt = streams.apply(apply).groupReceipt!;
+  const undo = { action: "undo-grouping", project, receipt: receipt.id, unpin: [top], archive: [], visible, expectedRevision: receipt.revision };
+  const preview = streams.apply({ ...undo, preview: true });
+  assert.equal(preview.effects?.placements[0].after, "Automatic · General");
+  db.prepare(
+    "INSERT INTO work_claims(id,task,project,session,integration,principal,trust,basis,state,progress,acquired_at,renewed_at) VALUES ('out','other','Q','test:child','test','self','routing','owner-approved','active','in_progress',2,2)",
+  ).run();
+  assert.throws(() => streams.apply({ ...undo, fingerprint: preview.fingerprint }), /branch/);
+  assert.equal(streams.snapshot().revision, receipt.revision);
+  db.close();
+});
+
+test("undo a subset now and the remaining eligible rows later", () => {
+  const { db, streams, apply, visible, top, other, suggest } = batchSetup();
+  const receipt = streams.apply(apply).groupReceipt!;
+  function reverse(unpin: string[], archive: string[] = []) {
+    const request = { action: "undo-grouping", project, visible, receipt: receipt.id, expectedRevision: streams.snapshot().revision, unpin, archive };
+    const { fingerprint } = streams.apply({ ...request, preview: true });
+    return streams.apply({ ...request, fingerprint });
+  }
+  reverse([top]);
+  assert.deepEqual(
+    suggest().recent?.[0].pins.map((p) => p.session),
+    [other],
+  );
+  assert.throws(() => reverse([top]));
+  reverse([other]);
+  assert.deepEqual(suggest().recent?.[0].streams, receipt.streams);
+  reverse([], receipt.streams);
+  assert.deepEqual(suggest().recent, []);
+  assert.throws(() => reverse([], receipt.streams));
+  db.close();
+});
+test("verified checkout suggestion requires consistent evidence, a known start and separate W2 confirmation", () => {
+  const { db, deps, visible, top, w } = setup();
+  let since = 1;
+  const checkouts = { verify: () => ({ project, root: project, since, identity: "test" }), inside: () => true };
+  const streams = new Workstreams(db, { ...deps, checkouts, clock: () => 5 });
+  const read = (keys: string[]) =>
+    streams.apply({ action: "suggest", expectedRevision: streams.snapshot().revision, preview: true, project, visible: keys }).draft!.checkouts;
+  streams.observe("all");
+  assert.deepEqual(read(visible), []);
+  db.exec("UPDATE sessions SET started_at=1");
+  streams.observe("all");
+  assert.equal(read(visible)?.[0]?.target, null);
+  const keys = [top, "test:child"];
+  assert.deepEqual(read(keys), [{ root: project, target: w, sessions: [top] }]);
+  const before = streams.snapshot();
+  const detail = streams.apply({ action: "bind", path: project, workstream: w, preview: true, expectedRevision: before.revision });
+  assert.ok(detail.fingerprint);
+  assert.deepEqual(streams.snapshot(), before);
+  since = 2;
+  assert.deepEqual(read(keys), []);
+  db.close();
+});
+test("schema 31 rolls back cleanly and preserves the existing workstream revision", () => {
+  const earlier = MIGRATIONS.filter((m) => m.version <= 30);
+  const next = MIGRATIONS.find((m) => m.version === 31)!;
+  const db = openDb(":memory:", earlier);
+  db.exec("UPDATE workstream_revision SET revision=revision+1");
+  assert.throws(
+    () =>
+      migrate(db, [
+        ...earlier,
+        {
+          ...next,
+          up(db) {
+            next.up(db);
+            throw Error("interrupt");
+          },
+        },
+      ]),
+    /interrupt/,
+  );
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='workstream_batches'").get(), undefined);
+  assert.deepEqual(migrate(db, [...earlier, next]), [31]);
+  assert.deepEqual(migrate(db, [...earlier, next]), []);
+  assert.throws(() => migrate(db, earlier), /newer than this Agent Connector/);
+  assert.equal(db.prepare("SELECT revision FROM workstream_revision").get()?.revision, 1);
+  assert.equal(db.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   db.close();
 });

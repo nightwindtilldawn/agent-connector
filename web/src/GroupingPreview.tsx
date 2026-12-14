@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { GroupDecision, GroupReceipt, GroupDraft, WorkstreamsSnapshot } from "../../src/api-types.ts";
+import type { GroupDecision, GroupEffects, GroupReceipt, GroupDraft, WorkstreamsSnapshot } from "../../src/api-types.ts";
 import type { Organization } from "./organization.ts";
 import type { workspace } from "./workspace.ts";
 
@@ -10,7 +10,9 @@ export function GroupingPreview({
   org,
   snapshot,
   busy,
+  bind,
 }: {
+  bind: (root: string, to: string) => void;
   project: string;
   view: ReturnType<typeof workspace>;
   org: Organization;
@@ -59,13 +61,44 @@ export function GroupingPreview({
     select([]);
     fail("");
   };
-  const [review, setReview] = useState<{ plan: GroupDecision; fingerprint: string; revision: number; visibility: string }>();
+  const [tips, setTips] = useState<NonNullable<GroupDraft["checkouts"]>>([]);
+  const [review, setReview] = useState<{ effects: GroupEffects; plan: GroupDecision; fingerprint: string; revision: number; visibility: string }>();
   const [last, report] = useState<GroupReceipt>();
   const [reverse, undo] = useState<GroupReceipt>();
   const [unpin, remove] = useState<string[]>([]);
   const [archive, retire] = useState<string[]>([]);
   const [uncertain, lost] = useState(false);
   const [reviewed, setReviewed] = useState<string[]>([]);
+  function checkoutList(tips: NonNullable<GroupDraft["checkouts"]>, after = false) {
+    const current = tips.filter((t) => t.sessions.every(available) && snapshot.suggestions.some((s) => s.project === project && s.root === t.root));
+    if (!current.length) return null;
+    return (
+      <details>
+        <summary>Git worktree suggestions ({current.length})</summary>
+        <p>Separate confirmation required. Binding can place future sessions. Unbinding keeps verified matches. Pinned sessions stay pinned.</p>
+        {current.map((t) => {
+          const chosen = streams.find((w) => w.id === t.target);
+          return (
+            <div key={t.root} className="suggestRow">
+              <strong>{t.root}</strong>
+              <p>{t.target ? (chosen?.name ?? (after ? "Target unavailable" : name(t.target) + " · create first")) : "No clear destination"}</p>
+              <p>Evidence · {t.sessions.map(view.titleOf).join(", ")}</p>
+              {chosen && (
+                <button
+                  type="button"
+                  className="wb-btn outline"
+                  disabled={busy || (!after && (stale || !!(creates.length + pins.length)))}
+                  onClick={() => bind(t.root, chosen.id)}
+                >
+                  Review binding
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </details>
+    );
+  }
   const [stats, measure] = useState("");
   const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   const actualName = (id: string) => snapshot.workstreams.find((w) => w.id === id)?.name ?? id;
@@ -86,9 +119,9 @@ export function GroupingPreview({
     fail("");
     try {
       const result = await org.change({ ...plan, preview: true }, revision);
-      if (result.preview !== true || !result.fingerprint || result.changed || result.snapshot.revision !== revision)
+      if (result.preview !== true || !result.effects || !result.fingerprint || result.changed || result.snapshot.revision !== revision)
         throw Error("Preview changed. Refresh suggestions.");
-      setReview({ plan, fingerprint: result.fingerprint, revision, visibility });
+      setReview({ plan, effects: result.effects, fingerprint: result.fingerprint, revision, visibility });
     } catch (e) {
       fail(String(e));
     }
@@ -111,11 +144,19 @@ export function GroupingPreview({
                 " redirected · " +
                 kept +
                 " kept automatic" +
-                (judged.length >= 30 ? " · " + ((100 * redirected) / judged.length).toFixed(1) + "% redirected" : "")
+                (judged.length >= 30 ? " · " + ((100 * (redirected + kept)) / judged.length).toFixed(1) + "% corrected" : "")
             : "",
         );
       } else measure("");
-      report(r.groupReceipt);
+      const result = r.groupReceipt;
+      const prior = review.plan.action === "organize" ? review.plan.creates : [];
+      setTips(
+        (draft?.checkouts ?? []).map((t) => {
+          const i = prior.findIndex((c) => c.ref === t.target);
+          return i < 0 ? t : { ...t, target: result.streams[i] };
+        }),
+      );
+      report(result);
       reset();
       setDraft(undefined);
       clear();
@@ -131,38 +172,30 @@ export function GroupingPreview({
         <h3>{p.action === "organize" ? "Review selected changes" : "Review undo"}</h3>
         {error && <p role="alert">{error}</p>}
         {stale && <p role="alert">The organization or visible sessions changed. Refresh suggestions.</p>}
+        {review.effects.creates.map((key) => (
+          <p key={key}>Create “{key}”</p>
+        ))}
+        {review.effects.placements.map((x) => (
+          <div key={x.session}>
+            <strong>
+              {view.titleOf(x.session)}
+              {hidden(x.session) && " · Archived"}
+            </strong>
+            <p>
+              {x.before === "Automatic" ? (view.displayProject(view.personFor(x.session)!) ? "General" : "Unassigned") : x.before} → {x.after}
+            </p>
+            {x.children.map((id) => (
+              <p key={id}>Follows · {view.titleOf(id)}</p>
+            ))}
+          </div>
+        ))}
+        {review.effects.archive.map((key) => (
+          <p key={key}>Archive “{key}”</p>
+        ))}
         {p.action === "organize" ? (
-          <>
-            {p.creates.map((c) => (
-              <p key={c.ref}>Create “{c.name}”</p>
-            ))}
-            {p.pins.map((x) => (
-              <p key={x.session}>
-                {view.titleOf(x.session)} {hidden(x.session) && " · Archived"} · {view.displayProject(view.personFor(x.session)!) ? "General" : "Unassigned"} →{" "}
-                {name(x.target)} · {draft?.rows.find((r) => r.session === x.session)?.children.length} children follow
-              </p>
-            ))}
-            <p>Shared across devices. Pins override future automatic placement. Tasks, reviews, visibility and permissions stay unchanged.</p>
-          </>
+          <p>Shared across devices. Pins override future automatic placement. Tasks, reviews, visibility and permissions stay unchanged.</p>
         ) : (
-          <>
-            {p.unpin.map((k) => (
-              <p key={k}>
-                {view.titleOf(k)} → Automatic ·{" "}
-                {view.automaticOf(k).unverified
-                  ? "The engine will check current bindings"
-                  : view.automaticOf(k).otherwise.stream
-                    ? actualName(view.automaticOf(k).otherwise.stream!)
-                    : view.automaticOf(k).otherwise.project
-                      ? "General"
-                      : "Unassigned"}
-              </p>
-            ))}
-            {p.archive.map((id) => (
-              <p key={id}>Archive “{actualName(id)}”</p>
-            ))}
-            <p>Only the selected changes will be reversed. This consumes the batch’s undo. Other rows can still be changed manually.</p>
-          </>
+          <p>Only selected changes will be reversed. Unselected changes remain available in recent batches.</p>
         )}
         <button
           type="button"
@@ -212,6 +245,7 @@ export function GroupingPreview({
           Recorded · batch {last.revision} · {last.pins.length} placements · {last.streams.length} workstreams. {stats} Refresh to review undo.
         </p>
       )}
+      {last && checkoutList(tips, true)}
       <p>Uses task relationships in this project on this device. No conversations or provider calls. Placements are shared. Tasks stay put.</p>
       <label>
         <input
@@ -220,6 +254,7 @@ export function GroupingPreview({
           disabled={busy}
           onChange={(e) => {
             include(e.target.checked);
+            setTips([]);
             reset();
             clear();
             setDraft(undefined);
@@ -239,9 +274,10 @@ export function GroupingPreview({
               {rows.length} top sessions shown · {draft.protected} protected or unverifiable · {draft.rows.length - rows.length} hidden or unavailable
             </p>
             {!!draft.overflow && <p>{draft.overflow} more sessions exceed the preview limit.</p>}
+            {checkoutList(draft.checkouts ?? [])}
             {draft.recent?.length ? (
               <details>
-                <summary>Undo previous grouping</summary>
+                <summary>Undo previous grouping · last 20 batches</summary>
                 {draft.recent.map((item) => (
                   <p key={item.id}>
                     <button
@@ -299,7 +335,10 @@ export function GroupingPreview({
                             onChange={(e) => {
                               const on = e.target.checked;
                               select(on ? [...selected, g.ref] : selected.filter((k) => k !== g.ref));
-                              if (!on) choose(Object.fromEntries(Object.entries(choices).filter(([, v]) => v !== g.ref)));
+                              if (!on) {
+                                setReviewed(reviewed.filter((session) => choices[session] !== g.ref));
+                                choose(Object.fromEntries(Object.entries(choices).filter(([, v]) => v !== g.ref)));
+                              }
                             }}
                           />{" "}
                           Create for {g.tasks.join(", ")}

@@ -1708,8 +1708,9 @@ export const MIGRATIONS: Migration[] = [
  revision INTEGER NOT NULL UNIQUE, at INTEGER NOT NULL,
  outcome TEXT NOT NULL CHECK(json_valid(outcome) AND json_type(outcome)='object'
  AND json_type(outcome,'$.pins') IS 'array' AND json_type(outcome,'$.streams') IS 'array'),
- undo_of TEXT UNIQUE REFERENCES workstream_batches(fingerprint)
+ undo_of TEXT REFERENCES workstream_batches(fingerprint)
  );
+ CREATE INDEX workstream_batches_undo ON workstream_batches(undo_of);
  CREATE INDEX workstream_batches_project ON workstream_batches(project,revision);
  CREATE TRIGGER workstream_batches_inverse BEFORE INSERT ON workstream_batches
  WHEN NEW.undo_of IS NOT NULL AND NOT EXISTS(SELECT 1 FROM workstream_batches WHERE fingerprint=NEW.undo_of AND project=NEW.project AND undo_of IS NULL)

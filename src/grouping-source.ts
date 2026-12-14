@@ -55,7 +55,7 @@ export function titleTerms(titles: string[]): string[][] {
 const unique = (items: string[]) => [...new Set(items)].sort();
 const overlap = (a: Topic, b: Topic) => a.terms.filter((t) => b.terms.includes(t));
 // Only directly connected tasks are neighbors. Neither a common term nor a session name creates a link.
-export function rank(input: SuggestionInput, threshold = 0.9, margin = 0.2, directOnly = false): Suggestions {
+export function clusterEvidence(input: SuggestionInput) {
   const tasks = new Map([...input.tasks].sort((a, b) => (a.ref < b.ref ? -1 : 1)).map((t) => [t.ref, t] as const));
   const groups: Cluster[] = [];
   const novel = new Map<string, string>();
@@ -88,6 +88,10 @@ export function rank(input: SuggestionInput, threshold = 0.9, margin = 0.2, dire
     groups.push({ ref, name, tasks: component.map((u) => u.ref) });
     for (const u of component) novel.set(u.ref, ref);
   }
+  return { groups, novel, tasks };
+}
+export function rank(input: SuggestionInput, threshold = 0.9, margin = 0.2, directOnly = false): Suggestions {
+  const { groups, novel, tasks } = clusterEvidence(input);
   const rows = input.subjects.map(({ ref, held, reviewed }): Candidate => {
     const evidence = unique([...held, ...reviewed]);
     if (evidence.some((id) => !tasks.has(id))) return { ref, target: null, alternatives: [], evidence: [], score: 0, reason: "insufficient" };

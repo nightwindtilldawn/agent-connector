@@ -2150,7 +2150,17 @@ export function Workspace({
         />
       );
     if (modal === SUGGEST && shared && state.snapshot && loc.project)
-      return <GroupingPreview key={loc.project} project={loc.project} view={data} snapshot={state.snapshot} org={org} busy={locked} />;
+      return (
+        <GroupingPreview
+          bind={(path, workstream) => present(CHECKOUT.bind, { checkout: { action: "bind", path, workstream } })}
+          key={loc.project}
+          project={loc.project}
+          view={data}
+          snapshot={state.snapshot}
+          org={org}
+          busy={locked}
+        />
+      );
     if (modal === OPERATIONS) return <OperationsPanel changes={changes} operations={operations} />;
     const own = groupingDialog();
     if (own) return own;

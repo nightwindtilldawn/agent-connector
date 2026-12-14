@@ -668,6 +668,11 @@ export interface GroupRow {
   evidence: GroupEvidence[];
   children: string[];
 }
+export interface GroupEffects {
+  creates: string[];
+  archive: string[];
+  placements: { session: string; children: string[]; before: string; after: string }[];
+}
 export interface GroupReceipt {
   id: string;
   revision: number;
@@ -682,6 +687,7 @@ export type GroupDecision = { project: string; visible: string[] } & (
 );
 
 export interface GroupDraft {
+  checkouts?: { root: string; target: string | null; sessions: string[] }[];
   recent?: GroupReceipt[];
   id: string;
   project: string;
@@ -837,6 +843,7 @@ export type WorkstreamAction = WorkstreamRequest & { expectedRevision: number };
 export interface WorkstreamsChange {
   draft?: GroupDraft;
   groupReceipt?: GroupReceipt;
+  effects?: GroupEffects;
   changed: boolean;
   /** The workstream a create made. */
   workstream?: string;

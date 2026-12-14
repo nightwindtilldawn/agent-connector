@@ -97,6 +97,7 @@
 // organization revision and tells no one.
 //
 // Not in this increment: the pages.
+import { clusterEvidence } from "./grouping-source.ts";
 import { draftFor, groupFacts } from "./grouping-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -119,6 +120,8 @@ import {
   type WorkstreamsChange,
   type WorkstreamsSnapshot,
   type GroupReceipt,
+  type GroupEffects,
+  type GroupDraft,
   type WorkstreamView,
 } from "./api-types.ts";
 import {
@@ -723,6 +726,7 @@ type Done = {
   bound?: Live;
   look?: Scope;
   groupReceipt?: GroupReceipt;
+  effects?: GroupEffects;
   shown?: WorkstreamImportView;
   still?: boolean;
 } | null;
@@ -811,6 +815,7 @@ export class Workstreams {
         if (snapshot.revision !== expectedRevision) throw new WorkstreamError("stale", "Refresh the project before suggesting.");
         const draft = draftFor(this.db, this.deps, snapshot, project, visibleKeys(fields.visible));
         draft.recent = this.recentGroups(project);
+        draft.checkouts = this.suggestCheckouts(snapshot, draft);
         return { changed: false, preview: true, draft, snapshot };
       } finally {
         this.db.exec("ROLLBACK");
@@ -889,7 +894,7 @@ export class Workstreams {
       // the binding's earlier matches show, which an unbind or a rebind leaves where they are. `placed`: the sessions
       // with no match and no choice that a bind's or a rebind's new generation would place, looked for outside the
       // write, with that generation in the place of the one bound at its root now.
-      if (done?.groupReceipt) return { changed: false, preview: true, ...printed, snapshot: this.snapshot() };
+      if (done?.groupReceipt) return { changed: false, preview: true, effects: done.effects, ...printed, snapshot: this.snapshot() };
       if (done?.shown) return { changed: false, preview: true, ...printed, import: done.shown, snapshot: this.snapshot() };
       const bound = done?.bound;
       const placed = bound ? placedBy(this.look("all", [...this.all<Live>(SQL.live), bound], at).found, bound) : [];
@@ -1309,11 +1314,56 @@ export class Workstreams {
   }
 
   // History contains only confirmed results. Every eligible input pin was Automatic, never a prior explicit choice.
+  // W2 is the only authority for checkout identity. The candidate is advice, never a binding or a match.
+  private suggestCheckouts(snapshot: WorkstreamsSnapshot, draft: GroupDraft) {
+    const verify = this.deps.checkouts;
+    if (!verify) return [];
+    const open = new Set(snapshot.suggestions.filter((s) => s.project === draft.project).map((s) => s.root));
+    if (!open.size) return [];
+    const support = new Map<string, GroupDraft["rows"]>();
+    const verified = new Map<string, Checkout | null>();
+    for (const row of draft.rows) {
+      const seen = this.one<{ cwd: string; started: number | null }>("SELECT cwd,started_at started FROM sessions WHERE key=?", row.session);
+      if (!seen?.cwd || seen.started === null) continue;
+      if (!verified.has(seen.cwd)) verified.set(seen.cwd, verify.verify(seen.cwd));
+      const c = verified.get(seen.cwd);
+      if (
+        !c ||
+        !open.has(c.root) ||
+        c.project !== draft.project ||
+        seen.started < c.since ||
+        !this.unbroken(c) ||
+        snapshot.bindings.some((b) => b.root === c.root)
+      )
+        continue;
+      const members = support.get(c.root) ?? [];
+      members.push(row);
+      support.set(c.root, members);
+    }
+    return [...support].map(([root, rows]) => {
+      const targets = new Set(rows.map((r) => r.target));
+      return { root, target: targets.size === 1 ? rows[0].target : null, sessions: rows.map((r) => r.session) };
+    });
+  }
+  // A partial inverse consumes only its own rows. The immutable original remains the retry receipt.
+  private remainingGroup(outcome: string): GroupReceipt {
+    const batch = JSON.parse(outcome) as GroupReceipt;
+    const unpinned = new Set<string>();
+    const archived = new Set<string>();
+    for (const row of this.all<{ outcome: string }>("SELECT outcome FROM workstream_batches WHERE undo_of=?", batch.id)) {
+      const inverse = JSON.parse(row.outcome) as GroupReceipt;
+      for (const p of inverse.pins) unpinned.add(p.session);
+      for (const w of inverse.streams) archived.add(w);
+    }
+    return { ...batch, pins: batch.pins.filter((p) => !unpinned.has(p.session)), streams: batch.streams.filter((w) => !archived.has(w)) };
+  }
   private recentGroups(project: string): GroupReceipt[] {
     return this.all<{ outcome: string }>(
-      "SELECT outcome FROM workstream_batches b WHERE project=? AND undo_of IS NULL AND NOT EXISTS(SELECT 1 FROM workstream_batches u WHERE u.undo_of=b.fingerprint) ORDER BY revision DESC LIMIT 20",
+      "SELECT outcome FROM workstream_batches b WHERE project=? AND undo_of IS NULL ORDER BY revision DESC LIMIT 20",
       project,
-    ).map((r) => JSON.parse(r.outcome));
+    )
+      .map((r) => this.remainingGroup(r.outcome))
+      .filter((r) => r.pins.length || r.streams.length);
   }
   private grouping(action: string, a: Record<string, unknown>, requestHash: string): Change {
     const project = scope(a.project);
@@ -1362,6 +1412,7 @@ export class Workstreams {
       const view = this.view();
       const streams: string[] = [];
       const placed: GroupReceipt["pins"] = [];
+      const effects: GroupEffects = { creates: creates.map((c) => c.name), archive: [], placements: [] };
       let id: string;
       let undoOf: string | null = null;
       if (!undo) {
@@ -1369,7 +1420,9 @@ export class Workstreams {
         if (facts.draft !== a.draft) throw new WorkstreamError("stale", "The supporting evidence changed. Refresh suggestions.");
         id = confirm(requestHash, facts.draft);
         const mapped = new Map<string, string>();
+        const allowed = clusterEvidence(facts.input).groups;
         for (const c of creates) {
+          if (!allowed.some((g) => g.ref === c.ref)) throw invalid("Unknown proposed group.");
           if (this.one(SQL.holding, project, c.name))
             throw new WorkstreamError("name-taken", "Choose another name. An active or archived workstream has this name.");
           const target = this.add(project, c.name, revision, at);
@@ -1381,20 +1434,22 @@ export class Workstreams {
           if (!row?.evidence.some((e) => e.role === "holder")) throw invalid("This session is not eligible to pin.");
           const target = mapped.get(p.target) ?? p.target;
           if (this.active(target).project !== project) throw invalid("Choose an active workstream of this project.");
+          effects.placements.push({ session: p.session, children: row.children, before: "Automatic", after: this.active(target).name });
           this.run(SQL.choose, p.session, "workstream", target, null, revision, at);
           placed.push({ session: p.session, target });
         }
       } else {
         if (typeof a.receipt !== "string" || !FINGERPRINT.test(a.receipt)) throw invalid("Expected a grouping receipt.");
         const saved = this.one<{ outcome: string }>(
-          "SELECT outcome FROM workstream_batches b WHERE project=? AND fingerprint=? AND undo_of IS NULL AND NOT EXISTS(SELECT 1 FROM workstream_batches u WHERE u.undo_of=b.fingerprint)",
+          "SELECT outcome FROM workstream_batches b WHERE project=? AND fingerprint=? AND undo_of IS NULL",
           project,
           a.receipt,
         );
         if (!saved) throw invalid("This batch is missing or already undone.");
-        const original = JSON.parse(saved.outcome) as GroupReceipt;
+        const original = this.remainingGroup(saved.outcome);
         undoOf = original.id;
         const changes = [];
+        const reverting = groupFacts(this.db, this.deps, { ...view, sessions: view.sessions.filter((s) => !unpin.includes(s.session)) }, project, visible);
         for (const key of unpin) {
           const pin = original.pins.find((p) => p.session === key);
           const current = this.one<{ target: string; revision: number; workstream: string }>(
@@ -1426,6 +1481,15 @@ export class Workstreams {
             )
           )
             throw invalid("This session has active work. Deselect it and review again.");
+          const row = reverting.selected.find((s) => s.session === key);
+          if (!row) throw invalid("This branch has conflicting or unverifiable work. Deselect it and review again.");
+          const bindings = view.bindings.filter((b) => b.state === "active" && b.project === project);
+          if (bindings.length) {
+            const verified = this.deps.checkouts?.verify(s.cwd);
+            if (!verified || verified.project !== project || bindings.some((b) => b.root === verified.root))
+              throw invalid("Automatic may match a checkout. Review this session separately using Display under.");
+          }
+          effects.placements.push({ session: key, children: row.children, before: this.stream(pin.target).name, after: "Automatic · General" });
           changes.push([key, s.cwd, branch]);
           this.run(SQL.choose, key, "automatic", null, null, revision, at);
           placed.push(pin);
@@ -1441,10 +1505,11 @@ export class Workstreams {
             this.view().sessions.some((x) => x.target.kind === "workstream" && x.target.workstream === target)
           )
             throw invalid("A created stream changed or still has associations. Leave it in place.");
+          effects.archive.push(this.active(target).name);
           this.run(SQL.archive, at, revision, at, target);
           streams.push(target);
         }
-        id = confirm(requestHash, changes);
+        id = confirm(requestHash, changes, reverting.draft, effects);
       }
       const result: GroupReceipt = { id, revision, at, streams, pins: placed, undoOf };
       this.run(
@@ -1457,7 +1522,7 @@ export class Workstreams {
         JSON.stringify(result),
         undoOf,
       );
-      return { subject: id, groupReceipt: result, note: counted(placed.length, "session"), ...(unpin.length ? { look: unpin } : {}) };
+      return { subject: id, groupReceipt: result, effects, note: counted(placed.length, "session"), ...(unpin.length ? { look: unpin } : {}) };
     };
   }
   // ---- importing a browser's grouping ----
