@@ -1533,6 +1533,16 @@
 .operationsEntry{width:100%;margin-bottom:8px;padding:6px 8px;font-size:13px;font-weight:600;color:var(--secondary)}
 .operationsEntry small{margin-left:auto}
 .operationsEntry [data-waiting="true"]{background:var(--color-warning-bg);color:var(--color-warning-fg)}
+/* The planning board's project controls in the inspector: one under the other, at its width. */
+.detailScroll .board-project{display:block;margin:10px 0}
+.detailScroll .board-project select{margin-left:0}
+.detailScroll :is(.board-roles,.board-guidelines) summary{flex-wrap:wrap;row-gap:2px}
+.detailScroll .board-roles{margin:0}
+.detailScroll .board-role-form label{flex:1 1 100%;min-width:0}
+.detailScroll .board-guidelines-list{margin:10px 0 0}
+.detailScroll .contextNote ul{margin:5px 0;padding-left:18px}
+.wb textarea:focus-visible{outline:2px solid var(--color-focus-ring);outline-offset:1px}
+.inspectorNotice{flex:none;padding:8px 20px;font-size:13px;border-bottom:1px solid var(--line-wb)}
 }
 main.workspaceRoot{overflow:auto}
 .app.workspace-open{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"top" "err" "main"}

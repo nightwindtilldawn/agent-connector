@@ -138,6 +138,41 @@ export function holdsEditor(current: GuidelinesVersionView | null, state: Editor
   return state.draft !== null || state.saving !== null || (current !== null && current.version > listed);
 }
 
+/**
+ * What every project's editor holds, kept for the page rather than by the editor: the Workbench draws an editor only
+ * while its project is open, and the owner's unsaved text must outlast a look at a task, a session or the board. A
+ * save on its way is answered here too, whether or not its editor is still drawn.
+ */
+export class GuidelinesDrafts {
+  private readonly states = new Map<string, EditorState>();
+  private readonly saved = new Set<string>();
+  private kept: readonly string[] = [];
+  private readonly listeners = new Set<() => void>();
+
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  };
+  readonly get = (project: string): EditorState => this.states.get(project) ?? EDITOR_IDLE;
+  /**
+   * The projects that must stay reachable whatever the lists say: those with unsaved text or a save on its way, and
+   * those saved here, which a list read before the save doesn't show. The same array while they are the same.
+   */
+  readonly held = () => this.kept;
+
+  step(project: string, event: EditorEvent, current: GuidelinesVersionView | null) {
+    const before = this.get(project);
+    const state = editorStep(before, event, current);
+    if (state === before) return;
+    if (event.type === "saved") this.saved.add(project);
+    if (state.draft || state.saving) this.states.set(project, state);
+    else this.states.delete(project);
+    const kept = [...new Set([...this.states.keys(), ...this.saved])].sort();
+    if (kept.join("\n") !== this.kept.join("\n")) this.kept = kept;
+    for (const listener of this.listeners) listener();
+  }
+}
+
 /** The projects whose editors are held, after one editor says whether it is. The same set when nothing changed. */
 export function heldAfter(held: ReadonlySet<string>, project: string, holds: boolean): ReadonlySet<string> {
   if (held.has(project) === holds) return held;

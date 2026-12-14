@@ -43,6 +43,7 @@ import {
   type EditorState,
   editorStep,
   GUIDELINES_UNAVAILABLE,
+  GuidelinesDrafts,
   guidelineProjects,
   guidelinesEditor,
   guidelinesPanel,
@@ -2481,6 +2482,51 @@ test("an unsaved first draft keeps its project's editor on the page when the pro
   assert.equal(heldAfter(held, MOVING, false), held);
   assert.deepEqual([...heldAfter(one, ELSEWHERE, true)].sort(), [ELSEWHERE, MOVING]);
   assert.deepEqual([...heldAfter(one, MOVING, false)], []);
+});
+
+test("unsaved text is kept for the page, each project's apart, until its owner saves or discards it", () => {
+  const [A, B] = ["C:\\work\\a", "C:\\work\\b"];
+  const drafts = new GuidelinesDrafts();
+  let told = 0;
+  const leave = drafts.subscribe(() => told++);
+  assert.equal(drafts.get(A), EDITOR_IDLE);
+  const none = drafts.held();
+  assert.deepEqual(none, []);
+
+  // Typed in an editor that is then no longer drawn: the next one finds the text, with the version it was started from.
+  drafts.step(A, { type: "typed", text: "Mine" }, saved(2, "Saved"));
+  assert.deepEqual([drafts.get(A).draft, drafts.get(B), told], [{ text: "Mine", base: 2 }, EDITOR_IDLE, 1]);
+  const held = drafts.held();
+  assert.deepEqual(held, [A]);
+  // The same list while it names the same projects: the page isn't laid out again at each key.
+  drafts.step(A, { type: "typed", text: "Mine, longer" }, saved(2, "Saved"));
+  assert.equal(drafts.held(), held);
+  // A step that changes nothing tells no one.
+  drafts.step(B, { type: "discard" }, null);
+  drafts.step(B, { type: "save" }, null);
+  assert.equal(told, 2);
+
+  // A newer version was saved meanwhile: what is kept says so wherever it is shown next, and can't be saved over it.
+  assert.deepEqual((({ stale, canSave }) => [stale, canSave])(guidelinesEditor(saved(3, "Theirs"), drafts.get(A))), [true, false]);
+  drafts.step(A, { type: "discard" }, saved(3, "Theirs"));
+  assert.deepEqual([drafts.get(A), drafts.held()], [EDITOR_IDLE, []]);
+
+  // A save is answered though its editor is gone. Its project stays listed: a list read before the save doesn't name it.
+  drafts.step(B, { type: "typed", text: "First" }, null);
+  drafts.step(B, { type: "save" }, null);
+  assert.equal(guidelinesEditor(null, drafts.get(B)).canSave, false, "a second click sends nothing");
+  drafts.step(B, { type: "saved", version: 1 }, null);
+  assert.deepEqual([drafts.get(B), drafts.held()], [EDITOR_IDLE, [B]]);
+  // A refusal keeps the text and the reason.
+  drafts.step(B, { type: "typed", text: "Second" }, saved(1, "First"));
+  drafts.step(B, { type: "save" }, saved(1, "First"));
+  drafts.step(B, { type: "refused", message: "No." }, saved(1, "First"));
+  assert.deepEqual(drafts.get(B), { draft: { text: "Second", base: 1 }, saving: null, refused: "No." });
+
+  const before = told;
+  leave();
+  drafts.step(B, { type: "discard" }, saved(1, "First"));
+  assert.equal(told, before);
 });
 
 // ---- a page newer than the engine it talks to ----

@@ -68,7 +68,11 @@ export function workspace(
   aliases: Record<string, { name?: string; hidden?: boolean }> = {},
   registered: { root: string; display: string }[] = [],
   now = Date.now(),
+  /** Projects the owner keeps guidelines for, which stay reachable whatever else is known of them. */
+  guided: string[] = [],
 ) {
+  // An engine from before roles gives none.
+  const designations = board.designations ?? [];
   const shared = "schema" in layout ? layout : null;
   const local = "schema" in layout ? null : layout;
   const sessions = input.map((s) => ({ ...s, title: sessionName(s, aliases[s.key]?.name), archived: !!aliases[s.key]?.hidden }));
@@ -82,13 +86,14 @@ export function workspace(
     return owner === s.key;
   });
   const roots = new Map(registered.map((r) => [r.root, r.display]));
-  for (const root of [...board.projects, ...board.designations, ...board.tasks].map((p) => p.project)) if (root && !roots.has(root)) roots.set(root, root);
+  for (const root of [...board.projects, ...designations, ...board.tasks].map((p) => p.project)) if (root && !roots.has(root)) roots.set(root, root);
   // A project the engine places a listed session in is shown without a task or a registration: its sessions go there.
   // In the order of their names, not of the sessions, so the list doesn't move as sessions are used.
   const placed = new Set(tree.roots.filter((s) => s.project && !s.archived).map((s) => s.project as string));
   // So is one known only by its workstreams, empty and archived ones included, or by the owner's General choice.
   for (const w of shared?.workstreams ?? []) placed.add(w.project);
   for (const c of shared?.sessions ?? []) if (c.applies && c.target.kind === "general") placed.add(c.target.project);
+  for (const project of guided) if (project) placed.add(project);
   const byName = (a: string, b: string) => projectName(a).localeCompare(projectName(b)) || (a < b ? -1 : a > b ? 1 : 0);
   for (const id of [...placed].sort(byName)) if (id && !roots.has(id)) roots.set(id, id);
   if (!roots.size || placed.has("") || board.tasks.some((t) => !t.project)) roots.set("", "");
@@ -225,7 +230,7 @@ export function workspace(
     if (stream) return { source: "work", stream };
     const home = people.get(key)?.project;
     if (home) return { source: "folder", project: home };
-    const designated = board.designations.filter((d) => d.session === key && d.state === "live").map((d) => d.project);
+    const designated = designations.filter((d) => d.session === key && d.state === "live").map((d) => d.project);
     const project = only([...(recorded.get(key) ?? []), ...designated]);
     return project ? { source: "records", project } : { source: "none" };
   };

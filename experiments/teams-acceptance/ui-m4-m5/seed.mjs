@@ -149,7 +149,8 @@ const faq = await held(claude(D.faq), "ds-faq");
 report(claude(D.faq), "faq proposal", { claim: faq, note: "Ten answers written.", proposal: completion("ds-faq", "The ten most common questions are answered.", met(1)) });
 
 // ds-glossary: the owner's offer, which the offered session accepted. Under Ask its request waits for the owner.
-// Use the listed synthetic parent so housekeeping can verify the reservation even on a slow desktop.
+// The Workbench lists the synthetic parent, so the reservation has a name there. No Codex has that session open: the
+// running engine ends the offer, and the request bound to it, at its first housekeeping pass (within a minute).
 const glossary = await claims.offer("ds-glossary", revisionOf("ds-glossary"), workspace ? key(parent, "codex") : key(D.faq));
 must("offered session asks to accept", await claims.claimTask(workspace ? caller("codex", parent) : claude(D.faq)(), { task: "ds-glossary", offer: glossary.offer }));
 

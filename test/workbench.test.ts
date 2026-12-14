@@ -110,6 +110,52 @@ test("a new task that may be another window's, or was changed, is placed only af
   assert.doesNotMatch(place(html), /aria-disabled/);
 });
 
+test("a project's settings, guidelines and roles are the board's own controls, and an older engine is offered only what it keeps", async () => {
+  const { ProjectSettings } = await vite.ssrLoadModule("/src/ProjectSettings.tsx");
+  const project = "C:\\synthetic\\alpha";
+  const current = { project, mode: "allow", offers: "designated", acceptance: "owner", reviewSeparation: "session", reviewTrust: "corroborated" };
+  const role = { id: "reviewer", label: "Reviewer", summary: "Reviews.", actions: ["review"], exclusive: false };
+  const listed = { list: { schema: "guidelines/1", projects: [] }, problem: null };
+  const render = (board: object, guidelines: object = listed, id = project) => {
+    const props = { id, board: { tasks: [], ...board }, input: [], changes: new EventTarget(), guidelines, onBoard() {}, act() {} };
+    return renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
+  };
+  const picker = (html: string, label: string) => html.match(new RegExp(`<label class="board-project">${label}<select[^>]*>`))?.[0];
+  const LABELS = ["offers by", "done needs", "reviewed by", "reviews count from"];
+
+  const now = render({ projects: [current], designations: [], roles: [role] });
+  for (const label of ["Agent claims", ...LABELS]) assert.doesNotMatch(picker(now, label) ?? "disabled", /disabled/, label);
+  for (const text of ["takes effect at once", "Returning offers to you alone", "Give role", "Guidelines for agents in", "Manage on planning board"])
+    assert.ok(now.includes(text), text);
+  assert.doesNotMatch(now, /data-mode-change/, "nothing is about to change");
+
+  // Off: the setting itself can be changed, and the rest says why it can't.
+  const off = render({ projects: [{ ...current, mode: "off" }], designations: [], roles: [role] });
+  assert.doesNotMatch(picker(off, "Agent claims")!, /disabled/);
+  for (const label of LABELS) assert.match(picker(off, label)!, /disabled/, label);
+  assert.match(off, /set Ask or Allow to change the rest/);
+  assert.doesNotMatch(off, /Give role/);
+
+  // An engine from before offers, reviews, roles and guidelines: its one setting, and what needs a restart.
+  const older = render({ projects: [{ project, mode: "ask" }] }, { list: null, problem: "unavailable" });
+  assert.match(picker(older, "Agent claims")!, /<select/);
+  for (const label of LABELS) assert.equal(picker(older, label), undefined, label);
+  assert.match(older, /Restart Agent Connector to give roles/);
+  assert.match(older, /Restart Agent Connector to write guidelines/);
+  // A list that can't be read is an error, not an older engine.
+  assert.match(render({ projects: [current], designations: [], roles: [] }, { list: null, problem: "failed" }), /Couldn’t load the guidelines/);
+  assert.match(render({ projects: [], designations: [], roles: [] }, listed, ""), /Tasks without a project have no project roles or guidelines/);
+});
+
+test("a task can be offered where the board offers it: Ready, in a project that isn't Off, and reserved for no session", async () => {
+  const { canOffer } = await vite.ssrLoadModule("/src/BoardOffers.tsx");
+  const ready = { column: "ready", project: "C:\\synthetic\\alpha", reservedFor: null };
+  assert.equal(canOffer(ready, "ask"), true);
+  assert.equal(canOffer(ready, "off"), false);
+  for (const change of [{ column: "waiting" }, { project: null }, { reservedFor: "claude:one" }])
+    assert.equal(canOffer({ ...ready, ...change }, "allow"), false);
+});
+
 test("operations show their exact scope, and only the desktop app's page offers to approve", async () => {
   const { OperationsPanel, hasOperations, pendingOperations } = await vite.ssrLoadModule("/src/OperationApprovals.tsx");
   const request = {
