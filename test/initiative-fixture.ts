@@ -8,9 +8,8 @@ import { Grants } from "../src/messaging/grants.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 export const project = "C:\\fake-project";
 const inc = "fixture-1";
-export function setup() {
+export function setup(db = openDb(":memory:")) {
   const offered = new Map<string, { session: string; provider: string; integration: string; incarnation: string }>();
-  const db = openDb(":memory:");
   let notices = 0;
   const ws = new Workstreams(db, {
     projects: { contactProject: (r) => (r === project ? { id: project, kind: "git" } : null) },
