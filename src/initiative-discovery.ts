@@ -5,7 +5,8 @@ import { validIntegrationId } from "./agents/types.ts";
 import { randomBytes } from "node:crypto";
 import type { Grant, Grants } from "./messaging/grants.ts";
 import { type AgentSessionPrincipal, meetsTrust, sessionKey } from "./messaging/principal.ts";
-import { WORKSTREAM_NAME_LIMIT } from "./api-types.ts";
+import { initiativeKey } from "./initiative-names.ts";
+export { initiativeKey };
 import { toolAllowed, type Integrations } from "./messaging/integration.ts";
 
 export interface Recipient {
@@ -54,14 +55,6 @@ interface Discovery {
   key: string;
   matches: Map<string, Match>;
   automatic: boolean;
-}
-
-export function initiativeKey(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > WORKSTREAM_NAME_LIMIT || !value.isWellFormed() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return null;
-  // Compatibility normalization followed by case expansion also compares
-  // German sharp s with SS. Retain the exact approved spelling for display.
-  const key = value.normalize("NFKC").trim().replace(/\s+/gu, " ").toUpperCase().toLowerCase().normalize("NFC");
-  return key || null;
 }
 
 const opaque = () => randomBytes(32).toString("base64url");

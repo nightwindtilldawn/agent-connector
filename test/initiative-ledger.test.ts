@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { openDb } from "../src/db.ts";
 import { migrate, MIGRATIONS } from "../src/migrations.ts";
-import { InitiativeLedger, reserveName } from "../src/initiative-ledger.ts";
+import { InitiativeLedger } from "../src/initiative-ledger.ts";
 import { Workstreams } from "../src/workstreams.ts";
 const root = "C:\\synthetic";
 function fixture() {
@@ -12,13 +12,15 @@ function fixture() {
   const deps = {
     projects: { contactProject: (folder: string) => (folder === root ? { id: root, kind: "git" as const } : null) },
     sessions: () => "top" as const,
-    reserveName: (r: string, id: string, n: string) => reserveName(db, r, id, n),
   };
   const ws = new Workstreams(db, deps);
   const revision = () => ws.snapshot().revision;
   const stream = (name: string) => ws.apply({ action: "create", project: root, name, expectedRevision: revision() }).workstream!;
   const l = new InitiativeLedger(db, ws, {
-    verify: (_, n) => (proof ? proof + n : null),
+    verify: (_, n) => {
+      assert.equal(db.isTransaction, false);
+      return proof ? proof + n : null;
+    },
     eligible: (r) => r.integration === "example" && r.provider === "provider",
     qualified: () => qualified,
   });
@@ -110,11 +112,11 @@ test("existing normalized collisions, archived members and later aliases retain 
   const id = stream("Tests");
   stream("TESTS");
   mode("suggest");
-  const row = () => db.prepare("SELECT * FROM initiative_names WHERE normalized='tests'").get();
+  const row = () => db.prepare("SELECT * FROM initiative_names WHERE incarnation='current1' AND normalized='tests'").get();
   assert.equal(row()?.ambiguous, 1);
   ws.apply({ action: "rename", workstream: id, name: "Renamed", expectedRevision: revision() });
   assert.equal(db.prepare("SELECT alias FROM initiative_members WHERE spelling='Tests'").get()?.alias, 1);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM initiative_members").get()?.n, 3);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM initiative_members WHERE incarnation='current1'").get()?.n, 3);
 });
 test("migration 32 is additive, interruptible and refuses older engines", () => {
   const old = MIGRATIONS.filter((m) => m.version <= 31);
@@ -143,4 +145,28 @@ test("migration 32 is additive, interruptible and refuses older engines", () => 
   assert.equal(db.prepare("SELECT count(*) AS n FROM initiative_roots").get()?.n, 0);
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   assert.equal(db.prepare("pragma integrity_check").get()?.integrity_check, "ok");
+});
+
+test("first owner preview refuses future revisions and registration changes before first use", () => {
+  const { l, db, revision } = fixture();
+  assert.throws(() => l.preview(root, 1, { kind: "policy", mode: "suggest" }));
+  const { token } = l.preview(root, 0, { kind: "policy", mode: "suggest" });
+  db.prepare("INSERT INTO agent_project_folders(root,display,created_at) VALUES(?,?,1)").run(root, root);
+  db.prepare("DELETE FROM agent_project_folders WHERE root=?").run(root);
+  assert.equal(revision(), 0);
+  assert.equal(l.generation(root), 3);
+  assert.throws(() => l.confirm(token));
+  assert.equal(l.root(root).mode, "off");
+});
+test("old labels are reserved before first opt-in and publication stamps end with their policy", () => {
+  const { l, ws, db, stream, publish, mode, self, revision } = fixture();
+  const id = stream("Before");
+  ws.apply({ action: "rename", workstream: id, name: "After", expectedRevision: revision() });
+  mode("auto-join");
+  assert.equal(db.prepare("SELECT alias FROM initiative_members WHERE incarnation='current1' AND spelling='Before'").get()?.alias, 1);
+  publish(id, "After");
+  const old = l.policy(self);
+  mode("suggest");
+  assert.notEqual(l.policy(self)?.publication, old?.publication);
+  assert.deepEqual(l.catalog(self), []);
 });

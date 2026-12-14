@@ -5,6 +5,7 @@
 // `PRAGMA user_version`. A database from a newer Agent Connector (a higher
 // version than this list knows) is refused rather than written to.
 import type { Db } from "./db.ts";
+import { backfillNames } from "./initiative-names.ts";
 
 export interface Migration {
   version: number;
@@ -1781,6 +1782,8 @@ CREATE TRIGGER initiative_superseded AFTER UPDATE OF ended ON initiative_associa
  ON CONFLICT(incarnation,session) DO UPDATE SET revision=excluded.revision,suppressed=1;
  END;
 CREATE TRIGGER initiative_policy_change AFTER UPDATE OF policy ON initiative_roots BEGIN
+ UPDATE initiative_audience SET publication=NEW.policy WHERE recipient IN
+ (SELECT j.value FROM initiative_publications p,json_each(p.audience) j WHERE p.incarnation=OLD.incarnation AND p.ended IS NULL);
  UPDATE initiative_publications SET ended=NEW.policy WHERE incarnation=OLD.incarnation AND ended IS NULL;
  UPDATE initiative_proposals SET state='withdrawn',revision=NEW.policy WHERE incarnation=OLD.incarnation AND state='pending';
  UPDATE initiative_associations SET ended='policy',ended_at=NEW.policy
@@ -1801,15 +1804,17 @@ CREATE TRIGGER initiative_spelling AFTER UPDATE OF name,state ON workstreams
 CREATE TRIGGER initiative_intake_fixed BEFORE UPDATE ON initiative_intake BEGIN SELECT RAISE(ABORT,'Immutable receipt'); END;
 CREATE TRIGGER initiative_intake_kept BEFORE DELETE ON initiative_intake BEGIN SELECT RAISE(ABORT,'Immutable receipt'); END;
 `);
+      backfillNames(db);
       for (const [event, prefix] of [
         ["INSERT", "NEW"],
         ["DELETE", "OLD"],
       ])
         db.exec(`
 CREATE TRIGGER initiative_boundary_${event} AFTER ${event} ON agent_project_folders
- WHEN EXISTS (SELECT 1 FROM initiative_roots WHERE root=${prefix}.root) BEGIN
- UPDATE workstream_revision SET revision=revision+1;
- UPDATE initiative_roots SET generation=generation+1,incarnation=NULL,mode='off',policy=(SELECT revision FROM workstream_revision)
+ BEGIN
+ INSERT OR IGNORE INTO initiative_roots(root) VALUES(${prefix}.root);
+ UPDATE workstream_revision SET revision=revision+1 WHERE EXISTS (SELECT 1 FROM initiative_roots WHERE root=${prefix}.root AND policy>0);
+ UPDATE initiative_roots SET generation=generation+1,incarnation=NULL,mode='off',policy=CASE WHEN policy>0 THEN (SELECT revision FROM workstream_revision) ELSE 0 END
  WHERE root=${prefix}.root;
  INSERT INTO audit_log(at,actor,action,subject,outcome,reason) VALUES(unixepoch()*1000,'{"kind":"system","component":"initiatives"}','initiative-boundary',${prefix}.root,'off','registration changed');
  END;`);

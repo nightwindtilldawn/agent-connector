@@ -97,6 +97,7 @@
 // organization revision and tells no one.
 //
 // Not in this increment: the pages.
+import { reserveName } from "./initiative-names.ts";
 import { clusterEvidence } from "./grouping-source.ts";
 import { draftFor, groupFacts } from "./grouping-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -181,8 +182,6 @@ const invalid = (message: string) => new WorkstreamError("invalid", message);
 export type SessionStanding = "top" | "subordinate" | "unknown";
 
 export interface WorkstreamDeps {
-  /** Optional synchronous reservation hook. Runs inside the same transaction. */
-  reserveName?: (project: string, id: string, name: string) => void;
   /**
    * Strict project resolution (src/messaging/projects.ts): a project id the owner names is accepted only when it
    * resolves to itself, now. A folder inside a project, a folder that is gone and a display fallback are not ids.
@@ -769,7 +768,9 @@ export class Workstreams {
     this.clock = deps.clock ?? Date.now;
   }
 
-  /** The organization as the ledger holds it now, read as one consistent view. */
+  initiativeRevision() {
+    return this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
+  }
   /** Owner organization and initiative intake serialize against one sequence.
    * No new W1 action. The caller supplies a synchronous decision, never a transport. */
   initiativeWrite<T>(
@@ -807,6 +808,7 @@ export class Workstreams {
     );
   }
 
+  /** The organization as the ledger holds it now, read as one consistent view. */
   snapshot(): WorkstreamsSnapshot {
     this.db.exec("BEGIN");
     try {
@@ -1174,7 +1176,7 @@ export class Workstreams {
           if (stream.name === name) return null;
           this.nameFree(stream.project, name);
           this.run(SQL.rename, name, revision, at, id);
-          this.deps.reserveName?.(stream.project, id, name);
+          reserveName(this.db, stream.project, id, name);
           return { subject: id };
         };
       }
@@ -1209,6 +1211,14 @@ export class Workstreams {
           this.active(id);
           // Its position, its tasks, its sessions and their matches stay as they are, to be read under Archived and
           // restored. Storage suspends its bindings with it (migration 29): an archived workstream matches nothing new.
+          if (
+            this.one(
+              "SELECT 1 FROM initiative_associations WHERE stream=? AND ended IS NULL UNION ALL SELECT 1 FROM initiative_proposals WHERE stream=? AND state='pending'",
+              id,
+              id,
+            )
+          )
+            throw new WorkstreamError("initiative", "Resolve pending initiative proposals and detach active associations before archiving.");
           this.run(SQL.archive, at, revision, at, id);
           return { subject: id };
         };
@@ -1227,7 +1237,7 @@ export class Workstreams {
           // A taken name is never resolved here: the owner restores under another.
           this.nameFree(stream.project, name);
           this.run(SQL.restore, name, nearestFree(stream.position, this.positions(stream.project)), revision, at, id);
-          this.deps.reserveName?.(stream.project, id, name);
+          reserveName(this.db, stream.project, id, name);
           // Each of its suspended bindings is verified again. One whose checkout was bound elsewhere meanwhile, is
           // gone or was replaced stays inactive, with the reason: nothing is taken back, and the owner decides. Any
           // later binding of its root reassigned it, even one archived or unbound since. One another checkout was
@@ -1851,7 +1861,7 @@ export class Workstreams {
     this.nameFree(project, name);
     const id = randomUUID();
     this.run(SQL.create, id, project, name, Math.max(0, ...this.positions(project)) + 1, revision, at, at);
-    this.deps.reserveName?.(project, id, name);
+    reserveName(this.db, project, id, name);
     return id;
   }
 

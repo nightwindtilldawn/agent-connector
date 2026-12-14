@@ -3,13 +3,15 @@
 import { randomBytes } from "node:crypto";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
-import { initiativeKey, type Recipient, type Publication, type DiscoveryAdmission } from "./initiative-discovery.ts";
+import { backfillNames, initiativeKey } from "./initiative-names.ts";
+import type { Recipient, Publication, DiscoveryAdmission } from "./initiative-discovery.ts";
 
 export interface OrganizationWrites {
   initiativeWrite<T>(
     expected: number | null,
     decide: (revision: number, at: number, create: (root: string, name: string) => string) => { value: T; changed: boolean },
   ): T;
+  initiativeRevision(): number;
   initiativeAvailable(session: string): boolean;
 }
 type Mode = DiscoveryAdmission["mode"];
@@ -23,24 +25,12 @@ type Root = { root: string; generation: number; incarnation: string | null; poli
 const tuple = (r: Recipient) => JSON.stringify([r.session, r.integration, r.provider, r.incarnation]);
 const owner = { kind: "user" } as const;
 const stale = () => new Error("Refresh this project and review the current scope.");
-export function reserveName(db: Db, root: string, id: string, name: string) {
-  const row = db.prepare("SELECT incarnation FROM initiative_roots WHERE root=?").get(root);
-  if (!row?.incarnation) return;
-  const inc = String(row.incarnation);
-  const key = initiativeKey(name);
-  if (!key) return;
-  db.prepare("INSERT OR IGNORE INTO initiative_names VALUES(?,?,0)").run(inc, key);
-  db.prepare("INSERT OR IGNORE INTO initiative_members(incarnation,normalized,stream,spelling) VALUES(?,?,?,?)").run(inc, key, id, name);
-  db.prepare(
-    "UPDATE initiative_names SET ambiguous=1 WHERE incarnation=? AND normalized=? AND (SELECT count(*) FROM initiative_members WHERE incarnation=? AND normalized=?)>1",
-  ).run(inc, key, inc, key);
-}
 export class InitiativeLedger {
   readonly db: Db;
   readonly writer: OrganizationWrites;
   private readonly context: OwnerContext;
   private readonly audit: AuditLog;
-  private readonly previews = new Map<string, { root: string; inc: string; revision: number; edit: Edit; until: number }>();
+  private readonly previews = new Map<string, { root: string; inc: string; revision: number; generation: number; edit: Edit; until: number }>();
   constructor(db: Db, writer: OrganizationWrites, context: OwnerContext) {
     this.db = db;
     this.writer = writer;
@@ -87,13 +77,15 @@ export class InitiativeLedger {
     return inc;
   }
   preview(root: string, revision: number, request: Edit) {
+    if (this.writer.initiativeRevision() !== revision) throw stale();
+    const generation = this.generation(root);
     const edit = structuredClone(request);
     const inc = this.verify(root, edit);
     const now = Date.now();
     for (const [id, p] of this.previews) if (p.until <= now) this.previews.delete(id);
     if (this.previews.size >= 100) throw stale();
     const token = randomBytes(32).toString("base64url");
-    this.previews.set(token, { root, inc, edit, revision, until: now + 300000 });
+    this.previews.set(token, { root, inc, generation, edit, revision, until: now + 300000 });
     return { token, root, revision, edit: structuredClone(edit), previous: this.root(root).mode };
   }
   confirm(token: string) {
@@ -101,8 +93,9 @@ export class InitiativeLedger {
     this.previews.delete(token);
     if (!p || p.until <= Date.now()) throw stale();
     const { root, edit, inc } = p;
+    if (this.verify(root, edit) !== inc) throw stale();
     return this.writer.initiativeWrite(p.revision, (revision, at) => {
-      if (this.verify(root, edit) !== inc) throw stale();
+      if (this.generation(root) !== p.generation) throw stale();
       const prior = this.root(root);
       if (edit.kind === "policy") {
         if (prior.mode === edit.mode) throw stale();
@@ -111,13 +104,15 @@ export class InitiativeLedger {
             "INSERT INTO initiative_roots(root,incarnation,mode,policy) VALUES(?,?,?,?) ON CONFLICT(root) DO UPDATE SET incarnation=excluded.incarnation,mode=excluded.mode,policy=excluded.policy",
           )
           .run(root, inc, edit.mode, revision);
-        if (edit.mode !== "off") {
-          for (const w of this.db.prepare("SELECT id,name,state FROM workstreams WHERE project=?").all(root)) {
-            reserveName(this.db, root, String(w.id), String(w.name));
-            if (w.state === "archived") this.db.prepare("UPDATE initiative_members SET alias=1 WHERE stream=?").run(w.id);
-          }
-        }
-        this.audit.record(owner, "initiative-policy", root, edit.mode, JSON.stringify({ old: prior.mode, revision, generation: prior.generation }), at);
+        if (edit.mode !== "off") backfillNames(this.db, root);
+        this.audit.record(
+          owner,
+          "initiative-policy",
+          root,
+          edit.mode,
+          JSON.stringify({ old: prior.mode, incarnation: inc, revision, generation: prior.generation }),
+          at,
+        );
       } else {
         const old = this.db.prepare("SELECT audience FROM initiative_publications WHERE stream=? AND ended IS NULL").get(edit.stream);
         const audience = edit.audience.map(tuple).sort();
@@ -132,7 +127,14 @@ export class InitiativeLedger {
             .prepare("INSERT INTO initiative_audience VALUES(?,?) ON CONFLICT(recipient) DO UPDATE SET publication=excluded.publication")
             .run(key, revision);
         }
-        this.audit.record(owner, "initiative-publication", edit.stream, audience.length ? "published" : "withdrawn", String(revision), at);
+        this.audit.record(
+          owner,
+          "initiative-publication",
+          edit.stream,
+          audience.length ? "published" : "withdrawn",
+          JSON.stringify({ revision, incarnation: inc, recipients: audience.length, policy: prior.policy }),
+          at,
+        );
       }
       return { changed: true, value: revision };
     });
@@ -145,7 +147,7 @@ export class InitiativeLedger {
     if (!actual || actual === prior.incarnation) return false;
     return this.writer.initiativeWrite(null, (revision, at) => {
       const current = this.root(root);
-      const fresh = this.context.verify(root, current.generation);
+      const fresh = current.policy === prior.policy && current.generation === prior.generation ? actual : null;
       if (!fresh || !current.incarnation || fresh === current.incarnation) return { changed: false, value: false };
       this.db.prepare("UPDATE initiative_roots SET mode='off',incarnation=NULL,generation=generation+1,policy=? WHERE root=?").run(revision, root);
       this.audit.record({ kind: "system", component: "initiatives" }, "initiative-boundary", root, "off", "replacement", at);
