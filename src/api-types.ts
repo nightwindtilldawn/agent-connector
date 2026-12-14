@@ -1,4 +1,6 @@
 // Public session and request types for clients of the local API.
+import type { GroupingProblem } from "./browser-grouping.ts";
+
 export type LiveState = "running" | "waiting" | "idle" | "closed";
 
 export interface EnrollmentView {
@@ -644,6 +646,9 @@ export interface WorkstreamsSnapshot {
  * `unbind` retires a binding. None of them moves a session already placed: `place-sessions` does. With
  * `preview: true` each is checked as the write would be and answers the sessions concerned, and nothing is written.
  * A `bind` or a `rebind` is written only as the confirmation of its preview (`CheckoutConfirmation`).
+ *
+ * `import` brings over a browser's own grouping (src/browser-grouping.ts). `source` is the text exactly as that
+ * browser stored it. It is previewed and confirmed as a `bind` is, and the source in the browser is never changed.
  */
 export type WorkstreamRequest =
   | { action: "create"; project: string | null; name: string }
@@ -655,17 +660,129 @@ export type WorkstreamRequest =
   | { action: "place-sessions"; sessions: string[]; target: SessionTarget | { kind: "automatic" } }
   | ({ action: "bind"; workstream: string; path: string } & CheckoutConfirmation)
   | { action: "unbind"; binding: string; preview?: true }
-  | ({ action: "rebind"; binding: string; workstream: string } & CheckoutConfirmation);
+  | ({ action: "rebind"; binding: string; workstream: string } & CheckoutConfirmation)
+  | ({ action: "import"; source: string; decisions?: WorkstreamImportDecisions } & CheckoutConfirmation);
 
 /**
- * A `bind` or a `rebind` is a preview, or the write that confirms one: it names the `fingerprint` the preview
- * answered. The engine makes the fingerprint from the action, the revision, the workstream, the checkout's identity
- * as it verified it and the binding as the ledger holds it, and the write compares it with those facts as it reads
- * them itself. A write with none is refused as `invalid`. One whose facts differ (a checkout replaced since the
+ * A `bind`, a `rebind` or an `import` is a preview, or the write that confirms one: it names the `fingerprint` the
+ * preview answered. The engine makes the fingerprint from the action, the revision, the workstream, the checkout's
+ * identity as it verified it and the binding as the ledger holds it, and the write compares it with those facts as it
+ * reads them itself. A write with none is refused as `invalid`. One whose facts differ (a checkout replaced since the
  * preview, another revision, another workstream) is refused as `preview-changed`, and the owner previews again.
- * It is a digest of what was shown, not a credential: nothing is stored for it.
+ * It is a digest of what was shown, not a credential: nothing is stored for a `bind` or a `rebind`.
+ *
+ * For an `import` the facts are the source, the decisions and the whole preview, each task's revision included. It is
+ * kept with the import's receipt: the same request sent again answers what was recorded then, at any later revision,
+ * and writes nothing.
  */
 export type CheckoutConfirmation = { preview: true; fingerprint?: never } | { preview?: never; fingerprint: string };
+
+/**
+ * The owner's decisions on an import, each naming a group or an entry of the source exactly. Whatever has none takes
+ * the default: a new label makes a workstream, a label imported before goes to the workstream it went to then, and
+ * everything else, a conflict with the engine above all, leaves the engine as it is.
+ *
+ * A group goes to an active workstream of its project, or to a new one under a name no workstream of the project has,
+ * archived ones included, or is skipped. `replace` places an entry over the engine's own placement of it, in its
+ * group's workstream. `keep` leaves an entry as the engine has it.
+ */
+export interface WorkstreamImportDecisions {
+  groups?: Array<{ project: string | null; name: string } & ({ use: "skip" } | { use: "workstream"; workstream: string } | { use: "create"; as: string })>;
+  tasks?: Array<TaskPlacementKey & { use: "keep" | "replace" }>;
+  sessions?: Array<{ session: string; use: "keep" | "replace" }>;
+}
+
+/**
+ * Why a group or an entry came to what it did.
+ * A group skipped: `owner`; `same-name`, a workstream made in the engine has its label; `archived`, its workstream or
+ * one of its label is archived; `unknown-project`, its project isn't one now; `nothing-to-place`; `limit`, a full project.
+ * An entry: `owner` or `group` (skipped with it). The engine holds something else: `engine-choice`, the owner's;
+ * `engine-cleared`, the owner cleared it there; `engine-match`, a verified automatic placement; `left-project`, the
+ * task was in another project since it was first in this one, so the placement may be from before. Such an entry is
+ * `kept`, or `placed` when the owner chose to replace. Unavailable: the last five.
+ */
+export type WorkstreamImportReason =
+  | "owner"
+  | "same-name"
+  | "archived"
+  | "unknown-project"
+  | "nothing-to-place"
+  | "limit"
+  | "group"
+  | "engine-choice"
+  | "engine-cleared"
+  | "engine-match"
+  | "left-project"
+  | "unknown-task"
+  | "replaced-task"
+  | "project-changed"
+  | "subordinate-session"
+  | "unknown-session";
+
+/** A browser's workstream, by its project ("" for none) and label, and what the import makes of it. */
+export interface WorkstreamImportGroup {
+  project: string;
+  name: string;
+  outcome: "created" | "used" | "skipped";
+  reason: WorkstreamImportReason | null;
+  /** The workstream it goes to. Null when skipped, and in a preview for one that isn't made yet. */
+  workstream: string | null;
+  /** In a preview only: how the label stands in the engine now. */
+  preview?: {
+    /** `mapped`: an earlier import recorded where the label goes, whatever that workstream is named now. */
+    status: "new" | "mapped" | "same-name" | "archived" | "unavailable";
+    /** The workstream that status is about. */
+    existing: string | null;
+    /** Another active workstream that has the label as its name now, when the label is mapped elsewhere. */
+    sameName: string | null;
+    /** The name of the workstream it would make. */
+    as: string | null;
+  };
+}
+
+export interface WorkstreamImportOutcome {
+  /** `same`: the engine shows it there already. `kept`: the engine's own placement was left as it is. */
+  outcome: "placed" | "same" | "kept" | "skipped" | "unavailable";
+  reason: WorkstreamImportReason | null;
+  /** Where it was placed, or is already. Null otherwise, for Unassigned, and in a preview for a workstream not made yet. */
+  workstream: string | null;
+}
+
+export interface WorkstreamImportTask extends WorkstreamImportOutcome {
+  kind: "task";
+  project: string;
+  id: string;
+  createdAt: number;
+  group: { project: string; name: string };
+  milestone: string;
+  /** In a preview only: the engine's placement that applies now, a null workstream for a cleared one, and the task's revision. */
+  preview?: { engine: { workstream: string | null; milestone: string } | null; taskRevision: number | null };
+}
+
+export interface WorkstreamImportSession extends WorkstreamImportOutcome {
+  kind: "session";
+  session: string;
+  /** Null: explicit Unassigned. */
+  group: { project: string; name: string } | null;
+  /** In a preview only: where the owner's choice, or else a verified match, puts it now. */
+  preview?: { engine: SessionTarget | null };
+}
+
+export type WorkstreamImportEntry = WorkstreamImportTask | WorkstreamImportSession;
+
+/** What an import would do (a preview), or did: the receipt, the same for the write and for any repeat of it. */
+export interface WorkstreamImportView {
+  format: string;
+  /** A digest of what the source says. Equal for two browsers that say the same. */
+  source: string;
+  /** When it was applied, and the organization revision it left. Null in a preview. */
+  at: number | null;
+  revision: number | null;
+  groups: WorkstreamImportGroup[];
+  entries: WorkstreamImportEntry[];
+  /** What in the source given couldn't be read exactly. It stays in the browser, and is never stored here. */
+  problems: GroupingProblem[];
+}
 
 /**
  * An owner action, with the revision of the snapshot the owner was looking at: a write against any other revision
@@ -683,8 +800,10 @@ export interface WorkstreamsChange {
   binding?: string;
   /** Set on the answer to a preview: nothing was written. */
   preview?: true;
-  /** On the preview of a `bind` or a `rebind`: what the write that confirms it names (`CheckoutConfirmation`). */
+  /** On the preview of a `bind`, a `rebind` or an `import`: what the write that confirms it names (`CheckoutConfirmation`). */
   fingerprint?: string;
+  /** `import`: what it would do, or what is recorded of it. */
+  import?: WorkstreamImportView;
   /**
    * `unbind` and `rebind`: the top-level sessions shown through the binding's earlier matches, the owner's own
    * choices left out. They stay where they are, each with the generation that matched it, until the owner moves

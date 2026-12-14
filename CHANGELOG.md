@@ -13,6 +13,26 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Import of a browser's grouping, engine side** (W3 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
+  Ledger migration 30 follows 29 and starts with no receipts. No page offers the import yet, and nothing is uploaded
+  or imported on its own.
+  - `POST /api/v1/workbench/workstreams` also takes `import`: `source`, the text a browser stored, and optional
+    `decisions`. With `preview: true` it writes nothing and answers each label's and each entry's outcome and a
+    `fingerprint`. The write names that fingerprint. It is applied whole, or refused as `stale` or `preview-changed`
+    when the organization, a task's revision or a session changed since.
+  - The browser and the engine read the source with the same function. Malformed, repeated and oversized input is
+    refused or set aside with a reason. The browser's copy is never changed, and unreadable entries are never stored.
+  - A label makes a new workstream, or goes to the one an earlier import recorded for it, even when renamed. A label
+    that matches the name of an existing or archived workstream waits for the owner to choose a target, a distinct
+    new name or nothing.
+  - The owner's choices in the engine, choices cleared there and verified matches are kept unless the owner replaces
+    that entry. So is a task that left its project and came back. An absent entry changes nothing. An empty session
+    target means Unassigned.
+  - Each import stores a receipt. The same request sent again, from any window, answers the recorded result and
+    writes nothing, even after later renames and moves.
+  - An import that only changes where a label goes takes an organization revision and notifies once, so a preview from
+    before it is refused as `stale`. One that changes no workstream, placement or mapping takes none.
+
 - **Checkout bindings and automatic session placement** (W2 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
   Ledger migration 29 follows 28 and starts with nothing bound. Display only, with no page yet: authorization,
   messaging, billing, tasks and session records are unchanged.
