@@ -1540,6 +1540,10 @@ export const MIGRATIONS: Migration[] = [
       // (bound_revision). The newest of them says which checkout the path was last bound to, however it ended. That
       // another checkout was seen there since is kept as its reason, 'changed', which outlives an unbind.
       //
+      // A root with no binding yet has one sighting instead: the first checkout the engine verified there, and whether
+      // it has verified another there since, for good. Its first binding is bounded by that. It is evidence only: no
+      // session, no time and no suggestion is kept with it.
+      //
       // A match is the one automatic placement a session ever gets: the binding generation that was live when the
       // engine verified the session's folder in its checkout, and that generation's workstream. It is never changed
       // or removed, whatever becomes of the checkout or the binding, and never made while the owner's own choice for
@@ -1591,6 +1595,17 @@ export const MIGRATIONS: Migration[] = [
             UPDATE workstream_bindings SET state = 'inactive', reason = 'archived', revision = NEW.revision
             WHERE workstream = NEW.id AND state = 'active';
           END;
+
+        CREATE TABLE workstream_sightings (
+          root TEXT PRIMARY KEY,             -- a checkout's canonical root, verified while nothing was ever bound there
+          identity TEXT NOT NULL,            -- the first checkout verified there
+          changed INTEGER NOT NULL CHECK (changed IN (0, 1))  -- 1: another checkout was verified there since
+        ) WITHOUT ROWID;
+        CREATE TRIGGER workstream_sightings_fixed BEFORE UPDATE ON workstream_sightings
+          WHEN NEW.root IS NOT OLD.root OR NEW.identity IS NOT OLD.identity OR NEW.changed < OLD.changed
+          BEGIN SELECT RAISE(ABORT, 'A sighting only takes that another checkout was seen, for good.'); END;
+        CREATE TRIGGER workstream_sightings_kept BEFORE DELETE ON workstream_sightings
+          BEGIN SELECT RAISE(ABORT, 'A sighting is history: it is kept.'); END;
 
         CREATE TABLE workstream_session_matches (
           session TEXT PRIMARY KEY,          -- a top-level session's key

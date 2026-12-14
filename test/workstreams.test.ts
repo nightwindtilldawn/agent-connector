@@ -873,7 +873,10 @@ test("the organization decides nothing: only the composition root and the owner'
   const sources = sourceFiles(SRC).map((file) => [relative(SRC, file).replaceAll("\\", "/"), readFileSync(file, "utf8")] as const);
   const naming = (pattern: RegExp) => sources.filter(([, text]) => pattern.test(text)).map(([name]) => name);
   assert.deepEqual(naming(/from "\.{1,2}\/(?:[\w-]+\/)*workstreams\.ts"/).sort(), ["main.ts", "server.ts"]);
-  assert.deepEqual(naming(/\bworkstream_(revision|task_placements|session_choices|bindings|session_matches)\b/).sort(), ["migrations.ts", "workstreams.ts"]);
+  assert.deepEqual(naming(/\bworkstream_(revision|task_placements|session_choices|bindings|sightings|session_matches)\b/).sort(), [
+    "migrations.ts",
+    "workstreams.ts",
+  ]);
   // What it imports: types, the audit log, and one table of limits. No module that authorizes, bills, messages or claims.
   const own = sources.find(([name]) => name === "workstreams.ts")![1];
   const imports = [...own.matchAll(/from "(\.[^"]+)"/g)].map((m) => m[1]);
