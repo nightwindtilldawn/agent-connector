@@ -98,6 +98,8 @@ async function trial(method,scenario){
     }else{
       assert.equal(m.event,"finish");
       assert(m.flushed);
+      if (m.before>m.deadline) assert(m.fallback);
+      if (method==="armed" && m.ready<m.deadline && m.decision<m.deadline) assert(payload);
       const [header,bytes,...excess]=raw.split("\r\n\r\n");
       assert.equal(excess.length,0);
       assert.equal(Buffer.byteLength(bytes),job.discovery?8192:256);
@@ -132,7 +134,7 @@ async function trial(method,scenario){
     const offset=v=>v===undefined?null:Number(v-m.deadline);
     const status=cancel?"cancelled":m.before>m.deadline?"late":m.after<m.deadline?"early":"inconclusive";
     console.log(JSON.stringify({scenario,method,mutations,status,...(cancel?{}:{
-      readyNs:offset(m.ready),wakeNs:offset(m.firstWake),decisionNs:offset(m.decision),beforeNs:offset(m.before),
+      readyNs:offset(m.ready),wakeNs:offset(m.firstWake),decisionNs:offset(m.decision),gateNs:offset(m.observed),beforeNs:offset(m.before),
       afterNs:offset(m.after),finishNs:offset(m.finished),firstNs:offset(receipt.first),lastNs:offset(receipt.last),fallback:m.fallback
     })}));
   }finally{
@@ -144,7 +146,7 @@ const timeout=setTimeout(()=>{console.error("fixture watchdog");process.exit(1)}
 try{
   for(const name of ["discover","propose","join","start"])assert.equal((await fetch(root+"/api/v1/agent/tools/"+name+"_initiative",{method:"POST"})).status,404);
   assert.equal(dispatched,0);
-  for(const method of ["timer","poll"]){
+  for(const method of ["timer","poll","armed"]){
     for(const scenario of ["discovery","propose","join","near","engine-stall","after-commit","writer-stall","disconnect"]){
       await trial(method,scenario);
       assert.equal((await fetch(root+"/health")).status,200);

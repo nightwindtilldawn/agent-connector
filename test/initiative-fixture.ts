@@ -8,7 +8,7 @@ import { Grants } from "../src/messaging/grants.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 export const project = "C:\\fake-project";
 const inc = "fixture-1";
-export function setup(db = openDb(":memory:")) {
+export function setup(db = openDb(":memory:"), resume = false) {
   const offered = new Map<string, { session: string; provider: string; integration: string; incarnation: string }>();
   let notices = 0;
   const ws = new Workstreams(db, {
@@ -86,7 +86,7 @@ export function setup(db = openDb(":memory:")) {
     assert.match(row.receipt, /^[\w-]{43}$/);
     return row as { code: string; receipt: string };
   };
-  mode("suggest");
+  if (!resume) mode("suggest");
   return {
     db,
     rev,

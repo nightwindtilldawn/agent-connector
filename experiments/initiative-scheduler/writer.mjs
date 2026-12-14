@@ -12,7 +12,7 @@ process.once("message", (job, socket) => {
   const handle = randomBytes(32).toString("base64url");
   const length = job.discovery ? 8192 : 256;
   const transient = frame(JSON.stringify(job.discovery ? {code:"RETRY___", discovery:handle, candidates:[]} : {code:"RETRY___",receipt:handle}).padEnd(length));
-  let result, ready, done = false, finished, invalid = false;
+  let result, ready, armed, selected, done = false, finished, invalid = false;
   let t0, deadline, firstWake;
   const cancel = () => {
     if (done) return;
@@ -35,25 +35,33 @@ process.once("message", (job, socket) => {
     // Only the in-process fixture supplies bytes, never the client.
     result = frame(message.payload);
     ready = now();
+    if (job.method === "armed" && ready < deadline) {
+      // Prepare the choice now, with a separate final deadline gate. A late
+      // gate must still discard this response even though it was prepared.
+      armed = result;
+      selected = now();
+    }
   });
   function gate() {
     if (done) return;
     firstWake ??= now();
-    const left = deadline-now();
+    const observed = now();
+    const left = deadline-observed;
     if (left > 0n) {
-      if (job.method === "poll" && left < 30_000_000n) setImmediate(gate);
-      else setTimeout(gate, Math.max(1,Number(left/1_000_000n)-(job.method === "poll" ? 20 : 0)));
+      if (job.method !== "timer" && left < 30_000_000n) setImmediate(gate);
+      else setTimeout(gate, Math.max(1,Number(left/1_000_000n)-(job.method !== "timer" ? 20 : 0)));
       return;
     }
     done = true;
-    const decision = now();
-    const late = decision > deadline;
-    const fallback = invalid || !ready || ready >= deadline || late;
-    const bytes = fallback ? transient : result;
+    const early = job.method === "armed";
+    const decision = early ? selected ?? observed : now();
+    const available = !invalid && ready && ready < deadline && decision <= deadline;
+    const prepared = early ? armed : result;
     const before = now();
-    socket.end(bytes);
+    const fallback = !available || before > deadline;
+    socket.end(fallback ? transient : prepared);
     const after = now();
-    const evidence = {event:"finish",t0,deadline,firstWake,ready,decision,before,after,fallback};
+    const evidence = {event:"finish",t0,deadline,firstWake,ready,decision,observed,before,after,fallback};
     const report = () => {
       if (finished) return;
       finished = now();
