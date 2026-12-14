@@ -1524,6 +1524,113 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 29,
+    description:
+      "Workbench workstreams, increment W2: verified checkout bindings by generation, and the automatic session placements made through them (src/workstreams.ts)",
+    up(db) {
+      // Display only, as the tables of 28 are. A binding ties one verified Git checkout to a workstream of the
+      // checkout's own project. It keeps its id; each bind or rebind is a generation whose facts never change. A
+      // generation is active (it matches), inactive (kept, matching nothing, with the reason) or retired (ended by
+      // an unbind or a rebind, for good). A checkout has at most one active binding, and a binding at most one
+      // generation that isn't retired. Archiving a workstream suspends its active bindings here, in storage, and
+      // only an active workstream's binding is ever active.
+      //
+      // The rows of one root, under every id and in every state, are that path's history, in the order they were bound
+      // (bound_revision). The newest of them says which checkout the path was last bound to, however it ended. That
+      // another checkout was seen there since is kept as its reason, 'changed', which outlives an unbind.
+      //
+      // A root with no binding yet has one sighting instead: the first checkout the engine verified there, and whether
+      // it has verified another there since, for good. Its first binding is bounded by that. It is evidence only: no
+      // session, no time and no suggestion is kept with it.
+      //
+      // A match is the one automatic placement a session ever gets: the binding generation that was live when the
+      // engine verified the session's folder in its checkout, and that generation's workstream. It is never changed
+      // or removed, whatever becomes of the checkout or the binding, and never made while the owner's own choice for
+      // the session stands.
+      db.exec(`
+        CREATE TABLE workstream_bindings (
+          id TEXT NOT NULL,                  -- a UUID the engine made; a rebind keeps it
+          generation INTEGER NOT NULL CHECK (generation >= 1),
+          workstream TEXT NOT NULL,
+          project TEXT NOT NULL CHECK (project <> ''),  -- the checkout's canonical Git project, the workstream's own
+          root TEXT NOT NULL,                -- the checkout's canonical root
+          identity TEXT NOT NULL,            -- its folders and their file-system identities, as the owner bound it
+          -- No session that began earlier is matched: when the checkout was made, or when the owner confirmed it at a
+          -- path another checkout was bound or seen at before.
+          since INTEGER NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('active', 'inactive', 'retired')),
+          reason TEXT CHECK (reason IN ('archived', 'missing', 'changed', 'reassigned')),
+          revision INTEGER NOT NULL,         -- the organization revision that last changed it
+          bound_revision INTEGER NOT NULL,   -- the organization revision that bound it
+          bound_at INTEGER NOT NULL, ended_at INTEGER,
+          PRIMARY KEY (id, generation),
+          CHECK (CASE state WHEN 'active' THEN reason IS NULL WHEN 'inactive' THEN reason IS NOT NULL ELSE reason IS NULL OR reason = 'changed' END),
+          CHECK ((state = 'retired') = (ended_at IS NOT NULL))
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX workstream_bindings_history ON workstream_bindings(root, bound_revision);
+        CREATE UNIQUE INDEX workstream_bindings_root ON workstream_bindings(root) WHERE state = 'active';
+        CREATE UNIQUE INDEX workstream_bindings_current ON workstream_bindings(id) WHERE state <> 'retired';
+        CREATE INDEX workstream_bindings_workstream ON workstream_bindings(workstream, state);
+        CREATE TRIGGER workstream_bindings_target BEFORE INSERT ON workstream_bindings
+          WHEN NEW.state <> 'active'
+            OR NEW.generation IS NOT (SELECT coalesce(max(b.generation), 0) + 1 FROM workstream_bindings b WHERE b.id = NEW.id)
+            OR NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id = NEW.workstream AND w.project = NEW.project AND w.state = 'active')
+          BEGIN SELECT RAISE(ABORT, 'A checkout is bound at the next generation, to an active workstream of its own project.'); END;
+        CREATE TRIGGER workstream_bindings_fixed
+          BEFORE UPDATE OF id, generation, workstream, project, root, identity, since, bound_revision, bound_at ON workstream_bindings
+          BEGIN SELECT RAISE(ABORT, 'A binding generation''s facts never change.'); END;
+        -- A retired generation takes one thing more, once: that another checkout was seen at its root.
+        CREATE TRIGGER workstream_bindings_state BEFORE UPDATE ON workstream_bindings
+          WHEN (OLD.state = 'retired' AND NOT (
+              NEW.state = 'retired' AND OLD.reason IS NULL AND NEW.reason IS 'changed' AND NEW.ended_at IS OLD.ended_at
+            ))
+            OR (NEW.state = 'active' AND NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id = NEW.workstream AND w.state = 'active'))
+          BEGIN SELECT RAISE(ABORT, 'A retired binding stays retired, and only an active workstream''s binding is active.'); END;
+        CREATE TRIGGER workstream_bindings_kept BEFORE DELETE ON workstream_bindings
+          BEGIN SELECT RAISE(ABORT, 'A binding is retired, never deleted.'); END;
+        CREATE TRIGGER workstream_bindings_archived AFTER UPDATE OF state ON workstreams
+          WHEN NEW.state = 'archived' AND OLD.state = 'active'
+          BEGIN
+            UPDATE workstream_bindings SET state = 'inactive', reason = 'archived', revision = NEW.revision
+            WHERE workstream = NEW.id AND state = 'active';
+          END;
+
+        CREATE TABLE workstream_sightings (
+          root TEXT PRIMARY KEY,             -- a checkout's canonical root, verified while nothing was ever bound there
+          identity TEXT NOT NULL,            -- the first checkout verified there
+          changed INTEGER NOT NULL CHECK (changed IN (0, 1))  -- 1: another checkout was verified there since
+        ) WITHOUT ROWID;
+        CREATE TRIGGER workstream_sightings_fixed BEFORE UPDATE ON workstream_sightings
+          WHEN NEW.root IS NOT OLD.root OR NEW.identity IS NOT OLD.identity OR NEW.changed < OLD.changed
+          BEGIN SELECT RAISE(ABORT, 'A sighting only takes that another checkout was seen, for good.'); END;
+        CREATE TRIGGER workstream_sightings_kept BEFORE DELETE ON workstream_sightings
+          BEGIN SELECT RAISE(ABORT, 'A sighting is history: it is kept.'); END;
+
+        CREATE TABLE workstream_session_matches (
+          session TEXT PRIMARY KEY,          -- a top-level session's key
+          binding TEXT NOT NULL, generation INTEGER NOT NULL,
+          workstream TEXT NOT NULL, project TEXT NOT NULL,
+          revision INTEGER NOT NULL, at INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE INDEX workstream_session_matches_binding ON workstream_session_matches(binding, generation);
+        CREATE TRIGGER workstream_session_matches_source BEFORE INSERT ON workstream_session_matches
+          WHEN NOT EXISTS (
+              SELECT 1 FROM workstream_bindings b
+              WHERE b.id = NEW.binding AND b.generation = NEW.generation AND b.workstream = NEW.workstream
+                AND b.project = NEW.project AND b.state = 'active'
+            )
+            OR coalesce(
+              (SELECT c.target FROM workstream_session_choices c WHERE c.session = NEW.session ORDER BY c.seq DESC LIMIT 1), 'automatic'
+            ) <> 'automatic'
+          BEGIN SELECT RAISE(ABORT, 'A session is matched through an active binding, and never over the owner''s choice.'); END;
+        CREATE TRIGGER workstream_session_matches_fixed BEFORE UPDATE ON workstream_session_matches
+          BEGIN SELECT RAISE(ABORT, 'A match is history: it never changes.'); END;
+        CREATE TRIGGER workstream_session_matches_kept BEFORE DELETE ON workstream_session_matches
+          BEGIN SELECT RAISE(ABORT, 'A match is history: it is kept.'); END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */
