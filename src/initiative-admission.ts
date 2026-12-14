@@ -94,7 +94,7 @@ export async function admitDiscovery(checks: Checks, grant: Grant, context: Call
     const incarnation = JSON.stringify([root, project.kind, generation, registeredAt, directory, metadata, git]);
     const recipient = { session, integration: grant.integration, provider, incarnation };
     const policy = checks.policy({ ...recipient });
-    if (!policy || policy.schema !== "initiative/1" || !["suggest", "auto-join", "autonomous"].includes(policy.mode) || !live()) return null;
+    if (policy?.schema !== "initiative/1" || !["suggest", "auto-join", "autonomous"].includes(policy.mode) || !live()) return null;
     return { ...policy, ...recipient, standing: standing.version, eligible: true, current, participation };
   } catch {
     return null;
