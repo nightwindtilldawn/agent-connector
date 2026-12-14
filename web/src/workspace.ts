@@ -35,7 +35,8 @@ export interface Layout {
 /** Where a top session is shown: a workstream ("" for a chosen Unassigned), else a project's general group, else Unassigned. */
 export interface Placement {
   /** What decided it: the owner, a verified checkout, current work, the session's folder, board records, or nothing. */
-  source: "choice" | "match" | "work" | "folder" | "records" | "none";
+  source: "choice" | "match" | "work" | "initiative" | "folder" | "records" | "none";
+  origin?: "owner" | "join";
   stream?: string;
   project?: string;
 }
@@ -70,6 +71,7 @@ export function workspace(
   now = Date.now(),
   /** Projects the owner keeps guidelines for, which stay reachable whatever else is known of them. */
   guided: string[] = [],
+  initiative?: { revision: number; associations: { session: string; stream: string; project: string; origin: "owner" | "join" }[] },
 ) {
   // An engine from before roles gives none.
   const designations = board.designations ?? [];
@@ -203,6 +205,7 @@ export function workspace(
   const rootOf = (s: Listed) => ancestorsOf(tree, s.key).at(-1) ?? s.key;
   const only = <T>(values: T[]) => (new Set(values).size === 1 ? values[0] : undefined);
   const choices = new Map((shared?.sessions ?? []).flatMap((c) => (c.applies ? [[c.session, c.target] as const] : [])));
+  const associations = new Map((shared && initiative?.revision === shared.revision ? initiative.associations : []).map((a) => [a.session, a]));
   const matches = new Map((shared?.matches ?? []).flatMap((m) => (m.applies ? [[m.session, m.workstream] as const] : [])));
   /** The owner's own choice for a top session, or undefined: it is placed automatically. */
   const choiceOf = (key: string): SessionTarget | undefined => {
@@ -229,6 +232,18 @@ export function workspace(
     const stream = only([...(assignments.get(key) ?? [])].map((t) => t.stream));
     if (stream) return { source: "work", stream };
     const home = people.get(key)?.project;
+    const fact = associations.get(key);
+    const subject = people.get(key);
+    if (
+      home &&
+      fact &&
+      subject &&
+      rootOf(subject) === key &&
+      home === fact.project &&
+      !assignments.get(key)?.size &&
+      streams.some((s) => s.id === fact.stream && s.project === home && !s.archived)
+    )
+      return { source: "initiative", stream: fact.stream, origin: fact.origin };
     if (home) return { source: "folder", project: home };
     const designated = designations.filter((d) => d.session === key && d.state === "live").map((d) => d.project);
     const project = only([...(recorded.get(key) ?? []), ...designated]);

@@ -23,6 +23,8 @@ interface Scope extends Recipient {
   // Changes only for changes to what this recipient is authorized to see.
   publication: number;
   standing: string;
+  // Server-only precondition. It must never affect public discovery.
+  observed?: number;
 }
 
 export interface DiscoveryAdmission extends Scope {
@@ -157,7 +159,18 @@ export class InitiativeDiscovery {
     )
       return null;
     const { session, integration, provider, incarnation, policy, publication, standing } = admission;
-    return { session, integration, provider, incarnation, policy, publication, standing, mode: admission.mode, schema: admission.schema };
+    return {
+      session,
+      integration,
+      provider,
+      incarnation,
+      policy,
+      publication,
+      standing,
+      observed: admission.observed,
+      mode: admission.mode,
+      schema: admission.schema,
+    };
   }
 
   async discover(
@@ -210,6 +223,12 @@ export class InitiativeDiscovery {
     if (!entry || this.clock() >= entry.expires || !sameScope(scope, entry.scope)) return null;
     const target = candidate === undefined ? undefined : entry.matches.get(candidate);
     if (candidate !== undefined && !target) return null;
-    return { key: entry.key, label: entry.label, target: target ? { ...target } : null, uniqueExact: !!target && entry.automatic };
+    return {
+      observed: entry.scope.observed,
+      key: entry.key,
+      label: entry.label,
+      target: target ? { ...target } : null,
+      uniqueExact: !!target && entry.automatic,
+    };
   }
 }
