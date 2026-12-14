@@ -13,6 +13,37 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Workstream ledger and owner interface** (W1 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
+  The engine's ledger now keeps the owner's organization of the Workbench. Ledger migration 28 follows 27 and starts
+  empty. The Workbench continues to use this device's grouping. Nothing is imported.
+  - Owner-only `GET` and `POST /api/v1/workbench/workstreams`, for the desktop app and paired browsers. `GET` answers
+    a `workstreams/1` snapshot at one revision. `POST` takes `create`, `rename`, `reorder`, `archive`, `restore`,
+    `place-tasks` and `place-sessions`, each with the `expectedRevision` the page was looking at.
+  - A workstream has a stable UUID, a project (or none), a name and a position, and may be empty. Active names are
+    unique in a project. Archiving keeps its position, tasks and sessions. Restoring uses the saved position or the
+    nearest free one, and asks for another name when its own is taken.
+  - A project (or work with no project) holds at most 500 active workstreams. The limit is per project and counts
+    active workstreams only. Archived workstreams and other projects never count. Creating or restoring into a full project
+    is refused with `409` and code `limit`, and archiving one makes room.
+  - A task is placed by its exact key (project, id, creation time), with an optional milestone, only in a workstream
+    of its own project. Several top-level sessions move at once to a workstream, a project's General group or
+    Unassigned. Automatic clears the choice. Subordinate, unknown and not yet classified sessions are refused.
+  - A session is named by its exact key. A session the ledger doesn't list counts only when its own integration lists
+    it once with the same integration, key and session id, and never when the session hierarchy reports it
+    subordinate or can't place it. Ids and keys that aren't well-formed Unicode are refused.
+  - A stale write returns `409` and the current snapshot. A batch is applied whole
+    or not at all. Pages are told of a change after it commits.
+  - Each task in `place-tasks` also carries a required `expectedTaskRevision`: the task's current revision on the
+    board, a positive integer. It is required to place a task and to clear it. A missing or malformed one returns
+    `400`. Any other revision than the task's current one returns `409` with code `task-changed`, and nothing in the
+    batch is written. Editing a task doesn't change the snapshot revision, so this is what stops a request prepared
+    before a task moved to another project and back from placing it. Reload the board and send again. The task's
+    key (project, id, creation time) is unchanged, and the revision is not part of it.
+  - Placements are appended, never rewritten. A task edited to another project and back is not shown where it once
+    was. A real project id must be exactly one the engine places folders in now.
+  - Display only. Task records, sessions, authorization, messaging, billing, offers, roles, the agent API and tools
+    are unchanged. Worktree bindings, automatic matches, browser import and the Workbench pages come later.
+
 - **Project first contact** (#150) adds optional project consent, per-pair Ask again and grouped pending messages. Ledger migration 27 starts with no project consents. Existing pair approvals remain in effect.
   Only a live first hold announces a contact. Reloading or reconnecting restores outstanding decisions silently, including contacts opened while disconnected.
   Clients must send the current held message’s `decisionKey` on both approve and decline. Refresh the held list after a 409.

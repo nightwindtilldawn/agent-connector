@@ -507,6 +507,109 @@ export interface GuidelinesList {
   projects: GuidelinesProjectSummary[];
 }
 
+// Workbench workstreams (src/workstreams.ts, docs/workbench-workstreams-and-board-transition.md): the owner's
+// organization of tasks and top-level sessions, kept in the engine's ledger. Display only: it authorizes nothing, and
+// no authorization, billing, messaging, role or claim decision reads it. A project of "" is work with no project.
+export const WORKSTREAMS_SCHEMA = "workstreams/1";
+
+export interface WorkstreamView {
+  /** An engine-made UUID. A rename, reorder, archive or restore keeps it. */
+  id: string;
+  project: string;
+  name: string;
+  /** Its place among its project's active workstreams. An archived one keeps the place it had. */
+  position: number;
+  state: "active" | "archived";
+  /** The organization revision that last changed it. */
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt: number | null;
+}
+
+/** A task's exact placement key: its own project, id and creation time (web/src/workspace.ts placementKey). */
+export interface TaskPlacementKey {
+  project: string | null;
+  id: string;
+  createdAt: number;
+}
+
+/**
+ * A task named in a `place-tasks` write: its key, with the task's revision on the board the owner was looking at.
+ * The write is refused when the task is at any other revision now. The revision is a condition of the write only:
+ * it is no part of the key.
+ */
+export interface TaskPlacementSubject extends TaskPlacementKey {
+  expectedTaskRevision: number;
+}
+
+/** The owner's newest placement of one key. Keys the owner cleared are left out. */
+export interface TaskPlacementView {
+  project: string;
+  task: string;
+  createdAt: number;
+  workstream: string;
+  /** "" when the owner named none. */
+  milestone: string;
+  at: number;
+  /**
+   * Whether it applies to the task as it is now: the same task, in the same project, never moved to another project
+   * since. When false the key is kept as history and the task shows in its project's default plan.
+   */
+  applies: boolean;
+}
+
+export type SessionTarget = { kind: "workstream"; workstream: string } | { kind: "general"; project: string } | { kind: "unassigned" };
+
+/** The owner's explicit choice for one top-level session. A session with none is placed automatically. */
+export interface SessionChoiceView {
+  session: string;
+  target: SessionTarget;
+  at: number;
+  /** Whether the engine knows the session as a top-level session now. Otherwise the choice is kept and not applied. */
+  applies: boolean;
+}
+
+/** The whole organization at one revision: every workstream, archived ones included, and the owner's placements. */
+export interface WorkstreamsSnapshot {
+  schema: typeof WORKSTREAMS_SCHEMA;
+  revision: number;
+  workstreams: WorkstreamView[];
+  tasks: TaskPlacementView[];
+  sessions: SessionChoiceView[];
+}
+
+/**
+ * What an owner action on the organization asks for. `reorder` names every active workstream of the project, once
+ * each, in the order wanted. `restore` takes a `name` to restore under when the workstream's own is taken.
+ * `place-tasks` with a null workstream clears the placements, back to the project's default plan. It names each
+ * task with the revision the board showed for it, to place it and to clear it alike. `place-sessions` with the
+ * `automatic` target clears the owner's choice.
+ */
+export type WorkstreamRequest =
+  | { action: "create"; project: string | null; name: string }
+  | { action: "rename"; workstream: string; name: string }
+  | { action: "reorder"; project: string | null; order: string[] }
+  | { action: "archive"; workstream: string }
+  | { action: "restore"; workstream: string; name?: string }
+  | { action: "place-tasks"; tasks: TaskPlacementSubject[]; workstream: string | null; milestone?: string }
+  | { action: "place-sessions"; sessions: string[]; target: SessionTarget | { kind: "automatic" } };
+
+/**
+ * An owner action, with the revision of the snapshot the owner was looking at: a write against any other revision
+ * is refused. A batch is applied whole or not at all. Editing a task doesn't change the snapshot's revision, so a
+ * `place-tasks` write also names each task's own.
+ */
+export type WorkstreamAction = WorkstreamRequest & { expectedRevision: number };
+
+/** What an applied action answers. An action that asks for what already holds changes nothing and notifies no one. */
+export interface WorkstreamsChange {
+  changed: boolean;
+  /** The workstream a create made. */
+  workstream?: string;
+  snapshot: WorkstreamsSnapshot;
+}
+
 export type ClaimState = "active" | "released" | "lapsed" | "revoked" | "policy-ended" | "superseded" | "completed";
 export type ClaimBasis = "allow-corroborated" | "owner-approved";
 
