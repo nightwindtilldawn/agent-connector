@@ -225,11 +225,15 @@ const WHY: Record<Placement["source"], string> = {
   choice: "You chose this place.",
   match: "The engine verified its checkout for that workstream.",
   work: "Its current claim or review is there.",
+  initiative: "This session joined an exact initiative match.",
   folder: "The engine places its folder in that project.",
   records: "Its board records and live roles name only that project.",
   none: "No project is known for it.",
 };
-const explained = (view: View, place: Placement) => placeName(view, place) + ". " + WHY[place.source];
+const explained = (view: View, place: Placement) =>
+  placeName(view, place) +
+  ". " +
+  (place.source === "initiative" && place.origin === "owner" ? "You approved this session’s initiative proposal." : WHY[place.source]);
 
 /** What Automatic would come to, as far as it is known here. What only the engine can verify is said to be so. */
 function automatic(view: View, key: string) {
