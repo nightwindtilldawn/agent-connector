@@ -97,7 +97,7 @@
 // organization revision and tells no one.
 //
 // Not in this increment: the pages.
-import { reserveName } from "./initiative-names.ts";
+import { initiativeKey, reserveName } from "./initiative-names.ts";
 import { clusterEvidence } from "./grouping-source.ts";
 import { draftFor, groupFacts } from "./grouping-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -467,6 +467,7 @@ const ACTIONS: Record<string, readonly string[]> = {
   organize: ["project", "visible", "draft", "creates", "pins"],
   "undo-grouping": ["project", "visible", "receipt", "unpin", "archive"],
   create: ["project", "name"],
+  "create-and-join": ["project", "name", "session", "replaceChoice"],
   rename: ["workstream", "name"],
   reorder: ["project", "order"],
   archive: ["workstream"],
@@ -1159,6 +1160,36 @@ export class Workstreams {
   /** Checks what an action asks for on its own, and returns the change to make inside the write transaction. */
   private plan(action: string, a: Record<string, unknown>): Change {
     switch (action) {
+      case "create-and-join": {
+        const project = scope(a.project);
+        const name = label(a.name, "name", WORKSTREAM_LIMITS.name);
+        const key = initiativeKey(name);
+        if (!key) throw invalid("Use a plain Workstream name without formatting controls.");
+        const session = sessionKey(a.session);
+        if (typeof a.replaceChoice !== "boolean") throw invalid("Confirm whether to replace an existing placement.");
+        return (revision, at, confirm) => {
+          if (project && !this.real(project)) throw new WorkstreamError("unknown-project", NOT_A_PROJECT);
+          const prior = this.one<ChoiceRow>(SQL.choice, session);
+          if (!!(prior && prior.target !== "automatic") !== a.replaceChoice)
+            throw new WorkstreamError("stale", "Review the current placement before replacing it.");
+          // Only the shortcut rejects normalized duplicates, including archived and former names.
+          // A missing reply must never turn a second attempt into a second stream.
+          if (
+            this.one(
+              "SELECT 1 FROM workstream_initiative_members m JOIN workstreams w ON w.id=m.stream WHERE w.project=? AND m.normalized=? LIMIT 1",
+              project,
+              key,
+            ) ||
+            this.all<{ name: string }>("SELECT name FROM workstreams WHERE project=?", project).some((row) => initiativeKey(row.name) === key)
+          )
+            throw new WorkstreamError("name-taken", "This project already uses or previously used that name. Check existing and archived workstreams.");
+          const id = this.add(project, name, revision, at);
+          // Reuse the full owner placement path, including the current hierarchy check.
+          // Both changes share the same BEGIN IMMEDIATE, revision, audit and notification.
+          this.plan("place-sessions", { sessions: [session], target: { kind: "workstream", workstream: id } })(revision, at, confirm);
+          return { subject: id, workstream: id, note: "Created and placed one session" };
+        };
+      }
       case "create": {
         const project = scope(a.project);
         const name = label(a.name, "name", WORKSTREAM_LIMITS.name);

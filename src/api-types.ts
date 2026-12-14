@@ -762,6 +762,7 @@ export type WorkstreamRequest =
   | (GroupDecision & CheckoutConfirmation)
   | { action: "suggest"; project: string; visible: string[]; preview: true }
   | { action: "create"; project: string | null; name: string }
+  | { action: "create-and-join"; project: string | null; name: string; session: string; replaceChoice: boolean }
   | { action: "rename"; workstream: string; name: string }
   | { action: "reorder"; project: string | null; order: string[] }
   | { action: "archive"; workstream: string }

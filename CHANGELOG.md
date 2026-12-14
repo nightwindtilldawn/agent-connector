@@ -13,6 +13,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Create & Join Workstream** in a top-level session’s Details creates a workstream and saves the owner’s
+  placement together. Replacing an explicit placement requires confirmation. Shared relay guidance suggests
+  grouping at most once per distinct initiative using only existing context. See [owner controls](docs/workstream-suggestions.md#conversational-suggestions).
+
 - **Suggest grouping** in the Workbench project inspector offers local, evidence-based Workstream names,
   historical session placements and separately confirmed checkout bindings. Owners can review and undo selected
   changes. Migration 31 stores the organization receipts. See [local suggestions](docs/workstream-suggestions.md).

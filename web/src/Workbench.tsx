@@ -29,7 +29,7 @@ import {
   type CheckoutRequest,
   type GroupingState,
 } from "./organization.ts";
-import { ArchiveWorkstream, boundTo, CheckoutChange, Checkouts, ManageWorkstream, NewWorkstream, PlaceSessions } from "./Workstreams.tsx";
+import { CREATE_JOIN, ArchiveWorkstream, boundTo, CheckoutChange, Checkouts, ManageWorkstream, NewWorkstream, PlaceSessions } from "./Workstreams.tsx";
 import { hasOperations, OperationsPanel, pendingOperations, useOperations, type Operations } from "./OperationApprovals.tsx";
 import { importTaskFile, TaskForms, type TaskFormKind, type TaskFormsState, unfinished } from "./taskForms.ts";
 import { FORM_TITLES, TaskActions, TaskFormBody } from "./TaskForms.tsx";
@@ -79,6 +79,7 @@ const DECISIONS = "Board decisions";
 const RECORD = "Board record";
 /** What a dialog about the shared grouping is about, named by id: another task or place may be opened behind it. */
 interface Subject {
+  join?: { key: string; revision: number; placement: string };
   project?: string;
   stream?: string;
   checkout?: CheckoutRequest;
@@ -1918,6 +1919,10 @@ export function Workspace({
       </>
     );
   }
+  function joinPlacement(key: string) {
+    const row = personFor(key);
+    return row && !row.parentKey ? JSON.stringify([row.project, data.placementOf(key), choiceOf(key)]) : undefined;
+  }
   function detailBody() {
     const initiativeProject =
       !state.problem && shared && proposals && proposals.revision === currentRevision ? proposals.settings.find((p) => p.project === loc.project) : undefined;
@@ -1926,17 +1931,35 @@ export function Workspace({
       return inspector(
         // Only a top session is placed. One under a session that isn't listed here is no top session either.
         !personFor(s.key)?.parentKey ? (
-          <PlaceSessions
-            key={s.key}
-            one
-            view={data}
-            shared={shared}
-            keys={[s.key]}
-            start={placeValue(choiceOf(s.key))}
-            saves={!!arranged.saves}
-            locked={locked}
-            place={(keys, to) => void placeSessions(keys, to)}
-          />
+          <>
+            <PlaceSessions
+              key={s.key}
+              one
+              view={data}
+              shared={shared}
+              keys={[s.key]}
+              start={placeValue(choiceOf(s.key))}
+              saves={!!arranged.saves}
+              locked={locked}
+              place={(keys, to) => void placeSessions(keys, to)}
+            />
+            {snapshot && joinPlacement(s.key) && (
+              <div className="placing">
+                <button
+                  type="button"
+                  className="wb-btn outline"
+                  disabled={locked}
+                  onClick={() => {
+                    const placement = joinPlacement(s.key);
+                    if (placement)
+                      present(CREATE_JOIN, { project: personFor(s.key)?.project ?? "", join: { key: s.key, revision: snapshot.revision, placement } });
+                  }}
+                >
+                  {CREATE_JOIN}
+                </button>
+              </div>
+            )}
+          </>
         ) : null,
         () => show(undefined),
       );
@@ -2077,7 +2100,7 @@ export function Workspace({
   function groupingDialog() {
     const { checkout, matched, start = "" } = subject;
     const binds = checkout && modal === CHECKOUT[checkout.action];
-    if (!binds && ![CREATE, ARCHIVE, MOVE].includes(modal)) return undefined;
+    if (!binds && ![CREATE, CREATE_JOIN, ARCHIVE, MOVE].includes(modal)) return undefined;
     if (!snapshot) return <p>The shared grouping isn't shown now.</p>;
     if (binds)
       return (
@@ -2091,6 +2114,26 @@ export function Workspace({
           move={(sessions, to) => present(MOVE, { matched: sessions, start: to })}
         />
       );
+    if (modal === CREATE_JOIN) {
+      const join = subject.join;
+      if (!join || s?.key !== join.key || join.revision !== snapshot.revision || join.placement !== joinPlacement(join.key))
+        return <p role="alert">The session or grouping changed. Check its current placement and reopen this dialog if needed.</p>;
+      return (
+        <NewWorkstream
+          view={data}
+          project={subject.project ?? ""}
+          locked={locked}
+          join={join.key}
+          create={(at, name) =>
+            void regroup(async () => {
+              await org.change({ action: "create-and-join", project: at || null, name, session: join.key, replaceChoice: !!choiceOf(join.key) }, join.revision);
+              popup("");
+              notify("Workstream created and session placement saved.");
+            })
+          }
+        />
+      );
+    }
     if (modal === CREATE)
       return (
         <NewWorkstream

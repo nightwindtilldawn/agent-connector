@@ -9,6 +9,28 @@ Select a project in the Workbench. Choose **Suggest grouping**, then **Find sugg
 - **Undo previous grouping** shows eligible changes from the last 20 original batches. Select changes and preview the inverse before confirming. Partial undo leaves the rest available. Undo restores Automatic for a pin and archives a newly created, untouched, empty workstream. Later edits, live work, conflicting child history, checkout conflicts or an association on the stream can prevent reversal. Deselect a conflict to proceed with the rest. Older placements can be edited through **Display under**.
 - **Review binding** goes to the existing checkout preview with separate confirmation. A binding can affect future sessions. Unbinding keeps historical matches. Undoing a grouping has no effect on a separately confirmed binding.
 
+## Conversational suggestions
+
+In an ordinary reply an agent might say “I suggest grouping this session under Checkout reliability.”
+Shared relay guidance for integrations offering `list_tasks` encourages at most one suggestion per
+distinct ongoing initiative. Keep related tasks, fixes and reviews together. A new session is not a
+new initiative. Agents rely on the context already available to them. This is advice, with no hidden
+cross-session tracking or guarantee that isolated conversations know what another agent suggested.
+The guidance is fixed, separate from owner-authored project guidelines and independent of initiative
+tools or policies. No transcript is scanned and no reply triggers a write.
+
+In the Workbench, open the top-level session’s **Details**. For an existing workstream use
+**Display under**. For a new one choose **Create & Join Workstream**, review the session and project,
+type a name and confirm. The shortcut requires shared grouping. It checks normalized names within the
+project, including archived names and recorded aliases. Only the owner can replace a prior choice
+and the dialog asks explicitly. Children continue to follow their parent. This display choice overrides
+automatic placement until you change it or choose **Automatic**. It grants no permissions.
+
+The owner request creates and places in a single transaction at the revision reviewed. If the session
+or grouping changes, check its placement again. If the answer is lost, refresh before retrying.
+A successful write leaves both changes in place. No second request is sent automatically.
+The shortcut leaves the session open. It is independent of the historical preview below.
+
 ## Evidence and limits
 
 The owner-only organization route reads existing task history and current project resolution. The first release uses local `direct/1`. A claim on a task placed in an active stream supports the same destination. A coherent component of two to eight unplaced dependent tasks sharing at least two title terms can support a new group. Independent reviews can block conflicting assignments. A review alone cannot establish a pin. Missing, ambiguous or unsupported evidence is a reason to abstain.

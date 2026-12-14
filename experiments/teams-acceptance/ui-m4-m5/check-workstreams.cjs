@@ -406,7 +406,7 @@ app
     await wait(() => !!document.querySelector(".inspection [role=tab]"), "it is open");
     await click(".inspection [role=tab]", "Details");
     await wait(says, "its place is read", "You chose this place");
-    const unsaved = () => !document.querySelector(".placing button");
+    const unsaved = () => !document.querySelector(".placing .actions button");
     quiet = net.posts;
     await choose(under, spare);
     await wait(says, "a place is chosen for it", "Will show under");
@@ -425,6 +425,40 @@ app
     await click(".placing button", "Save placement");
     await wait(says, "a choice made on what is shown is saved", "You chose this place");
     check((await choiceOf(parent)).workstream === spare && !(await c(says, "was dropped")), "and isn't taken for a change elsewhere");
+    // The shortcut is strictly owner-operated. No session text prepopulates the name.
+    const join = "Create & Join Workstream";
+    const openJoin = () => click(".placing button", join);
+    const enterName = (name) => choose("dialog[open] input[name=name]", name);
+    const disabledJoin = () => !!document.querySelector("dialog[open] button.primary")?.disabled;
+    quiet = net.posts;
+    await openJoin();
+    check(await c(() => document.querySelector("dialog[open] input[name=name]")?.value === ""), "the shortcut starts blank");
+    await choose("dialog[open] select[name=project]", docs);
+    await enterName(" REHEARSAL   ONE ");
+    check(await c(() => !!document.querySelector("#join-name-error")), "duplicate name recognized");
+    await enterName("Checkout audit");
+    check(await c(disabledJoin), "a new name alone cannot replace an explicit choice");
+    await click("dialog[open] input[type=checkbox]");
+    check(!(await c(disabledJoin)), "owner can explicitly replace the named choice");
+    await capture("create-join-light");
+    await elsewhere({ action: "create", project: docs, name: "Parallel work" });
+    await wait(() => !!document.querySelector("dialog[open] [role=alert]") && !document.querySelector("dialog[open] input[name=name]"), "stale shortcut cannot save");
+    await close();
+    check(net.posts === quiet && (await choiceOf(parent)).workstream === spare, "opening, editing and closing do not write");
+    await openJoin();
+    await choose("dialog[open] select[name=project]", docs);
+    await enterName("Checkout audit");
+    await click("dialog[open] input[type=checkbox]");
+    const beforeJoin = await ledger();
+    nativeTheme.themeSource = "dark";
+    await capture("create-join-dark");
+    await submit(join);
+    await wait(closed, "combined action returns to the session");
+    const afterJoin = await ledger();
+    const joined = afterJoin.workstreams.find((w) => w.project === docs && w.name === "Checkout audit");
+    check(joined && (await choiceOf(parent)).workstream === joined.id && afterJoin.revision === beforeJoin.revision + 1 && net.posts === quiet + 1,
+      "one POST and one revision create and pin the selected session");
+    await wait(says, "the inspector reflects the new destination", "Checkout audit");
     await visit("Second");
 
     // ---- dark, narrow, and read-only ----

@@ -22,7 +22,7 @@ import type { ClaudeChannel } from "../src/claude-channel.ts";
 import { type Db, openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { type AccessSubject, AgentAccess } from "../src/messaging/access.ts";
-import type { AgentTool, ToolCall } from "../src/messaging/agent-tools.ts";
+import { AgentTools, type AgentTool, type ToolCall } from "../src/messaging/agent-tools.ts";
 import { Integrations, toolAllowed } from "../src/messaging/integration.ts";
 import { claudeIntegration } from "../src/messaging/integrations/claude.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
@@ -758,6 +758,15 @@ test("reading guidelines is a read: charged to no rate budget, with no request r
     ws.create([{ id: "a", title: "Task a", objective: "Do a.", acceptance: ["a works"], project: P }], now);
     claims.setSettings(P, { mode: "allow" });
     guidelines.save(P, "Read me often.", 0);
+    const registry = new AgentTools();
+    for (const tool of tools.values()) registry.register(tool);
+    const advice = registry.instructions(["list_tasks"])!;
+    assert.match(advice, /at most once per initiative/);
+    assert.match(advice, /new session alone is no reason/);
+    assert.match(advice, /Only the owner decides/);
+    assert.equal(registry.instructions(["get_guidelines"]), undefined);
+    assert.doesNotMatch(advice, /Read me often|discover_initiative|propose_initiative/);
+
     const one = principalOf("one", "ws-one", "corroborated");
     const before = rowCounts(db);
     // Far more reads in one minute than the write budget (10), all with one relay key: each is answered in full.
