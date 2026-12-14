@@ -100,6 +100,59 @@ test("active work and private collisions withhold auto-join without a new public
   assert.equal(db.prepare("SELECT * FROM initiative_associations").get(), undefined);
 });
 
+test("owner preview warns on ambiguous published and redirected IDs without treating them as creation conflicts", async () => {
+  const { caller, submit, create, publish, intake, rev, db } = setup();
+  try {
+    const a = caller("a");
+    const selected = create("Database");
+    const other = create("DATABASE");
+    const unique = create("Unique");
+    publish(selected, "Database", a);
+    const r = await submit(a, await a.discover());
+    assert.equal(r.code, "RECEIVED");
+    assert.deepEqual(Object.keys(r), ["code", "receipt"]);
+    const preview = async (redirect?: string) => {
+      const p = await intake.ownerRequest({ action: "preview", expected: rev(), receipt: r.receipt, redirect });
+      assert("token" in p);
+      return p;
+    };
+    const original = await preview();
+    assert.equal(original.stream, selected);
+    assert.match(original.destinationWarning!, /workstream ID/);
+    assert.deepEqual(original.conflicts, []);
+    assert.equal((await preview(unique)).destinationWarning, undefined);
+    const redirected = await preview(other);
+    assert.equal(redirected.stream, other);
+    assert.match(redirected.destinationWarning!, /workstream ID/);
+    assert.deepEqual(redirected.conflicts, []);
+    assert.equal(await intake.decide(redirected.token, "approve"), "approved");
+    assert.equal(db.prepare("SELECT stream FROM initiative_associations WHERE receipt=?").get(r.receipt)?.stream, other);
+    await assert.rejects(intake.decide(original.token, "approve"));
+  } finally {
+    db.close();
+  }
+});
+
+test("a reserved proposal name still blocks creation and an explicit unique redirect clears the conflict", async () => {
+  const { caller, submit, create, intake, rev, db } = setup();
+  try {
+    const c = caller("a");
+    create("Database");
+    const unique = create("Unique");
+    const r = await submit(c, await c.discover());
+    const p = intake.preview(r.receipt, rev());
+    assert.equal(p.destinationWarning, undefined);
+    assert.match(p.conflicts[0], /reserved/);
+    await assert.rejects(intake.decide(p.token, "approve"));
+    const redirected = intake.preview(r.receipt, rev(), unique);
+    assert.deepEqual(redirected.conflicts, []);
+    assert.equal(redirected.destinationWarning, undefined);
+    assert.equal(await intake.decide(redirected.token, "approve"), "approved");
+  } finally {
+    db.close();
+  }
+});
+
 test("temporary eligibility outage keeps proposals pending and rejection of stale standing occurs before effect", async () => {
   const { caller, submit, intake, rev, availability, bump } = setup();
   const a = caller("a"),

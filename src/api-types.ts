@@ -677,6 +677,7 @@ export type InitiativeReply =
       name?: string;
       requested?: string;
       conflicts?: string[];
+      destinationWarning?: string;
       evidence?: string;
       unchanged?: string;
     };

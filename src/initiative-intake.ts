@@ -8,6 +8,7 @@ import { type Integrations, toolAllowed } from "./messaging/integration.ts";
 import { sessionKey, meetsTrust } from "./messaging/principal.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { DiscoveryAdmission, InitiativeDiscovery } from "./initiative-discovery.ts";
+import { initiativeKey } from "./initiative-names.ts";
 import type { InitiativeLedger } from "./initiative-ledger.ts";
 
 type Verb = "propose" | "join";
@@ -255,6 +256,11 @@ export class InitiativeIntake {
     const name =
       target === null ? p.label : this.db.prepare("SELECT name FROM workstreams WHERE id=? AND project=? AND state='active'").get(target, verified.root)?.name;
     if (!name) throw stale();
+    // Explicit owner choices bind an ID. A shared name warrants a warning,
+    // but only the separate creation conflict should prevent approval.
+    const key = target === null ? null : initiativeKey(name);
+    const ambiguous =
+      key && this.db.prepare("SELECT 1 FROM workstream_initiative_names WHERE incarnation=? AND normalized=? AND ambiguous=1").get(p.incarnation, key);
     const token = opaque();
     for (const [id, row] of this.choices) if (row.until <= Date.now()) this.choices.delete(id);
     if (this.choices.size >= 100) throw stale();
@@ -270,6 +276,7 @@ export class InitiativeIntake {
       requested: p.label,
       evidence: redirect ? "Owner redirect" : target ? "Published exact match" : "Proposed name",
       conflicts: this.conflicts(p, target),
+      ...(ambiguous ? { destinationWarning: "This name matches multiple current or historical entries. Check the workstream ID before approving." } : {}),
       unchanged: "No task assignment, checkout binding, owner pin, messaging permission or execution approval changes.",
 
       expires: p.expires,
