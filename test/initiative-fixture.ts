@@ -19,14 +19,19 @@ export function setup() {
   });
   const rev = () => ws.initiativeRevision();
   let missing = false;
+  let fail = "";
+  const check = (field: string) => {
+    if (field === fail) throw Error("fixture unavailable");
+    return true;
+  };
   const l = new InitiativeLedger(db, ws, {
     verify: () => {
       assert(!db.isTransaction);
       return inc;
     },
-    eligible: () => true,
+    eligible: () => check("eligibility"),
     inventory: () => (missing ? new Map() : new Map([[project, [...offered.values()]]])),
-    qualified: (mode) => mode === "suggest" || mode === "auto-join",
+    qualified: (mode) => check("qualification") && (mode === "suggest" || mode === "auto-join"),
   });
   const mode = (mode: DiscoveryAdmission["mode"]) => l.confirm(l.preview(project, rev(), { kind: "policy", mode }).token);
   const tools = ["discover_initiative", "propose_initiative", "join_initiative"];
@@ -90,6 +95,9 @@ export function setup() {
     intake,
     service,
     offered,
+    failProbe: (name: string) => {
+      fail = name;
+    },
     unavailable: () => {
       missing = true;
     },

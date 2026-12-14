@@ -25,6 +25,13 @@ interface OwnerContext {
 type Edit = { kind: "policy"; mode: Mode } | { kind: "publish"; stream: string; name: string; audience: Recipient[] };
 type Root = { root: string; generation: number; incarnation: string | null; policy: number; mode: Mode };
 const tuple = (r: Recipient) => JSON.stringify([r.session, r.integration, r.provider, r.incarnation]);
+function available(probe: () => boolean) {
+  try {
+    return probe() === true;
+  } catch {
+    return false;
+  }
+}
 const owner = { kind: "user" } as const;
 const stale = () => new Error("Refresh this project and review the current scope.");
 export class InitiativeLedger {
@@ -79,12 +86,12 @@ export class InitiativeLedger {
       }
       const verified = Boolean(inventoried.has(root) && inc && (!r.incarnation || inc === r.incarnation));
       const allowed: InitiativeMode[] = ["off"];
-      if (verified) for (const mode of ["suggest", "auto-join"] as const) if (this.context.qualified(mode)) allowed.push(mode);
+      if (verified) for (const mode of ["suggest", "auto-join"] as const) if (available(() => this.context.qualified(mode))) allowed.push(mode);
       if (r.mode === "off" && allowed.length === 1) continue;
       const active = r.mode !== "off" && allowed.includes(r.mode);
       const recipients = active
         ? list
-            .filter((p) => p.incarnation === inc && this.context.eligible(p))
+            .filter((p) => p.incarnation === inc && available(() => this.context.eligible(p)))
             .map(({ session, integration, provider }) => ({ session, integration, provider }))
         : [];
       const shared = this.db
@@ -267,9 +274,9 @@ export class InitiativeLedger {
     if (
       !row ||
       row.mode === "off" ||
-      !this.context.qualified(row.mode) ||
-      !this.context.eligible(r) ||
-      this.context.verify(row.root, row.generation) !== r.incarnation
+      !available(() => this.context.qualified(row.mode)) ||
+      !available(() => this.context.eligible(r)) ||
+      !available(() => this.context.verify(row.root, row.generation) === r.incarnation)
     )
       return null;
     // One is the positive sentinel for no publication. Encode every stored
