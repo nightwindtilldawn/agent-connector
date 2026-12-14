@@ -13,9 +13,23 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **The Workbench shows the shared grouping, and imports a browser's own** (W3 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
+  Workstreams, placements and verified matches now come from the engine, the same in every window and paired browser.
+  - A browser with a grouping of its own keeps showing it, read-only, until you choose **Import this browser's
+    grouping** or **Use the shared grouping**. Nothing is sent or stored on load, and the browser's copy is never changed.
+  - The import previews each workstream, milestone, conflict and skipped entry. Send a group to an existing
+    workstream or a new name, leave anything out, or confirm a replacement entry by entry. Any choice, and any change in
+    another window, needs a new preview. A lost answer is checked with the same request, so nothing is made twice.
+  - **Save grouping** and **Display under** save to the engine. Type a new name to make a workstream. A name that is
+    taken is refused, never matched. Empty, session-only and archived workstreams are listed.
+  - When the shared grouping can't be read, the Workbench stays usable and its grouping is read-only. Only a browser
+    that never used the shared grouping, with an engine that has none, still saves for itself, with a notice.
+  - A task moved into a new workstream is never moved over a change made meanwhile in another window. The new workstream
+    stays, the other change stands, and the page says so. An open task stays open when another window places it.
+  - When the browser's storage can't be read, its grouping isn't previewed, imported or saved over, and the page says why.
+
 - **Import of a browser's grouping, engine side** (W3 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
-  Ledger migration 30 follows 29 and starts with no receipts. No page offers the import yet, and nothing is uploaded
-  or imported on its own.
+  Ledger migration 30 follows 29 and starts with no receipts. Nothing is uploaded or imported on its own.
   - `POST /api/v1/workbench/workstreams` also takes `import`: `source`, the text a browser stored, and optional
     `decisions`. With `preview: true` it writes nothing and answers each label's and each entry's outcome and a
     `fingerprint`. The write names that fingerprint. It is applied whole, or refused as `stale` or `preview-changed`

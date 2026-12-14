@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useLayoutEffect, useMemo } from "react";
+import { useState, useEffect, useRef, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import "./workspace.css";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
@@ -10,7 +10,9 @@ import { watchQuery } from "./watchQuery.ts";
 import { SEPARATION, confirmationNeed } from "./BoardReviews.tsx";
 import { TaskCard, TaskEvidenceList } from "./Board.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
-import type { Board, GuidelinesView, OfferView } from "../../src/api-types.ts";
+import type { Board, GuidelinesView, OfferView, SessionTarget, WorkstreamImportEntry } from "../../src/api-types.ts";
+import { ImportGrouping } from "./ImportGrouping.tsx";
+import { arrange, Organization, pageStorage, type Arrangement, type GroupingState } from "./organization.ts";
 import {
   workspace,
   activityOf,
@@ -24,7 +26,7 @@ import {
   workSummary,
   done,
   placementKey,
-  type Layout,
+  defaultStream,
   type Task,
   type Review,
 } from "./workspace.ts";
@@ -46,25 +48,39 @@ type Props = {
   onSettings: () => void;
   disconnected: boolean;
 };
-const storage = "agent-connector.workspace.v1";
-function preferences(): Layout {
-  try {
-    const data = JSON.parse(localStorage.getItem(storage) ?? "null");
-    if (
-      data?.sessions &&
-      typeof data.sessions === "object" &&
-      !Array.isArray(data.sessions) &&
-      data.tasks &&
-      typeof data.tasks === "object" &&
-      !Array.isArray(data.tasks) &&
-      Object.values(data.sessions).every((v) => typeof v === "string") &&
-      Object.values(data.tasks).every((v: any) => typeof v?.stream === "string" && typeof v?.milestone === "string")
-    )
-      return data;
-  } catch {}
-  return { tasks: {}, sessions: {} };
+const IMPORT = "Import this browser's grouping";
+/** One for the page: an import that is running, and what was last read, outlast a visit to another view. */
+let grouping: Organization | undefined;
+function organization() {
+  grouping ??= new Organization(pageStorage, { read: api.workstreams, write: api.changeWorkstreams });
+  return grouping;
 }
 export function Workbench(props: Props) {
+  const [org] = useState(organization);
+  const state = useSyncExternalStore(org.subscribe, org.get);
+  const arranged = useMemo(() => arrange(state), [state]);
+  useEffect(() => {
+    // Reading only: another window of this browser may have changed its grouping or begun to follow the engine's.
+    const look = () => org.sync();
+    look();
+    window.addEventListener("storage", look);
+    return () => window.removeEventListener("storage", look);
+  }, [org]);
+  useEffect(
+    () =>
+      watchQuery(
+        props.changes,
+        (signal) => org.refresh(signal),
+        () => {},
+      ),
+    [props.changes, org],
+  );
+  // The first answer decides which grouping is drawn. A slow one doesn't keep the page: it starts read-only.
+  const [waited, stopWaiting] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => stopWaiting(true), 3000);
+    return () => clearTimeout(timer);
+  }, []);
   const [board, receive] = useState<Board>();
   const [registered, register] = useState<{ root: string; display: string }[]>([]);
   const [error, fail] = useState(false);
@@ -95,14 +111,15 @@ export function Workbench(props: Props) {
   useEffect(() => {
     if (board && !error) landing?.(board.tasks.length === 0);
   }, [board, error, landing]);
-  if (!board || error || props.disconnected || board.tasks.some((t) => !t.context))
+  const unsupported = !!board?.tasks.some((t) => !t.context);
+  if (!board || error || props.disconnected || unsupported || (!state.snapshot && !state.problem && !waited))
     return (
       <main className="workspaceRoot pad">
         {props.inbox}
         <p role="status">
           {error || props.disconnected
             ? "Workspace unavailable. Check the engine connection."
-            : board
+            : unsupported
               ? "This engine does not provide task context."
               : "Loading workspace…"}
         </p>
@@ -114,7 +131,7 @@ export function Workbench(props: Props) {
         </button>
       </main>
     );
-  return <Workspace {...props} board={board} registered={registered} />;
+  return <Workspace {...props} board={board} registered={registered} org={org} state={state} arranged={arranged} />;
 }
 const date = (at: number | null) => (at === null ? "Unknown" : new Date(at).toLocaleString());
 function ProjectSettings({
@@ -280,18 +297,65 @@ export function Workspace({
   onBoard,
   onSessions,
   onSettings,
-}: Props & { board: Board; registered: { root: string; display: string }[] }) {
-  const [layout, arrange] = useState(preferences);
+  org,
+  state,
+  arranged,
+}: Props & { board: Board; registered: { root: string; display: string }[]; org: Organization; state: GroupingState; arranged: Arrangement }) {
+  const { layout } = arranged;
+  /** Whether the engine's grouping is drawn, so that ids are workstreams' own. */
+  const shared = "schema" in layout;
+  const locked = !arranged.saves || state.busy;
   const [notice, notify] = useState("");
+  const [hushed, hush] = useState<string | null>(null);
   const [archiveNotice, announceArchive] = useState("");
-  function save(next: Layout) {
+  /** Runs a change of the grouping. A refusal is shown in its own words, and the page reads everything again. */
+  async function regroup(run: () => unknown) {
+    notify("");
     try {
-      localStorage.setItem(storage, JSON.stringify(next));
-      arrange(next);
-      notify("");
-    } catch {
-      notify("Could not save display preferences.");
+      await run();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not save the grouping.");
+      changes.dispatchEvent(new Event("change"));
     }
+  }
+  function saveGrouping(q: Task, f: FormData) {
+    const name = String(f.get("stream")).trim();
+    const milestone = String(f.get("milestone")).trim() || "Tasks";
+    const project = q.project ?? "";
+    const show = (stream: string) => set((now) => (now.task === q.id ? { stream, view: "Plan", task: q.id } : now));
+    return regroup(async () => {
+      if (!shared) {
+        const stream = name || "Task plan";
+        org.saveLocal((old) => ({ ...old, tasks: { ...old.tasks, [placementKey(q)]: { stream, milestone } } }));
+        return show(JSON.stringify([project, stream]));
+      }
+      const workstream = String(f.get("target") ?? "") || null;
+      if (!name && streams.some((x) => x.id === workstream && x.archived))
+        throw new Error("That workstream is archived. Choose another or name a new one. Nothing was saved.");
+      if (!workstream && !name && milestone !== "Tasks" && milestone !== q.milestone)
+        throw new Error("The default plan keeps no milestones. Choose a workstream or name a new one. Nothing was saved.");
+      const id = await org.placeTask(
+        { project: q.project, id: q.id, createdAt: q.createdAt, expectedTaskRevision: q.revision },
+        { workstream, create: name, milestone: milestone === "Tasks" ? "" : milestone },
+      );
+      show(id ?? defaultStream(project));
+    });
+  }
+  function saveSession(key: string, value: string) {
+    return regroup(async () => {
+      if (!shared)
+        return org.saveLocal((old) => {
+          const { [key]: _before, ...sessions } = old.sessions;
+          return { ...old, sessions: value === "auto" ? sessions : { ...sessions, [key]: value } };
+        });
+      const target: SessionTarget | { kind: "automatic" } =
+        value === "auto" ? { kind: "automatic" } : value === "" ? { kind: "unassigned" } : { kind: "workstream", workstream: value };
+      await org.change({ action: "place-sessions", sessions: [key], target });
+    });
+  }
+  function bringOver() {
+    popup(IMPORT);
+    void org.preview();
   }
   async function act(run: () => Promise<unknown>) {
     notify("");
@@ -342,6 +406,8 @@ export function Workspace({
     running,
     liveLabel,
     workingReviewers,
+    choiceOf,
+    matchOf,
     displayStream,
     displayProject,
     general,
@@ -366,9 +432,11 @@ export function Workspace({
     if (reviewFor(id)?.state === "active") return "Reviewer";
     return board.designations.find((d) => d.session === id && d.project === project.id && d.state === "live")?.label ?? "Session";
   }
-  const start: Place = { stream: streams.find((s) => scope(s.id).length && !complete(s.id))?.id ?? streams[0].id, view: "Plan" };
+  const start: Place = { stream: streams.find((s) => !s.archived && scope(s.id).length && !complete(s.id))?.id ?? streams[0].id, view: "Plan" };
   const [saved, set] = useState(start);
-  const loc = streams.some((s) => s.id === saved.stream) ? saved : start;
+  // An open task stays open, with its decisions, when another window places it elsewhere.
+  const opened = saved.project === undefined ? tasks.find((x) => x.id === saved.task) : undefined;
+  const loc = opened && opened.stream !== saved.stream ? { ...saved, stream: opened.stream } : streams.some((s) => s.id === saved.stream) ? saved : start;
   function indicatorStatus(source: StatusSource) {
     if ("session" in source) {
       const session = source.session;
@@ -418,6 +486,7 @@ export function Workspace({
       : "";
   }
   function popup(name: string) {
+    if (modal === IMPORT && !name) org.close();
     binding.current = identity();
     showModal(name);
   }
@@ -531,14 +600,15 @@ export function Workspace({
     show(small && details ? "right" : undefined);
     if (details) R(true);
   }
+  /** What was last selected in a workstream's view, unless that task is in another workstream now. */
+  function resume(id: string, view: View): Place {
+    const place = selections.current.get(id + view);
+    return place && (!place.task || scope(id).some((q) => q.id === place.task)) ? place : { stream: id, view };
+  }
   function visit(id: string) {
     if (id !== loc.stream) filterBy("All tasks");
     fold((old) => old.filter((k) => k !== id && k !== projectFor(id).project));
-    go(
-      loc.stream === id && loc.project === undefined && !s
-        ? { stream: id, view: "Plan" }
-        : (selections.current.get(id + "Plan") ?? { stream: id, view: "Plan" }),
-    );
+    go(loc.stream === id && loc.project === undefined && !s ? { stream: id, view: "Plan" } : resume(id, "Plan"));
   }
   const revealTask = useRef("");
   useLayoutEffect(() => {
@@ -934,7 +1004,7 @@ export function Workspace({
                   </div>
                   {!folded.includes(p.id) && (
                     <>
-                      {streams.filter((x) => x.project === p.id && !complete(x.id)).map((x) => navStream(x.id))}
+                      {streams.filter((x) => x.project === p.id && !x.archived && !complete(x.id)).map((x) => navStream(x.id))}
                       {navGeneral(p.id)}
                     </>
                   )}
@@ -953,8 +1023,16 @@ export function Workspace({
                   <>
                     <I name="check" /> Completed work
                   </>,
-                  streams.filter((x) => complete(x.id)).map((x) => navStream(x.id)),
+                  streams.filter((x) => !x.archived && complete(x.id)).map((x) => navStream(x.id)),
                 )}
+                {streams.some((x) => x.archived) &&
+                  disclosure(
+                    "archivedStreams",
+                    <>
+                      <I name="layers" /> Archived workstreams
+                    </>,
+                    streams.filter((x) => x.archived).map((x) => navStream(x.id)),
+                  )}
                 {disclosure(
                   "archived",
                   <>
@@ -968,6 +1046,12 @@ export function Workspace({
                   </>,
                   archived.length ? archived.map((x) => memberRow(x.key)) : <small>Open a session and choose Archive to move it here on this device.</small>,
                   "archivedGroup",
+                )}
+                {arranged.importable && !arranged.pending && (
+                  <button type="button" className="wb-btn importOwn" title="This browser's earlier grouping is kept here as a copy" onClick={bringOver}>
+                    <I name="restore" />
+                    {IMPORT}
+                  </button>
                 )}
               </div>
             </>
@@ -1349,7 +1433,9 @@ export function Workspace({
                 <I name="layers" />
                 <span>
                   <b>{x.name}</b>
-                  <small>{scope(x.id).filter(needsOwner).length} decisions</small>
+                  <small>
+                    {scope(x.id).filter(needsOwner).length} decisions{x.archived && " · Archived"}
+                  </small>
                   <Meter list={scope(x.id)} />
                 </span>
                 <I name="next" />
@@ -1362,17 +1448,12 @@ export function Workspace({
         <div className="titleArea">
           <div className="titleLine">
             <h1>{stream.name}</h1>
+            {stream.archived && <span className="wb-tag">Archived</span>}
             <Meter list={list} />
           </div>
           <div className="viewBar">
             {views.map((v) => (
-              <button
-                type="button"
-                key={v}
-                className="wb-btn"
-                aria-pressed={loc.view === v}
-                onClick={() => go(selections.current.get(stream.id + v) ?? { stream: stream.id, view: v })}
-              >
+              <button type="button" key={v} className="wb-btn" aria-pressed={loc.view === v} onClick={() => go(resume(stream.id, v))}>
                 <I name={v === "Plan" ? "plan" : v === "Activity" ? "activity" : "sessions"} />
                 {v}
               </button>
@@ -1491,27 +1572,57 @@ export function Workspace({
         <p>{q.objective}</p>
         <details>
           <summary>Display grouping</summary>
+          {/* A placement changed elsewhere starts the form again, so that it is never saved over unseen. So does a change
+              in what can be chosen: when the chosen workstream is archived, the list would fall back to the default plan. */}
           <form
-            key={placementKey(q)}
+            key={JSON.stringify([
+              shared,
+              placementKey(q),
+              q.stream,
+              q.milestone,
+              shared &&
+                streams
+                  .filter((x) => x.project === (q.project ?? "") && !x.archived)
+                  .map((x) => x.id)
+                  .sort(),
+            ])}
             onSubmit={(e) => {
               e.preventDefault();
-              const f = new FormData(e.currentTarget);
-              const name = String(f.get("stream")).trim() || "Task plan";
-              const milestone = String(f.get("milestone")).trim() || "Tasks";
-              save({ ...layout, tasks: { ...layout.tasks, [placementKey(q)]: { stream: name, milestone } } });
-              set({ stream: JSON.stringify([q.project ?? "", name]), view: "Plan", task: q.id });
+              void saveGrouping(q, new FormData(e.currentTarget));
             }}
           >
+            {shared && (
+              <label>
+                Workstream
+                <select name="target" defaultValue={q.stream === defaultStream(q.project ?? "") ? "" : q.stream}>
+                  <option value="">Task plan (default)</option>
+                  {streams
+                    .filter((x) => x.project === (q.project ?? "") && x.id !== defaultStream(x.project) && (!x.archived || x.id === q.stream))
+                    .map((x) => (
+                      <option value={x.id} key={x.id}>
+                        {x.name}
+                        {x.archived && " (archived)"}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
             <label>
-              Workstream
-              <input name="stream" defaultValue={stream.name} maxLength={80} />
+              {shared ? "Or a new workstream" : "Workstream"}
+              <input name="stream" defaultValue={shared ? "" : stream.name} maxLength={80} />
             </label>
             <label>
               Milestone
               <input name="milestone" defaultValue={q.milestone} maxLength={80} />
             </label>
-            <small>Only changes navigation on this device.</small>
-            <button type="submit" className="wb-btn outline">
+            <small>
+              {!arranged.saves
+                ? "Grouping is read-only now."
+                : shared
+                  ? "Only changes navigation, in every window and paired browser."
+                  : "Only changes navigation on this device."}
+            </small>
+            <button type="submit" className="wb-btn outline" disabled={locked}>
               Save grouping
             </button>
           </form>
@@ -1647,30 +1758,40 @@ export function Workspace({
     );
   }
   function detailBody() {
+    const choice = s && choiceOf(s.key);
+    const matched = s && matchOf(s.key);
     if (s)
       return inspector(
         !tree.parentOf.has(s.key) ? (
           <label>
             Display under
+            {/* A choice changed elsewhere closes an open list, so that it is never replaced unseen. */}
             <select
+              key={shared ? JSON.stringify([s.key, choice ?? null]) : s.key}
               aria-label="Display under"
-              value={layout.sessions[s.key] ?? "auto"}
-              onChange={(e) => {
-                const sessions = { ...layout.sessions };
-                if (e.target.value === "auto") delete sessions[s.key];
-                else sessions[s.key] = e.target.value;
-                save({ ...layout, sessions });
-              }}
+              disabled={locked}
+              value={!choice ? "auto" : choice.kind === "workstream" ? choice.workstream : choice.kind === "general" ? "general" : ""}
+              onChange={(e) => void saveSession(s.key, e.target.value)}
             >
               <option value="auto">Automatic</option>
               <option value="">Unassigned</option>
-              {streams.map((x) => (
-                <option value={x.id} key={x.id}>
-                  {record(x.project).name} / {x.name}
-                </option>
-              ))}
+              {choice?.kind === "general" && <option value="general">{record(choice.project).name} / General</option>}
+              {streams
+                .filter((x) => !shared || (x.id !== defaultStream(x.project) && (!x.archived || (choice?.kind === "workstream" && choice.workstream === x.id))))
+                .map((x) => (
+                  <option value={x.id} key={x.id}>
+                    {record(x.project).name} / {x.name}
+                    {x.archived && " (archived)"}
+                  </option>
+                ))}
             </select>
-            <small>Automatic follows its current claim or review, then its project. Navigation only. Access and roles stay unchanged.</small>
+            {!choice && matched && <small>Its verified checkout places it in {projectFor(matched).name}.</small>}
+            <small>
+              {shared
+                ? "Automatic follows its verified checkout, then its current claim or review, then its project."
+                : "Automatic follows its current claim or review, then its project."}{" "}
+              Navigation only. Access and roles stay unchanged.{!arranged.saves && " Grouping is read-only now."}
+            </small>
           </label>
         ) : null,
         () => show(undefined),
@@ -1757,8 +1878,18 @@ export function Workspace({
       </>
     );
   }
+  /** An imported entry by the name the Workbench shows for it, where it knows exactly that task or session. */
+  function importedName(e: WorkstreamImportEntry) {
+    if (e.kind === "session") return titleOf(e.session);
+    const known = tasks.find((x) => x.id === e.id);
+    return known?.createdAt === e.createdAt ? known.title : "Task " + e.id;
+  }
   function modalBody() {
     if (!modal) return null;
+    if (modal === IMPORT)
+      return (
+        <ImportGrouping org={org} state={state} nameOf={importedName} projectOf={(id) => (record(id)?.id === id ? record(id).name : id || "No project")} />
+      );
     if (binding.current !== identity()) return <p role="alert">The task changed. Close and reopen to inspect the latest record.</p>;
     if (!t) return <p>Task no longer available.</p>;
     if (modal === "Board decisions")
@@ -1863,6 +1994,46 @@ export function Workspace({
           <button type="button" className="wb-btn" onClick={() => notify("")}>
             Dismiss
           </button>
+        </div>
+      )}
+      {modal !== IMPORT && state.draft && ["applying", "unknown", "done"].includes(state.draft.step) && (
+        <div className="orgNotice" role="status">
+          <span>
+            {state.draft.step === "unknown"
+              ? "An import of this browser's grouping wasn't answered. It may be recorded."
+              : state.draft.step === "done"
+                ? "This browser's grouping was imported."
+                : "This browser's grouping is being imported."}
+          </span>
+          <button type="button" className="wb-btn outline" onClick={() => popup(IMPORT)}>
+            Show the import
+          </button>
+        </div>
+      )}
+      {arranged.notice && arranged.notice !== hushed && (
+        <div className="orgNotice" role="status" data-pending={arranged.pending}>
+          <span>{arranged.notice}</span>
+          {arranged.pending ? (
+            <>
+              <button type="button" className="wb-btn outline" onClick={bringOver}>
+                {IMPORT}
+              </button>
+              <button type="button" className="wb-btn outline" onClick={() => org.chooseShared()}>
+                Use the shared grouping
+              </button>
+            </>
+          ) : (
+            <>
+              {state.problem && (
+                <button type="button" className="wb-btn outline" onClick={() => changes.dispatchEvent(new Event("change"))}>
+                  Try again
+                </button>
+              )}
+              <button type="button" className="wb-btn" onClick={() => hush(arranged.notice)}>
+                Dismiss
+              </button>
+            </>
+          )}
         </div>
       )}
       <div className="wb">
