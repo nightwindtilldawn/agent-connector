@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { a3Evidence, a3Pair, a3Schedule, schema, workloadSample, type Assignment } from "../experiments/initiative-qualification/a3.ts";
+import { CellGuard, a3Evidence, a3Pair, a3Schedule, schema, workloadSample, type Assignment } from "../experiments/initiative-qualification/a3.ts";
 import { pairedStatistics, schedule, statistics } from "../experiments/initiative-qualification/check.ts";
 
 const handle = (id: number) => Buffer.alloc(32, id).toString("base64url");
@@ -61,6 +61,21 @@ test("two matrices use the frozen schedule and retain all 24 cells with private 
     b.outcome = b.outcome === "none" ? "joined" : "none";
     assert.throws(() => a3Pair(row, a, b), /private effect/);
   }
+});
+test("the cell guard independently rejects gaps, mixed cells, repeats, incomplete and extra cells", () => {
+  const guard = new CellGuard();
+  assert.throws(() => guard.finish(), /Incomplete/);
+  guard.accept(all[0]);
+  assert.throws(() => guard.accept(all[2]), /Noncontiguous/);
+  for (const changed of [all[1001], all[4001], all[12001]]) assert.throws(() => guard.accept(changed), /Mixed/);
+  for (const row of all.slice(1, 1000)) guard.accept(row);
+  assert.throws(() => guard.accept(all[0]), /Duplicate/);
+  assert.throws(() => guard.finish(), /Incomplete/);
+  for (const row of all.slice(1000, -1)) guard.accept(row);
+  assert.throws(() => guard.finish(), /Incomplete/);
+  guard.accept(all.at(-1)!);
+  assert.doesNotThrow(() => guard.finish());
+  assert.throws(() => guard.accept(all[0]), /Extra/);
 });
 test("proposal reservation must remain pending and show a private conflict", () => {
   const row = assignment("propose", "submission");

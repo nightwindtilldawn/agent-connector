@@ -129,6 +129,32 @@ export function workloadSample(
   return row.sample.processingMs;
 }
 
+// Independent structural guard in addition to the fixed assignment schedule.
+// It cannot accept calls, inject a schedule or produce a qualification verdict.
+export class CellGuard {
+  private readonly completed = new Set<string>();
+  private current?: string;
+  private count = 0;
+  accept({ index, matrix, difference, operation }: Assignment) {
+    const key = JSON.stringify([matrix, difference, operation]);
+    check(index === this.count + 1 && index <= 1000, "Noncontiguous A3 trial index");
+    if (index === 1) {
+      check(this.completed.size < 24, "Extra A3 cell");
+      check(!this.completed.has(key), "Duplicate A3 cell");
+      this.current = key;
+    }
+    check(key === this.current, "Mixed A3 trial cells");
+    this.count++;
+    if (this.count === 1000) {
+      this.completed.add(key);
+      this.count = 0;
+      this.current = undefined;
+    }
+  }
+  finish() {
+    check(this.current === undefined && this.count === 0 && this.completed.size === 24, "Incomplete A3 cell family");
+  }
+}
 export async function a3Evidence(lines: AsyncIterable<string>) {
   const iterator = lines[Symbol.asyncIterator]();
   let line = 0;
@@ -145,30 +171,22 @@ export async function a3Evidence(lines: AsyncIterable<string>) {
     }
   }
   const cases = [];
-  const completed = new Set<string>();
-  let cell: string | undefined;
+  const cells = new CellGuard();
   let pairs: Pair[] = [];
   for (const assignment of a3Schedule()) {
     const row = await next();
     fields(row, [...Object.keys(assignment), "control", "hidden"]);
     for (const [key, value] of Object.entries(assignment)) check(row[key] === value, "Unexpected A3 schedule at line " + line);
-    const key = JSON.stringify([row.matrix, row.difference, row.operation]);
-    check(row.index === pairs.length + 1 && row.index <= 1000, "Noncontiguous A3 trial index");
-    if (row.index === 1) {
-      check(!completed.has(key) && completed.size < 24, "Duplicate or extra A3 cell");
-      cell = key;
-    }
-    check(key === cell, "Mixed A3 trial cells");
+    cells.accept(row);
     pairs.push(a3Pair(assignment, row.control, row.hidden));
     if (assignment.index === 1000) {
       const { matrix, difference, operation } = assignment;
       cases.push({ matrix, difference, operation, ...pairedStatistics(pairs, 24) });
-      completed.add(key);
       pairs = [];
-      cell = undefined;
     }
   }
-  check(cell === undefined && pairs.length === 0 && completed.size === 24 && cases.length === 24, "Incomplete A3 cell family");
+  cells.finish();
+  check(pairs.length === 0 && cases.length === 24, "Incomplete A3 statistics");
   let maxProcessingMs = 0;
   for (const verb of workloads)
     for (let index = 1; index <= 2500; index++) maxProcessingMs = Math.max(maxProcessingMs, workloadSample(verb, index, await next()));
