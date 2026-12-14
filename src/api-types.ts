@@ -650,7 +650,55 @@ export interface WorkstreamsSnapshot {
  * `import` brings over a browser's own grouping (src/browser-grouping.ts). `source` is the text exactly as that
  * browser stored it. It is previewed and confirmed as a `bind` is, and the source in the browser is never changed.
  */
+export interface GroupEvidence {
+  review?: string;
+  proposalRevision?: number;
+  task: string;
+  revision: number;
+  kind: "claim" | "review";
+  claim: string;
+  proposal?: string;
+  accepted?: number;
+}
+export interface GroupRow {
+  session: string;
+  target: string | null;
+  alternatives: string[];
+  reason: "direct" | "related" | "cluster" | "ambiguous" | "insufficient";
+  evidence: GroupEvidence[];
+  children: string[];
+}
+export interface GroupEffects {
+  creates: string[];
+  archive: string[];
+  placements: { session: string; children: string[]; before: string; after: string }[];
+}
+export interface GroupReceipt {
+  id: string;
+  revision: number;
+  at: number;
+  streams: string[];
+  pins: { session: string; target: string }[];
+  undoOf: string | null;
+}
+export type GroupDecision = { project: string; visible: string[] } & (
+  | { action: "organize"; draft: string; creates: { ref: string; name: string }[]; pins: { session: string; target: string }[] }
+  | { action: "undo-grouping"; receipt: string; unpin: string[]; archive: string[] }
+);
+
+export interface GroupDraft {
+  checkouts?: { root: string; target: string | null; sessions: string[] }[];
+  recent?: GroupReceipt[];
+  id: string;
+  project: string;
+  protected: number;
+  overflow: number;
+  groups: { ref: string; name: string; tasks: string[] }[];
+  rows: GroupRow[];
+}
 export type WorkstreamRequest =
+  | (GroupDecision & CheckoutConfirmation)
+  | { action: "suggest"; project: string; visible: string[]; preview: true }
   | { action: "create"; project: string | null; name: string }
   | { action: "rename"; workstream: string; name: string }
   | { action: "reorder"; project: string | null; order: string[] }
@@ -793,6 +841,9 @@ export type WorkstreamAction = WorkstreamRequest & { expectedRevision: number };
 
 /** What an applied action answers. An action that asks for what already holds changes nothing and notifies no one. */
 export interface WorkstreamsChange {
+  draft?: GroupDraft;
+  groupReceipt?: GroupReceipt;
+  effects?: GroupEffects;
   changed: boolean;
   /** The workstream a create made. */
   workstream?: string;

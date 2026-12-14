@@ -82,6 +82,17 @@ function loadPrefs(): Prefs {
   }
 }
 
+/** Another tab may have changed the device's hidden branches since this window loaded. */
+export function archiveChoicesCurrent(sessions: readonly { key: string; archived: boolean }[]) {
+  try {
+    const raw = localStorage.getItem(STORE);
+    const saved = raw === null ? {} : JSON.parse(raw).sessions;
+    return isObject(saved) && sessions.every((s) => !!saved[s.key]?.hidden === s.archived);
+  } catch {
+    return false;
+  }
+}
+
 export function useSidebarPreferences() {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   useEffect(() => {

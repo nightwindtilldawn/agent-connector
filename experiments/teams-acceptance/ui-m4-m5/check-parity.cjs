@@ -285,6 +285,11 @@ app
     const advice = () => document.querySelector(".inspection .board-guidelines textarea")?.value ?? null;
 
     nativeTheme.themeSource = "light";
+    if (process.argv.includes("--suggestions")) {
+      await require("./check-suggestions.cjs")({ owner, STREAMS, W, D, find, browser, says, check, nativeTheme, pause });
+      check(problems === 0, "no renderer errors");
+      return app.exit(0);
+    }
     const a = await browser("parity");
     const { c, wait, click, choose, capture, fake, posts, project } = a;
     const set = async (label, value) => {

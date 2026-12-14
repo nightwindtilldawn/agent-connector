@@ -97,6 +97,8 @@
 // organization revision and tells no one.
 //
 // Not in this increment: the pages.
+import { clusterEvidence } from "./grouping-source.ts";
+import { draftFor, groupFacts } from "./grouping-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   TASK_SCHEMA,
@@ -117,6 +119,9 @@ import {
   type WorkstreamImportView,
   type WorkstreamsChange,
   type WorkstreamsSnapshot,
+  type GroupReceipt,
+  type GroupEffects,
+  type GroupDraft,
   type WorkstreamView,
 } from "./api-types.ts";
 import {
@@ -456,6 +461,9 @@ const SYSTEM = { kind: "system", component: "workstreams" } as const;
 
 /** The fields each action takes, besides `action` and `expectedRevision`. Any other field is refused. */
 const ACTIONS: Record<string, readonly string[]> = {
+  suggest: ["project", "visible"],
+  organize: ["project", "visible", "draft", "creates", "pins"],
+  "undo-grouping": ["project", "visible", "receipt", "unpin", "archive"],
   create: ["project", "name"],
   rename: ["workstream", "name"],
   reorder: ["project", "order"],
@@ -469,9 +477,9 @@ const ACTIONS: Record<string, readonly string[]> = {
   import: ["source", "decisions"],
 };
 /** The actions that take `preview: true`: checked as the write would be, and nothing written. */
-const PREVIEWED = ["bind", "unbind", "rebind", "import"];
+const PREVIEWED = ["organize", "undo-grouping", "suggest", "bind", "unbind", "rebind", "import"];
 /** The actions written only as the confirmation of a preview: the write names the fingerprint the preview answered. */
-const CONFIRMED = ["bind", "rebind", "import"];
+const CONFIRMED = ["organize", "undo-grouping", "bind", "rebind", "import"];
 const FINGERPRINT = /^[0-9a-f]{64}$/;
 
 const FINGERPRINT_FIELD = "fingerprint is what a preview of this bind, rebind or import answered. A write of one names it, and nothing else does.";
@@ -554,6 +562,10 @@ function taskSubject(value: unknown): TaskKey & { expectedTaskRevision: number }
   };
 }
 
+function visibleKeys(value: unknown) {
+  if (!Array.isArray(value) || value.length > 5000) throw invalid("Expected a bounded session selection.");
+  return [...new Set(value.map(sessionKey))].sort();
+}
 const sessionKey = (value: unknown) => ident(value, "sessions", WORKSTREAM_LIMITS.session);
 
 type Target = SessionTarget | { kind: "automatic" };
@@ -713,6 +725,8 @@ type Done = {
   affected?: string[];
   bound?: Live;
   look?: Scope;
+  groupReceipt?: GroupReceipt;
+  effects?: GroupEffects;
   shown?: WorkstreamImportView;
   still?: boolean;
 } | null;
@@ -792,8 +806,37 @@ export class Workstreams {
     if (confirms ? typeof given !== "string" || !FINGERPRINT.test(given) : given !== undefined) throw invalid(FINGERPRINT_FIELD);
     if (!Number.isSafeInteger(expectedRevision) || (expectedRevision as number) < 0)
       throw invalid("expectedRevision is required: the revision of the snapshot you were looking at.");
+    if (action === "suggest") {
+      const project = scope(fields.project);
+      if (!preview || !project || !this.real(project)) throw invalid("Select a verifiable project for the preview.");
+      this.db.exec("BEGIN");
+      try {
+        const snapshot = this.view();
+        if (snapshot.revision !== expectedRevision) throw new WorkstreamError("stale", "Refresh the project before suggesting.");
+        const draft = draftFor(this.db, this.deps, snapshot, project, visibleKeys(fields.visible));
+        draft.recent = this.recentGroups(project);
+        draft.checkouts = this.suggestCheckouts(snapshot, draft);
+        return { changed: false, preview: true, draft, snapshot };
+      } finally {
+        this.db.exec("ROLLBACK");
+      }
+    }
     const asked = action === "import" ? importRequest(fields) : null;
-    const change = asked ? this.importing(asked) : this.plan(action, fields);
+    const grouping = action === "organize" || action === "undo-grouping";
+    const requestHash = grouping
+      ? digest(
+          JSON.stringify([action, expectedRevision, fields], (_, v) =>
+            isObject(v)
+              ? Object.fromEntries(
+                  Object.keys(v)
+                    .sort()
+                    .map((k) => [k, v[k]]),
+                )
+              : v,
+          ),
+        )
+      : "";
+    const change = grouping ? this.grouping(action, fields, requestHash) : asked ? this.importing(asked) : this.plan(action, fields);
     const at = this.clock();
     let done: Done = null;
     let snapshot: WorkstreamsSnapshot | null = null;
@@ -807,6 +850,19 @@ export class Workstreams {
     };
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      if (grouping && confirms) {
+        const past = this.one<{ request_hash: string; outcome: string }>(
+          "SELECT request_hash,outcome FROM workstream_batches WHERE fingerprint=?",
+          given as string,
+        );
+        if (past) {
+          if (past.request_hash !== requestHash) throw new WorkstreamError("preview-changed", "This receipt belongs to another selection.");
+          const now = this.view();
+          const groupReceipt = JSON.parse(past.outcome);
+          this.db.exec("COMMIT");
+          return { changed: false, groupReceipt, snapshot: now };
+        }
+      }
       // An import already made answers its receipt, whatever the revision is by now, and nothing is written.
       imported = asked && confirms ? this.receipt(given as string, expectedRevision as number, asked) : null;
       if (imported) {
@@ -838,6 +894,7 @@ export class Workstreams {
       // the binding's earlier matches show, which an unbind or a rebind leaves where they are. `placed`: the sessions
       // with no match and no choice that a bind's or a rebind's new generation would place, looked for outside the
       // write, with that generation in the place of the one bound at its root now.
+      if (done?.groupReceipt) return { changed: false, preview: true, effects: done.effects, ...printed, snapshot: this.snapshot() };
       if (done?.shown) return { changed: false, preview: true, ...printed, import: done.shown, snapshot: this.snapshot() };
       const bound = done?.bound;
       const placed = bound ? placedBy(this.look("all", [...this.all<Live>(SQL.live), bound], at).found, bound) : [];
@@ -853,6 +910,7 @@ export class Workstreams {
     const result: WorkstreamsChange = {
       changed: !!done && !done.still,
       ...(imported && { import: imported }),
+      ...(done?.groupReceipt ? { groupReceipt: done.groupReceipt } : {}),
       ...(done?.workstream && { workstream: done.workstream }),
       ...(done?.binding && { binding: done.binding }),
       ...(done?.affected && { affected: done.affected }),
@@ -1255,6 +1313,217 @@ export class Workstreams {
     }
   }
 
+  // History contains only confirmed results. Every eligible input pin was Automatic, never a prior explicit choice.
+  // W2 is the only authority for checkout identity. The candidate is advice, never a binding or a match.
+  private suggestCheckouts(snapshot: WorkstreamsSnapshot, draft: GroupDraft) {
+    if (!this.deps.checkouts) return [];
+    const open = new Set(snapshot.suggestions.filter((s) => s.project === draft.project).map((s) => s.root));
+    if (!open.size) return [];
+    const support = new Map<string, GroupDraft["rows"]>();
+    const verified = new Map<string, Checkout | null>();
+    for (const row of draft.rows) {
+      const seen = this.one<{ cwd: string; started: number | null }>("SELECT cwd,started_at started FROM sessions WHERE key=?", row.session);
+      if (!seen?.cwd || seen.started === null) continue;
+      if (!verified.has(seen.cwd)) verified.set(seen.cwd, this.see(seen.cwd));
+      const c = verified.get(seen.cwd);
+      if (
+        !c ||
+        !open.has(c.root) ||
+        c.project !== draft.project ||
+        seen.started < c.since ||
+        !this.unbroken(c) ||
+        snapshot.bindings.some((b) => b.root === c.root)
+      )
+        continue;
+      const members = support.get(c.root) ?? [];
+      members.push(row);
+      support.set(c.root, members);
+    }
+    return [...support].map(([root, rows]) => {
+      const targets = new Set(rows.map((r) => r.target));
+      return { root, target: targets.size === 1 ? rows[0].target : null, sessions: rows.map((r) => r.session) };
+    });
+  }
+  // A partial inverse consumes only its own rows. The immutable original remains the retry receipt.
+  private remainingGroup(outcome: string): GroupReceipt {
+    const batch = JSON.parse(outcome) as GroupReceipt;
+    const unpinned = new Set<string>();
+    const archived = new Set<string>();
+    for (const row of this.all<{ outcome: string }>("SELECT outcome FROM workstream_batches WHERE undo_of=?", batch.id)) {
+      const inverse = JSON.parse(row.outcome) as GroupReceipt;
+      for (const p of inverse.pins) unpinned.add(p.session);
+      for (const w of inverse.streams) archived.add(w);
+    }
+    return { ...batch, pins: batch.pins.filter((p) => !unpinned.has(p.session)), streams: batch.streams.filter((w) => !archived.has(w)) };
+  }
+  private recentGroups(project: string): GroupReceipt[] {
+    return this.all<{ outcome: string }>(
+      "SELECT outcome FROM workstream_batches b WHERE project=? AND undo_of IS NULL ORDER BY revision DESC LIMIT 20",
+      project,
+    )
+      .map((r) => this.remainingGroup(r.outcome))
+      .filter((r) => r.pins.length || r.streams.length);
+  }
+  private grouping(action: string, a: Record<string, unknown>, requestHash: string): Change {
+    const project = scope(a.project);
+    const visible = visibleKeys(a.visible);
+    if (!project) throw invalid("Select a project.");
+    const undo = action === "undo-grouping";
+    const readList = <T>(v: unknown, max: number, read: (item: unknown) => T, key: (item: T) => string) =>
+      Array.isArray(v) && !v.length ? [] : batch(v, "selection", max, read, key);
+    const creates = undo
+      ? []
+      : readList(
+          a.creates,
+          20,
+          (v) => {
+            if (!isObject(v) || Object.keys(v).sort().join() !== "name,ref" || typeof v.ref !== "string" || !/^g[0-9]{1,2}$/.test(v.ref))
+              throw invalid("Invalid group.");
+            const name = label(v.name, "name", WORKSTREAM_LIMITS.name);
+            if (name !== v.name || /[\p{Cf}\p{Zl}\p{Zp}]/u.test(name)) throw invalid("Choose a plain workstream name.");
+            return { ref: v.ref, name };
+          },
+          (c) => c.ref,
+        );
+    const pins = undo
+      ? []
+      : readList(
+          a.pins,
+          WORKSTREAM_LIMITS.batch,
+          (v) => {
+            if (!isObject(v) || Object.keys(v).sort().join() !== "session,target") throw invalid("Invalid pin.");
+            return { session: sessionKey(v.session), target: ident(v.target, "target") };
+          },
+          (p) => p.session,
+        );
+    const unpin = undo ? readList(a.unpin, WORKSTREAM_LIMITS.batch, sessionKey, (x) => x) : [];
+    const archive = undo
+      ? readList(
+          a.archive,
+          20,
+          (x) => ident(x, "workstream"),
+          (x) => x,
+        )
+      : [];
+    if (!(pins.length + creates.length + unpin.length + archive.length)) throw invalid("Select a change.");
+    return (revision, at, confirm) => {
+      if (!this.real(project)) throw invalid("Project unavailable.");
+      const view = this.view();
+      const streams: string[] = [];
+      const placed: GroupReceipt["pins"] = [];
+      const effects: GroupEffects = { creates: creates.map((c) => c.name), archive: [], placements: [] };
+      let id: string;
+      let undoOf: string | null = null;
+      if (!undo) {
+        const facts = groupFacts(this.db, this.deps, view, project, visible);
+        if (facts.draft !== a.draft) throw new WorkstreamError("stale", "The supporting evidence changed. Refresh suggestions.");
+        id = confirm(requestHash, facts.draft);
+        const mapped = new Map<string, string>();
+        const allowed = clusterEvidence(facts.input).groups;
+        for (const c of creates) {
+          if (!allowed.some((g) => g.ref === c.ref)) throw invalid("Unknown proposed group.");
+          if (this.one(SQL.holding, project, c.name))
+            throw new WorkstreamError("name-taken", "Choose another name. An active or archived workstream has this name.");
+          const target = this.add(project, c.name, revision, at);
+          mapped.set(c.ref, target);
+          streams.push(target);
+        }
+        for (const p of pins) {
+          const row = facts.selected.find((s) => s.session === p.session);
+          if (!row?.evidence.some((e) => e.kind === "claim")) throw invalid("This session is not eligible to pin.");
+          const target = mapped.get(p.target) ?? p.target;
+          if (this.active(target).project !== project) throw invalid("Choose an active workstream of this project.");
+          effects.placements.push({ session: p.session, children: row.children, before: "Automatic", after: this.active(target).name });
+          this.run(SQL.choose, p.session, "workstream", target, null, revision, at);
+          placed.push({ session: p.session, target });
+        }
+      } else {
+        if (typeof a.receipt !== "string" || !FINGERPRINT.test(a.receipt)) throw invalid("Expected a grouping receipt.");
+        const saved = this.one<{ outcome: string }>(
+          "SELECT outcome FROM workstream_batches b WHERE project=? AND fingerprint=? AND undo_of IS NULL",
+          project,
+          a.receipt,
+        );
+        if (!saved) throw invalid("This batch is missing or already undone.");
+        const original = this.remainingGroup(saved.outcome);
+        undoOf = original.id;
+        const changes = [];
+        const reverting = groupFacts(this.db, this.deps, { ...view, sessions: view.sessions.filter((s) => !unpin.includes(s.session)) }, project, visible);
+        for (const key of unpin) {
+          const pin = original.pins.find((p) => p.session === key);
+          const current = this.one<{ target: string; revision: number; workstream: string }>(
+            "SELECT target,revision,workstream FROM workstream_session_choices WHERE session=? ORDER BY seq DESC LIMIT 1",
+            key,
+          );
+          const s = this.one<{ cwd: string }>("SELECT cwd FROM sessions WHERE key=? AND updated_at IS NOT NULL", key);
+          if (
+            !pin ||
+            !visible.includes(key) ||
+            current?.revision !== original.revision ||
+            current.target !== "workstream" ||
+            current.workstream !== pin.target ||
+            !s?.cwd ||
+            this.deps.projects.contactProject(s.cwd)?.id !== project
+          )
+            throw invalid("The session or its choice changed. Deselect it and review again.");
+          this.top(key);
+          const branch = this.all<{ key: string; parent: string }>(
+            "WITH RECURSIVE branch(key,parent) AS (SELECT key,parent FROM sessions WHERE key=? UNION SELECT s.key,s.parent FROM sessions s JOIN branch b ON s.parent=b.key) SELECT * FROM branch ORDER BY key",
+            key,
+          );
+          if (branch.some((c) => !visible.includes(c.key))) throw invalid("The branch includes a hidden session. Review archived sessions first.");
+          if (
+            this.one(
+              "SELECT 1 FROM work_claims WHERE session=? AND state='active' UNION ALL SELECT 1 FROM work_reviews WHERE session=? AND state='active'",
+              key,
+              key,
+            )
+          )
+            throw invalid("This session has active work. Deselect it and review again.");
+          const row = reverting.selected.find((s) => s.session === key);
+          if (!row) throw invalid("This branch has conflicting or unverifiable work. Deselect it and review again.");
+          const bindings = view.bindings.filter((b) => b.state === "active" && b.project === project);
+          if (bindings.length) {
+            const verified = this.see(s.cwd);
+            if (!verified || verified.project !== project || bindings.some((b) => b.root === verified.root))
+              throw invalid("Automatic may match a checkout. Review this session separately using Display under.");
+          }
+          effects.placements.push({ session: key, children: row.children, before: this.stream(pin.target).name, after: "Automatic · General" });
+          changes.push([key, s.cwd, branch]);
+          this.run(SQL.choose, key, "automatic", null, null, revision, at);
+          placed.push(pin);
+        }
+        for (const target of archive) {
+          if (
+            !original.streams.includes(target) ||
+            this.active(target).revision !== original.revision ||
+            view.matches.some((x) => x.workstream === target) ||
+            view.bindings.some((x) => x.workstream === target) ||
+            this.one("SELECT 1 FROM workstream_task_placements WHERE workstream=?", target) ||
+            this.one("SELECT 1 FROM workstream_session_choices WHERE workstream=? AND revision<>?", target, original.revision) ||
+            this.view().sessions.some((x) => x.target.kind === "workstream" && x.target.workstream === target)
+          )
+            throw invalid("A created stream changed or still has associations. Leave it in place.");
+          effects.archive.push(this.active(target).name);
+          this.run(SQL.archive, at, revision, at, target);
+          streams.push(target);
+        }
+        id = confirm(requestHash, changes, reverting.draft, effects);
+      }
+      const result: GroupReceipt = { id, revision, at, streams, pins: placed, undoOf };
+      this.run(
+        "INSERT INTO workstream_batches(fingerprint,request_hash,project,revision,at,outcome,undo_of) VALUES(?,?,?,?,?,?,?)",
+        id,
+        requestHash,
+        project,
+        revision,
+        at,
+        JSON.stringify(result),
+        undoOf,
+      );
+      return { subject: id, groupReceipt: result, effects, note: counted(placed.length, "session"), ...(unpin.length ? { look: unpin } : {}) };
+    };
+  }
   // ---- importing a browser's grouping ----
 
   /** The change an import makes: what `converted` finds it comes to, confirmed, then written with its receipt. */
