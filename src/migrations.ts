@@ -1648,7 +1648,7 @@ export const MIGRATIONS: Migration[] = [
           source TEXT NOT NULL,              -- a digest of what the source said, in one order
           decisions TEXT NOT NULL,           -- a digest of the owner's decisions
           expected_revision INTEGER NOT NULL CHECK (expected_revision >= 0),
-          revision INTEGER NOT NULL,         -- the organization revision it left: the same one when it moved nothing
+          revision INTEGER NOT NULL,         -- the organization revision it left: the same one when it changed nothing
           at INTEGER NOT NULL,
           CHECK (revision IN (expected_revision, expected_revision + 1))
         ) WITHOUT ROWID;

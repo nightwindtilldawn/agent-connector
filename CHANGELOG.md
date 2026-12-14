@@ -30,6 +30,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     target means Unassigned.
   - Each import stores a receipt. The same request sent again, from any window, answers the recorded result and
     writes nothing, even after later renames and moves.
+  - An import that only changes where a label goes takes an organization revision and notifies once, so a preview from
+    before it is refused as `stale`. One that changes no workstream, placement or mapping takes none.
 
 - **Checkout bindings and automatic session placement** (W2 of [the workstreams plan](docs/workbench-workstreams-and-board-transition.md)).
   Ledger migration 29 follows 28 and starts with nothing bound. Display only, with no page yet: authorization,

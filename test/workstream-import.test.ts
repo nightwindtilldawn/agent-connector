@@ -811,6 +811,91 @@ test("an import sent again after a rename, a move and a clear answers its receip
   }
 });
 
+test("a label sent to A, B, A and B from two windows goes to B: each change of mapping alone takes a revision, and no earlier receipt answers for it", () => {
+  const s = setup();
+  const otherDb = openDb(s.file);
+  const other = new Workstreams(otherDb, s.deps);
+  try {
+    const [a, b] = [s.create(P, "A"), s.create(P, "B")];
+    for (const one of ["claude:one", "claude:two"]) s.session(one);
+    s.choose("claude:one", { kind: "unassigned" });
+    const source = saved([], { "claude:one": at(P, "Label") });
+    const to = (workstream: string): WorkstreamImportDecisions => ({ groups: [{ project: P, name: "Label", use: "workstream", workstream }] });
+    const start = [s.revision(), s.changes()];
+    const placed = s.sessionsNow();
+
+    const made = [a, b, a, b].map((target, i) => {
+      const window = i % 2 ? other : s.streams;
+      const asked = s.request(source, to(target));
+      const write = { ...asked, fingerprint: window.apply({ ...asked, preview: true }).fingerprint };
+      const done = window.apply(write);
+      assert.deepEqual([done.changed, done.import?.groups[0].workstream, done.import?.revision], [true, target, start[0] + i + 1]);
+      assert.deepEqual(entriesOf(done), [["claude:one", "kept", "engine-choice"]]);
+      assert.deepEqual([s.revision(), s.changes(), s.count("workstream_imports")], [start[0] + i + 1, start[1] + i + 1, i + 1]);
+      return { write, done };
+    });
+    assert.deepEqual(s.sessionsNow(), placed);
+    const audit = s.db.prepare("SELECT reason FROM audit_log WHERE action = 'workstream-import'").all();
+    assert.deepEqual(
+      audit.map((r) => r.reason),
+      Array(4).fill("0 workstreams, 0 tasks, 0 sessions, 1 mapping"),
+    );
+
+    // Each confirmation sent again answers its own receipt, and changes no mapping back.
+    const before = s.stored();
+    for (const { write, done } of made)
+      for (const window of [s.streams, other]) {
+        const repeated = window.apply(write);
+        assert.deepEqual([repeated.changed, repeated.import], [false, done.import]);
+      }
+    assert.equal(s.stored(), before);
+
+    // The same target again, by default or named, and a label skipped: the mapping stays, so nothing changed.
+    const now = [s.revision(), s.changes()];
+    const skip: WorkstreamImportDecisions = { groups: [{ project: P, name: "Label", use: "skip" }] };
+    for (const decisions of [undefined, to(b), skip]) assert.equal(s.bring(source, decisions).done.changed, false);
+    assert.deepEqual([s.revision(), s.changes(), s.count("workstream_imports")], [...now, 7]);
+
+    // What the label is for: another session that has it goes where the owner last said.
+    s.bring(saved([], { "claude:two": at(P, "Label") }));
+    assert.deepEqual(s.sessionsNow(), [
+      ["claude:one", "unassigned"],
+      ["claude:two", `workstream ${b}`],
+    ]);
+  } finally {
+    otherDb.close();
+    s.done();
+  }
+});
+
+test("a preview from before a label went from A to B and back is stale, and can't send it elsewhere", () => {
+  const s = setup();
+  const otherDb = openDb(s.file);
+  const other = new Workstreams(otherDb, s.deps);
+  try {
+    const [a, b, c] = [s.create(P, "A"), s.create(P, "B"), s.create(P, "C")];
+    s.session("claude:one");
+    s.choose("claude:one", { kind: "unassigned" });
+    const source = saved([], { "claude:one": at(P, "Label") });
+    const to = (workstream: string): WorkstreamImportDecisions => ({ groups: [{ project: P, name: "Label", use: "workstream", workstream }] });
+    s.bring(source, to(a));
+    const asked = s.request(source, to(c));
+    const delayed = { ...asked, fingerprint: other.apply({ ...asked, preview: true }).fingerprint };
+    s.bring(source, to(b));
+    s.bring(source, to(a));
+    const before = s.stored();
+    assert.throws(
+      () => other.apply(delayed),
+      (error) => error instanceof WorkstreamError && error.code === "stale",
+    );
+    assert.equal(s.stored(), before);
+    assert.equal(s.preview(source).import?.groups[0].workstream, a);
+  } finally {
+    otherDb.close();
+    s.done();
+  }
+});
+
 test("an import interrupted at its last record leaves nothing behind, and the same confirmation lands afterwards", () => {
   const s = setup();
   try {

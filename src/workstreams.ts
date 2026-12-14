@@ -92,7 +92,9 @@
 // A receipt is stored with each import, in its transaction: what every group and entry came to, and where each label
 // went. The same request again, from any window, is looked up before its revision is compared, answers that receipt
 // and writes nothing, so a lost answer is repeated safely and no old placement comes back over a newer one. An import
-// that moves nothing is recorded too, takes no organization revision and tells no one.
+// that only changes where a label goes is a change like any other: it takes a revision, so that a preview from before it
+// is stale. One that makes nothing, moves nothing and leaves every mapping as it was is recorded too, takes no
+// organization revision and tells no one.
 //
 // Not in this increment: the pages.
 import { createHash, randomUUID } from "node:crypto";
@@ -1275,12 +1277,18 @@ export class Workstreams {
         else this.run(SQL.choose, e.session, to ? "workstream" : "unassigned", to, null, revision, at);
         moved[e.kind]++;
       }
-      const still = made.size + moved.task + moved.session === 0;
+      // A label sent to another workstream than before, or to one for the first time, decides what later imports do. It
+      // takes a revision though nothing moves: no earlier preview or receipt is of the mapping as it is now.
+      const remapped = groups.filter(
+        (g) => g.outcome === "used" && this.one<{ workstream: string }>(SQL.mapping, g.project, g.name)?.workstream !== g.workstream,
+      ).length;
+      const still = made.size + moved.task + moved.session + remapped === 0;
       this.run(SQL.record, id, BROWSER_GROUPING, source, decided, revision - 1, still ? revision - 1 : revision, at);
       for (const g of groups) this.run(SQL.recordGroup, id, g.project, g.name, g.outcome, g.reason, g.workstream ?? made.get(groupKey(g)) ?? null);
       for (const e of entries) this.run(SQL.recordEntry, id, e.kind, subjectOf(e), e.outcome, e.reason, where(e));
-      const note = [counted(made.size, "workstream"), counted(moved.task, "task"), counted(moved.session, "session")].join(", ");
-      return { subject: id, note, shown, still };
+      const note = [counted(made.size, "workstream"), counted(moved.task, "task"), counted(moved.session, "session")];
+      if (remapped) note.push(counted(remapped, "mapping"));
+      return { subject: id, note: note.join(", "), shown, still };
     };
   }
 
