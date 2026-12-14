@@ -172,6 +172,8 @@ export interface ServerOptions {
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
   workstreams?: Workstreams;
+  /** Absent by default. Production must never opt into rehearsal services. */
+  initiativeIntake?: Pick<import("./initiative-intake.ts").InitiativeIntake, "inbox" | "ownerRequest">;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {
     resetAgentKey?: () => void;
@@ -205,6 +207,7 @@ export function startServer({
   workClaims,
   workGuidelines,
   workstreams,
+  initiativeIntake,
   workbenchKey,
   instance = randomBytes(16).toString("hex"),
   fx = new FxRates(dataDir),
@@ -613,8 +616,22 @@ export function startServer({
           // included, as for every route here. It is for display: it authorizes nothing, and changes no task or session.
           // A refused write answers with the organization as it is now, so the page can show what changed. The store
           // tells open pages of a committed change itself, once (its onChange, src/main.ts): no notify() here.
+          if (workstreams && initiativeIntake && path === "/api/v1/workbench/workstreams/initiative") {
+            if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
+            const body = await readBody(req);
+            try {
+              return json(res, 200, await initiativeIntake.ownerRequest(body));
+            } catch {
+              return json(res, 409, { error: "Initiative decision unavailable. Refresh the workspace." });
+            }
+          }
           if (workstreams && path === "/api/v1/workbench/workstreams") {
-            if (method === "GET") return json(res, 200, workstreams.snapshot());
+            if (method === "GET") {
+              const initiatives = await initiativeIntake?.inbox();
+              const snapshot = workstreams.snapshot();
+              if (initiatives && initiatives.revision === snapshot.revision && initiatives.items.length) snapshot.initiatives = initiatives;
+              return json(res, 200, snapshot);
+            }
             if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
             try {
               return json(res, 200, { ok: true, ...workstreams.apply(await readBody(req)) });

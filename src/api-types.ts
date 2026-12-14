@@ -621,7 +621,44 @@ export interface CheckoutSuggestion {
 }
 
 /** The whole organization at one revision: every workstream, archived ones included, and the owner's placements. */
+/** Owner-only metadata carried with exactly one W1 snapshot. Never part of the agent registry. */
+export interface InitiativeView {
+  revision: number;
+  associations: { session: string; stream: string; project: string; origin: "owner" | "join" }[];
+  items: {
+    receipt: string;
+    project: string;
+    session: string;
+    provider: string;
+    name: string;
+    stream: string | null;
+    state: string;
+    origin: string;
+    expires: number | null;
+    suppressed: boolean;
+    gap: boolean;
+  }[];
+}
+export type InitiativeRequest =
+  | { action: "preview"; receipt: string; expected: number; redirect?: string }
+  | { action: "approve" | "decline" | "confirm"; token: string }
+  | { action: "detach" | "reset" | "revalidate"; receipt: string; expected: number };
+export type InitiativeReply =
+  | { state: string }
+  | {
+      token: string;
+      action: "preview" | "detach" | "reset" | "revalidate";
+      project: string;
+      session: string;
+      stream: string | null;
+      name?: string;
+      requested?: string;
+      conflicts?: string[];
+      evidence?: string;
+      unchanged?: string;
+    };
 export interface WorkstreamsSnapshot {
+  initiatives?: InitiativeView;
   schema: typeof WORKSTREAMS_SCHEMA;
   revision: number;
   workstreams: WorkstreamView[];

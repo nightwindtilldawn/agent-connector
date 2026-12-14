@@ -295,6 +295,8 @@ export const api = {
   board: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board", signal),
   /** The owner's workstreams and placements. The answer is checked by its reader (organization.ts). Neither waits forever. */
   workstreams: (signal?: AbortSignal) => get<unknown>(WORKSTREAMS, AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])])),
+  initiative: (action: import("../../src/api-types.ts").InitiativeRequest) =>
+    post<import("../../src/api-types.ts").InitiativeReply>(WORKSTREAMS + "/initiative", action, AbortSignal.timeout(30000)),
   changeWorkstreams: (action: import("../../src/api-types.ts").WorkstreamAction) =>
     post<import("../../src/api-types.ts").WorkstreamsChange>(WORKSTREAMS, action, AbortSignal.timeout(30_000)),
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */

@@ -1,5 +1,6 @@
 // Internal domain logic, never a route. The relay must enforce its own
 // dispatch rate and release deadline before it may advertise these verbs.
+import type { InitiativeView, InitiativeReply } from "./api-types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type { Grant, Grants } from "./messaging/grants.ts";
 import { type Integrations, toolAllowed } from "./messaging/integration.ts";
@@ -400,6 +401,58 @@ export class InitiativeIntake {
       associations.push({ session: row.session, stream: row.stream, project, origin: row.origin });
     }
     return { revision: this.ledger.writer.initiativeRevision(), associations };
+  }
+
+  // Called only through the authenticated Workbench. Skip any partial read if
+  // a different window commits between evidence collection and the W1 read.
+  async inbox(): Promise<InitiativeView> {
+    const view = await this.observe();
+    const items = this.db
+      .prepare(`SELECT i.receipt, r.root project,coalesce(p.session,a.session) session,coalesce(p.provider,a.provider) provider,
+ coalesce(w.name,p.label) name,coalesce(a.stream,p.stream) stream,
+ coalesce(a.ended,CASE WHEN a.receipt IS NOT NULL THEN 'associated' END,p.state) state,
+ coalesce(a.origin,'proposal') origin,p.expires,coalesce(s.suppressed,0) suppressed
+ FROM initiative_intake i JOIN initiative_incarnations r USING(incarnation)
+ LEFT JOIN initiative_associations a USING(receipt) LEFT JOIN initiative_proposals p USING(receipt)
+ LEFT JOIN workstreams w ON w.id=coalesce(a.stream,p.stream)
+ LEFT JOIN initiative_suppression s ON s.incarnation=i.incarnation AND s.session=coalesce(a.session,p.session)
+ WHERE p.receipt IS NOT NULL OR a.receipt IS NOT NULL ORDER BY i.rowid DESC`)
+      .all();
+    if (this.ledger.writer.initiativeRevision() !== view.revision) throw stale();
+    return {
+      ...view,
+      items: items.map((r) => ({
+        receipt: String(r.receipt),
+        project: String(r.project),
+        session: String(r.session),
+        provider: String(r.provider),
+        name: String(r.name),
+        stream: r.stream === null ? null : String(r.stream),
+        state: String(r.state),
+        origin: String(r.origin),
+        expires: r.expires === null ? null : Number(r.expires),
+        suppressed: r.suppressed === 1,
+        gap: this.gaps.has(String(r.receipt)),
+      })),
+    };
+  }
+  async ownerRequest(body: Record<string, unknown>): Promise<InitiativeReply> {
+    const { action, token, receipt, expected, redirect } = body;
+    const only = (...allowed: string[]) => Object.keys(body).every((k) => allowed.includes(k));
+    if (action === "approve" || action === "decline" || action === "confirm") {
+      if (!handle(token) || !only("action", "token")) throw stale();
+      return { state: action === "confirm" ? await this.change(token) : await this.decide(token, action) };
+    }
+    if (!handle(receipt) || typeof expected !== "number" || !Number.isSafeInteger(expected)) throw stale();
+    if (action === "preview" && only("action", "receipt", "expected", "redirect") && (redirect === undefined || typeof redirect === "string")) {
+      const preview = this.preview(receipt, expected, redirect);
+      return { ...preview, project: String(preview.project), name: String(preview.name), action };
+    }
+    if ((action === "detach" || action === "reset" || action === "revalidate") && only("action", "receipt", "expected")) {
+      const preview = this.previewChange(receipt, expected, action);
+      return { ...preview, project: String(preview.project), session: String(preview.session) };
+    }
+    throw stale();
   }
   private readonly changes = new Map<string, { receipt: string; expected: number; action: "detach" | "reset" | "revalidate"; until: number }>();
   previewChange(receipt: string, expected: number, action: "detach" | "reset" | "revalidate") {
