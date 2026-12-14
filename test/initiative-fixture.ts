@@ -9,6 +9,7 @@ import { Integrations } from "../src/messaging/integration.ts";
 export const project = "C:\\fake-project";
 const inc = "fixture-1";
 export function setup() {
+  const offered = new Map<string, { session: string; provider: string; integration: string; incarnation: string }>();
   const db = openDb(":memory:");
   let notices = 0;
   const ws = new Workstreams(db, {
@@ -17,13 +18,15 @@ export function setup() {
     onChange: () => notices++,
   });
   const rev = () => ws.initiativeRevision();
+  let missing = false;
   const l = new InitiativeLedger(db, ws, {
     verify: () => {
       assert(!db.isTransaction);
       return inc;
     },
     eligible: () => true,
-    qualified: () => true,
+    inventory: () => (missing ? new Map() : new Map([[project, [...offered.values()]]])),
+    qualified: (mode) => mode === "suggest" || mode === "auto-join",
   });
   const mode = (mode: DiscoveryAdmission["mode"]) => l.confirm(l.preview(project, rev(), { kind: "policy", mode }).token);
   const tools = ["discover_initiative", "propose_initiative", "join_initiative"];
@@ -55,6 +58,7 @@ export function setup() {
     assert(g.ok);
     const grant = g.grant;
     const recipient = { session: "synthetic:" + sessionId, integration: "synthetic", provider: "future", incarnation: inc };
+    offered.set(recipient.session, recipient);
     const admit = async (): Promise<DiscoveryAdmission | null> => {
       if (!available) throw Error("unavailable");
       const scope = l.policy(recipient);
@@ -85,6 +89,10 @@ export function setup() {
     ws,
     intake,
     service,
+    offered,
+    unavailable: () => {
+      missing = true;
+    },
     mode,
     create,
     caller,

@@ -621,7 +621,28 @@ export interface CheckoutSuggestion {
 }
 
 /** Separate owner-only projection valid at exactly one W1 revision. Never part of the agent registry. */
+/** Owner settings candidates are derived by the engine and never posted as assertions. */
+export type InitiativeMode = "off" | "suggest" | "auto-join";
+export type InitiativePerson = { session: string; integration: string; provider: string };
+export type InitiativeSettings = {
+  project: string;
+  mode: InitiativeMode;
+  allowed: InitiativeMode[];
+  pending: number;
+  generation: number;
+  recipients: InitiativePerson[];
+  shared: { stream: string; name: string; audience: InitiativePerson[] }[];
+};
+export type InitiativeSettingRequest =
+  | { action: "policy"; project: string; mode: InitiativeMode; expected: number }
+  | { action: "publish"; project: string; stream: string; name: string; audience: InitiativePerson[]; expected: number }
+  | { action: "save"; token: string };
+export type InitiativeSettingResult =
+  | { saved: true }
+  | { token: string; prior: InitiativeSettings; revision: number; change: Exclude<InitiativeSettingRequest, { action: "save" }> };
+
 export interface InitiativeView {
+  settings: InitiativeSettings[];
   revision: number;
   associations: { session: string; stream: string; project: string; origin: "owner" | "join" }[];
   items: {

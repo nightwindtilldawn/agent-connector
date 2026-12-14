@@ -173,7 +173,7 @@ export interface ServerOptions {
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
   workstreams?: Workstreams;
   /** Absent by default. Production must never opt into rehearsal services. */
-  initiativeIntake?: Pick<import("./initiative-intake.ts").InitiativeIntake, "inbox" | "ownerRequest">;
+  initiativeIntake?: Pick<import("./initiative-intake.ts").InitiativeIntake, "inbox" | "ownerRequest" | "settings">;
   /** Agent messaging (Stage 7): the agent API and the journal; without it, they're off. */
   messaging?: Omit<AgentApiDeps, "readBody" | "json" | "integrations"> & {
     resetAgentKey?: () => void;
@@ -616,6 +616,15 @@ export function startServer({
           // included, as for every route here. It is for display: it authorizes nothing, and changes no task or session.
           // A refused write answers with the organization as it is now, so the page can show what changed. The store
           // tells open pages of a committed change itself, once (its onChange, src/main.ts): no notify() here.
+          if (workstreams && initiativeIntake && path === "/api/v1/workbench/workstreams/initiative/settings") {
+            if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
+            const body = await readBody(req);
+            try {
+              return json(res, 200, initiativeIntake.settings(body));
+            } catch {
+              return json(res, 409, { error: "Settings changed or unavailable. Review the latest project details." });
+            }
+          }
           if (workstreams && path === "/api/v1/workbench/workstreams/initiative") {
             if (method === "GET") {
               // A disabled service answers the owner capability probe once. There is no writer to POST to.

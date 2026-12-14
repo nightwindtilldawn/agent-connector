@@ -423,6 +423,7 @@ export class InitiativeIntake {
     if (this.ledger.writer.initiativeRevision() !== view.revision) throw stale();
     return {
       ...view,
+      settings: this.ledger.settings(),
       items: items.map((r) => ({
         receipt: String(r.receipt),
         project: String(r.project),
@@ -437,6 +438,9 @@ export class InitiativeIntake {
         gap: this.gaps.has(String(r.receipt)),
       })),
     };
+  }
+  settings(body: Record<string, unknown>) {
+    return this.ledger.ownerSettings(body);
   }
   async ownerRequest(body: Record<string, unknown>): Promise<InitiativeReply> {
     const { action, token, receipt, expected, redirect } = body;

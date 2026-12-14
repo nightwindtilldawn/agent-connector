@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import "./workspace.css";
+import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
 import { InitiativePanel } from "./InitiativePanel.tsx";
 const INITIATIVES = "Initiative decisions";
 import { AgentLogo } from "./AgentLogo.tsx";
@@ -1111,7 +1112,7 @@ export function Workspace({
                 "attentionList",
               )}
               {initiatives && (
-                <button type="button" className="wb-btn operationsEntry" onClick={() => popup(INITIATIVES)}>
+                <button type="button" className="wb-btn initiativeEntry" onClick={() => popup(INITIATIVES)}>
                   <I name="folder" />
                   {INITIATIVES}
                   <span className="count" data-waiting={waitingProposals > 0} title="Pending organization proposals">
@@ -1928,6 +1929,9 @@ export function Workspace({
     );
   }
   function detailBody() {
+    const initiativeProject =
+      !state.problem && shared && proposals && proposals.revision === currentRevision ? proposals.settings.find((p) => p.project === loc.project) : undefined;
+
     if (s)
       return inspector(
         // Only a top session is placed. One under a session that isn't listed here is no top session either.
@@ -1953,6 +1957,15 @@ export function Workspace({
             <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
               {SUGGEST}
             </button>
+          )}
+          {initiativeProject && state.snapshot && (
+            <InitiativeSettingsPanel
+              project={initiativeProject}
+              expected={state.snapshot.revision}
+              streams={state.snapshot.workstreams}
+              key={JSON.stringify([loc.project, state.snapshot.revision])}
+              refresh={() => changes.dispatchEvent(new Event("change"))}
+            />
           )}
           <ProjectSettings
             key={loc.project}

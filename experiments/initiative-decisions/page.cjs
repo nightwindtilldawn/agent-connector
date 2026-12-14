@@ -56,6 +56,15 @@ async function run(){
  await two.click("Review proposal");
  await two.click("Decline and block");
  await two.until("Decision recorded · declined");
+ await two.read('document.querySelector("dialog[open]").close()');
+ await two.click("Project details");
+ await two.until("Initiative organization · Suggest");
+ await two.click("Preview Off");
+ await two.until("Confirm organization change");
+ if(await two.read('document.body.innerText.includes("Autonomous")'))throw Error("Unqualified mode shown");
+ await two.click("Confirm change");
+ await two.until("Initiative organization · Off");
+ console.log("PASS preview and confirm Off, no Autonomous control");
  if(errors)throw Error("Renderer errors "+errors);
  console.log("PASS zero renderer errors",home);
 }

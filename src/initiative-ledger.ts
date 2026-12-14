@@ -1,6 +1,7 @@
 // Private engine service. The owner adapter supplies verified root evidence,
 // qualification and the actual recipient tuples, never an agent argument.
 import { randomBytes } from "node:crypto";
+import type { InitiativeMode, InitiativeSettingResult, InitiativeSettings } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { backfillNames, initiativeKey } from "./initiative-names.ts";
@@ -16,6 +17,7 @@ export interface OrganizationWrites {
 }
 type Mode = DiscoveryAdmission["mode"];
 interface OwnerContext {
+  inventory?: () => ReadonlyMap<string, readonly Recipient[]>;
   verify: (root: string, generation: number) => string | null;
   eligible: (recipient: Recipient) => boolean;
   qualified: (mode: Mode) => boolean;
@@ -48,6 +50,101 @@ export class InitiativeLedger {
       }
     );
   }
+
+  /** W6 rehearsals supply an explicit, finite owner inventory. The absence
+   * of that capability never makes a project selectable. The owner can
+   * always turn an existing grant Off, including during a failed check. */
+  settings(): InitiativeSettings[] {
+    const source = this.context.inventory;
+    if (!source) return [];
+    const projects = new Map<string, readonly Recipient[]>();
+    try {
+      for (const [root, list] of source()) projects.set(root, list);
+    } catch {
+      projects.clear();
+    }
+    const inventoried = new Set(projects.keys());
+    for (const row of this.db.prepare("SELECT root FROM initiative_roots WHERE mode<>'off'").all()) {
+      if (!projects.has(String(row.root))) projects.set(String(row.root), []);
+    }
+    const rows: InitiativeSettings[] = [];
+    for (const [root, list] of projects) {
+      const r = this.root(root);
+      if (r.mode === "autonomous") continue;
+      let inc: string | null = null;
+      try {
+        inc = this.context.verify(root, r.generation);
+      } catch {
+        /* Verification is optional only for turning Off. */
+      }
+      const verified = Boolean(inventoried.has(root) && inc && (!r.incarnation || inc === r.incarnation));
+      const allowed: InitiativeMode[] = ["off"];
+      if (verified) for (const mode of ["suggest", "auto-join"] as const) if (this.context.qualified(mode)) allowed.push(mode);
+      if (r.mode === "off" && allowed.length === 1) continue;
+      const active = r.mode !== "off" && allowed.includes(r.mode);
+      const recipients = active
+        ? list
+            .filter((p) => p.incarnation === inc && this.context.eligible(p))
+            .map(({ session, integration, provider }) => ({ session, integration, provider }))
+        : [];
+      const shared = this.db
+        .prepare("SELECT stream,spelling,audience FROM initiative_publications WHERE incarnation=? AND ended IS NULL")
+        .all(r.incarnation)
+        .map((p) => ({
+          stream: String(p.stream),
+          name: String(p.spelling),
+          audience: (JSON.parse(String(p.audience)) as string[]).map((t) => {
+            const [session, integration, provider] = JSON.parse(t);
+            return { session, integration, provider };
+          }),
+        }));
+      const pending = Number(this.db.prepare("SELECT count(*) n FROM initiative_proposals WHERE incarnation=? AND state='pending'").get(r.incarnation)?.n);
+      rows.push({ project: root, mode: r.mode, allowed, pending, generation: r.generation, recipients, shared });
+    }
+    return rows;
+  }
+  ownerSettings(body: Record<string, unknown>): InitiativeSettingResult {
+    const { action, project, mode, expected, stream, name, audience, token } = body;
+    const exact = (...keys: string[]) => Object.keys(body).length === keys.length && keys.every((k) => Object.hasOwn(body, k));
+    if (action === "save" && exact("action", "token") && typeof token === "string") {
+      this.confirm(token);
+      return { saved: true };
+    }
+    if (typeof project !== "string" || typeof expected !== "number" || expected !== this.writer.initiativeRevision()) throw stale();
+    const prior = this.settings().find((p) => p.project === project);
+    if (!prior) throw stale();
+    if (
+      action === "policy" &&
+      exact("action", "project", "mode", "expected") &&
+      (mode === "off" || mode === "suggest" || mode === "auto-join") &&
+      prior.allowed.includes(mode) &&
+      mode !== prior.mode
+    ) {
+      const p = this.preview(project, expected, { kind: "policy", mode });
+      return { token: p.token, prior, revision: expected, change: { action, project, mode, expected } };
+    }
+    if (
+      action !== "publish" ||
+      !exact("action", "project", "expected", "stream", "name", "audience") ||
+      !Array.isArray(audience) ||
+      audience.length > 100 ||
+      typeof stream !== "string" ||
+      typeof name !== "string" ||
+      prior.mode === "off"
+    )
+      throw stale();
+    const incarnation = this.root(project).incarnation;
+    if (!incarnation || (!audience.length && !prior.shared.some((p) => p.stream === stream))) throw stale();
+    const verified = audience.map((p) => {
+      if (!p || Array.isArray(p) || Object.keys(p).length !== 3) throw stale();
+      const match = prior.recipients.find((r) => p.session === r.session && p.integration === r.integration && p.provider === r.provider);
+      if (!match) throw stale();
+      return match;
+    });
+    const p = this.preview(project, expected, { kind: "publish", stream, name, audience: verified.map((r) => ({ ...r, incarnation })) });
+    return { token: p.token, prior, revision: expected, change: { action, project, stream, name, audience: verified, expected } };
+  }
+
   generation(root: string) {
     return this.root(root).generation;
   }
@@ -93,6 +190,10 @@ export class InitiativeLedger {
     this.previews.delete(token);
     if (!p || p.until <= Date.now()) throw stale();
     const { root, edit, inc } = p;
+    if (this.context.inventory && !(edit.kind === "policy" && edit.mode === "off")) {
+      const supplied = this.context.inventory().get(root);
+      if (!supplied || (edit.kind === "publish" && edit.audience.some((r) => !supplied.some((other) => tuple(r) === tuple(other))))) throw stale();
+    }
     if (this.verify(root, edit) !== inc) throw stale();
     return this.writer.initiativeWrite(p.revision, (revision, at) => {
       if (this.generation(root) !== p.generation) throw stale();
