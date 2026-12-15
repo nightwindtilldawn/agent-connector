@@ -452,6 +452,7 @@ export function Workspace({
     sessions,
     tree,
     personFor,
+    canPlaceSession,
     titleOf,
     label,
     running,
@@ -1047,7 +1048,7 @@ export function Workspace({
           </>,
           <div className="nested">
             {rows.map((x) => memberRow(x.key))}
-            {shared && (
+            {shared && rows.some((x) => canPlaceSession(x.key)) && (
               <button type="button" className="wb-btn moveSessions" onClick={() => present(MOVE, { project: id })}>
                 Move sessions…
               </button>
@@ -1997,7 +1998,7 @@ export function Workspace({
   }
   function joinPlacement(key: string) {
     const row = personFor(key);
-    return row && !row.parentKey ? JSON.stringify([row.project, data.placementOf(key), choiceOf(key)]) : undefined;
+    return row && canPlaceSession(key) ? JSON.stringify([row.project, data.placementOf(key), choiceOf(key)]) : undefined;
   }
   function detailBody() {
     const initiativeProject =
@@ -2006,7 +2007,7 @@ export function Workspace({
     if (s)
       return inspector(
         // Only a top session is placed. One under a session that isn't listed here is no top session either.
-        !personFor(s.key)?.parentKey ? (
+        canPlaceSession(s.key) ? (
           <>
             <PlaceSessions
               key={s.key}
@@ -2176,7 +2177,7 @@ export function Workspace({
             run={regroup}
             say={notify}
             archive={() => present(ARCHIVE, { stream: kept.id })}
-            move={mainMembers(kept.id).length ? () => present(MOVE, { stream: kept.id }) : undefined}
+            move={mainMembers(kept.id).some((x) => canPlaceSession(x.key)) ? () => present(MOVE, { stream: kept.id }) : undefined}
           />,
         )}
         {disclosure(
@@ -2260,7 +2261,7 @@ export function Workspace({
     }
     // What can be moved from here now. A chosen session that drops out of it makes the move ask for another review.
     const shown = subject.stream ? mainMembers(subject.stream) : general(subject.project ?? "");
-    const keys = matched ? matched.filter(matchOf) : shown.filter((x) => !x.parentKey).map((x) => x.key);
+    const keys = (matched ? matched.filter(matchOf) : shown.map((x) => x.key)).filter(canPlaceSession);
     return (
       <PlaceSessions
         view={data}
