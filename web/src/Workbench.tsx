@@ -268,7 +268,7 @@ function byArrows(e: React.KeyboardEvent) {
   if (target.matches("input,select")) return;
   // Tab reaches every action. In navigation, Up and Down visit each row once.
   const nav = e.currentTarget.classList.contains("navScroll");
-  const row = nav ? target.closest(".line,.branchLine") : null;
+  const row = nav ? target.closest(".line,.branchLine") : target.matches(".archiveAction") ? target.closest(".branchLine") : null;
   const primary = row?.querySelector<HTMLElement>(":scope > button:not(.square)") ?? target;
   const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled,.archiveAction),summary")).filter(
     (n) => n.getClientRects().length && !(nav && n.matches(".line > .square,.branchLine > .branchToggle")),
@@ -551,6 +551,15 @@ export function Workspace({
   // Reveal a newly selected session once, including links opened outside the tree.
   // Later polling must not undo a deliberate collapse.
   const revealed = useRef<string | undefined>(undefined);
+  const [reselection, reselect] = useState(0);
+  const revealFrame = useRef<number | undefined>(undefined);
+  useLayoutEffect(
+    () => () => {
+      if (revealFrame.current !== undefined) cancelAnimationFrame(revealFrame.current);
+      revealed.current = undefined;
+    },
+    [session, reselection],
+  );
   useLayoutEffect(() => {
     if (!session) {
       revealed.current = undefined;
@@ -561,15 +570,26 @@ export function Workspace({
     if (!item) return;
     revealed.current = session;
     const parents = ancestorsOf(data.tree, session);
-    const unfold = [session, ...parents].map((k) => "children-nav-" + k);
+    const unfold = parents.map((k) => "children-nav-" + k);
     const groups: string[] = [];
     if (data.archiveOwner.has(session)) groups.push("archived");
     else {
       const id = data.displayStream(item);
-      const st = data.streams.find((x) => x.id === id);
       const home = data.displayProject(item);
+      // A reviewer with no separate session row lives under its actual review.
+      const review = !parents.length && data.reviewFor(session);
+      const placed = review && (id ? data.members(id) : home !== undefined ? data.general(home) : data.unassigned).some((s) => s.key === session);
+      const reviewStream = review && !placed ? data.taskById(review.task).stream : undefined;
+      const st = data.streams.find((x) => x.id === (reviewStream ?? id));
       if (st) {
         unfold.push(st.id, st.project);
+        if (review && reviewStream) {
+          groups.push("reviewGroup" + reviewStream);
+          if (!active(review)) {
+            const history = JSON.stringify(["history", "nav", reviewStream]);
+            groups.push(history, history + review.task);
+          }
+        }
         if (st.archived) groups.push("archivedStreams");
         else if (data.complete(st.id)) groups.push("completed");
       } else if (home !== undefined) {
@@ -579,9 +599,14 @@ export function Workspace({
     }
     fold((old) => old.filter((x) => !unfold.includes(x)));
     expand((old) => [...new Set([...old, ...groups])]);
-    const frame = requestAnimationFrame(() => rail.current?.querySelector(".person.chosen")?.scrollIntoView({ block: "nearest" }));
-    return () => cancelAnimationFrame(frame);
-  }, [session, data]);
+    revealFrame.current = requestAnimationFrame(() => {
+      const railNode = rail.current;
+      const row =
+        railNode?.querySelector(".person.chosen") ??
+        Array.from(railNode?.querySelectorAll<HTMLElement>(".reviewLine") ?? []).find((n) => n.dataset.reviewer === session);
+      row?.scrollIntoView({ block: "nearest" });
+    });
+  }, [session, data, reselection]);
   const [query, search] = useState("");
   const scroller = useRef<HTMLDivElement>(null),
     rail = useRef<HTMLDivElement>(null),
@@ -762,7 +787,7 @@ export function Workspace({
     }
   }
   function chat(key: string) {
-    if (key === session) revealed.current = undefined;
+    if (key === session) reselect((n) => n + 1);
     savePosition();
     displayOptions(false);
     openSession(key);
@@ -891,7 +916,13 @@ export function Workspace({
   }
   function reviewRow(v: Review) {
     return (
-      <button type="button" className={"wb-btn reviewLine " + (r === v && !s ? "chosen" : "")} key={v.id} onClick={() => pick(taskById(v.task), v)}>
+      <button
+        type="button"
+        data-reviewer={v.reviewer}
+        className={"wb-btn reviewLine " + (r === v && !s ? "chosen" : "")}
+        key={v.id}
+        onClick={() => pick(taskById(v.task), v)}
+      >
         {face(v.reviewer)}
         <span>
           <b className={active(v) ? "blue" : ""}>
@@ -1070,9 +1101,8 @@ export function Workspace({
             onKeyDown={(e) => {
               if (e.key === "ArrowDown" || e.key === "Enter") {
                 e.preventDefault();
-                const first = rail.current?.querySelector<HTMLElement>("summary,button:not(:disabled,.square)");
-                if (e.key === "Enter" && query) first?.click();
-                else first?.focus();
+                if (e.key === "Enter" && query.trim()) rail.current?.querySelector<HTMLButtonElement>(":scope > button:not(:disabled)")?.click();
+                else rail.current?.querySelector<HTMLElement>("summary,button:not(:disabled,.square)")?.focus();
               }
             }}
           />

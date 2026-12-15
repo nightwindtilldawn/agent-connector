@@ -255,7 +255,7 @@
   color: var(--color-warning-fg);
 }
 .navChevron,
-.wb .navScroll summary::after {
+.wb .navScroll summary:has(> .navChevron)::after {
   display: none;
 }
 .navScroll .navChevron {

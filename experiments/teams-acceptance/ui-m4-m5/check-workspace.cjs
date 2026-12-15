@@ -174,10 +174,15 @@ app
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
       await wait(() => !!document.querySelector(".navScroll .person"), "search finds the child inside a folded branch");
-      await click(".navScroll .person");
+      await c(() => document.querySelector(".search input").focus());
+      await arrow("Enter");
       await wait(() => !!document.querySelector(".generalGroup[open] .sessionBranch .sessionBranch .person.chosen"),
         "selecting the search result reveals its project, group and native parent");
+      await click(".generalGroup .branchToggle");
       await click(".generalGroup .sessionBranch .person");
+      await wait(() => !!document.querySelector(".generalGroup .person.chosen") && !document.querySelector(".generalGroup .sessionBranch .sessionBranch"),
+        "selecting a parent preserves its manually folded children");
+      await click(".generalGroup .branchToggle");
       await wait(() => !!document.querySelector(".run-plan")?.innerText.includes("Verify sample"), "real session plan");
       await click(".run-plan button");
       await wait(() => !!document.querySelector(".transcript")?.innerText.includes("Synthetic handoff"), "native transcript");
