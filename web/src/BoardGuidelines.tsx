@@ -109,7 +109,8 @@ function BoardGuidelines({ project, summary }: { project: string; summary: Guide
     }
   }
 
-  const version = Math.max(current?.version ?? 0, listed);
+  // While reading or editing, label the text actually shown, including during a cross-window refresh.
+  const version = open && view ? (current?.version ?? 0) : Math.max(current?.version ?? 0, listed);
   // The list is the fresher of the two for when a version was served.
   const served = summary && summary.version === current?.version ? summary : current;
   return (

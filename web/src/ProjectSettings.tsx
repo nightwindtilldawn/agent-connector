@@ -130,6 +130,8 @@ export function ProjectSettings({
           <small>Agent claims are Off. Policies stay saved. In Edit policies, set Ask or Allow to change the rest.</small>
         ) : reviews && required ? (
           <small>Only you confirm completion. A proposal needs an approving review that counts.</small>
+        ) : reviews ? (
+          <small>Reviews advise you. Only you confirm completion.</small>
         ) : null}
         <details className="policyEditor">
           <summary>Edit policies</summary>
@@ -137,7 +139,6 @@ export function ProjectSettings({
           {offers && <OffersSetting project={id} settings={settings} act={act} />}
           {offers && returning && <small>{returning}</small>}
           {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
-          {mode !== "off" && !required && <small>Only you confirm a task done. A review advises you.</small>}
         </details>
       </section>
       <section>

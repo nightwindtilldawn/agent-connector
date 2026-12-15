@@ -68,7 +68,7 @@ export function InitiativeSettingsPanel({
         Initiative organization · {modeName[project.mode]}
         {project.pending > 0 && " · " + project.pending + " pending"}
       </summary>
-      <small>{project.pending} pending for this project. Only verified sessions can participate. No task, messaging or execution permissions change.</small>
+      <small>Only verified sessions can participate. No task, messaging or execution permissions change.</small>
       <div>
         {project.allowed
           .filter((m) => m !== project.mode)

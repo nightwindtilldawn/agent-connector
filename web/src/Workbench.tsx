@@ -1979,6 +1979,7 @@ export function Workspace({
           {((initiativeProject && state.snapshot) || (loc.project && shared && arranged.saves === "engine")) && (
             <section className="projectOrganization">
               <h3>Organization</h3>
+              <small>Workstream placement changes no permissions.</small>
               {initiativeProject && state.snapshot && (
                 <InitiativeSettingsPanel
                   project={initiativeProject}
