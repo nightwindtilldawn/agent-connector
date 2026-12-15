@@ -79,6 +79,7 @@ export interface OfferHost {
   /** Closes, as stale, the pending claim requests bound to an offer that is ending. */
   closeBound(offer: string, actor: Actor, at: number, decision: string | null): void;
   /** The designated-write check (M1), inside the write's transaction. */
+  scopeProject?: (workspace: string | null) => string | null;
   checkScope(task: string, grant: string, integration: string): void;
   checkDesignation(caller: AgentCaller, project: string | null, designation: unknown, action: string): DesignationGrant;
   /** A task in the caller's view, after the caller's access is checked; any other id gets the same refusal. */
@@ -542,8 +543,8 @@ export class WorkOffers {
     const settings = h.settings(o.project);
     if (settings.mode === "off") return "project-off";
     if (settings.offers !== "designated") return "owner-only";
-    const designation = h.db.prepare("SELECT state, actions FROM work_designations WHERE id = ?").get(o.designation) as
-      | { state: string; actions: string }
+    const designation = h.db.prepare("SELECT state, actions, scope FROM work_designations WHERE id = ?").get(o.designation) as
+      | { state: string; actions: string; scope: string }
       | undefined;
     if (designation?.state !== "live") return "designation-ended";
 
@@ -562,7 +563,13 @@ export class WorkOffers {
       settings.limits.pendingOffersPerLeader
     )
       return "offer-cap";
-    if (!leader || !leaderNow || !h.access(leader.principal, o.maker_integration as string) || h.projectOf(leaderNow.workspace) !== o.project)
+    if (
+      !leader ||
+      !leaderNow ||
+      !h.access(leader.principal, o.maker_integration as string) ||
+      h.projectOf(leaderNow.workspace) !== o.project ||
+      (designation.scope && h.scopeProject?.(leaderNow.workspace) !== o.project)
+    )
       return "maker-ineligible";
     if (!to || !toNow || !h.access(to.principal, o.integration) || h.projectOf(toNow.workspace) !== o.project) return "ineligible";
     if (placed !== "ok" || !h.contact) return "no-contact";

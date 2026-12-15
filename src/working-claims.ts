@@ -531,6 +531,7 @@ export class WorkClaims {
         for (const card of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE offer = ? AND state = 'pending'", offer))
           this.closeCard(card, "stale", "offer-ended", actor, at, decision);
       },
+      scopeProject: deps.scopeProject,
       checkScope: (task, grant, integration) => this.requireCoverage(task, grant, integration),
       checkDesignation: (caller, project, designation, action) => this.checkDesignation(caller, project, designation, action),
       visibleTask: (caller, project, task) => this.visibleTask(caller, project, task),
@@ -943,13 +944,17 @@ export class WorkClaims {
     caller: AgentCaller,
     args: { designation?: unknown; task?: unknown; revision?: unknown; to?: unknown; withdraw?: unknown },
   ): Promise<AgentOutcome> {
-    const leader =
-      typeof args.task === "string" &&
-      typeof args.designation === "string" &&
-      this.covers(args.task, args.designation, caller.integration) &&
-      args.withdraw === undefined &&
-      typeof args.designation === "string" &&
-      !!this.row("SELECT 1 FROM work_designations WHERE id = ? AND session = ? AND state = 'live'", args.designation, sessionKey(caller.principal));
+    let leader = false;
+    if (args.withdraw === undefined && typeof args.task === "string" && typeof args.designation === "string") {
+      const project = this.deps.projectOf(caller.principal.workspace);
+      try {
+        const d = this.readDesignation(caller, project, args.designation, "offer");
+        leader = !!project && this.inView(project, args.task) && this.covers(args.task, d.id, caller.integration);
+      } catch (error) {
+        // Only the committing transaction returns a decision, including a refusal.
+        if (!(error instanceof ClaimError)) throw error;
+      }
+    }
     const reading = leader ? await this.readReservation(caller, args.task, null) : null;
     const toNow = leader ? await this.offers.eligibilityOf(args.to) : undefined;
     return this.assign(caller, args, { reading, toNow });
@@ -991,8 +996,10 @@ export class WorkClaims {
   ): AgentOutcome {
     return this.agentWrite(caller, "report", args, (at, project) => {
       const { claim, task, settings } = this.holding(caller, project, args.claim);
-      const renew = this.covers(task.id);
-      if (args.proposal != null && !renew) this.requireCoverage(task.id);
+      // Existing claim holders pass holding() independently of any role. A transient
+      // outage blocks proposals but does not suspend that independent claim.
+      const renewedAt = this.delegation(task.id)?.suspended === 0 ? at : claim.renewed_at;
+      if (args.proposal != null) this.requireCoverage(task.id);
       const limits = settings.limits;
       const note = args.note === undefined || args.note === null ? null : args.note;
       if (note !== null && agentText(note, limits.noteChars, false) === null)
@@ -1041,7 +1048,7 @@ export class WorkClaims {
              blocker = CASE WHEN ? IS NULL THEN blocker WHEN ? = 'blocked' THEN ? ELSE NULL END,
              blocked_on = CASE WHEN ? IS NULL THEN blocked_on WHEN ? = 'blocked' THEN ? ELSE NULL END WHERE id = ?`,
         )
-        .run(seq, renew ? at : claim.renewed_at, p, p, p, blockerText, p, p, waitsOn, claim.id);
+        .run(seq, renewedAt, p, p, p, blockerText, p, p, waitsOn, claim.id);
       const actor = this.actorOf(caller);
       this.event(
         actor,
@@ -1066,7 +1073,7 @@ export class WorkClaims {
         ok: true,
         claim: claim.id,
         note: seq,
-        lapsesAt: iso(at + limits.lapseAfterMs),
+        lapsesAt: iso(renewedAt + limits.lapseAfterMs),
         ...(proposalId && { proposal: proposalId, awaiting: "the owner's confirmation" }),
       };
     });
@@ -1284,7 +1291,7 @@ export class WorkClaims {
       // Under owner-after-review the confirmation also needs a completion report and, among the verdicts that count
       // now, a latest one that approves, from a reviewer who isn't revoked and is still separate enough. Read here, in
       // the confirming transaction. Under the owner policy reviews are shown and decide nothing.
-      this.requireCoverage(p.task);
+      if (!this.covers(p.task)) return attempt("scope-unavailable");
       const needs = this.reviews.confirmationNeeds(p, settings);
       if (needs) return attempt(needs);
       // The proposal and claim close first, so the owner's edit below finds nothing left to end.
@@ -1524,6 +1531,11 @@ export class WorkClaims {
   checkDesignation(caller: AgentCaller, project: string | null, designationId: unknown, action: string): DesignationGrant {
     // A programming error, not a refusal: outside the write's transaction this answer could be stale when it is used.
     if (!this.db.isTransaction) throw new Error("checkDesignation is called inside the designated write's transaction.");
+    return this.readDesignation(caller, project, designationId, action);
+  }
+
+  // The same checks protect preflight lookups. A preflight result never authorizes the write.
+  private readDesignation(caller: AgentCaller, project: string | null, designationId: unknown, action: string): DesignationGrant {
     const allowed = this.deps.access.check(caller.principal, caller.integration);
     if (!allowed.ok) throw new ClaimError("access-revoked", allowed.reason);
     if (project && this.settings(project).mode === "off") throw projectOff();
@@ -1903,9 +1915,9 @@ export class WorkClaims {
     if (!suspend && this.scopeWork(task).length) throw new ClaimError("busy", "Resolve active work before changing delegation.");
     for (const r of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE task=? AND state='pending'", task))
       this.closeCard(r, "stale", "task-changed", actor, at);
-    const { schema: _s, createdAt: _c, updatedAt: _u, revision, ...body } = t;
+    const revision = t.revision;
     this.db.prepare("UPDATE work_task_scopes SET version=version+1,scope=?,identity=?,suspended=? WHERE task=?").run(scope, identity, +suspend, task);
-    this.state.updateWithin(body, revision, at, true);
+    this.state.reviseScopeWithin(task, revision, at, actor.kind === "engine");
     this.db
       .prepare("INSERT INTO work_delegations(generation,version,task,revision,project,scope,reason,at) VALUES (?,?,?,?,?,?,?,?)")
       .run(d.generation, d.version + 1, task, revision + 1, t.project, scope, reason, at);
@@ -1975,6 +1987,7 @@ export class WorkClaims {
           this.db.exec("RELEASE scope_decision");
           return result;
         } catch (e) {
+          if (!this.db.isTransaction) throw e;
           this.db.exec("ROLLBACK TO scope_decision; RELEASE scope_decision");
           this.changed = changed;
           failed = true;

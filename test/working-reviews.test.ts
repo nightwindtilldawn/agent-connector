@@ -46,7 +46,7 @@ type ReviewRecord = {
   decision: string | null;
 };
 
-function setup(options: { held?: boolean; scope?: () => string | null; related?: boolean } = {}) {
+function setup(options: { strict?: () => boolean; held?: boolean; scope?: () => string | null; related?: boolean } = {}) {
   const db = openDb(":memory:");
   const ws = new WorkingState(db);
   const access = new AgentAccess(db);
@@ -62,7 +62,7 @@ function setup(options: { held?: boolean; scope?: () => string | null; related?:
   const workspace = (session: string) => `${inQ.has(session) ? "q" : "p"}/${session}`;
   const claims = new WorkClaims(db, ws, {
     scopeIdentity: options.scope,
-    scopeProject: (w) => (w?.startsWith("p/") ? P : null),
+    scopeProject: (w) => (options.strict?.() !== false && w?.startsWith("p/") ? P : null),
     access,
     projectOf: (w) => (w === null ? null : w.startsWith("q/") ? Q : w.startsWith("p/") ? P : null),
     sessionNow: async (p) => ({ workspace: workspace(p.sessionId) }),
@@ -1929,10 +1929,11 @@ test("only the owner's workspace reads earlier finding criteria, once per refere
   }
 });
 
-function scoped(held = false) {
+function scoped(held = false, strict?: () => boolean) {
   const proof: { value: string | null } = { value: "root+common-1" };
   const s = setup({
     held,
+    strict,
     scope: () => {
       if (proof.value === "throw") throw Error("offline");
       return proof.value;
@@ -2033,6 +2034,12 @@ test("identity outages restrict actions without erasure. Replacement suspends, l
     s.proof.value = null;
     assert.equal(s.verdict(s.caller("rev"), review).ok, false);
     assert.equal(s.claims.board().roleScopes?.grants[0].verified, false);
+    assert.equal(s.claims.decideProposal(proposal, true).reason, "scope-unavailable");
+    assert.equal(s.count("SELECT count(*) n FROM work_events WHERE proposal=? AND action='confirm' AND reason='scope-unavailable'", proposal), 1);
+    s.tick(100);
+    const during = ok(s.claims.report(s.caller("holder"), { claim, note: "Waiting for verification" }));
+    assert.equal(during.lapsesAt, new Date(s.now() + DEFAULT_CLAIM_LIMITS.lapseAfterMs).toISOString());
+    assert.equal(s.count("SELECT renewed_at n FROM work_claims WHERE id=?", claim), s.now());
     s.proof.value = "root+common-1";
     assert.equal(s.claims.board().roleScopes?.grants[0].verified, true);
     s.proof.value = "root+common-2";
@@ -2044,14 +2051,17 @@ test("identity outages restrict actions without erasure. Replacement suspends, l
     const renewed = () => s.count("SELECT renewed_at n FROM work_claims WHERE id=?", claim);
     const last = renewed();
     s.tick(10);
-    assert.equal(s.claims.report(s.caller("holder"), { claim, note: "Handing back" }).ok, true);
+    const handback = ok(s.claims.report(s.caller("holder"), { claim, note: "Handing back" }));
+    assert.equal(handback.lapsesAt, new Date(last + DEFAULT_CLAIM_LIMITS.lapseAfterMs).toISOString());
     assert.equal(renewed(), last);
     assert.equal(s.claims.report(s.caller("holder"), { claim, proposal: { revision: s.ws.task("a")!.revision, evidence: EVIDENCE } }).ok, false);
     s.claims.revokeClaim(claim);
     await s.delegate("one");
     assert.equal(s.claims.view(s.caller("rev")).designations.length, 0);
     assert.notEqual(await s.grant("reviewer", "rev"), grant);
-    assert.equal(s.count("SELECT count(*) n FROM work_delegations"), 3);
+    assert.equal(s.count("SELECT count(*) n FROM work_delegations WHERE task='a'"), 4);
+    assert.throws(() => s.db.exec("UPDATE work_delegations SET scope=''"), /append-only/);
+    assert.throws(() => s.db.exec("DELETE FROM work_delegations"), /append-only/);
   } finally {
     s.db.close();
   }
@@ -2121,6 +2131,21 @@ test("scoped requests and offers are closed on suspension, no stale release or a
     assert.equal(s.count("SELECT count(*) n FROM work_offers WHERE state='pending'"), 0);
     assert.equal((await s.claims.assignTask(leader, args)).ok, false);
     assert.equal(s.claims.board().roleScopes!.ended[0].cause, "suspended");
+  } finally {
+    s.db.close();
+  }
+});
+
+test("a scoped leader needs strict placement again when the owner releases an offer", async () => {
+  let strict = true;
+  const s = scoped(true, () => strict);
+  try {
+    await s.delegate("one");
+    const d = await s.grant("leader", "one");
+    const held = ok(await s.claims.assignTask(s.caller("one"), { designation: d, task: "a", revision: 2, to: "claude:target" }));
+    assert.equal(held.state, "held");
+    strict = false;
+    assert.equal((await s.claims.decideOffer(held.offer, true)).reason, "maker-ineligible");
   } finally {
     s.db.close();
   }

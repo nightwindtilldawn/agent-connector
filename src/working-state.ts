@@ -230,7 +230,7 @@ export class WorkingState {
   }
 
   /** `update`, inside a write transaction the caller holds: the owner's edit, with its effects on claims. */
-  updateWithin(input: TaskInput, expectedRevision: number, at: number, forceRevision = false): TaskRecord {
+  updateWithin(input: TaskInput, expectedRevision: number, at: number): TaskRecord {
     {
       const current = this.task(input.id);
       if (!current) throw new TaskError(`Task ${input.id} doesn't exist.`);
@@ -242,17 +242,37 @@ export class WorkingState {
       const { schema: _s, revision: _r, createdAt: _c, updatedAt: _u, ...stored } = current;
       if (current.project !== input.project && this.db.prepare("SELECT 1 FROM work_task_scopes WHERE task=? AND scope<>''").get(input.id))
         throw new TaskError("Return this task to Project scope before transferring it.");
-      if (!forceRevision && bodyOf(input) === bodyOf(stored)) return current;
-      const revision = current.revision + 1;
-      this.db
-        .prepare("UPDATE work_tasks SET schema = ?, body = ?, revision = ?, updated_at = ? WHERE id = ?")
-        .run(TASK_SCHEMA, bodyOf(input), revision, at, input.id);
-      this.keepHistory(input, revision, at);
-      this.audit.record({ kind: "user" }, "task-update", input.id, `revision ${revision}`, null, at);
-      const after = this.task(input.id) as TaskRecord;
-      for (const observe of this.observers) observe(current, after, at);
-      return after;
+      if (bodyOf(input) === bodyOf(stored)) return current;
+      return this.recordRevision(current, input, at, false);
     }
+  }
+
+  /** Revise the unchanged stored body. Suspension must not depend on revalidating
+   * the graph or reinterpreting evidence at unregister or identity replacement. */
+  reviseScopeWithin(id: string, expectedRevision: number, at: number, automatic: boolean) {
+    const current = this.task(id);
+    if (!this.db.isTransaction || current?.revision !== expectedRevision) throw new TaskError("Scope revision changed.");
+    const { schema: _s, revision: _r, createdAt: _c, updatedAt: _u, ...stored } = current;
+    return this.recordRevision(current, stored, at, automatic);
+  }
+
+  private recordRevision(current: TaskRecord, input: TaskInput, at: number, automatic: boolean) {
+    const revision = current.revision + 1;
+    this.db
+      .prepare("UPDATE work_tasks SET schema = ?, body = ?, revision = ?, updated_at = ? WHERE id = ?")
+      .run(TASK_SCHEMA, bodyOf(input), revision, at, input.id);
+    this.keepHistory(input, revision, at);
+    this.audit.record(
+      automatic ? { kind: "system", component: "scope-identity" } : { kind: "user" },
+      "task-update",
+      input.id,
+      `revision ${revision}`,
+      null,
+      at,
+    );
+    const after = this.task(input.id) as TaskRecord;
+    for (const observe of this.observers) observe(current, after, at);
+    return after;
   }
 
   /** The read-only planning board: every task, placed in a column, with what it waits on and what waits on it. */
@@ -309,7 +329,7 @@ export class WorkingState {
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
   }

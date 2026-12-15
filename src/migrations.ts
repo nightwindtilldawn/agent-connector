@@ -1873,8 +1873,19 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER work_scope_delete AFTER DELETE ON work_tasks BEGIN DELETE FROM work_task_scopes WHERE task=OLD.id; END;
         CREATE TABLE work_delegations(
           generation TEXT NOT NULL, version INTEGER NOT NULL, task TEXT NOT NULL, revision INTEGER NOT NULL,
-          project TEXT NOT NULL, scope TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL,
+          project TEXT, scope TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL,
           PRIMARY KEY(generation,version));
+        INSERT INTO work_delegations
+          SELECT s.generation,0,t.id,t.revision,json_extract(t.body,'$.project'),'','baseline',t.updated_at
+          FROM work_tasks t JOIN work_task_scopes s ON s.task=t.id;
+        CREATE TRIGGER work_scope_origin AFTER INSERT ON work_task_scopes BEGIN
+          INSERT INTO work_delegations
+            SELECT NEW.generation,0,id,revision,json_extract(body,'$.project'),'','initial',created_at FROM work_tasks WHERE id=NEW.task;
+        END;
+        CREATE TRIGGER work_scope_immutable BEFORE UPDATE ON work_delegations
+          BEGIN SELECT RAISE(ABORT,'Delegation history is append-only.'); END;
+        CREATE TRIGGER work_scope_retain BEFORE DELETE ON work_delegations
+          BEGIN SELECT RAISE(ABORT,'Delegation history is append-only.'); END;
         CREATE TRIGGER work_scope_no_transfer BEFORE UPDATE OF body ON work_tasks
           WHEN json_extract(OLD.body,'$.project') IS NOT json_extract(NEW.body,'$.project')
             AND EXISTS(SELECT 1 FROM work_task_scopes WHERE task=OLD.id AND scope<>'')
