@@ -513,3 +513,19 @@ test("a session holding claims is a working session whatever it reviewed: listed
   assert.deepEqual(keys(placed.members(one)), ["other:split", "other:h"]);
   assert.deepEqual(keys(placed.general("/app")), []);
 });
+test("only listed top sessions can be placed, even when a missing parent leaves a visible root", () => {
+  const view = workspace(
+    board(),
+    [
+      session("other:root"),
+      session("other:orphan", { parentKey: null }),
+      session("other:child", { parentKey: "other:root" }),
+      session("other:missing", { parentKey: "other:absent" }),
+    ],
+    [],
+    layout,
+  );
+  assert.ok(view.canPlaceSession("other:root"));
+  for (const k of ["other:orphan", "other:child", "other:missing", "other:absent"]) assert.equal(view.canPlaceSession(k), false);
+  assert.ok(view.tree.roots.some((t) => t.key === "other:orphan"));
+});

@@ -129,6 +129,35 @@ app
     // The second session has the owner's own choice, which no binding may move.
     await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "unassigned" } });
 
+    // The engine lists an unknown-parent subagent at the root. It must remain readable but immovable.
+    {
+    const subagentPreload=join(profile,"synthetic-parent.js");
+    writeFileSync(subagentPreload,`const real=window.fetch;
+    window.fetch=async (...args)=>{
+      const answer=await real(...args);
+      if (String(args[0])!=="/api/sessions") return answer;
+      const sessions=await answer.json();
+      const one=sessions.find(x=>x.key==="${parent}");
+      sessions.push({...one,key:"codex:orphan",sessionId:"orphan",parentKey:null,title:"Unknown parent fixture"});
+      return new Response(JSON.stringify(sessions),{headers:{"content-type":"application/json"}});
+    };`);
+    const {c,wait,click,open,net}=await browser("placement-edge",{preload:subagentPreload});
+    await open(".generalGroup summary","General sessions");
+    await wait(()=>document.querySelector('.generalGroup [data-id="codex:orphan"]')!==null,"subagent with unknown parent stays visible");
+    await click('.generalGroup .moveSessions');
+    await wait(()=>!!document.querySelector('dialog[open] [data-session]'),"move options");
+    const canMove=await c(()=>!!document.querySelector('dialog[open] [data-session="codex:orphan"]'));
+    const canMoveParent=await c((key)=>!!document.querySelector('dialog[open] [data-session="'+key+'"]'),parent);
+    await click('dialog[open] [aria-label="Close"]');
+    await click('.generalGroup [data-id="codex:orphan"]');
+    await wait(()=>!!document.querySelector(".inspection [role=tab]"),"unknown-parent session opens");
+    await click(".inspection [role=tab]","Details");
+    const one=await c(()=>!!document.querySelector('.inspection [aria-label="Display under"]'));
+    const hasJoin=await c(()=>document.querySelector('.inspection').innerText.includes("Create & Join Workstream"));
+    check(canMoveParent && net.posts===0,"real top session stays eligible, no writes");
+    check(!canMove&&!one&&!hasJoin,"all unknown parent entry points suppressed");
+
+    }
     nativeTheme.themeSource = "light";
     const a = await browser("owner");
     const { c, wait, click, choose, open, capture, net } = a;

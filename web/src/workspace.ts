@@ -181,6 +181,8 @@ export function workspace(
   const candidates = new Set(workingRows(input, waiting).map((x) => x.key));
   const people = new Map(sessions.map((s) => [s.key, s]));
   const personFor = (id: string) => people.get(id);
+  // A visible root can still be a subordinate with an unknown or absent parent.
+  const canPlaceSession = (key: string) => people.has(key) && personFor(key)?.parentKey === undefined;
   const titleOf = (id: string) => personFor(id)?.title ?? id;
   const label = (id: string) => (people.has(id) ? titleOf(id) + " · " + id : id);
   function blockedHolder(id: string) {
@@ -302,6 +304,7 @@ export function workspace(
     sessions,
     tree,
     personFor,
+    canPlaceSession,
     titleOf,
     label,
     running,
