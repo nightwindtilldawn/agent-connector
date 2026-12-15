@@ -254,10 +254,17 @@
   font-weight: 600;
   color: var(--color-warning-fg);
 }
-.wb .attentionList > summary::after,
-.wb .collections > details > summary:has(> .count)::after,
-.wb .nested > details:not(.history) > summary::after {
-  margin-left: 2px;
+.navChevron,
+.wb .navScroll summary:has(> .navChevron)::after {
+  display: none;
+}
+.navScroll .navChevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--quiet);
+}
+.navScroll details[open] > summary > .navChevron {
+  transform: rotate(90deg);
 }
 .count,
 .number {
@@ -914,15 +921,10 @@
 }
 /* A project's sessions outside every workstream: a row like a workstream's, folded until asked for. */
 .wb .generalGroup > summary {
-  padding-inline: 3px 8px;
+  padding-inline: 4px 8px;
+  gap: 7px;
   font-weight: 500;
   color: inherit;
-}
-.wb .generalGroup > summary::after {
-  display: none;
-}
-.generalGroup[open] > summary > svg:first-child {
-  transform: rotate(90deg);
 }
 .wb .navScroll .person {
   padding-block: 6px;
@@ -940,9 +942,6 @@
   padding-inline: 4px 9px;
   gap: 8px;
 }
-.reviewGroup[open] > summary > svg:first-child {
-  transform: rotate(90deg);
-}
 .reviewGroup .reviewScope {
   margin: 9px 0 0 6px;
   font-weight: 600;
@@ -952,9 +951,6 @@
   font-size: 12px;
   margin-left: auto;
   white-space: nowrap;
-}
-.wb .nested .reviewGroup > summary::after {
-  display: none;
 }
 .reviewGroup[open] > summary {
   background: var(--color-bg-hover);
