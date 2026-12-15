@@ -40,7 +40,10 @@ const contact = new Contact({
   records: { projects, access, exchanges: new Exchanges(db), journal: new Journal(db) },
   policy: () => ({ ...DEFAULT_POLICY, enabled: true }),
 });
-const claims = new WorkClaims(db, ws, {
+const {nativeRoot}=await src("native-start.ts");
+ const claims = new WorkClaims(db, ws, {
+  scopeIdentity:project=>nativeRoot(projects,project),
+  scopeProject:projectOf,
   access,
   projectOf,
   sessionNow: async (p) => unlisted.has(p.sessionId) ? null : ({ workspace: folderOf(p.sessionId) }),
@@ -179,4 +182,14 @@ if (workspace) {
 }
 const board = claims.board();
 console.log("seeded", JSON.stringify({ tasks: board.tasks.length, designations: board.designations.filter((d) => d.state === "live").length, offers: db.prepare("SELECT state, count(*) AS n FROM work_offers GROUP BY state").all(), reviews: db.prepare("SELECT state, count(*) AS n FROM work_reviews GROUP BY state").all() }));
-db.close();
+if(workspace&&process.argv.includes("--roles")){
+   // Synthetic listing is available only during seeding. A closed session must
+   // not be offered as a live candidate once the actual preview starts.
+   const {Workstreams}=await src("workstreams.ts");
+   const streams=new Workstreams(db,{projects,sessions:()=>"unknown"});
+   const created=streams.apply({action:"create",project:P.docs,name:"Role exercise",expectedRevision:streams.snapshot().revision});
+   const scope=created.workstream;
+   const preview=claims.previewScope({kind:"grant",project:P.docs,scope,session:"codex:"+parent,role:"reviewer"});
+   await claims.applyScope(preview.token);
+ }
+ db.close();

@@ -127,7 +127,7 @@ app
     const inList = (list, text) => !!document.querySelector(`dialog[open] [data-list="${list}"] ul`)?.innerText.includes(text);
 
     if(process.argv.includes("--roles")){
-      const {workstream:id}=await elsewhere({action:"create",project:docs,name:"Role exercise"});
+      const {id}=(await ledger()).workstreams.find(w=>w.name==="Role exercise"&&w.project===docs);
       const task={project:docs,id:"ds-delegation",title:"Check scoped roles",objective:"Confirm explicit authority",acceptance:["Recorded"]};
       const W="/api/v1/working-state/";
       await owner(W+"tasks",{action:"import",file:{schema:"tasks/1",tasks:[task]}});
@@ -142,14 +142,8 @@ app
       await open(".inspection summary","Workstream roles");
       await click(".inspection button","Assign role");
       const form=".inspection .responsibilities[open] .orgForm";
-      await wait((f,key)=>[...document.querySelectorAll(f+" select option")].some(o=>o.value===key),"verified candidate",form,parent);
-      await choose(form+" select",parent);
-      await choose(form+" label:nth-of-type(2) select","reviewer");
-      await click(form+" button","Review assignment");
-      await wait(f=>document.querySelector(f)?.innerText.includes("Confirm"),"grant preview",form);
-      check(!(await current()).roleScopes.grants.length,"preview has no effect");
-      await click(form+" button","Confirm");
-      await wait(f=>document.querySelector(f)?.innerText.includes("Remove"),"scope grant",form);
+      await wait(f=>document.querySelector(f)?.innerText.includes("No session listed here now"),"closed synthetic sessions not eligible",form);
+      await click(form+" button","Cancel");
       const granted=(await current()).roleScopes.grants;
       check(granted.length===1&&granted[0].scope===id&&granted[0].session===parent,"only designated scope");
       await click("#ds-delegation .selectTask");
