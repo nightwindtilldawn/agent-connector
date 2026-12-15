@@ -116,6 +116,13 @@ test("ACP load confirms native identity, workspace, replay and model before expo
       update(saved.nativeId, "ans", "a");
       update(saved.nativeId, "wer", "a");
       update(saved.nativeId, "next", "b");
+      update(saved.nativeId, "", "c");
+      update(saved.nativeId, "after empty", "c");
+      send({
+        method: "session/update",
+        params: { sessionId: saved.nativeId, update: { messageId: "d", sessionUpdate: "agent_message_chunk", content: { type: "image" } } },
+      });
+      update(saved.nativeId, "after image", "d");
       update(saved.nativeId, "unknown");
       update(saved.nativeId, "separate");
       send({
@@ -155,7 +162,7 @@ test("ACP load confirms native identity, workspace, replay and model before expo
       assert.notEqual(s.sessionId, saved.family);
       assert.deepEqual(
         integration.workbench!.conversation!(s.sessionId, 100)?.map((i) => i.text),
-        ["answer", "next", "unknown", "separate"],
+        ["answer", "next", "after empty", "after image", "unknown", "separate"],
       );
       assert.deepEqual(await integration.replies!.send(s.sessionId, "blocked"), { error: HOSTED_BLOCK });
       assert.equal((await integration.sessions!.eligibility(saved.family)).ok, false);

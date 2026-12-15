@@ -31,10 +31,12 @@ export async function localHost({ workspace, executable, dataDir, db, access, re
     readResult = false;
   const stalled = Promise.withResolvers();
   const server = createServer(async (req, res) => {
-    if (req.url === "/v1/chat/completions") n++;
+    // Count even refused and unknown requests, before consuming the body.
+    const listing = req.method === "GET" && req.url === "/v1/models";
+    if (!listing) n++;
     let b = "";
     for await (const c of req) b += c;
-    if (req.url.endsWith("/models"))
+    if (listing)
       return res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify({ object: "list", data: [{ id: model, object: "model", owned_by: "test" }] }));
@@ -161,9 +163,9 @@ export async function localHost({ workspace, executable, dataDir, db, access, re
         },
         relay: { child, dataDir },
       });
-      if (recover) assert.equal(n, 0, "Unexpected completion request during ACP load");
+      if (recover) assert.equal(n, 0, "Unexpected non-list request during ACP load");
     })(),
-    inferenceRequests: () => n,
+    nonListRequests: () => n,
     scenario(name, mcp) {
       requested = mcp;
       phase = name;
@@ -179,7 +181,7 @@ export async function localHost({ workspace, executable, dataDir, db, access, re
       server.close();
       await stopManagedGrokChild(child);
       release?.();
-      console.log("Scripted agent calls", calls, "Total local requests including auxiliary calls", n);
+      console.log("Scripted agent calls", calls, "Loopback requests excluding GET /v1/models", n);
     },
   };
 }

@@ -288,16 +288,15 @@ export async function managedGrokSession(options: {
       const role = update?.sessionUpdate === "user_message_chunk" ? "user" : update?.sessionUpdate === "agent_message_chunk" ? "assistant" : undefined;
       const content = object(update?.content);
       const id = update?.messageId ?? object(update?._meta)?.messageId ?? object(params._meta)?.messageId;
-      const previous = historyMessage;
-      historyMessage = role && typeof id === "string" && id ? id : undefined;
       if (role && content?.type === "text" && typeof content.text === "string" && content.text) {
         const last = transcript.at(-1);
-        if (historyMessage && previous === historyMessage && last?.role === role) last.text = (last.text + content.text).slice(0, 32000);
+        if (historyMessage && id === historyMessage && last?.role === role) last.text = (last.text + content.text).slice(0, 32000);
         else {
           transcript.push({ id: "history:" + randomUUID(), role, text: content.text.slice(0, 32000) });
           if (transcript.length > 100) transcript.shift();
         }
-      }
+        historyMessage = typeof id === "string" && id ? id : undefined;
+      } else historyMessage = undefined;
       return;
     }
     if (!active || !pipe.waiting || !params || params.sessionId !== remoteId) return;
@@ -600,8 +599,10 @@ export async function managedGrokSession(options: {
           return { state: "refused", reason: reason ?? CLOSED };
         }
       }
-      append({ id: active.promptId, role: "user", at: Date.now(), text: message.text.slice(0, 32000) });
       if (!live()) return { state: "refused", reason: CLOSED };
+      // Record the prompt in order, but defer change listeners until the write.
+      transcript.push({ id: active.promptId, role: "user", at: Date.now(), text: message.text.slice(0, 32000) });
+      if (transcript.length > 100) transcript.shift();
       const turn = pipe.call(
         "session/prompt",
         {
@@ -635,6 +636,7 @@ export async function managedGrokSession(options: {
           active = undefined;
           changed();
         });
+      changed();
       return { state: "queued", receipt: message.id };
     },
     observe(id, { id: messageId, receipt }) {

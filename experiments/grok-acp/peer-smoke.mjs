@@ -310,8 +310,8 @@ try {
       assert.ok(history.some((i) => i.role === "user" && i.text.includes("PEER_OK")));
       assert.ok(history.some((i) => i.role === "assistant" && i.text.includes("OK")));
       assert.equal(agent.workbench.list(1)[0].tokens.calls, 0);
-      assert.equal(host.inferenceRequests(), 0, "Unexpected completion request before the first post-recovery prompt");
-      console.log("Restored native history across engine restart with a fresh identity and zero completion requests");
+      assert.equal(host.nonListRequests(), 0, "Unexpected non-list request before the first post-recovery prompt");
+      console.log("Restored native history across engine restart with a fresh identity and zero loopback requests beyond model discovery");
     }
     if (loopback) {
       const summary = agent.workbench.list(1)[0];

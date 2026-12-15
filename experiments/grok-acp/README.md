@@ -16,7 +16,7 @@ The local model is a disposable test server. Workbench has no general local infe
 
 ### Local recovery after an engine restart
 
-Only the isolated loopback experiment uses native recovery. The adapter verifies the workspace, model, native ID and full replay status before publishing a new address. The loopback server counts completion requests from startup through load and again before the first new prompt. Both counts must be zero. This result applies only to the pinned local configuration. There is no evidence that a hosted load would avoid auxiliary inference.
+Only the isolated loopback experiment uses native recovery. The adapter verifies the workspace, model, native ID and full replay status before publishing a new address. The loopback server counts every request except `GET /v1/models` before routing, including refused and unknown requests. It checks the count after load and again before the first new prompt. Both counts must be zero. This result applies only to the pinned local configuration. There is no evidence that a hosted load would avoid auxiliary inference.
 
 The transcript shows up to 100 recent user and assistant entries as approximate history. Adjacent text chunks combine only when their role and explicit message ID match. Missing boundaries and timestamps cannot be reconstructed. Replay does not count as new usage, confirm delivery, restore tool permissions or resume interrupted work.
 
