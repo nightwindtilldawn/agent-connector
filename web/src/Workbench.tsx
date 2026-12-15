@@ -814,18 +814,37 @@ export function Workspace({
   }
   // Keep identity inside this Workbench. Only an opaque drag token leaves the window.
   const dragging = useRef<(SessionDrag & { token: string }) | null>(null);
-  const motion = useDragMotion(currentRevision);
+  const motion = useDragMotion(state.snapshot);
+  const sourceRow = useRef<HTMLElement | null>(null);
   const ordering = useRef<{ id: string; token: string; revision: number; completed: boolean } | null>(null);
   const [marker, mark] = useState<{ id: string; after: boolean } | null>(null);
   const collapsed = (id: string) => folded.includes(id) && !motion.revealed.includes(id);
   const [hovered, hover] = useState<string | null>(null);
   function stopDrag() {
+    if (!sourceRow.current) return;
+    sourceRow.current = null;
     dragging.current = null;
     ordering.current = null;
     motion.finish();
     mark(null);
     hover(null);
   }
+  // A refresh can remove the source before dragend. The window drop listener
+  // runs after a row has validated its payload, including drops outside the rail.
+  useLayoutEffect(() => {
+    if (sourceRow.current && (!sourceRow.current.isConnected || locked || (dragging.current ?? ordering.current)?.revision !== currentRevision)) stopDrag();
+    const cancel = (e: KeyboardEvent) => {
+      if (e.key === "Escape") stopDrag();
+    };
+    window.addEventListener("dragend", stopDrag);
+    window.addEventListener("drop", stopDrag);
+    window.addEventListener("keydown", cancel);
+    return () => {
+      window.removeEventListener("dragend", stopDrag);
+      window.removeEventListener("drop", stopDrag);
+      window.removeEventListener("keydown", cancel);
+    };
+  });
   function dragCurrent(d: SessionDrag) {
     return shared && arranged.saves === "engine" && d.revision === currentRevision && !archiveOwner.has(d.key) && joinPlacement(d.key) === d.placement;
   }
@@ -843,7 +862,7 @@ export function Workspace({
     hover(null);
   }
   function orderTarget(id: string, project: string) {
-    const enabled = !locked && arranged.saves === "engine";
+    const enabled = shared && !locked && arranged.saves === "engine" && id !== defaultStream(project);
     function insertion(e: React.DragEvent) {
       const from = ordering.current;
       if (
@@ -856,7 +875,7 @@ export function Workspace({
         from.completed !== complete(from.id)
       )
         return;
-      const box = e.currentTarget.getBoundingClientRect();
+      const box = e.currentTarget.firstElementChild!.getBoundingClientRect();
       const after = e.clientY >= box.top + box.height / 2;
       const order = snapshot.workstreams.filter((w) => w.project === project && w.state === "active").map((w) => w.id);
       const next = insertBeside(order, from.id, id, after);
@@ -882,10 +901,11 @@ export function Workspace({
         const hit = insertion(e);
         stopDrag();
         if (!hit || e.dataTransfer.getData(streamType) !== hit.from.token) return;
-        if (rail.current) motion.measure(rail.current);
+        if (rail.current) motion.measure(rail.current, project, hit.next);
         void regroup(async () => {
           try {
-            await org.change({ action: "reorder", project: project || null, order: hit.next }, hit.from.revision);
+            const reply = await org.change({ action: "reorder", project: project || null, order: hit.next }, hit.from.revision);
+            if (!reply.changed) motion.cancelMove();
           } catch (error) {
             motion.cancelMove();
             throw error;
@@ -956,6 +976,7 @@ export function Workspace({
           const placement = movable && joinPlacement(id);
           if (!placement || currentRevision === undefined) return e.preventDefault();
           const token = crypto.randomUUID();
+          sourceRow.current = e.currentTarget;
           dragging.current = { key: id, placement, revision: currentRevision, token };
           e.dataTransfer.effectAllowed = "move";
           e.dataTransfer.setData(dragType, token);
@@ -1134,10 +1155,11 @@ export function Workspace({
             type="button"
             className="wb-btn streamLink"
             onClick={() => visit(id)}
-            draggable={!locked && !!snapshot && arranged.saves === "engine" && !st.archived && id !== defaultStream(st.project)}
+            draggable={shared && !locked && !!snapshot && arranged.saves === "engine" && !st.archived && id !== defaultStream(st.project)}
             onDragStart={(e) => {
               if (!e.currentTarget.draggable || currentRevision === undefined) return e.preventDefault();
               const token = crypto.randomUUID();
+              sourceRow.current = e.currentTarget;
               ordering.current = { id, revision: currentRevision, token, completed: complete(id) };
               e.dataTransfer.effectAllowed = "move";
               e.dataTransfer.setData(streamType, token);
@@ -1412,7 +1434,7 @@ export function Workspace({
                   </>,
                   unassigned.length ? unassigned.map((x) => memberRow(x.key)) : <small>No unassigned sessions to show</small>,
                   "",
-                  "",
+                  placeValue({ kind: "unassigned" }),
                 )}
                 {disclosure(
                   "completed",

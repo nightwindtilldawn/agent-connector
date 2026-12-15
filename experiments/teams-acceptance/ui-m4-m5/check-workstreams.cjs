@@ -165,12 +165,16 @@ app
       await c(begin,last);
       await c(id=>window.dragTo(id),first);
       await wait(()=>!!document.querySelector('[data-insert="before"]'),"insertion marker before drop");
-      await c(end);
-      await wait(()=>!document.querySelector("[data-insert]"),"cancel clears insertion marker");
+      await c(()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})));
+      await wait(()=>!document.querySelector("[data-insert]"),"Escape clears insertion marker");
+      check(!await c(drop,first,0.25),"payload ignored after Escape");
       check(net.posts===0,"reorder cancellation has no effect");
       await c(begin,last);
+      await c(id=>window.dragTo(id),first);
+      await wait(()=>!!document.querySelector("[data-insert]"),"marker set before revision change");
       await elsewhere({action:"rename",workstream:first,name:"Order A changed"});
       await wait(()=>[...document.querySelectorAll(".streamLink")].some(el=>el.innerText==="Order A changed"),"concurrent update visible");
+      await wait(()=>!document.querySelector("[data-insert]"),"refresh clears stale marker");
       check(!await c(drop,first,0.25) && net.posts===0,"stale order rejected");
       await c(()=>{
         const animate=Element.prototype.animate;
@@ -256,6 +260,16 @@ app
     check(await c(()=>document.querySelector(".generalGroup .sessionBranch .sessionBranch .person")?.draggable===false),"native children cannot drag");
     check(!await c(drag,parent,"external") && await c(closed),"foreign drag ignored");
     check(await c(drag,parent,"cancel") && await c(closed),"cancelled drag opens nothing");
+    await c(key=>{
+      const src=document.querySelector('.generalGroup .person[data-id="'+key+'"]');
+      const dst=[...document.querySelectorAll(".collections summary")].find(el=>el.innerText.includes("Unassigned"));
+      const dataTransfer=new DataTransfer();
+      for(const [target,type] of [[src,"dragstart"],[dst,"dragover"],[dst,"drop"],[src,"dragend"]])
+        target.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
+    },parent);
+    await wait(()=>document.querySelector('dialog[open] select[aria-label="Display under"]')?.selectedOptions[0]?.text==="Unassigned","Unassigned is explicitly selected");
+    await click('dialog[open] [aria-label="Close"]');
+    check(net.posts===0,"Unassigned preview closes without a write");
     check(await c(drag,parent,"move"),"valid destination accepts a drag");
     await wait(id=>document.querySelector('dialog[open] select[aria-label="Display under"]')?.value===id,"drop previews exact destination",destination);
     check(net.posts===0,"drop does not write");

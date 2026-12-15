@@ -1582,8 +1582,8 @@ main.workspaceRoot{overflow:auto}
 }
 
 .navScroll .streamLink[draggable="true"] { cursor: grab; }
-.navScroll [data-insert] { position: relative; }
-.navScroll [data-insert]::before {
+.navScroll [data-insert] > .line { position: relative; }
+.navScroll [data-insert] > .line::before {
   content: "";
   position: absolute;
   inset-inline: 0;
@@ -1591,5 +1591,5 @@ main.workspaceRoot{overflow:auto}
   background: var(--color-focus-ring);
   pointer-events: none;
 }
-.navScroll [data-insert="before"]::before { top: -2px; }
-.navScroll [data-insert="after"]::before { bottom: -2px; }
+.navScroll [data-insert="before"] > .line::before { top: -2px; }
+.navScroll [data-insert="after"] > .line::before { bottom: -2px; }
