@@ -47,7 +47,7 @@ export function useGuidelinesList(changes: EventTarget): GuidelinesListState {
 
 export function ProjectGuidelines({ project, read }: { project: string; read: GuidelinesListState }) {
   const panel = guidelinesPanel(read, [project]);
-  if (!panel.unavailable && !panel.error && !read.list) return null;
+  if (!panel.unavailable && !panel.error && !read.list) return <p>Loading guidelines…</p>;
   return (
     <div className="board-guidelines-list">
       {panel.unavailable && <p className="board-meta muted">{panel.unavailable}</p>}
@@ -109,16 +109,15 @@ function BoardGuidelines({ project, summary }: { project: string; summary: Guide
     }
   }
 
-  const version = current?.version ?? listed;
+  // While reading or editing, label the text actually shown, including during a cross-window refresh.
+  const version = open && view ? (current?.version ?? 0) : Math.max(current?.version ?? 0, listed);
   // The list is the fresher of the two for when a version was served.
   const served = summary && summary.version === current?.version ? summary : current;
   return (
     <details className="board-guidelines" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        Guidelines for agents in <code>{project}</code>{" "}
-        <span className="muted">
-          · {version ? `version ${version}` : "none saved"} · advice, not enforced{editor.changed ? " · unsaved changes" : ""}
-        </span>
+        Guidelines{version ? " · v" + version : " · none saved"}
+        {editor.changed && <span className="muted">unsaved changes</span>}
       </summary>
       <p className="board-meta">
         Your advice to the agents working in this project, in your own words. They read it with <code>get_guidelines</code>. Agent Connector does not enforce

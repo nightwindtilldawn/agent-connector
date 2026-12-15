@@ -117,7 +117,7 @@ test("a project's settings, guidelines and roles are the board's own controls, a
   const role = { id: "reviewer", label: "Reviewer", summary: "Reviews.", actions: ["review"], exclusive: false };
   const listed = { list: { schema: "guidelines/1", projects: [] }, problem: null };
   const render = (board: object, guidelines: object = listed, id = project) => {
-    const props = { id, board: { tasks: [], ...board }, input: [], changes: new EventTarget(), guidelines, act() {} };
+    const props = { id, name: "Storefront", board: { tasks: [], ...board }, input: [], changes: new EventTarget(), guidelines, act() {} };
     return renderToStaticMarkup(createElement(ProjectSettings, props)).replaceAll("<!-- -->", "");
   };
   const picker = (html: string, label: string) => html.match(new RegExp(`<label class="board-project">${label}<select[^>]*>`))?.[0];
@@ -125,7 +125,18 @@ test("a project's settings, guidelines and roles are the board's own controls, a
 
   const now = render({ projects: [current], designations: [], roles: [role] });
   for (const label of ["Agent claims", ...LABELS]) assert.doesNotMatch(picker(now, label) ?? "disabled", /disabled/, label);
-  for (const text of ["takes effect at once", "Returning offers to you alone", "Give role", "Guidelines for agents in"]) assert.ok(now.includes(text), text);
+  for (const text of ["takes effect at once", "Returning offers to you alone", "Give role", "Guidelines · none saved"]) assert.ok(now.includes(text), text);
+  assert.match(
+    now,
+    /Storefront<\/h2>.*Full project directory.*Collaboration.*Allow.*Owner \+ designated.*Another session.*Corroborated.*Edit policies.*Project roles.*Guidelines/,
+  );
+  assert.ok(now.includes(project));
+  const strict = render({
+    projects: [{ ...current, acceptance: "owner-after-review", reviewSeparation: "integration", reviewTrust: "routing" }],
+    designations: [],
+    roles: [],
+  });
+  assert.match(strict, /Owner \+ review.*Another integration.*Routing or higher.*approving review that counts/);
   assert.doesNotMatch(now, /Manage on planning board/i);
   assert.doesNotMatch(now, /data-mode-change/, "nothing is about to change");
 
@@ -140,6 +151,7 @@ test("a project's settings, guidelines and roles are the board's own controls, a
   const older = render({ projects: [{ project, mode: "ask" }] }, { list: null, problem: "unavailable" });
   assert.match(picker(older, "Agent claims")!, /<select/);
   for (const label of LABELS) assert.equal(picker(older, label), undefined, label);
+  assert.match(older, /Task offers.*Unavailable.*Review settings.*Unavailable/);
   assert.match(older, /Restart Agent Connector to give roles/);
   assert.match(older, /Restart Agent Connector to write guidelines/);
   // A list that can't be read is an error, not an older engine.

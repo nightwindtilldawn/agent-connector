@@ -2042,21 +2042,36 @@ export function Workspace({
     if (loc.project !== undefined)
       return (
         <>
-          {initiativeProject && state.snapshot && (
-            <InitiativeSettingsPanel
-              project={initiativeProject}
-              expected={state.snapshot.revision}
-              streams={state.snapshot.workstreams}
-              key={JSON.stringify([loc.project, state.snapshot.revision])}
-              refresh={() => changes.dispatchEvent(new Event("change"))}
-            />
+          <ProjectSettings
+            key={loc.project}
+            id={loc.project}
+            name={project.name}
+            board={board}
+            input={input}
+            changes={changes}
+            guidelines={guidelines}
+            act={act}
+          />
+          {((initiativeProject && state.snapshot) || (loc.project && shared && arranged.saves === "engine")) && (
+            <section className="projectOrganization">
+              <h3>Organization</h3>
+              <small>Workstream placement changes no permissions.</small>
+              {initiativeProject && state.snapshot && (
+                <InitiativeSettingsPanel
+                  project={initiativeProject}
+                  expected={state.snapshot.revision}
+                  streams={state.snapshot.workstreams}
+                  key={JSON.stringify([loc.project, state.snapshot.revision])}
+                  refresh={() => changes.dispatchEvent(new Event("change"))}
+                />
+              )}
+              {loc.project && shared && arranged.saves === "engine" && (
+                <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
+                  {SUGGEST}
+                </button>
+              )}
+            </section>
           )}
-          {loc.project && shared && arranged.saves === "engine" && (
-            <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
-              {SUGGEST}
-            </button>
-          )}
-          <ProjectSettings key={loc.project} id={loc.project} board={board} input={input} changes={changes} guidelines={guidelines} act={act} />
         </>
       );
     if (r && t) {
