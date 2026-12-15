@@ -246,6 +246,35 @@ test("right panel bounds reserve the center after accounting for the sidebar", a
     assert.ok(room - max >= Math.min(320, room / 2));
   }
 });
+test("responsibilities follow claims and exact reviews, with project grants separately identified", async () => {
+  const { Responsibilities } = await vite.ssrLoadModule("/src/Responsibilities.tsx");
+  const t = { id: "t", title: "Inside", claim: { holder: "provider:owner", id: "c" }, proposal: { id: "p", claim: "c", revision: 2 } };
+  const review = { task: "t", reviewer: "other:r", id: "r", claim: "c", proposal: "p", revision: 2, state: "active", counts: null };
+  const grant = { id: "g", session: "other:lead", state: "live", label: "Leader", project: "A", actions: [{ action: "offer", usable: false }] };
+  const render = (board: object, project = "A") =>
+    renderToStaticMarkup(
+      createElement(Responsibilities, {
+        project,
+        board,
+        tasks: [t],
+        reviews: [review, { ...review, id: "history", proposal: "old", state: "approved", counts: false }, { ...review, task: "outside", reviewer: "wrong" }],
+        identity: (id: string) => id,
+        inspect() {},
+      }),
+    );
+  const html = render({
+    roles: [],
+    designations: [grant, { ...grant, session: "other:wrong", project: "B" }, { ...grant, session: "other:ended", state: "ended" }],
+  });
+  assert.match(
+    html,
+    /Claim holders.*provider:owner.*Reviewers.*other:r.*In review.*Earlier reviews.*old.*Advisory now.*Project-wide roles.*Leader.*other:lead.*offer.*unavailable/,
+  );
+  assert.doesNotMatch(html, /wrong|other:ended|Give role/);
+  assert.match(render({}), /Roles unavailable/);
+  assert.match(render({ roles: [], designations: [] }), /No live project roles/);
+  assert.doesNotMatch(render({}, ""), /Project-wide roles/);
+});
 
 test("the reply footer blocks unverifiable composers while retaining offline notes and supported controls", async () => {
   const { openDb } = await import("../src/db.ts");
