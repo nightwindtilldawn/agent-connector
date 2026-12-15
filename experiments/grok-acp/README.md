@@ -22,11 +22,17 @@ The new Connector address requires fresh discovery and first contact. Old grants
 
 The engine stores one bookmark in `grok-recovery.json` in its data directory, including the native ID, directory identity, build digest, conversation lineage and selection token. The bookmark contains no chat text, credentials or relay grants. A failed load never silently starts a new conversation. Retry recovery with the original folder and profile, or open a new session to replace the bookmark. **Close session** clears the bookmark after confirmed shutdown and leaves native history with Grok. The environment-based qualification shortcut skips startup when a bookmark is available.
 
+### Task coordination after recovery
+
+A recovered address starts without a Leader or Reviewer designation. Recovery never reassigns a claim, renews a deadline, accepts a pending offer or takes over an in-progress review. Check the original address in the task board. An active claim remains reserved until its usual deadline or an authorized resolution. Revoke an abandoned claim before reassignment and check pending proposals first. Resolve the old designation and any affected offers or reviews before granting a replacement.
+
+Where workstream roles are available, explicitly grant the new address the required role in the task's delegated scope. Recovery cannot resume a suspended scope or make a project role apply to a delegated task. The same native conversation remains ineligible to review any task it previously held, even after a different worker takes over. Only an independent proposal can be reviewed under a fresh designation. The local release has no schema change or dependency on the scoped-role feature.
+
 ### Reproduce the December 15 local check
 
 Run `node experiments/grok-acp/peer-smoke.mjs --loopback <absolute-path-to-pinned-grok.exe>` on Windows with Node 24 and the .NET Framework compiler. Run separately from the full test suite to avoid startup timeouts. Two private Node processes use the same disposable engine directory, SQLite ledger and generated Grok home. The first exits before the second starts its server. Each uses a new relay and a scripted loopback endpoint. The test also checks stop, the generated sibling read, turn limits and a stalled prompt in a fresh session. No production engine, signed-in profile or hosted inference is required.
 
-For deterministic checks run `node --test test/grok-recovery.test.ts test/grok-acp.test.ts test/workbench-auth.test.ts`. These cover desktop-only selection, malformed or stale records, changed directories, revoked access, incorrect load confirmations, blocked hosted turns and old-address replies.
+For deterministic checks run `node --test test/grok-coordination.test.ts test/grok-recovery.test.ts test/grok-acp.test.ts test/workbench-auth.test.ts`. These cover desktop-only selection, malformed or stale records, changed directories, revoked access, incorrect load confirmations, blocked hosted turns and old-address replies.
 
 ## Owner walkthrough before hosted acceptance
 
@@ -37,6 +43,12 @@ For deterministic checks run `node --test test/grok-recovery.test.ts test/grok-a
 3. Provider Managed could allow provider-controlled charges only on a separately qualified route with explicit desktop owner risk acceptance. It would offer no Connector spending ceiling. This revision advertises no such capability and never treats this mode as subscription proof.
 
 **The owner approved the [review defaults](#review-limits-and-qualification-on-december-12) on December 12.** Each message gets six model turns, ten working minutes, ten minutes per approval and thirty minutes overall. The desktop owner can change these limits. Stopping depends on reported events and cannot guarantee a spending ceiling. Changing these settings grants no authority to run hosted tests.
+
+### Hosted evidence gap (December 15, documentation only)
+
+[Prepaid balance and automatic top-ups](https://docs.grok.com/x-subscription/prepaid-balance) explains that disabling automatic purchases leaves existing credit spendable. [Usage-based charges](https://docs.grok.com/build/agents-window/help/account-and-billing/overages) also describes delays in spending-limit enforcement and separate third-party routing costs. Neither setting establishes an included-only route.
+
+The next offline check is to evaluate documented, machine-verifiable evidence of an enforced included-only route for the exact profile, model, fallback and continuations. Reject missing, stale or contradictory evidence. Separately require runtime isolation and an owner decision before any hosted trial. Local pass results do not change these conditions.
 
 ### Hosted acceptance procedure (requires separate owner approval)
 
