@@ -31,6 +31,8 @@ import {
   type ClaimRequestView,
   type ClaimState,
   type ClaimView,
+  type ScopeRequest,
+  type RoleScopes,
   type DesignationCandidate,
   type DesignationEndReason,
   type DesignationState,
@@ -109,6 +111,8 @@ const ENGINE_ACTOR: Actor = { kind: "engine", component: "working-claims" };
 export { ClaimError };
 
 export interface ClaimDeps {
+  scopeIdentity?: (project: string) => string | null;
+  scopeProject?: (folder: string | null) => string | null;
   /** Whether the session may act now. With `observeRevocations`, due effects are applied before a revocation. */
   access: {
     check(principal: AgentSessionPrincipal, integration: string): { ok: true } | { ok: false; reason: string };
@@ -220,6 +224,8 @@ export interface AgentTask {
 
 /** One of the caller's own live designations, as list_tasks shows it. A designated call names its id. */
 export interface AgentDesignation {
+  /** Only own authority and visible task IDs. */
+  applicableTasks?: string[];
   id: string;
   /** The role template it was made from, and its label. Labels only: what it grants is `actions`. */
   role: string;
@@ -241,6 +247,8 @@ export interface DesignationGrant {
 }
 
 interface DesignationRow {
+  scope: string;
+  scope_identity: string | null;
   id: string;
   project: string;
   session: string;
@@ -523,6 +531,7 @@ export class WorkClaims {
         for (const card of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE offer = ? AND state = 'pending'", offer))
           this.closeCard(card, "stale", "offer-ended", actor, at, decision);
       },
+      checkScope: (task, grant, integration) => this.requireCoverage(task, grant, integration),
       checkDesignation: (caller, project, designation, action) => this.checkDesignation(caller, project, designation, action),
       visibleTask: (caller, project, task) => this.visibleTask(caller, project, task),
       actorOf: (caller) => this.actorOf(caller),
@@ -539,6 +548,7 @@ export class WorkClaims {
         const allowed = deps.access.check(caller.principal, caller.integration);
         if (!allowed.ok) throw new ClaimError("access-revoked", allowed.reason);
       },
+      checkScope: (task, grant, integration) => this.requireCoverage(task, grant, integration),
       checkDesignation: (caller, project, designation, action) => this.checkDesignation(caller, project, designation, action),
       actorOf: (caller) => this.actorOf(caller),
       related: deps.related,
@@ -688,6 +698,7 @@ export class WorkClaims {
         this.offers.endWhere("project = ?", [project], "project-off", { kind: "owner" }, at, decision);
         for (const d of this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project = ? AND state = 'live'", project))
           this.endDesignation(d, "project-off", { kind: "owner" }, at, decision);
+        this.suspendProject(project, "project-off");
       } else if (offers === "owner" && current.offers !== "owner")
         this.offers.endWhere("project = ? AND maker = 'designated'", [project], "owner-only", { kind: "owner" }, at, decision);
       this.db
@@ -739,14 +750,17 @@ export class WorkClaims {
       const offered = this.offers.pendingIn(project);
       const settings = this.settings(project);
       // Whether this call could review now, under any of the caller's own live designations here: the write's own check.
-      const reviewing =
+      const grants = this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project=? AND session=? AND state='live'", project, session);
+      const canReview = (task: string) =>
         settings.mode !== "off" &&
-        this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project = ? AND session = ? AND state = 'live'", project, session).some((d) => {
+        grants.some((d) => {
+          if (d.scope && this.deps.scopeProject?.(caller.principal.workspace) !== project) return false;
           const actions = grantedActions(d);
-          return actions !== null && actionRefusal(actions, "review", caller.principal.trust) === null;
+          return this.covers(task, d.id, caller.integration) && actions !== null && actionRefusal(actions, "review", caller.principal.trust) === null;
         });
       const me = { session, integration: caller.integration };
       const tasks = visible.map((t): AgentTask => {
+        const reviewing = canReview(t.id);
         const claim = active.get(t.id);
         const offer = offered.get(t.id);
         const unmet = t.dependencies.filter((d) => byId.get(d)?.status !== "done");
@@ -828,6 +842,7 @@ export class WorkClaims {
     const run = (at: number, project: string | null): AgentOutcome => {
       const session = sessionKey(caller.principal);
       const task = this.visibleTask(caller, project, taskId);
+      this.requireCoverage(task.id);
       const settings = this.acquiring(task);
       const actor = this.actorOf(caller);
       // The offer the call names: pending, made to this session, for this task. Anything else is one refusal.
@@ -929,6 +944,9 @@ export class WorkClaims {
     args: { designation?: unknown; task?: unknown; revision?: unknown; to?: unknown; withdraw?: unknown },
   ): Promise<AgentOutcome> {
     const leader =
+      typeof args.task === "string" &&
+      typeof args.designation === "string" &&
+      this.covers(args.task, args.designation, caller.integration) &&
       args.withdraw === undefined &&
       typeof args.designation === "string" &&
       !!this.row("SELECT 1 FROM work_designations WHERE id = ? AND session = ? AND state = 'live'", args.designation, sessionKey(caller.principal));
@@ -973,6 +991,8 @@ export class WorkClaims {
   ): AgentOutcome {
     return this.agentWrite(caller, "report", args, (at, project) => {
       const { claim, task, settings } = this.holding(caller, project, args.claim);
+      const renew = this.covers(task.id);
+      if (args.proposal != null && !renew) this.requireCoverage(task.id);
       const limits = settings.limits;
       const note = args.note === undefined || args.note === null ? null : args.note;
       if (note !== null && agentText(note, limits.noteChars, false) === null)
@@ -1021,7 +1041,7 @@ export class WorkClaims {
              blocker = CASE WHEN ? IS NULL THEN blocker WHEN ? = 'blocked' THEN ? ELSE NULL END,
              blocked_on = CASE WHEN ? IS NULL THEN blocked_on WHEN ? = 'blocked' THEN ? ELSE NULL END WHERE id = ?`,
         )
-        .run(seq, at, p, p, p, blockerText, p, p, waitsOn, claim.id);
+        .run(seq, renew ? at : claim.renewed_at, p, p, p, blockerText, p, p, waitsOn, claim.id);
       const actor = this.actorOf(caller);
       this.event(
         actor,
@@ -1264,6 +1284,7 @@ export class WorkClaims {
       // Under owner-after-review the confirmation also needs a completion report and, among the verdicts that count
       // now, a latest one that approves, from a reviewer who isn't revoked and is still separate enough. Read here, in
       // the confirming transaction. Under the owner policy reviews are shown and decide nothing.
+      this.requireCoverage(p.task);
       const needs = this.reviews.confirmationNeeds(p, settings);
       if (needs) return attempt(needs);
       // The proposal and claim close first, so the owner's edit below finds nothing left to end.
@@ -1368,7 +1389,12 @@ export class WorkClaims {
    * catalogue records it (storage refuses any other copy, and a second live holder of an exclusive action). It
    * belongs to this session only: nothing copies or moves it to another.
    */
-  async designate(project: unknown, session: unknown, role: unknown): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
+  async designate(
+    project: unknown,
+    session: unknown,
+    role: unknown,
+    scoped?: { scope: string; verify: () => string | null | undefined },
+  ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const named = typeof session === "string" ? SESSION_KEY.exec(session) : null;
     if (!named) throw new ClaimError("invalid", 'Name the session as "<agent>:<session id>".');
@@ -1388,17 +1414,29 @@ export class WorkClaims {
       if ("unavailable" in listed) throw new ClaimError("session-unknown", "Agent Connector couldn't check that session now. Nothing changed. Try again.");
       if (!this.deps.access.check(principal, integration).ok)
         throw new ClaimError("access-revoked", "That session's access to Agent Connector is revoked. Restore it before you designate the session.");
-      if (this.deps.projectOf(listed.workspace) !== project) throw new ClaimError("placement", "That session isn't in this project now.");
+      const scope = scoped?.scope ?? "";
+      const evidence = scoped?.verify() ?? null;
+      if ((scope && (!evidence || this.deps.scopeProject?.(listed.workspace) !== project)) || this.deps.projectOf(listed.workspace) !== project)
+        throw new ClaimError("placement", "That session isn't in this project now.");
       const key = sessionKey(principal);
-      if (this.row("SELECT 1 FROM work_designations WHERE project = ? AND session = ? AND role = ? AND state = 'live'", project, key, template.id))
+      if (
+        this.row(
+          "SELECT 1 FROM work_designations WHERE project = ? AND session = ? AND role = ? AND state = 'live' AND scope=?",
+          project,
+          key,
+          template.id,
+          scope,
+        )
+      )
         throw new ClaimError("designated", "That session already has this role in this project.");
       const replaced: string[] = [];
       if (template.exclusive)
         for (const d of this.rows<DesignationRow>(
-          `SELECT d.* FROM work_designations d WHERE d.project = ? AND d.state = 'live'
+          `SELECT d.* FROM work_designations d WHERE d.project = ? AND d.scope=? AND d.state = 'live'
              AND EXISTS (SELECT 1 FROM json_each(d.actions) held WHERE held.atom IN (SELECT atom FROM json_each(?)))
            ORDER BY d.created_at, d.id`,
           project,
+          scope,
           JSON.stringify(template.actions),
         )) {
           this.endDesignation(d, "replaced", { kind: "owner" }, at);
@@ -1407,10 +1445,23 @@ export class WorkClaims {
       const id = randomUUID();
       this.db
         .prepare(
-          `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'live', ?)`,
+          `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at,scope,scope_identity)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'live', ?,?,?)`,
         )
-        .run(id, project, key, integration, template.id, template.label, template.schema, JSON.stringify(template.actions), template.exclusive ? 1 : 0, at);
+        .run(
+          id,
+          project,
+          key,
+          integration,
+          template.id,
+          template.label,
+          template.schema,
+          JSON.stringify(template.actions),
+          template.exclusive ? 1 : 0,
+          at,
+          scope,
+          evidence,
+        );
       this.event({ kind: "owner" }, { action: "designate", outcome: "live", designation: id }, at);
       return { state: "live", designation: id, replaced };
     });
@@ -1422,7 +1473,7 @@ export class WorkClaims {
     return this.tx(() => {
       this.settleDue(at);
       const d = typeof designationId === "string" ? this.row<DesignationRow>("SELECT * FROM work_designations WHERE id = ?", designationId) : undefined;
-      if (!d) throw new ClaimError("unknown", "There's no such designation.");
+      if (!d || d.scope) throw new ClaimError("unknown", "There's no such designation.");
       if (d.state !== "live") {
         this.event({ kind: "owner" }, { action: "designation-remove", outcome: "not-applied", reason: "designation-ended", designation: d.id }, at);
         return { state: d.state, reason: "designation-ended" };
@@ -1480,7 +1531,16 @@ export class WorkClaims {
       typeof designationId === "string"
         ? this.row<DesignationRow>("SELECT * FROM work_designations WHERE id = ? AND session = ?", designationId, sessionKey(caller.principal))
         : undefined;
-    if (d?.state !== "live" || !project || d.project !== project) throw noDesignation();
+    if (
+      d?.state !== "live" ||
+      !project ||
+      d.project !== project ||
+      (d.scope &&
+        (d.integration !== caller.integration ||
+          this.deps.scopeProject?.(caller.principal.workspace) !== project ||
+          this.identity(project) !== d.scope_identity))
+    )
+      throw noDesignation();
     const actions = grantedActions(d);
     if (!actions) throw noDesignation();
     const refused = actionRefusal(actions, action, caller.principal.trust);
@@ -1610,7 +1670,15 @@ export class WorkClaims {
       return card;
     });
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
-    return { ...board, tasks, counts, projects, roles: roleTemplates(), designations: this.boardDesignations() };
+    return {
+      ...board,
+      tasks,
+      counts,
+      projects,
+      roles: roleTemplates(),
+      designations: this.boardDesignations(),
+      ...(this.deps.scopeIdentity && { roleScopes: this.roleScopes() }),
+    };
   }
 
   /** A task's agent, owner and engine events, newest first: who did what, and when (rule 12). */
@@ -1670,11 +1738,256 @@ export class WorkClaims {
   // ---- inside a write transaction ----
 
   /** One write transaction; the board hears of it once it commits a change it shows. */
+  // Previews are consumed once. They bind exact effects, not a client-supplied role or session placement.
+  private previews = new Map<string, { request: ScopeRequest; stamp: string; until: number }>();
+
+  private scopePreview(request: ScopeRequest) {
+    const { project, scope, kind } = request;
+    if (typeof project !== "string" || !project || typeof scope !== "string" || !["delegate", "suspend", "grant", "remove"].includes(kind))
+      throw new ClaimError("invalid", "Check the scope and action.");
+    const stream = this.row<{ name: string; revision: number; state: string }>(
+      "SELECT name,revision,state FROM workstreams WHERE id=? AND project=?",
+      scope,
+      project,
+    );
+    if (scope ? !stream : kind !== "delegate") throw new ClaimError("invalid", "Select a workstream in this project.");
+    const positive = kind === "delegate" || kind === "grant";
+    const identity = positive ? this.identity(project) : null;
+    if (positive && (!identity || (stream && stream.state !== "active") || (scope && this.settings(project).mode === "off")))
+      throw new ClaimError("scope-unavailable", "Check project identity, active workstream and agent settings.");
+    const grants = this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project=? AND scope=? AND state='live' ORDER BY id", project, scope);
+    const role = kind === "grant" ? roleTemplate(request.role) : null;
+    if (kind === "grant" && (!role || typeof request.session !== "string" || !SESSION_KEY.test(request.session)))
+      throw new ClaimError("invalid", "Select a valid role and session.");
+    const ends = grants.filter(
+      (d) =>
+        kind === "suspend" ||
+        (kind === "remove" && d.id === request.designation) ||
+        (role?.exclusive && writtenActions(d).some((a) => role.actions.includes(a))),
+    );
+    if (kind === "remove" && !ends.length) throw new ClaimError("invalid", "This designation has ended.");
+    const tasks =
+      kind === "delegate"
+        ? [request.task]
+        : kind === "suspend"
+          ? this.rows<{ task: string }>("SELECT task FROM work_task_scopes WHERE scope=? AND suspended=0 ORDER BY task", scope).map((r) => r.task)
+          : [];
+    const work = tasks.map((id) => {
+      if (typeof id !== "string") throw new ClaimError("invalid", "Select a task.");
+      const t = this.state.task(id),
+        d = this.delegation(id);
+      if (!t || !d || t.project !== project) throw new ClaimError("invalid", "Task outside project.");
+      if (kind === "delegate" && d.scope === scope && !d.suspended) throw new ClaimError("invalid", "Already delegated to this scope.");
+      return {
+        task: id,
+        title: t.title,
+        generation: d.generation,
+        revision: t.revision,
+        version: d.version,
+        from: d.scope,
+        suspended: !!d.suspended,
+        open: this.scopeWork(id),
+      };
+    });
+    const affected = ends.map((d) => ({
+      id: d.id,
+      session: d.session,
+      role: d.label,
+      offers: this.offers.madeUnder(d.id).map((o) => o.id),
+      reviews: this.reviews.activeUnder(d.id).map((r) => r.id),
+    }));
+    const summary = {
+      request,
+      name: stream?.name ?? "Project",
+      actions: role?.actions ?? [],
+      work,
+      affected,
+      blocked: kind === "delegate" && work.some((t) => t.open.length > 0),
+    };
+    const serial = this.row<{ value: number }>("SELECT value FROM work_scope_serial WHERE id=1")?.value;
+    const stamp = createHash("sha256")
+      .update(JSON.stringify([summary, identity, stream, serial, this.settings(project)]))
+      .digest("hex");
+    return { summary, stamp, identity };
+  }
+
+  previewScope(request: ScopeRequest) {
+    if (!request || typeof request !== "object") throw new ClaimError("invalid", "A scope request is required.");
+    const at = this.clock();
+    return this.tx(() => {
+      this.settleDue(at);
+      const { summary, stamp } = this.scopePreview(request);
+      for (const [id, p] of this.previews) if (p.until <= at) this.previews.delete(id);
+      if (this.previews.size >= 32) this.previews.delete(this.previews.keys().next().value!);
+      const token = randomUUID();
+      this.previews.set(token, { request: structuredClone(request), stamp, until: at + 120000 });
+      return { ...summary, token };
+    });
+  }
+
+  async applyScope(token: unknown) {
+    const p = typeof token === "string" ? this.previews.get(token) : undefined;
+    if (!p || typeof token !== "string") throw new ClaimError("stale", "Review this action again.");
+    this.previews.delete(token);
+    const r = p.request;
+    const verify = () => {
+      const next = this.scopePreview(r);
+      if (next.stamp !== p.stamp || this.clock() >= p.until || next.summary.blocked)
+        throw new ClaimError("stale", "Work or permissions changed. Review the action again.");
+      return next.identity;
+    };
+    if (r.kind === "grant") return this.designate(r.project, r.session, r.role, { scope: r.scope, verify });
+    return this.tx(() => {
+      const at = this.clock();
+      this.settleDue(at);
+      const identity = verify();
+      if (r.kind === "delegate") this.changeScope(r.task!, r.scope, r.scope ? identity! : null, "delegate", at);
+      else if (r.kind === "suspend") this.suspendProject(r.project, "suspended", r.scope);
+      else this.endDesignation(this.row<DesignationRow>("SELECT * FROM work_designations WHERE id=?", r.designation!)!, "removed", { kind: "owner" }, at);
+      return { state: "applied" };
+    });
+  }
+
+  // A task's effective scope is independent of its location in the navigation tree.
+  private delegation(task: string) {
+    return this.row<{ task: string; generation: string; scope: string; version: number; identity: string | null; suspended: number }>(
+      "SELECT * FROM work_task_scopes WHERE task=?",
+      task,
+    );
+  }
+
+  private covers(task: string, grant?: string, integration?: string) {
+    const t = this.delegation(task);
+    if (!t || t.suspended) return false;
+    if (t.scope) {
+      const p = this.state.task(task)?.project;
+      if (
+        !p ||
+        !t.identity ||
+        this.identity(p) !== t.identity ||
+        !this.row("SELECT 1 FROM workstreams WHERE id=? AND project=? AND state='active'", t.scope, p)
+      )
+        return false;
+    }
+    if (!grant) return true;
+    const d = this.row<DesignationRow>("SELECT * FROM work_designations WHERE id=? AND state='live'", grant);
+    return !!d && d.scope === t.scope && (!t.scope || (d.scope_identity === t.identity && (!integration || d.integration === integration)));
+  }
+
+  private requireCoverage(task: string, grant?: string, integration?: string) {
+    if (!this.covers(task, grant, integration))
+      throw new ClaimError("scope-unavailable", "The effective scope of this task cannot authorize that action. Check delegation and project identity.");
+  }
+
+  private scopeWork(task: string) {
+    return this.rows<{ kind: string; id: string }>(
+      `SELECT 'claim' kind,id FROM work_claims WHERE task=? AND state='active'
+      UNION ALL SELECT 'request',id FROM work_claim_requests WHERE task=? AND state='pending'
+      UNION ALL SELECT 'offer',id FROM work_offers WHERE task=? AND state IN ('held','pending')
+      UNION ALL SELECT 'proposal',id FROM work_proposals WHERE task=? AND state='pending'
+      UNION ALL SELECT 'review',id FROM work_reviews WHERE task=? AND state='active' ORDER BY kind,id`,
+      task,
+      task,
+      task,
+      task,
+      task,
+    );
+  }
+
+  private changeScope(task: string, scope: string, identity: string | null, reason: string, at: number) {
+    const t = this.state.task(task);
+    const d = this.delegation(task);
+    if (!t?.project || !d) throw new ClaimError("invalid", "Task unavailable.");
+    const suspend = reason !== "delegate";
+    const actor: Actor = reason === "identity-changed" ? { kind: "engine", component: "scope-identity" } : { kind: "owner" };
+    if (!suspend && this.scopeWork(task).length) throw new ClaimError("busy", "Resolve active work before changing delegation.");
+    for (const r of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE task=? AND state='pending'", task))
+      this.closeCard(r, "stale", "task-changed", actor, at);
+    const { schema: _s, createdAt: _c, updatedAt: _u, revision, ...body } = t;
+    this.db.prepare("UPDATE work_task_scopes SET version=version+1,scope=?,identity=?,suspended=? WHERE task=?").run(scope, identity, +suspend, task);
+    this.state.updateWithin(body, revision, at, true);
+    this.db
+      .prepare("INSERT INTO work_delegations(generation,version,task,revision,project,scope,reason,at) VALUES (?,?,?,?,?,?,?,?)")
+      .run(d.generation, d.version + 1, task, revision + 1, t.project, scope, reason, at);
+    this.event(actor, { action: "delegation", task, revision: revision + 1, outcome: reason }, at);
+  }
+
+  /** Invoked inside the unregister transaction and for a confirmed identity change. */
+  suspendProject(project: string, reason = "unregistered", onlyScope?: string) {
+    if (!this.db.isTransaction) throw Error("Scope suspension requires a transaction");
+    const at = this.clock();
+    for (const d of this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project=? AND scope<>'' AND state='live'", project))
+      if (!onlyScope || d.scope === onlyScope) {
+        this.db.prepare("INSERT INTO work_scope_endings VALUES (?,?,?)").run(d.id, reason, at);
+        this.endDesignation(d, "revoked", reason === "identity-changed" ? { kind: "engine", component: "scope-identity" } : { kind: "owner" }, at);
+      }
+    for (const t of this.rows<{ task: string; scope: string; identity: string }>(
+      `SELECT s.* FROM work_task_scopes s JOIN work_tasks t ON t.id=s.task WHERE s.suspended=0 AND s.scope<>'' AND json_extract(t.body,'$.project')=?`,
+      project,
+    ))
+      if (!onlyScope || t.scope === onlyScope) this.changeScope(t.task, t.scope, t.identity, reason, at);
+  }
+
+  // Persist confirmed replacements even when the triggering decision is refused.
+  private probes?: Map<string, string | null>;
+  private probe(project: string) {
+    try {
+      return this.deps.scopeIdentity?.(project) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  private identity(project: string) {
+    if (!this.probes) return this.probe(project);
+    if (!this.probes.has(project)) this.probes.set(project, this.probe(project));
+    return this.probes.get(project) ?? null;
+  }
+
+  private reconcileScopes() {
+    const roots = this.rows<{
+      project: string;
+      identity: string;
+    }>(`SELECT project,scope_identity identity FROM work_designations WHERE scope<>'' AND state='live'
+     UNION SELECT json_extract(t.body,'$.project'),s.identity FROM work_task_scopes s JOIN work_tasks t ON s.task=t.id WHERE s.scope<>'' AND s.suspended=0`);
+    for (const { project, identity } of roots) {
+      const actual = this.identity(project);
+      if (actual && actual !== identity) {
+        // Require two concordant positive readings. Any outage or disagreement
+        // prevents new authority without terminating the recorded grants.
+        if (this.probe(project) === actual) this.suspendProject(project, "identity-changed");
+        else this.probes?.set(project, null);
+      }
+    }
+  }
+
   private tx<T>(fn: () => T): T {
     this.changed = false;
-    const result = this.state.transaction(fn);
+    let failure: unknown;
+    let failed = false;
+    const result = this.state.transaction(() => {
+      this.probes = new Map();
+      try {
+        if (this.deps.scopeIdentity) this.reconcileScopes();
+        const changed = this.changed;
+        this.db.exec("SAVEPOINT scope_decision");
+        try {
+          const result = fn();
+          this.db.exec("RELEASE scope_decision");
+          return result;
+        } catch (e) {
+          this.db.exec("ROLLBACK TO scope_decision; RELEASE scope_decision");
+          this.changed = changed;
+          failed = true;
+          failure = e;
+          return undefined;
+        }
+      } finally {
+        this.probes = undefined;
+      }
+    });
     if (this.changed) this.deps.onChange?.();
-    return result;
+    if (failed) throw failure;
+    return result as T;
   }
 
   /**
@@ -1747,7 +2060,25 @@ export class WorkClaims {
         const allowed = this.deps.access.check(caller.principal, caller.integration);
         if (!allowed.ok) return call.refuse(new ClaimError("access-revoked", allowed.reason));
         if (call.prior.task && !this.inView(project, call.prior.task)) return call.refuse(notInView());
-        return JSON.parse(call.prior.outcome) as AgentOutcome;
+        const prior = call.prior;
+        const outcome = JSON.parse(prior.outcome) as AgentOutcome;
+        if (outcome.ok && prior.task) {
+          const d = this.delegation(prior.task);
+          if (!d || (prior.scope_generation && prior.scope_generation !== d.generation)) return call.refuse(notInView());
+          if (operation !== "release") {
+            if (prior.scope_version !== d.version) return call.refuse(new ClaimError("stale-revision", "The task delegation changed. Read the task again."));
+            if (prior.grant_id) {
+              try {
+                this.checkDesignation(caller, project, prior.grant_id, operation === "review" ? "review" : "offer");
+              } catch (e) {
+                if (e instanceof ClaimError) return call.refuse(e);
+                throw e;
+              }
+            }
+            if (!this.covers(prior.task, prior.grant_id ?? undefined, caller.integration)) return call.refuse(noDesignation());
+          }
+        }
+        return outcome;
       }
       if (call.prior)
         return call.refuse(new ClaimError("request-reused", "This request id was already used for a different request. Make the new request as a new call."));
@@ -1792,8 +2123,15 @@ export class WorkClaims {
   ) {
     const session = sessionKey(caller.principal);
     const digest = digestOf(operation, args);
-    const prior = this.row<{ digest: string; task: string | null; outcome: string }>(
-      "SELECT digest, task, outcome FROM work_agent_requests WHERE session = ? AND request = ?",
+    const prior = this.row<{
+      digest: string;
+      task: string | null;
+      outcome: string;
+      scope_generation: string | null;
+      scope_version: number;
+      grant_id: string | null;
+    }>(
+      "SELECT digest, task, outcome,scope_generation,scope_version,grant_id FROM work_agent_requests WHERE session = ? AND request = ?",
       session,
       caller.request,
     );
@@ -1803,8 +2141,21 @@ export class WorkClaims {
     const remember = (outcome: AgentOutcome) => {
       if (prior) return;
       this.db
-        .prepare("INSERT INTO work_agent_requests(session, request, operation, digest, task, outcome, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .run(session, caller.request, operation, digest, context.task, JSON.stringify(outcome), at);
+        .prepare(
+          "INSERT INTO work_agent_requests(session, request, operation, digest, task, outcome, at,scope_generation,scope_version,grant_id) VALUES (?, ?, ?, ?, ?, ?, ?,?,?,?)",
+        )
+        .run(
+          session,
+          caller.request,
+          operation,
+          digest,
+          context.task,
+          JSON.stringify(outcome),
+          at,
+          context.task ? (this.delegation(context.task)?.generation ?? null) : null,
+          context.task ? (this.delegation(context.task)?.version ?? 0) : 0,
+          "designation" in context ? (context.designation ?? null) : null,
+        );
     };
     const refuse = (e: ClaimError): AgentOutcome => {
       charge();
@@ -1906,6 +2257,7 @@ export class WorkClaims {
 
   /** Ready (rule 4): open, every dependency done, and no active claim. */
   private ready(task: TaskRecord) {
+    this.requireCoverage(task.id);
     if (task.status !== "open") throw new ClaimError("not-ready", "Only an open task can be claimed.");
     if (task.dependencies.some((d) => this.state.task(d)?.status !== "done")) throw new ClaimError("not-ready", "A dependency of this task isn't done yet.");
     if (this.row("SELECT 1 FROM work_claims WHERE task = ? AND state = 'active'", task.id))
@@ -2099,44 +2451,79 @@ export class WorkClaims {
       this.db.prepare("UPDATE work_designations SET seen_at = ?, seen_trust = ? WHERE id = ? AND state = 'live'").run(at, trust, d.id);
       this.changed = true;
     }
-    return mine.map((d) => {
-      const actions = grantedActions(d);
-      // A designation that can offer now shows its own open offers, held or pending, each with the session it named.
-      const offers =
-        actions && mode !== "off" && actionRefusal(actions, "offer", trust) === null
-          ? this.offers.madeUnder(d.id).map((o) => ({ id: o.id, task: o.task, to: o.session, state: o.state, ...this.offers.timesOf(o) }))
-          : [];
-      // One that can review now shows the reviews it has taken and not yet decided.
-      const reviews =
-        actions && mode !== "off" && actionRefusal(actions, "review", trust) === null
-          ? this.reviews
-              .activeUnder(d.id)
-              // A review is its session's under the integration that took it: under another it isn't listed as its own.
-              .filter((r) => r.integration === caller.integration)
-              .map((r) => ({ id: r.id, proposal: r.proposal, task: r.task, lapsesAt: iso(r.lapses_at) }))
-          : [];
-      return {
-        id: d.id,
-        role: d.role,
-        label: d.label,
-        actions: actions
-          ? actions.map((action) => {
-              const refused = mode === "off" ? projectOff() : actionRefusal(actions, action, trust);
-              return refused ? { action, usable: false, needs: refused.message } : { action, usable: true };
-            })
-          : writtenActions(d).map((action) => ({ action, usable: false, needs: UNREADABLE_GRANT })),
-        ...(offers.length > 0 && { offers }),
-        ...(reviews.length > 0 && { reviews }),
-      };
-    });
+    const scoped = this.row(
+      "SELECT 1 FROM work_task_scopes s JOIN work_tasks t ON t.id=s.task WHERE s.scope<>'' AND json_extract(t.body,'$.project')=?",
+      project,
+    );
+    const visible = scoped || mine.some((d) => d.scope) ? this.state.tasks().filter((t) => t.project === project) : [];
+    return mine
+      .filter(
+        (d) =>
+          !d.scope ||
+          (caller.integration === d.integration &&
+            this.deps.scopeProject?.(caller.principal.workspace) === project &&
+            this.identity(project) === d.scope_identity),
+      )
+      .map((d) => {
+        const actions = grantedActions(d);
+        // A designation that can offer now shows its own open offers, held or pending, each with the session it named.
+        const offers =
+          actions && mode !== "off" && actionRefusal(actions, "offer", trust) === null
+            ? this.offers.madeUnder(d.id).map((o) => ({ id: o.id, task: o.task, to: o.session, state: o.state, ...this.offers.timesOf(o) }))
+            : [];
+        // One that can review now shows the reviews it has taken and not yet decided.
+        const reviews =
+          actions && mode !== "off" && actionRefusal(actions, "review", trust) === null
+            ? this.reviews
+                .activeUnder(d.id)
+                // A review is its session's under the integration that took it: under another it isn't listed as its own.
+                .filter((r) => r.integration === caller.integration)
+                .map((r) => ({ id: r.id, proposal: r.proposal, task: r.task, lapsesAt: iso(r.lapses_at) }))
+            : [];
+        return {
+          id: d.id,
+          role: d.role,
+          label: d.label,
+          actions: actions
+            ? actions.map((action) => {
+                const refused = mode === "off" ? projectOff() : actionRefusal(actions, action, trust);
+                return refused ? { action, usable: false, needs: refused.message } : { action, usable: true };
+              })
+            : writtenActions(d).map((action) => ({ action, usable: false, needs: UNREADABLE_GRANT })),
+          ...((scoped || d.scope) && { applicableTasks: visible.filter((t) => this.covers(t.id, d.id, caller.integration)).map((t) => t.id) }),
+          ...(offers.length > 0 && { offers }),
+          ...(reviews.length > 0 && { reviews }),
+        };
+      });
   }
 
   /** Every live designation, and each project's most recently ended few, so the owner sees what happened. */
+  private roleScopes(): RoleScopes {
+    const identities = new Map<string, string | null>();
+    const matches = (p: string, i: string | null) => {
+      if (!identities.has(p)) identities.set(p, this.identity(p) ?? null);
+      return !!i && identities.get(p) === i;
+    };
+    return {
+      ended: this.rows<DesignationRow & { cause: string | null }>(
+        "SELECT * FROM (SELECT d.*,e.cause,row_number() OVER(PARTITION BY d.scope ORDER BY ended_at DESC,d.id) n FROM work_designations d LEFT JOIN work_scope_endings e ON d.id=e.designation WHERE scope<>'' AND state='ended') WHERE n<=? ORDER BY ended_at DESC",
+        ENDED_SHOWN,
+      ).map((d) => ({ ...this.designationView(d), scope: d.scope, cause: d.cause ?? d.reason })),
+      grants: this.rows<DesignationRow>("SELECT * FROM work_designations WHERE scope<>'' AND state='live' ORDER BY created_at,id").map((d) => ({
+        ...this.designationView(d),
+        scope: d.scope,
+        verified: matches(d.project, d.scope_identity),
+      })),
+      tasks: this.rows<{ task: string; scope: string; version: number; identity: string; suspended: number; project: string }>(
+        "SELECT s.*,json_extract(t.body,'$.project') project FROM work_task_scopes s JOIN work_tasks t ON t.id=s.task WHERE scope<>''",
+      ).map((d) => ({ task: d.task, scope: d.scope, version: d.version, suspended: !!d.suspended, verified: !d.suspended && matches(d.project, d.identity) })),
+    };
+  }
   private boardDesignations(): DesignationView[] {
-    const live = this.rows<DesignationRow>("SELECT * FROM work_designations WHERE state = 'live' ORDER BY project, created_at, id");
+    const live = this.rows<DesignationRow>("SELECT * FROM work_designations WHERE scope='' AND state = 'live' ORDER BY project, created_at, id");
     const ended = this.rows<DesignationRow>(
       `SELECT * FROM (
-         SELECT *, row_number() OVER (PARTITION BY project ORDER BY ended_at DESC, created_at DESC, id) AS n FROM work_designations WHERE state = 'ended'
+         SELECT *, row_number() OVER (PARTITION BY project ORDER BY ended_at DESC, created_at DESC, id) AS n FROM work_designations WHERE state = 'ended' AND scope=''
        ) WHERE n <= ? ORDER BY project, n`,
       ENDED_SHOWN,
     );

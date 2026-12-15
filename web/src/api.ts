@@ -333,6 +333,9 @@ export const api = {
   decideProposal: (proposal: string, action: "confirm" | "decline") =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/proposals", { action, proposal }),
   /** The owner gives a session in a project a role, or removes one (docs/working-state-teams.md §2). */
+  previewScope: (request: import("../../src/api-types.ts").ScopeRequest) =>
+    post<{ ok: true; result: import("../../src/api-types.ts").ScopeSummary }>("/api/v1/working-state/designations", { action: "scope-preview", request }),
+  applyScope: (token: string) => post<{ ok: true }>("/api/v1/working-state/designations", { action: "scope-apply", token }),
   designate: (project: string, session: string, role: string) =>
     post<{ ok: true; result: { state: string; designation: string; replaced: string[] } }>("/api/v1/working-state/designations", {
       action: "designate",

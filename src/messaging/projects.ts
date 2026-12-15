@@ -137,6 +137,7 @@ const RESOLVE_CACHE_MS = 10_000;
 const RESOLVE_CACHE_MAX = 500;
 
 export class Projects {
+  onUnregister?: (project: string) => void;
   readonly consents: ProjectConsents;
   private readonly db: Db;
   private readonly deps: FsDeps;
@@ -170,6 +171,7 @@ export class Projects {
     let removed = false;
     contactWrite(this.db, () => {
       for (const root of roots) {
+        if (this.db.prepare("SELECT 1 FROM agent_project_folders WHERE root=?").get(root)) this.onUnregister?.(root);
         this.consents.unregister(root);
         removed = Number(this.db.prepare("DELETE FROM agent_project_folders WHERE root = ?").run(root).changes) > 0 || removed;
       }

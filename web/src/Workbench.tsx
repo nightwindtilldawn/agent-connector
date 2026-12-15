@@ -11,6 +11,7 @@ const NEW_SESSION = "New session";
 const INITIATIVES = "Initiative decisions";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
+import { ScopeControls } from "./ScopeControls.tsx";
 import { Responsibilities } from "./Responsibilities.tsx";
 import { ReportView } from "./ReportView.tsx";
 import { completionReportView, reportTarget, verdictBody, findingCriterion } from "./report-view.ts";
@@ -2006,6 +2007,26 @@ export function Workspace({
       </div>
     );
   }
+  function scopeControls(q?: Task) {
+    const at = q?.project ?? stream.project;
+    if (!at || !board.roleScopes || (!q && !state.snapshot?.workstreams.some((w) => w.id === stream.id && w.project === at))) return null;
+    return (
+      <ScopeControls
+        key={JSON.stringify([at, q?.id, q?.createdAt, stream.id])}
+        board={board}
+        project={at}
+        scope={q ? undefined : stream.id}
+        streams={state.snapshot?.workstreams ?? []}
+        task={q?.id}
+        identity={label}
+        inspect={(id) => {
+          const t = tasks.find((x) => x.id === id && x.project === at);
+          if (t) pick(t, undefined, "Plan");
+        }}
+        refresh={() => changes.dispatchEvent(new Event("change"))}
+      />
+    );
+  }
   function taskDetails(q: Task) {
     const p = q.proposal ?? q.confirmed;
     const latest = (p?.reviews ?? []).filter((v) => current(q, v));
@@ -2024,6 +2045,7 @@ export function Workspace({
           <Tag t={q} />
         </div>
         <h2>{q.title}</h2>
+        {scopeControls(q)}
         {q.participants.length ? (
           q.participants.map((id) => (
             <button type="button" key={id} className="wb-btn owner" title={label(id) + " · " + provider(id)} onClick={() => chat(id)}>
@@ -2394,6 +2416,7 @@ export function Workspace({
           identity={(key) => label(key) + (!personFor(key) ? " · Unlisted" : archiveLabel(key))}
           inspect={pick}
         />
+        {scopeControls()}
         {workstreamControls()}
         {disclosure(
           "directories" + stream.id,

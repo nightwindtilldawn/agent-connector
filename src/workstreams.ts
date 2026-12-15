@@ -1391,7 +1391,7 @@ export class Workstreams {
             )
           )
             throw new WorkstreamError("initiative", "Resolve pending initiative proposals and detach active associations before archiving.");
-          this.run(SQL.archive, at, revision, at, id);
+          this.archiveChecked(id, revision, at);
           return { subject: id };
         };
       }
@@ -1736,7 +1736,7 @@ export class Workstreams {
           )
             throw invalid("A created stream changed or still has associations. Leave it in place.");
           effects.archive.push(this.active(target).name);
-          this.run(SQL.archive, at, revision, at, target);
+          this.archiveChecked(target, revision, at);
           streams.push(target);
         }
         id = confirm(requestHash, changes, reverting.draft, effects);
@@ -2037,6 +2037,15 @@ export class Workstreams {
     return stream;
   }
 
+  private archiveChecked(id: string, revision: number, at: number) {
+    try {
+      this.run(SQL.archive, at, revision, at, id);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("Suspend workstream responsibilities first."))
+        throw invalid("Suspend the workstream's roles and delegations before archiving.");
+      throw error;
+    }
+  }
   /** A workstream that can be changed and placed in: an archived one is only read, moved out of, or restored. */
   private active(id: string): WorkstreamView {
     const stream = this.stream(id);

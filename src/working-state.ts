@@ -230,7 +230,7 @@ export class WorkingState {
   }
 
   /** `update`, inside a write transaction the caller holds: the owner's edit, with its effects on claims. */
-  updateWithin(input: TaskInput, expectedRevision: number, at: number): TaskRecord {
+  updateWithin(input: TaskInput, expectedRevision: number, at: number, forceRevision = false): TaskRecord {
     {
       const current = this.task(input.id);
       if (!current) throw new TaskError(`Task ${input.id} doesn't exist.`);
@@ -240,7 +240,9 @@ export class WorkingState {
       graph.set(input.id, input.dependencies);
       checkGraph(graph, [input.id]);
       const { schema: _s, revision: _r, createdAt: _c, updatedAt: _u, ...stored } = current;
-      if (bodyOf(input) === bodyOf(stored)) return current;
+      if (current.project !== input.project && this.db.prepare("SELECT 1 FROM work_task_scopes WHERE task=? AND scope<>''").get(input.id))
+        throw new TaskError("Return this task to Project scope before transferring it.");
+      if (!forceRevision && bodyOf(input) === bodyOf(stored)) return current;
       const revision = current.revision + 1;
       this.db
         .prepare("UPDATE work_tasks SET schema = ?, body = ?, revision = ?, updated_at = ? WHERE id = ?")

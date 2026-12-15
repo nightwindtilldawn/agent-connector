@@ -259,6 +259,7 @@ export interface ReviewHost {
   /** Refuses a caller whose access doesn't hold now, with its reason. */
   admit(caller: AgentCaller): void;
   /** The designated-write check (M1), inside the write's transaction. */
+  checkScope(task: string, grant: string, integration: string): void;
   checkDesignation(caller: AgentCaller, project: string | null, designation: unknown, action: string): DesignationGrant;
   actorOf(caller: AgentCaller): Actor;
   /**
@@ -503,6 +504,7 @@ export class WorkReviews {
     const h = this.host;
     const grant = h.checkDesignation(caller, project, args.designation, REVIEW_ACTION);
     const { p, task, settings } = this.pendingProposal(project, args.proposal);
+    h.checkScope(task.id, grant.id, caller.integration);
     const me: Reviewer = { session: sessionKey(caller.principal), integration: caller.integration };
     this.requireSeparate(me, task.id, settings.reviewSeparation);
     const active = this.activeOn(p.id);
@@ -566,6 +568,7 @@ export class WorkReviews {
     if (r.state !== "active") throw ended(r.state);
     if (at >= r.lapses_at) throw ended("lapsed");
     h.checkDesignation(caller, project, r.designation, REVIEW_ACTION);
+    h.checkScope(r.task, r.designation, caller.integration);
     let found: ReturnType<WorkReviews["pendingProposal"]>;
     try {
       found = this.pendingProposal(project, r.proposal);
