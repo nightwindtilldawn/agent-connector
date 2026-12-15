@@ -276,8 +276,8 @@ app
         await wait((x) => !!document.querySelector(".inspection .idLine")?.innerText.includes(x), id + " is open", id + " · Rev");
       },
       decisions: async () => {
-        await click(".inspection button", "Board decisions");
-        await wait(() => !!document.querySelector("dialog[open] .board-card"), "its board decisions are open");
+        await click(".inspection button", "Task decisions");
+        await wait(() => !!document.querySelector("dialog[open] .board-card"), "its task decisions are open");
       },
       press: (text) => click("dialog[open] button", text),
       close: () => click('dialog[open] [aria-label="Close"]'),
@@ -408,8 +408,8 @@ app
       const sendKey = (keyCode) => {
         for (const type of ["keyDown", "keyUp"]) page.win.webContents.sendInputEvent({ type, keyCode });
       };
-      sendKey("Enter");
-      await page.wait(() => !!document.activeElement.closest(".settings-nav"), "Enter opens Settings on its active tab");
+      sendKey("Space");
+      await page.wait(() => !!document.activeElement.closest(".settings-nav"), "Space opens Settings on its active tab");
       sendKey("Down");
       await page.wait(() => document.activeElement.id === "settings-tab-conversations", "Down selects Conversations");
       sendKey("Home");
@@ -577,7 +577,7 @@ app
     check(await c(says, "Earlier claims (1)"), "the ended claim stays readable");
     await close();
     await openTask("sf-returns-doc", "Support documentation");
-    await click(".inspection button", "Board record");
+    await click(".inspection button", "Task record");
     await wait(says, "a finished task's record keeps its claim", "Earlier claims (1)");
     check(await c(() => !/Confirm done|Revoke claim|Offer this task/.test(document.querySelector("dialog[open]").innerText)), "with nothing to decide");
     await close();

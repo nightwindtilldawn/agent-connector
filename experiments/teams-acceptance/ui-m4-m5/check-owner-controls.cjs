@@ -563,6 +563,13 @@ app
       await wait(ready, "Back reaches the canonical Workbench again");
     }
 
+    const session = "codex:019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d74";
+    await a.load("/?view=board-legacy&session=" + encodeURIComponent(session));
+    await wait((key) => new URLSearchParams(location.search).get("session") === key &&
+      !!document.querySelector(".workspaceRoot .sessionTitle")?.innerText.includes("Synthetic handoff"), "the saved session still opens in Workbench", session);
+    const empty = await browser("empty", { board: "empty", streams: "empty" }, "/?view=board");
+    await empty.wait(() => location.search === "?view=workspace" && !!document.querySelector(".content .newTask"), "a saved Board link opens an empty workspace with task creation");
+
     // ---- other pages: nothing but an operation, a board that never answers, an engine without operations ----
     const bare = await browser("bare", { operations: operations(), board: "empty", streams: "empty" }, "/");
     await bare.wait(() => document.querySelector(".operationsEntry .count")?.innerText === "1", "an operation alone opens the Workbench, with no task");

@@ -75,8 +75,8 @@ const CHECKOUT = { bind: "Bind a checkout", rebind: "Rebind a checkout", unbind:
 const TASK_FORM = "Task form";
 const OPERATIONS = "Operations";
 /** One task in the inspector. The second when nothing in it is for the owner to decide. */
-const DECISIONS = "Board decisions";
-const RECORD = "Board record";
+const DECISIONS = "Task decisions";
+const RECORD = "Task record";
 /** What a dialog about the shared grouping is about, named by id: another task or place may be opened behind it. */
 interface Subject {
   join?: { key: string; revision: number; placement: string };
@@ -2323,7 +2323,7 @@ export function Workspace({
         )}
         {t.proposal && (
           <button type="button" className="wb-btn outline" onClick={() => popup(DECISIONS)}>
-            Review board decisions
+            Review task decisions
           </button>
         )}
       </>

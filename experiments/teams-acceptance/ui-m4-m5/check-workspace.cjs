@@ -189,7 +189,7 @@ app
         return text?.includes("Two criteria are met") && text.includes("Blocking") && text.includes("Note") && text.includes("The links I sampled resolve.");
       }, "summary, blocking and non-blocking findings");
       await capture("desktop");
-      await byText("Board decisions", ".inspection button");
+      await byText("Task decisions", ".inspection button");
       await wait(() => {
         const buttons = [...document.querySelectorAll("dialog[open] button")];
         return buttons.some(b => b.innerText === "Confirm done" && b.disabled) && buttons.some(b => b.innerText === "Decline" && !b.disabled);
@@ -243,7 +243,7 @@ app
       }, "its earlier verdict stays listed with the reviews");
       await byText("Plan", ".viewBar button");
       await click("#ds-troubleshooting .selectTask");
-      await byText("Board decisions", ".inspection button");
+      await byText("Task decisions", ".inspection button");
       await wait(() => !!document.querySelector("dialog[open]")?.innerText.includes("Confirm done"), "owner board control");
       await click('dialog[open] [aria-label="Close"]');
       await click("#ds-faq .selectTask");
@@ -286,7 +286,7 @@ app
       }, "confirmed report uses original criteria after a Done edit");
       await click('dialog[open] [aria-label="Close"]');
       await click("#sf-rounding .selectTask");
-      await byText("Board decisions", ".inspection button");
+      await byText("Task decisions", ".inspection button");
       await wait(() => [...document.querySelectorAll("dialog[open] button")].some(b => b.innerText === "Confirm done" && !b.disabled), "owner policy permits confirmation");
       await click('dialog[open] [aria-label="Close"]');
       await click("#sf-translate .selectTask");

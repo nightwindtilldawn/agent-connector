@@ -1,4 +1,4 @@
-# Shared Working State: task records and the planning board
+# Shared Working State: task records in Workbench
 
 The first increment of Stage 9's Shared Working State, brought forward by the owner on 11 December 2026.
 [Memory delivery](memory-delivery-recommendation.md) It stays useful on its own and doesn't depend on any memory
@@ -46,7 +46,7 @@ change is written to the audit log as the owner's.
   a task in the same file. An id that already exists is refused. [Example](examples/tasks.example.json)
 - **Changing a task.** `POST /api/v1/working-state/tasks` with `{ "action": "update", "task": {…},
   "expectedRevision": n }` replaces the whole record. A stale revision is refused, and an identical record changes
-  nothing. The planning board doesn't edit tasks. The Workbench does, with this route.
+  nothing. The Workbench uses this route to edit tasks.
 - **In the Workbench.** **New task** adds one task the way an import does. A task's details offer **Edit…**,
   **Cancel task…** (an unfinished task) and **Reopen…** (a done or cancelled one, back to `open`). Each form says what
   the new revision does to open offers, the active claim and its proposal. When the task changed meanwhile, nothing is
