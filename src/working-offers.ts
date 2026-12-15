@@ -78,9 +78,9 @@ export interface OfferHost {
   ready(task: TaskRecord): void;
   /** Closes, as stale, the pending claim requests bound to an offer that is ending. */
   closeBound(offer: string, actor: Actor, at: number, decision: string | null): void;
-  /** The designated-write check (M1), inside the write's transaction. */
   scopeProject?: (workspace: string | null) => string | null;
   checkScope(task: string, grant: string, integration: string): void;
+  /** The designated-write check (M1), inside the write's transaction. */
   checkDesignation(caller: AgentCaller, project: string | null, designation: unknown, action: string): DesignationGrant;
   /** A task in the caller's view, after the caller's access is checked; any other id gets the same refusal. */
   visibleTask(caller: AgentCaller, project: string | null, task: unknown): TaskRecord;

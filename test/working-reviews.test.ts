@@ -12,6 +12,7 @@ import type { Review, ReviewView } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
+import { Projects } from "../src/messaging/projects.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
@@ -2062,6 +2063,64 @@ test("identity outages restrict actions without erasure. Replacement suspends, l
     assert.equal(s.count("SELECT count(*) n FROM work_delegations WHERE task='a'"), 4);
     assert.throws(() => s.db.exec("UPDATE work_delegations SET scope=''"), /append-only/);
     assert.throws(() => s.db.exec("DELETE FROM work_delegations"), /append-only/);
+  } finally {
+    s.db.close();
+  }
+});
+
+test("folder unregister uses the canonical project and rolls suspension back with registration", async () => {
+  const s = scoped();
+  try {
+    const p = new Projects(s.db, { realpath: (path) => path, isDir: (path) => (path === P ? true : null) });
+    assert.deepEqual(p.register(P, 1), { ok: true, root: P });
+    assert.equal(p.contactPlacement(P)?.project?.id, P);
+    await s.delegate("one");
+    const id = await s.grant("reviewer", "rev");
+    const live = () => s.count("SELECT count(*) n FROM work_designations WHERE id=? AND state='live'", id);
+    const before = s.ws.task("a")!.revision;
+    let abort = true;
+    p.onUnregister = (project) => {
+      assert.equal(s.db.isTransaction, true);
+      assert.equal(project, P);
+      s.claims.suspendProject(project);
+      if (abort) throw Error("abort fixture");
+    };
+    assert.throws(() => p.unregister(P), /abort fixture/);
+    assert.equal(p.registered().length, 1);
+    assert.equal(live(), 1);
+    assert.equal(s.ws.task("a")!.revision, before);
+    abort = false;
+    assert.equal(p.unregister(P), true);
+    assert.equal(p.registered().length, 0);
+    assert.equal(s.ws.task("a")!.revision, before + 1);
+    assert.equal(live(), 0);
+    assert.equal(p.register(P, 2).ok, true);
+    assert.equal(s.claims.board().roleScopes?.tasks[0].suspended, true);
+    assert.equal(live(), 0);
+    assert.equal(s.claims.view(s.caller("rev")).designations.length, 0);
+  } finally {
+    s.db.close();
+  }
+});
+
+test("unverified replay of an independent claim or note is withheld without duplicating the work", async () => {
+  const s = scoped();
+  try {
+    await s.delegate("one");
+    const who = s.caller("holder"),
+      noteBy = s.caller("holder");
+    const claim = () => s.claims.claim(who, "a");
+    const result = ok(claim());
+    const note = () => s.claims.report(noteBy, { claim: result.claim, note: "Current progress" });
+    s.proof.value = null;
+    const recorded = ok(note());
+    refusedAs(claim(), "scope-unavailable");
+    refusedAs(note(), "scope-unavailable");
+    s.proof.value = "root+common-1";
+    assert.deepEqual(claim(), result);
+    assert.deepEqual(note(), recorded);
+    assert.equal(s.count("SELECT count(*) n FROM work_claim_notes"), 1);
+    assert.equal(s.count("SELECT count(*) n FROM work_claims"), 1);
   } finally {
     s.db.close();
   }

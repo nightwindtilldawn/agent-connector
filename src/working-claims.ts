@@ -2088,7 +2088,12 @@ export class WorkClaims {
                 throw e;
               }
             }
-            if (!this.covers(prior.task, prior.grant_id ?? undefined, caller.integration)) return call.refuse(noDesignation());
+            if (!this.covers(prior.task, prior.grant_id ?? undefined, caller.integration))
+              return call.refuse(
+                prior.grant_id
+                  ? noDesignation()
+                  : new ClaimError("scope-unavailable", "Cannot verify the task scope for this earlier result. Check the task before retrying."),
+              );
           }
         }
         return outcome;

@@ -1875,6 +1875,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           generation TEXT NOT NULL, version INTEGER NOT NULL, task TEXT NOT NULL, revision INTEGER NOT NULL,
           project TEXT, scope TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL,
           PRIMARY KEY(generation,version));
+        -- Version zero captures the current revision at migration, not a reconstructed origin.
         INSERT INTO work_delegations
           SELECT s.generation,0,t.id,t.revision,json_extract(t.body,'$.project'),'','baseline',t.updated_at
           FROM work_tasks t JOIN work_task_scopes s ON s.task=t.id;
