@@ -52,6 +52,10 @@ export class AgentAccess {
   /** Runs `observer` inside every revocation's transaction, before the revocation is recorded. */
   observeRevocations(observer: RevocationObserver) {
     this.observers.push(observer);
+    return () => {
+      const i = this.observers.indexOf(observer);
+      if (i >= 0) this.observers.splice(i, 1);
+    };
   }
 
   /** Records a revocation (again: keeps the first time), with its observers' effects. Returns false for a malformed subject. */

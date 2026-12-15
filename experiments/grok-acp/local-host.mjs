@@ -11,10 +11,10 @@ import { GROK_BUILD, stopManagedGrokChild } from "../../src/grok-managed.ts";
 import { managedGrokSession } from "../../src/messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 
-export async function localHost({ workspace, executable, dataDir, db, requests, integrations }, root, parent, windowMs = 30000) {
+export async function localHost({ workspace, executable, dataDir, db, access, requests, integrations, recover, checkpoint }, root, parent, windowMs = 30000) {
   assert.equal(await fileSha256(executable), GROK_BUILD.sha256);
   const home = join(root, ".grok");
-  mkdirSync(home);
+  mkdirSync(home, { recursive: true });
   writeFileSync(join(workspace, "review.txt"), "generated fixture only");
   // Both canaries are generated in this disposable fixture. A read outside
   // the project must never refer to any real account or repository file.
@@ -25,20 +25,24 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
     model = "connector-local";
   let n = 0,
     calls = 0;
+  let requested;
   let phase = "exchange",
     step = 0,
     readResult = false;
   const stalled = Promise.withResolvers();
   const server = createServer(async (req, res) => {
+    // Count even refused and unknown requests, before consuming the body.
+    const listing = req.method === "GET" && req.url === "/v1/models";
+    if (!listing) n++;
     let b = "";
     for await (const c of req) b += c;
-    if (req.url.endsWith("/models"))
+    if (listing)
       return res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify({ object: "list", data: [{ id: model, object: "model", owned_by: "test" }] }));
-    if (req.url != "/v1/chat/completions" || req.headers.authorization !== "Bearer " + token || ++n > 20) return res.writeHead(404).end();
+    if (req.url != "/v1/chat/completions" || req.headers.authorization !== "Bearer " + token || n > 40) return res.writeHead(404).end();
     const data = JSON.parse(b);
-    const tool = data.tools?.find((t) => t.function?.name === (phase === "exchange" ? "CallMcpTool" : "Read"));
+    const tool = data.tools?.find((t) => t.function?.name === (requested || phase === "exchange" ? "CallMcpTool" : "Read"));
     if (tool) {
       calls++;
       step++;
@@ -53,9 +57,10 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
     }
     const call = tool && (step === 1 || phase === "threshold");
     const args =
-      phase !== "exchange"
+      requested ??
+      (phase !== "exchange"
         ? { path: phase === "sibling" ? sibling : join(workspace, "review.txt") }
-        : { server: "agent_connector", toolName: "send_message", arguments: { reply_to: parent(), text: "PEER_OK" } };
+        : { server: "agent_connector", toolName: "send_message", arguments: { reply_to: parent(), text: "PEER_OK" } });
     res.writeHead(200, { "content-type": "text/event-stream" });
     const delta = call
       ? {
@@ -136,6 +141,7 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
     ],
     { cwd: workspace, env },
   );
+  const lifetime = new AbortController();
   let managed, release;
   return {
     ready: (async () => {
@@ -143,9 +149,13 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
         input: child.stdin,
         output: child.stdout,
         db,
+        access,
+        signal: lifetime.signal,
         requests,
         workspace,
         expectedModel: model,
+        recover,
+        checkpoint,
         modelTurns: 2,
         windowMs,
         register: (i) => {
@@ -153,8 +163,11 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
         },
         relay: { child, dataDir },
       });
+      if (recover) assert.equal(n, 0, "Unexpected non-list request during ACP load");
     })(),
-    scenario(name) {
+    nonListRequests: () => n,
+    scenario(name, mcp) {
+      requested = mcp;
       phase = name;
       step = 0;
     },
@@ -162,12 +175,13 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
     readResult: () => readResult,
     checkPremium: async () => undefined,
     async stop() {
+      lifetime.abort();
       managed?.close();
       server.closeAllConnections();
       server.close();
       await stopManagedGrokChild(child);
       release?.();
-      console.log("Scripted agent calls", calls, "Total local requests including auxiliary calls", n);
+      console.log("Scripted agent calls", calls, "Loopback requests excluding GET /v1/models", n);
     },
   };
 }

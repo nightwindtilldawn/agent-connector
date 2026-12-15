@@ -181,7 +181,9 @@ last numbers and says why. Readings are kept in `quotas.json`.
 
 ## Grok Build in Workbench
 
-On Windows, open **Settings → Agents → Grok Build**. Enter the full path to an existing disposable workspace and select **Open Grok Build**. Workbench holds one managed conversation at a time: opening the same workspace again returns it, **Close session** ends it and its processes, and after a session has ended, opening starts a new one. Hosted prompts and replies remain disabled pending separate billing and runtime qualification. Only the isolated scripted loopback fixture has qualified two-way operation for this revision.
+On Windows, open **Settings → Agents → Grok Build**. Enter the full path to an existing disposable workspace and select **Open Grok Build**. Workbench holds one managed conversation at a time: opening the same workspace again returns it, **Close session** ends it and its processes, and after a session has ended, opening starts a new one. The hosted launcher cannot load native history after a restart. Recovery is qualified only in an isolated local test with a scripted model.
+
+Hosted turns and recovery remain disabled pending separate billing and runtime qualification and owner approval. The [local qualification and capability table](experiments/grok-acp/README.md#recovery-and-capabilities) covers the pinned client, scripted two-way messages, task offers and advisory reviews.
 
 In the desktop app, close the session to edit **Review limits**. Each message defaults to six model turns, ten working minutes, ten minutes per approval and thirty minutes total. Approval waits count toward the total. A tool continuation at the model threshold triggers cancellation. These settings cannot guarantee a spending limit. A remembered read approval can cover the same file for later senders in that session. It expires on close. Grok can read outside the workspace without asking Connector. Use a separate OS account with restricted filesystem access when isolation matters.
 

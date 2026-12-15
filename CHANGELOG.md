@@ -18,6 +18,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- Added [local Grok recovery qualification](experiments/grok-acp/README.md#recovery-and-capabilities) across engine restarts with scripted messages, task offers and review checks. A recovered conversation gets a fresh address and remains ineligible to review its earlier work. Hosted turns and recovery remain disabled.
+
 - **Create & Join Workstream** in a top-level session’s Details creates a workstream and saves the owner’s
   placement together. Replacing an explicit placement requires confirmation. Shared relay guidance suggests
   grouping at most once per distinct initiative using only existing context. See [owner controls](docs/workstream-suggestions.md#conversational-suggestions).
