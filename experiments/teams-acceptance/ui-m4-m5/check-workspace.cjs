@@ -233,6 +233,60 @@ app
       await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "restore returns the full native branch to its project");
       await click(".crumb button");
       await byText("docs-site", ".projectNav>.line button[title]");
+      // A paired page has no authority to open native clients. Simulate only
+      // its desktop responses here. No launcher, plugin or model is invoked.
+      await click('.rail button[aria-label="New session"]');
+      await wait(() => document.querySelector(".wb-dialog [role=alert]")?.innerText.includes("desktop app"), "paired page explains desktop-only creation");
+      await click('.wb-dialog button[aria-label="Close"]');
+      await c(() => {
+        const real = window.fetch;
+        const result = (data, status=200) => new Response(JSON.stringify(data), {status});
+        const key = document.querySelector(".generalGroup .person").dataset.id;
+        window.launchCounts = {creates:0, reads:0};
+        window.restoreFetch = () => { window.fetch = real; };
+        window.fetch = async (path, init) => {
+          if (path === "/api/v1/workbench/native-sessions") {
+            const b = JSON.parse(init.body);
+            if (b.action === "preview") return result({project:b.project, token:"sample", options:[
+              {id:"other",name:"Other",disabled:"Provider unavailable"},
+              {id:"sample",name:"Sample",note:"Synthetic desktop provider"},
+            ]});
+            window.launchCounts.creates++;
+            if (b.id !== "sample" || b.name !== "Synthetic handoff" || b.token !== "sample") return result({error:"Wrong confirmation"},409);
+            return result({key});
+          }
+          if (typeof path === "string" && path.includes("?nativeRoot=")) {
+            window.launchCounts.reads++;
+            if (window.launchCounts.reads===1) return result({},404);
+            return real(path.split("?")[0],init);
+          }
+          return real(path,init);
+        };
+      });
+      await click('.rail button[aria-label="New session"]');
+      await wait(() => document.querySelector(".wb-dialog .orgForm")?.innerText.includes("Synthetic desktop provider") &&
+        document.querySelector(".wb-dialog [type=submit]").disabled, "new session uses the available provider and requires a name");
+      await click('.wb-dialog button[aria-label="Close"]');
+      await wait(() => !document.querySelector(".wb-dialog[open]") && window.launchCounts.creates === 0 &&
+        window.launchCounts.reads === 0, "cancelling a native preview starts no session");
+      await click('.rail button[aria-label="New session"]');
+      await wait(() => !!document.querySelector(".wb-dialog .orgForm input"), "reopening the form requests a new preview");
+      await c(() => {
+        const title = document.querySelector(".wb-dialog .orgForm input");
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(title,"Synthetic handoff");
+        title.dispatchEvent(new Event("input",{bubbles:true}));
+      });
+      await wait(() => document.querySelector(".wb-dialog [type=submit]")?.disabled === false, "new session requires explicit creation");
+      await capture("native-session");
+      await c(() => {
+        const form = document.querySelector(".wb-dialog .orgForm");
+        form.requestSubmit();
+        form.requestSubmit();
+      });
+      await wait(() => !document.querySelector(".wb-dialog[open]") && document.querySelector(".transcript")?.innerText.includes("Synthetic handoff") &&
+        window.launchCounts.creates===1 && window.launchCounts.reads===2, "one launch and two lookups open the exact conversation");
+      await c(() => window.restoreFetch());
+      await click(".crumb button");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Project roles"), "project roles and settings");
       await click(".listing");
       await click("#ds-glossary .selectTask");

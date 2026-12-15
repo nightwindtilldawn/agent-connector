@@ -268,7 +268,11 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/stream",
       "/api/not-a-route",
     ];
+    const nativePath = "/api/v1/workbench/native-sessions";
+    const nativeLookup = "/api/sessions/test%3Ablank?nativeRoot=missing";
+    assert.equal((await raw(port, "GET", nativeLookup, key)).status, 404);
     const writes = [
+      nativePath,
       limitPath,
       "/api/v1/workbench/launchers",
       "/api/v1/billing",
@@ -452,6 +456,9 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const cookie = { cookie: setCookie.split(";")[0] };
     const page = { ...cookie, "x-workbench-bind": bind };
     assert.equal((await raw(port, "POST", limitPath, { ...page, ...origin }, saveBody)).status, 403);
+    assert.equal((await raw(port, "GET", nativeLookup, page)).status, 403);
+    for (const action of ["preview", "create"])
+      assert.equal((await raw(port, "POST", nativePath, { ...page, ...origin }, JSON.stringify({ action }))).status, 403);
     assert.equal(JSON.parse((await raw(port, "GET", policyPath, page)).body).editable, false);
     assert.equal((await raw(port, "POST", policyPath, { ...page, ...origin }, change)).status, 403);
     assert.equal(JSON.parse((await raw(port, "GET", policyPath, key)).body).rule.mode, "subscription");

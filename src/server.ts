@@ -8,6 +8,7 @@
 // server.json; the workbench key never leaves the data folder and the app.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
+import { LaunchRefusal, NativeStarts, nativeRoot } from "./native-start.ts";
 import { readdirSync, statSync } from "node:fs";
 import { publishServerFile, removeServerFile } from "./server-file.ts";
 import { readFile } from "node:fs/promises";
@@ -214,6 +215,8 @@ export function startServer({
 }: ServerOptions) {
   const messaging = messagingOptions && { ...messagingOptions, integrations };
   const billing = new Billing(db);
+  const starts = new NativeStarts(integrations, billing, (project) => (messaging ? nativeRoot(messaging.projects, project) : null));
+  for (const i of integrations.all()) i.workbench?.nativeStart?.restore?.(dataDir);
   let claudeBillingBlocked = false;
   const knowledge = new KnowledgeEnrollment(db);
   const curation = new OwnerCuration(db, knowledge);
@@ -391,6 +394,23 @@ export function startServer({
             return json(res, 200, auth.issuePairCode());
           }
           if (method === "GET" && path === "/api/v1/workbench/session") return json(res, 200, { signedIn: true, via: checked.via });
+          if (method === "POST" && path === "/api/v1/workbench/native-sessions") {
+            if (!desktopOwner) return json(res, 403, { error: "Create native sessions in the Agent Connector desktop app." });
+            const b = await readBody(req);
+            if (b?.action === "preview" && typeof b.project === "string") {
+              const preview = starts.preview(b.project);
+              return json(res, preview.error ? 409 : 200, preview);
+            }
+            if (b?.action !== "create" || typeof b.token !== "string" || typeof b.id !== "string" || typeof b.name !== "string")
+              return json(res, 400, { error: "Select a project, provider and session name." });
+            try {
+              const result = await starts.open(b.token, b.id, b.name);
+              notify();
+              return json(res, 200, result);
+            } catch (error) {
+              return json(res, 409, { error: (error as Error).message, ...(error instanceof LaunchRefusal && { code: "not-started" }) });
+            }
+          }
           if (method === "GET" && path === "/api/v1/workbench/launchers") return json(res, 200, { launchers: launchers.map((l) => l.view(desktopOwner)) });
           if (method === "POST" && path === "/api/v1/workbench/launchers/limits") {
             if (!desktopOwner) return json(res, 403, { error: "Change review limits in the desktop app." });
@@ -706,6 +726,7 @@ export function startServer({
         )
           return;
         if (path === "/api/sessions") {
+          for (const i of integrations.all()) await i.workbench?.nativeStart?.reconnect?.();
           return json(
             res,
             200,
@@ -720,7 +741,23 @@ export function startServer({
           } catch {
             return json(res, 400, { error: "invalid session key" });
           }
+          const root = url.searchParams.get("nativeRoot");
+          const split = key.indexOf(":");
+          const start = integrations.get(key.slice(0, split))?.workbench?.nativeStart;
+          if (root !== null) {
+            if (!desktopOwner) return json(res, 403, { error: "Desktop lookup required." });
+            if (!start || (start.ready && !(await start.ready(key.slice(split + 1), root)))) return json(res, 404, { error: "Waiting for native setup." });
+          } else await start?.reconnect?.(key.slice(split + 1));
           const [found] = withProjects(withStops(listSessions(db, integrations, live, requests.waitingSessions(), 1, reachable, key)));
+          if (
+            root !== null &&
+            (!found ||
+              found.parentKey !== undefined ||
+              found.project !== root ||
+              !found.cwd ||
+              messaging?.projects.contactPlacement(found.cwd)?.workspace !== root)
+          )
+            return json(res, 404, { error: "Waiting for native setup." });
           return found ? json(res, 200, found) : json(res, 404, { error: "no such session" });
         }
         if (path === "/api/summary") return json(res, 200, summary(db, Number(url.searchParams.get("since") ?? startOfToday())));
@@ -750,6 +787,8 @@ export function startServer({
         const conv = /^\/api\/sessions\/(.+)\/conversation$/.exec(path);
         if (conv) {
           const key = decodeURIComponent(conv[1]);
+          const split = key.indexOf(":");
+          await integrations.get(key.slice(0, split))?.workbench?.nativeStart?.reconnect?.(key.slice(split + 1));
           const limit = Number(url.searchParams.get("limit") ?? 300);
           if (url.searchParams.get("plan") === "1") {
             const view = conversationView(db, engine, key, limit, true, url.searchParams.get("source"), integrations);

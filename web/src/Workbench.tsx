@@ -6,6 +6,8 @@ import { useDragMotion } from "./useDragMotion.ts";
 import { ancestorsOf } from "./sessionTree.ts";
 import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
 import { InitiativePanel } from "./InitiativePanel.tsx";
+import { NewSession } from "./NewSession.tsx";
+const NEW_SESSION = "New session";
 const INITIATIVES = "Initiative decisions";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
@@ -62,6 +64,7 @@ type Props = {
   requests: PendingRequest[];
   aliases: Record<string, { name?: string; hidden?: boolean }>;
   setArchived: (key: string, hidden: boolean) => void;
+  nameStartedSession: (key: string, name: string) => void;
   session?: string;
   openSession: (key?: string) => void;
   conversation: (showExecution: boolean) => React.ReactNode;
@@ -319,6 +322,7 @@ export function Workspace({
   requests,
   aliases,
   setArchived,
+  nameStartedSession,
   changes,
   session,
   openSession,
@@ -1258,6 +1262,7 @@ export function Workspace({
       <>
         <div className="navHead">
           <strong>Workspace</strong>
+          <Tool name="plus" hint={NEW_SESSION} action={() => popup(NEW_SESSION)} />
           <Tool name="panel" hint="Collapse navigation" action={() => panel("left")} />
         </div>
         <label className="search">
@@ -2538,6 +2543,18 @@ export function Workspace({
   }
   function modalBody() {
     if (!modal) return null;
+    if (modal === NEW_SESSION)
+      return (
+        <NewSession
+          projects={projects}
+          initial={(session ? personFor(session)?.project : project.id) ?? ""}
+          open={(key, title) => {
+            if (title && !aliases[key]?.name) nameStartedSession(key, title);
+            changes.dispatchEvent(new Event("change"));
+            chat(key);
+          }}
+        />
+      );
     if (modal === INITIATIVES)
       return initiatives && state.snapshot ? (
         <InitiativePanel

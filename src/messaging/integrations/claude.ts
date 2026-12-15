@@ -191,6 +191,7 @@ export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
   };
 }
 
+import { claudeStart } from "../../agents/native-start.ts";
 export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
   name: "Claude Code",
@@ -215,6 +216,7 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
   identity: claudeIdentity(deps),
   sessions: claudeSessions(deps?.sessions),
   workbench: {
+    nativeStart: process.platform === "win32" && channel ? claudeStart(channel) : undefined,
     runningObservedAt: (id, live) => live.get(id)?.observedAt,
     state: (id, _file, _at, live) => live.get(id)?.status ?? "closed",
     footer(s) {

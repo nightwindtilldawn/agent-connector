@@ -71,7 +71,7 @@ export function listSessions(
     .map((r) => {
       const integration = integrations.get(r.agent);
       const checkedIn = reachable.has(r.key);
-      const observed = integration?.workbench?.state?.(r.session_id, r.file, r.updated_at, claude);
+      const observed = integration?.workbench?.state?.(r.session_id, r.file, r.updated_at, claude, r.client);
       const now = Date.now();
       const source = integration?.workbench;
       const signalAt =
@@ -99,8 +99,37 @@ export function listSessions(
     });
   const usage = db.prepare(`SELECT ${TOTALS} FROM events e WHERE e.session = ?`);
   const external: SessionView[] = [];
+  let indexed: ReturnType<Db["prepare"]> | undefined;
   for (const { id, workbench } of integrations.all()) {
-    if (!workbench?.list || (key !== undefined && !key.startsWith(id + ":"))) continue;
+    if (key !== undefined && !key.startsWith(id + ":")) continue;
+    // A verified new interactive session can check in before the first transcript.
+    // This projection is only for the owner. Never add a synthetic ledger row.
+    for (const entry of workbench?.nativeStart?.beforeLog?.() ?? []) {
+      const sessionKey = id + ":" + entry.sessionId;
+      if (key !== undefined && key !== sessionKey) continue;
+      indexed ??= db.prepare("SELECT 1 FROM sessions WHERE key=? AND updated_at IS NOT NULL");
+      if (indexed.get(sessionKey)) {
+        workbench?.nativeStart?.indexed?.(entry.sessionId);
+        continue;
+      }
+      const state = workbench?.state?.(entry.sessionId, null, entry.at, claude);
+      if (!state || state === "closed" || !reachable.has(sessionKey)) continue;
+      external.push({
+        key: sessionKey,
+        agent: id,
+        sessionId: entry.sessionId,
+        title: entry.title,
+        cwd: entry.cwd,
+        client: null,
+        startedAt: entry.at,
+        updatedAt: entry.at,
+        state: waiting.has(sessionKey) ? "waiting" : state,
+        reachable: true,
+        model: null,
+        tokens: totals(null),
+      });
+    }
+    if (!workbench?.list) continue;
     for (const s of workbench.list(limit, key?.slice(id.length + 1))) {
       if (s.agent !== id || (key !== undefined && s.key !== key)) continue;
       external.push({
@@ -171,7 +200,13 @@ export function conversationView(
     return items ? { items, ...NO_PLAN, supported: false } : null;
   }
   const row = db.prepare("SELECT agent, file FROM sessions WHERE key = ?").get(key) as any;
-  if (!row?.file) return null;
+  if (!row?.file) {
+    const blank = integrations
+      ?.get(key.slice(0, separator))
+      ?.workbench?.nativeStart?.beforeLog?.()
+      .some((s) => s.sessionId === key.slice(separator + 1));
+    return blank ? { items: [], ...NO_PLAN, supported: true } : null;
+  }
   const agent = engine.agent(row.agent);
   if (!agent?.items) return { items: [], ...NO_PLAN, supported: false };
   const native = withPlan ? agent.planReader?.(key.slice(row.agent.length + 1)) : undefined;
