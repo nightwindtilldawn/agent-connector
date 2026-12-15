@@ -1,0 +1,272 @@
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, realpathSync, statSync, existsSync } from "node:fs";
+import { basename, join, isAbsolute } from "node:path";
+import { once } from "node:events";
+import { readJsonFile, writeJsonFile } from "../json-file.ts";
+import { config } from "../config.ts";
+import { canonicalPath, within } from "../messaging/projects.ts";
+import { findExecutable, startJsonProcess, type JsonProcess } from "../quotas.ts";
+import { codexExecutable } from "./codex-hook-review.ts";
+import { channelConfigured, pluginInstalledAsync } from "../plugin-install.ts";
+import { claudeSessionsVerified } from "../live.ts";
+import type { ClaudeChannel } from "../claude-channel.ts";
+import { LaunchRefusal, type NativeStart } from "../native-start.ts";
+
+// Pass Windows profile paths, never the engine's provider overrides or Connector environment.
+export function nativeEnvironment(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (
+      value &&
+      /^(SystemRoot|WINDIR|SystemDrive|COMSPEC|PATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|ProgramData|ProgramFiles|ProgramFiles\(x86\)|USERNAME|USERDOMAIN|LANG)$/i.test(
+        key,
+      )
+    )
+      env[key] = value;
+  }
+  return env;
+}
+
+const executable = (file: string | null) => (file && isAbsolute(file) && /\.exe$/i.test(file) ? file : null);
+const codexBin = () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && executable(codexExecutable());
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+const uncertain = "Could not confirm the new Codex session. Check recent sessions before creating another.";
+
+// Starting alone is lazy. Naming the empty thread asks Codex to save it. Never
+// start a turn or enqueue a placeholder. Leave all native approval settings intact.
+export async function createCodexThread(server: JsonProcess, home: string, root: string, name: string, recheck: () => void) {
+  let refusal: unknown;
+  function allowed() {
+    try {
+      recheck();
+    } catch (error) {
+      refusal = error;
+      throw error;
+    }
+  }
+  let id = 0;
+  const request = async (method: string, params: unknown) => {
+    server.send({ method, id: ++id, params });
+    const answer = await server.next((m) => m?.id === id, Date.now() + 20000);
+    if (!answer?.result || answer.error) throw Error(uncertain);
+    return answer.result;
+  };
+  try {
+    await request("initialize", { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } });
+    server.send({ method: "initialized" });
+    allowed();
+    const { thread } = await request("thread/start", { cwd: root });
+    if (
+      typeof thread?.id !== "string" ||
+      !uuid.test(thread.id) ||
+      thread.ephemeral !== false ||
+      canonicalPath(thread.cwd) !== root ||
+      thread.turns?.length !== 0
+    )
+      throw Error(uncertain);
+    const threadId = thread.id;
+    allowed();
+    await request("thread/name/set", { threadId, name });
+    const { thread: saved } = await request("thread/read", { threadId });
+    if (saved?.id !== threadId || saved.name !== name || saved.turns?.length !== 0 || saved.path !== thread.path || canonicalPath(saved.cwd) !== root)
+      throw Error(uncertain);
+    const path = realpathSync.native(saved.path);
+    if (
+      !within(path, realpathSync.native(join(home, "sessions"))) ||
+      !basename(path).startsWith("rollout-") ||
+      !basename(path).endsWith(threadId + ".jsonl") ||
+      statSync(path).size > 1024 * 1024
+    )
+      throw Error(uncertain);
+    if (blankThread(path, threadId) !== root) throw Error(uncertain);
+    return threadId;
+  } catch {
+    if (refusal) throw refusal;
+    throw Error(uncertain);
+  } finally {
+    server.close();
+  }
+}
+// Used for display only. A fresh timestamp on a blank named rollout is not execution.
+function blankThread(path: string, id: string) {
+  const [header, ...extra] = readFileSync(path, "utf8").trim().split("\n");
+  const record = JSON.parse(header);
+  if (record.type !== "session_meta" || record.payload?.id !== id || record.payload.originator !== "agent_connector") return null;
+  for (const line of extra) {
+    const event = JSON.parse(line);
+    if (event.type !== "event_msg" || event.payload?.type !== "thread_name_updated") return null;
+  }
+  return canonicalPath(record.payload.cwd);
+}
+const blankFiles = new Map<string, { stamp: string; empty: boolean }>();
+export function blankCodexRollout(path: string, id: string) {
+  try {
+    const stat = statSync(path);
+    if (stat.size > 1024 * 1024) return false;
+    const stamp = id + ":" + stat.size + ":" + stat.mtimeMs;
+    const last = blankFiles.get(path);
+    if (last?.stamp === stamp) return last.empty;
+    const empty = !!blankThread(path, id);
+    if (blankFiles.size >= 512) blankFiles.delete(blankFiles.keys().next().value!);
+    blankFiles.set(path, { stamp, empty });
+    return empty;
+  } catch {
+    return false;
+  }
+}
+export const codexStart: NativeStart = {
+  note: "Creates an empty native thread. Codex can load project configuration and integrations. Sending a message later may wake Codex Desktop.",
+  unavailable: () => (codexBin() ? undefined : "The native Codex executable is unavailable."),
+  open(root, name, recheck) {
+    const bin = codexBin();
+    if (!bin) throw new LaunchRefusal("Codex is unavailable.");
+    recheck();
+    const env = { ...nativeEnvironment(), CODEX_HOME: config.codexHome };
+    const unset = Object.keys(process.env).filter((k) => !Object.hasOwn(env, k));
+    return createCodexThread(startJsonProcess([bin], ["app-server"], { env, unset }), config.codexHome, root, name, recheck);
+  },
+};
+
+const consoleHost = () => join(process.env.SystemRoot ?? "C:\\Windows", "System32", "conhost.exe");
+const claudeBin = () => executable(findExecutable("claude"));
+async function interactiveTerminal(root: string, id: string, name: string, recheck: () => void) {
+  const bin = claudeBin();
+  const env = { ...nativeEnvironment(), CLAUDE_CONFIG_DIR: config.claudeHome };
+  if (!bin || !(await pluginInstalledAsync({ bin, env }))) throw new LaunchRefusal("Could not verify the Claude Code plugin. Check Settings → Agents.");
+  recheck();
+  const child = spawn(consoleHost(), [bin, "--session-id", id, "--name", name], { cwd: root, env, detached: true, stdio: "ignore", windowsHide: false });
+  await once(child, "spawn");
+  child.unref();
+  return child;
+}
+// A private, bounded display hint for an empty terminal. Never replay a launch
+// or authorize a reply from it. Only an id, a root digest and a time survive.
+const pendingLifetime = 24 * 60 * 60 * 1000;
+const pendingLimit = 64;
+const digest = (root: string) => createHash("sha256").update(root).digest("hex");
+type Pending = { sessionId: string; root: string; at: number; title?: string; cwd?: string; check?: symbol };
+
+export function claudeStart(
+  channel: Pick<ClaudeChannel, "canReach">,
+  launch: (root: string, id: string, name: string, recheck: () => void) => Promise<Pick<import("node:events").EventEmitter, "once">> = interactiveTerminal,
+  verified: () => Promise<ReadonlyMap<string, { cwd?: string; name?: string }>> = async () => (await claudeSessionsVerified()).live,
+): NativeStart {
+  const launched = new Map<string, Pending>();
+  let file: string | undefined;
+
+  function persist() {
+    if (file)
+      writeJsonFile(
+        file,
+        Array.from(launched.values(), ({ sessionId, root, at }) => ({ sessionId, root, at })),
+      );
+  }
+  function forget(id: string) {
+    if (!launched.delete(id)) return;
+    try {
+      persist();
+    } catch {
+      // Cleanup must not break session reads. On restart stale hints still
+      // require a verified live terminal and yield to indexed transcripts.
+    }
+  }
+  const fresh = (at: number) => at <= Date.now() && at > Date.now() - pendingLifetime;
+  async function reconnect(only?: string) {
+    // List, detail and readiness reads can overlap. Invalidate only checks
+    // for the affected ids, even when the newer read sees no channel.
+    const check = Symbol();
+    const candidates = [...launched.values()].filter((s) => {
+      if (!fresh(s.at)) {
+        forget(s.sessionId);
+        return false;
+      }
+      if (only && s.sessionId !== only) return false;
+      s.check = check;
+      if (channel.canReach(s.sessionId)) return true;
+      s.cwd = undefined;
+      return false;
+    });
+    if (!candidates.length) return false;
+    const live = await verified().catch(() => undefined);
+    // Preserve the last display on a probe failure, without confirming readiness.
+    if (!live) return false;
+    let confirmed = false;
+    for (const s of candidates) {
+      if (s.check !== check || launched.get(s.sessionId) !== s) continue;
+      const current = live.get(s.sessionId);
+      const cwd = canonicalPath(current?.cwd);
+      if (!cwd || digest(cwd) !== s.root || !channel.canReach(s.sessionId) || !fresh(s.at)) {
+        s.cwd = undefined;
+        continue;
+      }
+      s.cwd = cwd;
+      s.title ??= current?.name || "Claude Code";
+      confirmed = true;
+    }
+    return confirmed;
+  }
+  return {
+    note: "Opens an interactive Claude Code terminal. Leave it open and complete any native prompts there. Terminal activity is outside Connector budget control.",
+    unavailable: () =>
+      !claudeBin() || !existsSync(consoleHost())
+        ? "Interactive Claude Code is unavailable."
+        : !channelConfigured()
+          ? "Set up the Agent Connector plugin in Claude Code first."
+          : undefined,
+    restore(dir) {
+      file = join(dir, "claude-pending-starts.json");
+      const saved = readJsonFile(file);
+      if (saved.state !== "ok" || !Array.isArray(saved.value)) return;
+      for (const s of saved.value.slice(-pendingLimit)) {
+        if (typeof s?.sessionId !== "string" || !uuid.test(s.sessionId) || typeof s.root !== "string" || !/^[a-f0-9]{64}$/.test(s.root)) continue;
+        if (Number.isSafeInteger(s.at) && fresh(s.at)) launched.set(s.sessionId, { sessionId: s.sessionId, root: s.root, at: s.at });
+      }
+    },
+    async reconnect(id) {
+      await reconnect(id);
+    },
+    async open(root, name, recheck) {
+      const hash = digest(root);
+      for (const s of launched.values()) {
+        if (!fresh(s.at)) forget(s.sessionId);
+        else if (s.root === hash && !s.cwd && Date.now() - s.at < 90000) throw new LaunchRefusal("Claude Code is already starting here. Check the terminal.");
+      }
+      if (launched.size >= pendingLimit) throw new LaunchRefusal("Too many Claude Code sessions are awaiting their first transcript.");
+      const id = randomUUID();
+      launched.set(id, { sessionId: id, root: hash, title: name, at: Date.now() });
+      try {
+        persist();
+      } catch {
+        launched.delete(id);
+        throw new LaunchRefusal("Could not save the session launch record. Check the local data folder.");
+      }
+      try {
+        const child = await launch(root, id, name, recheck);
+        child.once("exit", () => forget(id));
+      } catch (error) {
+        forget(id);
+        throw error;
+      }
+      return id;
+    },
+    async ready(id, root) {
+      if (!uuid.test(id)) return false;
+      const started = launched.get(id);
+      if (!started) {
+        // Indexing can finish before the dialog's lookup. Only the real ledger
+        // can supply the row in that case. Never synthesize an untracked id.
+        const live = await verified().catch(() => undefined);
+        return canonicalPath(live?.get(id)?.cwd) === root && channel.canReach(id);
+      }
+      if (started.root !== digest(root)) return false;
+      return (await reconnect(id)) && launched.get(id)?.cwd === root && channel.canReach(id);
+    },
+    beforeLog() {
+      return [...launched.values()].flatMap(({ sessionId, cwd, title, at }) =>
+        cwd && title && fresh(at) && channel.canReach(sessionId) ? [{ sessionId, cwd, title, at }] : [],
+      );
+    },
+    indexed: forget,
+  };
+}

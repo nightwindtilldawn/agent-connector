@@ -164,11 +164,13 @@ export interface WorkbenchReplies {
 
 /** Workbench discovery and presentation are independent of the live sessions admitted by messaging. */
 export interface WorkbenchSessionSource {
+  /** Interactive desktop owner only. Never a tool or a message destination. */
+  nativeStart?: import("../native-start.ts").NativeStart;
   /** Snapshot any external visibility evidence once per query. */
   visibility?(): (id: string, file: string | null, used: boolean) => boolean;
   /** Integrations observing a busy process directly can date it independently of transcript writes. */
   runningObservedAt?(id: string, live: Map<string, ClaudeProcess>): number | undefined;
-  state?(id: string, file: string | null, updatedAt: number, live: Map<string, ClaudeProcess>): LiveState | undefined;
+  state?(id: string, file: string | null, updatedAt: number, live: Map<string, ClaudeProcess>, client?: string | null): LiveState | undefined;
   list?(limit: number, id?: string): SessionView[];
   conversation?(sessionId: string, limit: number): import("../agents/types.ts").ConversationItem[] | null;
   ledgerUsage?: boolean;

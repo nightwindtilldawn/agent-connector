@@ -11,6 +11,7 @@
 // message's client id, and Codex writes it into the thread's log as
 // "client_id": that line is the evidence the message arrived, exact even when
 // two messages have the same text. Agent senders never wake a closed thread.
+import { blankCodexRollout, codexStart } from "../../agents/native-start.ts";
 import { codexToolName } from "../../relay/names.ts";
 
 import type { Db } from "../../db.ts";
@@ -198,13 +199,15 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
       status: (thread, id) => outbox.status(thread, id),
     },
     workbench: {
+      nativeStart: process.platform === "win32" ? codexStart : undefined,
       visibility() {
         const imported = codexImportedThreads();
         return (id, file, used) => !codexThreadHidden(id, file, used, imported);
       },
-      state(_id, file, at) {
+      state(id, file, at, _live, client) {
         const open = file ? codexTurnOpen(file) : null;
-        if (open === null) return undefined;
+        // A newly saved empty thread has no turn. Its fresh timestamp alone isn't activity.
+        if (open === null) return client === "agent_connector" && file && blankCodexRollout(file, id) ? "idle" : undefined;
         return open && Date.now() - at < 30 * 60_000 ? "running" : "closed";
       },
       footer: (s) =>

@@ -367,14 +367,22 @@ export const api = {
   knowledgeEnrollment: () => get<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment"),
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
+  nativeOptions: (project: string) =>
+    post<{ project: string; token: string; options: { id: string; name: string; note: string; disabled?: string }[] }>("/api/v1/workbench/native-sessions", {
+      action: "preview",
+      project,
+    }),
+  createNative: (token: string, id: string, name: string) =>
+    post<{ key: string; project: string }>("/api/v1/workbench/native-sessions", { action: "create", token, id, name }),
   launchers: () => get<{ launchers: import("../../src/api-types.ts").LauncherView[] }>("/api/v1/workbench/launchers"),
   saveLauncherLimits: (id: string, limits: import("../../src/api-types.ts").SessionLimits) =>
     post<object>("/api/v1/workbench/launchers/limits", { id, limits }),
   openLaunched: (id: string, workspace: string) => post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "open", workspace }),
   closeLaunched: (id: string) => post<object>("/api/v1/workbench/launchers", { id, action: "close" }),
   sessions: () => get<Session[]>("/api/sessions"),
-  session: async (key: string, signal: AbortSignal): Promise<Session | null> => {
-    const res = await fetch(`/api/sessions/${encodeURIComponent(key)}`, { signal, headers: authHeaders() });
+  session: async (key: string, signal: AbortSignal, nativeRoot?: string): Promise<Session | null> => {
+    const suffix = nativeRoot ? "?nativeRoot=" + encodeURIComponent(nativeRoot) : "";
+    const res = await fetch(`/api/sessions/${encodeURIComponent(key)}${suffix}`, { signal, headers: authHeaders() });
     noteStatus(res.status);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`Session lookup failed (${res.status})`);

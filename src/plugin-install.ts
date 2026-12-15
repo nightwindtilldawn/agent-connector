@@ -42,10 +42,12 @@ export function pluginInstalled(): boolean {
  * The same check without holding up the engine (it serves held approval hooks
  * meanwhile): null when Claude Code can't be asked, or takes over 20 seconds.
  */
-export function pluginInstalledAsync(): Promise<boolean | null> {
+export function pluginInstalledAsync(native?: { bin: string; env: NodeJS.ProcessEnv }): Promise<boolean | null> {
   return new Promise((done) => {
     let out = "";
-    const child = spawn("claude plugin list", { shell: true, windowsHide: true });
+    const child = native
+      ? spawn(native.bin, ["plugin", "list"], { env: native.env, windowsHide: true })
+      : spawn("claude plugin list", { shell: true, windowsHide: true });
     const timer = setTimeout(() => {
       child.kill();
       done(null);

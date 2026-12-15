@@ -95,6 +95,15 @@ Adding an agent: a hook in the same layout needs a parser (`src/agents/<agent>-r
 in `HOOK_AGENTS` (`src/hooks-install.ts`) and the hook route; a plugin-style agent writes asks like
 DeepSeek's (`src/deepseek-asks.ts`). `Requests.add` takes each agent's own `respond`.
 
+## New native session
+
+In the Windows desktop Workbench, select **+** beside Workspace. Confirm a verified local project root, provider and session name. **Create session** opens a blank conversation. No prompt is sent. Only open a trusted project because the provider can load its normal plugins and hooks. Existing Provider Managed settings are required. No billing mode, messaging permission, task assignment or workstream placement changes.
+
+- Codex saves a named thread through its installed app-server. A later reply can wake Codex Desktop.
+- Claude Code opens its interactive terminal. Keep it open for native trust and setup prompts. The plugin must check in and the verified native session must match the project. Before the first transcript, Workbench can rediscover an open terminal after a restart. The engine keeps up to 64 pending launch IDs, folder digests and timestamps in its local data folder. Lookup ignores records older than 24 hours and never opens another terminal. Once indexed, the regular conversation takes over. Activity in the terminal is outside Connector budget control.
+- If the 24-hour recovery window expires or the record is unavailable, check the existing Claude terminal before starting another session. Native clients use profile and system paths. Engine-only provider overrides, proxies and custom certificate environment variables are not passed through.
+- If indexing or setup takes time, **Check again** looks for the same session. If the launch result is uncertain, check the native app and recent sessions before creating another.
+
 ## Replying
 
 **Qualification branch** — The following describes the existing production connections. See [billing compatibility](docs/billing-qualification.md) for the native queues blocked on this branch.
