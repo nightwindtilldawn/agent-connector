@@ -1025,7 +1025,7 @@ function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChang
 function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: LauncherView; onOpenSession: (key: string) => void; onChanged: () => void }) {
   const { session, recovery } = launcher;
   const [workspace, setWorkspace] = useState(session?.workspace ?? "");
-  const [busy, setBusy] = useState<"open" | "close" | "recover" | null>(null);
+  const [busy, setBusy] = useState<"open" | "close" | "recover" | "discard" | null>(null);
   const [error, setError] = useState("");
   const mounted = useRef(false);
   useEffect(() => {
@@ -1034,7 +1034,7 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
       mounted.current = false;
     };
   }, []);
-  const run = async (kind: "open" | "close" | "recover", action: () => Promise<void>) => {
+  const run = async (kind: "open" | "close" | "recover" | "discard", action: () => Promise<void>) => {
     if (busy) return;
     setBusy(kind);
     setError("");
@@ -1067,7 +1067,7 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
         <div>
           <p className="set-help">
             A conversation is available in <bdi>{recovery.workspace}</bdi>. Recovery loads native history with a new Connector identity. Permissions and task
-            roles must be granted again. Opening a new session replaces this recovery option.
+            roles must be granted again. To start fresh, discard the bookmark. Native history stays on disk.
           </p>
           <button
             type="button"
@@ -1082,6 +1082,18 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
           >
             {busy === "recover" ? "Recovering…" : "Recover session"}
           </button>
+          <button
+            type="button"
+            className="set-button"
+            disabled={busy !== null}
+            onClick={() =>
+              void run("discard", async () => {
+                await api.discardLaunched(launcher.id, recovery.token);
+              })
+            }
+          >
+            {busy === "discard" ? "Discarding…" : "Discard bookmark"}
+          </button>
         </div>
       )}
       {session?.state === "closed" && (
@@ -1094,7 +1106,7 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
             if (session.key) onOpenSession(session.key);
             return;
           }
-          if (session?.state === "starting" || !workspace.trim()) return;
+          if (recovery || session?.state === "starting" || !workspace.trim()) return;
           void run("open", async () => {
             const { key } = await api.openLaunched(launcher.id, workspace.trim());
             if (mounted.current) onOpenSession(key);
@@ -1105,7 +1117,7 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
           Workspace folder{" "}
           <input value={folder} onChange={(event) => setWorkspace(event.target.value)} disabled={busy !== null || open || session?.state === "starting"} />
         </label>
-        <button type="submit" className="set-button" disabled={busy !== null || session?.state === "starting" || !folder.trim()}>
+        <button type="submit" className="set-button" disabled={!!recovery || busy !== null || session?.state === "starting" || !folder.trim()}>
           {busy === "open" || session?.state === "starting" ? "Opening…" : open ? "Go to session" : `Open ${launcher.name}`}
         </button>
         {session && (

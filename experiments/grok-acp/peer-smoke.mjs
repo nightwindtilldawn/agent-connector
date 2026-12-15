@@ -6,7 +6,7 @@ import { dataDirOf } from "../../app/engine.mjs";
 import { workbenchIntegrations } from "../../src/messaging/integrations/index.ts";
 import { RelayClient } from "../../src/relay/relay.ts";
 import { createServer } from "node:http";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { once } from "node:events";
@@ -201,7 +201,7 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port: server.address().port, pid: process.pid }));
-  const launch = { workspace, executable, dataDir, db, requests, integrations, changed: () => {} };
+  const launch = { workspace, executable, dataDir, db, access, requests, integrations, changed: () => {} };
   if (loopback) {
     const bookmarks = new GrokRecovery(dataDir, "loopback", access);
     if (!initial) launch.recover = bookmarks.load(workspace, bookmarks.candidate().token);
@@ -263,6 +263,7 @@ try {
   }
   if (loopback || mode === "--premium") {
     assert.equal(gate, undefined);
+    if (loopback && initial) writeFileSync(join(dataDir, "previous-route.txt"), session.sessionId);
     if (loopback && !initial) verifyHistory();
     const result = await messenger.send({
       from: { kind: "agent-session", agent: peer.agent, sessionId: peer.sessionId, workspace, trust: "corroborated", evidence: [] },
@@ -298,7 +299,7 @@ try {
     assert.equal(reply.state, "observed");
     assert.equal(messenger.journal.get(parentId).state, "observed");
     function verifyHistory() {
-      const previous = launch.recover.family;
+      const previous = readFileSync(join(dataDir, "previous-route.txt"), "utf8");
       assert.notEqual(session.sessionId, previous);
       assert.ok(sameGrokConversation("grok-acp:" + session.sessionId, "grok-acp:" + previous));
       assert.equal(agent.delivery.availability(previous).ok, false);
@@ -306,7 +307,8 @@ try {
       assert.ok(history.some((i) => i.role === "user" && i.text.includes("PEER_OK")));
       assert.ok(history.some((i) => i.role === "assistant" && i.text.includes("OK")));
       assert.equal(agent.workbench.list(1)[0].tokens.calls, 0);
-      console.log("Restored native history across engine restart with a fresh identity");
+      assert.equal(host.inferenceRequests(), 0, "Unexpected completion request before the first post-recovery prompt");
+      console.log("Restored native history across engine restart with a fresh identity and zero completion requests");
     }
     if (loopback) {
       const summary = agent.workbench.list(1)[0];

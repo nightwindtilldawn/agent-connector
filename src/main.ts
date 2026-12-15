@@ -8,8 +8,8 @@ import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
 import { needsBillingUpgrade, openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
-import { GrokRecovery, sameGrokConversation } from "./grok-recovery.ts";
-import { GROK_BUILD, GROK_LAUNCH, grokLaunchExecutable, startManagedGrok } from "./grok-managed.ts";
+import { sameGrokConversation } from "./grok-recovery.ts";
+import { GROK_LAUNCH, grokLaunchExecutable, startManagedGrok } from "./grok-managed.ts";
 import { LimitStore } from "./session-limits.ts";
 import { SessionLauncher } from "./session-launcher.ts";
 import { drainEngineTasks, installEngineShutdown } from "./engine-shutdown.ts";
@@ -238,13 +238,12 @@ const quotas = new Quotas(
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
 // Sessions the owner can open from Settings: a launcher per integration that has one, the page asks for the list.
-const grokRecovery = new GrokRecovery(config.dataDir, GROK_BUILD.sha256, access);
+// This launcher uses the hosted profile. Never attach a recovery store or load history here.
 const grokLauncher = new SessionLauncher(
   GROK_LAUNCH,
-  (workspace, limits, token) =>
+  (workspace, limits) =>
     startManagedGrok({
-      recover: token ? grokRecovery.load(workspace, token) : undefined,
-      checkpoint: (value) => grokRecovery.save(value),
+      access,
       limits,
       workspace,
       executable: grokLaunchExecutable(),
@@ -255,7 +254,6 @@ const grokLauncher = new SessionLauncher(
       changed: () => engine.emit("change"),
     }),
   new LimitStore(join(config.dataDir, "session-limits.json")),
-  grokRecovery,
 );
 const launchers = process.platform === "win32" ? [grokLauncher] : [];
 const server = startServer({
@@ -282,7 +280,7 @@ process.once("exit", () => directoryLock.close());
 
 // Opened at start as well, when the environment names a workspace and an executable (qualification runs).
 const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
-if (launchers.length && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE && !grokRecovery.candidate()) {
+if (launchers.length && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
   void grokLauncher.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
 }
 

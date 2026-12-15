@@ -62,6 +62,12 @@ export class SessionLauncher {
     return this.launch(saved.workspace, token);
   }
 
+  discard(token: string) {
+    if (this.current || !this.recovery || this.recovery.candidate()?.token !== token)
+      throw Error("The saved session is no longer available. Refresh Settings.");
+    this.recovery.forget();
+  }
+
   async open(folder: string): Promise<string> {
     return this.launch(folder);
   }
@@ -71,6 +77,7 @@ export class SessionLauncher {
     if (!workspace) throw new Error("Choose an existing workspace by its full path.");
     if (this.current?.clearing || this.current?.session.ended()) await this.clear(this.current);
     if (this.current && this.current.workspace !== workspace) throw new Error(`${this.info.name} is open in another workspace. Close that session first.`);
+    if (!this.current && !token && this.recovery?.candidate()) throw Error("Recover or discard the saved session in the desktop app first.");
     this.current ??= { workspace, session: this.start(workspace, this.store?.get(this.info.id) ?? { ...DEFAULT_LIMITS }, token) };
     const held = this.current;
     try {

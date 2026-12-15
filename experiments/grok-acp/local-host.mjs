@@ -11,7 +11,7 @@ import { GROK_BUILD, stopManagedGrokChild } from "../../src/grok-managed.ts";
 import { managedGrokSession } from "../../src/messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 
-export async function localHost({ workspace, executable, dataDir, db, requests, integrations, recover, checkpoint }, root, parent, windowMs = 30000) {
+export async function localHost({ workspace, executable, dataDir, db, access, requests, integrations, recover, checkpoint }, root, parent, windowMs = 30000) {
   assert.equal(await fileSha256(executable), GROK_BUILD.sha256);
   const home = join(root, ".grok");
   mkdirSync(home, { recursive: true });
@@ -31,13 +31,14 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
     readResult = false;
   const stalled = Promise.withResolvers();
   const server = createServer(async (req, res) => {
+    if (req.url === "/v1/chat/completions") n++;
     let b = "";
     for await (const c of req) b += c;
     if (req.url.endsWith("/models"))
       return res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify({ object: "list", data: [{ id: model, object: "model", owned_by: "test" }] }));
-    if (req.url != "/v1/chat/completions" || req.headers.authorization !== "Bearer " + token || ++n > 40) return res.writeHead(404).end();
+    if (req.url != "/v1/chat/completions" || req.headers.authorization !== "Bearer " + token || n > 40) return res.writeHead(404).end();
     const data = JSON.parse(b);
     const tool = data.tools?.find((t) => t.function?.name === (requested || phase === "exchange" ? "CallMcpTool" : "Read"));
     if (tool) {
@@ -138,6 +139,7 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
     ],
     { cwd: workspace, env },
   );
+  const lifetime = new AbortController();
   let managed, release;
   return {
     ready: (async () => {
@@ -145,6 +147,8 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
         input: child.stdin,
         output: child.stdout,
         db,
+        access,
+        signal: lifetime.signal,
         requests,
         workspace,
         expectedModel: model,
@@ -157,7 +161,9 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
         },
         relay: { child, dataDir },
       });
+      if (recover) assert.equal(n, 0, "Unexpected completion request during ACP load");
     })(),
+    inferenceRequests: () => n,
     scenario(name, mcp) {
       requested = mcp;
       phase = name;
@@ -167,6 +173,7 @@ export async function localHost({ workspace, executable, dataDir, db, requests, 
     readResult: () => readResult,
     checkPremium: async () => undefined,
     async stop() {
+      lifetime.abort();
       managed?.close();
       server.closeAllConnections();
       server.close();

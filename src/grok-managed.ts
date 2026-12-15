@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { checkLimits, DEFAULT_LIMITS, type SessionLimits } from "./session-limits.ts";
-import type { GrokCheckpoint } from "./grok-recovery.ts";
+import type { AgentAccess } from "./messaging/access.ts";
 import type { Db } from "./db.ts";
 import type { Requests } from "./requests.ts";
 import type { AgentIntegration, Integrations } from "./messaging/integration.ts";
@@ -19,7 +19,8 @@ export const GROK_BUILD = {
 };
 // The pinned client cannot prove the effective wallet, grants, automatic funding
 // or fallback route. A cap field or an owner file cannot qualify this connection.
-export const HOSTED_BLOCK = "Hosted Grok turns are disabled pending billing and runtime qualification. Session discovery, recovery and close remain available.";
+export const HOSTED_BLOCK =
+  "Hosted Grok turns and history recovery are disabled pending separate qualification and owner approval. Session discovery and close remain available.";
 
 /** What Settings shows for the launcher (src/session-launcher.ts). */
 export const GROK_LAUNCH = {
@@ -36,27 +37,29 @@ export function startManagedGrok(options: {
   workspace: string;
   executable: string;
   limits?: SessionLimits;
-  recover?: GrokCheckpoint;
-  checkpoint?: (value: GrokCheckpoint) => void;
+  access?: AgentAccess;
+  recover?: never;
   dataDir: string;
   requests: Requests;
   db: Db;
   integrations: Integrations;
   changed: () => void;
 }) {
+  if (options.recover !== undefined) throw Error(HOSTED_BLOCK);
+  const lifetime = new AbortController();
   let registered: AgentIntegration | undefined, unregister: (() => void) | undefined;
   let closing = false,
     child: ChildProcessWithoutNullStreams | undefined,
     scratch: string | undefined;
-  let managed: Awaited<ReturnType<typeof managedGrokSession>> | undefined, stopping: Promise<void> | undefined;
+  let stopping: Promise<void> | undefined;
   let preparing: Promise<string> | undefined;
   let stopped = false;
   let launchError: Error | undefined;
   function stop() {
     closing = true;
+    lifetime.abort();
     stopping ??= Promise.resolve()
       .then(async () => {
-        managed?.close();
         await preparing?.catch(() => {});
         if (child) {
           await stopManagedGrokChild(child);
@@ -138,7 +141,7 @@ export function startManagedGrok(options: {
     child.on("error", (error) => {
       launchError ??= error;
     });
-    managed = await managedGrokSession({
+    await managedGrokSession({
       input: child.stdin,
       output: child.stdout,
       workspace,
@@ -155,8 +158,8 @@ export function startManagedGrok(options: {
       windowMs: limits.windowMs,
       modelTurns,
       expectedModel: GROK_BUILD.model,
-      recover: options.recover,
-      checkpoint: options.checkpoint,
+      access: options.access,
+      signal: lifetime.signal,
       beforeTurn: async () => HOSTED_BLOCK,
       changed: options.changed,
       disconnected: () => {

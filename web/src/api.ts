@@ -385,6 +385,7 @@ export const api = {
     post<object>("/api/v1/workbench/launchers/limits", { id, limits }),
   openLaunched: (id: string, workspace: string) => post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "open", workspace }),
   recoverLaunched: (id: string, token: string) => post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "recover", token }),
+  discardLaunched: (id: string, token: string) => post<object>("/api/v1/workbench/launchers", { id, action: "discard", token }),
   closeLaunched: (id: string) => post<object>("/api/v1/workbench/launchers", { id, action: "close" }),
   sessions: () => get<Session[]>("/api/sessions"),
   session: async (key: string, signal: AbortSignal, nativeRoot?: string): Promise<Session | null> => {

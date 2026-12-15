@@ -153,7 +153,8 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
   };
   const workingState = new WorkingState(db);
   const workClaims = new WorkClaims(db, workingState, { access: messaging.access, projectOf: (w) => messaging.projects.place(w)?.project?.id ?? null });
-  let launched = false;
+  let launched = false,
+    bookmarked = true;
   const launcher = new SessionLauncher(
     { id: "fake", name: "Fake", help: "A test launcher." },
     () => {
@@ -167,7 +168,12 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       };
     },
     new LimitStore(join(root, "launcher.json")),
-    { candidate: () => ({ workspace: root, token: "selection" }), forget() {} },
+    {
+      candidate: () => (bookmarked ? { workspace: root, token: "selection" } : undefined),
+      forget() {
+        bookmarked = false;
+      },
+    },
   );
   const server = startServer({
     db,
@@ -213,6 +219,11 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     assert.equal((await launch({ id: "fake", action: "recover", token: "stale" })).status, 409);
     assert.equal((await launch({ id: "fake", action: "recover", token: "selection" })).status, 200);
     assert.equal((await launch({ id: "fake", action: "close" })).status, 200);
+    bookmarked = true;
+    assert.equal((await launch({ id: "fake", action: "open", workspace: root })).status, 409);
+    assert.equal((await launch({ id: "fake", action: "discard", token: "stale" })).status, 409);
+    assert.equal((await launch({ id: "fake", action: "discard", token: "selection" })).status, 200);
+    assert.equal((await launchable())[0].recovery, undefined);
     const config = (await launchable())[0].limits;
     assert.equal(config.editable, true);
     assert.deepEqual(config.values, DEFAULT_LIMITS);
@@ -463,7 +474,13 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const page = { ...cookie, "x-workbench-bind": bind };
     assert.equal((await raw(port, "POST", limitPath, { ...page, ...origin }, saveBody)).status, 403);
     const launcherPath = "/api/v1/workbench/launchers";
+    bookmarked = true;
     assert.equal(JSON.parse((await raw(port, "GET", launcherPath, page)).body).launchers[0].recovery, undefined);
+    assert.equal(
+      (await raw(port, "POST", launcherPath, { ...page, ...origin }, JSON.stringify({ id: "fake", action: "discard", token: "selection" }))).status,
+      403,
+    );
+    assert.ok(bookmarked);
     assert.equal(
       (await raw(port, "POST", launcherPath, { ...page, ...origin }, JSON.stringify({ id: "fake", action: "recover", token: "selection" }))).status,
       403,

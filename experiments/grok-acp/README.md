@@ -6,7 +6,7 @@ Agent Connector uses native ACP over a private stdio connection for this experim
 
 | Capability | Local qualification on Windows | Managed Hosted in Workbench |
 |---|---|---|
-| Session lifecycle | Pinned Grok Build 2.0.15, real ACP pipes and MCP relay, scripted model on localhost | Open, discover, close and request recovery with the dedicated profile. No hosted recovery trial on this revision. |
+| Session lifecycle | Pinned Grok Build 2.0.15, real ACP pipes and MCP relay, scripted model on localhost | Open, discover and close only. The hosted launcher has no bookmark store and rejects recovery before starting the client. |
 | Messages | Both request and correlated reply reached `observed` before and after restarting the private engine | Hosted prompts and replies that start a turn are blocked in every billing mode. |
 | Tasks | Grok claimed and proposed work. As a designated leader it offered a different task to the test peer, which accepted. | No hosted task run. A designation grants no inference permission. |
 | Reviews | A designated Grok reviewer could advise on another integration's proposal. Reviewing its own prior claim after recovery was refused. | No hosted review run. Only the owner can complete a task. |
@@ -14,19 +14,21 @@ Agent Connector uses native ACP over a private stdio connection for this experim
 
 The local model is a disposable test server. Workbench has no general local inference endpoint in this integration. Ordinary [Grok CLI](../../docs/grok-cli-integration.md) is a separate sender-only route. Grok Bot remains a viewer.
 
-### Recover an open conversation
+### Local recovery after an engine restart
 
-In the desktop app, go to **Settings → Agents → Grok Build** after the engine restarts. Check the workspace and choose **Recover session**. The engine never sends a prompt to restore history. It asks the pinned client to load the selected native conversation, verifies the workspace, model, native ID and full replay status, and displays up to 100 recent user and assistant entries. Replay does not count as new usage, confirm delivery, restore tool permissions or resume interrupted work.
+Only the isolated loopback experiment uses native recovery. The adapter verifies the workspace, model, native ID and full replay status before publishing a new address. The loopback server counts completion requests from startup through load and again before the first new prompt. Both counts must be zero. This result applies only to the pinned local configuration. There is no evidence that a hosted load would avoid auxiliary inference.
 
-The new Connector address requires fresh discovery and first contact. Old grants, designations, claims and pending replies stay with the previous address. A revocation on any earlier address of the conversation blocks recovery. The review check treats all launches of that conversation as related. The owner can still act on the original proposal.
+The transcript shows up to 100 recent user and assistant entries as approximate history. Adjacent text chunks combine only when their role and explicit message ID match. Missing boundaries and timestamps cannot be reconstructed. Replay does not count as new usage, confirm delivery, restore tool permissions or resume interrupted work.
 
-The engine stores one bookmark in `grok-recovery.json` in its data directory, including the native ID, directory identity, build digest, conversation lineage and selection token. The bookmark contains no chat text, credentials or relay grants. A failed load never silently starts a new conversation. Retry recovery with the original folder and profile, or open a new session to replace the bookmark. **Close session** clears the bookmark after confirmed shutdown and leaves native history with Grok. The environment-based qualification shortcut skips startup when a bookmark is available.
+The new address requires fresh discovery and first contact. Grants, designations, claims and pending replies stay with the original address. Revoking any address of the same conversation blocks loading and ends the live pipe. The adapter checks the ledger before sending and monitors changes by other writers. Relatedness can disqualify a reviewer. It grants no rights.
+
+The local store keeps one bookmark in `grok-recovery.json` in its private data directory. It holds the native ID, directory identity, build digest, conversation lineage and selection token. It contains no chat text, credentials or relay grants. Shutdown preserves it. A failed load leaves it available for retry. Explicit close retires it after shutdown, including during a pending load. When a launcher supplies a recovery store, only the desktop owner can select or discard a bookmark. Starting fresh requires discarding it first. Discarding leaves native history with Grok.
 
 ### Task coordination after recovery
 
 A recovered address starts without a Leader or Reviewer designation. Recovery never reassigns a claim, renews a deadline, accepts a pending offer or takes over an in-progress review. Check the original address in the task board. An active claim remains reserved until its usual deadline or an authorized resolution. Revoke an abandoned claim before reassignment and check pending proposals first. Resolve the old designation and any affected offers or reviews before granting a replacement.
 
-Where workstream roles are available, explicitly grant the new address the required role in the task's delegated scope. Recovery cannot resume a suspended scope or make a project role apply to a delegated task. The same native conversation remains ineligible to review any task it previously held, even after a different worker takes over. Only an independent proposal can be reviewed under a fresh designation. The local release has no schema change or dependency on the scoped-role feature.
+For workstream roles, explicitly grant the new address the required role in the task's delegated scope. Recovery cannot resume a suspended scope or make a project role apply to a delegated task. The same native conversation remains ineligible to review any task it previously held, even after a different worker takes over. Only an independent proposal can be reviewed under a fresh designation. Grok adds no database migration. Project and delegated workstream checks run against schema 33.
 
 ### Reproduce the December 15 local check
 

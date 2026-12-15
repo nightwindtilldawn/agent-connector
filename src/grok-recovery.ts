@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentAccess } from "./messaging/access.ts";
+import type { AccessSubject, AgentAccess } from "./messaging/access.ts";
 import { canonicalPath } from "./messaging/projects.ts";
 
 export interface GrokCheckpoint {
@@ -57,19 +57,14 @@ export class GrokRecovery {
   }
 
   private checkAccess(family: string) {
-    for (const { subject } of this.access.list()) {
-      if (
-        subject.kind === "integration"
-          ? subject.integration === "grok-acp"
-          : sameGrokConversation("grok-acp:" + family, subject.agent + ":" + subject.sessionId)
-      )
-        throw Error("Access to this Grok conversation is revoked.");
-    }
+    if (grokRevoked(this.access, family)) throw Error("Access to this Grok conversation is revoked.");
   }
 
   save({ workspace, nativeId, family }: GrokCheckpoint) {
     if (!uuid.test(nativeId) || !uuid.test(family)) throw Error("Invalid Grok session bookmark.");
-    if (this.saved?.family === family) {
+    this.checkAccess(family);
+    if (this.saved && this.saved.family !== family) throw Error("Discard the previous Grok bookmark first.");
+    if (this.saved) {
       const previous = this.load(workspace, this.saved.token);
       if (nativeId !== previous.nativeId) throw Error("The native Grok session changed during recovery.");
     }
@@ -88,6 +83,16 @@ export class GrokRecovery {
     rmSync(this.file, { force: true });
     this.saved = undefined;
   }
+}
+
+export function coversGrok(subject: AccessSubject, family: string) {
+  return subject.kind === "integration"
+    ? subject.integration === "grok-acp"
+    : sameGrokConversation("grok-acp:" + family, subject.agent + ":" + subject.sessionId);
+}
+
+export function grokRevoked(access: AgentAccess, family: string) {
+  return access.list().some(({ subject }) => coversGrok(subject, family));
 }
 
 /** Recovery rotates the routing identity. A previous holder still cannot review its own work. */
