@@ -59,6 +59,7 @@ async function run(){
  await two.read('document.querySelector("dialog[open]").close()');
  await two.click("Project details");
  await two.until("Initiative organization · Suggest");
+ await two.read('document.querySelector(".projectOrganization summary").click()');
  await two.click("Preview Off");
  await two.until("Confirm organization change");
  if(await two.read('document.body.innerText.includes("Autonomous")'))throw Error("Unqualified mode shown");

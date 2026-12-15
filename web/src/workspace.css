@@ -1560,7 +1560,18 @@
 .detailScroll :is(.board-roles,.board-guidelines) summary{flex-wrap:wrap;row-gap:2px}
 .detailScroll .board-roles{margin:0}
 .detailScroll .board-role-form label{flex:1 1 100%;min-width:0}
-.detailScroll .board-guidelines-list{margin:10px 0 0}
+.projectDetails > h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.projectDetails .projectPath > summary { padding-block: 3px; color: var(--quiet); }
+.projectPath > summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.projectPath input { width: 100%; box-sizing: border-box; user-select: text; }
+.savedPolicies { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 5px 8px; margin: 9px 0; }
+.savedPolicies dd { margin: 0; color: var(--ink); text-align: right; font-weight: 500; }
+.projectDetails .board-guidelines-list { margin: 0; }
+.projectDetails .board-guidelines { border: 0; padding: 0; }
+.projectDetails .policyEditor { margin-top: 6px; }
+.projectDetails :is(.policyEditor, .board-roles, .board-guidelines) > summary,
+.projectOrganization details > summary { color: var(--ink); font-weight: 500; }
+.projectOrganization .outline { margin-top: 6px; }
 .detailScroll .contextNote ul{margin:5px 0;padding-left:18px}
 .board-guidelines textarea:focus-visible{outline:2px solid var(--color-focus-ring);outline-offset:1px}
 .inspectorNotice{flex:none;padding:8px 20px;font-size:13px;border-bottom:1px solid var(--line-wb)}

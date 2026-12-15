@@ -292,7 +292,11 @@ app
     }
     const a = await browser("parity");
     const { c, wait, click, choose, capture, fake, posts, project } = a;
+    const editPolicies = async () => {
+      if (!(await c(() => document.querySelector(".policyEditor")?.open))) await click(".inspection .policyEditor > summary");
+    };
     const set = async (label, value) => {
+      await editPolicies();
       await c(
         (l, v) => {
           const el = [...document.querySelectorAll(".inspection .board-project")].find((x) => x.firstChild.textContent.trim() === l).querySelector("select");
@@ -312,12 +316,24 @@ app
     check(own.length === 2 && own.filter((t) => t.proposal).length === 1, "the preview has two claims that took effect by themselves, one with a proposal");
     check((await posts()) === 0, "nothing is sent on load");
     await project("storefront");
-    await wait(detailsSay, "a project's settings are in the inspector", "Project settings");
+    await wait(detailsSay, "a project's settings are in the inspector", "Collaboration");
+    await wait(detailsSay, "the resting inspector shows the recorded roles", "2 live");
+    check(await c(() => !document.querySelector(".projectDetails details[open]") && document.querySelector(".savedPolicies dd").textContent === "Allow"),"saved policies above collapsed editors");
+    for (const theme of ["dark","light"]) {
+      nativeTheme.themeSource = theme;
+      await wait((t) => matchMedia("(prefers-color-scheme: dark)").matches === (t === "dark"), "the inspector follows " + theme, theme);
+      await capture("project-overview-" + theme);
+    }
+    await click(".projectPath summary");
+    check(await c((path) => {const e=document.querySelector(".projectPath input");e.focus();return e.readOnly && e.value===path && e.selectionEnd-e.selectionStart===path.length},S), "the exact project directory is keyboard selectable");
+    await click(".projectPath summary");
+    await editPolicies();
     check((await c(picker, "Agent claims")) === "allow" && (await c(detailsSay, "takes effect at once")), "with what the present mode means");
     await set("Agent claims", "ask");
     await wait(changeSays, "what would end is said before anything is changed", "2 live claims that took effect without your approval end.");
     check(await c(changeSays, "1 completion proposal on them can’t be confirmed any more."), "the waiting proposal too");
     check((await posts()) === 0 && (await settingsOf(S)).mode === "allow", "and nothing was sent");
+    check(await c(() => document.querySelector(".savedPolicies dd").textContent === "Allow"),"a preview leaves the saved claim mode intact");
     await capture("parity-mode");
     await click("[data-mode-change] button", "Keep Allow");
     check(!(await c(() => !!document.querySelector("[data-mode-change]"))) && (await c(picker, "Agent claims", "focused")), "keeping it puts the keyboard back on the setting");
@@ -353,7 +369,7 @@ app
     await wait(detailsSay, "the confirmed report and its reviews stay", "Confirmed completion");
 
     await project("docs-site");
-    await wait(detailsSay, "another project's settings", "Guidelines for agents in");
+    await wait(detailsSay, "another project's settings", "Guidelines ·");
     await set("reviews count from", "routing");
     await until(async () => (await settingsOf(D)).reviewTrust === "routing", "whose reviews count is changed");
     await set("reviews count from", "corroborated");
@@ -725,10 +741,12 @@ app
     await contextless.wait(() => !document.querySelector(".workspaceRoot") && !!document.querySelector("main.conversation"), "Sessions remains available without task context");
     const settings = await browser("settings", { board: "settings" });
     await settings.project("legacy-importer");
-    await settings.wait(detailsSay, "a project with settings and no task can be managed", "Project settings");
+    await settings.wait(detailsSay, "a project with settings and no task can be managed", "Collaboration");
     const guided = await browser("guided", { board: "nothing", guided: GUIDED });
     await guided.project("guided-only");
-    await guided.wait(detailsSay, "so can one that only has guidelines", "Kept advice.");
+    await guided.wait(detailsSay, "a guidelines-only project shows its current version", "Guidelines · v1");
+    await guided.click(".board-guidelines > summary");
+    await guided.wait(() => document.querySelector(".board-guidelines textarea")?.value === "Kept advice.", "the saved guidance is available on request");
     check(problems === 0, "no page logged an error");
   })
   .then(

@@ -1,21 +1,19 @@
 // A project in the Workbench's inspector: whether agents may claim its tasks, who offers them, what their completion
 // needs, the owner's guidelines and the sessions' roles. The Workbench lists affected claims, offers and roles
 // before the owner confirms a write-mode change (project-settings.ts).
-import { useEffect, useRef, useState } from "react";
-import { AGENT_WRITE_MODES, type AgentWriteMode, type Board, type GuidelinesView } from "../../src/api-types.ts";
+import { useRef } from "react";
+import { AGENT_WRITE_MODES, type AgentWriteMode, type Board } from "../../src/api-types.ts";
 import { api, type Session } from "./api.ts";
 import { ProjectGuidelines } from "./BoardGuidelines.tsx";
 import { OffersSetting, offersSupported } from "./BoardOffers.tsx";
 import { ReviewSettings, reviewsSupported } from "./BoardReviews.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
-import { type GuidelinesListState, servedLine } from "./guidelines-view.ts";
+import type { GuidelinesListState } from "./guidelines-view.ts";
 import { MODES, modeEffects, offersEffect } from "./project-settings.ts";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
-import { watchQuery } from "./watchQuery.ts";
 import { Action, useDraft } from "./Workstreams.tsx";
 
 type Act = (run: () => Promise<unknown>) => void;
-const date = (at: number) => new Date(at).toLocaleString();
 
 /** Off, Ask or Allow. Choosing one changes nothing: it shows what the change would do, with the button that makes it. */
 function ModeSetting({ project, board, act }: { project: string; board: Board; act: Act }) {
@@ -76,6 +74,7 @@ function ModeSetting({ project, board, act }: { project: string; board: Board; a
 
 export function ProjectSettings({
   id,
+  name,
   board,
   input,
   changes,
@@ -83,6 +82,7 @@ export function ProjectSettings({
   act,
 }: {
   id: string;
+  name: string;
   board: Board;
   input: Session[];
   changes: EventTarget;
@@ -92,57 +92,61 @@ export function ProjectSettings({
 }) {
   const settings = board.projects.find((p) => p.project === id);
   const mode = settings?.mode ?? "off";
-  const [guide, read] = useState<GuidelinesView | null>();
-  useEffect(
-    () =>
-      id
-        ? watchQuery(
-            changes,
-            (signal) => api.guidelines(id, signal),
-            read,
-            () => read(null),
-          )
-        : undefined,
-    [id, changes],
-  );
   if (!id) return <p>Tasks without a project have no project roles or guidelines.</p>;
-  const g = guide?.project === id ? guide.current : null;
   // A running engine older than this page keeps no offers or reviews: it is sent no setting it doesn't know.
   const offers = offersSupported(board);
   const reviews = reviewsSupported(board);
   const returning = offersEffect(board, id);
+  const required = settings?.acceptance === "owner-after-review";
   return (
-    <>
-      <code>{id}</code>
+    <div className="projectDetails">
+      <h2>{name}</h2>
+      <details className="projectPath">
+        <summary title={id}>
+          <span dir="ltr">{id}</span>
+        </summary>
+        <input aria-label="Full project directory" readOnly value={id} onFocus={(event) => event.currentTarget.select()} />
+      </details>
       <section>
-        <h3>Project settings</h3>
-        <ModeSetting project={id} board={board} act={act} />
-        {offers && <OffersSetting project={id} settings={settings} act={act} />}
-        {offers && returning && <small>{returning}</small>}
-        {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
-        {(offers || reviews) && (
-          <small>{mode === "off" ? "Agents are Off here: set Ask or Allow to change the rest." : "Only you confirm a task done. A review advises you."}</small>
-        )}
-        <p>Workstream membership only changes navigation.</p>
+        <h3>Collaboration</h3>
+        <dl className="savedPolicies">
+          <dt>Agent claims</dt>
+          <dd>{MODES[mode].label}</dd>
+          <dt>Task offers</dt>
+          <dd>{!offers ? "Unavailable" : settings?.offers === "designated" ? "Owner + designated" : "Owner only"}</dd>
+          <dt>{reviews ? "Completion" : "Review settings"}</dt>
+          <dd>{!reviews ? "Unavailable" : required ? "Owner + review" : "Owner"}</dd>
+          {reviews && (
+            <>
+              <dt>Separation</dt>
+              <dd>{settings?.reviewSeparation === "integration" ? "Another integration" : "Another session"}</dd>
+              <dt>Review trust</dt>
+              <dd>{settings?.reviewTrust === "routing" ? "Routing or higher" : "Corroborated"}</dd>
+            </>
+          )}
+        </dl>
+        {mode === "off" ? (
+          <small>Agent claims are Off. Policies stay saved. In Edit policies, set Ask or Allow to change the rest.</small>
+        ) : reviews && required ? (
+          <small>Only you confirm completion. A proposal needs an approving review that counts.</small>
+        ) : null}
+        <details className="policyEditor">
+          <summary>Edit policies</summary>
+          <ModeSetting project={id} board={board} act={act} />
+          {offers && <OffersSetting project={id} settings={settings} act={act} />}
+          {offers && returning && <small>{returning}</small>}
+          {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
+          {mode !== "off" && !required && <small>Only you confirm a task done. A review advises you.</small>}
+        </details>
       </section>
       <section>
-        <h3>Guidelines {g && "· v" + g.version}</h3>
-        {guidelines.problem !== "unavailable" && (
-          <p style={{ whiteSpace: "pre-wrap" }}>
-            {guide === null || g?.unreadable ? "Guidelines unavailable" : guide === undefined ? "Loading…" : g?.text || "No current guidance"}
-          </p>
-        )}
-        {g && <small>Advice only · {servedLine(g, date)}</small>}
-        <ProjectGuidelines project={id} read={guidelines} />
-      </section>
-      <section>
-        <h3>Designations</h3>
         {rolesSupported(board) ? (
           <BoardRoles project={id} board={board} sessions={input} mode={mode} changes={changes} act={act} />
         ) : (
           <p>{ROLES_NEED_RESTART}</p>
         )}
+        <ProjectGuidelines project={id} read={guidelines} />
       </section>
-    </>
+    </div>
   );
 }
