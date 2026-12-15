@@ -1,10 +1,9 @@
 # Owner authorization of operations
 
-**Status:** the engine, routes and board are built (`src/operations.ts`, `src/operation-registry.ts`, migration 19).
+**Status:** the engine, routes and Workbench controls are built (`src/operations.ts`, `src/operation-registry.ts`, migration 19).
 Codex, the independent reviewer, approved the code at `d5ec5da`. The engine, routes and board were
 [accepted at runtime](../experiments/operation-acceptance/README.md) at `353b558`, with no agent session or model run. No runner uses it yet. The owner approved the direction on 12 December
-2026: the planning board is where the owner authorizes an operation, and the engine's ledger holds the record and
-enforces it.
+2026. Use **Task workspace → Operations** to review requests. The engine records and enforces each decision.
 
 Some work may start only when the owner says so, for exactly what they were shown. The first case is Experiment
 R1, which runs genuine agents. This replaces R1's signed-file mechanism, so there is one place to approve, one record
@@ -15,11 +14,11 @@ and one set of rules.
 | Who | Credential | May |
 |---|---|---|
 | Requester (R1's runner) | The hook key, plus a secret it makes for its own request | Ask, read its own request, record a step, end its own request |
-| Desktop app's Workbench or planning board | The app's bearer | Approve, decline, revoke |
-| Either of them in a browser | A browser session | View, decline, revoke. Not approve |
+| Desktop app's Workbench | The app's bearer | Approve, decline, revoke |
+| Workbench in a paired browser | A browser session | View, decline, revoke. Not approve |
 | Agent tools | Agent key and grants | Nothing. No agent tool or route touches an authorization |
 
-- **Anyone holding the hook key can ask**, and every agent's hooks can read it. Asking shows a card on the board and does
+- **Anyone holding the hook key can ask**, and every agent's hooks can read it. Asking shows a card in the Workbench and does
   nothing else. Nothing sent with it can approve, lengthen or widen anything.
 - **Approval needs the desktop app** because `npm run open` prints a sign-in link for a browser. An agent with a shell can
   run that command, so a browser session doesn't show that the owner is there.
@@ -27,11 +26,11 @@ and one set of rules.
 ## A request
 
 1. The requester sends an operation, its scope, and the SHA-256 of a random secret that only its own process holds.
-2. The engine checks the scope against its registry, stores the request as `pending`, and shows it on the board.
-3. The board shows the request's number, which the requester also prints, so the owner can tell their request from another
+2. The engine checks the scope against its registry, stores the request as `pending`, and shows it in the Workbench.
+3. The Workbench shows the request's number, which the requester also prints, so the owner can tell their request from another
    for the same thing. It also shows what the engine derived from the scope: each use by name, the revision, the digests, how long the
    approval lasts, and that only included usage may be spent. Nothing in it is the requester's own wording.
-4. The owner approves or declines. The board sends back the request's id, operation and the digest of the scope it
+4. The owner approves or declines. The Workbench sends back the request's id, operation and the digest of the scope it
    showed, and the engine refuses a decision that doesn't match all three.
 5. The requester records each step with the engine before doing it. No record, no step.
 

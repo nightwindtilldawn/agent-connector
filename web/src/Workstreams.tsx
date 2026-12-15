@@ -289,7 +289,7 @@ const WHY: Record<Placement["source"], string> = {
   work: "Its current claim or review is there.",
   initiative: "This session joined an exact initiative match.",
   folder: "The engine places its folder in that project.",
-  records: "Its board records and live roles name only that project.",
+  records: "Its task records and live roles name only that project.",
   none: "No project is known for it.",
 };
 const explained = (view: View, place: Placement) =>

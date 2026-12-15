@@ -1,7 +1,7 @@
 // Operations only the owner can start (docs/operation-authorization.md). Everything shown comes from the engine's
 // registry and ledger. A decision sends back the digest of what was shown, and the engine enforces all of it: this page
 // only offers the buttons that could succeed. The Workbench shows them beside its task decisions, counted apart, and
-// also when it has no tasks or can't read them: the operations are read on their own. The planning board shows them too.
+// also when it has no tasks or can't read them: the operations are read on their own.
 import { useEffect, useRef, useState } from "react";
 import type { OperationRequestView, OperationState, OperationsView } from "../../src/api-types.ts";
 import { api, ApiReadError, timeAgo } from "./api.ts";
@@ -96,11 +96,6 @@ export function OperationsPanel({ changes, operations }: { changes: EventTarget;
       <OperationList operations={operations} act={decide} />
     </>
   );
-}
-
-/** The operations on the planning board, whose own notice says what came of a decision. */
-export function OperationApprovals({ changes, act }: { changes: EventTarget; act: Act }) {
-  return <OperationList operations={useOperations(changes)} act={act} />;
 }
 
 function OperationList({ operations: { view, problem }, act }: { operations: Operations; act: Act }) {

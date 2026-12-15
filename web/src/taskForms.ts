@@ -301,12 +301,12 @@ export interface TaskFormsApi {
 }
 
 const NO_ANSWER = "The engine didn't answer, so this may or may not be recorded. Nothing is sent again by itself.";
-const NOT_SEEN = "The engine didn't answer, and the board doesn't show the change. You can save again: the engine never records it twice.";
+const NOT_SEEN = "The engine didn't answer, and the Workbench doesn't show the change. You can save again: the engine never records it twice.";
 const CHANGED = "The engine didn't answer, and the task changed since. Load the latest record to compare it with what you typed.";
 const TAKEN =
-  "The engine didn't answer, and the board has a task with this ID now. Whether this form added it isn't known, so nothing was placed. Compare the two before you discard this form, or choose another ID.";
+  "The engine didn't answer, and the Workbench has a task with this ID now. Whether this form added it isn't known, so nothing was placed. Compare the two before you discard this form, or choose another ID.";
 const found = (id: string) =>
-  `The board has ${id} exactly as you typed it. The engine's answer was lost, so whether this form or another window added it isn't known.`;
+  `The Workbench has ${id} exactly as you typed it. The engine's answer was lost, so whether this form or another window added it isn't known.`;
 const KEPT = "This form was still open. Save it or discard it before you start another.";
 const DONE = { edit: "Saved", cancel: "Cancelled", reopen: "Reopened" };
 
@@ -326,7 +326,7 @@ export function standing({ kind, base }: TaskForm, tasks: BoardTask[]): "current
 /** Why the form can't be sent now, or null. */
 export function held(form: TaskForm, tasks: BoardTask[]): string | null {
   if (form.step === "sending") return "Sending…";
-  if (form.step === "unknown" || form.step === "reread") return "Waiting for the board to be read again.";
+  if (form.step === "unknown" || form.step === "reread") return "Waiting for tasks to refresh.";
   if (form.step !== "open") return "Only the task's place is left.";
   const stands = standing(form, tasks);
   if (stands === "gone") return "This task can't be saved from here any more.";
@@ -436,7 +436,7 @@ export class TaskForms {
     const lost = !base ? (task ? TAKEN : NOT_SEEN) : standing(form, tasks) === "current" ? NOT_SEEN : CHANGED;
     this.update({ step: "open", message: form.step === "unknown" ? lost : form.message });
   }
-  /** The board has the new task, and nothing says who made it: it isn't moved, and only the owner can have it placed. */
+  /** The Workbench has the new task, and nothing says who made it: it isn't moved, and only the owner can have it placed. */
   private found(form: TaskForm, id: string) {
     if (!form.stream) return this.finish(id, found(id));
     this.update({ step: "unplaced", basis: null, unsure: null, message: `${found(id)} It wasn't placed.` });
@@ -517,7 +517,7 @@ export class TaskForms {
         const read = await this.api.board();
         this.set({ tasks: read.tasks });
         const made = ownerRecord(read.tasks.find((t) => t.id === id));
-        if (!made) throw new Error("The board doesn't show the new task yet.");
+        if (!made) throw new Error("The Workbench doesn't show the new task yet.");
         if (made.revision !== 1) throw new Error("It was edited since.");
         task = { project: made.input.project, id, createdAt: made.createdAt, expectedTaskRevision: 1 };
         this.update({ basis: { ...basis, task } });
@@ -564,6 +564,6 @@ export async function importTaskFile(file: { text(): Promise<string> }, add: (fi
   } catch (error) {
     return refused(error)
       ? `Nothing was added. ${error.message}`
-      : "The engine didn’t answer, so the tasks may or may not be added. Check the board before you import the file again.";
+      : "The engine didn’t answer, so the tasks may or may not be added. Check the Workbench before you import the file again.";
   }
 }

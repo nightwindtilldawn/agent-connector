@@ -156,7 +156,7 @@ revoke. Update desktop-only guidance to point to the Workbench. Do not expand br
 
 ## Parity and retirement
 
-Use the [current board](../web/src/Board.tsx) as the functional checklist. Share components between both views
+Use the [compatibility release Board](https://github.com/nightwindtilldawn/agent-connector/blob/cb5166bfb02d97c096c135a21df97e3c0baee52b/web/src/Board.tsx) as the functional checklist. Share components between both views
 during the transition. Preserve the approved Workbench sidebar, Plan, Activity and Sessions views, inspector,
 typography, spacing, themes, provider marks and usage indicators. Reuse `AGENTS` in [api.ts](../web/src/api.ts),
 [AgentLogo](../web/src/AgentLogo.tsx), the neutral fallback and [theme rules](ui-color-theme-spec.md).

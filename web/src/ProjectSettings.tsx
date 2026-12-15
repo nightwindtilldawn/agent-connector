@@ -1,7 +1,6 @@
 // A project in the Workbench's inspector: whether agents may claim its tasks, who offers them, what their completion
-// needs, the owner's guidelines and the sessions' roles. The controls are the planning board's own, so both pages
-// write the same settings by the same routes. One differs: a change of Off, Ask or Allow can end claims, offers and
-// roles, so it first says what it would end (project-settings.ts), and is made only by a second step.
+// needs, the owner's guidelines and the sessions' roles. The Workbench lists affected claims, offers and roles
+// before the owner confirms a write-mode change (project-settings.ts).
 import { useEffect, useRef, useState } from "react";
 import { AGENT_WRITE_MODES, type AgentWriteMode, type Board, type GuidelinesView } from "../../src/api-types.ts";
 import { api, type Session } from "./api.ts";

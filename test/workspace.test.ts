@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Board, BoardTask, SessionView, ReviewView, RequestView } from "../src/api-types.ts";
-import { workspace, viewAt, sessionUrl, placementKey, latestReview, activityOf, needsOwner, workSummary } from "../web/src/workspace.ts";
+import { workspace, viewAt, boardRedirect, sessionUrl, placementKey, latestReview, activityOf, needsOwner, workSummary } from "../web/src/workspace.ts";
 import { criteriaAt, findingCriterion, matchesProposal, reportTarget, verdictBody } from "../web/src/report-view.ts";
 import { openDb } from "../src/db.ts";
 import { listSessions } from "../src/queries.ts";
@@ -249,8 +249,19 @@ test("the landing page follows board availability and explicit session and works
   assert.equal(legacy.searchParams.get("theme"), "dark");
   for (const empty of [true, false, undefined]) {
     assert.equal(viewAt(new URL("?view=board", root), empty), "workspace");
-    assert.equal(viewAt(new URL("?view=board-legacy", root), empty), "board-legacy");
+    assert.equal(viewAt(new URL("?view=board-legacy", root), empty), "workspace");
   }
+  for (const view of ["board", "board-legacy"]) {
+    const url = new URL("?view=" + view + "&session=sample%3Aa%2Bb&theme=dark#plan", root);
+    const redirected = boardRedirect(url.href);
+    assert.ok(redirected);
+    assert.equal(redirected.searchParams.get("view"), "workspace");
+    assert.equal(redirected.searchParams.get("theme"), "dark");
+    assert.equal(redirected.searchParams.get("session"), key);
+    assert.equal(redirected.hash, "#plan");
+    assert.equal(boardRedirect(redirected.href), null);
+  }
+  for (const url of [root, empty, workspace, chat, legacy, new URL("?view=board-other", root)]) assert.equal(boardRedirect(url.href), null);
   for (const v of ["stats", "messages"]) assert.equal(viewAt(new URL("?view=" + v, root), true), v);
 });
 

@@ -122,7 +122,7 @@ export function BoardRoles({
         Roles in <code>{project}</code> <span className="muted">{live.length}</span>
       </summary>
       <p className="board-meta muted">
-        A role grants its session a fixed set of planning-board actions, and nothing else. It belongs to that one session and never passes to another.
+        A role grants its session a fixed set of task actions, and nothing else. It belongs to that one session and never passes to another.
       </p>
       {live.length === 0 && <p className="board-meta">No session has a role here.</p>}
       <ul className="board-reported">

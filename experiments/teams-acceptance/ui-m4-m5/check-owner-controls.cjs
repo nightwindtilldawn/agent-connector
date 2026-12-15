@@ -454,7 +454,7 @@ app
     await field("title", "First try");
     await fake({ lose: "before" });
     await submit("Save changes");
-    await wait(says, "an edit that never arrived isn't said to be saved", "the board doesn't show the change");
+    await wait(says, "an edit that never arrived isn't said to be saved", "the Workbench doesn't show the change");
     await field("title", "Second try");
     await fake({ arrive: true });
     await submit("Save changes");
@@ -541,14 +541,34 @@ app
     await capture("operations-narrow");
     await close();
 
-    // ---- the planning board, as before ----
+    // Saved links replace the current entry, including on same-document Back and Forward.
     a.win.setContentSize(1420, 900);
-    await pause(400);
-    await a.load("/?view=board");
-    await wait(()=> !!document.querySelector(".workspaceRoot .wb"),"saved board links open the Workbench");
-    await a.load("/?view=board-legacy");
-    await wait(() => !!document.querySelector(".board-columns") && !!document.querySelector(".board-operations"), "the compatibility URL opens the planning board with its operations");
-    check(await c(() => [...document.querySelectorAll(".board button")].some((b) => b.innerText === "Import tasks…")), "and its import");
+    for (const view of ["board", "board-legacy"]) {
+      const old = "/?view=" + view + "&source=saved#plan";
+      const ready = () => location.search === "?view=workspace&source=saved" && location.hash === "#plan" &&
+        !!document.querySelector(".workspaceRoot .wb .operationsEntry") && !document.querySelector(".board-columns");
+      await a.load(old);
+      await wait(ready, view + " redirects to the Workbench with the query and fragment intact");
+      await a.load("/?view=workspace&source=saved#plan");
+      await wait(ready, "the canonical link reloads");
+      await c((url) => {
+        history.replaceState({ marker: "saved" }, "", url);
+        history.pushState(null, "", "/?view=stats");
+        history.back();
+      }, old);
+      await wait(() => history.state?.marker === "saved" && location.search === "?view=workspace&source=saved", "Back preserves history state on a retired link");
+      await c(() => history.forward());
+      await wait(() => location.search === "?view=stats" && !!document.querySelector(".stats-head"), "Forward still reaches Statistics");
+      await c(() => history.back());
+      await wait(ready, "Back reaches the canonical Workbench again");
+    }
+
+    const session = "codex:019b8f3e-7c21-7a40-9d5e-3f6a1c2b4d74";
+    await a.load("/?view=board-legacy&session=" + encodeURIComponent(session));
+    await wait((key) => new URLSearchParams(location.search).get("session") === key &&
+      !!document.querySelector(".workspaceRoot .sessionTitle")?.innerText.includes("Synthetic handoff"), "the saved session still opens in Workbench", session);
+    const empty = await browser("empty", { board: "empty", streams: "empty" }, "/?view=board");
+    await empty.wait(() => location.search === "?view=workspace" && !!document.querySelector(".content .newTask"), "a saved Board link opens an empty workspace with task creation");
 
     // ---- other pages: nothing but an operation, a board that never answers, an engine without operations ----
     const bare = await browser("bare", { operations: operations(), board: "empty", streams: "empty" }, "/");
@@ -564,8 +584,7 @@ app
     await failing.click("main.workspaceRoot button", "Decline");
     await failing.wait(pageSays, "and can be decided", "Declined.");
     await failing.click('.topbar [aria-label="Settings"]');
-    await failing.click('.settings-nav a', "Legacy Planning Board");
-    await failing.wait(()=>location.search==="?view=board-legacy" && !!document.querySelector(".board"),"secondary navigation works during a Workbench load failure");
+    await failing.wait(() => !!document.querySelector(".settings-nav") && !document.querySelector(".settings-legacy"), "Settings remains available without the compatibility entry during a task read failure");
 
     const silent = await browser("silent", { operations: "failing" });
     await silent.wait(() => document.querySelector(".operationsEntry")?.innerText.includes("Unavailable") === true, "operations that can't be read aren't taken for none");

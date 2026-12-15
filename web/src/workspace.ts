@@ -389,12 +389,21 @@ export function activityOf(tasks: Task[], reviews: Review[]) {
   return rows.sort((a, b) => b.at - a.at);
 }
 
+const retiredBoard = (view: string | null) => view === "board" || view === "board-legacy";
+
+export function boardRedirect(href: string) {
+  const url = new URL(href);
+  if (!retiredBoard(url.searchParams.get("view"))) return null;
+  url.searchParams.set("view", "workspace");
+  return url;
+}
+
 /** Only a bare landing page chooses a view based on whether the owner has tasks or workstreams.
  * Explicit workspace and session links must survive reload, Back and an empty session list. */
 export function viewAt(url: URL, emptyBoard?: boolean) {
   const view = url.searchParams.get("view");
-  if (view === "board") return "workspace";
-  if (view === "workspace" || view === "board-legacy" || view === "messages" || view === "stats") return view;
+  if (retiredBoard(view)) return "workspace";
+  if (view === "workspace" || view === "messages" || view === "stats") return view;
   if (!view && !url.searchParams.get("session")) return emptyBoard === undefined ? "home" : emptyBoard ? null : "workspace";
   return null;
 }

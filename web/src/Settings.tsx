@@ -141,7 +141,6 @@ function useNavIndicator(list: RefObject<HTMLDivElement | null>, indicator: RefO
 }
 
 export function SettingsDialog({
-  onLegacyBoard,
   open,
   onClose,
   section,
@@ -156,7 +155,6 @@ export function SettingsDialog({
   open: boolean;
   onClose: () => void;
   section: SettingsSection;
-  onLegacyBoard: () => void;
   onOpenSession: (key: string) => void;
   onSection: (s: SettingsSection) => void;
   changes: EventTarget;
@@ -270,16 +268,6 @@ export function SettingsDialog({
               </button>
             ))}
           </div>
-          <a
-            className="settings-legacy"
-            href="?view=board-legacy"
-            onClick={(event) => {
-              event.preventDefault();
-              if (mayLeave()) onLegacyBoard();
-            }}
-          >
-            Legacy Planning Board
-          </a>
         </nav>
         <div className="settings-main">
           <div className="settings-head">
