@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import "./workspace.css";
+import { ancestorsOf } from "./sessionTree.ts";
 import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
 import { InitiativePanel } from "./InitiativePanel.tsx";
 const INITIATIVES = "Initiative decisions";
@@ -265,17 +266,21 @@ function byArrows(e: React.KeyboardEvent) {
   if (!["ArrowDown", "ArrowUp", "Home", "End", "ArrowRight", "ArrowLeft"].includes(e.key)) return;
   const target = e.target as HTMLElement;
   if (target.matches("input,select")) return;
-  // Tab reaches row actions. Arrow navigation still advances one session at a time.
+  // Tab reaches every action. In navigation, Up and Down visit each row once.
+  const nav = e.currentTarget.classList.contains("navScroll");
+  const row = nav ? target.closest(".line,.branchLine") : null;
+  const primary = row?.querySelector<HTMLElement>(":scope > button:not(.square)") ?? target;
   const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled,.archiveAction),summary")).filter(
-    (n) => n.getClientRects().length,
+    (n) => n.getClientRects().length && !(nav && n.matches(".line > .square,.branchLine > .branchToggle")),
   );
-  const i = nodes.indexOf(target.matches(".archiveAction") ? (target.parentElement?.querySelector<HTMLElement>(".person") ?? target) : target);
+  const i = nodes.indexOf(primary);
   if (i < 0) return;
   if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-    const toggle = target.tagName === "SUMMARY" ? (target.parentElement as HTMLDetailsElement).open : target.getAttribute("aria-expanded");
+    const control = row?.querySelector<HTMLElement>(":scope > [aria-expanded]") ?? target;
+    const toggle = control.tagName === "SUMMARY" ? (control.parentElement as HTMLDetailsElement).open : control.getAttribute("aria-expanded");
     if (toggle !== null && String(toggle) === String(e.key === "ArrowLeft")) {
       e.preventDefault();
-      target.click();
+      control.click();
     }
     return;
   }
@@ -543,6 +548,40 @@ export function Workspace({
         .filter((q) => tasks.filter((x) => x.stream === q.stream && x.milestone === q.milestone).every((t) => t.column === "done"))
         .map((t) => JSON.stringify([t.stream, t.milestone])),
     ]);
+  // Reveal a newly selected session once, including links opened outside the tree.
+  // Later polling must not undo a deliberate collapse.
+  const revealed = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!session) {
+      revealed.current = undefined;
+      return;
+    }
+    if (revealed.current === session) return;
+    const item = data.personFor(session);
+    if (!item) return;
+    revealed.current = session;
+    const parents = ancestorsOf(data.tree, session);
+    const unfold = [session, ...parents].map((k) => "children-nav-" + k);
+    const groups: string[] = [];
+    if (data.archiveOwner.has(session)) groups.push("archived");
+    else {
+      const id = data.displayStream(item);
+      const st = data.streams.find((x) => x.id === id);
+      const home = data.displayProject(item);
+      if (st) {
+        unfold.push(st.id, st.project);
+        if (st.archived) groups.push("archivedStreams");
+        else if (data.complete(st.id)) groups.push("completed");
+      } else if (home !== undefined) {
+        unfold.push(home);
+        groups.push("general" + home);
+      } else groups.push("unassigned");
+    }
+    fold((old) => old.filter((x) => !unfold.includes(x)));
+    expand((old) => [...new Set([...old, ...groups])]);
+    const frame = requestAnimationFrame(() => rail.current?.querySelector(".person.chosen")?.scrollIntoView({ block: "nearest" }));
+    return () => cancelAnimationFrame(frame);
+  }, [session, data]);
   const [query, search] = useState("");
   const scroller = useRef<HTMLDivElement>(null),
     rail = useRef<HTMLDivElement>(null),
@@ -723,6 +762,7 @@ export function Workspace({
     }
   }
   function chat(key: string) {
+    if (key === session) revealed.current = undefined;
     savePosition();
     displayOptions(false);
     openSession(key);
@@ -749,7 +789,12 @@ export function Workspace({
           expand((old) => (old.includes(key) === next ? old : next ? [...old, key] : old.filter((x) => x !== key)));
         }}
       >
-        <summary>{title}</summary>
+        <summary>
+          <span className="navChevron">
+            <I name="next" size={14} />
+          </span>
+          {title}
+        </summary>
         {open && body}
       </details>
     );
@@ -934,7 +979,6 @@ export function Workspace({
               disclosure(
                 key,
                 <>
-                  <I name="next" size={14} />
                   Reviews
                   <span className="reviewCount" title={busy + " reviewers working across " + n + " open reviews"}>
                     {busy ? busy + " working" : n ? n + " open" : "History"}
@@ -965,7 +1009,6 @@ export function Workspace({
         {disclosure(
           "general" + id,
           <>
-            <I name="next" size={14} />
             General sessions
             <span className="count" title="Sessions in this project that belong to no workstream">
               {rows.length}
@@ -1027,7 +1070,7 @@ export function Workspace({
             onKeyDown={(e) => {
               if (e.key === "ArrowDown" || e.key === "Enter") {
                 e.preventDefault();
-                const first = rail.current?.querySelector("button");
+                const first = rail.current?.querySelector<HTMLElement>("summary,button:not(:disabled,.square)");
                 if (e.key === "Enter" && query) first?.click();
                 else first?.focus();
               }
@@ -1152,7 +1195,10 @@ export function Workspace({
                       type="button"
                       className="wb-btn"
                       title={p.path}
-                      onClick={() => go({ project: p.id, stream: streams.find((x) => x.project === p.id)!.id, view: "Plan" })}
+                      onClick={() => {
+                        fold((old) => old.filter((id) => id !== p.id));
+                        go({ project: p.id, stream: streams.find((x) => x.project === p.id)!.id, view: "Plan" });
+                      }}
                     >
                       <I name="folder" size={17} />
                       {p.name}
