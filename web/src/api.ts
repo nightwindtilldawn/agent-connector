@@ -290,9 +290,8 @@ export const api = {
     body?: string;
     grounds?: string;
   }) => post<{ ok: true }>("/api/v1/knowledge/records", data),
-  /** The planning board (Shared Working State), with agents' claims, requests and proposals. */
+  /** Workbench task context with claims, requests and proposals. */
   workspace: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board?context=workbench", signal),
-  board: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board", signal),
   /** The owner's workstreams and placements. The answer is checked by its reader (organization.ts). Neither waits forever. */
   workstreams: (signal?: AbortSignal) => get<unknown>(WORKSTREAMS, AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])])),
   initiativeSettings: (request: import("../../src/api-types.ts").InitiativeSettingRequest) =>
@@ -353,7 +352,7 @@ export const api = {
   /** Replaces one task's whole record, only at the revision it was read at (docs/working-state.md). */
   updateTask: (task: import("../../src/api-types.ts").TaskInput, expectedRevision: number) =>
     post<{ ok: true; task: import("../../src/api-types.ts").TaskRecord }>(TASKS, { action: "update", task, expectedRevision }, AbortSignal.timeout(30_000)),
-  /** Every project that has guidelines saved, without their text: what the board lists (docs/working-state-teams.md §8). */
+  /** Every project that has guidelines saved, without their text: what the Workbench lists (docs/working-state-teams.md §8). */
   guidelinesList: (signal?: AbortSignal) => get<import("../../src/api-types.ts").GuidelinesList>("/api/v1/working-state/guidelines", signal),
   /** A project's guidelines with their text: your advice to its agents, which Agent Connector doesn't enforce. */
   guidelines: (project: string, signal?: AbortSignal) =>

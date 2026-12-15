@@ -410,7 +410,7 @@ export function Workspace({
       const result = done?.result;
       if (result?.reason) notify("Not applied (" + result.state + ") · " + result.reason.replaceAll("-", " "));
       else {
-        notify("Board updated.");
+        notify("Changes saved.");
         popup("");
       }
     } catch (error) {

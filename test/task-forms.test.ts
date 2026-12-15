@@ -509,7 +509,7 @@ test("a lost answer is settled by the board, and nothing is sent again by itself
     await p.forms.save();
     p.look();
     assert.deepEqual([p.form().step, p.form().draft.title, p.sent.length], ["open", "Two", 2]);
-    assert.match(p.form().message!, /the board doesn't show the change/);
+    assert.match(p.form().message!, /the Workbench doesn't show the change/);
     p.net.lose = undefined;
     await p.forms.save();
     assert.deepEqual([s.ws.task("a")!.revision, p.sent.length], [3, 3]);
@@ -545,7 +545,7 @@ test("a refused retry is never settled by the attempt before it: what was typed 
     p.net.lose = "before";
     await p.forms.save();
     p.look();
-    assert.match(p.form().message!, /the board doesn't show the change/);
+    assert.match(p.form().message!, /the Workbench doesn't show the change/);
     // The first attempt arrives late, and the second, with another title, is refused for it.
     s.elsewhere("a", { title: "One" });
     p.net.lose = undefined;
@@ -621,7 +621,7 @@ test("a lost answer never proves that a new task was made here: a task of the sa
     s.ws.create([{ ...wanted(p.form()), title: "Theirs" }]);
     p.look();
     assert.deepEqual([p.form().step, p.form().draft.title], ["open", "x"]);
-    assert.match(p.form().message!, /the board has a task with this ID now/);
+    assert.match(p.form().message!, /the Workbench has a task with this ID now/);
     await p.forms.save();
     p.look();
     assert.deepEqual([p.form().step, p.form().draft.title, p.placed, s.home("x")], ["open", "x", [], undefined]);
@@ -631,7 +631,7 @@ test("a lost answer never proves that a new task was made here: a task of the sa
     await lost("m", "", "after");
     p.look();
     assert.deepEqual([p.forms.get().form, p.placed], [null, []]);
-    assert.match(p.forms.get().outcome!.message, /^The board has m exactly as you typed it\. .* isn't known\.$/);
+    assert.match(p.forms.get().outcome!.message, /^The Workbench has m exactly as you typed it\. .* isn't known\.$/);
   } finally {
     s.done();
   }

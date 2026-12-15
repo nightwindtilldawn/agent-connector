@@ -232,7 +232,7 @@ Checks: **W** `check-workspace.cjs`, **I** `check-import.cjs`, **S** `check-work
 | Decisions | Proposal confirmed, also where an approving review is required, and declined (new) | P |
 | Decisions | Confirm disabled with the missing requirement, a decision made too late (new) | P, with the page's board kept still for the late one; the disabled state also W |
 | Decisions | On archived work, from Task decisions (new) | P |
-| History | Earlier claims on every task, under Board decisions or Board record (new: not reachable on a finished task) | P |
+| History | Earlier claims on every task, under Task decisions or Task record (new: not reachable on a finished task) | P |
 | History | Earlier offers, review history, verdicts on an earlier proposal, confirmed report after a later edit | W |
 | Project settings | Off, Ask and Allow with their effects before the change, kept and made (new: was read-only) | P, U; refused P\*; a request whose task moved to another project only U |
 | Project settings | Who may offer, what done needs, who reviews, whose reviews count (new: was read-only) | P; the offers that end with it only U |
@@ -275,7 +275,7 @@ The workspace checks also cover first contact, a pending reservation with a boun
 eligibility recheck. The reservation names the synthetic parent in the docs project, which the Workbench lists. That
 session isn't open in Codex, so housekeeping ends the reservation within a minute of the engine's start: run
 `check-workspace.cjs` as soon as the preview says READY. Review checks compare a superseded proposal with a later one
-after a change to criterion 1. The inspector and board decisions use the engine’s current classification. Confirm is disabled
+after a change to criterion 1. The inspector and task decisions use the engine’s current classification. Confirm is disabled
 when the engine reports a missing requirement. Decline stays available. The December 12 observations above
 describe the earlier build.
 

@@ -454,7 +454,7 @@ app
     await field("title", "First try");
     await fake({ lose: "before" });
     await submit("Save changes");
-    await wait(says, "an edit that never arrived isn't said to be saved", "the board doesn't show the change");
+    await wait(says, "an edit that never arrived isn't said to be saved", "the Workbench doesn't show the change");
     await field("title", "Second try");
     await fake({ arrive: true });
     await submit("Save changes");
