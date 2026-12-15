@@ -564,6 +564,6 @@ export async function importTaskFile(file: { text(): Promise<string> }, add: (fi
   } catch (error) {
     return refused(error)
       ? `Nothing was added. ${error.message}`
-      : "The engine didn’t answer, so the tasks may or may not be added. Check the board before you import the file again.";
+      : "The engine didn’t answer, so the tasks may or may not be added. Check the Workbench before you import the file again.";
   }
 }

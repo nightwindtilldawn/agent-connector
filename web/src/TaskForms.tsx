@@ -130,7 +130,7 @@ export function TaskFormBody({
       )}
       {base && stands === "gone" && (
         <p className="notice" role="alert">
-          The board no longer shows this task as you opened it, so nothing can be saved here. Copy what you need before you discard it.
+          The Workbench no longer shows this task as you opened it, so nothing can be saved here. Copy what you need before you discard it.
         </p>
       )}
       {settled ? (
@@ -152,7 +152,7 @@ export function TaskFormBody({
           {form.taken.length > 0 && <p className="contextNote">Taken from the latest record: {named(form.taken)}.</p>}
           {(kind === "new" || kind === "edit") && <Fields form={form} forms={forms} tasks={tasks} projects={projects} />}
           {kind === "new" && (here.length > 0 || lostPlace) && <Placement form={form} forms={forms} places={here} lost={lostPlace} />}
-          {kind === "cancel" && <p>The task stays on the board as Cancelled, with its history. You can reopen it later.</p>}
+          {kind === "cancel" && <p>The task stays in the Workbench as Cancelled, with its history. You can reopen it later.</p>}
           {kind === "reopen" && <p>The task becomes Open again, with its history and evidence. No earlier claim, offer or approval comes back.</p>}
           {does.length > 0 && (
             <section data-effects>
@@ -272,7 +272,7 @@ function Fields({ form: { base, draft, kind }, forms, tasks, projects }: { form:
   const known = projects.filter((p) => p.id);
   const other = typing || (!!draft.project && !known.some((p) => p.id === draft.project));
   const id = base?.input.id ?? draft.id.trim();
-  const titleOf = (dep: string) => tasks.find((t) => t.id === dep)?.title ?? "not on the board";
+  const titleOf = (dep: string) => tasks.find((t) => t.id === dep)?.title ?? "task unavailable";
   const evidence = (at: number, change: { label?: string; ref?: string } | null) =>
     set({ evidence: draft.evidence.flatMap((e, i) => (i !== at ? [e] : change ? [{ ...e, ...change }] : [])) });
   return (

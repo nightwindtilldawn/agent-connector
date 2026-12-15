@@ -1,4 +1,4 @@
-// The planning board in the real page, for acceptance-check.mjs. One hidden Electron window with its own profile:
+// Workbench approvals in the real page, for acceptance-check.mjs. One hidden Electron window with its own profile:
 // as the desktop app (the main process adds the app's bearer to requests for the engine, as app/main.mjs does), or
 // as a browser (no bearer: the page signs in with the one-time link in UI_URL). It reports what the page showed.
 const { app, BrowserWindow, session } = require("electron");
@@ -33,7 +33,7 @@ app
       for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await run(`Boolean(${code})`)) return;
       throw Error("Timed out: " + what);
     };
-    // Everything the operations section shows: each open card's text and buttons, the closed ones, and the board's notice.
+    // Everything the operations section shows: each open card's text and buttons, the closed ones, and the panel's notice.
     const shown = () =>
       run(`(() => {
         const section = document.querySelector(".board-operations");
@@ -52,8 +52,8 @@ app
       await sleep(250);
       fs.writeFileSync(`${UI_SHOTS}-${name}.png`, (await w.webContents.capturePage()).toPNG());
     };
-    await until("the planning board button", `document.querySelector('button[aria-label="Planning board"]')`);
-    await run(`document.querySelector('button[aria-label="Planning board"]').click()`);
+    await until("the Workbench operations button", `document.querySelector(".operationsEntry")`);
+    await run(`document.querySelector(".operationsEntry").click()`);
     await until("the operations section", `document.querySelector(".board-operations .board-card")`);
     result.first = await shown();
     await shot("first");

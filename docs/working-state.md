@@ -32,16 +32,16 @@ change is written to the audit log as the owner's.
 
 ## Using it
 
-- **The board.** Use **Task workspace** for routine work. For this compatibility release, **Settings → Legacy Planning Board** opens the preserved page. It shows every task in a column:
+- **Task workspace.** Use the Plan view to find tasks. Saved `?view=board` and `?view=board-legacy` links open the Workbench.
 
-  | Column | Holds |
+  | Status | Includes |
   |---|---|
   | Ready | open tasks whose dependencies are all done |
   | Waiting | open tasks with a dependency not yet done. A cancelled dependency stays unmet. |
   | In progress, Blocked, Done | tasks with that status |
-  | Cancelled | folded away below |
+  | Cancelled | tasks available through the Cancelled filter |
 
-  Each card shows its dependencies, the tasks that need it, the acceptance criteria, the evidence and the revision.
+  The task inspector shows its dependencies, the tasks that need it, the acceptance criteria, the evidence and the revision.
 - **Adding tasks.** **Import tasks…** reads a `tasks/1` file and adds its tasks, all or none. A dependency may name
   a task in the same file. An id that already exists is refused. [Example](examples/tasks.example.json)
 - **Changing a task.** `POST /api/v1/working-state/tasks` with `{ "action": "update", "task": {…},

@@ -30,9 +30,8 @@ import { UpdateNotice } from "./UpdateNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
-import { viewAt, sessionUrl } from "./workspace.ts";
+import { viewAt, sessionUrl, boardRedirect } from "./workspace.ts";
 import { Workbench } from "./Workbench.tsx";
-import { BoardPage } from "./Board.tsx";
 
 const STATE_LABEL: Record<Session["state"], string> = {
   running: "Running",
@@ -78,7 +77,7 @@ export function App() {
     },
     [select],
   );
-  const openView = useCallback((next: "workspace" | "messages" | "stats" | "board-legacy") => {
+  const openView = useCallback((next: "workspace" | "messages" | "stats") => {
     if (linkedView() === next && !linkedKey()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("session");
@@ -88,7 +87,14 @@ export function App() {
     setView(next);
   }, []);
   useEffect(() => {
+    // Replace the retired entry in place so Back and Forward never stop on a redirect.
+    const redirect = () => {
+      const url = boardRedirect(window.location.href);
+      if (url) window.history.replaceState(window.history.state, "", url);
+    };
+    redirect();
     const onPop = () => {
+      redirect();
       setSelected(linkedKey());
       setView(linkedView());
     };
@@ -387,10 +393,6 @@ export function App() {
         {announcement}
       </span>
       <SettingsDialog
-        onLegacyBoard={() => {
-          closeSettings();
-          openView("board-legacy");
-        }}
         onOpenSession={(key) => {
           closeSettings();
           openSession(key);
@@ -473,16 +475,10 @@ export function App() {
               <RightPanelDivider sidebarWidth={arrangement.prefs.collapsed ? WIDTH.rail : arrangement.prefs.width} />
               <main className="conversation">
                 {inbox}
-                {view === "stats" ? (
-                  <StatsPage changes={changes} onOpen={(key) => select(key)} />
-                ) : view === "board-legacy" ? (
-                  <BoardPage changes={changes} sessions={sessions} />
-                ) : (
-                  conversation()
-                )}
+                {view === "stats" ? <StatsPage changes={changes} onOpen={(key) => select(key)} /> : conversation()}
               </main>
 
-              {current && view !== "stats" && view !== "board-legacy" ? (
+              {current && view !== "stats" ? (
                 inspector()
               ) : (
                 <aside className="details">

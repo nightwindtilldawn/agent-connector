@@ -129,18 +129,8 @@ export const SERVED_TIMES_NOTE =
   "The last time is recorded to the minute: when an agent is served again within a minute of the recorded time, that time stays as it is.";
 
 /**
- * Whether the board must keep a project's editor on the page whatever its lists say. It must while the editor holds a
- * draft, which only the owner ends, by saving or discarding it, and while a save is on its way. And it must for the
- * moment after a save, while the editor knows a version (`current`) newer than the one the list has shown (`listed`,
- * 0 for none): once the list shows it, the project is listed as one that has guidelines, and this lets go.
- */
-export function holdsEditor(current: GuidelinesVersionView | null, state: EditorState, listed: number): boolean {
-  return state.draft !== null || state.saving !== null || (current !== null && current.version > listed);
-}
-
-/**
  * What every project's editor holds, kept for the page rather than by the editor: the Workbench draws an editor only
- * while its project is open, and the owner's unsaved text must outlast a look at a task, a session or the board. A
+ * while its project is open, and the owner's unsaved text must outlast a look at a task, a session or another project. A
  * save on its way is answered here too, whether or not its editor is still drawn.
  */
 export class GuidelinesDrafts {
@@ -173,23 +163,7 @@ export class GuidelinesDrafts {
   }
 }
 
-/** The projects whose editors are held, after one editor says whether it is. The same set when nothing changed. */
-export function heldAfter(held: ReadonlySet<string>, project: string, holds: boolean): ReadonlySet<string> {
-  if (held.has(project) === holds) return held;
-  const next = new Set(held);
-  if (holds) next.add(project);
-  else next.delete(project);
-  return next;
-}
-
-/**
- * The projects the board shows a guidelines editor for. Each once, in order:
- * - those on the board;
- * - those that have guidelines saved, which stay reachable when their last task has moved away;
- * - those whose editor is held (`held`, by holdsEditor), which stay until the owner saves or discards the draft.
- *   Without this, a first draft for a project with nothing saved would vanish with its editor when the project's
- *   last task moved.
- */
+/** Keep every project with settings or a draft reachable, even after its last task moves. */
 export function guidelineProjects(onBoard: readonly string[], saved: readonly GuidelinesProjectSummary[], held: Iterable<string> = []): string[] {
   return [...new Set([...onBoard, ...saved.map((s) => s.project), ...held])].sort();
 }

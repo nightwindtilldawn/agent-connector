@@ -1,6 +1,6 @@
-// Guidelines on the planning board (docs/working-state-teams.md §8): the owner's advice to the agents working in a
+// Project guidelines (docs/working-state-teams.md §8): the owner's advice to the agents working in a
 // project, which they read with get_guidelines. Agent Connector enforces none of it. What it enforces is the project's
-// Off, Ask or Allow setting, which the board shows apart from this.
+// Off, Ask or Allow setting, which the Workbench shows apart from this.
 //
 // One read keeps the list current: every project that has guidelines, without their text. An editor loads its
 // project's text only when it is opened. The engine decides every save: the page names the version the edit was
@@ -9,7 +9,7 @@
 // only while that project is open, and unsaved text must outlast that. Tested there too is what the list shows when it
 // can't be read, and when the running engine is one from before guidelines: this page is served from disk, and can be
 // newer than the engine it talks to.
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { GUIDELINES_MAX_CHARS, type GuidelinesProjectSummary, type GuidelinesView } from "../../src/api-types.ts";
 import { api, timeAgo } from "./api.ts";
 import {
@@ -18,8 +18,6 @@ import {
   type GuidelinesListState,
   guidelinesEditor,
   guidelinesPanel,
-  heldAfter,
-  holdsEditor,
   LIST_UNREAD,
   listAfter,
   SERVED_TIMES_NOTE,
@@ -27,7 +25,7 @@ import {
 } from "./guidelines-view.ts";
 import { watchQuery } from "./watchQuery.ts";
 
-/** One for the page: the owner's unsaved texts, shared by the board's editors and the Workbench's. */
+/** One for the page: the owner's unsaved texts, kept while the owner switches projects. */
 export const guidelineDrafts = new GuidelinesDrafts();
 
 /** The last list read, and what is wrong with reading it now: an engine without guidelines, or a failure. */
@@ -47,66 +45,23 @@ export function useGuidelinesList(changes: EventTarget): GuidelinesListState {
   return read;
 }
 
-/**
- * An editor for each of the board's projects, for each project that has guidelines though no task is left in it, and
- * for each project whose editor holds text the owner hasn't saved, until it is saved or discarded.
- */
-export function BoardGuidelinesList({ projects, changes }: { projects: string[]; changes: EventTarget }) {
-  const read = useGuidelinesList(changes);
-  /** The projects whose editors hold unsaved text: they stay on the page whatever the board and the list say. */
-  const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set(guidelineDrafts.held()));
-  const hold = useCallback((project: string, holds: boolean) => setHeld((h) => heldAfter(h, project, holds)), []);
-  return <GuidelinesEditors read={read} projects={projects} held={held} hold={hold} />;
-}
-
-/** One project's editor, with the same notices as the board's list of them. */
 export function ProjectGuidelines({ project, read }: { project: string; read: GuidelinesListState }) {
-  return <GuidelinesEditors read={read} projects={[project]} only={project} />;
-}
-
-function GuidelinesEditors({
-  read,
-  projects,
-  held,
-  hold,
-  only,
-}: {
-  read: GuidelinesListState;
-  projects: string[];
-  held?: ReadonlySet<string>;
-  hold?: (project: string, holds: boolean) => void;
-  /** Leaves out every other project that has guidelines. */
-  only?: string;
-}) {
-  const panel = guidelinesPanel(read, projects, held);
-  const shown = only === undefined ? panel.projects : panel.projects.filter((p) => p === only);
-  if (!panel.unavailable && !panel.error && shown.length === 0) return null;
+  const panel = guidelinesPanel(read, [project]);
+  if (!panel.unavailable && !panel.error && !read.list) return null;
   return (
     <div className="board-guidelines-list">
-      {/* An engine from before guidelines: one plain line, the same at every refresh, and the board is as it was. */}
       {panel.unavailable && <p className="board-meta muted">{panel.unavailable}</p>}
       {panel.error && (
         <p className="board-notice" role="status">
           {panel.error}
         </p>
       )}
-      {shown.map((project) => (
-        <BoardGuidelines key={project} project={project} summary={read.list?.projects.find((p) => p.project === project) ?? null} hold={hold} />
-      ))}
+      {read.list && <BoardGuidelines key={project} project={project} summary={read.list.projects.find((p) => p.project === project) ?? null} />}
     </div>
   );
 }
 
-function BoardGuidelines({
-  project,
-  summary,
-  hold,
-}: {
-  project: string;
-  summary: GuidelinesProjectSummary | null;
-  /** Tells the list whether this editor holds unsaved text, so the list keeps it on the page while it does. */
-  hold?: (project: string, holds: boolean) => void;
-}) {
+function BoardGuidelines({ project, summary }: { project: string; summary: GuidelinesProjectSummary | null }) {
   const kept = () => guidelineDrafts.get(project);
   const state = useSyncExternalStore(guidelineDrafts.subscribe, kept, kept);
   // Text left unsaved is shown again as it was, rather than behind a closed line.
@@ -137,10 +92,6 @@ function BoardGuidelines({
   const current = view?.current ?? null;
   const editor = guidelinesEditor(current, state);
   const step = (event: EditorEvent) => guidelineDrafts.step(project, event, current);
-  // While the owner's text is unsaved, and until the list shows a version saved here, the list keeps this editor.
-  const holds = holdsEditor(current, state, listed);
-  useEffect(() => hold?.(project, holds), [hold, project, holds]);
-
   async function save() {
     // Asked of what is kept, not of what was drawn: a second click before the page redraws finds the save on its way.
     const { canSave, text, expectedVersion } = guidelinesEditor(current, kept());

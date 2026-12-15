@@ -13,7 +13,7 @@ import { watchQuery } from "./watchQuery.ts";
 import { guidelineDrafts, useGuidelinesList } from "./BoardGuidelines.tsx";
 import { canOffer } from "./BoardOffers.tsx";
 import { SEPARATION, confirmationNeed } from "./BoardReviews.tsx";
-import { TaskCard, TaskEvidenceList } from "./Board.tsx";
+import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
@@ -74,7 +74,7 @@ const MOVE = "Move sessions";
 const CHECKOUT = { bind: "Bind a checkout", rebind: "Rebind a checkout", unbind: "Unbind a checkout" };
 const TASK_FORM = "Task form";
 const OPERATIONS = "Operations";
-/** One task as the planning board shows it. The second when nothing in it is for the owner to decide. */
+/** One task in the inspector. The second when nothing in it is for the owner to decide. */
 const DECISIONS = "Board decisions";
 const RECORD = "Board record";
 /** What a dialog about the shared grouping is about, named by id: another task or place may be opened behind it. */
@@ -177,15 +177,15 @@ export function Workbench(props: Props) {
         {props.inbox}
         <p role="status">
           {error || props.disconnected
-            ? "Workspace unavailable. Check the engine connection or open Legacy Planning Board in Settings."
+            ? "Workspace unavailable. Check the engine connection and try again."
             : unsupported
-              ? "This engine does not provide task context. Restart Agent Connector or open Legacy Planning Board in Settings."
+              ? "This engine does not provide task context. Restart Agent Connector to load the current engine."
               : "Loading workspace…"}
         </p>
         <button type="button" className="set-button" onClick={props.onSessions}>
           Sessions
         </button>
-        {formState.form && unfinished(formState.form) && <p>Your unfinished task form is kept. You can go on with it once the board can be read.</p>}
+        {formState.form && unfinished(formState.form) && <p>Your unfinished task form is kept. You can go on with it once tasks are available.</p>}
         {/* Operations are read on their own: one can be waiting whatever became of the tasks. */}
         {hasOperations(operations) && <OperationsPanel changes={props.changes} operations={operations} />}
       </main>

@@ -1,4 +1,4 @@
-// Offers on the planning board (docs/working-state-teams.md §4). An offer reserves a Ready task for one session for a
+// Task offers (docs/working-state-teams.md §4). An offer reserves a Ready task for one session for a
 // fixed time: only that session can claim it, under the project's own Ask or Allow setting, and nothing is sent to it.
 // The owner offers a task here, withdraws any open offer, and decides the offers a designated session made to a
 // session it hasn't been in contact with. Everything shown is what the engine stored, and the engine checks every

@@ -541,14 +541,27 @@ app
     await capture("operations-narrow");
     await close();
 
-    // ---- the planning board, as before ----
+    // Saved links replace the current entry, including on same-document Back and Forward.
     a.win.setContentSize(1420, 900);
-    await pause(400);
-    await a.load("/?view=board");
-    await wait(()=> !!document.querySelector(".workspaceRoot .wb"),"saved board links open the Workbench");
-    await a.load("/?view=board-legacy");
-    await wait(() => !!document.querySelector(".board-columns") && !!document.querySelector(".board-operations"), "the compatibility URL opens the planning board with its operations");
-    check(await c(() => [...document.querySelectorAll(".board button")].some((b) => b.innerText === "Import tasks…")), "and its import");
+    for (const view of ["board", "board-legacy"]) {
+      const old = "/?view=" + view + "&source=saved#plan";
+      const ready = () => location.search === "?view=workspace&source=saved" && location.hash === "#plan" &&
+        !!document.querySelector(".workspaceRoot .wb .operationsEntry") && !document.querySelector(".board-columns");
+      await a.load(old);
+      await wait(ready, view + " redirects to the Workbench with the query and fragment intact");
+      await a.load("/?view=workspace&source=saved#plan");
+      await wait(ready, "the canonical link reloads");
+      await c((url) => {
+        history.replaceState({ marker: "saved" }, "", url);
+        history.pushState(null, "", "/?view=stats");
+        history.back();
+      }, old);
+      await wait(() => history.state?.marker === "saved" && location.search === "?view=workspace&source=saved", "Back preserves history state on a retired link");
+      await c(() => history.forward());
+      await wait(() => location.search === "?view=stats" && !!document.querySelector(".stats-head"), "Forward still reaches Statistics");
+      await c(() => history.back());
+      await wait(ready, "Back reaches the canonical Workbench again");
+    }
 
     // ---- other pages: nothing but an operation, a board that never answers, an engine without operations ----
     const bare = await browser("bare", { operations: operations(), board: "empty", streams: "empty" }, "/");
@@ -564,8 +577,7 @@ app
     await failing.click("main.workspaceRoot button", "Decline");
     await failing.wait(pageSays, "and can be decided", "Declined.");
     await failing.click('.topbar [aria-label="Settings"]');
-    await failing.click('.settings-nav a', "Legacy Planning Board");
-    await failing.wait(()=>location.search==="?view=board-legacy" && !!document.querySelector(".board"),"secondary navigation works during a Workbench load failure");
+    await failing.wait(() => !!document.querySelector(".settings-nav") && !document.querySelector(".settings-legacy"), "Settings remains available without the compatibility entry during a task read failure");
 
     const silent = await browser("silent", { operations: "failing" });
     await silent.wait(() => document.querySelector(".operationsEntry")?.innerText.includes("Unavailable") === true, "operations that can't be read aren't taken for none");

@@ -1,4 +1,4 @@
-// Reviews on the planning board (docs/working-state-teams.md §7). A review is one designated session's verdict on a
+// Task reviews (docs/working-state-teams.md §7). A review is one designated session's verdict on a
 // completion proposal. It advises the owner: it closes nothing, and only the owner's own confirmation completes a
 // task. Everything a reviewer wrote is shown as what that session reported, as inert text. Whether a verdict counts,
 // how separate its reviewer is, and what a confirmation still needs are worked out by the engine and shown as given:
@@ -48,7 +48,7 @@ export function ReviewSettings({
           value={settings?.reviewSeparation ?? "session"}
           disabled={off}
           onChange={(e) => act(() => api.setProjectReviews(project, { reviewSeparation: e.target.value as ReviewSeparation }))}
-          title="How separate a session must be to review a task. Always: it never held the task, and neither works for a session that did nor has one working for it. Another integration: it also runs under a different integration from every session that held the task. Two integrations can still use the same provider's models; the board says which integration each one is."
+          title="How separate a session must be to review a task. Always: it never held the task, and neither works for a session that did nor has one working for it. Another integration: it also runs under a different integration from every session that held the task. Two integrations can still use the same provider's models; the Workbench shows which integration each one is."
         >
           <option value="session">Another session</option>
           <option value="integration">A session of another integration</option>

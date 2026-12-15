@@ -608,9 +608,6 @@ button.link:disabled { color: var(--muted); cursor: default; }
 /* ==== Settings: categories on the left, the chosen one on the right ==== */
 .modal.settings { width: min(880px, calc(100vw - 32px)); height: min(700px, calc(100vh - 12vh - 16px)); max-height: none; padding: 0; overflow: hidden; display: grid; grid-template-columns: 196px minmax(0, 1fr); }
 .settings-nav { border-right: 1px solid var(--color-border-subtle); padding: 14px 8px; display: flex; flex-direction: column; gap: 10px; background: var(--color-bg-sidebar); min-width: 0; }
-.settings-nav .settings-legacy { margin-top: auto; padding: 8px 12px; font-size: 13px; color: var(--color-fg-secondary); text-underline-offset: 3px; }
-.settings-nav .settings-legacy:hover { color: var(--color-fg-primary); }
-.settings-nav .settings-legacy:focus-visible { outline: 2px solid var(--color-focus-ring); border-radius: 6px; }
 .settings-nav h2 { margin: 0; padding: 4px 12px 6px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 .settings-nav [role=tablist] { position: relative; display: flex; flex-direction: column; gap: 2px; }
 .settings-nav [role=tab] { position: relative; z-index: 1; text-align: left; border: 0; background: none; color: var(--color-fg-primary); font: inherit; font-size: 13px; height: 32px; padding: 0 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
@@ -1782,12 +1779,8 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .claude-task [aria-label="Claude task result"] { white-space: pre-wrap; }
 .evidence-quote { white-space: pre-wrap; }
 
-/* ---- Planning board (Shared Working State; Board.tsx) ---- */
-.board { max-width: none; }
+/* ---- Task cards and operation approvals ---- */
 .board-notice { margin: 0; font-size: 12.5px; }
-.board-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; align-items: start; }
-.board-column { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.board-column h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .board-card { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; min-width: 0; }
 .board-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .board-card-head strong { overflow-wrap: anywhere; }
@@ -1805,17 +1798,8 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .board-scope { margin: 4px 0 0; display: grid; gap: 4px; }
 .board-scope dt { font-size: 11px; color: var(--muted); }
 .board-scope dd { margin: 0; overflow-wrap: anywhere; }
-.board-cancelled summary { cursor: pointer; font-size: 13px; }
-.board-cancelled .board-card { margin-top: 8px; max-width: 360px; }
 
-/* Agents' claims on the planning board (docs/working-state-claiming.md) */
-.board-projects {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  align-items: center;
-  margin: 0 0 12px;
-}
+/* Task claims (docs/working-state-claiming.md) */
 .board-project select {
   margin-left: 4px;
 }
@@ -1867,7 +1851,7 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .board-role-form select {
   max-width: 320px;
 }
-/* Guidelines on the planning board (BoardGuidelines.tsx): the owner's advice to agents, set apart from the enforced setting */
+/* Project guidelines (BoardGuidelines.tsx): the owner's advice to agents, set apart from the enforced setting */
 .board-guidelines-list { display: flex; flex-direction: column; gap: 6px; margin: 0 0 12px; max-width: 760px; }
 .board-guidelines { border: 1px dashed var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; min-width: 0; }
 .board-guidelines summary { cursor: pointer; overflow-wrap: anywhere; }

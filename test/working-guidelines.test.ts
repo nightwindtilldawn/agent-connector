@@ -47,8 +47,6 @@ import {
   guidelineProjects,
   guidelinesEditor,
   guidelinesPanel,
-  heldAfter,
-  holdsEditor,
   LIST_UNREAD,
   listAfter,
   SERVED_TIMES_NOTE,
@@ -2426,71 +2424,29 @@ test("an unsaved first draft keeps its project's editor on the page when the pro
     firstServedAt: null,
     lastServedAt: null,
   });
-  // The page as BoardGuidelines.tsx keeps it: the board's projects, the guidelines list, the editors held, and one
-  // project's editor, which tells the list after each change whether it must be kept.
-  let onBoard = [MOVING];
-  let listed: GuidelinesProjectSummary[] = [];
-  let held: ReadonlySet<string> = new Set();
-  let state: EditorState = EDITOR_IDLE;
-  let current: GuidelinesVersionView | null = null;
-  const report = () => {
-    held = heldAfter(held, MOVING, holdsEditor(current, state, listed.find((p) => p.project === MOVING)?.version ?? 0));
-  };
-  const shown = () => guidelineProjects(onBoard, listed, held);
+  const drafts = new GuidelinesDrafts();
+  const shown = (listed: GuidelinesProjectSummary[] = []) => guidelineProjects([], listed, drafts.held());
+  const type = (text: string) => drafts.step(MOVING, { type: "typed", text }, null);
+  const other = [summary(ELSEWHERE, 1)];
+  assert.deepEqual(guidelineProjects([MOVING], other, drafts.held()), [ELSEWHERE, MOVING]);
+  assert.deepEqual(shown(other), [ELSEWHERE]);
+  type("My first draft");
+  assert.deepEqual(shown(other), [ELSEWHERE, MOVING]);
+  type("");
+  assert.deepEqual(shown(other), [ELSEWHERE, MOVING]);
+  drafts.step(MOVING, { type: "discard" }, null);
+  assert.deepEqual(shown(other), [ELSEWHERE]);
 
-  // One task in the project, no guidelines saved, no setting stored: it is on the board, and on no other list.
-  report();
-  assert.deepEqual([shown(), [...held]], [[MOVING], []]);
-  // The owner starts a first draft.
-  state = editorStep(state, { type: "typed", text: "My first draft" }, current);
-  report();
-  assert.deepEqual([...held], [MOVING]);
-  // The task moves to another project, and the board refreshes: this project is now on neither list.
-  onBoard = [ELSEWHERE];
-  assert.deepEqual(guidelineProjects(onBoard, listed), [ELSEWHERE], "the two lists alone would drop the editor, and the draft with it");
-  assert.deepEqual(shown(), [ELSEWHERE, MOVING]);
-  assert.equal(guidelinesEditor(current, state).text, "My first draft");
-  // Later refreshes change nothing, and the owner goes on typing.
-  report();
-  state = editorStep(state, { type: "typed", text: "My first draft, finished" }, current);
-  report();
-  assert.deepEqual(shown(), [ELSEWHERE, MOVING]);
-  // A draft typed back to nothing is still the owner's to discard.
-  assert.equal(holdsEditor(null, editorStep(state, { type: "typed", text: "" }, current), 0), true);
-
-  // Discarded: the editor is let go, and the project leaves the page.
-  const discarded = editorStep(state, { type: "discard" }, current);
-  assert.equal(holdsEditor(current, discarded, 0), false);
-  assert.deepEqual(guidelineProjects(onBoard, listed, heldAfter(held, MOVING, false)), [ELSEWHERE]);
-
-  // Or saved. While the save is on its way, and after a refusal, the editor stays with the text.
-  state = editorStep(state, { type: "save" }, current);
-  report();
-  assert.deepEqual(shown(), [ELSEWHERE, MOVING]);
-  state = editorStep(state, { type: "refused", message: "The engine didn't answer." }, current);
-  report();
-  assert.deepEqual([shown(), guidelinesEditor(current, state).text], [[ELSEWHERE, MOVING], "My first draft, finished"]);
-  state = editorStep(state, { type: "save" }, current);
-  current = saved(1, "My first draft, finished");
-  state = editorStep(state, { type: "saved", version: 1 }, current);
-  assert.deepEqual(state, EDITOR_IDLE);
-  // Saved, and the list hasn't shown the new version yet: the editor is kept for that moment too.
-  report();
-  assert.deepEqual([shown(), [...held]], [[ELSEWHERE, MOVING], [MOVING]]);
-  // The list shows it: the project is now one that has guidelines, and the hold is let go.
-  listed = [summary(MOVING, 1)];
-  report();
-  assert.deepEqual([shown(), [...held]], [[ELSEWHERE, MOVING], []]);
-
-  // An editor that holds nothing isn't kept: a project with nothing typed leaves with its last task.
-  assert.equal(holdsEditor(null, EDITOR_IDLE, 0), false);
-  assert.equal(holdsEditor(saved(2, "Saved"), EDITOR_IDLE, 2), false);
-  // Telling the list what it already knows gives the same set back, so the page isn't drawn again for it.
-  const one = heldAfter(new Set<string>(), MOVING, true);
-  assert.equal(heldAfter(one, MOVING, true), one);
-  assert.equal(heldAfter(held, MOVING, false), held);
-  assert.deepEqual([...heldAfter(one, ELSEWHERE, true)].sort(), [ELSEWHERE, MOVING]);
-  assert.deepEqual([...heldAfter(one, MOVING, false)], []);
+  type("Finished");
+  drafts.step(MOVING, { type: "save" }, null);
+  assert.deepEqual(shown(), [MOVING]);
+  drafts.step(MOVING, { type: "refused", message: "Try again." }, null);
+  assert.equal(guidelinesEditor(null, drafts.get(MOVING)).text, "Finished");
+  drafts.step(MOVING, { type: "save" }, null);
+  drafts.step(MOVING, { type: "saved", version: 1 }, saved(1, "Finished"));
+  assert.deepEqual(drafts.get(MOVING), EDITOR_IDLE);
+  assert.deepEqual(shown(other), [ELSEWHERE, MOVING]);
+  assert.deepEqual(shown([...other, summary(MOVING, 1)]), [ELSEWHERE, MOVING]);
 });
 
 test("unsaved text is kept for the page, each project's apart, until its owner saves or discards it", () => {
