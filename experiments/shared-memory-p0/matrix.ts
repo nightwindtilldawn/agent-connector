@@ -71,7 +71,7 @@ export function matrix(selector: string, delivery: ContextDelivery, budget: 2048
     traces.push(trace);
     return result;
   }
-  validityCases(run);
+  validityCases(selector, run);
   const enabled = row(1, "Weather v1 polling limit enabled. Note x");
   const disabled = row(2, "Weather v1 polling limit disabled. Note x" + "测".repeat(310));
   const late = row(3, "Polling limit disabled. " + "测".repeat(640) + " ONLY HOSTED");

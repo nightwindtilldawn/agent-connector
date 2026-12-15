@@ -2,6 +2,7 @@
 // Short synthetic source names let three full entries fit even in a 2 KiB pushed packet.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { contextSelector } from "../../src/knowledge/context-selectors.ts";
 import type { Check, EvidenceManifest, EvidenceRevision, EvidenceTask, Link, Resolution, Scope } from "./evidence.ts";
 import type { assemble } from "./packet.ts";
 
@@ -56,7 +57,7 @@ function expect(result: Result, rows: EvidenceRevision[], conflicts: [string, st
   }
 }
 
-export function validityCases(run: (id: string, variant: string, manifest: EvidenceManifest, task: EvidenceTask) => Result): void {
+export function validityCases(selector: string, run: (id: string, variant: string, manifest: EvidenceManifest, task: EvidenceTask) => Result): void {
   const a = fact("a", "polling on", "on"),
     b = fact("b", "polling off", "off");
   const c = fact("c", "polling cache: keep", "keep", all, "cache");
@@ -141,8 +142,12 @@ export function validityCases(run: (id: string, variant: string, manifest: Evide
   }
   // Ineligible distractions still rank. The second party is below even a ten-row shortlist.
   const noise = Array.from({ length: 12 }, (_, i) => ({ ...fact("n" + i, "polling HOSTED only", "other", hosted, "other"), observedAt: 41 }));
-  const low = fact("b", "polling off " + "detail ".repeat(10), "off");
-  expect(run("R01", "low-ranked", { rows: [a, ...noise, low] }, task), [a, low], ab);
+  const low = { ...fact("b", "polling off " + "detail ".repeat(10), "off"), observedAt: 40 };
+  const ordered = [a, ...noise, low];
+  const ranked = contextSelector(selector)!.rank(ordered, ["polling"]);
+  assert.equal(ranked[0].revision.revision, a.revision);
+  assert.ok(ranked.findIndex((r) => r.revision.revision === low.revision) >= 10);
+  expect(run("R01", "low-ranked", { rows: ordered }, task), [a, low], ab);
   for (const explicit of [false, true]) {
     const opposite = fact("b", "disabled", "off", all, explicit ? "other" : "weather.polling");
     const outside = run("R02", explicit ? "link" : "key", { rows: [a, opposite], links: explicit ? [link("a", "b")] : [] }, task);
