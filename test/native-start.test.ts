@@ -9,7 +9,7 @@ import { Integrations } from "../src/messaging/integration.ts";
 import { listSessions, conversationView } from "../src/queries.ts";
 import { Engine } from "../src/engine.ts";
 import { EventEmitter } from "node:events";
-import { claudeStart, createCodexThread, nativeEnvironment, startInteractive } from "../src/agents/native-start.ts";
+import { claudeEnvironment, claudeStart, createCodexThread, nativeEnvironment, startInteractive } from "../src/agents/native-start.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
 import type { JsonProcess } from "../src/quotas.ts";
 import { openDb } from "../src/db.ts";
@@ -140,6 +140,15 @@ test("native clients only inherit Windows profile and system paths", () => {
     }),
     { Path: "path", SystemRoot: "windows", USERPROFILE: "user" },
   );
+});
+
+test("Claude keeps default profile discovery unless the owner explicitly selected a config directory", () => {
+  const source = { USERPROFILE: "owner", ANTHROPIC_API_KEY: "dummy", CODEX_HOME: "unrelated" };
+  assert.deepEqual(claudeEnvironment(source), { USERPROFILE: "owner" });
+  assert.deepEqual(claudeEnvironment({ ...source, CLAUDE_CONFIG_DIR: "custom profile" }), {
+    USERPROFILE: "owner",
+    CLAUDE_CONFIG_DIR: "custom profile",
+  });
 });
 
 test("verified interactive session with no transcript appears once, requires a live check-in and yields to the ledger", (t) => {

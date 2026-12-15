@@ -207,10 +207,18 @@ export function startInteractive(root: string, bin: string, env: Record<string, 
   });
 }
 
+// Explicitly setting even the default directory can select a different Claude
+// onboarding state. Keep the same profile for both plugin discovery and launch.
+export function claudeEnvironment(source: NodeJS.ProcessEnv = process.env) {
+  const env = nativeEnvironment(source);
+  if (source.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = source.CLAUDE_CONFIG_DIR;
+  return env;
+}
+
 const claudeBin = () => executable(findExecutable("claude"));
 async function interactiveTerminal(root: string, id: string, name: string, recheck: () => void) {
   const bin = claudeBin();
-  const env = { ...nativeEnvironment(), CLAUDE_CONFIG_DIR: config.claudeHome };
+  const env = claudeEnvironment();
   if (!bin || !(await pluginInstalledAsync({ bin, env }))) throw new LaunchRefusal("Could not verify the Claude Code plugin. Check Settings → Agents.");
   return startInteractive(root, bin, env, id, name, recheck);
 }
