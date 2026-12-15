@@ -12,6 +12,7 @@ import type { Review, ReviewView } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
+import { Projects } from "../src/messaging/projects.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
@@ -46,7 +47,7 @@ type ReviewRecord = {
   decision: string | null;
 };
 
-function setup(options: { related?: boolean } = {}) {
+function setup(options: { strict?: () => boolean; held?: boolean; scope?: () => string | null; related?: boolean } = {}) {
   const db = openDb(":memory:");
   const ws = new WorkingState(db);
   const access = new AgentAccess(db);
@@ -61,11 +62,13 @@ function setup(options: { related?: boolean } = {}) {
   const inQ = new Set<string>();
   const workspace = (session: string) => `${inQ.has(session) ? "q" : "p"}/${session}`;
   const claims = new WorkClaims(db, ws, {
+    scopeIdentity: options.scope,
+    scopeProject: (w) => (options.strict?.() !== false && w?.startsWith("p/") ? P : null),
     access,
     projectOf: (w) => (w === null ? null : w.startsWith("q/") ? Q : w.startsWith("p/") ? P : null),
     sessionNow: async (p) => ({ workspace: workspace(p.sessionId) }),
     // A leader's offer, in the one test that needs one: every session may be reached.
-    contact: { check: () => "allow", hierarchy: () => "ok" },
+    contact: { check: () => (options.held ? "hold" : "allow"), hierarchy: () => "ok" },
     related: options.related === false ? undefined : related,
     clock: () => now,
   });
@@ -1538,7 +1541,11 @@ test("a ledger with settings, designations, offers, claims and proposals upgrade
       // milestone replaces. No temporary table is left behind.
       const now = triggers(db as never);
       assert.deepEqual(onSettings(db as never), hadOnSettings);
-      for (const [name, sql] of hadTriggers) if (name !== "work_access_revoked") assert.equal(now.get(name), sql, name);
+      for (const [name, sql] of hadTriggers)
+        if (name === "work_designations_one_holder") {
+          // Migration 33 narrows exclusivity to an exact scope. All other predicates stay unchanged.
+          assert.equal(now.get(name), sql.replace("AND d.state", "AND d.scope IS NEW.scope AND d.state").replace("in a project.", "in a project scope."));
+        } else if (name !== "work_access_revoked") assert.equal(now.get(name), sql, name);
       assert.notEqual(now.get("work_access_revoked"), hadTriggers.get("work_access_revoked"));
       assert.equal(Number((db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE '%kept_rows%'").get() as { n: number }).n), 0);
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
@@ -1920,5 +1927,413 @@ test("only the owner's workspace reads earlier finding criteria, once per refere
     assert.equal(card().context?.history[0].review?.summary, "Checked");
   } finally {
     s.done();
+  }
+});
+
+function scoped(held = false, strict?: () => boolean) {
+  const proof: { value: string | null } = { value: "root+common-1" };
+  const s = setup({
+    held,
+    strict,
+    scope: () => {
+      if (proof.value === "throw") throw Error("offline");
+      return proof.value;
+    },
+  });
+  s.open({ offers: "designated", acceptance: "owner-after-review" });
+  s.tasks("a", "b");
+  const insert = s.db.prepare("INSERT INTO workstreams(id,project,name,position,state,revision,created_at,updated_at) VALUES(?,?,?,?,'active',0,1,1)");
+  insert.run("one", P, "One", 0);
+  insert.run("two", P, "Two", 1);
+  insert.run("other", Q, "One", 0);
+  const preview = (r: Omit<import("../src/api-types.ts").ScopeRequest, "project">) => s.claims.previewScope({ project: P, ...r });
+  const apply = (r: Parameters<typeof preview>[0]) => s.claims.applyScope(preview(r).token);
+  async function grant(role: string, session: string, scope = "one") {
+    const result = await apply({ kind: "grant", scope, role, session: "claude:" + session });
+    assert.ok("designation" in result && typeof result.designation === "string");
+    return result.designation;
+  }
+  const delegate = (scope: string, task = "a") => apply({ kind: "delegate", scope, task });
+  return { ...s, proof, grant, preview, apply, delegate };
+}
+
+test("delegation changes revision and review authority without moving a task or changing project grants", async () => {
+  const s = scoped();
+  try {
+    const project = await s.reviewer("wide");
+    const early = await s.grant("reviewer", "early");
+    const reviewer = await s.grant("reviewer", "rev");
+    const other = await s.grant("reviewer", "other", "two");
+    await s.delegate("one");
+    assert.equal(s.ws.task("a")?.revision, 2);
+    assert.equal(s.ws.history("a").length, 2);
+    assert.equal(s.count("SELECT count(*) n FROM workstream_task_placements"), 0);
+    assert.deepEqual(
+      s.claims.board().designations.map((d) => d.id),
+      [project],
+    );
+    assert.equal(s.claims.board().roleScopes?.grants.length, 3);
+    assert.deepEqual(s.claims.view(s.caller("wide")).designations[0].applicableTasks, ["b"]);
+    assert.throws(() => s.claims.removeDesignation(early));
+    assert.throws(() => s.edit("a", { project: Q }), /Project scope/);
+    const { proposal } = s.propose("holder", "a");
+    assert.equal(s.listed(s.caller("wide"), "a").review, undefined);
+    assert.ok(s.listed(s.caller("rev"), "a").review);
+    assert.equal(s.take(s.caller("wide"), project, proposal).ok, false);
+    assert.equal(s.take(s.caller("other"), other, proposal).ok, false);
+    assert.equal(s.preview({ kind: "delegate", scope: "two", task: "a" }).blocked, true);
+    await assert.rejects(s.delegate("two"));
+    s.reviewed("rev", reviewer, proposal);
+    await s.apply({ kind: "remove", scope: "one", designation: reviewer });
+    assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+  } finally {
+    s.db.close();
+  }
+});
+
+test("scoped leader replacement is atomic, stale previews and cross-scope offers fail, owner suspension never falls back", async () => {
+  const s = scoped();
+  try {
+    const wide = (await s.claims.designate(P, "claude:wide", "leader")).designation;
+    const id = await s.grant("leader", "one");
+    await s.grant("leader", "two", "two");
+    const { token } = s.preview({ kind: "grant", scope: "one", session: "claude:next", role: "leader" });
+    const bad = s.preview({ kind: "grant", scope: "one", session: "claude:bad", role: "leader" });
+    s.inQ.add("bad");
+    await assert.rejects(s.claims.applyScope(bad.token));
+    assert.ok(s.claims.board().roleScopes?.grants.some((d) => d.id === id));
+    await s.delegate("one");
+    const offer = (who: string, d: string, task: string) =>
+      s.claims.assignTask(s.caller(who), { task, revision: s.ws.task(task)!.revision, designation: d, to: "claude:target" });
+    assert.equal((await offer("wide", wide, "a")).ok, false);
+    assert.equal((await offer("one", id, "b")).ok, false);
+    assert.equal((await offer("one", id, "a")).ok, true);
+    await assert.rejects(s.claims.applyScope(token));
+    await s.grant("leader", "next");
+    assert.equal(s.count("SELECT count(*) n FROM work_offers WHERE state='pending'"), 0);
+    assert.equal(s.claims.board().designations[0].id, wide);
+    assert.throws(() => s.db.exec("UPDATE workstreams SET state='archived', archived_at=1 WHERE id='one'"), /Suspend/);
+    await s.apply({ kind: "suspend", scope: "one" });
+    assert.equal((await offer("wide", wide, "a")).ok, false);
+    assert.equal(s.claims.claim(s.caller("x"), "a").ok, false);
+    assert.equal(s.claims.board().roleScopes?.tasks[0].suspended, true);
+    await s.delegate("");
+    assert.equal((await offer("wide", wide, "a")).ok, true);
+  } finally {
+    s.db.close();
+  }
+});
+
+test("identity outages restrict actions without erasure. Replacement suspends, leaves cleanup and needs fresh delegation", async () => {
+  const s = scoped();
+  try {
+    await s.delegate("one");
+    const grant = await s.grant("reviewer", "rev");
+    const { claim, proposal } = s.propose("holder", "a");
+    const take = s.caller("rev");
+    const review = ok(s.take(take, grant, proposal)).review as string;
+    s.proof.value = null;
+    assert.equal(s.verdict(s.caller("rev"), review).ok, false);
+    assert.equal(s.claims.board().roleScopes?.grants[0].verified, false);
+    assert.equal(s.claims.decideProposal(proposal, true).reason, "scope-unavailable");
+    assert.equal(s.count("SELECT count(*) n FROM work_events WHERE proposal=? AND action='confirm' AND reason='scope-unavailable'", proposal), 1);
+    s.tick(100);
+    const during = ok(s.claims.report(s.caller("holder"), { claim, note: "Waiting for verification" }));
+    assert.equal(during.lapsesAt, new Date(s.now() + DEFAULT_CLAIM_LIMITS.lapseAfterMs).toISOString());
+    assert.equal(s.count("SELECT renewed_at n FROM work_claims WHERE id=?", claim), s.now());
+    s.proof.value = "root+common-1";
+    assert.equal(s.claims.board().roleScopes?.grants[0].verified, true);
+    s.proof.value = "root+common-2";
+    assert.equal(s.take(take, grant, proposal).ok, false);
+    assert.equal(s.claims.board().roleScopes?.grants.length, 0);
+    assert.equal(s.proposalState(proposal), "stale");
+    assert.equal(s.claims.decideProposal(proposal, true).reason, "proposal-stale");
+    assert.equal(s.claimState(claim), "active");
+    const renewed = () => s.count("SELECT renewed_at n FROM work_claims WHERE id=?", claim);
+    const last = renewed();
+    s.tick(10);
+    const handback = ok(s.claims.report(s.caller("holder"), { claim, note: "Handing back" }));
+    assert.equal(handback.lapsesAt, new Date(last + DEFAULT_CLAIM_LIMITS.lapseAfterMs).toISOString());
+    assert.equal(renewed(), last);
+    assert.equal(s.claims.report(s.caller("holder"), { claim, proposal: { revision: s.ws.task("a")!.revision, evidence: EVIDENCE } }).ok, false);
+    s.claims.revokeClaim(claim);
+    await s.delegate("one");
+    assert.equal(s.claims.view(s.caller("rev")).designations.length, 0);
+    assert.notEqual(await s.grant("reviewer", "rev"), grant);
+    assert.equal(s.count("SELECT count(*) n FROM work_delegations WHERE task='a'"), 4);
+    assert.throws(() => s.db.exec("UPDATE work_delegations SET scope=''"), /append-only/);
+    assert.throws(() => s.db.exec("DELETE FROM work_delegations"), /append-only/);
+  } finally {
+    s.db.close();
+  }
+});
+
+test("folder unregister uses the canonical project and rolls suspension back with registration", async () => {
+  const s = scoped();
+  try {
+    const p = new Projects(s.db, { realpath: (path) => path, isDir: (path) => (path === P ? true : null) });
+    assert.deepEqual(p.register(P, 1), { ok: true, root: P });
+    assert.equal(p.contactPlacement(P)?.project?.id, P);
+    await s.delegate("one");
+    const id = await s.grant("reviewer", "rev");
+    const live = () => s.count("SELECT count(*) n FROM work_designations WHERE id=? AND state='live'", id);
+    const before = s.ws.task("a")!.revision;
+    let abort = true;
+    p.onUnregister = (project) => {
+      assert.equal(s.db.isTransaction, true);
+      assert.equal(project, P);
+      s.claims.suspendProject(project);
+      if (abort) throw Error("abort fixture");
+    };
+    assert.throws(() => p.unregister(P), /abort fixture/);
+    assert.equal(p.registered().length, 1);
+    assert.equal(live(), 1);
+    assert.equal(s.ws.task("a")!.revision, before);
+    abort = false;
+    assert.equal(p.unregister(P), true);
+    assert.equal(p.registered().length, 0);
+    assert.equal(s.ws.task("a")!.revision, before + 1);
+    assert.equal(live(), 0);
+    assert.equal(p.register(P, 2).ok, true);
+    assert.equal(s.claims.board().roleScopes?.tasks[0].suspended, true);
+    assert.equal(live(), 0);
+    assert.equal(s.claims.view(s.caller("rev")).designations.length, 0);
+  } finally {
+    s.db.close();
+  }
+});
+
+test("unverified replay of an independent claim or note is withheld without duplicating the work", async () => {
+  const s = scoped();
+  try {
+    await s.delegate("one");
+    const who = s.caller("holder"),
+      noteBy = s.caller("holder");
+    const claim = () => s.claims.claim(who, "a");
+    const result = ok(claim());
+    const note = () => s.claims.report(noteBy, { claim: result.claim, note: "Current progress" });
+    s.proof.value = null;
+    const recorded = ok(note());
+    refusedAs(claim(), "scope-unavailable");
+    refusedAs(note(), "scope-unavailable");
+    s.proof.value = "root+common-1";
+    assert.deepEqual(claim(), result);
+    assert.deepEqual(note(), recorded);
+    assert.equal(s.count("SELECT count(*) n FROM work_claim_notes"), 1);
+    assert.equal(s.count("SELECT count(*) n FROM work_claims"), 1);
+  } finally {
+    s.db.close();
+  }
+});
+
+test("replayed decisions cannot cross a delegation cycle, reused task ID, archive, or Off", async () => {
+  const s = scoped();
+  try {
+    const preview = s.preview({ kind: "delegate", scope: "one", task: "a" });
+    await s.delegate("one");
+    await s.delegate("");
+    await assert.rejects(s.claims.applyScope(preview.token));
+    const before = s.preview({ kind: "delegate", scope: "one", task: "b" });
+    s.db.exec("DELETE FROM work_tasks WHERE id='b'");
+    s.tasks("b");
+    await assert.rejects(s.claims.applyScope(before.token));
+    assert.throws(() => s.preview({ kind: "delegate", scope: "other", task: "a" }));
+    await s.delegate("one");
+    await s.grant("reviewer", "rev");
+    s.claims.setSettings(P, { mode: "off" });
+    s.open();
+    assert.equal(s.claims.board().roleScopes?.tasks[0].suspended, true);
+    assert.equal(s.claims.view(s.caller("rev")).designations.length, 0);
+  } finally {
+    s.db.close();
+  }
+});
+
+test("scope changes compare the exact grant on concurrent replacement, preserve project exclusivity, and isolate cleanup", async () => {
+  const s = scoped();
+  try {
+    const project = (await s.claims.designate(P, "claude:wide", "leader")).designation;
+    const first = await s.grant("leader", "first");
+    const grant = (session: string) => s.preview({ kind: "grant", role: "leader", scope: "one", session: "claude:" + session }).token;
+    const a = grant("a"),
+      b = grant("b");
+    const results = await Promise.allSettled([s.claims.applyScope(a), s.claims.applyScope(b)]);
+    assert.deepEqual(results.map((x) => x.status).sort(), ["fulfilled", "rejected"]);
+    assert.equal(s.claims.board().roleScopes?.grants.length, 1);
+    assert.equal(s.claims.board().roleScopes?.ended[0].id, first);
+    await assert.rejects(s.claims.applyScope(a));
+    const holder = s.claims.board().roleScopes!.grants[0];
+    await s.claims.designate(P, "claude:second", "leader");
+    assert.equal(s.claims.board().roleScopes?.grants[0].id, holder.id);
+    assert.notEqual(s.claims.board().designations[0].id, project);
+    s.proof.value = "throw";
+    await s.apply({ kind: "remove", scope: "one", designation: holder.id });
+    assert.equal(s.claims.board().roleScopes?.grants.length, 0);
+  } finally {
+    s.db.close();
+  }
+});
+
+test("scoped requests and offers are closed on suspension, no stale release or assignment success replay", async () => {
+  const s = scoped();
+  try {
+    await s.delegate("one");
+    s.open({ mode: "ask", offers: "designated" });
+    const d = await s.grant("leader", "one");
+    const leader = s.caller("one");
+    const args = { task: "a", revision: 2, designation: d, to: "claude:target" };
+    const result = ok(await s.claims.assignTask(leader, args));
+    const offered = ok(s.claims.claim(s.caller("target"), "a", { offer: result.offer }));
+    assert.equal(offered.state, "pending-approval");
+    await s.apply({ kind: "suspend", scope: "one" });
+    assert.equal(s.count("SELECT count(*) n FROM work_claim_requests WHERE state='pending'"), 0);
+    assert.equal(s.count("SELECT count(*) n FROM work_offers WHERE state='pending'"), 0);
+    assert.equal((await s.claims.assignTask(leader, args)).ok, false);
+    assert.equal(s.claims.board().roleScopes!.ended[0].cause, "suspended");
+  } finally {
+    s.db.close();
+  }
+});
+
+test("a scoped leader needs strict placement again when the owner releases an offer", async () => {
+  let strict = true;
+  const s = scoped(true, () => strict);
+  try {
+    await s.delegate("one");
+    const d = await s.grant("leader", "one");
+    const held = ok(await s.claims.assignTask(s.caller("one"), { designation: d, task: "a", revision: 2, to: "claude:target" }));
+    assert.equal(held.state, "held");
+    strict = false;
+    assert.equal((await s.claims.decideOffer(held.offer, true)).reason, "maker-ineligible");
+  } finally {
+    s.db.close();
+  }
+});
+
+test("a held offer cannot be released under a changed project identity", async () => {
+  const s = scoped(true);
+  try {
+    await s.delegate("one");
+    const d = await s.grant("leader", "one");
+    const result = ok(await s.claims.assignTask(s.caller("one"), { designation: d, task: "a", revision: 2, to: "claude:target" }));
+    assert.equal(result.state, "held");
+    s.proof.value = "changed";
+    assert.notEqual((await s.claims.decideOffer(result.offer, true)).state, "pending");
+    assert.equal(s.claims.board().roleScopes!.ended[0].cause, "identity-changed");
+  } finally {
+    s.db.close();
+  }
+});
+
+test("scope migration is atomic, preserves legacy IDs and refuses prior writers until a matching snapshot is restored", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scope-upgrade-"));
+  const previous = MIGRATIONS.filter((m) => m.version < 33);
+  const step = MIGRATIONS.find((m) => m.version === 33)!;
+  const db = openDb(join(dir, "ledger.db"), previous);
+  try {
+    db.exec("INSERT INTO work_tasks VALUES ('legacy','task/2','{}',1,1,1)");
+    const snapshot = join(dir, "snapshot.db");
+    db.prepare("VACUUM INTO ?").run(snapshot);
+    assert.throws(
+      () =>
+        migrate(db, [
+          ...previous,
+          {
+            ...step,
+            up(d) {
+              step.up(d);
+              throw Error("interrupt");
+            },
+          },
+        ]),
+      /interrupt/,
+    );
+    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 32);
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='work_task_scopes'").get(), undefined);
+    assert.deepEqual(migrate(db, [...previous, step]), [33]);
+    assert.equal(db.prepare("SELECT scope FROM work_task_scopes WHERE task='legacy'").get()!.scope, "");
+    assert.throws(() => migrate(db, previous), /newer/);
+    assert.equal(db.prepare("PRAGMA integrity_check").get()!.integrity_check, "ok");
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    const restored = openDb(snapshot, previous);
+    try {
+      assert.equal(restored.prepare("PRAGMA user_version").get()!.user_version, 32);
+      assert.deepEqual(restored.prepare("SELECT * FROM work_tasks").all(), db.prepare("SELECT * FROM work_tasks").all());
+    } finally {
+      restored.close();
+    }
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scoped revocation ends current offers immediately and restoring access cannot revive a grant", async () => {
+  const s = scoped();
+  try {
+    await s.delegate("one");
+    const d = await s.grant("leader", "one");
+    const args = { designation: d, task: "a", revision: 2, to: "claude:target" };
+    const c = s.caller("one");
+    assert.equal((await s.claims.assignTask(c, args)).ok, true);
+    s.access.revoke({ kind: "session", agent: "claude", sessionId: "one" }, null, s.now());
+    assert.equal(s.count("SELECT count(*) n FROM work_offers WHERE state='pending'"), 0);
+    assert.equal(s.claims.board().roleScopes!.grants.length, 0);
+    assert.equal((await s.claims.assignTask(c, args)).ok, false);
+  } finally {
+    s.db.close();
+  }
+});
+
+test("the owner route accepts only explicit scoped actions, with a fresh single-use confirmation", async () => {
+  const s = scoped();
+  const port = await freePort();
+  const server = startServer({
+    db: s.db,
+    engine: new Engine(s.db, []),
+    requests: new Requests(),
+    webDir: join(tmpdir(), "ac-reviews-no-web"),
+    dataDir: mkdtempSync(join(tmpdir(), "ac-reviews-http-")),
+    port,
+    integrations: new Integrations(),
+    workingState: s.ws,
+    workClaims: s.claims,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
+  await new Promise((done) => server.once("listening", done));
+  const base = `http://127.0.0.1:${port}`;
+  const post = async (path: string, body: unknown) => {
+    const init = wb();
+    const res = await fetch(`${base}/api/v1/working-state/${path}`, {
+      ...init,
+      method: "POST",
+      headers: { ...(init.headers as Record<string, string>), "content-type": "application/json", origin: base },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as { ok?: boolean; error?: string; result?: Record<string, unknown> } };
+  };
+
+  try {
+    const request = { project: P, session: "claude:one", scope: "one", role: "leader", kind: "grant" };
+    assert.equal((await post("designations", { action: "designate", ...request })).status, 400);
+    const p = await post("designations", { action: "scope-preview", request });
+    assert.equal(p.status, 200);
+    assert.equal(s.claims.board().roleScopes?.grants.length, 0);
+    const action = { action: "scope-apply", token: p.body.result!.token };
+    const applied = await post("designations", action);
+    assert.equal(applied.status, 200);
+    assert.equal((await post("designations", action)).status, 409);
+    assert.equal((await post("designations", { action: "remove", designation: applied.body.result!.designation })).status, 409);
+    assert.equal(s.claims.board().designations.length, 0);
+    assert.equal(s.claims.board().roleScopes!.grants[0].scope, "one");
+    const p2 = await post("designations", { action: "scope-preview", request: { ...request, session: "claude:two" } });
+    s.tick(121000);
+    assert.equal((await post("designations", { action: "scope-apply", token: p2.body.result!.token })).status, 409);
+    assert.equal(s.claims.board().roleScopes!.grants[0].session, request.session);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    s.db.close();
   }
 });

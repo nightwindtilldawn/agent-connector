@@ -66,7 +66,7 @@ export function Responsibilities({
             <p>No live project roles</p>
           ) : (
             <>
-              <small>These roles apply across the project. Each action still requires engine approval.</small>
+              <small>These roles apply to Project-scope tasks only. Each action still requires engine approval.</small>
               {grants.map((d) => (
                 <p key={d.id}>
                   <b>{d.label}</b> · {identity(d.session)}

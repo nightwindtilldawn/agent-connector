@@ -78,6 +78,8 @@ export interface OfferHost {
   ready(task: TaskRecord): void;
   /** Closes, as stale, the pending claim requests bound to an offer that is ending. */
   closeBound(offer: string, actor: Actor, at: number, decision: string | null): void;
+  scopeProject?: (workspace: string | null) => string | null;
+  checkScope(task: string, grant: string, integration: string): void;
   /** The designated-write check (M1), inside the write's transaction. */
   checkDesignation(caller: AgentCaller, project: string | null, designation: unknown, action: string): DesignationGrant;
   /** A task in the caller's view, after the caller's access is checked; any other id gets the same refusal. */
@@ -327,6 +329,7 @@ export class WorkOffers {
     const settings = h.settings(grant.project);
     if (settings.offers !== "designated") throw new ClaimError("owner-only", "Only the owner offers tasks in this project now.");
     const task = h.visibleTask(caller, project, args.task);
+    h.checkScope(task.id, grant.id, caller.integration);
     if (!Number.isSafeInteger(args.revision) || (args.revision as number) < 1) throw new ClaimError("invalid", "An offer names the task revision you read.");
     if (args.revision !== task.revision)
       throw new ClaimError("stale-revision", `The task changed since you read it: it's at revision ${task.revision}. Read it again before you offer it.`);
@@ -428,6 +431,7 @@ export class WorkOffers {
       throw new ClaimError("invalid", "To withdraw an offer, name your designation and the offer alone.");
     const o = this.get(args.withdraw);
     if (!o || o.designation !== grant.id || (o.state !== "held" && o.state !== "pending")) throw noOwnOffer();
+    this.host.checkScope(o.task, grant.id, caller.integration);
     this.end(o, "withdrawn", "maker-withdrew", this.host.actorOf(caller), at, { request: caller.request });
     return { ok: true, offer: o.id, state: "withdrawn" };
   }
@@ -539,13 +543,15 @@ export class WorkOffers {
     const settings = h.settings(o.project);
     if (settings.mode === "off") return "project-off";
     if (settings.offers !== "designated") return "owner-only";
-    const designation = h.db.prepare("SELECT state, actions FROM work_designations WHERE id = ?").get(o.designation) as
-      | { state: string; actions: string }
+    const designation = h.db.prepare("SELECT state, actions, scope FROM work_designations WHERE id = ?").get(o.designation) as
+      | { state: string; actions: string; scope: string }
       | undefined;
     if (designation?.state !== "live") return "designation-ended";
+
     const task = h.task(o.task);
     if (!task || task.project !== o.project || task.revision !== o.revision) return "task-edited";
     try {
+      h.checkScope(o.task, o.designation!, o.maker_integration!);
       h.ready(task);
     } catch (error) {
       if (!(error instanceof ClaimError)) throw error;
@@ -557,7 +563,13 @@ export class WorkOffers {
       settings.limits.pendingOffersPerLeader
     )
       return "offer-cap";
-    if (!leader || !leaderNow || !h.access(leader.principal, o.maker_integration as string) || h.projectOf(leaderNow.workspace) !== o.project)
+    if (
+      !leader ||
+      !leaderNow ||
+      !h.access(leader.principal, o.maker_integration as string) ||
+      h.projectOf(leaderNow.workspace) !== o.project ||
+      (designation.scope && h.scopeProject?.(leaderNow.workspace) !== o.project)
+    )
       return "maker-ineligible";
     if (!to || !toNow || !h.access(to.principal, o.integration) || h.projectOf(toNow.workspace) !== o.project) return "ineligible";
     if (placed !== "ok" || !h.contact) return "no-contact";

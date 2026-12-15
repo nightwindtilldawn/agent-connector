@@ -242,6 +242,8 @@ test("the owner designates a session with a role: the grant copies the template 
       decision: null,
       created_at: s.now(),
       ended_at: null,
+      scope: "",
+      scope_identity: null,
       seen_at: null,
       seen_trust: null,
     });

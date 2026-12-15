@@ -126,6 +126,59 @@ app
     const step = (s) => document.querySelector("dialog[open] .orgForm")?.dataset.step === s;
     const inList = (list, text) => !!document.querySelector(`dialog[open] [data-list="${list}"] ul`)?.innerText.includes(text);
 
+    if(process.argv.includes("--roles")){
+      const {id}=(await ledger()).workstreams.find(w=>w.name==="Role exercise"&&w.project===docs);
+      const task={project:docs,id:"ds-delegation",title:"Check scoped roles",objective:"Confirm explicit authority",acceptance:["Recorded"]};
+      const W="/api/v1/working-state/";
+      await owner(W+"tasks",{action:"import",file:{schema:"tasks/1",tasks:[task]}});
+      const current=async()=>owner(W+"board?context=workbench");
+      const t=(await current()).tasks.find(t=>t.id===task.id);
+      await elsewhere({action:"place-tasks",tasks:[{project:docs,id:t.id,createdAt:t.createdAt,expectedTaskRevision:t.revision}],workstream:id});
+      const before=await ledger();
+      const grants=(await current()).designations.map(d=>d.id);
+      const {win,c,click,wait,choose,open,capture}=await browser("scopes");
+      await click(".streamLink","Role exercise");
+      await wait(title,"workstream", "Role exercise");
+      await open(".inspection summary","Workstream roles");
+      await click(".inspection button","Assign role");
+      const form=".inspection .responsibilities[open] .orgForm";
+      await wait(f=>document.querySelector(f)?.innerText.includes("No session listed here now"),"closed synthetic sessions not eligible",form);
+      await click(form+" button","Cancel");
+      const granted=(await current()).roleScopes.grants;
+      check(granted.length===1&&granted[0].scope===id&&granted[0].session===parent,"only designated scope");
+      await click("#ds-delegation .selectTask");
+      await open(".inspection summary","Delegated to Project");
+      await choose(form+" select",id);
+      await click(form+" button","Review delegation");
+      await wait(f=>document.querySelector(f)?.innerText.includes("Confirm"),"delegate preview",form);
+      await click(form+" button","Confirm");
+      await wait(()=>document.querySelector(".inspection")?.innerText.includes("Delegated to Role exercise"),"delegated");
+      await click(".streamLink","Role exercise");
+      await open(".inspection summary","Workstream roles");
+      await wait(f=>document.querySelector(f)?.innerText.includes("Suspend scope"),"recovery available",form);
+      await click(form+" button","Suspend scope");
+      await wait(f=>document.querySelector(f)?.innerText.includes("pending proposals"),"suspension effects",form);
+      await capture("scope-suspension");
+      await click(form+" button","Confirm");
+      await wait(f=>document.querySelector(f)?.innerText.includes("Suspended"),"suspension shown",form);
+      const after=await current();
+      check(after.roleScopes.grants.length===0&&after.roleScopes.tasks.some(x=>x.task===t.id&&x.suspended),"authority ended and no fallback");
+      check(JSON.stringify(after.designations.map(d=>d.id))===JSON.stringify(grants),"existing project designations");
+      check((await ledger()).revision===before.revision,"display placement unchanged");
+      await click("#ds-delegation .selectTask");
+      await open(".inspection summary","Suspended");
+      await choose(form+" select","");
+      await click(form+" button","Review delegation");
+      await wait(f=>document.querySelector(f)?.innerText.includes("Confirm"),"explicit return preview",form);
+      await click(form+" button","Confirm");
+      await wait(()=>document.querySelector(".inspection")?.innerText.includes("Delegated to Project"),"explicit recovery");
+      const recovered=await current();
+      check(!recovered.roleScopes.tasks.some(x=>x.task===t.id)&&recovered.tasks.find(x=>x.id===t.id).revision===t.revision+3,"revision chain survives recovery");
+      check(!recovered.roleScopes.grants.length,"no role restored");
+      win.destroy();
+      return;
+    }
+
     // The second session has the owner's own choice, which no binding may move.
     await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "unassigned" } });
 

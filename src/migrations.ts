@@ -1838,6 +1838,89 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
  END;`);
     },
   },
+  {
+    version: 33,
+    description: "Explicit designation scopes and versioned task delegation",
+    up(db) {
+      db.exec(`
+        ALTER TABLE work_designations ADD COLUMN scope TEXT NOT NULL DEFAULT '';
+        ALTER TABLE work_designations ADD COLUMN scope_identity TEXT;
+        DROP INDEX work_designations_one_live;
+        DROP INDEX work_designations_one_exclusive;
+        DROP TRIGGER work_designations_one_holder;
+        CREATE UNIQUE INDEX work_designations_one_live ON work_designations(project,scope,session,role) WHERE state='live';
+        CREATE UNIQUE INDEX work_designations_one_exclusive ON work_designations(project,scope,role) WHERE state='live' AND exclusive=1;
+        CREATE TRIGGER work_designations_one_holder BEFORE INSERT ON work_designations
+          WHEN EXISTS (SELECT 1 FROM work_designations d, json_each(d.actions) held, work_roles r
+            WHERE r.id IS NEW.role AND d.project IS NEW.project AND d.scope IS NEW.scope AND d.state = 'live' AND (r.exclusive = 1 OR d.exclusive = 1)
+              AND held.atom IN (SELECT atom FROM json_each(r.actions)))
+          BEGIN SELECT RAISE(ABORT, 'An exclusive action has one live holder in a project scope.'); END;
+        CREATE TRIGGER work_scope_fixed BEFORE UPDATE OF scope,scope_identity ON work_designations
+          BEGIN SELECT RAISE(ABORT,'Designation scope is fixed.'); END;
+        CREATE TRIGGER work_scope_valid BEFORE INSERT ON work_designations
+          WHEN (NEW.scope='' AND NEW.scope_identity IS NOT NULL) OR (NEW.scope<>'' AND
+            (NEW.scope_identity IS NULL OR NOT EXISTS (SELECT 1 FROM workstreams WHERE id=NEW.scope AND state='active' AND project=NEW.project)))
+          BEGIN SELECT RAISE(ABORT,'Unavailable delegation scope.'); END;
+
+        -- A ledger generation survives edits but never deletion, including same-millisecond recreation.
+        CREATE TABLE work_task_scopes(
+          task TEXT PRIMARY KEY, generation TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-'||hex(randomblob(2))||'-'||hex(randomblob(2))||'-'||hex(randomblob(6)))),
+          version INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT '', identity TEXT, suspended INTEGER NOT NULL DEFAULT 0,
+          CHECK((scope='' AND suspended=0 AND identity IS NULL) OR (scope<>'' AND identity IS NOT NULL AND suspended IN (0,1))));
+        INSERT INTO work_task_scopes(task) SELECT id FROM work_tasks;
+        CREATE INDEX work_scope_members ON work_task_scopes(scope,suspended);
+        CREATE TRIGGER work_scope_birth AFTER INSERT ON work_tasks BEGIN INSERT INTO work_task_scopes(task) VALUES(NEW.id); END;
+        CREATE TRIGGER work_scope_delete AFTER DELETE ON work_tasks BEGIN DELETE FROM work_task_scopes WHERE task=OLD.id; END;
+        CREATE TABLE work_delegations(
+          generation TEXT NOT NULL, version INTEGER NOT NULL, task TEXT NOT NULL, revision INTEGER NOT NULL,
+          project TEXT, scope TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL,
+          PRIMARY KEY(generation,version));
+        -- Version zero captures the current revision at migration, not a reconstructed origin.
+        INSERT INTO work_delegations
+          SELECT s.generation,0,t.id,t.revision,json_extract(t.body,'$.project'),'','baseline',t.updated_at
+          FROM work_tasks t JOIN work_task_scopes s ON s.task=t.id;
+        CREATE TRIGGER work_scope_origin AFTER INSERT ON work_task_scopes BEGIN
+          INSERT INTO work_delegations
+            SELECT NEW.generation,0,id,revision,json_extract(body,'$.project'),'','initial',created_at FROM work_tasks WHERE id=NEW.task;
+        END;
+        CREATE TRIGGER work_scope_immutable BEFORE UPDATE ON work_delegations
+          BEGIN SELECT RAISE(ABORT,'Delegation history is append-only.'); END;
+        CREATE TRIGGER work_scope_retain BEFORE DELETE ON work_delegations
+          BEGIN SELECT RAISE(ABORT,'Delegation history is append-only.'); END;
+        CREATE TRIGGER work_scope_no_transfer BEFORE UPDATE OF body ON work_tasks
+          WHEN json_extract(OLD.body,'$.project') IS NOT json_extract(NEW.body,'$.project')
+            AND EXISTS(SELECT 1 FROM work_task_scopes WHERE task=OLD.id AND scope<>'')
+          BEGIN SELECT RAISE(ABORT,'Return the task to project scope before transferring it.'); END;
+        CREATE TRIGGER work_scope_no_archive BEFORE UPDATE OF state,project ON workstreams
+          WHEN (NEW.state<>'active' OR NEW.project<>OLD.project) AND (
+          EXISTS(SELECT 1 FROM work_designations WHERE scope=OLD.id AND state='live') OR
+          EXISTS(SELECT 1 FROM work_task_scopes WHERE scope=OLD.id AND suspended=0))
+          BEGIN SELECT RAISE(ABORT,'Suspend workstream responsibilities first.'); END;
+
+ CREATE TABLE work_scope_serial(id INTEGER PRIMARY KEY CHECK(id=1),value INTEGER NOT NULL);
+ INSERT INTO work_scope_serial VALUES(1,0);
+ CREATE TRIGGER work_scope_grant AFTER INSERT ON work_designations BEGIN UPDATE work_scope_serial SET value=value+1; END;
+ CREATE TRIGGER work_scope_end AFTER UPDATE OF state ON work_designations BEGIN UPDATE work_scope_serial SET value=value+1; END;
+ ALTER TABLE work_agent_requests ADD COLUMN scope_version INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE work_agent_requests ADD COLUMN grant_id TEXT;
+        ALTER TABLE work_agent_requests ADD COLUMN scope_generation TEXT;
+        CREATE TABLE work_scope_endings(designation TEXT PRIMARY KEY, cause TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE TRIGGER work_scope_prune AFTER DELETE ON work_designations BEGIN
+          DELETE FROM work_scope_endings WHERE designation=OLD.id;
+        END;
+      `);
+      for (const [table, op, guard] of [
+        ["work_offers", "INSERT", "NEW.designation IS NOT NULL"],
+        ["work_offers", "UPDATE OF state", "NEW.state='pending' AND NEW.designation IS NOT NULL"],
+        ["work_reviews", "INSERT", "1"],
+        ["work_reviews", "UPDATE OF state", "NEW.state IN ('approved','changes-requested')"],
+      ])
+        db.exec(`CREATE TRIGGER ${table}_scope_${op.split(" ")[0]} BEFORE ${op} ON ${table}
+        WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM work_task_scopes t JOIN work_designations d ON d.id=NEW.designation AND d.scope=t.scope AND d.scope_identity IS t.identity
+          WHERE t.task=NEW.task AND t.suspended=0 AND d.state='live')
+        BEGIN SELECT RAISE(ABORT,'A designated write needs its own live designation that grants review or offer in this task scope.'); END;`);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */
