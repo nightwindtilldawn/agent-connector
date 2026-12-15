@@ -46,6 +46,26 @@ function cantActNote(d: DesignationView): string | null {
   return notes.length > 0 ? notes.join(" ") : null;
 }
 
+export function CandidateOptions({
+  candidates,
+  named,
+  failed = false,
+}: {
+  candidates: DesignationCandidate[] | null;
+  named: (key: string, title: string | null, agent: string) => string;
+  failed?: boolean;
+}) {
+  return (
+    <optgroup label={failed ? "In this project now (couldn’t be loaded)" : candidates === null ? "In this project now (loading…)" : "In this project now"}>
+      {(candidates ?? []).map((c) => (
+        <option key={c.session} value={c.session} title={c.session}>
+          {named(c.session, c.title, c.agent)}
+        </option>
+      ))}
+      {candidates?.length === 0 && <option disabled>No session listed here now</option>}
+    </optgroup>
+  );
+}
 export function BoardRoles({
   project,
   mode,
@@ -169,16 +189,7 @@ export function BoardRoles({
               }}
             >
               <option value="">Choose a session…</option>
-              <optgroup
-                label={failed ? "In this project now (couldn’t be loaded)" : candidates === null ? "In this project now (loading…)" : "In this project now"}
-              >
-                {(candidates ?? []).map((c) => (
-                  <option key={c.session} value={c.session} title={c.session}>
-                    {named(c.session, c.title, c.agent)}
-                  </option>
-                ))}
-                {candidates?.length === 0 && <option disabled>No session listed here now</option>}
-              </optgroup>
+              <CandidateOptions candidates={candidates} named={named} failed={failed} />
               {others.length > 0 && (
                 <optgroup label="Other sessions (checked when you give the role)">
                   {others.map((s) => (

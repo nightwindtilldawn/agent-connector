@@ -39,6 +39,7 @@ import { isUnavailable } from "./messaging/integration.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
+import { nativeRoot } from "./native-start.ts";
 import { Projects } from "./messaging/projects.ts";
 import { directoryId } from "./messaging/project-consent.ts";
 import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
@@ -144,6 +145,8 @@ const workingState = new WorkingState(db);
 const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
 const hierarchy = hierarchyRelation(ledgerOwners(db, TRANSCRIPT_AGENTS));
 const workClaims = new WorkClaims(db, workingState, {
+  scopeIdentity: (project) => nativeRoot(projects, project),
+  scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
   access,
   projectOf,
   // For the owner's approval of a request, or designation of a session: the session as its integration sees it now.
@@ -180,6 +183,10 @@ const workClaims = new WorkClaims(db, workingState, {
 // Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:
 // the claims never read it, and list_tasks is given only a version number to show.
 const workGuidelines = new WorkGuidelines(db, { access, projectOf, onChange: () => engine.emit("change") });
+projects.onUnregister = (project) => {
+  workClaims.suspendProject(project);
+  queueMicrotask(() => engine.emit("change"));
+};
 for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool);
 tools.register(guidelinesTool(workGuidelines));
 // Workstreams: the owner's organization of tasks and top sessions in the Workbench

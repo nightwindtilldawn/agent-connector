@@ -561,7 +561,9 @@ export function startServer({
                 result = workClaims.decideProposal(body.proposal, body.action === "confirm");
               } else if (path.endsWith("/designations")) {
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
-                if (body?.action === "designate") result = await workClaims.designate(body.project, body.session, body.role);
+                if (body?.action === "scope-preview") result = workClaims.previewScope(body.request as import("./api-types.ts").ScopeRequest);
+                else if (body?.action === "scope-apply") result = await workClaims.applyScope(body.token);
+                else if (body?.action === "designate" && !("scope" in body)) result = await workClaims.designate(body.project, body.session, body.role);
                 else if (body?.action === "remove") result = workClaims.removeDesignation(body.designation);
                 else return json(res, 400, { error: "Unsupported designation action." });
               } else if (path.endsWith("/offers")) {

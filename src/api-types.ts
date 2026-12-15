@@ -1128,7 +1128,41 @@ export interface DesignationView {
   lastTrust: string | null;
 }
 
+export type ScopeRequest = {
+  kind: "delegate" | "grant" | "remove" | "suspend";
+  project: string;
+  scope: string;
+  session?: string;
+  role?: string;
+  task?: string;
+  designation?: string;
+};
+export interface ScopeSummary {
+  token: string;
+  request: ScopeRequest;
+  name: string;
+  actions: string[];
+  blocked: boolean;
+  work: {
+    task: string;
+    title: string;
+    generation: string;
+    revision: number;
+    version: number;
+    from: string;
+    suspended: boolean;
+    open: { kind: string; id: string }[];
+  }[];
+  affected: { id: string; session: string; role: string; offers: string[]; reviews: string[] }[];
+}
+export type RoleScopes = {
+  ended: (DesignationView & { scope: string; cause: string | null })[];
+  grants: (DesignationView & { scope: string; verified: boolean })[];
+  tasks: { task: string; scope: string; suspended: boolean; verified: boolean; version: number }[];
+};
+
 export interface Board {
+  roleScopes?: RoleScopes;
   schema: "board/1";
   /** When the projection was made. */
   at: number;
