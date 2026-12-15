@@ -289,6 +289,13 @@ app
       await click(".crumb button");
       await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Project roles"), "project roles and settings");
       await click(".listing");
+      await click(".responsibilities > summary");
+      await wait(() => {
+        const text = document.querySelector(".responsibilities")?.innerText;
+        return text?.includes("Claim holders") && text.includes("Synthetic author") && text.includes("In review") &&
+          text.includes("Project-wide roles") && !text.includes("Give role");
+      }, "actual task and review work is separate from project roles");
+      await capture("responsibilities");
       await click("#ds-glossary .selectTask");
       await byText("Offer details", ".inspection summary");
       await wait(() => {

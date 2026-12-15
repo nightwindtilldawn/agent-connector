@@ -11,6 +11,7 @@ const NEW_SESSION = "New session";
 const INITIATIVES = "Initiative decisions";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
+import { Responsibilities } from "./Responsibilities.tsx";
 import { ReportView } from "./ReportView.tsx";
 import { completionReportView, reportTarget, verdictBody, findingCriterion } from "./report-view.ts";
 import { guidelineProjects, type GuidelinesListState } from "./guidelines-view.ts";
@@ -2384,6 +2385,15 @@ export function Workspace({
           <h3>Blockers</h3>
           {list.some((q) => q.blocker) ? list.filter((q) => q.blocker).map(taskLink) : "None reported"}
         </section>
+        <Responsibilities
+          key={stream.id}
+          board={board}
+          project={stream.project}
+          tasks={list}
+          reviews={reviewerGroup(stream.id)}
+          identity={(key) => label(key) + (!personFor(key) ? " · Unlisted" : archiveLabel(key))}
+          inspect={pick}
+        />
         {workstreamControls()}
         {disclosure(
           "directories" + stream.id,
