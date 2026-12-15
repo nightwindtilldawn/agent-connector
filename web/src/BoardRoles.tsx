@@ -119,10 +119,10 @@ export function BoardRoles({
   return (
     <details className="board-roles" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        Roles in <code>{project}</code> <span className="muted">{live.length}</span>
+        Project roles <span className="muted">{live.length} live</span>
       </summary>
       <p className="board-meta muted">
-        A role grants its session a fixed set of task actions, and nothing else. It belongs to that one session and never passes to another.
+        A role grants its session specific task actions across this project. It belongs to that one session and never passes to another.
       </p>
       {live.length === 0 && <p className="board-meta">No session has a role here.</p>}
       <ul className="board-reported">

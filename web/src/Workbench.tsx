@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import "./workspace.css";
+import { ancestorsOf } from "./sessionTree.ts";
 import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
 import { InitiativePanel } from "./InitiativePanel.tsx";
 import { NewSession } from "./NewSession.tsx";
@@ -268,17 +269,21 @@ function byArrows(e: React.KeyboardEvent) {
   if (!["ArrowDown", "ArrowUp", "Home", "End", "ArrowRight", "ArrowLeft"].includes(e.key)) return;
   const target = e.target as HTMLElement;
   if (target.matches("input,select")) return;
-  // Tab reaches row actions. Arrow navigation still advances one session at a time.
+  // Tab reaches every action. In navigation, Up and Down visit each row once.
+  const nav = e.currentTarget.classList.contains("navScroll");
+  const row = nav ? target.closest(".line,.branchLine") : target.matches(".archiveAction") ? target.closest(".branchLine") : null;
+  const primary = row?.querySelector<HTMLElement>(":scope > button:not(.square)") ?? target;
   const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled,.archiveAction),summary")).filter(
-    (n) => n.getClientRects().length,
+    (n) => n.getClientRects().length && !(nav && n.matches(".line > .square,.branchLine > .branchToggle")),
   );
-  const i = nodes.indexOf(target.matches(".archiveAction") ? (target.parentElement?.querySelector<HTMLElement>(".person") ?? target) : target);
+  const i = nodes.indexOf(primary);
   if (i < 0) return;
   if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-    const toggle = target.tagName === "SUMMARY" ? (target.parentElement as HTMLDetailsElement).open : target.getAttribute("aria-expanded");
+    const control = row?.querySelector<HTMLElement>(":scope > [aria-expanded]") ?? target;
+    const toggle = control.tagName === "SUMMARY" ? (control.parentElement as HTMLDetailsElement).open : control.getAttribute("aria-expanded");
     if (toggle !== null && String(toggle) === String(e.key === "ArrowLeft")) {
       e.preventDefault();
-      target.click();
+      control.click();
     }
     return;
   }
@@ -547,6 +552,65 @@ export function Workspace({
         .filter((q) => tasks.filter((x) => x.stream === q.stream && x.milestone === q.milestone).every((t) => t.column === "done"))
         .map((t) => JSON.stringify([t.stream, t.milestone])),
     ]);
+  // Reveal a newly selected session once, including links opened outside the tree.
+  // Later polling must not undo a deliberate collapse.
+  const revealed = useRef<string | undefined>(undefined);
+  const [reselection, reselect] = useState(0);
+  const revealFrame = useRef<number | undefined>(undefined);
+  useLayoutEffect(
+    () => () => {
+      if (revealFrame.current !== undefined) cancelAnimationFrame(revealFrame.current);
+      revealed.current = undefined;
+    },
+    [session, reselection],
+  );
+  useLayoutEffect(() => {
+    if (!session) {
+      revealed.current = undefined;
+      return;
+    }
+    if (revealed.current === session) return;
+    const item = data.personFor(session);
+    if (!item) return;
+    revealed.current = session;
+    const parents = ancestorsOf(data.tree, session);
+    const unfold = parents.map((k) => "children-nav-" + k);
+    const groups: string[] = [];
+    if (data.archiveOwner.has(session)) groups.push("archived");
+    else {
+      const id = data.displayStream(item);
+      const home = data.displayProject(item);
+      // A reviewer with no separate session row lives under its actual review.
+      const review = !parents.length && data.reviewFor(session);
+      const placed = review && (id ? data.members(id) : home !== undefined ? data.general(home) : data.unassigned).some((s) => s.key === session);
+      const reviewStream = review && !placed ? data.taskById(review.task).stream : undefined;
+      const st = data.streams.find((x) => x.id === (reviewStream ?? id));
+      if (st) {
+        unfold.push(st.id, st.project);
+        if (review && reviewStream) {
+          groups.push("reviewGroup" + reviewStream);
+          if (!active(review)) {
+            const history = JSON.stringify(["history", "nav", reviewStream]);
+            groups.push(history, history + review.task);
+          }
+        }
+        if (st.archived) groups.push("archivedStreams");
+        else if (data.complete(st.id)) groups.push("completed");
+      } else if (home !== undefined) {
+        unfold.push(home);
+        groups.push("general" + home);
+      } else groups.push("unassigned");
+    }
+    fold((old) => old.filter((x) => !unfold.includes(x)));
+    expand((old) => [...new Set([...old, ...groups])]);
+    revealFrame.current = requestAnimationFrame(() => {
+      const railNode = rail.current;
+      const row =
+        railNode?.querySelector(".person.chosen") ??
+        Array.from(railNode?.querySelectorAll<HTMLElement>(".reviewLine") ?? []).find((n) => n.dataset.reviewer === session);
+      row?.scrollIntoView({ block: "nearest" });
+    });
+  }, [session, data, reselection]);
   const [query, search] = useState("");
   const scroller = useRef<HTMLDivElement>(null),
     rail = useRef<HTMLDivElement>(null),
@@ -727,6 +791,7 @@ export function Workspace({
     }
   }
   function chat(key: string) {
+    if (key === session) reselect((n) => n + 1);
     savePosition();
     displayOptions(false);
     openSession(key);
@@ -753,7 +818,12 @@ export function Workspace({
           expand((old) => (old.includes(key) === next ? old : next ? [...old, key] : old.filter((x) => x !== key)));
         }}
       >
-        <summary>{title}</summary>
+        <summary>
+          <span className="navChevron">
+            <I name="next" size={14} />
+          </span>
+          {title}
+        </summary>
         {open && body}
       </details>
     );
@@ -850,7 +920,13 @@ export function Workspace({
   }
   function reviewRow(v: Review) {
     return (
-      <button type="button" className={"wb-btn reviewLine " + (r === v && !s ? "chosen" : "")} key={v.id} onClick={() => pick(taskById(v.task), v)}>
+      <button
+        type="button"
+        data-reviewer={v.reviewer}
+        className={"wb-btn reviewLine " + (r === v && !s ? "chosen" : "")}
+        key={v.id}
+        onClick={() => pick(taskById(v.task), v)}
+      >
         {face(v.reviewer)}
         <span>
           <b className={active(v) ? "blue" : ""}>
@@ -938,7 +1014,6 @@ export function Workspace({
               disclosure(
                 key,
                 <>
-                  <I name="next" size={14} />
                   Reviews
                   <span className="reviewCount" title={busy + " reviewers working across " + n + " open reviews"}>
                     {busy ? busy + " working" : n ? n + " open" : "History"}
@@ -969,7 +1044,6 @@ export function Workspace({
         {disclosure(
           "general" + id,
           <>
-            <I name="next" size={14} />
             General sessions
             <span className="count" title="Sessions in this project that belong to no workstream">
               {rows.length}
@@ -1032,9 +1106,8 @@ export function Workspace({
             onKeyDown={(e) => {
               if (e.key === "ArrowDown" || e.key === "Enter") {
                 e.preventDefault();
-                const first = rail.current?.querySelector("button");
-                if (e.key === "Enter" && query) first?.click();
-                else first?.focus();
+                if (e.key === "Enter" && query.trim()) rail.current?.querySelector<HTMLButtonElement>(":scope > button:not(:disabled)")?.click();
+                else rail.current?.querySelector<HTMLElement>("summary,button:not(:disabled,.square)")?.focus();
               }
             }}
           />
@@ -1157,7 +1230,10 @@ export function Workspace({
                       type="button"
                       className="wb-btn"
                       title={p.path}
-                      onClick={() => go({ project: p.id, stream: streams.find((x) => x.project === p.id)!.id, view: "Plan" })}
+                      onClick={() => {
+                        fold((old) => old.filter((id) => id !== p.id));
+                        go({ project: p.id, stream: streams.find((x) => x.project === p.id)!.id, view: "Plan" });
+                      }}
                     >
                       <I name="folder" size={17} />
                       {p.name}
@@ -1971,21 +2047,36 @@ export function Workspace({
     if (loc.project !== undefined)
       return (
         <>
-          {initiativeProject && state.snapshot && (
-            <InitiativeSettingsPanel
-              project={initiativeProject}
-              expected={state.snapshot.revision}
-              streams={state.snapshot.workstreams}
-              key={JSON.stringify([loc.project, state.snapshot.revision])}
-              refresh={() => changes.dispatchEvent(new Event("change"))}
-            />
+          <ProjectSettings
+            key={loc.project}
+            id={loc.project}
+            name={project.name}
+            board={board}
+            input={input}
+            changes={changes}
+            guidelines={guidelines}
+            act={act}
+          />
+          {((initiativeProject && state.snapshot) || (loc.project && shared && arranged.saves === "engine")) && (
+            <section className="projectOrganization">
+              <h3>Organization</h3>
+              <small>Workstream placement changes no permissions.</small>
+              {initiativeProject && state.snapshot && (
+                <InitiativeSettingsPanel
+                  project={initiativeProject}
+                  expected={state.snapshot.revision}
+                  streams={state.snapshot.workstreams}
+                  key={JSON.stringify([loc.project, state.snapshot.revision])}
+                  refresh={() => changes.dispatchEvent(new Event("change"))}
+                />
+              )}
+              {loc.project && shared && arranged.saves === "engine" && (
+                <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
+                  {SUGGEST}
+                </button>
+              )}
+            </section>
           )}
-          {loc.project && shared && arranged.saves === "engine" && (
-            <button type="button" className="wb-btn outline" onClick={() => popup(SUGGEST)}>
-              {SUGGEST}
-            </button>
-          )}
-          <ProjectSettings key={loc.project} id={loc.project} board={board} input={input} changes={changes} guidelines={guidelines} act={act} />
         </>
       );
     if (r && t) {

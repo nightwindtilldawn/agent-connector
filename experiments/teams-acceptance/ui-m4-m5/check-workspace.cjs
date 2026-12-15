@@ -127,8 +127,31 @@ app
       if (!balanced(seen) || !seen.keys) throw Error("sidebar at its default width " + JSON.stringify(seen));
       await c(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })));
       await wait(() => document.activeElement === document.querySelector(".search input"), "Ctrl+K focuses the search field");
+      const arrow = async (key) => {
+        for (const type of ["keyDown", "keyUp"]) web.sendInputEvent({ type, keyCode: key });
+        await pause(130);
+      };
+      await arrow("Down");
+      await wait(() => document.activeElement.matches(".attentionList > summary"), "search reaches the first disclosure");
+      await c(() => document.querySelector(".projectNav > .line button[title]").focus());
+      await arrow("Left");
+      await wait(() => document.activeElement.previousElementSibling?.getAttribute("aria-expanded") === "false", "project label collapses with Left");
+      await click(".projectNav > .line button[title]");
+      await wait(() => !!document.querySelector(".projectNav .streamToggle"), "selecting a project reveals its workstreams");
+      await c(() => document.querySelector(".projectNav > .line button[title]").focus());
+      await arrow("Down");
+      await wait(() => document.activeElement.matches(".streamLink"), "Down skips the workstream toggle");
+      await arrow("Left");
+      await wait(() => document.activeElement.previousElementSibling?.getAttribute("aria-expanded") === "false", "Left folds without changing selection");
+      await arrow("Right");
+      await wait(() => document.activeElement.previousElementSibling?.getAttribute("aria-expanded") === "true", "Right reveals the workstream");
       await byText("General sessions", ".generalGroup summary");
       await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "native parent-child hierarchy");
+      await c(() => document.querySelector(".generalGroup .person").focus());
+      await arrow("Left");
+      await wait(() => !document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "Left folds native children");
+      await arrow("Right");
+      await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "Right restores native children");
       await c(() => {
         const action = document.querySelector(".generalGroup .branchLine .archiveAction");
         action.focus();
@@ -143,10 +166,58 @@ app
       await click(".archivedGroup summary");
       await click(".archivedGroup .archiveAction");
       await click(".archivedGroup summary");
+      await click(".generalGroup .branchToggle");
+      await click(".generalGroup summary");
+      await c(() => {
+        const input = document.querySelector(".search input");
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Synthetic child");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await wait(() => !!document.querySelector(".navScroll .person"), "search finds the child inside a folded branch");
+      await c(() => document.querySelector(".search input").focus());
+      await arrow("Enter");
+      await wait(() => !!document.querySelector(".generalGroup[open] .sessionBranch .sessionBranch .person.chosen"),
+        "selecting the search result reveals its project, group and native parent");
+      await click(".generalGroup .branchToggle");
       await click(".generalGroup .sessionBranch .person");
+      await wait(() => !!document.querySelector(".generalGroup .person.chosen") && !document.querySelector(".generalGroup .sessionBranch .sessionBranch"),
+        "selecting a parent preserves its manually folded children");
+      await click(".generalGroup .branchToggle");
       await wait(() => !!document.querySelector(".run-plan")?.innerText.includes("Verify sample"), "real session plan");
       await click(".run-plan button");
       await wait(() => !!document.querySelector(".transcript")?.innerText.includes("Synthetic handoff"), "native transcript");
+      // The isolated provider has sending disabled. Exercise just the actual dock CSS in both themes.
+      // A hidden BrowserWindow otherwise updates activeElement without matching :focus-visible.
+      web.debugger.attach("1.3");
+      await web.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+      const checkFocus = () => {
+        const surface = document.createElement("div");
+        surface.className = "composer";
+        const field = document.createElement("textarea");
+        const button = document.createElement("button");
+        button.className = "send";
+        surface.append(field, button);
+        document.querySelector(".wb .dock").append(surface);
+        field.focus();
+        const outer = getComputedStyle(surface).outlineStyle;
+        const inner = getComputedStyle(field).outlineStyle;
+        if (outer !== "solid" || inner !== "none") throw Error("Composer focus outlines " + outer + "/" + inner + " " +
+          [...document.styleSheets].flatMap(s => [...s.cssRules]).filter(r => r.selectorText && r.style.outline && field.matches(r.selectorText)).map(r => r.selectorText).join(", "));
+        surface.id = "fixture-focus";
+      };
+      for (const theme of ["dark", "light"]) {
+        nativeTheme.themeSource = theme;
+        await pause(200);
+        await c(checkFocus);
+        await arrow("Tab");
+        await wait(() => {
+          const surface = document.getElementById("fixture-focus");
+          return document.activeElement === surface.lastElementChild && getComputedStyle(surface).outlineStyle === "none" &&
+            getComputedStyle(surface.lastElementChild).outlineStyle === "solid";
+        }, theme + " composer has a single focus ring and independent Send focus");
+        await c(() => document.getElementById("fixture-focus").remove());
+      }
+      web.debugger.detach();
       await capture("session");
       await click(".crumb .archiveAction");
       await wait(() => document.querySelector(".crumb .archiveAction")?.innerText === "Restore" &&
@@ -216,7 +287,7 @@ app
         window.launchCounts.creates===1 && window.launchCounts.reads===2, "one launch and two lookups open the exact conversation");
       await c(() => window.restoreFetch());
       await click(".crumb button");
-      await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Designations"), "project roles and settings");
+      await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Project roles"), "project roles and settings");
       await click(".listing");
       await click("#ds-glossary .selectTask");
       await byText("Offer details", ".inspection summary");
