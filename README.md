@@ -102,6 +102,7 @@ In the Windows desktop Workbench, select **+** beside Workspace. Confirm a verif
 - Codex saves a named thread through its installed app-server. A later reply can wake Codex Desktop.
 - Claude Code opens its interactive terminal. Keep it open for native trust and setup prompts. The plugin must check in and the verified native session must match the project. Before the first transcript, Workbench can rediscover an open terminal after a restart. The engine keeps up to 64 pending launch IDs, folder digests and timestamps in its local data folder. Lookup ignores records older than 24 hours and never opens another terminal. Once indexed, the regular conversation takes over. Activity in the terminal is outside Connector budget control.
 - If the 24-hour recovery window expires or the record is unavailable, check the existing Claude terminal before starting another session. Native clients use profile and system paths. Engine-only provider overrides, proxies and custom certificate environment variables are not passed through.
+- Close the dialog before choosing **Create session** to cancel. After confirmation, closing it stops the lookup only. It leaves the native session running. A native trust prompt must be answered in the provider window.
 - If indexing or setup takes time, **Check again** looks for the same session. If the launch result is uncertain, check the native app and recent sessions before creating another.
 
 ## Replying

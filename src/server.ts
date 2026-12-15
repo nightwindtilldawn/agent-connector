@@ -744,7 +744,11 @@ export function startServer({
           const [found] = withProjects(withStops(listSessions(db, integrations, live, requests.waitingSessions(), 1, reachable, key)));
           if (
             root !== null &&
-            (!found || found.parentKey || found.project !== root || !found.cwd || messaging?.projects.contactPlacement(found.cwd)?.workspace !== root)
+            (!found ||
+              found.parentKey !== undefined ||
+              found.project !== root ||
+              !found.cwd ||
+              messaging?.projects.contactPlacement(found.cwd)?.workspace !== root)
           )
             return json(res, 404, { error: "Waiting for native setup." });
           return found ? json(res, 200, found) : json(res, 404, { error: "no such session" });

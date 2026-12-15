@@ -9,7 +9,7 @@ import { Integrations } from "../src/messaging/integration.ts";
 import { listSessions, conversationView } from "../src/queries.ts";
 import { Engine } from "../src/engine.ts";
 import { EventEmitter } from "node:events";
-import { claudeStart, createCodexThread, nativeEnvironment } from "../src/agents/native-start.ts";
+import { claudeStart, createCodexThread, nativeEnvironment, startInteractive } from "../src/agents/native-start.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
 import type { JsonProcess } from "../src/quotas.ts";
 import { openDb } from "../src/db.ts";
@@ -213,6 +213,45 @@ test("late Claude startup needs the launched ID, native project and check-in wit
   checkedIn = true;
   assert.deepEqual(adapter.beforeLog?.(), []);
   assert.equal(launches, 1);
+});
+
+test("Windows console waits for final admission and never releases a refused launch", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-console [dry]-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let checks = 0;
+  const refused = new LaunchRefusal("no longer eligible");
+  await assert.rejects(
+    startInteractive(root, join(root, "absent.exe"), nativeEnvironment(), randomUUID(), "Two words", () => {
+      checks++;
+      throw refused;
+    }),
+    (e) => e === refused,
+  );
+  assert.equal(checks, 1);
+});
+
+test("only definite Claude launch refusals clear the pending guard", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-lost-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let attempts = 0;
+  let started = "";
+  const adapter = claudeStart(
+    { canReach: () => true },
+    async (_root, id) => {
+      if (++attempts === 1) throw new LaunchRefusal("before start");
+      started = id;
+      throw Error("lost acknowledgement");
+    },
+    async () => new Map([[started, { cwd: root }]]),
+  );
+  adapter.restore!(root);
+  const start = () => adapter.open(root, "Disposable", () => {});
+  await assert.rejects(start(), /before start/);
+  await assert.rejects(start(), /lost acknowledgement/);
+  await assert.rejects(start(), /already starting/);
+  assert.equal(attempts, 2);
+  await adapter.reconnect!();
+  assert.equal(adapter.beforeLog!()[0]?.sessionId, started);
 });
 
 test("Claude overlapping detail and list reads cannot restore stale evidence or erase newer results", { skip: process.platform !== "win32" }, async (t) => {

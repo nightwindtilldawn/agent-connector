@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, statSync, existsSync } from "node:fs";
-import { basename, join, isAbsolute } from "node:path";
-import { once } from "node:events";
+import { basename, dirname, join, isAbsolute } from "node:path";
+import { createInterface } from "node:readline";
 import { readJsonFile, writeJsonFile } from "../json-file.ts";
 import { config } from "../config.ts";
 import { canonicalPath, within } from "../messaging/projects.ts";
@@ -128,17 +128,91 @@ export const codexStart: NativeStart = {
   },
 };
 
-const consoleHost = () => join(process.env.SystemRoot ?? "C:\\Windows", "System32", "conhost.exe");
+// A detached conhost with ignored standard handles can exit successfully
+// without starting its child. Windows starts an independent interactive
+// console. Pass only data through the environment, never interpolate a command.
+const shell = () => join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+const terminalScript = `
+$ErrorActionPreference='Stop'
+$cwd=$env:AC_NATIVE_ROOT
+$exe=$env:AC_NATIVE_EXE
+$id=$env:AC_NATIVE_ID
+$name=$env:AC_NATIVE_NAME
+foreach ($key in 'AC_NATIVE_ROOT','AC_NATIVE_EXE','AC_NATIVE_ID','AC_NATIVE_NAME') {
+  [Environment]::SetEnvironmentVariable($key,$null,'Process')
+}
+$arguments='--session-id '+$id+' --name '+[char]34+$name+[char]34
+[Console]::WriteLine('ready')
+if ([Console]::ReadLine() -ne 'start') {exit 1}
+$start=New-Object System.Diagnostics.ProcessStartInfo
+$start.FileName=$exe
+$start.Arguments=$arguments
+$start.WorkingDirectory=$cwd
+$start.UseShellExecute=$true
+$p=[System.Diagnostics.Process]::Start($start)
+if ($p.HasExited) {exit 1}
+[Console]::WriteLine('started')
+$p.WaitForExit()
+`;
+export function startInteractive(root: string, bin: string, env: Record<string, string>, id: string, name: string, recheck: () => void) {
+  return new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
+    const child = spawn(shell(), ["-NoProfile", "-NonInteractive", "-Command", terminalScript], {
+      // Avoid opening the project before the last admission check or
+      // holding it open while a refused helper exits.
+      cwd: dirname(shell()),
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "ignore"],
+      env: { ...env, AC_NATIVE_ROOT: root, AC_NATIVE_EXE: bin, AC_NATIVE_ID: id, AC_NATIVE_NAME: name },
+    });
+    let released = false;
+    let finished = false;
+    const timer = setTimeout(() => fail(), 15000);
+    function fail(reason?: unknown) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (!released && child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.unref();
+      reject(
+        reason ?? (released ? Error("Could not confirm the Claude Code terminal.") : new LaunchRefusal("Could not start an interactive Windows console.")),
+      );
+    }
+    child.once("error", () => fail());
+    child.once("exit", () => fail());
+    child.stdin.on("error", () => fail());
+    child.stdout.on("error", () => fail());
+    const lines = createInterface({ input: child.stdout });
+    lines.on("line", (line) => {
+      if (finished) return;
+      if (line === "ready" && !released) {
+        try {
+          recheck();
+        } catch (error) {
+          fail(error);
+          return;
+        }
+        released = true;
+        child.stdin.end("start\r\n");
+      } else if (line === "started" && released) {
+        finished = true;
+        clearTimeout(timer);
+        lines.close();
+        child.stdout.destroy();
+        child.unref();
+        resolve(child);
+      }
+    });
+  });
+}
+
 const claudeBin = () => executable(findExecutable("claude"));
 async function interactiveTerminal(root: string, id: string, name: string, recheck: () => void) {
   const bin = claudeBin();
   const env = { ...nativeEnvironment(), CLAUDE_CONFIG_DIR: config.claudeHome };
   if (!bin || !(await pluginInstalledAsync({ bin, env }))) throw new LaunchRefusal("Could not verify the Claude Code plugin. Check Settings → Agents.");
-  recheck();
-  const child = spawn(consoleHost(), [bin, "--session-id", id, "--name", name], { cwd: root, env, detached: true, stdio: "ignore", windowsHide: false });
-  await once(child, "spawn");
-  child.unref();
-  return child;
+  return startInteractive(root, bin, env, id, name, recheck);
 }
 // A private, bounded display hint for an empty terminal. Never replay a launch
 // or authorize a reply from it. Only an id, a root digest and a time survive.
@@ -209,7 +283,7 @@ export function claudeStart(
   return {
     note: "Opens an interactive Claude Code terminal. Leave it open and complete any native prompts there. Terminal activity is outside Connector budget control.",
     unavailable: () =>
-      !claudeBin() || !existsSync(consoleHost())
+      !claudeBin() || !existsSync(shell())
         ? "Interactive Claude Code is unavailable."
         : !channelConfigured()
           ? "Set up the Agent Connector plugin in Claude Code first."
@@ -245,7 +319,9 @@ export function claudeStart(
         const child = await launch(root, id, name, recheck);
         child.once("exit", () => forget(id));
       } catch (error) {
-        forget(id);
+        // Only a definite refusal permits another attempt. A lost startup
+        // acknowledgement can still be followed by a real plugin check-in.
+        if (error instanceof LaunchRefusal) forget(id);
         throw error;
       }
       return id;

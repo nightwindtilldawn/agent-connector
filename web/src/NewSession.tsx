@@ -55,7 +55,7 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
       try {
         const s = await api.session(key, signal, project);
         if (signal.aborted) return;
-        if (s && s.key === key && s.project === project && !s.parentKey) {
+        if (s && s.key === key && s.project === project && s.parentKey === undefined) {
           onReady.current(s.key, s.title === name.trim() ? "" : name.trim());
           return;
         }

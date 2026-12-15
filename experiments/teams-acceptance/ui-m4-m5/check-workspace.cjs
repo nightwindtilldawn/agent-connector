@@ -195,6 +195,11 @@ app
       await click('.rail button[aria-label="New session"]');
       await wait(() => document.querySelector(".wb-dialog .orgForm")?.innerText.includes("Synthetic desktop provider") &&
         document.querySelector(".wb-dialog [type=submit]").disabled, "new session uses the available provider and requires a name");
+      await click('.wb-dialog button[aria-label="Close"]');
+      await wait(() => !document.querySelector(".wb-dialog[open]") && window.launchCounts.creates === 0 &&
+        window.launchCounts.reads === 0, "cancelling a native preview starts no session");
+      await click('.rail button[aria-label="New session"]');
+      await wait(() => !!document.querySelector(".wb-dialog .orgForm input"), "reopening the form requests a new preview");
       await c(() => {
         const title = document.querySelector(".wb-dialog .orgForm input");
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(title,"Synthetic handoff");
