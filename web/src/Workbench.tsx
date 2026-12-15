@@ -1505,7 +1505,9 @@ export function Workspace({
           const actor = e.actor === "owner" ? "Owner" : e.actor === "engine" ? "Engine" : titleOf(e.actor);
           const content = (
             <>
-              <time dateTime={new Date(e.at).toISOString()}>{new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+              <time dateTime={new Date(e.at).toISOString()}>
+                {new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
+              </time>
               <span className="actorMark">{e.actor === "owner" ? <I name="check" /> : e.actor === "engine" ? <I name="activity" /> : face(e.actor)}</span>
               <span>
                 <b>{actor}</b> · {e.text}

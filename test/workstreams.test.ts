@@ -273,6 +273,7 @@ test("Activity pages a tied batch deterministically across appends and invalidat
     assert.equal(read("malformed"), null);
     s.task("other", P);
     s.db.exec(`INSERT INTO work_events(at,action,outcome,actor,task,revision) VALUES(1500,'claim','active','{"kind":"owner"}','t0',1)`);
+    assert.equal(read(null).rows[0].text, "Approved claim");
     assert.deepEqual(read(first.next), rest);
     assert.deepEqual(s.streams.activity(P, null, "All", first.next), { stale: true, rows: [], next: null });
     s.db.exec("DELETE FROM work_tasks WHERE id='t0'");

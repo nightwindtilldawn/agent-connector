@@ -878,7 +878,8 @@ export class Workstreams {
         SELECT printf('e%020d',e.seq),e.at,
           CASE WHEN e.action LIKE 'review-%' THEN 'Reviews' WHEN e.action LIKE 'offer%' THEN 'Coordination' ELSE 'Tasks' END,
           CASE json_extract(e.actor,'$.kind') WHEN 'owner' THEN 'owner' WHEN 'session' THEN json_extract(e.actor,'$.session') ELSE 'engine' END,
-          CASE WHEN e.action='claim' AND e.outcome='active' THEN 'Claimed task'
+          CASE WHEN e.action='claim' AND e.outcome='active' AND json_extract(e.actor,'$.kind')='owner' THEN 'Approved claim'
+            WHEN e.action='claim' AND e.outcome='active' THEN 'Claimed task'
             WHEN e.action='claim-end' AND e.outcome IN ('released','lapsed','revoked','policy-ended','superseded') THEN 'Claim '||replace(e.outcome,'-',' ')
             WHEN e.action='report' AND e.outcome='blocked' THEN 'Reported a blocker'
             WHEN e.action='propose' AND e.outcome='pending' THEN 'Proposed completion'

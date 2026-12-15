@@ -222,6 +222,7 @@ app
       await byText("Activity", ".viewBar button");
       await wait(() => !!document.querySelector(".timeline")?.innerText.includes("Proposed completion"), "activity");
       await wait(()=>!!document.querySelector(".timeline")?.innerText.includes("Recorded activity"), "recorded activity");
+      await wait(()=>!!document.querySelector(".timeline")?.innerText.includes("Owner · Approved claim"), "claim approval distinguished from claim holder");
       await capture("activity-light");
       nativeTheme.themeSource = "dark";
       await capture("activity-dark");
