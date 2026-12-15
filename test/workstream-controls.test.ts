@@ -10,7 +10,7 @@ import { ledgerOwners } from "../src/session-hierarchy.ts";
 import type { Checkout } from "../src/workstream-checkouts.ts";
 import { sessionStanding, WorkstreamError, Workstreams } from "../src/workstreams.ts";
 import { ApiWriteError } from "../web/src/api.ts";
-import { arrange, nothingToShow, Organization, placeTarget, placeValue, reordered } from "../web/src/organization.ts";
+import { arrange, nothingToShow, Organization, placeTarget, placeValue, insertBeside, reordered } from "../web/src/organization.ts";
 import { initiativeKey } from "../src/workstream-name.ts";
 import { defaultStream, workspace } from "../web/src/workspace.ts";
 
@@ -195,6 +195,13 @@ test("an empty workstream is made, named, ordered, archived and restored on one 
     const [one, two, three] = [await b.create("One"), await b.create("Two"), await b.create("Three")];
     const loose = await b.create("Loose", null);
 
+    const order = [one, two, three];
+    assert.deepEqual(insertBeside(order, three, one, false), [three, one, two]);
+    assert.deepEqual(insertBeside(order, one, three, true), [two, three, one]);
+    assert.equal(insertBeside(order, one, two, false), null);
+    assert.equal(insertBeside(order, two, two, true), null);
+    assert.equal(insertBeside(order, loose, two, true), null);
+    assert.equal(insertBeside(order, two, loose, true), null);
     // A step passes the neighbour it is listed with, and names every active workstream of the project only.
     assert.deepEqual(
       reordered(b.now(), three, -1, () => true),

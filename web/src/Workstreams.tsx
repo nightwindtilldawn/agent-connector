@@ -346,6 +346,7 @@ export function PlaceSessions({
   keys,
   one,
   start,
+  droppedSession,
   picked = [],
   saves,
   locked,
@@ -358,6 +359,7 @@ export function PlaceSessions({
   one?: boolean;
   /** The place chosen at first (organization.ts placeValue). One that isn't offered is asked for. */
   start: string;
+  droppedSession?: string;
   picked?: string[];
   saves: boolean;
   locked: boolean;
@@ -450,6 +452,33 @@ export function PlaceSessions({
         {readOnly}
       </div>
     );
+  if (droppedSession) {
+    const prior = view.choiceOf(droppedSession);
+    const unchanged = to === placeValue(prior);
+    return (
+      <div className="orgForm">
+        <p>
+          <SessionName view={view} id={droppedSession} />
+        </p>
+        <small>Now · {explained(view, view.placementOf(droppedSession))}</small>
+        {list}
+        {stale || dropped ? (
+          <p role="alert">Placement changed. Close this preview and try again.</p>
+        ) : (
+          <small>
+            {prior && !unchanged && "This replaces your saved placement. "}
+            {explicit && "This choice stays until you select Automatic. "}Subagents follow. Tasks, reviews, access and roles stay unchanged.
+          </small>
+        )}
+        {readOnly}
+        <div className="actions">
+          <Action primary off={locked || !saves || !ready || unchanged || dropped} act={() => place(chosen, to)}>
+            Move 1 session
+          </Action>
+        </div>
+      </div>
+    );
+  }
   // A chosen session stays listed when it can't be moved from here any more, until the owner has seen that.
   const rows = [...new Set([...keys, ...chosen])];
   return (

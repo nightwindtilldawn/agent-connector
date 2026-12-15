@@ -129,6 +129,105 @@ app
     // The second session has the owner's own choice, which no binding may move.
     await elsewhere({ action: "place-sessions", sessions: [author], target: { kind: "unassigned" } });
 
+    // A reorder changes only display order. A session move still needs one owner confirmation.
+    {
+      const make = async (name, project = docs) => (await elsewhere({ action: "create", project, name })).workstream;
+      const first = await make("Order A"), last = await make("Order B"), foreign = await make("Other project", null);
+      const {c, wait, click, open, net, win} = await browser("order");
+      const ordered = (a,b) => {
+        const ids = [...document.querySelectorAll("[data-stream-row]")].map(x => x.dataset.streamRow);
+        return ids.includes(a) && ids.includes(b) && ids.indexOf(a) < ids.indexOf(b);
+      };
+      await wait(ordered, "initial order", first,last);
+      const begin = (id, session = false) => {
+        const source = document.querySelector(session ? '[data-id="'+id+'"].person' : '[data-stream-row="'+id+'"] .streamLink');
+        if (!source?.draggable) return false;
+        const dataTransfer = new DataTransfer();
+        const send = (el,type,y) => el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer,clientY:y}));
+        window.dragTo = (target,type="dragover",side=0.25) => {
+          const el=typeof target === "string" ? document.querySelector('[data-stream-row="'+target+'"]') : target;
+          const box=el.getBoundingClientRect();
+          return !send(el,type,Math.round(box.top+side*box.height));
+        };
+        window.endDrag = () => send(source,"dragend",0);
+        return send(source,"dragstart",0);
+      };
+      const end = () => window.endDrag();
+      const drop = (id,side) => {
+        const accepted=window.dragTo(id,"dragover",side);
+        window.dragTo(id,"drop",side);
+        window.endDrag();
+        return accepted;
+      };
+      const before=await ledger();
+      check(await c(begin,last) && !(await c(drop,foreign,0.25)) && net.posts===0,"cross-project reorder rejected");
+      check(await c(begin,last) && !(await c(drop,first,0.75)) && net.posts===0,"unchanged order sends nothing");
+      await c(begin,last);
+      await c(id=>window.dragTo(id),first);
+      await wait(()=>!!document.querySelector('[data-insert="before"]'),"insertion marker before drop");
+      await c(()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})));
+      await wait(()=>!document.querySelector("[data-insert]"),"Escape clears insertion marker");
+      check(!await c(drop,first,0.25),"payload ignored after Escape");
+      check(net.posts===0,"reorder cancellation has no effect");
+      await c(begin,last);
+      await c(id=>window.dragTo(id),first);
+      await wait(()=>!!document.querySelector("[data-insert]"),"marker set before revision change");
+      await elsewhere({action:"rename",workstream:first,name:"Order A changed"});
+      await wait(()=>[...document.querySelectorAll(".streamLink")].some(el=>el.innerText==="Order A changed"),"concurrent update visible");
+      await wait(()=>!document.querySelector("[data-insert]"),"refresh clears stale marker");
+      check(!await c(drop,first,0.25) && net.posts===0,"stale order rejected");
+      await c(()=>{
+        const animate=Element.prototype.animate;
+        window.moves=0;
+        Element.prototype.animate=function(...args){
+          if(this.hasAttribute("data-stream-row"))window.moves++;
+          return animate.apply(this,args);
+        };
+      });
+      check(await c(begin,last) && await c(drop,first,0.25),"move before accepted");
+      await wait(ordered,"order applied from engine",last,first);
+      check(await c(()=>matchMedia("(prefers-reduced-motion: reduce)").matches || window.moves>=2),"accepted rows move smoothly");
+      check(await c(closed) && net.posts===1,"one reorder, no confirmation dialog");
+      await c(()=>{
+        const media=window.matchMedia.bind(window);
+        window.matchMedia=q=>q.includes("reduced-motion")?{matches:true}:media(q);
+        window.moves=0;
+      });
+      check(await c(begin,last) && await c(drop,first,0.75),"move after accepted");
+      await wait(ordered,"original order restored",first,last);
+      const after=await ledger();
+      check(await c(()=>window.moves===0) && net.posts===2,"reduced motion skips animation");
+      check(JSON.stringify(before.sessions)===JSON.stringify(after.sessions) && JSON.stringify(before.tasks)===JSON.stringify(after.tasks),"order preserves session and task choices");
+      await open(".collections summary","Unassigned");
+      await c(id=>document.querySelector('[data-stream-row="'+id+'"]').closest(".projectNav").querySelector(".line .square").click(),first);
+      await wait(id=>!document.querySelector('[data-stream-row="'+id+'"]'),"project collapsed",first);
+      check(await c(begin,author,true),"owner-pinned session can start a preview");
+      await c(()=>window.dragTo([...document.querySelectorAll(".projectNav>.line")].find(e=>e.innerText.includes("docs-site"))));
+      await wait(ordered,"hover opens folded project",first,last);
+      await c(end);
+      await wait(id=>!document.querySelector('[data-stream-row="'+id+'"]'),"cancel restores disclosure",first);
+      await c(()=>[...document.querySelectorAll(".projectNav>.line")].find(e=>e.innerText.includes("docs-site")).querySelector(".square").click());
+      await wait(ordered,"project reopened",first,last);
+      await c(id=>document.querySelector('[data-stream-row="'+id+'"] .streamToggle').click(),first);
+      await c(begin,author,true);
+      await c(id=>window.dragTo(document.querySelector('[data-stream-row="'+id+'"] .line')),first);
+      await wait(id=>document.querySelector('[data-stream-row="'+id+'"] .streamToggle')?.getAttribute("aria-expanded")==="true","hover opens folded workstream",first);
+      await c(id=>{window.dragTo(document.querySelector('[data-stream-row="'+id+'"] .line'),"drop");window.endDrag()},first);
+      await wait(()=>document.querySelector("dialog[open]")?.innerText.includes("replaces your saved placement"),"owner override called out");
+      check(await c(()=>!document.querySelector('dialog[open] input[type="checkbox"]')) && net.posts===2,"one-step confirmation without redundant selection");
+      await click('dialog[open] [aria-label="Close"]');
+      check((await ledger()).sessions.find(s=>s.session===author)?.target.kind==="unassigned","cancel preserves owner choice");
+      await c(()=>{const rail=document.querySelector(".navScroll");rail.style.height="155px";rail.style.flex="none";rail.style.maxHeight="155px";rail.scrollTop=0});
+      await c(begin,last);
+      await c(()=>window.dragTo(document.querySelector(".navScroll"),"dragover",0.99));
+      await wait(()=>document.querySelector(".navScroll").scrollTop>15,"lower edge scrolls");
+      await c(()=>window.dragTo(document.querySelector(".navScroll"),"dragover",0.01));
+      await wait(()=>document.querySelector(".navScroll").scrollTop===0,"upper edge scrolls");
+      await c(end);
+      win.destroy();
+      for(const workstream of [first,last,foreign]) await elsewhere({action:"archive",workstream});
+    }
+
     // The engine lists an unknown-parent subagent at the root. It must remain readable but immovable.
     {
     const subagentPreload=join(profile,"synthetic-parent.js");
@@ -141,9 +240,52 @@ app
       sessions.push({...one,key:"codex:orphan",sessionId:"orphan",parentKey:null,title:"Unknown parent fixture"});
       return new Response(JSON.stringify(sessions),{headers:{"content-type":"application/json"}});
     };`);
+    const {workstream: destination} = await elsewhere({action:"create",project:docs,name:"Drop target"});
     const {c,wait,click,open,net}=await browser("placement-edge",{preload:subagentPreload});
     await open(".generalGroup summary","General sessions");
     await wait(()=>document.querySelector('.generalGroup [data-id="codex:orphan"]')!==null,"subagent with unknown parent stays visible");
+    const drag = (key,finish) => {
+      const source = document.querySelector('.generalGroup .person[data-id="'+key+'"]');
+      const target = [...document.querySelectorAll(".streamLink")].find(e=>e.innerText==="Drop target");
+      const dataTransfer = new DataTransfer();
+      const send = (el,type) => el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
+      if (!source.draggable) return "disabled";
+      if (finish !== "external") send(source,"dragstart");
+      const allowed = !send(target,"dragover");
+      if (finish !== "cancel") send(target,"drop");
+      send(source,"dragend");
+      return allowed;
+    };
+    check(await c(drag,"codex:orphan","move")==="disabled","unknown-parent sessions cannot drag");
+    check(await c(()=>document.querySelector(".generalGroup .sessionBranch .sessionBranch .person")?.draggable===false),"native children cannot drag");
+    check(!await c(drag,parent,"external") && await c(closed),"foreign drag ignored");
+    check(await c(drag,parent,"cancel") && await c(closed),"cancelled drag opens nothing");
+    await c(key=>{
+      const src=document.querySelector('.generalGroup .person[data-id="'+key+'"]');
+      const dst=[...document.querySelectorAll(".collections summary")].find(el=>el.innerText.includes("Unassigned"));
+      const dataTransfer=new DataTransfer();
+      for(const [target,type] of [[src,"dragstart"],[dst,"dragover"],[dst,"drop"],[src,"dragend"]])
+        target.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
+    },parent);
+    await wait(()=>document.querySelector('dialog[open] select[aria-label="Display under"]')?.selectedOptions[0]?.text==="Unassigned","Unassigned is explicitly selected");
+    await click('dialog[open] [aria-label="Close"]');
+    check(net.posts===0,"Unassigned preview closes without a write");
+    check(await c(drag,parent,"move"),"valid destination accepts a drag");
+    await wait(id=>document.querySelector('dialog[open] select[aria-label="Display under"]')?.value===id,"drop previews exact destination",destination);
+    check(net.posts===0,"drop does not write");
+    await elsewhere({action:"rename",workstream:destination,name:"Changed target"});
+    await wait(()=>document.querySelector("dialog[open] [role=alert]")?.innerText.includes("changed"),"stale drop withdrawn");
+    await click('dialog[open] [aria-label="Close"]');
+    await elsewhere({action:"rename",workstream:destination,name:"Drop target"});
+    await wait(()=>[...document.querySelectorAll(".streamLink")].some(e=>e.innerText==="Drop target"),"destination refreshed");
+    check(await c(drag,parent,"move"),"new drag is possible");
+    await wait(id=>document.querySelector('dialog[open] select[aria-label="Display under"]')?.value===id,"new preview",destination);
+    await click("dialog[open] button","Move 1 session");
+    await wait(closed,"confirmed drag completes");
+    check(net.posts===1 && (await ledger()).sessions.find(s=>s.session===parent)?.target.workstream===destination,"one owner placement");
+    await elsewhere({action:"place-sessions",sessions:[parent],target:{kind:"automatic"}});
+    await elsewhere({action:"archive",workstream:destination});
+    await wait(k=>!!document.querySelector('.generalGroup [data-id="'+k+'"]'),"automatic placement restores the branch",parent);
     await click('.generalGroup .moveSessions');
     await wait(()=>!!document.querySelector('dialog[open] [data-session]'),"move options");
     const canMove=await c(()=>!!document.querySelector('dialog[open] [data-session="codex:orphan"]'));
@@ -154,7 +296,7 @@ app
     await click(".inspection [role=tab]","Details");
     const one=await c(()=>!!document.querySelector('.inspection [aria-label="Display under"]'));
     const hasJoin=await c(()=>document.querySelector('.inspection').innerText.includes("Create & Join Workstream"));
-    check(canMoveParent && net.posts===0,"real top session stays eligible, no writes");
+    check(canMoveParent && net.posts===1,"real top session stays eligible, no other writes");
     check(!canMove&&!one&&!hasJoin,"all unknown parent entry points suppressed");
 
     }

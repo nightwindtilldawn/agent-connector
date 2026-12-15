@@ -197,8 +197,16 @@ export function reordered({ workstreams }: WorkstreamsSnapshot, id: string, by: 
   const listed = order.filter((x) => x === id || beside(x));
   const neighbour = listed[listed.indexOf(id) + by];
   if (!listed.includes(id) || neighbour === undefined) return null;
+  return insertBeside(order, id, neighbour, by > 0);
+}
+
+/** Both arrow steps and pointer drops send a complete active project order. */
+export function insertBeside(order: string[], id: string, target: string, after: boolean) {
+  if (id === target || !order.includes(id) || !order.includes(target)) return null;
   const rest = order.filter((x) => x !== id);
-  rest.splice(rest.indexOf(neighbour) + (by > 0 ? 1 : 0), 0, id);
+  const index = rest.indexOf(target) + Number(after);
+  if (index === order.indexOf(id)) return null;
+  rest.splice(index, 0, id);
   return rest;
 }
 

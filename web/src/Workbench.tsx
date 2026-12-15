@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import "./workspace.css";
+import { useDragMotion } from "./useDragMotion.ts";
 import { ancestorsOf } from "./sessionTree.ts";
 import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
 import { InitiativePanel } from "./InitiativePanel.tsx";
@@ -21,6 +22,7 @@ import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "..
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
   arrange,
+  insertBeside,
   nothingToShow,
   Organization,
   pageStorage,
@@ -79,7 +81,15 @@ const OPERATIONS = "Operations";
 const DECISIONS = "Task decisions";
 const RECORD = "Task record";
 /** What a dialog about the shared grouping is about, named by id: another task or place may be opened behind it. */
+interface SessionDrag {
+  key: string;
+  revision: number;
+  placement: string;
+}
+const streamType = "application/x-agent-connector-stream";
+const dragType = "application/x-agent-connector-session";
 interface Subject {
+  drop?: SessionDrag;
   join?: { key: string; revision: number; placement: string };
   project?: string;
   stream?: string;
@@ -802,7 +812,135 @@ export function Workspace({
     if (side === "left" ? tiny : small) show(on ? undefined : side);
     else (side === "left" ? L : R)(!on);
   }
-  function disclosure(key: string, title: React.ReactNode, body: React.ReactNode, cls = "") {
+  // Keep identity inside this Workbench. Only an opaque drag token leaves the window.
+  const dragging = useRef<(SessionDrag & { token: string }) | null>(null);
+  const motion = useDragMotion(state.snapshot);
+  const sourceRow = useRef<HTMLElement | null>(null);
+  const ordering = useRef<{ id: string; token: string; revision: number; completed: boolean } | null>(null);
+  const [marker, mark] = useState<{ id: string; after: boolean } | null>(null);
+  const collapsed = (id: string) => folded.includes(id) && !motion.revealed.includes(id);
+  const [hovered, hover] = useState<string | null>(null);
+  function stopDrag() {
+    if (!sourceRow.current) return;
+    sourceRow.current = null;
+    dragging.current = null;
+    ordering.current = null;
+    motion.finish();
+    mark(null);
+    hover(null);
+  }
+  // A refresh can remove the source before dragend. The window drop listener
+  // runs after a row has validated its payload, including drops outside the rail.
+  useLayoutEffect(() => {
+    if (sourceRow.current && (!sourceRow.current.isConnected || locked || (dragging.current ?? ordering.current)?.revision !== currentRevision)) stopDrag();
+    const cancel = (e: KeyboardEvent) => {
+      if (e.key === "Escape") stopDrag();
+    };
+    window.addEventListener("dragend", stopDrag);
+    window.addEventListener("drop", stopDrag);
+    window.addEventListener("keydown", cancel);
+    return () => {
+      window.removeEventListener("dragend", stopDrag);
+      window.removeEventListener("drop", stopDrag);
+      window.removeEventListener("keydown", cancel);
+    };
+  });
+  function dragCurrent(d: SessionDrag) {
+    return shared && arranged.saves === "engine" && d.revision === currentRevision && !archiveOwner.has(d.key) && joinPlacement(d.key) === d.placement;
+  }
+  function dragOverRail(e: React.DragEvent<HTMLElement>) {
+    const d = dragging.current;
+    if (!d && !ordering.current) return;
+    if (locked || (d && !dragCurrent(d)) || (ordering.current && ordering.current.revision !== currentRevision)) return stopDrag();
+    const branch = d && e.target instanceof Element ? e.target.closest<HTMLElement>("[data-reveal]")?.dataset.reveal : undefined;
+    motion.over(e.currentTarget, e.clientY, branch);
+  }
+  function leaveRail(e: React.DragEvent) {
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+    motion.leave();
+    mark(null);
+    hover(null);
+  }
+  function orderTarget(id: string, project: string) {
+    const enabled = shared && !locked && arranged.saves === "engine" && id !== defaultStream(project);
+    function insertion(e: React.DragEvent) {
+      const from = ordering.current;
+      if (
+        !from ||
+        !enabled ||
+        !snapshot ||
+        from.revision !== currentRevision ||
+        !e.dataTransfer.types.includes(streamType) ||
+        from.completed !== complete(id) ||
+        from.completed !== complete(from.id)
+      )
+        return;
+      const box = e.currentTarget.firstElementChild!.getBoundingClientRect();
+      const after = e.clientY >= box.top + box.height / 2;
+      const order = snapshot.workstreams.filter((w) => w.project === project && w.state === "active").map((w) => w.id);
+      const next = insertBeside(order, from.id, id, after);
+      if (next) return { next, after, from };
+    }
+    return {
+      "data-stream-row": id,
+      "data-insert": marker?.id === id ? (marker.after ? "after" : "before") : undefined,
+      onDragOver(e: React.DragEvent) {
+        if (!ordering.current) return;
+        const hit = insertion(e);
+        if (!hit) return mark(null);
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        mark((old) => (old?.id === id && old.after === hit.after ? old : { id, after: hit.after }));
+      },
+      onDragLeave(e: React.DragEvent) {
+        if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) mark((old) => (old?.id === id ? null : old));
+      },
+      onDrop(e: React.DragEvent) {
+        if (!ordering.current) return;
+        e.preventDefault();
+        const hit = insertion(e);
+        stopDrag();
+        if (!hit || e.dataTransfer.getData(streamType) !== hit.from.token) return;
+        if (rail.current) motion.measure(rail.current, project, hit.next);
+        void regroup(async () => {
+          try {
+            const reply = await org.change({ action: "reorder", project: project || null, order: hit.next }, hit.from.revision);
+            if (!reply.changed) motion.cancelMove();
+          } catch (error) {
+            motion.cancelMove();
+            throw error;
+          }
+        });
+      },
+    };
+  }
+  function dropTarget(to: string, row = to) {
+    const accepts = (e: React.DragEvent) => {
+      const d = dragging.current;
+      return !locked && !!d && e.dataTransfer.types.includes(dragType) && dragCurrent(d) && placeValue(choiceOf(d.key)) !== to;
+    };
+    return {
+      "data-drop-target": hovered === row || undefined,
+      onDragOver(e: React.DragEvent) {
+        if (!accepts(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        hover(row);
+      },
+      onDragLeave(e: React.DragEvent) {
+        if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) hover((old) => (old === row ? null : old));
+      },
+      onDrop(e: React.DragEvent) {
+        const d = dragging.current;
+        if (!d || !e.dataTransfer.types.includes(dragType)) return;
+        e.preventDefault();
+        const valid = accepts(e) && d.token === e.dataTransfer.getData(dragType);
+        stopDrag();
+        if (valid) present(MOVE, { drop: d, start: to });
+      },
+    };
+  }
+  function disclosure(key: string, title: React.ReactNode, body: React.ReactNode, cls = "", destination?: string) {
     const open = expanded.includes(key);
     return (
       <details
@@ -815,7 +953,7 @@ export function Workspace({
           expand((old) => (old.includes(key) === next ? old : next ? [...old, key] : old.filter((x) => x !== key)));
         }}
       >
-        <summary>
+        <summary {...(destination !== undefined && dropTarget(destination, key))}>
           <span className="navChevron">
             <I name="next" size={14} />
           </span>
@@ -825,13 +963,25 @@ export function Workspace({
       </details>
     );
   }
-  function person(id: string, detail?: string, forTask?: Task) {
+  function person(id: string, detail?: string, forTask?: Task, inTree = false) {
+    const movable = inTree && !locked && shared && arranged.saves === "engine" && canPlaceSession(id) && !archiveOwner.has(id);
     const showStatus = !forTask || currentTask(id) === forTask;
     return (
       <button
         type="button"
         key={id}
         data-id={id}
+        draggable={movable}
+        onDragStart={(e) => {
+          const placement = movable && joinPlacement(id);
+          if (!placement || currentRevision === undefined) return e.preventDefault();
+          const token = crypto.randomUUID();
+          sourceRow.current = e.currentTarget;
+          dragging.current = { key: id, placement, revision: currentRevision, token };
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData(dragType, token);
+        }}
+        onDragEnd={stopDrag}
         title={showStatus ? label(id) + " · " + role(id) + " · " + liveLabel(id) : label(id)}
         className={"wb-btn person " + (session === id ? "chosen" : "")}
         onClick={() => chat(id)}
@@ -910,7 +1060,7 @@ export function Workspace({
     );
     return (
       <div className="sessionBranch" key={id}>
-        {context === "sessions" ? sessionLine(id, undefined, branch) : branch(person(id, detail, q))}
+        {context === "sessions" ? sessionLine(id, undefined, branch) : branch(person(id, detail, q, context === "nav"))}
         {open && children.map((c) => memberRow(c.key, context, depth + 1))}
       </div>
     );
@@ -986,25 +1136,43 @@ export function Workspace({
       open = expanded.includes(key),
       n = all.filter(active).length;
     return (
-      <div className="streamNav" key={id}>
-        <div className={"line " + (loc.project === undefined && loc.stream === id && !s ? "chosen" : "")}>
+      <div className="streamNav" key={id} {...orderTarget(id, st.project)}>
+        <div
+          data-reveal={collapsed(id) && !st.archived ? id : undefined}
+          {...(!st.archived && id !== defaultStream(st.project) && dropTarget(id))}
+          className={"line " + (loc.project === undefined && loc.stream === id && !s ? "chosen" : "")}
+        >
           <button
             type="button"
             className="wb-btn square streamToggle"
-            aria-expanded={!folded.includes(id)}
+            aria-expanded={!collapsed(id)}
             aria-label={"Toggle " + st.name}
             onClick={() => toggle(folded, fold, id)}
           >
             <I name="next" size={14} />
           </button>
-          <button type="button" className="wb-btn streamLink" onClick={() => visit(id)}>
+          <button
+            type="button"
+            className="wb-btn streamLink"
+            onClick={() => visit(id)}
+            draggable={shared && !locked && !!snapshot && arranged.saves === "engine" && !st.archived && id !== defaultStream(st.project)}
+            onDragStart={(e) => {
+              if (!e.currentTarget.draggable || currentRevision === undefined) return e.preventDefault();
+              const token = crypto.randomUUID();
+              sourceRow.current = e.currentTarget;
+              ordering.current = { id, revision: currentRevision, token, completed: complete(id) };
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData(streamType, token);
+            }}
+            onDragEnd={stopDrag}
+          >
             {st.name}
           </button>
           {scope(id).some(needsOwner) && (
             <span className="attentionDot" role="img" aria-label="Task decision needed" title="Task decision needed in this workstream" />
           )}
         </div>
-        {!folded.includes(id) && (
+        {!collapsed(id) && (
           <div className="nested">
             {mainMembers(id).map((p) => memberRow(p.key))}
             {!!all.length &&
@@ -1055,6 +1223,7 @@ export function Workspace({
             )}
           </div>,
           "generalGroup",
+          id ? placeValue({ kind: "general", project: id }) : undefined,
         )}
       </div>
     );
@@ -1140,7 +1309,17 @@ export function Workspace({
             <span className="tally">{activeSessions.length}</span>
           </button>
         </fieldset>
-        <section ref={rail} className="navScroll" aria-label="Workspace navigation" key={navKey} onKeyDown={byArrows} onScroll={remember(navKey)}>
+        <section
+          ref={rail}
+          onDragOverCapture={dragOverRail}
+          onDragLeave={leaveRail}
+          onDragEnd={stopDrag}
+          className="navScroll"
+          aria-label="Workspace navigation"
+          key={navKey}
+          onKeyDown={byArrows}
+          onScroll={remember(navKey)}
+        >
           {query.trim() ? (
             results(query.trim().toLowerCase())
           ) : activeOnly ? (
@@ -1212,11 +1391,15 @@ export function Workspace({
               )}
               {projects.map((p) => (
                 <div key={p.id} className="projectNav">
-                  <div className={"line " + (loc.project === p.id && !s ? "chosen" : "")}>
+                  <div
+                    data-reveal={collapsed(p.id) ? p.id : undefined}
+                    {...(p.id && dropTarget(placeValue({ kind: "general", project: p.id })))}
+                    className={"line " + (loc.project === p.id && !s ? "chosen" : "")}
+                  >
                     <button
                       type="button"
                       className="wb-btn square"
-                      aria-expanded={!folded.includes(p.id)}
+                      aria-expanded={!collapsed(p.id)}
                       aria-label={"Toggle " + p.name}
                       onClick={() => toggle(folded, fold, p.id)}
                     >
@@ -1235,7 +1418,7 @@ export function Workspace({
                       {p.name}
                     </button>
                   </div>
-                  {!folded.includes(p.id) && (
+                  {!collapsed(p.id) && (
                     <>
                       {streams.filter((x) => x.project === p.id && !x.archived && !complete(x.id)).map((x) => navStream(x.id))}
                       {navGeneral(p.id)}
@@ -1250,6 +1433,8 @@ export function Workspace({
                     <I name="sessions" /> Unassigned <span className="count">{unassigned.length}</span>
                   </>,
                   unassigned.length ? unassigned.map((x) => memberRow(x.key)) : <small>No unassigned sessions to show</small>,
+                  "",
+                  placeValue({ kind: "unassigned" }),
                 )}
                 {disclosure(
                   "completed",
@@ -2190,7 +2375,7 @@ export function Workspace({
   }
   /** The dialogs about the shared grouping, or undefined for any other. */
   function groupingDialog() {
-    const { checkout, matched, start = "" } = subject;
+    const { checkout, matched, start = "", drop } = subject;
     const binds = checkout && modal === CHECKOUT[checkout.action];
     if (!binds && ![CREATE, CREATE_JOIN, ARCHIVE, MOVE].includes(modal)) return undefined;
     if (!snapshot) return <p>The shared grouping isn't shown now.</p>;
@@ -2256,6 +2441,22 @@ export function Workspace({
               popup("");
             })
           }
+        />
+      );
+    }
+    if (drop) {
+      if (!dragCurrent(drop)) return <p role="alert">The session or grouping changed. Review the current placement before moving it.</p>;
+      return (
+        <PlaceSessions
+          view={data}
+          shared
+          keys={[drop.key]}
+          droppedSession={drop.key}
+          picked={[drop.key]}
+          start={start}
+          saves={!!arranged.saves}
+          locked={locked}
+          place={(keys, to) => void placeSessions(keys, to, () => popup(""))}
         />
       );
     }
