@@ -63,9 +63,12 @@ export function InitiativeSettingsPanel({
     }
   }
   return (
-    <section className="orgForm">
-      <h3>Initiative organization · {modeName[project.mode]}</h3>
-      <small>{project.pending} pending for this project. Only verified sessions can participate. No task, messaging or execution permissions change.</small>
+    <details className="orgForm">
+      <summary>
+        Initiative organization · {modeName[project.mode]}
+        {project.pending > 0 && " · " + project.pending + " pending"}
+      </summary>
+      <small>Only verified sessions can participate. No task, messaging or execution permissions change.</small>
       <div>
         {project.allowed
           .filter((m) => m !== project.mode)
@@ -171,6 +174,6 @@ export function InitiativeSettingsPanel({
           </button>
         </>
       )}
-    </section>
+    </details>
   );
 }

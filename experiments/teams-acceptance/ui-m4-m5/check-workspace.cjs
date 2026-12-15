@@ -233,7 +233,7 @@ app
       await wait(() => !!document.querySelector(".generalGroup .sessionBranch .sessionBranch"), "restore returns the full native branch to its project");
       await click(".crumb button");
       await byText("docs-site", ".projectNav>.line button[title]");
-      await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Designations"), "project roles and settings");
+      await wait(() => !!document.querySelector(".inspection")?.innerText.includes("Project roles"), "project roles and settings");
       await click(".listing");
       await click("#ds-glossary .selectTask");
       await byText("Offer details", ".inspection summary");
