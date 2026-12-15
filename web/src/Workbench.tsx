@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import "./workspace.css";
+import { useDragMotion } from "./useDragMotion.ts";
 import { ancestorsOf } from "./sessionTree.ts";
 import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
 import { InitiativePanel } from "./InitiativePanel.tsx";
@@ -21,6 +22,7 @@ import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "..
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
   arrange,
+  insertBeside,
   nothingToShow,
   Organization,
   pageStorage,
@@ -84,6 +86,7 @@ interface SessionDrag {
   revision: number;
   placement: string;
 }
+const streamType = "application/x-agent-connector-stream";
 const dragType = "application/x-agent-connector-session";
 interface Subject {
   drop?: SessionDrag;
@@ -811,13 +814,85 @@ export function Workspace({
   }
   // Keep identity inside this Workbench. Only an opaque drag token leaves the window.
   const dragging = useRef<(SessionDrag & { token: string }) | null>(null);
+  const motion = useDragMotion(currentRevision);
+  const ordering = useRef<{ id: string; token: string; revision: number; completed: boolean } | null>(null);
+  const [marker, mark] = useState<{ id: string; after: boolean } | null>(null);
+  const collapsed = (id: string) => folded.includes(id) && !motion.revealed.includes(id);
   const [hovered, hover] = useState<string | null>(null);
   function stopDrag() {
     dragging.current = null;
+    ordering.current = null;
+    motion.finish();
+    mark(null);
     hover(null);
   }
   function dragCurrent(d: SessionDrag) {
     return shared && arranged.saves === "engine" && d.revision === currentRevision && !archiveOwner.has(d.key) && joinPlacement(d.key) === d.placement;
+  }
+  function dragOverRail(e: React.DragEvent<HTMLElement>) {
+    const d = dragging.current;
+    if (!d && !ordering.current) return;
+    if (locked || (d && !dragCurrent(d)) || (ordering.current && ordering.current.revision !== currentRevision)) return stopDrag();
+    const branch = d && e.target instanceof Element ? e.target.closest<HTMLElement>("[data-reveal]")?.dataset.reveal : undefined;
+    motion.over(e.currentTarget, e.clientY, branch);
+  }
+  function leaveRail(e: React.DragEvent) {
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+    motion.leave();
+    mark(null);
+    hover(null);
+  }
+  function orderTarget(id: string, project: string) {
+    const enabled = !locked && arranged.saves === "engine";
+    function insertion(e: React.DragEvent) {
+      const from = ordering.current;
+      if (
+        !from ||
+        !enabled ||
+        !snapshot ||
+        from.revision !== currentRevision ||
+        !e.dataTransfer.types.includes(streamType) ||
+        from.completed !== complete(id) ||
+        from.completed !== complete(from.id)
+      )
+        return;
+      const box = e.currentTarget.getBoundingClientRect();
+      const after = e.clientY >= box.top + box.height / 2;
+      const order = snapshot.workstreams.filter((w) => w.project === project && w.state === "active").map((w) => w.id);
+      const next = insertBeside(order, from.id, id, after);
+      if (next) return { next, after, from };
+    }
+    return {
+      "data-stream-row": id,
+      "data-insert": marker?.id === id ? (marker.after ? "after" : "before") : undefined,
+      onDragOver(e: React.DragEvent) {
+        if (!ordering.current) return;
+        const hit = insertion(e);
+        if (!hit) return mark(null);
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        mark((old) => (old?.id === id && old.after === hit.after ? old : { id, after: hit.after }));
+      },
+      onDragLeave(e: React.DragEvent) {
+        if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) mark((old) => (old?.id === id ? null : old));
+      },
+      onDrop(e: React.DragEvent) {
+        if (!ordering.current) return;
+        e.preventDefault();
+        const hit = insertion(e);
+        stopDrag();
+        if (!hit || e.dataTransfer.getData(streamType) !== hit.from.token) return;
+        if (rail.current) motion.measure(rail.current);
+        void regroup(async () => {
+          try {
+            await org.change({ action: "reorder", project: project || null, order: hit.next }, hit.from.revision);
+          } catch (error) {
+            motion.cancelMove();
+            throw error;
+          }
+        });
+      },
+    };
   }
   function dropTarget(to: string, row = to) {
     const accepts = (e: React.DragEvent) => {
@@ -1040,28 +1115,42 @@ export function Workspace({
       open = expanded.includes(key),
       n = all.filter(active).length;
     return (
-      <div className="streamNav" key={id}>
+      <div className="streamNav" key={id} {...orderTarget(id, st.project)}>
         <div
+          data-reveal={collapsed(id) && !st.archived ? id : undefined}
           {...(!st.archived && id !== defaultStream(st.project) && dropTarget(id))}
           className={"line " + (loc.project === undefined && loc.stream === id && !s ? "chosen" : "")}
         >
           <button
             type="button"
             className="wb-btn square streamToggle"
-            aria-expanded={!folded.includes(id)}
+            aria-expanded={!collapsed(id)}
             aria-label={"Toggle " + st.name}
             onClick={() => toggle(folded, fold, id)}
           >
             <I name="next" size={14} />
           </button>
-          <button type="button" className="wb-btn streamLink" onClick={() => visit(id)}>
+          <button
+            type="button"
+            className="wb-btn streamLink"
+            onClick={() => visit(id)}
+            draggable={!locked && !!snapshot && arranged.saves === "engine" && !st.archived && id !== defaultStream(st.project)}
+            onDragStart={(e) => {
+              if (!e.currentTarget.draggable || currentRevision === undefined) return e.preventDefault();
+              const token = crypto.randomUUID();
+              ordering.current = { id, revision: currentRevision, token, completed: complete(id) };
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData(streamType, token);
+            }}
+            onDragEnd={stopDrag}
+          >
             {st.name}
           </button>
           {scope(id).some(needsOwner) && (
             <span className="attentionDot" role="img" aria-label="Task decision needed" title="Task decision needed in this workstream" />
           )}
         </div>
-        {!folded.includes(id) && (
+        {!collapsed(id) && (
           <div className="nested">
             {mainMembers(id).map((p) => memberRow(p.key))}
             {!!all.length &&
@@ -1198,7 +1287,17 @@ export function Workspace({
             <span className="tally">{activeSessions.length}</span>
           </button>
         </fieldset>
-        <section ref={rail} className="navScroll" aria-label="Workspace navigation" key={navKey} onKeyDown={byArrows} onScroll={remember(navKey)}>
+        <section
+          ref={rail}
+          onDragOverCapture={dragOverRail}
+          onDragLeave={leaveRail}
+          onDragEnd={stopDrag}
+          className="navScroll"
+          aria-label="Workspace navigation"
+          key={navKey}
+          onKeyDown={byArrows}
+          onScroll={remember(navKey)}
+        >
           {query.trim() ? (
             results(query.trim().toLowerCase())
           ) : activeOnly ? (
@@ -1271,13 +1370,14 @@ export function Workspace({
               {projects.map((p) => (
                 <div key={p.id} className="projectNav">
                   <div
+                    data-reveal={collapsed(p.id) ? p.id : undefined}
                     {...(p.id && dropTarget(placeValue({ kind: "general", project: p.id })))}
                     className={"line " + (loc.project === p.id && !s ? "chosen" : "")}
                   >
                     <button
                       type="button"
                       className="wb-btn square"
-                      aria-expanded={!folded.includes(p.id)}
+                      aria-expanded={!collapsed(p.id)}
                       aria-label={"Toggle " + p.name}
                       onClick={() => toggle(folded, fold, p.id)}
                     >
@@ -1296,7 +1396,7 @@ export function Workspace({
                       {p.name}
                     </button>
                   </div>
-                  {!folded.includes(p.id) && (
+                  {!collapsed(p.id) && (
                     <>
                       {streams.filter((x) => x.project === p.id && !x.archived && !complete(x.id)).map((x) => navStream(x.id))}
                       {navGeneral(p.id)}
@@ -2329,6 +2429,7 @@ export function Workspace({
           view={data}
           shared
           keys={[drop.key]}
+          droppedSession={drop.key}
           picked={[drop.key]}
           start={start}
           saves={!!arranged.saves}

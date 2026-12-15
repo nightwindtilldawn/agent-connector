@@ -1580,3 +1580,16 @@ main.workspaceRoot{overflow:auto}
   outline-offset: -2px;
   background: var(--color-bg-hover);
 }
+
+.navScroll .streamLink[draggable="true"] { cursor: grab; }
+.navScroll [data-insert] { position: relative; }
+.navScroll [data-insert]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--color-focus-ring);
+  pointer-events: none;
+}
+.navScroll [data-insert="before"]::before { top: -2px; }
+.navScroll [data-insert="after"]::before { bottom: -2px; }
