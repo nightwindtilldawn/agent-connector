@@ -176,6 +176,14 @@ test("Activity pins same-millisecond edits and entry summaries to saved revision
       ["Created task · open"],
     );
     assert.equal(JSON.stringify([...rows(a), ...rows(b)]).includes("private"), false);
+    assert.deepEqual(
+      rows(a).map((r) => r.text),
+      ["Added as done", "Moved task out", "Blocked task", "Added as open"],
+    );
+    assert.deepEqual(
+      rows(b).map((r) => r.text),
+      ["Moved task out", "Marked done", "Added as blocked"],
+    );
     place(b);
     place(a);
     tasks.update({ ...fields, project: Q }, 3, 2001);
@@ -192,6 +200,10 @@ test("Activity pins same-millisecond edits and entry summaries to saved revision
     s.act("restore", { workstream: a });
     assert.deepEqual(rows(a), before);
     assert.equal(streams.activity(Q, a, "Tasks", null), null);
+    s.db.exec("DELETE FROM work_tasks WHERE id='sample'");
+    tasks.create([fields], 1000);
+    assert.deepEqual(rows(a), []);
+    assert.deepEqual(rows(b), []);
     s.db.exec("DELETE FROM work_tasks WHERE id='sample'");
     tasks.create([fields], 3000);
     assert.deepEqual(rows(a), []);
@@ -245,7 +257,7 @@ test("Activity excludes refused, repeated and ambiguous events, preserving the o
   }
 });
 
-test("Activity pages a tied batch deterministically and invalidates an older page after a change", () => {
+test("Activity pages a tied batch deterministically across appends and invalidates an older page after deletion", () => {
   const s = setup();
   try {
     const tasks = new WorkingState(s.db);
@@ -260,7 +272,42 @@ test("Activity pages a tied batch deterministically and invalidates an older pag
     assert.deepEqual(read(null), first);
     assert.equal(read("malformed"), null);
     s.task("other", P);
+    s.db.exec(`INSERT INTO work_events(at,action,outcome,actor,task,revision) VALUES(1500,'claim','active','{"kind":"owner"}','t0',1)`);
+    assert.deepEqual(read(first.next), rest);
+    assert.deepEqual(s.streams.activity(P, null, "All", first.next), { stale: true, rows: [], next: null });
+    s.db.exec("DELETE FROM work_tasks WHERE id='t0'");
     assert.deepEqual(read(first.next), { stale: true, rows: [], next: null });
+  } finally {
+    s.done();
+  }
+});
+
+test("Activity pages a move and its observed edit in revision order through a tied page boundary", () => {
+  const s = setup();
+  try {
+    const t = new WorkingState(s.db);
+    const a = s.create(P, "A");
+    const fields = { id: "single", title: "Start", objective: "Test", acceptance: ["OK"], project: P };
+    t.create([fields], 1000);
+    const streams = new Workstreams(s.db, { ...s.deps, clock: () => 2000 });
+    const move = () => streams.apply({ action: "place-tasks", expectedRevision: s.revision(), workstream: a, tasks: [s.subject("single")] });
+    move();
+    for (let i = 1; i < 76; i++) t.update({ ...fields, title: "Edit " + i }, i, 2000);
+    s.session("claude:terminal");
+    streams.apply({ action: "place-sessions", expectedRevision: s.revision(), sessions: ["claude:terminal"], target: { kind: "workstream", workstream: a } });
+    const first = streams.activity(P, a, "All", null)!;
+    assert.equal(first.rows[74].revision, 2);
+    assert.equal(first.rows[74].text, "Edited task");
+    assert.ok(first.next);
+    const more = streams.activity(P, a, "All", first.next)!;
+    assert.deepEqual(
+      more.rows.map((e) => [e.text, e.revision]),
+      [
+        ["Added as open", 1],
+        ["Placed session", null],
+      ],
+    );
+    assert.equal(more.next, null);
   } finally {
     s.done();
   }

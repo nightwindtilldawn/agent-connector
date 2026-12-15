@@ -222,7 +222,23 @@ app
       await byText("Activity", ".viewBar button");
       await wait(() => !!document.querySelector(".timeline")?.innerText.includes("Proposed completion"), "activity");
       await wait(()=>!!document.querySelector(".timeline")?.innerText.includes("Recorded activity"), "recorded activity");
+      await capture("activity-light");
+      nativeTheme.themeSource = "dark";
+      await capture("activity-dark");
+      nativeTheme.themeSource = "light";
+      await c(() => {
+        const original = window.fetch;
+        window.fetch = (url, options) => {
+          if (String(url).includes("/workstreams/activity?")) {
+            window.fetch = original;
+            return Promise.resolve(new Response("{}", {status: 500}));
+          }
+          return original(url,options);
+        };
+      });
       await byText("Reviews", ".timeline .filters button");
+      await wait(()=>!!document.querySelector(".timeline")?.innerText.includes("Activity unavailable"), "history error separate from empty");
+      await byText("Retry", ".timeline button");
       await wait(()=>!!document.querySelector(".timeline")?.innerText.includes("Review · approved") && !document.querySelector(".timeline")?.innerText.includes("Proposed completion"), "review events only");
       await byText("Coordination", ".timeline .filters button");
       await wait(()=>!!document.querySelector(".timeline [aria-pressed=true]")?.innerText.includes("Coordination") && !document.querySelector(".timeline")?.innerText.includes("Loading activity"), "placement and offer filter");

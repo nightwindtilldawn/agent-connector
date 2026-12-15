@@ -12,26 +12,36 @@ type Props = {
 };
 
 export function Activity({ changes, project, stream, fallback, line }: Props) {
-  const [kind, filter] = useState("All");
-  const [before, page] = useState<string | null>(null);
-  const [attempt, retry] = useState(0);
+  const [query, setQuery] = useState<{ kind: string; before: string | null }>({ kind: "All", before: null });
+  const { kind, before } = query;
   const [result, show] = useState<WorkstreamActivity | "error" | "legacy">();
-  useEffect(
-    () =>
-      watchQuery(
-        changes,
-        (signal) => api.workstreamActivity(project, stream, kind, before, signal),
-        show,
-        (error) => show(error instanceof ApiReadError && error.status === 404 ? "legacy" : "error"),
-      ),
-    [changes, project, stream, kind, before, attempt],
-  );
+  useEffect(() => {
+    // Refresh at most once per burst of engine updates, only while this view is mounted.
+    const updates = new EventTarget();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function queue() {
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        updates.dispatchEvent(new Event("change"));
+      }, 350);
+    }
+    changes.addEventListener("change", queue);
+    const stop = watchQuery(
+      updates,
+      (signal) => api.workstreamActivity(project, stream, query.kind, query.before, signal),
+      show,
+      (error) => show(error instanceof ApiReadError && error.status === 404 ? "legacy" : "error"),
+    );
+    return () => {
+      changes.removeEventListener("change", queue);
+      clearTimeout(timer);
+      stop();
+    };
+  }, [changes, project, stream, query]);
   if (result === "legacy") return fallback;
   function load(next: string | null, selected = kind) {
     show(undefined);
-    filter(selected);
-    page(next);
-    retry((n) => n + 1);
+    setQuery({ kind: selected, before: next });
   }
   const data = typeof result === "object" ? result : undefined;
   const groups = new Map<string, WorkstreamActivityRow[]>();

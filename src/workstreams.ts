@@ -762,6 +762,7 @@ export class Workstreams {
   private open: Open = new Map();
   /** Every checkout verified since the last look was saved, by root: by that look, a preview or a refused write alike. */
   private glimpsed = new Map<string, Glimpse>();
+  private lastActivity?: { key: string; page: WorkstreamActivity };
 
   constructor(db: Db, deps: WorkstreamDeps) {
     this.db = db;
@@ -814,16 +815,30 @@ export class Workstreams {
    * Placements observe a saved task revision, so its edit precedes the placement even within a millisecond.
    * An independent event tied with a move has no comparable sequence. Leave it unattributed. */
   activity(project: string, stream: string | null, kind: string, cursor: string | null): WorkstreamActivity | null {
-    if (!["All", "Tasks", "Reviews", "Coordination"].includes(kind) || (cursor !== null && !/^\d+-\d+-\d+:\d+:[a-z]\d{20}$/.test(cursor))) return null;
+    // Freeze the two append-only sources at their original upper bounds. New events,
+    // even backdated events, must not shift pages. The task set (at most 500) detects
+    // deletions and replacement. Organization changes invalidate the placement read.
+    const parsed = cursor?.match(/^(\d{1,16})-(\d{1,16})-(\d{1,16})-([a-f0-9]{64}):(\d{1,16}):(\d{1,16}):([a-z]\d{20})$/);
+    if (!["All", "Tasks", "Reviews", "Coordination"].includes(kind) || (cursor !== null && !parsed)) return null;
     this.db.exec("BEGIN");
     try {
       if (stream !== null && !this.one("SELECT 1 FROM workstreams WHERE id=? AND project=?", stream, project)) return null;
       const limits = this.one<{ org: number; tasks: number; events: number }>(`SELECT revision org,
-        (SELECT count(*) FROM work_task_history) tasks,
+        coalesce((SELECT max(rowid) FROM work_task_history),0) tasks,
         coalesce((SELECT max(seq) FROM work_events),0) events FROM workstream_revision`)!;
-      const stamp = [limits.org, limits.tasks, limits.events].join("-");
-      const [version, at, id] = cursor?.split(":") ?? [];
-      if (cursor && version !== stamp) return { stale: true, rows: [], next: null };
+      const tasks = parsed ? Number(parsed[2]) : limits.tasks;
+      const events = parsed ? Number(parsed[3]) : limits.events;
+      const generations = this.db
+        .prepare(`SELECT t.id,t.created_at,h.rowid FROM work_tasks t
+          JOIN work_task_history h ON h.task=t.id AND h.revision=1 WHERE h.rowid<=? ORDER BY t.id`)
+        .all(tasks);
+      const scope = digest(JSON.stringify([project, stream, kind, generations]));
+      const stamp = [limits.org, tasks, events, scope].join("-");
+      if (parsed && (cursor?.split(":")[0] !== stamp || tasks > limits.tasks || events > limits.events)) return { stale: true, rows: [], next: null };
+      // Engine changes include unrelated live session updates. Reuse just the last page
+      // while its inputs are unchanged, never a history assembled from multiple reads.
+      const key = JSON.stringify([stamp, cursor]);
+      if (this.lastActivity?.key === key) return this.lastActivity.page;
       const rows = this.db
         .prepare(`
       WITH history AS (
@@ -832,13 +847,23 @@ export class Workstreams {
           prev.revision priorRevision,json_extract(prev.body,'$.status') old,${projectSql("prev")} priorProject
         FROM work_task_history h JOIN work_tasks t ON t.id=h.task
         LEFT JOIN work_task_history prev ON prev.task=h.task AND prev.revision=h.revision-1
-        WHERE ${projectSql("h")}=$project AND h.at>=t.created_at
-      ), moves AS (
+        WHERE ($stream IS NULL OR h.task IN
+          (SELECT task FROM workstream_task_placements WHERE project=$project AND workstream=$stream))
+          AND h.rowid<=$tasks AND ${projectSql("h")}=$project AND h.at>=t.created_at
+      ), moves AS MATERIALIZED (
         SELECT p.*,h.title,h.status FROM workstream_task_placements p
         JOIN history h ON p.task=h.task AND p.task_created_at=h.createdAt AND p.task_revision=h.revision
-        WHERE p.project=$project
+        WHERE p.project=$project AND h.at<=p.at
+        -- A placement observing a missing or later revision is inconsistent with
+        -- this generation. Even a reused ID and creation time cannot justify it.
+        AND NOT EXISTS(SELECT 1 FROM workstream_task_placements old
+          LEFT JOIN work_task_history original ON original.task=old.task AND original.revision=old.task_revision
+          WHERE old.project=p.project AND old.task=p.task AND old.task_created_at=p.task_created_at
+            AND (original.revision IS NULL OR original.at>old.at))
+        AND (SELECT count(*) FROM work_task_history x WHERE x.task=p.task AND x.rowid<=$tasks)=
+            (SELECT max(revision) FROM work_task_history x WHERE x.task=p.task AND x.rowid<=$tasks)
       ), changes AS (
-        SELECT printf('h%020d',h.n) id,h.at,'Tasks' kind,'owner' actor,
+        SELECT printf('d%020d',h.n) id,h.at,'Tasks' kind,'owner' actor,
           CASE WHEN p.id IS NOT NULL THEN 'Confirmed completion'
             WHEN h.revision=1 THEN 'Created task · '||replace(h.status,'_',' ')
             WHEN h.priorRevision IS NULL OR h.priorProject IS NULL THEN 'Recorded task · '||replace(h.status,'_',' ')
@@ -867,7 +892,7 @@ export class Workstreams {
         FROM work_events e JOIN history h ON h.task=e.task AND h.revision=e.revision
         LEFT JOIN work_offers o ON o.id=e.offer AND o.task=e.task
         LEFT JOIN work_claims claim ON claim.id=e.claim AND claim.task=e.task
-        WHERE e.at>=h.at
+        WHERE e.seq<=$events AND e.at>=h.at
       ), placed AS (
         SELECT c.*, (SELECT m.workstream FROM moves m WHERE m.task=c.task
           AND (m.task_revision<c.revision OR (c.isEvent AND m.task_revision=c.revision AND m.at<c.at))
@@ -875,7 +900,7 @@ export class Workstreams {
             AND x.revision<=c.revision AND ${projectSql("x")} IS NOT $project)
           ORDER BY m.seq DESC LIMIT 1) destination
         FROM changes c WHERE c.text IS NOT NULL AND NOT(c.isEvent AND EXISTS(
-          SELECT 1 FROM moves m WHERE m.task=c.task AND m.task_revision=c.revision AND m.at=c.at))
+          SELECT 1 FROM moves m WHERE m.task=c.task AND ((m.task_revision=c.revision AND m.at=c.at) OR (m.task_revision>c.revision AND m.at<=c.at))))
       ), movements AS (
         SELECT m.*,(SELECT p.workstream FROM moves p WHERE p.task=m.task AND p.seq<m.seq
           AND NOT EXISTS(SELECT 1 FROM work_task_history x WHERE x.task=m.task AND x.revision>p.task_revision
@@ -901,11 +926,23 @@ export class Workstreams {
         SELECT printf('v%020d',row_number() OVER (ORDER BY revision,session)),at,'Coordination','engine','Verified checkout match',NULL,NULL,NULL,NULL,NULL,NULL,session
           FROM workstream_session_matches WHERE workstream=$stream AND project=$project
       )
-      SELECT * FROM feed WHERE ($kind='All' OR kind=$kind) AND ($before IS NULL OR (at,id)<($before,$id))
-      ORDER BY at DESC,id DESC LIMIT 76`)
-        .all({ $project: project, $stream: stream, $kind: kind, $before: at ? Number(at) : null, $id: id ?? null }) as unknown as WorkstreamActivity["rows"];
+      SELECT * FROM feed WHERE ($kind='All' OR kind=$kind) AND ($before IS NULL OR (at,coalesce(revision,0),id)<($before,$revision,$id))
+      -- A saved revision (d) precedes events (e) and moves (m) observing it.
+      ORDER BY at DESC,coalesce(revision,0) DESC,id DESC LIMIT 76`)
+        .all({
+          $project: project,
+          $stream: stream,
+          $kind: kind,
+          $tasks: tasks,
+          $events: events,
+          $before: parsed ? Number(parsed[5]) : null,
+          $revision: parsed ? Number(parsed[6]) : null,
+          $id: parsed?.[7] ?? null,
+        }) as unknown as WorkstreamActivity["rows"];
       const last = rows[74];
-      return { rows: rows.slice(0, 75), next: rows.length > 75 ? [stamp, last.at, last.id].join(":") : null, stale: false };
+      const page = { rows: rows.slice(0, 75), next: rows.length > 75 ? [stamp, last.at, last.revision ?? 0, last.id].join(":") : null, stale: false };
+      this.lastActivity = { key, page };
+      return page;
     } finally {
       this.db.exec("ROLLBACK");
     }
