@@ -78,7 +78,8 @@
   background: var(--hover);
 }
 .wb-btn:focus-visible,
-.wb summary:focus-visible {
+.wb summary:focus-visible,
+.navScroll :is(.line, .branchLine):has(> .wb-btn:not(.square):focus-visible) {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: -2px;
 }
@@ -91,11 +92,13 @@
   flex: none;
 }
 .wb .chosen,
+.navScroll .branchLine:has(> :where(.person.chosen)),
 .wb-dialog .chosen {
   background: var(--color-bg-selected);
   color: var(--ink);
 }
-.wb .chosen:hover {
+.wb .chosen:hover,
+.navScroll .branchLine:has(> :where(.person.chosen)):hover {
   background: var(--color-bg-selected-hover);
 }
 .wb :is(h1, h2, h3, p, ol),
@@ -280,8 +283,26 @@
   letter-spacing: 1px;
   font-weight: 620;
 }
-.line {
+.line,
+.navScroll .branchLine {
   border-radius: 6px;
+}
+/* Paint each navigation row once. The main action focuses the row; disclosure and
+   archive buttons keep their own focus outlines so Tab identifies each action. */
+:where(.navScroll) :is(.line, .branchLine):hover {
+  background: var(--hover);
+}
+.wb .navScroll :is(.line, .branchLine) > .wb-btn,
+.sessionLine.chosen .wb-btn:hover {
+  background: transparent;
+}
+.navScroll :is(.line, .branchLine) > .wb-btn:not(.square):focus-visible {
+  outline: none;
+}
+.navScroll :is(.line, .branchLine) > .square:hover {
+  color: var(--ink);
+}
+.line {
   padding-right: 8px;
   font-weight: 610;
 }
@@ -1039,7 +1060,7 @@
 .optionsMenu label:hover {
   background: var(--hover);
 }
-.wb :is(input, select):focus-visible {
+.wb :is(input, select):not(:where(.search input)):focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 1px;
 }
@@ -1541,7 +1562,7 @@
 .detailScroll .board-role-form label{flex:1 1 100%;min-width:0}
 .detailScroll .board-guidelines-list{margin:10px 0 0}
 .detailScroll .contextNote ul{margin:5px 0;padding-left:18px}
-.wb textarea:focus-visible{outline:2px solid var(--color-focus-ring);outline-offset:1px}
+.board-guidelines textarea:focus-visible{outline:2px solid var(--color-focus-ring);outline-offset:1px}
 .inspectorNotice{flex:none;padding:8px 20px;font-size:13px;border-bottom:1px solid var(--line-wb)}
 }
 main.workspaceRoot{overflow:auto}
