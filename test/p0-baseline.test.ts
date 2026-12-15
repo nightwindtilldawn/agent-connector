@@ -136,10 +136,12 @@ test("P0 R05 baseline — Chinese grant rejection, literal search and distinct t
     s.add(body);
     assert.deepEqual(contextTerms("轮询"), []);
     for (const q of ["轮询", "轮询限流", body]) assert.equal(s.manual(q), 1);
-    for (const selector of selectors) {
-      assert.throws(() => s.packet(selector, "tool", 4096, "轮询"), /unavailable/i);
-      assert.equal(s.packet(selector, "tool", 4096, "轮询限流").entries.length, selector === "substring-v1" ? 1 : 0);
-      assert.equal(s.packet(selector, "tool", 4096, body).entries.length, 1);
-    }
+    for (const selector of selectors)
+      for (const delivery of ["tool", "push"] as const)
+        for (const budget of [2048, 4096]) {
+          assert.throws(() => s.packet(selector, delivery, budget, "轮询"), /unavailable/i);
+          assert.equal(s.packet(selector, delivery, budget, "轮询限流").entries.length, selector === "substring-v1" ? 1 : 0);
+          assert.equal(s.packet(selector, delivery, budget, body).entries.length, 1);
+        }
   });
 });

@@ -16,7 +16,12 @@ import { assemble } from "../experiments/shared-memory-p0/packet.ts";
 import type { EvidenceManifest, EvidenceRevision } from "../experiments/shared-memory-p0/evidence.ts";
 
 const windows = { skip: process.platform !== "win32" };
-function setup(t: TestContext, delivery: "tool" | "push", allowance = 10000, items = DEFAULT_READ_LIMITS.project.items) {
+interface Variant {
+  selector: "substring-v1" | "fts5-bm25-v1";
+  delivery: "tool" | "push";
+  budget: 2048 | 4096;
+}
+function setup(t: TestContext, variant: Variant, allowance = 10000, items = DEFAULT_READ_LIMITS.project.items) {
   const folder = mkdtempSync(join(realpathSync.native(tmpdir()), "p0-release-"));
   const db = openDb(":memory:");
   t.after(() => {
@@ -40,7 +45,7 @@ function setup(t: TestContext, delivery: "tool" | "push", allowance = 10000, ite
   const profile = createHash("sha256").update("p0-synthetic").digest("hex");
   const epoch = store.setTrust(profile, null).epoch!;
   const meter = createReadMeter(db, "knowledge_read_debits", accounting, limits, clock, TASK_LIFETIME_MS);
-  const context = { query: "polling", selector: "fts5-bm25-v1", budget: 2048, delivery };
+  const context = Object.freeze({ query: "polling", ...variant });
   function grant() {
     const unit = randomUUID();
     const input = {
@@ -124,7 +129,7 @@ function setup(t: TestContext, delivery: "tool" | "push", allowance = 10000, ite
         assert.ok(db.isTransaction);
         return live() && select().proof === before.proof;
       },
-      { position: null, initiator: delivery === "tool" ? "agent" : "adapter", text: before.text, grantLive: live, refused: () => {} },
+      { position: null, initiator: context.delivery === "tool" ? "agent" : "adapter", text: before.text, grantLive: live, refused: () => {} },
     );
     return ok ? before : null;
   }
@@ -147,6 +152,12 @@ function setup(t: TestContext, delivery: "tool" | "push", allowance = 10000, ite
       method = "manual fixture";
     },
     addDispute: () => add("Local refresh is disabled.", "off"),
+    revoke: () => store.revoke(scope.unit),
+    erase: () => {
+      const change = curate.change({ action: "delete", id: randomUUID(), item: id, enrollment, predecessor: id });
+      assert.ok(change.sharedSourceChanged);
+      assert.ok(live()); // The refusal must come from the deleted source, not an invalid grant.
+    },
     withdraw: () => store.classify(enrollment, collection, [id], false),
     expire: () => {
       now += TASK_LIFETIME_MS;
@@ -164,10 +175,12 @@ function setup(t: TestContext, delivery: "tool" | "push", allowance = 10000, ite
       }),
   };
 }
-for (const delivery of ["tool", "push"] as const) {
-  for (const change of ["changeBasis", "addDispute", "withdraw", "expire"] as const)
-    test("P0 A03-A04 " + delivery + " rollback after " + change, windows, (t) => {
-      const f = setup(t, delivery);
+function exercise(variant: Variant) {
+  const { selector, delivery, budget } = variant;
+  const label = [selector, delivery, budget].join(" ");
+  for (const change of ["changeBasis", "addDispute", "withdraw", "expire", "erase", "revoke"] as const)
+    test("P0 A03-A04 " + label + " rollback after " + change, windows, (t) => {
+      const f = setup(t, variant);
       const first = f.select();
       assert.equal(f.release(f[change]), null);
       assert.equal(f.debits(), 0);
@@ -178,11 +191,14 @@ for (const delivery of ["tool", "push"] as const) {
         assert.notEqual(first.proof, second.proof);
       }
     });
-  test("P0 A05-A07 " + delivery + " single slot and exact handed revision", windows, (t) => {
-    const f = setup(t, delivery);
+  test("P0 A05-A07 " + label + " single slot and exact handed revision", windows, (t) => {
+    const f = setup(t, variant);
     const first = f.release();
     assert.ok(first);
+    assert.ok(first.bytes <= budget);
+    assert.equal(f.records().attempts[0].initiator, delivery === "tool" ? "agent" : "adapter");
     const ref = first.packet.entries[0].ref;
+    assert.equal(f.records().slot?.transport, "pending");
     assert.equal(f.read(ref), null);
     f.receipt("unknown");
     assert.equal(f.read(ref), null);
@@ -204,18 +220,50 @@ for (const delivery of ["tool", "push"] as const) {
     }
     f.correct();
     assert.equal(f.read(ref), null);
+    assert.equal(f.debits(), 2);
   });
-  test("P0 A05 " + delivery + " insufficient meter or competing request", windows, (t) => {
-    const f = setup(t, delivery, 1);
+  for (const change of ["erase", "revoke", "withdraw", "expire"] as const)
+    test("P0 A04/A06 " + label + " delivered reference denied after " + change, windows, (t) => {
+      const f = setup(t, variant);
+      const first = f.release();
+      assert.ok(first);
+      const { ref, source, revision } = first.packet.entries[0];
+      assert.equal(f.read(ref), null);
+      assert.equal(f.debits(), 1);
+      f.receipt("handed");
+      assert.equal(f.read(ref)?.source.quote, "Local polling is enabled.");
+      f[change]();
+      assert.equal(f.read(ref), null);
+      assert.equal(f.release(), null);
+      assert.equal(f.debits(), 2);
+      // Historical owner-side identity for masking survives loss of access, without the quote.
+      assert.deepEqual(f.store.resolveReference(f.scope.unit, ref), { source, revision });
+    });
+  test("P0 A04/A06 " + label + " late receipt cannot restore revoked access", windows, (t) => {
+    const f = setup(t, variant);
+    const first = f.release();
+    assert.ok(first);
+    const { ref } = first.packet.entries[0];
+    assert.equal(f.records().slot?.transport, "pending");
+    f.revoke();
+    assert.equal(f.read(ref), null);
+    f.receipt("handed"); // Simulated acknowledgment of a previously released packet.
+    assert.equal(f.records().slot?.transport, "handed");
+    assert.equal(f.store.unitLive(f.scope.unit), false);
+    assert.equal(f.read(ref), null);
+    assert.equal(f.debits(), 1);
+  });
+  test("P0 A05 " + label + " insufficient meter or competing request", windows, (t) => {
+    const f = setup(t, variant, 1);
     assert.equal(f.release(), null);
     assert.equal(f.debits(), 0);
-    const shared = setup(t, delivery, 10000, 1);
+    const shared = setup(t, variant, 10000, 1);
     const packet = shared.release();
     assert.ok(packet);
     shared.receipt("handed");
     assert.equal(shared.read(packet.packet.entries[0].ref), null);
     assert.equal(shared.debits(), 1);
-    const race = setup(t, delivery);
+    const race = setup(t, variant);
     assert.equal(
       race.release(() => {
         assert.ok(race.release(undefined, randomUUID()));
@@ -224,8 +272,8 @@ for (const delivery of ["tool", "push"] as const) {
     );
     assert.equal(race.debits(), 1);
   });
-  test("P0 A02/A04 " + delivery + " contextual hints cannot confer or redirect this grant", windows, (t) => {
-    const f = setup(t, delivery);
+  test("P0 A02/A04 " + label + " contextual hints cannot confer or redirect this grant", windows, (t) => {
+    const f = setup(t, variant);
     const current = { ...f.scope, role: "leader", workstream: "other-team", directory: "unrelated", project: "different-root" };
     const attempt = (caller: typeof current) => f.store.context(caller, randomUUID(), () => true, delivery === "push" ? "adapter" : "agent");
     assert.equal(attempt({ ...current, unit: randomUUID() }), null);
@@ -235,12 +283,15 @@ for (const delivery of ["tool", "push"] as const) {
     f.store.revoke(f.scope.unit);
     assert.equal(attempt(current), null);
   });
-  test("P0 A02/A04 " + delivery + " profile change and restart invalidate grants", windows, (t) => {
-    const f = setup(t, delivery);
+  test("P0 A02/A04 " + label + " profile change and restart invalidate grants", windows, (t) => {
+    const f = setup(t, variant);
     f.store.setTrust("b".repeat(64), f.scope.epoch);
     assert.equal(f.release(), null);
-    const restart = setup(t, delivery);
+    const restart = setup(t, variant);
     new ClaudeTaskReads(restart.db);
     assert.equal(restart.release(), null);
   });
 }
+
+for (const delivery of ["tool", "push"] as const)
+  for (const selector of ["substring-v1", "fts5-bm25-v1"] as const) for (const budget of [2048, 4096] as const) exercise({ delivery, selector, budget });

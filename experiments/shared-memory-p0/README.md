@@ -10,9 +10,10 @@ On Windows with the repository's Node 24 toolchain, after installing the locked 
 node --test "test/p0-*.test.ts"
 node experiments/shared-memory-p0/measure.ts
 node experiments/shared-memory-p0/measure.ts --timing
+node experiments/shared-memory-p0/matrix.ts
 ```
 
-The second command prints per-format schedules' digests and diagnostics for 12 public cases × 3 arms × 2 renderers. The last command adds 30 measured samples after one warmup for each size. Store-level tests require Windows and skip elsewhere. The formats simulate transport text only. These counts establish neither delivery to a model nor any savings.
+The second command prints per-format schedules' digests and diagnostics for 12 public cases × 3 arms × 2 renderers. The third command adds 30 measured samples after one warmup for each size. Store-level tests require Windows and skip elsewhere. The formats simulate transport text only. These counts establish neither delivery to a model nor any savings.
 
 ## What the decision means
 
@@ -34,7 +35,9 @@ The second command prints per-format schedules' digests and diagnostics for 12 p
 
 ## Acceptance evidence
 
-These IDs trace the design matrix to executable examples. They do not certify all client combinations. The original behavior in [the baseline tests](../../test/p0-baseline.test.ts) is intentionally unchanged. [Group tests](../../test/p0-evidence.test.ts) exercise the decision layer independently of renderer choice. [Packet tests](../../test/p0-packet.test.ts) cross both selectors, budgets and formats. Release tests exercise both formats with BM25.
+These IDs trace the design matrix to executable examples. They do not certify all client combinations. The original behavior in [the baseline tests](../../test/p0-baseline.test.ts) is intentionally unchanged. [Group tests](../../test/p0-evidence.test.ts) exercise the decision layer independently of renderer choice. [Packet tests](../../test/p0-packet.test.ts) cross both selectors, budgets and formats. [Release tests](../../test/p0-release.test.ts) exercise 15 scenarios across both selectors, both formats and both budgets. R05 covers the same combinations on the baseline store.
+
+The fourth command prints a [synthetic trace](./matrix.ts) for V01–V09, R01–R04, P01–P05 and A01. Each fixed case runs at both 2,048 and 4,096 bytes in each format with each selector. P01–P04 also run at the measured minimum for their indivisible group and at one byte above and below. The input hash identifies the complete synthetic test, including any injected invisible rows. The decision proof is computed separately from the visible projection. Compare only the latter and the visible outputs for hidden-input invariance. No trace goes to the receiver. Rejected inputs without rendered bytes, including a broken digest or failed materialization, are checked with assertions. Windows store and release cases have separate test results and fresh grant IDs. Short symbolic IDs in the validity cases stress graph shape. The packing cases use full UUIDs. Never extrapolate the symbolic fixtures' capacity to a live client.
 
 | IDs     | Control and expected result                                                                                                                                                                                             |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
