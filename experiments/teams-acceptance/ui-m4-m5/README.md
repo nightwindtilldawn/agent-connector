@@ -160,11 +160,10 @@ be reconciled. Another folder typed for a claimed task names both outcomes for t
 The operations are fixtures. Every request a page makes to `/api/v1/operations` is answered inside that page and none
 reaches the engine, so no operation is asked for, approved or run. The fixtures cover a waiting, an approved and an
 earlier operation, a page that may approve and one that may not, a refused decision, a failed refresh, a first read that
-fails, and an engine without the route. Operations are also shown with no task, with a board that can't be read, and on
-the planning board. The engine's own check of who may approve is covered by `experiments/operation-acceptance`.
+fails, and an engine without the route. Workbench also shows operations when there are no tasks or the task list cannot be read. The engine's own check of who may approve is covered by `experiments/operation-acceptance`.
 It writes light, dark and narrow screenshots (`task-*.png`, `operations-*.png`, `no-tasks.png`, `board-failing.png`).
 
-To check the planning board's project controls and decisions in the Workbench, start a fresh preview in a new scratch
+To check Workbench project controls and decisions, start a fresh preview in a new scratch
 directory and run only this in it. It decides and ends the preview's synthetic work and turns a project Off, so no other
 check can come before or after it, and it can't be repeated.
 
@@ -200,7 +199,7 @@ The engine's housekeeping ends a reservation for a session that isn't running, w
 that, then has `offer.mjs --workspace` make two new reservations, one with a claim request, through the engine's own
 modules. So a run can take a minute longer than its steps. `node` has to be on the path.
 
-### Parity before the planning board is retired
+### Workbench parity and Board retirement
 
 Functional and visual checklist for "Parity and retirement" in [the plan](../../../docs/workbench-workstreams-and-board-transition.md#parity-and-retirement).
 The columns name what shows each item. At `22dad82` the first run of `check-parity.cjs` stopped after 26 checks, twice,
@@ -213,8 +212,7 @@ corrected as described above.
 The independent review of `998dff9` then found that the effects of Off counted a claim request under its task's present
 project, while the engine closes it by the project it was made in. The page now says which requests surely close and which
 close only if they were made in that project (`test/project-settings.test.ts`). The results above are from before that
-correction. **This isn't full parity**: what is listed below as not verified is still open, and so is the final visual
-comparison. Retiring the board's navigation stays a separate decision and release.
+correction. At that stage the remaining checks, final visual comparison and release decision were still pending.
 
 Checks: **W** `check-workspace.cjs`, **I** `check-import.cjs`, **S** `check-workstreams.cjs`, **O** `check-owner-controls.cjs`,
 **P** `check-parity.cjs` (new) against the engine, **P\*** the same check with answers made up in the page, **U** unit tests.
@@ -242,7 +240,7 @@ Checks: **W** `check-workspace.cjs`, **I** `check-import.cjs`, **S** `check-work
 | Project settings | Older engine: without offers, reviews, roles, guidelines or task context | P\*, U |
 | Project settings | Projects known only by settings or by guidelines (new for guidelines) | P\*, U |
 | Owner attention | Operations waiting, approved, closed, refused, failing, missing, with no task or no board | O (fixtures only), U |
-| Navigation | Back, reload, the saved link, the board's own link and buttons | P, O |
+| Navigation | Both retired links, saved session, empty workspace, Back, Forward, reload and Settings focus | P, O |
 | Navigation | Nested sessions, several claims, review-only sessions, archived sessions | W, U |
 | Appearance | Light and dark, wide and narrow, for tasks, decisions, workstreams and operations | W, S, O (screenshots to compare by eye) |
 | Appearance | The same for a project's controls | P (screenshots, and that they fit the narrow inspector) |
@@ -251,7 +249,14 @@ Checks: **W** `check-workspace.cjs`, **I** `check-import.cjs`, **S** `check-work
 
 **Later parity evidence, December 14, 2026.** At efbdc5b the five desktop rehearsals passed 531 checks. Ten additional checks covered keyboard focus, provider fallbacks and the limits strip. A visual review verified the same narrow inspector controls and refusal in both themes and the wide owner controls. Disposable live sessions exercised role assignment, offers, claim approval and first contact. The desktop approval ended unused with zero execution steps. See the [release evidence](../../../docs/workstream-suggestions.md#local-results-on-december-14-2026). These results supersede the earlier gaps below for those cases only. They do not qualify a runner or constitute a screen reader audit.
 
-The first compatibility release routes saved board links to the Workbench and keeps one link in Settings. Repeat the parity check above to exercise reload, Back, unsaved changes, error recovery and keyboard navigation. Inspect the four legacy-*.png captures for the link and top bar at 680 and 1420 pixels in light and dark themes.
+**Retirement checks at `521105e`.** All 1,196 Node tests and 567 isolated Electron checks passed. The breakdown was
+**W** 45, **I** 53, **S** 134, **O** 151 and **P** 184. The separate operation approval trial passed 36 checks with
+`--no-waits`, which skips the long expiry waits.
+
+Run **O** for both saved URL redirects, query parameters, fragment, history state, Back, Forward, reload, a selected
+session and an empty workspace. Run **P** for keyboard entry, tab navigation, unsaved settings, focus return and
+guideline drafts. Compare `settings-680-light.png`, `settings-680-dark.png`, `settings-1420-light.png` and
+`settings-1420-dark.png` to check that Settings remains usable without the compatibility link.
 
 The following limits describe only the earlier rehearsal:
 
@@ -266,8 +271,8 @@ The following limits describe only the earlier rehearsal:
   contact let through.
 - A real operation approval: the operations here are fixtures.
 
-Differences that are meant: the Workbench asks for a second step before a mode change, the board makes it at once. A
-guidelines text not saved yet outlasts a visit to another view on both pages, and is lost on a reload on both.
+The Workbench asks for confirmation before changing a project's write mode. Unsaved guidelines survive
+navigation to another view within the page. Reloading the page discards unsaved text.
 
 In `check-workspace.cjs` a new profile has no grouping of its own, so its saved display group goes to the preview's ledger.
 
