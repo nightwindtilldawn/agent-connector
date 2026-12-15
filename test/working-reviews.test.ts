@@ -2200,3 +2200,56 @@ test("scoped revocation ends current offers immediately and restoring access can
     s.db.close();
   }
 });
+
+test("the owner route accepts only explicit scoped actions, with a fresh single-use confirmation", async () => {
+  const s = scoped();
+  const port = await freePort();
+  const server = startServer({
+    db: s.db,
+    engine: new Engine(s.db, []),
+    requests: new Requests(),
+    webDir: join(tmpdir(), "ac-reviews-no-web"),
+    dataDir: mkdtempSync(join(tmpdir(), "ac-reviews-http-")),
+    port,
+    integrations: new Integrations(),
+    workingState: s.ws,
+    workClaims: s.claims,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
+  await new Promise((done) => server.once("listening", done));
+  const base = `http://127.0.0.1:${port}`;
+  const post = async (path: string, body: unknown) => {
+    const init = wb();
+    const res = await fetch(`${base}/api/v1/working-state/${path}`, {
+      ...init,
+      method: "POST",
+      headers: { ...(init.headers as Record<string, string>), "content-type": "application/json", origin: base },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as { ok?: boolean; error?: string; result?: Record<string, unknown> } };
+  };
+
+  try {
+    const request = { project: P, session: "claude:one", scope: "one", role: "leader", kind: "grant" };
+    assert.equal((await post("designations", { action: "designate", ...request })).status, 400);
+    const p = await post("designations", { action: "scope-preview", request });
+    assert.equal(p.status, 200);
+    assert.equal(s.claims.board().roleScopes?.grants.length, 0);
+    const action = { action: "scope-apply", token: p.body.result!.token };
+    const applied = await post("designations", action);
+    assert.equal(applied.status, 200);
+    assert.equal((await post("designations", action)).status, 409);
+    assert.equal((await post("designations", { action: "remove", designation: applied.body.result!.designation })).status, 409);
+    assert.equal(s.claims.board().designations.length, 0);
+    assert.equal(s.claims.board().roleScopes!.grants[0].scope, "one");
+    const p2 = await post("designations", { action: "scope-preview", request: { ...request, session: "claude:two" } });
+    s.tick(121000);
+    assert.equal((await post("designations", { action: "scope-apply", token: p2.body.result!.token })).status, 409);
+    assert.equal(s.claims.board().roleScopes!.grants[0].session, request.session);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    s.db.close();
+  }
+});

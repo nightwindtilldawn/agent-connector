@@ -165,6 +165,16 @@ app
       check(after.roleScopes.grants.length===0&&after.roleScopes.tasks.some(x=>x.task===t.id&&x.suspended),"authority ended and no fallback");
       check(JSON.stringify(after.designations.map(d=>d.id))===JSON.stringify(grants),"existing project designations");
       check((await ledger()).revision===before.revision,"display placement unchanged");
+      await click("#ds-delegation .selectTask");
+      await open(".inspection summary","Suspended");
+      await choose(form+" select","");
+      await click(form+" button","Review delegation");
+      await wait(f=>document.querySelector(f)?.innerText.includes("Confirm"),"explicit return preview",form);
+      await click(form+" button","Confirm");
+      await wait(()=>document.querySelector(".inspection")?.innerText.includes("Delegated to Project"),"explicit recovery");
+      const recovered=await current();
+      check(!recovered.roleScopes.tasks.some(x=>x.task===t.id)&&recovered.tasks.find(x=>x.id===t.id).revision===t.revision+3,"revision chain survives recovery");
+      check(!recovered.roleScopes.grants.length,"no role restored");
       win.destroy();
       return;
     }
