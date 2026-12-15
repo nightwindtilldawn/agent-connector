@@ -861,13 +861,16 @@ export function startServer({
       // --- the user's actions ---
       if (method === "POST") {
         if (path === "/api/v1/workbench/launchers") {
-          const { id, action, workspace } = await readBody(req);
+          const { id, action, workspace, token } = await readBody(req);
           const launcher = launchers.find((l) => l.info.id === id);
           if (!launcher) return json(res, 404, { error: "This engine can't open that kind of session." });
-          if (action !== "open" && action !== "close") return json(res, 400, { error: "Expected open or close." });
+          if (action === "recover" && !desktopOwner) return json(res, 403, { error: "Recover sessions in the desktop app." });
+          if (action === "recover" && typeof token !== "string") return json(res, 400, { error: "Select a saved session." });
+          if (action !== "open" && action !== "close" && action !== "recover") return json(res, 400, { error: "Expected open, recover or close." });
           if (action === "open" && (typeof workspace !== "string" || !isAbsolute(workspace)))
             return json(res, 400, { error: "Enter the full path to a local workspace." });
           try {
+            if (action === "recover") return json(res, 200, { key: await launcher.recover(token as string) });
             if (action === "close") await launcher.close();
             return json(res, 200, action === "open" ? { key: await launcher.open(workspace as string) } : {});
           } catch (error) {

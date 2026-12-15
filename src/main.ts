@@ -8,7 +8,8 @@ import { alive, readServerFile } from "../app/engine.mjs";
 import { config } from "./config.ts";
 import { needsBillingUpgrade, openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
-import { GROK_LAUNCH, grokLaunchExecutable, startManagedGrok } from "./grok-managed.ts";
+import { GrokRecovery, sameGrokConversation } from "./grok-recovery.ts";
+import { GROK_BUILD, GROK_LAUNCH, grokLaunchExecutable, startManagedGrok } from "./grok-managed.ts";
 import { LimitStore } from "./session-limits.ts";
 import { SessionLauncher } from "./session-launcher.ts";
 import { drainEngineTasks, installEngineShutdown } from "./engine-shutdown.ts";
@@ -141,6 +142,7 @@ const workingState = new WorkingState(db);
 // Uncached: a decision reads the project boundary as it is now. The claims and the guidelines place a session with
 // this one function, so both see the same project for it.
 const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
+const hierarchy = hierarchyRelation(ledgerOwners(db, TRANSCRIPT_AGENTS));
 const workClaims = new WorkClaims(db, workingState, {
   access,
   projectOf,
@@ -172,7 +174,7 @@ const workClaims = new WorkClaims(db, workingState, {
   }),
   // For a review: whether the reviewer owns, or works for, a session that held the task, as the ledger's session
   // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
-  related: hierarchyRelation(ledgerOwners(db, TRANSCRIPT_AGENTS)),
+  related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
   onChange: () => engine.emit("change"),
 });
 // Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:
@@ -236,10 +238,13 @@ const quotas = new Quotas(
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
 // Sessions the owner can open from Settings: a launcher per integration that has one, the page asks for the list.
+const grokRecovery = new GrokRecovery(config.dataDir, GROK_BUILD.sha256, access);
 const grokLauncher = new SessionLauncher(
   GROK_LAUNCH,
-  (workspace, limits) =>
+  (workspace, limits, token) =>
     startManagedGrok({
+      recover: token ? grokRecovery.load(workspace, token) : undefined,
+      checkpoint: (value) => grokRecovery.save(value),
       limits,
       workspace,
       executable: grokLaunchExecutable(),
@@ -250,6 +255,7 @@ const grokLauncher = new SessionLauncher(
       changed: () => engine.emit("change"),
     }),
   new LimitStore(join(config.dataDir, "session-limits.json")),
+  grokRecovery,
 );
 const launchers = process.platform === "win32" ? [grokLauncher] : [];
 const server = startServer({
@@ -276,7 +282,7 @@ process.once("exit", () => directoryLock.close());
 
 // Opened at start as well, when the environment names a workspace and an executable (qualification runs).
 const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
-if (launchers.length && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
+if (launchers.length && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE && !grokRecovery.candidate()) {
   void grokLauncher.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
 }
 
@@ -291,7 +297,7 @@ installEngineShutdown(server, () =>
   drainEngineTasks(
     () => reads?.shutdown(),
     async () => {
-      await Promise.all(launchers.map((launcher) => launcher.close()));
+      await Promise.all(launchers.map((launcher) => launcher.shutdown()));
     },
   ),
 );

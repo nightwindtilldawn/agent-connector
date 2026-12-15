@@ -3,6 +3,7 @@ import { mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { checkLimits, DEFAULT_LIMITS, type SessionLimits } from "./session-limits.ts";
+import type { GrokCheckpoint } from "./grok-recovery.ts";
 import type { Db } from "./db.ts";
 import type { Requests } from "./requests.ts";
 import type { AgentIntegration, Integrations } from "./messaging/integration.ts";
@@ -18,7 +19,7 @@ export const GROK_BUILD = {
 };
 // The pinned client cannot prove the effective wallet, grants, automatic funding
 // or fallback route. A cap field or an owner file cannot qualify this connection.
-export const HOSTED_BLOCK = "Hosted Grok turns are disabled pending billing and runtime qualification. Session discovery and close remain available.";
+export const HOSTED_BLOCK = "Hosted Grok turns are disabled pending billing and runtime qualification. Session discovery, recovery and close remain available.";
 
 /** What Settings shows for the launcher (src/session-launcher.ts). */
 export const GROK_LAUNCH = {
@@ -35,6 +36,8 @@ export function startManagedGrok(options: {
   workspace: string;
   executable: string;
   limits?: SessionLimits;
+  recover?: GrokCheckpoint;
+  checkpoint?: (value: GrokCheckpoint) => void;
   dataDir: string;
   requests: Requests;
   db: Db;
@@ -152,6 +155,8 @@ export function startManagedGrok(options: {
       windowMs: limits.windowMs,
       modelTurns,
       expectedModel: GROK_BUILD.model,
+      recover: options.recover,
+      checkpoint: options.checkpoint,
       beforeTurn: async () => HOSTED_BLOCK,
       changed: options.changed,
       disconnected: () => {

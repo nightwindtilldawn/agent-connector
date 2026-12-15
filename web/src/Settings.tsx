@@ -1023,9 +1023,9 @@ function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChang
 }
 
 function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: LauncherView; onOpenSession: (key: string) => void; onChanged: () => void }) {
-  const session = launcher.session;
+  const { session, recovery } = launcher;
   const [workspace, setWorkspace] = useState(session?.workspace ?? "");
-  const [busy, setBusy] = useState<"open" | "close" | null>(null);
+  const [busy, setBusy] = useState<"open" | "close" | "recover" | null>(null);
   const [error, setError] = useState("");
   const mounted = useRef(false);
   useEffect(() => {
@@ -1034,7 +1034,7 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
       mounted.current = false;
     };
   }, []);
-  const run = async (kind: "open" | "close", action: () => Promise<void>) => {
+  const run = async (kind: "open" | "close" | "recover", action: () => Promise<void>) => {
     if (busy) return;
     setBusy(kind);
     setError("");
@@ -1063,6 +1063,27 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
       </div>
       <p className="set-help">{launcher.help}</p>
       {launcher.limits && <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={onChanged} />}
+      {recovery && (
+        <div>
+          <p className="set-help">
+            A conversation is available in <bdi>{recovery.workspace}</bdi>. Recovery loads native history with a new Connector identity. Permissions and task
+            roles must be granted again. Opening a new session replaces this recovery option.
+          </p>
+          <button
+            type="button"
+            className="set-button"
+            disabled={busy !== null}
+            onClick={() =>
+              void run("recover", async () => {
+                const { key } = await api.recoverLaunched(launcher.id, recovery.token);
+                if (mounted.current) onOpenSession(key);
+              })
+            }
+          >
+            {busy === "recover" ? "Recovering…" : "Recover session"}
+          </button>
+        </div>
+      )}
       {session?.state === "closed" && (
         <p className="set-help">The last session ended. Close or open to retry cleanup. A new session can start only after shutdown is confirmed.</p>
       )}

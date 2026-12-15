@@ -167,6 +167,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       };
     },
     new LimitStore(join(root, "launcher.json")),
+    { candidate: () => ({ workspace: root, token: "selection" }), forget() {} },
   );
   const server = startServer({
     db,
@@ -207,6 +208,11 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const launch = async (body: unknown) =>
       raw(port, "POST", "/api/v1/workbench/launchers", { ...key, origin: `http://127.0.0.1:${port}` }, JSON.stringify(body));
     const launchable = async () => JSON.parse((await raw(port, "GET", "/api/v1/workbench/launchers", key)).body).launchers;
+    assert.equal((await launchable())[0].recovery.token, "selection");
+    assert.equal((await launch({ id: "fake", action: "recover" })).status, 400);
+    assert.equal((await launch({ id: "fake", action: "recover", token: "stale" })).status, 409);
+    assert.equal((await launch({ id: "fake", action: "recover", token: "selection" })).status, 200);
+    assert.equal((await launch({ id: "fake", action: "close" })).status, 200);
     const config = (await launchable())[0].limits;
     assert.equal(config.editable, true);
     assert.deepEqual(config.values, DEFAULT_LIMITS);
@@ -456,6 +462,12 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const cookie = { cookie: setCookie.split(";")[0] };
     const page = { ...cookie, "x-workbench-bind": bind };
     assert.equal((await raw(port, "POST", limitPath, { ...page, ...origin }, saveBody)).status, 403);
+    const launcherPath = "/api/v1/workbench/launchers";
+    assert.equal(JSON.parse((await raw(port, "GET", launcherPath, page)).body).launchers[0].recovery, undefined);
+    assert.equal(
+      (await raw(port, "POST", launcherPath, { ...page, ...origin }, JSON.stringify({ id: "fake", action: "recover", token: "selection" }))).status,
+      403,
+    );
     assert.equal((await raw(port, "GET", nativeLookup, page)).status, 403);
     for (const action of ["preview", "create"])
       assert.equal((await raw(port, "POST", nativePath, { ...page, ...origin }, JSON.stringify({ action }))).status, 403);

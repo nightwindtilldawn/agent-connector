@@ -7,6 +7,7 @@ import type { Requests } from "../../requests.ts";
 import { GROK_MANAGED_TOOLS, managedRelay } from "./grok-acp-relay.ts";
 import type { ConversationItem } from "../../agents/types.ts";
 import type { StopStatus } from "../integration.ts";
+import type { GrokCheckpoint } from "../../grok-recovery.ts";
 import type { Db } from "../../db.ts";
 import type { AgentIntegration, Delivery, Eligibility, SessionInfo } from "../integration.ts";
 import { canonicalPath } from "../projects.ts";
@@ -191,15 +192,21 @@ export async function managedGrokSession(options: {
   relay?: { child: ChildProcessWithoutNullStreams; dataDir: string };
   register?: (integration: AgentIntegration) => void;
   expectedModel?: string;
+  recover?: GrokCheckpoint;
+  checkpoint?: (value: GrokCheckpoint) => void;
   beforeTurn?: () => Promise<PremiumCheck>;
   changed?: () => void;
   disconnected?: () => void;
 }): Promise<{ integration: AgentIntegration; close: () => void }> {
   const workspace = isAbsolute(options.workspace) && canonicalPath(options.workspace);
   if (!workspace) throw new Error("A managed Grok session needs an existing absolute workspace.");
+  const saved = options.recover;
+  if (saved && saved.workspace !== workspace) throw Error("The saved Grok workspace changed.");
+  const family = saved?.family ?? randomUUID();
   const pipe = new AcpPipe(options.input, options.output);
   let remoteId: string | undefined;
-  const info: SessionInfo = { agent: AGENT, sessionId: randomUUID(), title: "Managed Grok", workspace };
+  let loading = false;
+  const info: SessionInfo = { agent: AGENT, sessionId: saved ? randomUUID() + "_" + family : family, title: "Managed Grok", workspace };
   if (options.relay && (options.input !== options.relay.child.stdin || options.output !== options.relay.child.stdout || !isAbsolute(options.relay.dataDir))) {
     pipe.close();
     throw new Error("Managed messaging needs the launched child's private pipes and an absolute engine directory.");
@@ -252,6 +259,21 @@ export async function managedGrokSession(options: {
 
   pipe.onNotice = (method, raw) => {
     const params = object(raw);
+    // Replay is display-only. It cannot acknowledge a message, create a plan, grant a read or count usage.
+    if (saved && loading && pipe.waiting && method === "session/update" && params?.sessionId === saved.nativeId) {
+      const update = object(params.update);
+      const role = update?.sessionUpdate === "user_message_chunk" ? "user" : update?.sessionUpdate === "agent_message_chunk" ? "assistant" : undefined;
+      const content = object(update?.content);
+      if (role && content?.type === "text" && typeof content.text === "string" && content.text) {
+        const last = transcript.at(-1);
+        if (last?.role === role) last.text = (last.text + content.text).slice(0, 32000);
+        else {
+          transcript.push({ id: "history:" + randomUUID(), role, text: content.text.slice(0, 32000) });
+          if (transcript.length > 100) transcript.shift();
+        }
+      }
+      return;
+    }
     if (!active || !pipe.waiting || !params || params.sessionId !== remoteId) return;
     if (expired()) return expire();
     // Build 2.0.15 emits these for intermediate responses without a prompt id.
@@ -581,7 +603,9 @@ export async function managedGrokSession(options: {
       if (receipts.has(messageId)) return "observed";
       return pipe.open && active?.messageId === messageId ? "pending" : "unknown";
     },
-    turnActive: (id) => (matches(id) ? active !== undefined : "unknown"),
+    // A different routing identity will never become active on this pipe. Settle its pending replies
+    // through Messenger's eligibility check instead of waiting for the unknown-turn timeout.
+    turnActive: (id) => (id !== info.sessionId ? false : live() ? active !== undefined : "unknown"),
   };
 
   const integration: AgentIntegration = {
@@ -611,7 +635,7 @@ export async function managedGrokSession(options: {
                 tokens: { ...totals },
               },
             ],
-      conversation: (id, limit) => (id === info.sessionId ? transcript.slice(-Math.max(1, Math.min(100, limit))).map((i) => ({ ...i })) : null),
+      conversation: (id, limit) => (remoteId && id === info.sessionId ? transcript.slice(-Math.max(1, Math.min(100, limit))).map((i) => ({ ...i })) : null),
       footer: (s) => {
         if (!s.reachable || !live()) return { kind: "offline", title: closedReason };
         const reason = active ? undefined : readiness();
@@ -658,12 +682,30 @@ export async function managedGrokSession(options: {
       ),
     );
     if (initialized?.protocolVersion !== 1) throw new Error("The ACP agent did not negotiate protocol version 1.");
-    // Grok can start its MCP relay during session/new. Discovery needs the declaration now.
-    // Identity and eligibility remain closed until session/new succeeds. A closed session retains its workbench transcript.
+    if (saved && object(initialized.agentCapabilities)?.loadSession !== true) throw Error("This Grok client cannot load saved sessions.");
+    // Allow MCP discovery during startup. Eligibility stays closed until the handshake is verified.
     options.register?.(integration);
-    const opened = object(await pipe.call("session/new", { cwd: workspace, mcpServers: relay ? [relay.server] : [] }, 15_000));
-    if (typeof opened?.sessionId !== "string" || !opened.sessionId || opened.sessionId.length > 512) {
+    const params = { cwd: workspace, mcpServers: relay ? [relay.server] : [] };
+    loading = !!saved;
+    const opened = object(
+      await (saved ? pipe.call("session/load", { ...params, sessionId: saved.nativeId }, 30_000) : pipe.call("session/new", params, 15_000)),
+    );
+    loading = false;
+    const meta = object(opened?._meta);
+    const detail = object(meta?.["x.ai/sessionDetail"]);
+    const nativeId = saved ? meta?.sessionId : opened?.sessionId;
+    if (!opened || typeof nativeId !== "string" || !nativeId || nativeId.length > 512) {
       throw new Error("The ACP agent did not return a valid session ID.");
+    }
+    if (
+      saved &&
+      (nativeId !== saved.nativeId ||
+        (opened.sessionId !== undefined && opened.sessionId !== nativeId) ||
+        detail?.sessionId !== nativeId ||
+        canonicalPath(detail.cwd) !== workspace ||
+        object(meta?.["x.ai/resumeQuality"])?.replay_disposition !== "full")
+    ) {
+      throw Error("Grok did not confirm the saved conversation and workspace with a full replay.");
     }
     if (options.expectedModel) {
       const model =
@@ -671,10 +713,13 @@ export async function managedGrokSession(options: {
         (Array.isArray(opened.configOptions)
           ? opened.configOptions.map(object).find((v) => v?.id === "model" || v?.category === "model")?.currentValue
           : undefined);
-      if (model !== options.expectedModel) throw new Error("The managed session did not confirm the requested model.");
+      if (model !== options.expectedModel || (saved && detail?.currentModelId !== model))
+        throw new Error("The managed session did not confirm the requested model.");
     }
     if (options.beforeTurn) await checkPremium();
-    remoteId = opened.sessionId;
+    if (!pipe.open) throw Error(CLOSED);
+    options.checkpoint?.({ workspace, nativeId, family });
+    remoteId = nativeId;
   } catch (error) {
     pipe.close();
     throw error;

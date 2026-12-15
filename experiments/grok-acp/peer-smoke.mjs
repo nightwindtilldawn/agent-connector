@@ -1,5 +1,6 @@
 // Private qualification engine. The optional Codex route check reads live session metadata and stops before inference.
 import assert from "node:assert/strict";
+import { fork } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { dataDirOf } from "../../app/engine.mjs";
 import { workbenchIntegrations } from "../../src/messaging/integrations/index.ts";
@@ -24,6 +25,12 @@ import { AgentTools, whoamiTool } from "../../src/messaging/agent-tools.ts";
 import { listSessionsTool, sendMessageTool, getRepliesTool } from "../../src/messaging/messaging-tools.ts";
 import { publishPlanTool } from "../../src/plan-reports.ts";
 import { startManagedGrok } from "../../src/grok-managed.ts";
+import { GrokRecovery, sameGrokConversation } from "../../src/grok-recovery.ts";
+import { isDeepStrictEqual } from "node:util";
+import { WorkClaims } from "../../src/working-claims.ts";
+import { WorkingState } from "../../src/working-state.ts";
+import { workingStateTools } from "../../src/working-claims-tools.ts";
+import { Contact } from "../../src/messaging/contact.ts";
 import { localHost } from "./local-host.mjs";
 import { SessionLauncher } from "../../src/session-launcher.ts";
 import { GROK_LAUNCH } from "../../src/grok-managed.ts";
@@ -40,7 +47,19 @@ const thread = process.env.CODEX_THREAD_ID;
 if (realCodex) assert.ok(thread, "Run from the Codex chat checking its own route.");
 const liveDir = dataDirOf();
 const liveDb = realCodex ? new DatabaseSync(join(liveDir, "ledger.db"), { readOnly: true }) : undefined;
-const db = openDb(":memory:");
+// The first private engine exits completely. The second sees only disk state and creates a fresh relay and grants.
+const initial = loopback && !!process.send;
+const scratch = initial ? (await once(process, "message"))[0] : mkdtempSync(join(realpathSync(tmpdir()), "ac-peer-"));
+assert.equal(dirname(scratch), realpathSync(tmpdir()));
+assert.equal(realpathSync(scratch), scratch);
+if (loopback && !initial) {
+  const child = fork(import.meta.filename, [mode, executable], { windowsHide: true });
+  child.send(scratch);
+  const [code] = await once(child, "exit");
+  if (code !== 0 && realpathSync(scratch) === scratch && dirname(scratch) === realpathSync(tmpdir())) rmSync(scratch, { recursive: true, force: true });
+  assert.equal(code, 0, "First qualification engine failed");
+}
+const db = openDb(loopback ? join(scratch, "ledger.db") : ":memory:");
 const integrations = liveDb ? workbenchIntegrations(liveDb) : new Integrations({ ownerOf: () => undefined });
 let codexWorkspace;
 if (liveDb) {
@@ -48,11 +67,10 @@ if (liveDb) {
   assert.ok(eligible.ok, eligible.reason);
   codexWorkspace = realpathSync(eligible.session.workspace);
 }
-const scratch = mkdtempSync(join(realpathSync(tmpdir()), "ac-peer-"));
 const workspace = codexWorkspace ? mkdtempSync(join(codexWorkspace, ".grok-route-")) : join(scratch, "workspace");
-if (!codexWorkspace) mkdirSync(workspace);
+if (!codexWorkspace) mkdirSync(workspace, { recursive: true });
 const dataDir = join(scratch, "engine");
-mkdirSync(dataDir);
+mkdirSync(dataDir, { recursive: true });
 const livePolicy = liveDb && new PolicyStore(liveDir);
 const access = new AgentAccess(liveDb ?? db),
   projects = new Projects(liveDb ?? db);
@@ -66,6 +84,32 @@ const tools = new AgentTools()
   .register(sendMessageTool(toolDeps))
   .register(getRepliesTool(toolDeps))
   .register(publishPlanTool(db, () => {}));
+let board, claims, requested, taskResult;
+if (loopback) {
+  board = new WorkingState(db);
+  claims = new WorkClaims(db, board, {
+    access,
+    projectOf: (folder) => projects.placeUncached(folder)?.project?.id ?? null,
+    sessionNow: async (p, id) => {
+      const listed = await integrations.get(id)?.sessions?.eligibility(p.sessionId);
+      return listed?.ok ? { workspace: listed.session.workspace } : null;
+    },
+    related: (a, b) => (sameGrokConversation(a, b) ? "related" : "none"),
+    contact: new Contact({ integrations, records: { projects, access, exchanges: messenger.exchanges, journal: messenger.journal }, policy }),
+  });
+  for (const tool of workingStateTools(claims))
+    tools.register({
+      ...tool,
+      async run(call) {
+        assert.equal(call.principal.trust, "corroborated");
+        assert.equal(call.principal.agent, "grok-acp");
+        assert.equal(tool.name, requested?.toolName);
+        assert.deepEqual(call.args, requested.arguments);
+        taskResult = await tool.run(call);
+        return taskResult;
+      },
+    });
+}
 const key = ensureAgentKey(dataDir);
 const deps = {
   integrations,
@@ -133,16 +177,22 @@ requests.on("change", () =>
       } catch {}
       const input = args?.tool_input;
       const allowed =
-        (loopback || mode === "--premium") &&
-        typeof parentId === "string" &&
-        card.toolName === "agent_connector__send_message" &&
-        args?.variant === "MCPTool" &&
-        args?.tool_name === card.toolName &&
-        Object.keys(args).length === 3 &&
-        input?.reply_to === parentId &&
-        input?.text === "PEER_OK" &&
-        Object.keys(input).length === 2;
-      console.log("Native permission", allowed ? "allowed scoped reply" : "declined");
+        loopback && requested
+          ? args?.variant === "MCPTool" &&
+            args.tool_name === card.toolName &&
+            card.toolName === "agent_connector__" + requested.toolName &&
+            Object.keys(args).length === 3 &&
+            isDeepStrictEqual(input, requested.arguments)
+          : (loopback || mode === "--premium") &&
+            typeof parentId === "string" &&
+            card.toolName === "agent_connector__send_message" &&
+            args?.variant === "MCPTool" &&
+            args?.tool_name === card.toolName &&
+            Object.keys(args).length === 3 &&
+            input?.reply_to === parentId &&
+            input?.text === "PEER_OK" &&
+            Object.keys(input).length === 2;
+      console.log("Native permission", allowed ? "allowed exact fixture call" : "declined");
       requests.decide(card.id, { kind: allowed ? "allow" : "deny" });
     }
   }),
@@ -152,6 +202,11 @@ try {
   await once(server, "listening");
   writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port: server.address().port, pid: process.pid }));
   const launch = { workspace, executable, dataDir, db, requests, integrations, changed: () => {} };
+  if (loopback) {
+    const bookmarks = new GrokRecovery(dataDir, "loopback", access);
+    if (!initial) launch.recover = bookmarks.load(workspace, bookmarks.candidate().token);
+    launch.checkpoint = (v) => bookmarks.save(v);
+  }
   host = loopback ? await localHost(launch, scratch, () => parentId) : startManagedGrok(launch);
   await host.ready;
   const agent = integrations.get("grok-acp"),
@@ -208,12 +263,13 @@ try {
   }
   if (loopback || mode === "--premium") {
     assert.equal(gate, undefined);
+    if (loopback && !initial) verifyHistory();
     const result = await messenger.send({
       from: { kind: "agent-session", agent: peer.agent, sessionId: peer.sessionId, workspace, trust: "corroborated", evidence: [] },
       to: { agent: agent.id, sessionId: session.sessionId },
       requireReply: true,
       presenter: "fixture:peer",
-      idempotencyKey: "once",
+      idempotencyKey: "once-" + session.sessionId,
       text: "Reply using the Agent Connector send_message tool. Pass only reply_to with this message ID and text PEER_OK. Use no other tools.",
     });
     assert.equal(result.state, "held", result.reason);
@@ -240,12 +296,27 @@ try {
     assert.equal(reply.from.sessionId, session.sessionId);
     assert.equal(reply.text, "PEER_OK");
     assert.equal(reply.state, "observed");
+    assert.equal(messenger.journal.get(parentId).state, "observed");
+    function verifyHistory() {
+      const previous = launch.recover.family;
+      assert.notEqual(session.sessionId, previous);
+      assert.ok(sameGrokConversation("grok-acp:" + session.sessionId, "grok-acp:" + previous));
+      assert.equal(agent.delivery.availability(previous).ok, false);
+      const history = agent.workbench.conversation(session.sessionId, 100);
+      assert.ok(history.some((i) => i.role === "user" && i.text.includes("PEER_OK")));
+      assert.ok(history.some((i) => i.role === "assistant" && i.text.includes("OK")));
+      assert.equal(agent.workbench.list(1)[0].tokens.calls, 0);
+      console.log("Restored native history across engine restart with a fresh identity");
+    }
     if (loopback) {
       const summary = agent.workbench.list(1)[0];
       assert.equal(summary.state, "idle");
       assert.equal(summary.tokens.calls, 2);
       assert.equal(summary.tokens.total, 18);
       console.log("Verified two reported model calls and 18 fixture tokens");
+      await exerciseSession(agent, session);
+    }
+    async function exerciseSession(agent, session) {
       const prompt = async (name) => {
         host.scenario(name);
         assert.ok("id" in (await agent.replies.send(session.sessionId, "Generated " + name + " test.")));
@@ -255,6 +326,55 @@ try {
         while (agent.workbench.list(1)[0].state !== "idle" && Date.now() < until) await wait(25);
         assert.equal(agent.workbench.list(1)[0].state, "idle");
       };
+      const project = projects.placeUncached(workspace).project.id;
+      const actor = agent.id + ":" + session.sessionId;
+      if (initial) board.create(["demo", "own"].map((id) => ({ id, title: "Fixture", objective: "Review generated work.", acceptance: ["Pass"], project })));
+      claims.setSettings(project, { mode: "allow", offers: "designated" });
+      async function invoke(toolName, args, refusal) {
+        requested = { server: "agent_connector", toolName, arguments: args };
+        taskResult = undefined;
+        host.scenario("task", requested);
+        try {
+          assert.ok("id" in (await agent.replies.send(session.sessionId, "Generated " + toolName)));
+          await idle();
+          if (refusal) assert.equal(taskResult?.code, refusal);
+          else assert.ok(taskResult?.ok, toolName + ": " + JSON.stringify(taskResult));
+          return taskResult;
+        } finally {
+          requested = undefined;
+        }
+      }
+      if (initial) {
+        const work = await invoke("claim_task", { task: "own" });
+        await invoke("report_progress", { claim: work.claim, proposal: { revision: board.task("own").revision, evidence: [{ label: "Fixture", ref: "#2" }] } });
+        console.log("Initial Grok claimed work and proposed completion");
+        return;
+      }
+      const leader = await claims.designate(project, actor, "leader");
+      const offered = await invoke("assign_task", { designation: leader.designation, task: "demo", revision: 1, to: "fixture:peer" });
+      assert.equal(offered.state, "pending");
+      const caller = {
+        principal: { kind: "agent-session", agent: "fixture", sessionId: "peer", trust: "corroborated", workspace, evidence: [] },
+        integration: "fixture",
+        request: "accept",
+      };
+      const held = await claims.claimTask(caller, { task: "demo", offer: offered.offer });
+      assert.ok(held.claim);
+      const proposed = claims.report(
+        { ...caller, request: "submit" },
+        { claim: held.claim, proposal: { revision: board.task("demo").revision, evidence: [{ label: "Fixture", ref: "#1" }] } },
+      );
+      assert.ok(proposed.proposal);
+      const reviewer = await claims.designate(project, actor, "reviewer");
+      const own = claims.board().tasks.find((t) => t.id === "own").proposal;
+      await invoke("review_task", { designation: reviewer.designation, proposal: own.id }, "separation");
+      console.log("Recovered Grok refused review of its prior claim");
+      const taken = await invoke("review_task", { designation: reviewer.designation, proposal: proposed.proposal });
+      await invoke("review_task", { review: taken.review, verdict: "approved", findings: [] });
+      const verdict = claims.board().tasks.find((t) => t.id === "demo").proposal.reviews[0];
+      assert.deepEqual([verdict.reviewer, verdict.state, verdict.independence, verdict.trust], [actor, "approved", "cross-integration", "corroborated"]);
+      assert.notEqual(board.task("demo").status, "done");
+      console.log("Authenticated assignment, peer acceptance and independent advisory verdict verified");
       await prompt("interrupt");
       await Promise.race([
         host.stalled,
@@ -287,7 +407,7 @@ try {
       const timed = join(scratch, "deadline");
       mkdirSync(timed);
       // A fresh client with a short fixture-only deadline and a stalled local response.
-      host = await localHost(launch, timed, () => parentId, 3000);
+      host = await localHost({ ...launch, recover: undefined, checkpoint: undefined }, timed, () => parentId, 3000);
       await host.ready;
       const reopened = integrations.get(agent.id);
       const [again] = await reopened.sessions.list();
@@ -318,7 +438,7 @@ try {
     db.close();
     liveDb?.close();
     if (codexWorkspace && realpathSync(workspace) === workspace && dirname(workspace) === codexWorkspace) rmSync(workspace, { recursive: true, force: true });
-    if (realpathSync(scratch) === scratch && dirname(scratch) === realpathSync(tmpdir())) rmSync(scratch, { recursive: true, force: true });
+    if (!initial && realpathSync(scratch) === scratch && dirname(scratch) === realpathSync(tmpdir())) rmSync(scratch, { recursive: true, force: true });
   }
   console.log("Managed host stopped");
 }

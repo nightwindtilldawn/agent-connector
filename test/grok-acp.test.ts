@@ -261,7 +261,7 @@ for (const mode of ["native", "pull", "revoked", "fallback race", "recovered", "
   });
 }
 
-for (const ending of ["closed", "closed and removed"] as const) {
+for (const ending of ["closed", "closed and removed", "replaced"] as const) {
   test("a reply waiting for a managed turn is refused, and its text cleared, once the session is " + ending, async (t) => {
     const f = await setup(t);
     const grok = { ...f.session, kind: "agent-session" as const, trust: "corroborated" as const, evidence: [] };
@@ -298,7 +298,12 @@ for (const ending of ["closed", "closed and removed"] as const) {
 
     // The session ends with the answer still waiting: the launcher's close, then (for a confirmed stop) its release.
     await f.close();
-    if (ending === "closed and removed") remove();
+    if (ending !== "closed") remove();
+    if (ending === "replaced") {
+      const fresh = await setup(t);
+      registry.enroll({ ...fresh.integration, tools: ["send_message", "get_replies"] });
+      t.after(() => assert.equal(fresh.prompts.length, 0));
+    }
     await messenger.followPulls();
     if (ending === "closed") {
       // Still registered (its stop isn't confirmed yet): its turn can't be told, so the answer waits out the

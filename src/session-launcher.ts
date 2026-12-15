@@ -22,14 +22,20 @@ export interface OwnedSession {
 }
 
 type Held = { workspace: string; session: OwnedSession; clearing?: Promise<void> };
-type Start = (workspace: string, limits: SessionLimits) => OwnedSession;
+type Start = (workspace: string, limits: SessionLimits, recoveryToken?: string) => OwnedSession;
+interface Recovery {
+  candidate(): LauncherView["recovery"];
+  forget(): void;
+}
 export class SessionLauncher {
   private readonly store?: LimitStore;
   readonly info: LauncherInfo;
   private readonly start: Start;
   private current?: Held;
+  private readonly recovery?: Recovery;
 
-  constructor(info: LauncherInfo, start: Start, store?: LimitStore) {
+  constructor(info: LauncherInfo, start: Start, store?: LimitStore, recovery?: Recovery) {
+    this.recovery = recovery;
     this.store = store;
     this.info = info;
     this.start = start;
@@ -49,13 +55,23 @@ export class SessionLauncher {
     return held.clearing;
   }
 
-  /** Opens the session for a workspace, or returns the one open there. Resolves to its workbench key. */
+  /** Only a current selection can resume. Never accept a native session ID from a caller. */
+  async recover(token: string): Promise<string> {
+    const saved = this.recovery?.candidate();
+    if (this.current || !saved || token !== saved.token) throw Error("The saved session is no longer available. Refresh Settings.");
+    return this.launch(saved.workspace, token);
+  }
+
   async open(folder: string): Promise<string> {
+    return this.launch(folder);
+  }
+
+  private async launch(folder: string, token?: string): Promise<string> {
     const workspace = canonicalPath(folder);
     if (!workspace) throw new Error("Choose an existing workspace by its full path.");
     if (this.current?.clearing || this.current?.session.ended()) await this.clear(this.current);
     if (this.current && this.current.workspace !== workspace) throw new Error(`${this.info.name} is open in another workspace. Close that session first.`);
-    this.current ??= { workspace, session: this.start(workspace, this.store?.get(this.info.id) ?? { ...DEFAULT_LIMITS }) };
+    this.current ??= { workspace, session: this.start(workspace, this.store?.get(this.info.id) ?? { ...DEFAULT_LIMITS }, token) };
     const held = this.current;
     try {
       await held.session.ready;
@@ -72,9 +88,17 @@ export class SessionLauncher {
     return key;
   }
 
-  /** Ends the session, if there is one. */
-  async close(): Promise<void> {
+  /** Engine shutdown leaves the bookmark for an explicit recovery. */
+  async shutdown(): Promise<void> {
     if (this.current) await this.clear(this.current);
+  }
+
+  /** Explicit close also retires the bookmark, without deleting native history. */
+  async close(): Promise<void> {
+    const held = this.current;
+    if (!held) return;
+    await this.clear(held);
+    if (!this.current) this.recovery?.forget();
   }
 
   setLimits(raw: unknown) {
@@ -87,7 +111,10 @@ export class SessionLauncher {
     const info: LauncherInfo & Pick<LauncherView, "limits"> = { ...this.info };
     if (this.store) info.limits = { values: this.store.get(info.id), defaults: DEFAULT_LIMITS, bounds: LIMIT_BOUNDS, editable: owner && !this.current };
     const held = this.current;
-    if (!held) return { ...info, session: null };
+    if (!held) {
+      const recovery = owner && this.recovery?.candidate();
+      return { ...info, session: null, ...(recovery ? { recovery } : {}) };
+    }
     const key = held.session.key() ?? null;
     return { ...info, session: { workspace: held.workspace, key, state: held.session.ended() ? "closed" : key ? "open" : "starting" } };
   }

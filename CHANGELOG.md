@@ -18,6 +18,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Recover session** in desktop Settings → Agents → Grok Build reloads the last open native conversation after an engine restart. The new Connector identity has fresh permissions. The original task holder still cannot review its own proposal. [Recovery and local qualification](experiments/grok-acp/README.md#recovery-and-capabilities)
+
 - **Create & Join Workstream** in a top-level session’s Details creates a workstream and saves the owner’s
   placement together. Replacing an explicit placement requires confirmation. Shared relay guidance suggests
   grouping at most once per distinct initiative using only existing context. See [owner controls](docs/workstream-suggestions.md#conversational-suggestions).

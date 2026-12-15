@@ -100,6 +100,7 @@ export interface LauncherInfo {
 }
 
 export interface LauncherView extends LauncherInfo {
+  recovery?: { workspace: string; token: string };
   limits?: { values: SessionLimits; defaults: SessionLimits; bounds: { [K in keyof SessionLimits]: readonly [number, number] }; editable: boolean };
   session: { workspace: string; key: string | null; state: "starting" | "open" | "closed" } | null;
 }

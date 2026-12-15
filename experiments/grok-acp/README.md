@@ -1,6 +1,32 @@
 # Managed Grok Build qualification
 
-Agent Connector uses native ACP over a private stdio connection for this experiment. The adapter uses the existing integration registry, project and session rules, first-contact approval, message journal and plan reports. It creates a separate session in the launched agent, assigns a fresh Connector session ID, and keeps the ACP ID private to that connection. Workbench registration is opt-in. Grok CLI sender and Grok Bot viewer registrations are independent.
+Agent Connector uses native ACP over a private stdio connection for this experiment. The adapter uses the existing integration registry, project and session rules, first-contact approval, message journal and plan reports. It creates a separate session in the launched agent, assigns a fresh Connector session ID, and keeps the ACP ID private to the engine and native client. Workbench registration is opt-in. Grok CLI sender and Grok Bot viewer registrations are independent.
+
+## Recovery and capabilities
+
+| Capability | Local qualification on Windows | Managed Hosted in Workbench |
+|---|---|---|
+| Session lifecycle | Pinned Grok Build 2.0.15, real ACP pipes and MCP relay, scripted model on localhost | Open, discover, close and request recovery with the dedicated profile. No hosted recovery trial on this revision. |
+| Messages | Both request and correlated reply reached `observed` before and after restarting the private engine | Hosted prompts and replies that start a turn are blocked in every billing mode. |
+| Tasks | Grok claimed and proposed work. As a designated leader it offered a different task to the test peer, which accepted. | No hosted task run. A designation grants no inference permission. |
+| Reviews | A designated Grok reviewer could advise on another integration's proposal. Reviewing its own prior claim after recovery was refused. | No hosted review run. Only the owner can complete a task. |
+| Model behavior | The script chooses tool arguments and verdicts. This checks transport, identity and workflow enforcement. | Reasoning quality, autonomous tool selection, billing and runtime isolation remain unqualified. |
+
+The local model is a disposable test server. Workbench has no general local inference endpoint in this integration. Ordinary [Grok CLI](../../docs/grok-cli-integration.md) is a separate sender-only route. Grok Bot remains a viewer.
+
+### Recover an open conversation
+
+In the desktop app, go to **Settings → Agents → Grok Build** after the engine restarts. Check the workspace and choose **Recover session**. The engine never sends a prompt to restore history. It asks the pinned client to load the selected native conversation, verifies the workspace, model, native ID and full replay status, and displays up to 100 recent user and assistant entries. Replay does not count as new usage, confirm delivery, restore tool permissions or resume interrupted work.
+
+The new Connector address requires fresh discovery and first contact. Old grants, designations, claims and pending replies stay with the previous address. A revocation on any earlier address of the conversation blocks recovery. The review check treats all launches of that conversation as related. The owner can still act on the original proposal.
+
+The engine stores one bookmark in `grok-recovery.json` in its data directory, including the native ID, directory identity, build digest, conversation lineage and selection token. The bookmark contains no chat text, credentials or relay grants. A failed load never silently starts a new conversation. Retry recovery with the original folder and profile, or open a new session to replace the bookmark. **Close session** clears the bookmark after confirmed shutdown and leaves native history with Grok. The environment-based qualification shortcut skips startup when a bookmark is available.
+
+### Reproduce the December 15 local check
+
+Run `node experiments/grok-acp/peer-smoke.mjs --loopback <absolute-path-to-pinned-grok.exe>` on Windows with Node 24 and the .NET Framework compiler. Run separately from the full test suite to avoid startup timeouts. Two private Node processes use the same disposable engine directory, SQLite ledger and generated Grok home. The first exits before the second starts its server. Each uses a new relay and a scripted loopback endpoint. The test also checks stop, the generated sibling read, turn limits and a stalled prompt in a fresh session. No production engine, signed-in profile or hosted inference is required.
+
+For deterministic checks run `node --test test/grok-recovery.test.ts test/grok-acp.test.ts test/workbench-auth.test.ts`. These cover desktop-only selection, malformed or stale records, changed directories, revoked access, incorrect load confirmations, blocked hosted turns and old-address replies.
 
 ## Owner walkthrough before hosted acceptance
 
@@ -30,9 +56,9 @@ Provider references include [usage charges and legacy plans](https://docs.grok.c
 
 ## Managed workbench session
 
-On Windows, choose **Settings → Agents → Grok Build**, enter a disposable workspace path and select **Open Grok Build**. Reopening the same workspace returns the same session. For startup from a terminal, set both `AGENT_CONNECTOR_GROK_ACP_EXE` and `AGENT_CONNECTOR_GROK_ACP_WORKSPACE` to absolute paths before starting this checkout's workbench. It opens one session for that workspace with the dedicated signed-in profile at `%LOCALAPPDATA%/AgentConnector/GrokQualification`. Choose a disposable project for qualification. The host checks the executable digest and selected first-party model. It supports workbench messages, a bounded in-memory transcript, plans, one-time approval cards and turn cancellation. Shutdown stops the owned process tree. Each engine start creates a fresh session identity.
+On Windows, choose **Settings → Agents → Grok Build**, enter a disposable workspace path and select **Open Grok Build**. Reopening the same workspace returns the same session. For startup from a terminal, set both `AGENT_CONNECTOR_GROK_ACP_EXE` and `AGENT_CONNECTOR_GROK_ACP_WORKSPACE` to absolute paths before starting this checkout's workbench. When no recovery bookmark exists it opens one session for that workspace with the dedicated signed-in profile at `%LOCALAPPDATA%/AgentConnector/GrokQualification`. Choose a disposable project for qualification. The host checks the executable digest and selected first-party model. It supports workbench messages, a bounded in-memory transcript, plans, one-time approval cards and turn cancellation. Shutdown stops the owned process tree. Each engine start creates a fresh session identity.
 
-The standard MCP relay receives a per-launch secret. The engine checks its Windows loopback connection and ancestry against the owned live child at bind and on each agent call. Messaging uses the existing grants, project placement, first-contact approvals and journal. The registration declares messaging and plan tools. Shared Memory still requires a separately qualified profile and owner authorization.
+The standard MCP relay receives a per-launch secret. The engine checks its Windows loopback connection and ancestry against the owned live child at bind and on each agent call. Messaging uses the existing grants, project placement, first-contact approvals and journal. The registration declares messaging, plan, task and guideline tools. Shared Memory still requires a separately qualified profile and owner authorization.
 
 Historically the launcher inspected a weekly allowance and a cap field. This did not establish subscription proof and no longer enables any hosted route.
 
