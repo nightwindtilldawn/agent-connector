@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import "./workspace.css";
+import { Activity } from "./WorkstreamActivity.tsx";
+import type { WorkstreamActivityRow } from "../../src/api-types.ts";
 import { useDragMotion } from "./useDragMotion.ts";
 import { ancestorsOf } from "./sessionTree.ts";
 import { InitiativeSettingsPanel } from "./InitiativeSettings.tsx";
@@ -307,7 +309,7 @@ function Meter({ list }: { list: Task[] }) {
 }
 const views = ["Plan", "Activity", "Sessions"] as const;
 type View = (typeof views)[number];
-type Place = { stream: string; project?: string; view: View; task?: string; review?: Review; event?: string };
+type Place = { stream: string; project?: string; view: View; task?: string; review?: Review; recorded?: WorkstreamActivityRow; event?: string };
 export function Workspace({
   board,
   registered,
@@ -1751,10 +1753,61 @@ export function Workspace({
     );
   }
   function timeline() {
+    if (!shared) return legacyTimeline();
+    return (
+      <Activity
+        key={stream.id}
+        project={stream.project}
+        stream={stream.id === defaultStream(stream.project) ? null : stream.id}
+        changes={changes}
+        fallback={legacyTimeline()}
+        line={(e) => {
+          const q = tasks.find((t) => t.id === e.task && t.createdAt === e.createdAt && t.stream === stream.id && (t.project ?? "") === stream.project);
+          const v = q && e.review ? related(q).find((r) => r.id === e.review && r.proposal === e.proposal && r.revision === e.revision) : undefined;
+          const actor = e.actor === "owner" ? "Owner" : e.actor === "engine" ? "Engine" : titleOf(e.actor);
+          const content = (
+            <>
+              <time dateTime={new Date(e.at).toISOString()}>
+                {new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
+              </time>
+              <span className="actorMark">{e.actor === "owner" ? <I name="check" /> : e.actor === "engine" ? <I name="activity" /> : face(e.actor)}</span>
+              <span>
+                <b>{actor}</b> · {e.text}
+                <small>
+                  {e.title ?? e.kind}
+                  {e.session && " · " + titleOf(e.session)}
+                  {e.proposal && " · " + (v && q && !current(q, v) ? "Historical proposal · " : "") + e.proposal}
+                  {e.revision && " · rev " + e.revision}
+                  {!q && e.task && " · Historical"}
+                </small>
+              </span>
+            </>
+          );
+          if (!q)
+            return (
+              <div className="eventLine" key={e.id}>
+                {content}
+              </div>
+            );
+          return (
+            <button
+              key={e.id}
+              type="button"
+              className={"wb-btn eventLine " + (loc.event === e.id ? "chosen" : "")}
+              onClick={() => go({ stream: stream.id, view: "Activity", task: q.id, review: v, event: e.id, recorded: e }, true)}
+            >
+              {content}
+            </button>
+          );
+        }}
+      />
+    );
+  }
+  function legacyTimeline() {
     const rows = activity.filter((e) => taskById(e.task).stream === stream.id && (feed === "All" || feed === e.kind));
     return (
       <div className="timeline">
-        <small>Recent board activity · Messages have no task links.</small>
+        <small>Limited history · Grouped by current task placement.</small>
         <div className="filters">
           {["All", "Tasks", "Reviews"].map((x) => (
             <button type="button" className="wb-btn" aria-pressed={feed === x} key={x} onClick={() => feedBy(x)}>
@@ -1956,7 +2009,8 @@ export function Workspace({
     const owner = ownerOf(q),
       blocked = q.claim?.blockedOn;
     const decidable = !!q.offers.length || !!q.requests.length || !!q.claim || canOffer(q, modeOf(q.project));
-    const selected = activity.find((e) => e.id === loc.event && e.task === q.id);
+    const selected =
+      loc.recorded?.task === q.id && loc.recorded.createdAt === q.createdAt ? loc.recorded : activity.find((e) => e.id === loc.event && e.task === q.id);
     return (
       <>
         <div className="idLine">
