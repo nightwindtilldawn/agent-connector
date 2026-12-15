@@ -13,6 +13,7 @@ import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
 import { openDb } from "../../src/db.ts";
 import { Integrations } from "../../src/messaging/integration.ts";
+import { nativeRoot } from "../../src/native-start.ts";
 import { Projects } from "../../src/messaging/projects.ts";
 import { AgentAccess } from "../../src/messaging/access.ts";
 import { Messenger } from "../../src/messaging/messenger.ts";
@@ -89,6 +90,8 @@ if (loopback) {
   board = new WorkingState(db);
   claims = new WorkClaims(db, board, {
     access,
+    scopeIdentity: (project) => nativeRoot(projects, project),
+    scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
     projectOf: (folder) => projects.placeUncached(folder)?.project?.id ?? null,
     sessionNow: async (p, id) => {
       const listed = await integrations.get(id)?.sessions?.eligibility(p.sessionId);
@@ -332,6 +335,8 @@ try {
       const actor = agent.id + ":" + session.sessionId;
       if (initial) board.create(["demo", "own"].map((id) => ({ id, title: "Fixture", objective: "Review generated work.", acceptance: ["Pass"], project })));
       claims.setSettings(project, { mode: "allow", offers: "designated" });
+      const scope = "fixture-stream";
+      const apply = (request) => claims.applyScope(claims.previewScope({ project, scope, ...request }).token);
       async function invoke(toolName, args, refusal) {
         requested = { server: "agent_connector", toolName, arguments: args };
         taskResult = undefined;
@@ -347,13 +352,20 @@ try {
         }
       }
       if (initial) {
+        db.prepare("INSERT INTO workstreams(id,project,name,position,state,revision,created_at,updated_at) VALUES(?,?,?,?,'active',0,1,1)").run(
+          scope,
+          project,
+          "Local",
+          0,
+        );
+        for (const task of ["demo", "own"]) await apply({ kind: "delegate", task });
         const work = await invoke("claim_task", { task: "own" });
         await invoke("report_progress", { claim: work.claim, proposal: { revision: board.task("own").revision, evidence: [{ label: "Fixture", ref: "#2" }] } });
         console.log("Initial Grok claimed work and proposed completion");
         return;
       }
-      const leader = await claims.designate(project, actor, "leader");
-      const offered = await invoke("assign_task", { designation: leader.designation, task: "demo", revision: 1, to: "fixture:peer" });
+      const leader = await apply({ kind: "grant", session: actor, role: "leader" });
+      const offered = await invoke("assign_task", { designation: leader.designation, task: "demo", revision: board.task("demo").revision, to: "fixture:peer" });
       assert.equal(offered.state, "pending");
       const caller = {
         principal: { kind: "agent-session", agent: "fixture", sessionId: "peer", trust: "corroborated", workspace, evidence: [] },
@@ -367,7 +379,7 @@ try {
         { claim: held.claim, proposal: { revision: board.task("demo").revision, evidence: [{ label: "Fixture", ref: "#1" }] } },
       );
       assert.ok(proposed.proposal);
-      const reviewer = await claims.designate(project, actor, "reviewer");
+      const reviewer = await apply({ kind: "grant", session: actor, role: "reviewer" });
       const own = claims.board().tasks.find((t) => t.id === "own").proposal;
       await invoke("review_task", { designation: reviewer.designation, proposal: own.id }, "separation");
       console.log("Recovered Grok refused review of its prior claim");
@@ -376,7 +388,7 @@ try {
       const verdict = claims.board().tasks.find((t) => t.id === "demo").proposal.reviews[0];
       assert.deepEqual([verdict.reviewer, verdict.state, verdict.independence, verdict.trust], [actor, "approved", "cross-integration", "corroborated"]);
       assert.notEqual(board.task("demo").status, "done");
-      console.log("Authenticated assignment, peer acceptance and independent advisory verdict verified");
+      console.log("Authenticated workstream assignment, peer acceptance and independent advisory verdict verified");
       await prompt("interrupt");
       await Promise.race([
         host.stalled,
