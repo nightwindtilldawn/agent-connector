@@ -325,7 +325,16 @@ app
       await capture("project-overview-" + theme);
     }
     await click(".projectPath summary");
-    check(await c((path) => {const e=document.querySelector(".projectPath input");e.focus();return e.readOnly && e.value===path && e.selectionEnd-e.selectionStart===path.length},S), "the exact project directory is keyboard selectable");
+    // A hidden window needs focus emulation for the native Tab sequence and selection.
+    a.win.webContents.debugger.attach("1.3");
+    await a.win.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await c(() => document.querySelector(".projectPath summary").focus());
+    for (const type of ["keyDown", "keyUp"]) a.win.webContents.sendInputEvent({ type, keyCode: "Tab" });
+    await wait((path) => {
+      const e = document.querySelector(".projectPath input");
+      return e === document.activeElement && e.readOnly && e.value === path && e.selectionEnd - e.selectionStart === path.length;
+    }, "the exact project directory is keyboard selectable", S);
+    a.win.webContents.debugger.detach();
     await click(".projectPath summary");
     await editPolicies();
     check((await c(picker, "Agent claims")) === "allow" && (await c(detailsSay, "takes effect at once")), "with what the present mode means");

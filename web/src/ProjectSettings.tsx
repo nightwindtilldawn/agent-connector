@@ -98,12 +98,13 @@ export function ProjectSettings({
   const reviews = reviewsSupported(board);
   const returning = offersEffect(board, id);
   const required = settings?.acceptance === "owner-after-review";
+  const shortPath = id.replace(/^.+([\\/][^\\/]+[\\/][^\\/]+)$/, "…$1");
   return (
     <div className="projectDetails">
       <h2>{name}</h2>
       <details className="projectPath">
         <summary title={id}>
-          <span dir="ltr">{id}</span>
+          <span dir="ltr">{shortPath}</span>
         </summary>
         <input aria-label="Full project directory" readOnly value={id} onFocus={(event) => event.currentTarget.select()} />
       </details>
