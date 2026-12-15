@@ -141,9 +141,42 @@ app
       sessions.push({...one,key:"codex:orphan",sessionId:"orphan",parentKey:null,title:"Unknown parent fixture"});
       return new Response(JSON.stringify(sessions),{headers:{"content-type":"application/json"}});
     };`);
+    const {workstream: destination} = await elsewhere({action:"create",project:docs,name:"Drop target"});
     const {c,wait,click,open,net}=await browser("placement-edge",{preload:subagentPreload});
     await open(".generalGroup summary","General sessions");
     await wait(()=>document.querySelector('.generalGroup [data-id="codex:orphan"]')!==null,"subagent with unknown parent stays visible");
+    const drag = (key,finish) => {
+      const source = document.querySelector('.generalGroup .person[data-id="'+key+'"]');
+      const target = [...document.querySelectorAll(".streamLink")].find(e=>e.innerText==="Drop target");
+      const dataTransfer = new DataTransfer();
+      const send = (el,type) => el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
+      if (!source.draggable) return "disabled";
+      if (finish !== "external") send(source,"dragstart");
+      const allowed = !send(target,"dragover");
+      if (finish !== "cancel") send(target,"drop");
+      send(source,"dragend");
+      return allowed;
+    };
+    check(await c(drag,"codex:orphan","move")==="disabled","unknown-parent sessions cannot drag");
+    check(await c(()=>document.querySelector(".generalGroup .sessionBranch .sessionBranch .person")?.draggable===false),"native children cannot drag");
+    check(!await c(drag,parent,"external") && await c(closed),"foreign drag ignored");
+    check(await c(drag,parent,"cancel") && await c(closed),"cancelled drag opens nothing");
+    check(await c(drag,parent,"move"),"valid destination accepts a drag");
+    await wait(id=>document.querySelector('dialog[open] select[aria-label="Display under"]')?.value===id,"drop previews exact destination",destination);
+    check(net.posts===0,"drop does not write");
+    await elsewhere({action:"rename",workstream:destination,name:"Changed target"});
+    await wait(()=>document.querySelector("dialog[open] [role=alert]")?.innerText.includes("changed"),"stale drop withdrawn");
+    await click('dialog[open] [aria-label="Close"]');
+    await elsewhere({action:"rename",workstream:destination,name:"Drop target"});
+    await wait(()=>[...document.querySelectorAll(".streamLink")].some(e=>e.innerText==="Drop target"),"destination refreshed");
+    check(await c(drag,parent,"move"),"new drag is possible");
+    await wait(id=>document.querySelector('dialog[open] select[aria-label="Display under"]')?.value===id,"new preview",destination);
+    await click("dialog[open] button","Move 1 session");
+    await wait(closed,"confirmed drag completes");
+    check(net.posts===1 && (await ledger()).sessions.find(s=>s.session===parent)?.target.workstream===destination,"one owner placement");
+    await elsewhere({action:"place-sessions",sessions:[parent],target:{kind:"automatic"}});
+    await elsewhere({action:"archive",workstream:destination});
+    await wait(k=>!!document.querySelector('.generalGroup [data-id="'+k+'"]'),"automatic placement restores the branch",parent);
     await click('.generalGroup .moveSessions');
     await wait(()=>!!document.querySelector('dialog[open] [data-session]'),"move options");
     const canMove=await c(()=>!!document.querySelector('dialog[open] [data-session="codex:orphan"]'));
@@ -154,7 +187,7 @@ app
     await click(".inspection [role=tab]","Details");
     const one=await c(()=>!!document.querySelector('.inspection [aria-label="Display under"]'));
     const hasJoin=await c(()=>document.querySelector('.inspection').innerText.includes("Create & Join Workstream"));
-    check(canMoveParent && net.posts===0,"real top session stays eligible, no writes");
+    check(canMoveParent && net.posts===1,"real top session stays eligible, no other writes");
     check(!canMove&&!one&&!hasJoin,"all unknown parent entry points suppressed");
 
     }

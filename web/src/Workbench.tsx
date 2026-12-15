@@ -79,7 +79,14 @@ const OPERATIONS = "Operations";
 const DECISIONS = "Task decisions";
 const RECORD = "Task record";
 /** What a dialog about the shared grouping is about, named by id: another task or place may be opened behind it. */
+interface SessionDrag {
+  key: string;
+  revision: number;
+  placement: string;
+}
+const dragType = "application/x-agent-connector-session";
 interface Subject {
+  drop?: SessionDrag;
   join?: { key: string; revision: number; placement: string };
   project?: string;
   stream?: string;
@@ -802,7 +809,43 @@ export function Workspace({
     if (side === "left" ? tiny : small) show(on ? undefined : side);
     else (side === "left" ? L : R)(!on);
   }
-  function disclosure(key: string, title: React.ReactNode, body: React.ReactNode, cls = "") {
+  // Keep identity inside this Workbench. Only an opaque drag token leaves the window.
+  const dragging = useRef<(SessionDrag & { token: string }) | null>(null);
+  const [hovered, hover] = useState<string | null>(null);
+  function stopDrag() {
+    dragging.current = null;
+    hover(null);
+  }
+  function dragCurrent(d: SessionDrag) {
+    return shared && arranged.saves === "engine" && d.revision === currentRevision && !archiveOwner.has(d.key) && joinPlacement(d.key) === d.placement;
+  }
+  function dropTarget(to: string, row = to) {
+    const accepts = (e: React.DragEvent) => {
+      const d = dragging.current;
+      return !locked && !!d && e.dataTransfer.types.includes(dragType) && dragCurrent(d) && placeValue(choiceOf(d.key)) !== to;
+    };
+    return {
+      "data-drop-target": hovered === row || undefined,
+      onDragOver(e: React.DragEvent) {
+        if (!accepts(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        hover(row);
+      },
+      onDragLeave(e: React.DragEvent) {
+        if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) hover((old) => (old === row ? null : old));
+      },
+      onDrop(e: React.DragEvent) {
+        const d = dragging.current;
+        if (!d || !e.dataTransfer.types.includes(dragType)) return;
+        e.preventDefault();
+        const valid = accepts(e) && d.token === e.dataTransfer.getData(dragType);
+        stopDrag();
+        if (valid) present(MOVE, { drop: d, start: to });
+      },
+    };
+  }
+  function disclosure(key: string, title: React.ReactNode, body: React.ReactNode, cls = "", destination?: string) {
     const open = expanded.includes(key);
     return (
       <details
@@ -815,7 +858,7 @@ export function Workspace({
           expand((old) => (old.includes(key) === next ? old : next ? [...old, key] : old.filter((x) => x !== key)));
         }}
       >
-        <summary>
+        <summary {...(destination !== undefined && dropTarget(destination, key))}>
           <span className="navChevron">
             <I name="next" size={14} />
           </span>
@@ -825,13 +868,24 @@ export function Workspace({
       </details>
     );
   }
-  function person(id: string, detail?: string, forTask?: Task) {
+  function person(id: string, detail?: string, forTask?: Task, inTree = false) {
+    const movable = inTree && !locked && shared && arranged.saves === "engine" && canPlaceSession(id) && !archiveOwner.has(id);
     const showStatus = !forTask || currentTask(id) === forTask;
     return (
       <button
         type="button"
         key={id}
         data-id={id}
+        draggable={movable}
+        onDragStart={(e) => {
+          const placement = movable && joinPlacement(id);
+          if (!placement || currentRevision === undefined) return e.preventDefault();
+          const token = crypto.randomUUID();
+          dragging.current = { key: id, placement, revision: currentRevision, token };
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData(dragType, token);
+        }}
+        onDragEnd={stopDrag}
         title={showStatus ? label(id) + " · " + role(id) + " · " + liveLabel(id) : label(id)}
         className={"wb-btn person " + (session === id ? "chosen" : "")}
         onClick={() => chat(id)}
@@ -910,7 +964,7 @@ export function Workspace({
     );
     return (
       <div className="sessionBranch" key={id}>
-        {context === "sessions" ? sessionLine(id, undefined, branch) : branch(person(id, detail, q))}
+        {context === "sessions" ? sessionLine(id, undefined, branch) : branch(person(id, detail, q, context === "nav"))}
         {open && children.map((c) => memberRow(c.key, context, depth + 1))}
       </div>
     );
@@ -987,7 +1041,10 @@ export function Workspace({
       n = all.filter(active).length;
     return (
       <div className="streamNav" key={id}>
-        <div className={"line " + (loc.project === undefined && loc.stream === id && !s ? "chosen" : "")}>
+        <div
+          {...(!st.archived && id !== defaultStream(st.project) && dropTarget(id))}
+          className={"line " + (loc.project === undefined && loc.stream === id && !s ? "chosen" : "")}
+        >
           <button
             type="button"
             className="wb-btn square streamToggle"
@@ -1055,6 +1112,7 @@ export function Workspace({
             )}
           </div>,
           "generalGroup",
+          id ? placeValue({ kind: "general", project: id }) : undefined,
         )}
       </div>
     );
@@ -1212,7 +1270,10 @@ export function Workspace({
               )}
               {projects.map((p) => (
                 <div key={p.id} className="projectNav">
-                  <div className={"line " + (loc.project === p.id && !s ? "chosen" : "")}>
+                  <div
+                    {...(p.id && dropTarget(placeValue({ kind: "general", project: p.id })))}
+                    className={"line " + (loc.project === p.id && !s ? "chosen" : "")}
+                  >
                     <button
                       type="button"
                       className="wb-btn square"
@@ -1250,6 +1311,8 @@ export function Workspace({
                     <I name="sessions" /> Unassigned <span className="count">{unassigned.length}</span>
                   </>,
                   unassigned.length ? unassigned.map((x) => memberRow(x.key)) : <small>No unassigned sessions to show</small>,
+                  "",
+                  "",
                 )}
                 {disclosure(
                   "completed",
@@ -2175,7 +2238,7 @@ export function Workspace({
   }
   /** The dialogs about the shared grouping, or undefined for any other. */
   function groupingDialog() {
-    const { checkout, matched, start = "" } = subject;
+    const { checkout, matched, start = "", drop } = subject;
     const binds = checkout && modal === CHECKOUT[checkout.action];
     if (!binds && ![CREATE, CREATE_JOIN, ARCHIVE, MOVE].includes(modal)) return undefined;
     if (!snapshot) return <p>The shared grouping isn't shown now.</p>;
@@ -2241,6 +2304,21 @@ export function Workspace({
               popup("");
             })
           }
+        />
+      );
+    }
+    if (drop) {
+      if (!dragCurrent(drop)) return <p role="alert">The session or grouping changed. Review the current placement before moving it.</p>;
+      return (
+        <PlaceSessions
+          view={data}
+          shared
+          keys={[drop.key]}
+          picked={[drop.key]}
+          start={start}
+          saves={!!arranged.saves}
+          locked={locked}
+          place={(keys, to) => void placeSessions(keys, to, () => popup(""))}
         />
       );
     }
