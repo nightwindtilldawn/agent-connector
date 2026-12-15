@@ -644,6 +644,13 @@ export function startServer({
               return json(res, 409, { error: "Initiative decision unavailable. Refresh the workspace." });
             }
           }
+          if (workstreams && path === "/api/v1/workbench/workstreams/activity") {
+            if (method !== "GET") return json(res, 405, { error: "Unsupported method." });
+            const query = url.searchParams;
+            const project = query.get("project");
+            const result = project === null ? null : workstreams.activity(project, query.get("stream"), query.get("kind") ?? "All", query.get("before"));
+            return result ? json(res, 200, result) : json(res, 400, { error: "Unknown activity scope or cursor." });
+          }
           if (workstreams && path === "/api/v1/workbench/workstreams") {
             if (method === "GET") return json(res, 200, workstreams.snapshot());
             if (method !== "POST") return json(res, 405, { error: "Unsupported method." });

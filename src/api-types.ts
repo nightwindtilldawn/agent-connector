@@ -1170,3 +1170,24 @@ export interface OperationsView {
   open: OperationRequestView[];
   closed: OperationRequestView[];
 }
+
+/** Owner-only projection. No transcript, free-form evidence or task body crosses this boundary. */
+export interface WorkstreamActivityRow {
+  id: string;
+  at: number;
+  kind: "Tasks" | "Reviews" | "Coordination";
+  actor: string;
+  text: string;
+  task: string | null;
+  createdAt: number | null;
+  title: string | null;
+  revision: number | null;
+  proposal: string | null;
+  review: string | null;
+  session: string | null;
+}
+export interface WorkstreamActivity {
+  rows: WorkstreamActivityRow[];
+  next: string | null;
+  stale: boolean;
+}

@@ -143,6 +143,129 @@ function setup() {
   };
 }
 
+test("Activity pins same-millisecond edits and entry summaries to saved revisions, including archive and project round trips", () => {
+  const s = setup();
+  try {
+    const a = s.create(P, "First"),
+      b = s.create(P, "Second");
+    const streams = new Workstreams(s.db, { ...s.deps, clock: () => 2000 });
+    const tasks = new WorkingState(s.db);
+    const fields = { id: "sample", title: "Original", objective: "private objective", acceptance: ["OK"], project: P };
+    tasks.create([fields], 1000);
+    const place = (workstream: string) => streams.apply({ action: "place-tasks", expectedRevision: s.revision(), workstream, tasks: [s.subject("sample")] });
+    place(a);
+    tasks.update({ ...fields, status: "blocked", blocker: "private blocker" }, 1, 2000);
+    place(b);
+    tasks.update({ ...fields, title: "Finished", status: "done", evidence: [{ label: "check", ref: "private link" }] }, 2, 2000);
+    place(a);
+    const rows = (id: string | null, kind = "All") => streams.activity(P, id, kind, null)!.rows;
+    assert.deepEqual(
+      rows(a, "Tasks").map((e) => [e.text, e.title, e.revision]),
+      [["Blocked task", "Original", 2]],
+    );
+    assert.deepEqual(
+      rows(b, "Tasks").map((e) => e.text),
+      ["Marked done"],
+    );
+    assert.deepEqual(
+      rows(a, "Coordination").map((e) => e.text),
+      ["Added as done", "Moved task out", "Added as open"],
+    );
+    assert.deepEqual(
+      rows(null, "Tasks").map((e) => e.text),
+      ["Created task · open"],
+    );
+    assert.equal(JSON.stringify([...rows(a), ...rows(b)]).includes("private"), false);
+    place(b);
+    place(a);
+    tasks.update({ ...fields, project: Q }, 3, 2001);
+    tasks.update(fields, 4, 2002);
+    tasks.update({ ...fields, title: "Later" }, 5, 2003);
+    assert.equal(rows(a, "Tasks").length, 1);
+    assert.deepEqual(
+      rows(null, "Tasks").map((e) => e.revision),
+      [6, 5, 1],
+    );
+    const before = rows(a);
+    s.act("archive", { workstream: a });
+    assert.deepEqual(rows(a), before);
+    s.act("restore", { workstream: a });
+    assert.deepEqual(rows(a), before);
+    assert.equal(streams.activity(Q, a, "Tasks", null), null);
+    s.db.exec("DELETE FROM work_tasks WHERE id='sample'");
+    tasks.create([fields], 3000);
+    assert.deepEqual(rows(a), []);
+    assert.deepEqual(rows(b), []);
+  } finally {
+    s.done();
+  }
+});
+
+test("Activity excludes refused, repeated and ambiguous events, preserving the original actor and proposal", () => {
+  const s = setup();
+  try {
+    const a = s.create(P, "First"),
+      b = s.create(P, "Second");
+    const task = s.task("test", P);
+    s.act("place-tasks", { tasks: [task], workstream: a });
+    const at = Number(s.db.prepare("SELECT at FROM workstream_task_placements").get()?.at);
+    const insert = s.db.prepare("INSERT INTO work_events(at,action,outcome,actor,task,revision,proposal,review) VALUES(?,?,?,?,'test',1,'p','v')");
+    const actor = JSON.stringify({ kind: "session", session: "claude:reviewer" });
+    for (const [action, result] of [
+      ["claim", "existing"],
+      ["review-take", "refused"],
+      ["review-verdict", "approved"],
+      ["review-verdict", "unexpected"],
+      ["report", "note"],
+    ])
+      insert.run(at + 1, action, result, actor);
+    insert.run(at, "review-take", "active", actor);
+    s.deps.clock();
+    s.act("place-tasks", { tasks: [task], workstream: b });
+    const list = (id: string | null, kind = "Reviews") => s.streams.activity(P, id, kind, null)!.rows;
+    assert.deepEqual(
+      list(a).map((r) => [r.text, r.actor, r.proposal, r.review, r.revision]),
+      [["Review · approved", "claude:reviewer", "p", "v", 1]],
+    );
+    assert.deepEqual(list(b), []);
+    assert.deepEqual(list(null), []);
+    assert.deepEqual(list(a, "Tasks"), []);
+    const key = "claude:reviewer";
+    s.session(key);
+    for (const target of [{ kind: "workstream", workstream: a }, { kind: "workstream", workstream: b }, { kind: "automatic" }])
+      s.act("place-sessions", { sessions: [key], target });
+    assert.deepEqual(
+      list(b, "Coordination")
+        .filter((r) => r.session === key)
+        .map((r) => r.text),
+      ["Cleared session override", "Placed session"],
+    );
+  } finally {
+    s.done();
+  }
+});
+
+test("Activity pages a tied batch deterministically and invalidates an older page after a change", () => {
+  const s = setup();
+  try {
+    const tasks = new WorkingState(s.db);
+    for (let i = 0; i < 80; i++) tasks.create([{ id: "t" + i, title: "T", objective: "Do", acceptance: ["OK"], project: P }], 1500);
+    const read = (before: string | null) => s.streams.activity(P, null, "Tasks", before)!;
+    const first = read(null),
+      rest = read(first.next);
+    assert.equal(first.rows.length, 75);
+    assert.equal(rest.rows.length, 5);
+    assert.equal(rest.next, null);
+    assert.equal(new Set([...first.rows, ...rest.rows].map((e) => e.id)).size, 80);
+    assert.deepEqual(read(null), first);
+    assert.equal(read("malformed"), null);
+    s.task("other", P);
+    assert.deepEqual(read(first.next), { stale: true, rows: [], next: null });
+  } finally {
+    s.done();
+  }
+});
+
 // ---- the ledger ----
 
 test("migration 28 follows 27: ledgers at 26 and 27 upgrade with their records as they were, and an interrupted upgrade changes nothing", () => {
@@ -832,8 +955,12 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
     const hook = { "x-hook-key": readServerFile(dir)?.hookKey as string };
     for (const wrong of [{}, hook, { "x-agent-key": randomBytes(32).toString("hex") }] as Array<Record<string, string>>) {
       assert.equal((await send("GET", ROUTE, wrong)).status, 401);
+      assert.equal((await send("GET", ROUTE + "/activity?project=", wrong)).status, 401);
       assert.equal((await send("POST", ROUTE, wrong, create)).status, 401);
     }
+    assert.deepEqual((await send("GET", ROUTE + "/activity?project=", browser)).body, { rows: [], next: null, stale: false });
+    assert.equal((await send("GET", ROUTE + "/activity?project=&kind=Other", app)).status, 400);
+    assert.equal((await send("POST", ROUTE + "/activity?project=", app, {})).status, 405);
     const empty = await send("GET", ROUTE, app);
     assert.deepEqual([empty.status, empty.body.schema, empty.body.revision, changes], [200, "workstreams/1", 0, 0]);
 

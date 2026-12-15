@@ -106,6 +106,7 @@ import {
   TASK_SCHEMAS_READ,
   WORKSTREAMS_SCHEMA,
   WORKSTREAM_NAME_LIMIT,
+  type WorkstreamActivity,
   type CheckoutSuggestion,
   type SessionChoiceView,
   type SessionMatchView,
@@ -807,6 +808,107 @@ export class Workstreams {
       !this.one(SQL.matched, session) &&
       (this.one<ChoiceRow>(SQL.choice, session)?.target ?? "automatic") === "automatic"
     );
+  }
+
+  /** A single owner read. Never infer history from a session's current folder or a task's current placement.
+   * Placements observe a saved task revision, so its edit precedes the placement even within a millisecond.
+   * An independent event tied with a move has no comparable sequence. Leave it unattributed. */
+  activity(project: string, stream: string | null, kind: string, cursor: string | null): WorkstreamActivity | null {
+    if (!["All", "Tasks", "Reviews", "Coordination"].includes(kind) || (cursor !== null && !/^\d+-\d+-\d+:\d+:[a-z]\d{20}$/.test(cursor))) return null;
+    this.db.exec("BEGIN");
+    try {
+      if (stream !== null && !this.one("SELECT 1 FROM workstreams WHERE id=? AND project=?", stream, project)) return null;
+      const limits = this.one<{ org: number; tasks: number; events: number }>(`SELECT revision org,
+        (SELECT count(*) FROM work_task_history) tasks,
+        coalesce((SELECT max(seq) FROM work_events),0) events FROM workstream_revision`)!;
+      const stamp = [limits.org, limits.tasks, limits.events].join("-");
+      const [version, at, id] = cursor?.split(":") ?? [];
+      if (cursor && version !== stamp) return { stale: true, rows: [], next: null };
+      const rows = this.db
+        .prepare(`
+      WITH history AS (
+        SELECT h.rowid n,h.task,h.revision,h.at,${projectSql("h")} project, t.created_at createdAt,
+          json_extract(h.body,'$.title') title,json_extract(h.body,'$.status') status,
+          prev.revision priorRevision,json_extract(prev.body,'$.status') old,${projectSql("prev")} priorProject
+        FROM work_task_history h JOIN work_tasks t ON t.id=h.task
+        LEFT JOIN work_task_history prev ON prev.task=h.task AND prev.revision=h.revision-1
+        WHERE ${projectSql("h")}=$project AND h.at>=t.created_at
+      ), moves AS (
+        SELECT p.*,h.title,h.status FROM workstream_task_placements p
+        JOIN history h ON p.task=h.task AND p.task_created_at=h.createdAt AND p.task_revision=h.revision
+        WHERE p.project=$project
+      ), changes AS (
+        SELECT printf('h%020d',h.n) id,h.at,'Tasks' kind,'owner' actor,
+          CASE WHEN p.id IS NOT NULL THEN 'Confirmed completion'
+            WHEN h.revision=1 THEN 'Created task · '||replace(h.status,'_',' ')
+            WHEN h.priorRevision IS NULL OR h.priorProject IS NULL THEN 'Recorded task · '||replace(h.status,'_',' ')
+            WHEN h.priorProject IS NOT h.project THEN 'Entered project · '||replace(h.status,'_',' ')
+            WHEN h.old=h.status THEN 'Edited task'
+            WHEN h.status='done' THEN 'Marked done' WHEN h.status='blocked' THEN 'Blocked task'
+            WHEN h.status='cancelled' THEN 'Cancelled task' WHEN h.old IN ('done','cancelled') THEN 'Reopened task'
+            WHEN h.old='blocked' THEN 'Unblocked task' ELSE 'Changed status · '||replace(h.status,'_',' ') END text,
+          h.task,h.createdAt,h.title,h.revision,p.id proposal,NULL review,NULL session,0 isEvent
+        FROM history h LEFT JOIN work_proposals p ON p.task=h.task AND p.accepted_revision=h.revision AND p.state='confirmed'
+        UNION ALL
+        SELECT printf('e%020d',e.seq),e.at,
+          CASE WHEN e.action LIKE 'review-%' THEN 'Reviews' WHEN e.action LIKE 'offer%' THEN 'Coordination' ELSE 'Tasks' END,
+          CASE json_extract(e.actor,'$.kind') WHEN 'owner' THEN 'owner' WHEN 'session' THEN json_extract(e.actor,'$.session') ELSE 'engine' END,
+          CASE WHEN e.action='claim' AND e.outcome='active' THEN 'Claimed task'
+            WHEN e.action='claim-end' AND e.outcome IN ('released','lapsed','revoked','policy-ended','superseded') THEN 'Claim '||replace(e.outcome,'-',' ')
+            WHEN e.action='report' AND e.outcome='blocked' THEN 'Reported a blocker'
+            WHEN e.action='propose' AND e.outcome='pending' THEN 'Proposed completion'
+            WHEN e.action='proposal-close' AND e.outcome='declined' THEN 'Declined completion'
+            WHEN e.action='review-take' AND e.outcome='active' THEN 'Started review'
+            WHEN e.action='review-end' AND e.outcome IN ('lapsed','ended','stale') THEN 'Review '||e.outcome
+            WHEN e.action='review-verdict' AND e.outcome IN ('approved','changes-requested') THEN 'Review · '||replace(e.outcome,'-',' ')
+            WHEN e.action='offer-approve' AND e.outcome='pending' THEN 'Approved offer'
+            WHEN e.action IN ('offer','offer-end') AND e.outcome IN ('held','pending','accepted','declined','withdrawn','expired','ended') THEN 'Offer · '||e.outcome END,
+          h.task,h.createdAt,h.title,h.revision,e.proposal,e.review,coalesce(o.session, CASE WHEN e.action='claim' AND json_extract(e.actor,'$.kind')='owner' THEN claim.session END),1
+        FROM work_events e JOIN history h ON h.task=e.task AND h.revision=e.revision
+        LEFT JOIN work_offers o ON o.id=e.offer AND o.task=e.task
+        LEFT JOIN work_claims claim ON claim.id=e.claim AND claim.task=e.task
+        WHERE e.at>=h.at
+      ), placed AS (
+        SELECT c.*, (SELECT m.workstream FROM moves m WHERE m.task=c.task
+          AND (m.task_revision<c.revision OR (c.isEvent AND m.task_revision=c.revision AND m.at<c.at))
+          AND NOT EXISTS(SELECT 1 FROM work_task_history x WHERE x.task=c.task AND x.revision>m.task_revision
+            AND x.revision<=c.revision AND ${projectSql("x")} IS NOT $project)
+          ORDER BY m.seq DESC LIMIT 1) destination
+        FROM changes c WHERE c.text IS NOT NULL AND NOT(c.isEvent AND EXISTS(
+          SELECT 1 FROM moves m WHERE m.task=c.task AND m.task_revision=c.revision AND m.at=c.at))
+      ), movements AS (
+        SELECT m.*,(SELECT p.workstream FROM moves p WHERE p.task=m.task AND p.seq<m.seq
+          AND NOT EXISTS(SELECT 1 FROM work_task_history x WHERE x.task=m.task AND x.revision>p.task_revision
+            AND x.revision<=m.task_revision AND ${projectSql("x")} IS NOT $project)
+          ORDER BY p.seq DESC LIMIT 1) previous FROM moves m
+      ), choices AS (
+        SELECT c.*,coalesce(lag(c.workstream) OVER w,
+          CASE WHEN coalesce(lag(c.target) OVER w,'automatic')='automatic' AND m.revision<c.revision THEN m.workstream END) previous
+          FROM workstream_session_choices c LEFT JOIN workstream_session_matches m ON m.session=c.session
+          WINDOW w AS (PARTITION BY c.session ORDER BY c.seq)
+      ), feed AS (
+        SELECT id,at,kind,actor,text,task,createdAt,title,revision,proposal,review,session FROM placed WHERE destination IS $stream
+        UNION ALL
+        SELECT printf('m%020d',seq),at,'Coordination','owner',
+          CASE WHEN workstream IS $stream THEN 'Added as '||replace(status,'_',' ') ELSE 'Moved task out' END,
+          task,task_created_at,title,task_revision,NULL,NULL,NULL
+        FROM movements WHERE previous IS NOT workstream AND (previous IS $stream OR workstream IS $stream)
+        UNION ALL
+        SELECT printf('s%020d',seq),at,'Coordination','owner',
+          CASE WHEN workstream=$stream THEN 'Placed session' WHEN target='automatic' THEN 'Cleared session override' ELSE 'Moved session out' END,
+          NULL,NULL,NULL,NULL,NULL,NULL,session FROM choices WHERE previous IS NOT workstream AND (workstream=$stream OR previous=$stream)
+        UNION ALL
+        SELECT printf('v%020d',row_number() OVER (ORDER BY revision,session)),at,'Coordination','engine','Verified checkout match',NULL,NULL,NULL,NULL,NULL,NULL,session
+          FROM workstream_session_matches WHERE workstream=$stream AND project=$project
+      )
+      SELECT * FROM feed WHERE ($kind='All' OR kind=$kind) AND ($before IS NULL OR (at,id)<($before,$id))
+      ORDER BY at DESC,id DESC LIMIT 76`)
+        .all({ $project: project, $stream: stream, $kind: kind, $before: at ? Number(at) : null, $id: id ?? null }) as unknown as WorkstreamActivity["rows"];
+      const last = rows[74];
+      return { rows: rows.slice(0, 75), next: rows.length > 75 ? [stamp, last.at, last.id].join(":") : null, stale: false };
+    } finally {
+      this.db.exec("ROLLBACK");
+    }
   }
 
   /** The organization as the ledger holds it now, read as one consistent view. */
