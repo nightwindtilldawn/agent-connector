@@ -292,6 +292,12 @@ export const api = {
   }) => post<{ ok: true }>("/api/v1/knowledge/records", data),
   /** Workbench task context with claims, requests and proposals. */
   workspace: (signal?: AbortSignal) => get<import("../../src/api-types.ts").Board>("/api/v1/working-state/board?context=workbench", signal),
+  /** One revision-aware page of the owner's activity feed. Omit the stream for the default plan. */
+  workstreamActivity: (project: string, stream: string | null, kind: string, before: string | null, signal: AbortSignal) =>
+    get<import("../../src/api-types.ts").WorkstreamActivity>(
+      WORKSTREAMS + "/activity?" + new URLSearchParams({ project, kind, ...(stream !== null ? { stream } : {}), ...(before ? { before } : {}) }),
+      AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    ),
   /** The owner's workstreams and placements. The answer is checked by its reader (organization.ts). Neither waits forever. */
   workstreams: (signal?: AbortSignal) => get<unknown>(WORKSTREAMS, AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])])),
   initiativeSettings: (request: import("../../src/api-types.ts").InitiativeSettingRequest) =>

@@ -1576,3 +1576,21 @@
 main.workspaceRoot{overflow:auto}
 .app.workspace-open{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);grid-template-areas:"top" "err" "main"}
 .wb-dialog .suggestions{border:0;padding:0;min-width:0}.wb-dialog .suggestRow{border-top:1px solid var(--line-wb);padding:12px 0;overflow-wrap:anywhere}.wb-dialog .suggestRow details{margin:5px 0;color:var(--muted)}
+.wb .navScroll [data-drop-target] {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+  background: var(--color-bg-hover);
+}
+
+.navScroll .streamLink[draggable="true"] { cursor: grab; }
+.navScroll [data-insert] > .line { position: relative; }
+.navScroll [data-insert] > .line::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--color-focus-ring);
+  pointer-events: none;
+}
+.navScroll [data-insert="before"] > .line::before { top: -2px; }
+.navScroll [data-insert="after"] > .line::before { bottom: -2px; }
