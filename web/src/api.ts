@@ -251,12 +251,22 @@ async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promi
 const WORKSTREAMS = "/api/v1/workbench/workstreams";
 const TASKS = "/api/v1/working-state/tasks";
 
+type SessionMemoryAction =
+  | { action: "list"; before?: string | null }
+  | { action: "inspect"; code: string }
+  | { action: "allow"; id: string; read: boolean; contribute: boolean; trustedSession: true }
+  | { action: "revoke"; id: string }
+  | { action: "share"; revision: string; digest: string; actionId: string }
+  | { action: "hide"; revision: string; digest: string; shareId: string };
+
 export const messaging = {
   get: <T>(route: string, signal?: AbortSignal) => get<T>("/api/v1/messaging/" + route, signal),
   post: <T>(route: string, body: unknown = {}) => post<T>("/api/v1/messaging/" + route, body),
 };
 
 export const api = {
+  sessionMemory: (enrollment: string, action: SessionMemoryAction, signal?: AbortSignal) =>
+    post<import("../../src/api-types.ts").SessionMemoryView>("/api/v1/knowledge/session-memory", { enrollment, ...action }, signal),
   billing: (signal?: AbortSignal) => get<import("../../src/billing-types.ts").BillingView>("/api/v1/billing", signal),
   changeBilling: (body: import("../../src/billing-types.ts").BillingChange) => post<import("../../src/billing-types.ts").BillingView>("/api/v1/billing", body),
   claudeTaskView: (enrollment: string | null, items: string[], signal?: AbortSignal) => {

@@ -21,11 +21,11 @@
 //   GET  /api/v1/messages                 the journal, newest first
 //   POST /api/v1/dev/messages             { to: "<agent>:<session>", text } from the user, for verification
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
-import type { AgentTools } from "./agent-tools.ts";
+import { createHash, randomUUID } from "node:crypto";
+import { type AgentTools, PROJECT_MEMORY_TOOLS } from "./agent-tools.ts";
 import type { AgentAccess } from "./access.ts";
 import type { Projects } from "./projects.ts";
-import { MAX_PRESENTED_GRANTS, type BindLimiter, type Grants } from "./grants.ts";
+import { MAX_PRESENTED_GRANTS, type BindLimiter, type Grant, type Grants } from "./grants.ts";
 import { validIntegrationId } from "../agents/types.ts";
 import {
   toolAllowed,
@@ -126,12 +126,40 @@ function unavailable(res: ServerResponse, json: AgentApiDeps["json"], u: Unavail
 /** Binds running now, by integration, relay and call context: a concurrent bind for the same one shares the answer. */
 const bindsInFlight = new WeakMap<Grants, Map<string, Promise<Answer>>>();
 
+// One opaque object per engine-issued grant. A new grant, even for the same
+// relay and principal, cannot claim the old object's approval.
+const sessionBindings = new WeakMap<Grant, { binding: object; channel: string }>();
+const memoryTools = new Set<string>(PROJECT_MEMORY_TOOLS);
+
+function bindingFor(grant: Grant, channel: string) {
+  const existing = sessionBindings.get(grant);
+  if (existing) return existing.channel === channel ? existing.binding : undefined;
+  const binding = Object.freeze({});
+  sessionBindings.set(grant, { binding, channel });
+  return binding;
+}
+
+/** Owner controls can outlive one request. Keep the HTTP request and its body out of these closures. */
+function currentGrant(grants: Grants, grant: Grant, access: AgentAccess) {
+  return {
+    transportCurrent: () => grants.active(grant) && access.check(grant.principal, grant.integration).ok,
+    sessionExpiresAt: () => grants.expiresAt(grant),
+  };
+}
+
 /**
  * Resolves, admits and issues one bind. Asynchronous lookups run first; the user's access is checked again right
  * before the grant is issued, with nothing awaited in between, so a revocation during a lookup stops it. A reset of
  * agent access during the lookups stops it too (the grants' epoch).
  */
-async function bindOnce(deps: AgentApiDeps, integration: AgentIntegration, context: CallContext, relayId: string, contextKey: string): Promise<Answer> {
+async function bindOnce(
+  deps: AgentApiDeps,
+  integration: AgentIntegration,
+  context: CallContext,
+  relayId: string,
+  contextKey: string,
+  freshPlacement: boolean,
+): Promise<Answer> {
   const identity = integration.identity!;
   const epoch = deps.grants.epoch;
   const resolved = await identity.resolve(context);
@@ -142,7 +170,10 @@ async function bindOnce(deps: AgentApiDeps, integration: AgentIntegration, conte
   if (isUnavailable(admission)) return unavailableAnswer(admission);
   if (!admission.ok) return { status: 403, body: { error: admission.reason } };
   // The workspace canonical and its project, here for every integration alike (§7.3).
-  const placed = deps.projects.place(resolved.principal.workspace);
+  // Only an uncached placement hint. It cannot supply a project or grant memory.
+  const workspace = resolved.principal.workspace;
+  const placed = freshPlacement && workspace ? deps.projects.contactPlacement(workspace) : deps.projects.place(workspace);
+  if (freshPlacement && !placed) return { status: 403, body: { error: "The current project could not be established." } };
   const principal = { ...resolved.principal, workspace: placed?.workspace ?? resolved.principal.workspace, project: placed?.project ?? null };
   // Last, and synchronous up to issue(): the user's revocations as they stand now.
   const now = deps.access.check(principal, integration.id);
@@ -214,10 +245,12 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       // never receive one (review of PR #34). Binds from different connections don't join; they still share the
       // expensive process reads (FreshRead).
       const contextKey = identity.grantContextKey(context);
+      const freshPlacement = body.freshPlacement === true;
       const running = bindsInFlight.get(grants) ?? new Map<string, Promise<Answer>>();
       bindsInFlight.set(grants, running);
       const flightKey = JSON.stringify([
         integration.id,
+        freshPlacement,
         relayId,
         contextKey,
         context.envSessionId ?? null,
@@ -241,7 +274,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         });
         return true;
       }
-      const bind = bindOnce(deps, integration, context, relayId, contextKey).finally(() => running.delete(flightKey));
+      const bind = bindOnce(deps, integration, context, relayId, contextKey, freshPlacement).finally(() => running.delete(flightKey));
       running.set(flightKey, bind);
       send(res, json, await bind);
       return true;
@@ -287,6 +320,27 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 403, { error: "Tool is unavailable for this integration." });
         return true;
       }
+      let sessionChannel: string | undefined;
+      let sessionBinding: object | undefined;
+      if (memoryTools.has(tool.name)) {
+        if (!body.arguments || typeof body.arguments !== "object" || Array.isArray(body.arguments)) {
+          json(res, 400, { error: "Expected project memory arguments." });
+          return true;
+        }
+        const channel = req.headers["x-agent-memory-channel"];
+        if (typeof channel !== "string" || !/^[a-f0-9]{64}$/.test(channel)) {
+          grants.revoke(grant.token);
+          json(res, 403, { error: "Refresh the Agent Connector MCP relay for project memory." });
+          return true;
+        }
+        sessionChannel = createHash("sha256").update(channel).digest("hex");
+        sessionBinding = bindingFor(grant, sessionChannel);
+        if (!sessionBinding) {
+          grants.revoke(grant.token);
+          json(res, 403, { error: "Project memory belongs to a different relay connection." });
+          return true;
+        }
+      }
       // Three outcomes kept apart: a mismatch revokes; "couldn't tell now" refuses this call only; a match goes on.
       const match = await identity.stillMatches(grant.principal, grant.anchor, context);
       if (isUnavailable(match)) {
@@ -296,6 +350,10 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       if (!match) {
         grants.revoke(grant.token);
         json(res, 401, { error: "bind", reason: "This call doesn't belong to the session its grant was issued for." });
+        return true;
+      }
+      if (sessionChannel && !(await identity.acceptsSessionBinding?.(grant.principal, context, grant.anchor))) {
+        json(res, 403, { error: "Project memory requires an unambiguous session binding." });
         return true;
       }
       // Revoked or no longer eligible: the grant ends, and the refusal isn't "bind" (binding again would fail too).
@@ -320,10 +378,36 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 403, { error: `${tool.name} needs ${tool.requiredTrust} identity; this session has ${grant.principal.trust}.` });
         return true;
       }
+      if (sessionChannel) {
+        if (
+          !integrations.checksOwnership ||
+          !integrations.participation(grant.principal.agent, grant.principal.sessionId).ok ||
+          integration !== integrations.get(grant.principal.agent) ||
+          admission.session.agent !== grant.principal.agent ||
+          admission.session.sessionId !== grant.principal.sessionId ||
+          !grants.active(grant) ||
+          !deps.access.check(grant.principal, grant.integration).ok
+        ) {
+          tool.refused?.({ principal: grant.principal, integration: grant.integration, idempotencyKey, args }, "identity");
+          json(res, 403, { error: "Project memory requires an eligible, unambiguous session binding." });
+          return true;
+        }
+        // Ordinary messaging may have bound before the project was registered.
+        // Never retarget that grant. The relay retries once with a fresh binding,
+        // and the new grant has no memory approvals.
+        const live = admission.session.workspace && deps.projects.contactPlacement(admission.session.workspace);
+        if (!live || live.workspace !== grant.principal.workspace || live.project?.id !== grant.principal.project?.id) {
+          grants.revoke(grant.token);
+          json(res, 401, { error: "bind", reason: "The session's project changed." });
+          return true;
+        }
+      }
       const afterResponse: Array<(outcome: "handed" | "unknown") => void> = [];
       // In flight: the grant isn't evicted or swept until the tool returns.
       const result = await grants.track(grant, () =>
         tool.run({
+          sessionBinding,
+          sessionChannel,
           peer: context.connection && {
             localPort: context.connection.serverPort,
             remotePort: context.connection.clientPort,
@@ -333,7 +417,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
           },
           integration: grant.integration,
           sessionWorkspace: admission.session.workspace,
-          transportCurrent: () => grants.active(grant) && deps.access.check(grant.principal, grant.integration).ok,
+          ...currentGrant(grants, grant, deps.access),
           principal: grant.principal,
           args,
           idempotencyKey,

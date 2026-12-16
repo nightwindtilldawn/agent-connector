@@ -16,6 +16,7 @@
 // prompt id; the plugin records taking and submitting it, inside Claude Code.
 import { channelDelivery, channelReplies } from "../channel-delivery.ts";
 import { claudeToolName } from "../../relay/names.ts";
+import { PROJECT_MEMORY_TOOLS } from "../agent-tools.ts";
 import { claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
 import { HELD_AFTER_STOP_NOTE, type ClaudeChannel } from "../../claude-channel.ts";
 import type { AgentIntegration, CallContext, Delivery, IdentityResolver, Interrupt, Resolution, SessionSource, Unavailable } from "../integration.ts";
@@ -137,6 +138,19 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
       return partialRegistry;
     },
 
+    async acceptsSessionBinding(principal, context, anchor) {
+      // Environment-only fallback may route messages but cannot pair memory.
+      // Trace this connection too, including on a new socket of the same relay.
+      if (principal.trust !== "corroborated" || (context.envSessionId && context.envSessionId !== principal.sessionId)) return false;
+      const current = await this.resolve(context);
+      return (
+        current.ok &&
+        current.principal.trust === "corroborated" &&
+        current.principal.sessionId === principal.sessionId &&
+        current.anchor?.claudePid === anchor?.claudePid &&
+        context.connection?.destroyed === false
+      );
+    },
     // Claude Code starts one relay per session (to confirm in milestone 1), so one grant per relay.
     grantContextKey: () => "claude",
   };
@@ -212,6 +226,7 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
     "assign_task",
     "review_task",
     "get_guidelines",
+    ...PROJECT_MEMORY_TOOLS,
   ],
   identity: claudeIdentity(deps),
   sessions: claudeSessions(deps?.sessions),

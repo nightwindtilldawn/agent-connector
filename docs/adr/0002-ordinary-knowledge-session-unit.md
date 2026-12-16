@@ -1,5 +1,7 @@
 # ADR 0002 · One authorization unit for ordinary project knowledge
 
+> **16 December 2026.** [ADR 0005](0005-ordinary-mcp-memory.md) supersedes the owner-only gate and the launcher, identity, audience and contribution rules below for ordinary trusted-local MCP sessions. Each session needs a separate explicit owner decision. Existing private records stay private unless individually published. The task pilot and formal experiments keep their own rules.
+
 **Accepted by the owner on 4 December 2026.** Applies to the Stage 8A ordinary agent memory operations. Real project knowledge remains owner-only pending qualification and separate owner approval.
 
 ## Context

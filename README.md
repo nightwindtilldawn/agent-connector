@@ -2,6 +2,10 @@
 
 One Windows workbench for Claude Code, Codex, DeepSeek Harness, Grok CLI, Grok Bot and Antigravity Desktop.
 
+## Shared Memory
+
+An existing trusted local Codex or Claude Code session can [pair through Settings → Knowledge](docs/ordinary-mcp-memory.md) using its normal Agent Connector MCP connection. The owner chooses read and contribute separately. Agent findings remain unverified. Existing private notes stay private until the owner shares a specific revision. No Memory launcher, extra inference request or experiment is required. Review the [session and routing trust assumptions](docs/adr/0005-ordinary-mcp-memory.md) before granting access.
+
 ## Run
 
 Needs Node.js 24 or later.

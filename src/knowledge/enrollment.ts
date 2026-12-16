@@ -13,6 +13,9 @@ interface Enrollment {
 
 export class EnrollmentError extends Error {}
 
+const retained = `(EXISTS(SELECT 1 FROM knowledge_revisions r WHERE r.enrollment=knowledge_enrollments.id AND r.body IS NOT NULL)
+  OR EXISTS(SELECT 1 FROM knowledge_session_records s WHERE s.enrollment=knowledge_enrollments.id AND s.hidden=0 AND s.author IS NOT NULL))`;
+
 /** Workbench-only. The registry supplies candidate roots. A registration grants no knowledge access. */
 export class KnowledgeEnrollment {
   private readonly db: Db;
@@ -59,8 +62,8 @@ export class KnowledgeEnrollment {
     return {
       projects: this.roots(),
       withdrawn: this.db
-        .prepare(`SELECT id, display_label AS label, withdrawn_at AS withdrawnAt FROM knowledge_enrollments e WHERE withdrawn_at IS NOT NULL
-        AND EXISTS(SELECT 1 FROM knowledge_revisions r WHERE r.enrollment=e.id AND r.body IS NOT NULL) ORDER BY withdrawn_at`)
+        .prepare(`SELECT id, display_label AS label, withdrawn_at AS withdrawnAt FROM knowledge_enrollments WHERE withdrawn_at IS NOT NULL
+        AND ${retained} ORDER BY withdrawn_at`)
         .all() as EnrollmentView["withdrawn"],
       active: row ? { id: row.id, root: row.root, available: this.directoryIdentity(row.root) === row.directory_identity } : null,
     };
@@ -92,14 +95,16 @@ export class KnowledgeEnrollment {
         if (!this.db.prepare("SELECT 1 FROM knowledge_enrollments WHERE id = ? AND withdrawn_at IS NOT NULL").get(id))
           throw new EnrollmentError("Select a withdrawn enrollment.");
         const erased = this.db.prepare("UPDATE knowledge_revisions SET body=NULL, grounds=NULL, digest=NULL WHERE enrollment=? AND body IS NOT NULL").run(id);
+        const removed = this.db.prepare("DELETE FROM knowledge_session_records WHERE enrollment=?").run(id);
         this.db.prepare("UPDATE knowledge_candidates SET digest=NULL WHERE enrollment=?").run(id);
         this.db.prepare("UPDATE knowledge_enrollments SET display_label=NULL WHERE id=?").run(id);
-        if (erased.changes) this.audit.record({ kind: "user" }, "knowledge-erase", id, "deleted");
+        if (erased.changes || removed.changes) this.audit.record({ kind: "user" }, "knowledge-erase", id, "deleted");
       } else if (action === "withdraw") {
         // Withdrawal works even after a directory disappears. Only the exact enrollment can be withdrawn.
         const result = this.db
           .prepare(
-            "UPDATE knowledge_enrollments SET root = NULL, directory_identity = NULL, display_label=CASE WHEN EXISTS(SELECT 1 FROM knowledge_revisions WHERE enrollment=knowledge_enrollments.id AND body IS NOT NULL) THEN display_label END, withdrawn_at = ? WHERE id = ? AND withdrawn_at IS NULL",
+            `UPDATE knowledge_enrollments SET root=NULL, directory_identity=NULL, display_label=CASE WHEN ${retained} THEN display_label END,
+             withdrawn_at=? WHERE id=? AND withdrawn_at IS NULL`,
           )
           .run(Date.now(), id);
         if (result.changes) this.audit.record({ kind: "user" }, "knowledge-withdraw", id, "withdrawn");

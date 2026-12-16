@@ -6,6 +6,7 @@ import { OwnerRecords } from "./OwnerRecords.tsx";
 import { EvidenceSearch } from "./EvidenceSearch.tsx";
 import { ClaudeTaskSettings } from "./ClaudeTaskSettings.tsx";
 import { AgentObservations } from "./AgentObservations.tsx";
+import { SessionMemory } from "./SessionMemory.tsx";
 import type { EnrollmentView } from "../../src/api-types.ts";
 
 export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
@@ -64,7 +65,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
   return (
     <section>
       <h4>Project enrollment</h4>
-      <p>Select the local project for workbench curation. Agent access requires separate qualification.</p>
+      <p>Enroll a registered project to manage its records and Shared Memory. Enrollment alone gives no agent access.</p>
       <div hidden={!!loadError}>
         {view?.active ? (
           <>
@@ -78,10 +79,19 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
               key={"withdraw-" + view.active.id}
               label="Withdraw enrollment"
               confirmLabel="Withdraw access"
-              question={`Withdraw access to ${view.active.root}? Revision text stays stored until you delete it.`}
+              question={`Withdraw access to ${view.active.root}? Session grants end. Records and contributions stay stored until you delete them.`}
               disabled={busy}
               onConfirm={change}
             />
+            {!loadError && (
+              <SessionMemory
+                key={view.active.id + (view.active.available ? "-online" : "-unavailable")}
+                changes={changes}
+                enrollment={view.active.id}
+                root={view.active.root}
+                available={view.active.available}
+              />
+            )}
             {view.active.available && (
               <OwnerRecords
                 changes={changes}
@@ -122,7 +132,7 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
             <Confirm
               label="Delete retained revisions"
               confirmLabel="Delete retained text"
-              question={`Delete all retained text, reasons and digests for ${w.label ?? w.id}? Revision IDs, links and timestamps remain.`}
+              question={`Delete retained record and contribution text, reasons and digests for ${w.label ?? w.id}? Revision IDs, links and timestamps remain.`}
               disabled={busy}
               danger
               onConfirm={() => erase(w.id)}

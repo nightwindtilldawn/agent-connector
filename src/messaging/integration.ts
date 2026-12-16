@@ -62,6 +62,8 @@ export interface IdentityResolver {
   stillMatches(principal: AgentSessionPrincipal, anchor: Record<string, unknown> | undefined, context: CallContext): MatchResult | Promise<MatchResult>;
   /** The key under which a relay keeps one grant per session (multi-session clients key by the call's own session). */
   grantContextKey(context: CallContext): string;
+  /** Opt in to pairing a specific live grant with the owner. Additional identity check after stillMatches. */
+  acceptsSessionBinding?(principal: AgentSessionPrincipal, context: CallContext, anchor?: Record<string, unknown>): boolean | Promise<boolean>;
 }
 
 /** One session as messaging sees it. */

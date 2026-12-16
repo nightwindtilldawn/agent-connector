@@ -61,6 +61,7 @@ import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
 import { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
+import { SessionMemory } from "./knowledge/session-memory.ts";
 import { workbenchReadDeployment } from "./knowledge/claude-read-deployment.ts";
 
 // Reserve both the endpoint and the data directory before touching the ledger:
@@ -189,6 +190,8 @@ projects.onUnregister = (project) => {
 };
 for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool);
 tools.register(guidelinesTool(workGuidelines));
+const sessionMemory = new SessionMemory(db, () => engine.emit("change"));
+for (const tool of sessionMemory.tools()) tools.register(tool);
 // Workstreams: the owner's organization of tasks and top sessions in the Workbench
 // (docs/workbench-workstreams-and-board-transition.md). A store of its own, for display: no tool is registered for it,
 // and nothing that authorizes, bills, messages or claims reads it. A project id is checked by strict resolution, and
@@ -277,6 +280,7 @@ const server = startServer({
   port: config.port,
   quotas,
   messaging,
+  sessionMemory,
   workingState,
   workClaims,
   workGuidelines,

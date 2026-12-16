@@ -72,6 +72,7 @@ export interface CandidatePage {
 
 /** The immutable version of a source submitted explicitly by the workbench owner. */
 export interface KnowledgeRevision {
+  sharedWithSessions: boolean;
   sharedCollection: string | null;
   id: string;
   item: string;
@@ -80,6 +81,19 @@ export interface KnowledgeRevision {
   body: string;
   grounds: string | null;
   observedAt: number;
+}
+
+/** An exact excerpt the owner shared or a finding supplied by an authorized session. */
+export interface SessionRecord {
+  source: string;
+  revision: string;
+  digest: string;
+  body: string;
+  grounds: string | null;
+  author: string;
+  observedAt: number;
+  verification: "unverified";
+  kind: "owner" | "contribution";
 }
 
 /** How far one prompt to a launched session may run (src/session-limits.ts). Times in milliseconds. */
@@ -1225,4 +1239,23 @@ export interface WorkstreamActivity {
   rows: WorkstreamActivityRow[];
   next: string | null;
   stale: boolean;
+}
+
+export interface SessionMemoryPair {
+  id: string;
+  agent: string;
+  sessionId: string;
+  workspace: string;
+  expiresAt: number;
+}
+export interface SessionMemoryGrant extends SessionMemoryPair {
+  read: boolean;
+  contribute: boolean;
+}
+export interface SessionMemoryView {
+  recordsUnavailable?: boolean;
+  grants: SessionMemoryGrant[];
+  pending?: SessionMemoryPair;
+  rows: Array<SessionRecord & { shareId: string }>;
+  next: string | null;
 }

@@ -1921,6 +1921,49 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         BEGIN SELECT RAISE(ABORT,'A designated write needs its own live designation that grants review or offer in this task scope.'); END;`);
     },
   },
+  {
+    version: 34,
+    description: "Opt-in sharing of exact owner revisions and separate ordinary session findings",
+    up(db) {
+      // No backfill from private curation or task pilot collections. Owner entries are
+      // pointers only. Hidden rows keep request identities so retries cannot republish.
+      db.exec(`
+        -- A session may never be retargeted to another enrollment. This tombstone
+        -- carries no grant and outlives withdrawal, erasure and engine restart.
+        CREATE TABLE knowledge_session_scopes (
+          session_hash TEXT PRIMARY KEY, enrollment TEXT NOT NULL REFERENCES knowledge_enrollments(id)
+        );
+        CREATE TABLE knowledge_session_records (
+          position INTEGER PRIMARY KEY,
+          enrollment TEXT NOT NULL,
+          revision TEXT NOT NULL,
+          owner_action TEXT UNIQUE,
+          request_hash TEXT UNIQUE,
+          author TEXT,
+          digest TEXT,
+          body TEXT,
+          grounds TEXT,
+          observed_at INTEGER,
+          hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0,1)),
+          CHECK ((owner_action IS NULL) <> (request_hash IS NULL)),
+          CHECK (hidden=0 OR (body IS NULL AND grounds IS NULL AND author IS NULL AND digest IS NULL))
+        );
+        CREATE UNIQUE INDEX knowledge_session_visible_revision ON knowledge_session_records(revision) WHERE hidden=0;
+        CREATE INDEX knowledge_session_recent ON knowledge_session_records(enrollment,position) WHERE hidden=0;
+        CREATE TRIGGER knowledge_session_delete AFTER UPDATE OF body, digest ON knowledge_revisions BEGIN
+          UPDATE knowledge_session_records SET hidden=1, digest=NULL
+            WHERE enrollment=NEW.enrollment AND revision=NEW.id AND owner_action IS NOT NULL AND hidden=0;
+        END;
+        -- Preserve the owner-facing erase label even when the project only contains session findings.
+        CREATE TRIGGER knowledge_session_withdraw AFTER UPDATE OF withdrawn_at ON knowledge_enrollments
+        WHEN OLD.withdrawn_at IS NULL AND NEW.withdrawn_at IS NOT NULL AND NEW.display_label IS NULL
+          AND EXISTS(SELECT 1 FROM knowledge_session_records WHERE enrollment=NEW.id AND hidden=0 AND author IS NOT NULL)
+        BEGIN
+          UPDATE knowledge_enrollments SET display_label=OLD.display_label WHERE id=NEW.id;
+        END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

@@ -94,6 +94,20 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
       setBusy(false);
     }
   }
+  const current = rows.find((row) => row.id === selected?.id);
+  async function share(row: KnowledgeRevision) {
+    if (busy || row.id !== current?.id || body !== row.body || grounds || row.sharedWithSessions) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.sessionMemory(enrollment, { action: "share", revision: row.id, digest: row.digest, actionId: crypto.randomUUID() });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      changes.dispatchEvent(new Event("change"));
+      setBusy(false);
+    }
+  }
   return (
     <section className="owner-records">
       <h4>Owner submissions</h4>
@@ -187,6 +201,35 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
           />
         )}
       </div>
+      {current && (
+        <div className="ms-panel">
+          {current.sharedWithSessions ? (
+            <p>Authorized sessions can read this saved revision. A correction leaves this revision shared. Stop sharing it in Shared records above.</p>
+          ) : history.some((row) => row.item === current.item && row.sharedWithSessions) ? (
+            <p>An earlier revision is still shared. Stop sharing it in Shared records above before sharing this revision.</p>
+          ) : body !== current.body || grounds ? (
+            <p>Save changes and select the saved revision to share it with authorized sessions.</p>
+          ) : (
+            <Confirm
+              key={current.id}
+              label="Share with sessions"
+              disabled={busy || !!loadError}
+              question={
+                <>
+                  Share this exact text with current and future readers of this project's Shared Memory? It stays shared even after a correction. Other
+                  revisions and correction reasons are excluded.
+                  <br />
+                  <bdi className="evidence-quote">{current.body}</bdi>
+                  <br />
+                  <code>SHA-256 {current.digest}</code>
+                </>
+              }
+              confirmLabel="Share this revision"
+              onConfirm={() => share(current)}
+            />
+          )}
+        </div>
+      )}
       {(history.length > 0 || older) && (
         <details>
           <summary>Revision history ({history.length} shown)</summary>
@@ -204,6 +247,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
             {history.map((r) => (
               <li key={r.id}>
                 <strong>Owner submission</strong> · {new Date(r.observedAt).toLocaleString()}
+                {r.sharedWithSessions && " · Shared with sessions"}
                 <p>{r.body}</p>
                 {r.grounds && <p>Correction reason · {r.grounds}</p>}
                 <code>SHA-256 {r.digest}</code>

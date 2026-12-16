@@ -13,6 +13,7 @@
 // two messages have the same text. Agent senders never wake a closed thread.
 import { blankCodexRollout, codexStart } from "../../agents/native-start.ts";
 import { codexToolName } from "../../relay/names.ts";
+import { PROJECT_MEMORY_TOOLS } from "../agent-tools.ts";
 
 import type { Db } from "../../db.ts";
 import { codexImportedThreads, codexIsReviewer, codexThreadHidden, codexTurnOpen } from "../../agents/codex.ts";
@@ -25,7 +26,8 @@ import { trustOf, type IdentityEvidence } from "../principal.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** `_meta` keys that may carry the thread id, in the order they're tried. */
-export const THREAD_META_KEYS = ["threadId", "thread_id", "codex/threadId", "conversationId", "conversation_id", "sessionId", "session_id"];
+const threadKeys = ["threadId", "thread_id", "codex/threadId", "conversationId", "conversation_id"];
+export const THREAD_META_KEYS = [...threadKeys, "sessionId", "session_id"];
 
 /** The thread id in a call's `_meta`, and the key it was under; null when none is there. */
 export function threadFromMeta(meta: Record<string, unknown> | undefined): { thread: string; key: string } | null {
@@ -114,6 +116,13 @@ export function codexIdentity(db: Db, deps: CodexDeps = {}): IdentityResolver {
     stillMatches(principal, _anchor, context) {
       return threadFromMeta(context.meta)?.thread === principal.sessionId;
     },
+    acceptsSessionBinding(principal, { meta }) {
+      // A sessionId may identify a transport rather than the conversation.
+      // Require an explicit thread and agreement of every thread alias present.
+      if (!meta) return false;
+      const keys = threadKeys.filter((key) => Object.hasOwn(meta, key));
+      return keys.length > 0 && keys.every((key) => typeof meta[key] === "string" && meta[key].toLowerCase() === principal.sessionId);
+    },
     // One relay may serve several threads: a grant per thread.
     grantContextKey: (context) => `codex:${threadFromMeta(context.meta)?.thread ?? "none"}`,
   };
@@ -185,6 +194,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
       "assign_task",
       "review_task",
       "get_guidelines",
+      ...PROJECT_MEMORY_TOOLS,
     ],
     identity: codexIdentity(db, deps),
     sessions: codexSessions(db, deps),
