@@ -60,7 +60,13 @@ async function sessionFixture(child) {
   if (!(await call("search",{query:"synthetic"})).error) throw Error("Write-only grant allowed a read.");
   const finding = {body:"Synthetic contribution",grounds:"Synthetic test evidence"};
   if (!(await call("contribute",finding)).revision) throw Error("Missing synthetic contribution.");
+  await wait(() => existsSync(join(dir,"disconnect")));
+  // Simulate a directory identity mismatch without unregistering (which would withdraw the enrollment).
+  const enrollment = db.prepare("SELECT id,directory_identity FROM knowledge_enrollments WHERE withdrawn_at IS NULL").get();
+  const identity = db.prepare("UPDATE knowledge_enrollments SET directory_identity=? WHERE id=?");
+  identity.run("synthetic-outage", enrollment.id);
   await wait(() => existsSync(join(dir,"revoked")));
+  identity.run(enrollment.directory_identity, enrollment.id);
   if (!(await call("contribute",finding)).error) throw Error("Revoked session could still contribute.");
   writeFileSync(join(dir,"checked"),"",{flag:"wx"});
 }

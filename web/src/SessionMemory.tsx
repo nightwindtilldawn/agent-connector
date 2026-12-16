@@ -19,7 +19,7 @@ function Identity({ session, root }: { session: SessionMemoryPair; root?: string
         </div>
       )}
       <span className="ms-help">
-        {root ? "Request" : "Access"} expires by {new Date(session.expiresAt).toLocaleString()}
+        {root ? "Request expires by" : "Expires if idle until"} {new Date(session.expiresAt).toLocaleString()}
       </span>
     </>
   );
@@ -76,7 +76,7 @@ function ReviewRequest({
 }
 
 type Action = Parameters<typeof api.sessionMemory>[1];
-export function SessionMemory({ enrollment, changes, root }: { enrollment: string; changes: EventTarget; root: string }) {
+export function SessionMemory({ enrollment, changes, root, available }: { enrollment: string; changes: EventTarget; root: string; available: boolean }) {
   const [view, setView] = useState<SessionMemoryView | null>(null);
   const [before, setBefore] = useState<string | null>(null);
   const [pending, setPending] = useState<SessionMemoryPair>();
@@ -84,6 +84,7 @@ export function SessionMemory({ enrollment, changes, root }: { enrollment: strin
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
+  const canPair = available && !!view && !view.recordsUnavailable;
   const normalized = code.replace(/[\s-]/g, "").toLowerCase();
   const refresh = () => changes.dispatchEvent(new Event("change"));
   useEffect(() => {
@@ -92,12 +93,17 @@ export function SessionMemory({ enrollment, changes, root }: { enrollment: strin
       changes,
       (signal) => api.sessionMemory(enrollment, { action: "list", before }, signal),
       (page) => {
+        if (page.recordsUnavailable) {
+          setPending(undefined);
+          setCode("");
+        }
         setView(page);
         setFailed(false);
       },
       () => {
         setView(null);
         setPending(undefined);
+        setCode("");
         setFailed(true);
       },
     );
@@ -124,19 +130,20 @@ export function SessionMemory({ enrollment, changes, root }: { enrollment: strin
     setBefore(cursor);
   }
   async function change(action: Action) {
-    if (busy || !view) return;
+    if (busy || !view || (!canPair && action.action !== "revoke")) return;
     setBusy(true);
     setMessage("");
     setPending(undefined);
     setCode("");
     try {
       const next = await api.sessionMemory(enrollment, action);
+      setBefore(null);
+      setView(next);
       if (action.action === "inspect") {
+        if (next.recordsUnavailable) return;
         if (!next.pending) throw Error();
         setPending(next.pending);
       } else {
-        setBefore(null);
-        setView(next);
         setMessage(action.action === "allow" ? "Access granted." : action.action === "revoke" ? "Access revoked." : "No longer shared.");
         refresh();
       }
@@ -151,18 +158,25 @@ export function SessionMemory({ enrollment, changes, root }: { enrollment: strin
       <Group
         id="memory-sessions"
         title="Shared Memory"
-        help="Pair each session separately. Access ends when its MCP connection rebinds, after 10 minutes of inactivity, within 8 hours, or on engine restart."
+        help="Each MCP tool call on this connection renews the 10-minute idle window, up to 8 hours from binding. Reissuing the same binding preserves access. Replacing it or restarting the engine ends access."
       >
         <div className="ms-item-row">
-          <p className="ms-help">
-            Ask the agent to call <code>project_memory_request</code> in the intended session. Compare the session ID and enter its code within five minutes.
-          </p>
+          {available ? (
+            <p className="ms-help">
+              Ask the agent to call <code>project_memory_request</code> in the intended session. Compare the session ID and enter its code within five minutes.
+            </p>
+          ) : (
+            <p className="ms-help">The project is unavailable. You can still revoke individual session grants.</p>
+          )}
           <button type="button" className="ms-button" disabled={busy} onClick={refresh}>
             Refresh access
           </button>
         </div>
         {failed && <p role="alert">Shared Memory could not be loaded. Refresh access to try again.</p>}
-        {pending ? (
+        {available && view?.recordsUnavailable && (
+          <p role="alert">Shared records could not be listed. You can still revoke session access. Refresh access to try again.</p>
+        )}
+        {pending && canPair ? (
           <ReviewRequest
             key={pending.id}
             pending={pending}
@@ -172,31 +186,33 @@ export function SessionMemory({ enrollment, changes, root }: { enrollment: strin
             allow={(read, contribute) => change({ action: "allow", id: pending.id, read, contribute, trustedSession: true })}
           />
         ) : (
-          <form
-            className="ms-add"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (/^[0-9a-f]{12}$/.test(normalized)) void change({ action: "inspect", code: normalized });
-            }}
-          >
-            <label className="ms-field">
-              Session code
-              <input
-                className="ms-input"
-                type="text"
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={32}
-                placeholder="xxxx-xxxx-xxxx"
-                value={code}
-                disabled={busy || !view}
-                onChange={(e) => setCode(e.target.value)}
-              />
-            </label>
-            <button type="submit" className="ms-button" disabled={busy || !view || !/^[0-9a-f]{12}$/.test(normalized)}>
-              Check session
-            </button>
-          </form>
+          available && (
+            <form
+              className="ms-add"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (/^[0-9a-f]{12}$/.test(normalized)) void change({ action: "inspect", code: normalized });
+              }}
+            >
+              <label className="ms-field">
+                Session code
+                <input
+                  className="ms-input"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={32}
+                  placeholder="xxxx-xxxx-xxxx"
+                  value={code}
+                  disabled={busy || !canPair}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+              </label>
+              <button type="submit" className="ms-button" disabled={busy || !canPair || !/^[0-9a-f]{12}$/.test(normalized)}>
+                Check session
+              </button>
+            </form>
+          )
         )}
         {message && <p role="status">{message}</p>}
         {view && !view.grants.length && <p className="ms-empty">No sessions have access.</p>}
@@ -214,62 +230,65 @@ export function SessionMemory({ enrollment, changes, root }: { enrollment: strin
           </div>
         ))}
       </Group>
-      <Group
-        id="memory-records"
-        title="Shared records"
-        help="Select a saved record in Owner submissions below to share one revision. Before sharing a correction, stop sharing the previous revision here. Readers can also see unverified agent contributions."
-      >
-        {view && !view.rows.length && <p className="ms-empty">No shared records on this page.</p>}
-        {view?.rows.map((row) => (
-          <details className="ms-item ms-item-block" key={row.shareId}>
-            <summary>
-              <strong>{row.kind === "owner" ? "Owner excerpt" : "Agent contribution"} · Unverified</strong> · <bdi>{row.body.slice(0, 90)}</bdi>
-            </summary>
-            <p className="evidence-quote" dir="auto">
-              {row.body}
-            </p>
-            {row.grounds && (
-              <p className="evidence-quote">
-                Basis · <bdi>{row.grounds}</bdi>
-              </p>
+      {available && (
+        <Group
+          id="memory-records"
+          title="Shared records"
+          help="Select a saved record in Owner submissions below to share one revision. Before sharing a correction, stop sharing the previous revision here. Readers can also see unverified agent contributions."
+        >
+          {view && !view.recordsUnavailable && !view.rows.length && <p className="ms-empty">No shared records on this page.</p>}
+          {!view?.recordsUnavailable &&
+            view?.rows.map((row) => (
+              <details className="ms-item ms-item-block" key={row.shareId}>
+                <summary>
+                  <strong>{row.kind === "owner" ? "Owner excerpt" : "Agent contribution"} · Unverified</strong> · <bdi>{row.body.slice(0, 90)}</bdi>
+                </summary>
+                <p className="evidence-quote" dir="auto">
+                  {row.body}
+                </p>
+                {row.grounds && (
+                  <p className="evidence-quote">
+                    Basis · <bdi>{row.grounds}</bdi>
+                  </p>
+                )}
+                <p>
+                  {row.author} · {new Date(row.observedAt).toLocaleString()}
+                </p>
+                <p className="ms-help">
+                  Source <code>{row.source}</code>
+                  <br />
+                  Revision <code>{row.revision}</code>
+                  <br />
+                  SHA-256 <code>{row.digest}</code>
+                </p>
+                <Confirm
+                  label={row.kind === "owner" ? "Stop sharing" : "Remove contribution"}
+                  confirmLabel={row.kind === "owner" ? "Remove from Shared Memory" : "Delete contribution"}
+                  disabled={busy}
+                  danger={row.kind === "contribution"}
+                  question={
+                    row.kind === "owner"
+                      ? "Stop sharing this revision? Your private copy remains. This cannot retract copies already received."
+                      : "Permanently delete this finding and its basis from Shared Memory? This cannot retract copies already received."
+                  }
+                  onConfirm={() => change({ action: "hide", revision: row.revision, digest: row.digest, shareId: row.shareId })}
+                />
+              </details>
+            ))}
+          <div className="ms-actions">
+            {before && (
+              <button type="button" className="ms-button" disabled={busy} onClick={() => page(null)}>
+                Latest shared records
+              </button>
             )}
-            <p>
-              {row.author} · {new Date(row.observedAt).toLocaleString()}
-            </p>
-            <p className="ms-help">
-              Source <code>{row.source}</code>
-              <br />
-              Revision <code>{row.revision}</code>
-              <br />
-              SHA-256 <code>{row.digest}</code>
-            </p>
-            <Confirm
-              label={row.kind === "owner" ? "Stop sharing" : "Remove contribution"}
-              confirmLabel={row.kind === "owner" ? "Remove from Shared Memory" : "Delete contribution"}
-              disabled={busy}
-              danger={row.kind === "contribution"}
-              question={
-                row.kind === "owner"
-                  ? "Stop sharing this revision? Your private copy remains. This cannot retract copies already received."
-                  : "Permanently delete this finding and its basis from Shared Memory? This cannot retract copies already received."
-              }
-              onConfirm={() => change({ action: "hide", revision: row.revision, digest: row.digest, shareId: row.shareId })}
-            />
-          </details>
-        ))}
-        <div className="ms-actions">
-          {before && (
-            <button type="button" className="ms-button" disabled={busy} onClick={() => page(null)}>
-              Latest shared records
-            </button>
-          )}
-          {view?.next && (
-            <button type="button" className="ms-button" disabled={busy} onClick={() => page(view.next)}>
-              Older shared records
-            </button>
-          )}
-        </div>
-      </Group>
+            {!view?.recordsUnavailable && view?.next && (
+              <button type="button" className="ms-button" disabled={busy} onClick={() => page(view.next)}>
+                Older shared records
+              </button>
+            )}
+          </div>
+        </Group>
+      )}
     </div>
   );
 }

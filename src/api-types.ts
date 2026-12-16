@@ -1253,6 +1253,7 @@ export interface SessionMemoryGrant extends SessionMemoryPair {
   contribute: boolean;
 }
 export interface SessionMemoryView {
+  recordsUnavailable?: boolean;
   grants: SessionMemoryGrant[];
   pending?: SessionMemoryPair;
   rows: Array<SessionRecord & { shareId: string }>;

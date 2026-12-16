@@ -16,7 +16,7 @@ Use **Settings → Knowledge → Shared Memory** in the Workbench. The owner and
 | --- | --- | --- |
 | `project_memory_status` | None | Current read and contribution permissions and transport expiry |
 | `project_memory_request` | None | Matching code, session identity and expiry. Gives no access by itself. |
-| `project_memory_search` | `query`, optional `before` from prior `next` | Up to ten recent matches with provenance, excerpt, verification status and exact citation handles |
+| `project_memory_search` | Optional `query` (omit it to browse), optional `before` from prior `next` | Up to ten recent matches with provenance, excerpt, verification status and exact citation handles |
 | `project_memory_get` | `revision`, `digest` | Full shared record with author, time and grounds when supplied by its contributor |
 | `project_memory_contribute` | `body` up to 4,000 characters and `grounds` up to 500 | Revision and digest for this unverified submission |
 

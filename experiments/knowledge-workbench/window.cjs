@@ -61,17 +61,60 @@ app
       await wait(allow+".disabled");
       await click(options+"[1]");
       await wait(allow+".disabled");
+      await wait("document.querySelector('.session-memory fieldset')?.textContent.includes('Request expires by')");
+      // Simulate a transient enrollment outage during consent. A restored
+      // enrollment must not reuse a partially confirmed request.
+      await run(`const uiFetch = window.fetch.bind(window);
+        window.outage = true;
+        window.fetch = async (url, options) => {
+          const answer = await uiFetch(url, options);
+          if (String(url)==='/api/v1/knowledge/enrollment' && window.outage) {
+            const view = await answer.json();
+            view.active.available = false;
+            return Response.json(view);
+          }
+          return answer;
+        }; void 0;`);
+      await wait("document.querySelector('.session-memory')?.textContent.includes('project is unavailable') && !document.querySelector('.session-memory fieldset')");
+      await run("window.outage=false;window.fetch=uiFetch;void 0;");
+      await wait("document.querySelector('.session-memory input[type=text]')?.disabled===false");
+      await input(field, code, "HTMLInputElement");
+      await click(button("Check session"));
+      await wait(options+".length===3 && !Array.from("+options+").some(e=>e.checked)");
+      await click(options+"[1]");
       await click(options+"[2]");
+      // Retain the actual grant result, but simulate a failed records page
+      // accompanying that response. Subsequent lists use a stale cursor.
+      await run(`window.fetch = async (url, options) => {
+        if (String(url)!=='/api/v1/knowledge/session-memory') return uiFetch(url, options);
+        const body = JSON.parse(options.body);
+        if (body.action==='list') {
+          body.before=crypto.randomUUID();
+          return uiFetch(url, {...options,body:JSON.stringify(body)});
+        }
+        const response=await uiFetch(url, options);
+        if (!response.ok || body.action!=='allow') return response;
+        return Response.json({...await response.json(), recordsUnavailable:true, rows:[], next:null});
+      };void 0;`);
       await click(allow);
       await wait("document.querySelector('.session-memory')?.textContent.includes('Contribute only')");
+      await wait("document.querySelector('.session-memory')?.textContent.includes('Expires if idle until')");
+      await wait("document.querySelector('.session-memory [role=status]')?.textContent==='Access granted.'");
+      await wait("document.querySelector('.session-memory [role=alert]')?.textContent.includes('could not be listed')");
+      await wait("!("+button("Revoke access")+").disabled && !document.querySelector('.session-memory details')");
+      await run("window.fetch=uiFetch;void 0;");
       writeFileSync(join(memory,"approved"),"",{flag:"wx"});
       await wait("document.querySelector('.session-memory summary')?.textContent.includes('Unverified')");
       await click("document.querySelector('.session-memory summary')");
       await wait("document.querySelector('.session-memory details')?.textContent.includes('Synthetic test evidence')");
+      writeFileSync(join(memory,"disconnect"),"",{flag:"wx"});
+      await wait("document.querySelector('.session-memory')?.textContent.includes('project is unavailable') && !document.querySelector('.session-memory details,.session-memory form')");
       await click(button("Revoke access"));
       await wait("document.querySelector('.session-memory')?.textContent.includes('No sessions have access')");
+      await wait("document.querySelector('.session-memory [role=status]')?.textContent==='Access revoked.'");
       writeFileSync(join(memory,"revoked"),"",{flag:"wx"});
       await waitFile("checked");
+      await click("document.querySelector('.session-memory summary')");
       await click(button("Remove contribution"));
       await click(button("Delete contribution"));
       await wait("!document.querySelector('.session-memory details')");

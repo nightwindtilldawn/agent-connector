@@ -7,6 +7,8 @@ import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { SessionMemory } from "../src/knowledge/session-memory.ts";
+import { SessionRecords } from "../src/knowledge/session-records.ts";
+import { Grants } from "../src/messaging/grants.ts";
 import type { ToolCall } from "../src/messaging/agent-tools.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { Projects } from "../src/messaging/projects.ts";
@@ -73,6 +75,91 @@ function setup(t: TestContext) {
   return { db, memory, owner, run, session, approve, pending, enrollment, projects, root, nested, id };
 }
 const finding = { body: "Synthetic bluebird fact", grounds: "observed in an isolated test" };
+
+test("offline enrollment leaves per-session revoke available without showing records or reviving a grant", windows, async (t) => {
+  const { session, approve, owner, run } = setup(t);
+  const a = session(),
+    b = session();
+  const id = await approve(a);
+  const other = await approve(b);
+  assert.ok((await run(a, "contribute", finding)).revision);
+  const directory = t.mock.method(KnowledgeEnrollment.prototype, "permits", () => false);
+  const view = owner("list");
+  assert.equal(view.recordsUnavailable, true);
+  assert.deepEqual(view.rows, []);
+  assert.equal(view.grants.length, 2);
+  const after = owner("revoke", { id });
+  assert.deepEqual(
+    after.grants.map((p) => p.id),
+    [other],
+  );
+  assert.deepEqual(after.rows, []);
+  directory.mock.restore();
+  assert.ok((await run(a, "search", { query: "bluebird" })).error);
+  assert.equal((await run(b, "status")).read, true);
+});
+
+test("a failed optional records page cannot turn a committed owner decision into a reported refusal", windows, async (t) => {
+  const { session, owner, pending, run } = setup(t);
+  const a = session();
+  const { id } = await pending(a);
+  const fail = t.mock.method(SessionRecords.prototype, "page", () => {
+    throw new EnrollmentError("stale page");
+  });
+  const allowed = owner("allow", { id, read: true, contribute: false, trustedSession: true });
+  assert.equal(allowed.recordsUnavailable, true);
+  assert.equal(allowed.grants[0].id, id);
+  assert.equal((await run(a, "status")).read, true);
+  const revoked = owner("revoke", { id });
+  assert.equal(revoked.recordsUnavailable, true);
+  assert.deepEqual(revoked.grants, []);
+  fail.mock.restore();
+  assert.equal((await run(a, "status")).read, false);
+});
+
+test("ordinary transport activity renews only the idle limit, never the code or absolute grant lifetime", windows, async (t) => {
+  const { session, owner, pending, run } = setup(t);
+  const a = session(),
+    grants = new Grants();
+  const start = Date.now(),
+    minute = 60000;
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const issued = grants.issue("synthetic", "relay", "unit", a.principal);
+  assert.ok(issued.ok);
+  const g = issued.grant;
+  a.transportCurrent = () => grants.active(g);
+  a.sessionExpiresAt = () => grants.expiresAt(g);
+  const request = await pending(a);
+  const view = owner("allow", { id: request.id, read: true, contribute: false, trustedSession: true });
+  assert.equal(view.grants[0].expiresAt, start + 10 * minute);
+  for (let i = 9; i < 480; i += 9) {
+    now = start + i * minute;
+    assert.ok(grants.use(g.token));
+    assert.equal(owner("list").grants[0].expiresAt, Math.min(start + 480 * minute, now + 10 * minute));
+    assert.throws(() => owner("inspect", { code: request.code }), EnrollmentError);
+  }
+  now = start + 480 * minute;
+  assert.deepEqual(owner("list").grants, []);
+  assert.ok((await run(a, "search", { query: "bluebird" })).error);
+});
+
+test("new readers can discover recent findings without guessing keywords or exposing owner controls", windows, async (t) => {
+  const { session, approve, run, owner } = setup(t);
+  const a = session(),
+    b = session();
+  await approve(a, false, true);
+  const item = await run(a, "contribute", finding);
+  assert.ok((await run(a, "search")).error);
+  await approve(b, true, false);
+  const recent = await run(b, "search");
+  assert.deepEqual(recent, await run(b, "search", { query: "bluebird" }));
+  assert.ok(Array.isArray(recent.rows));
+  assert.equal(recent.rows[0].revision, item.revision);
+  assert.ok(!("shareId" in recent.rows[0]) && !("grounds" in recent.rows[0]));
+  owner("hide", { ...item, shareId: item.revision });
+  assert.deepEqual((await run(b, "search")).rows, []);
+});
 test("the owner inspects one live request and explicitly trusts a scoped audience, never a session label", windows, async (t) => {
   const { db, session, owner, pending, run } = setup(t);
   const a = session();

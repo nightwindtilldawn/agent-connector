@@ -83,7 +83,15 @@ export function KnowledgeSettings({ changes }: { changes: EventTarget }) {
               disabled={busy}
               onConfirm={change}
             />
-            {view.active.available && <SessionMemory key={"memory-" + view.active.id} changes={changes} enrollment={view.active.id} root={view.active.root} />}
+            {!loadError && (
+              <SessionMemory
+                key={view.active.id + (view.active.available ? "-online" : "-unavailable")}
+                changes={changes}
+                enrollment={view.active.id}
+                root={view.active.root}
+                available={view.active.available}
+              />
+            )}
             {view.active.available && (
               <OwnerRecords
                 changes={changes}

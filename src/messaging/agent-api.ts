@@ -323,6 +323,10 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       let sessionChannel: string | undefined;
       let sessionBinding: object | undefined;
       if (memoryTools.has(tool.name)) {
+        if (!body.arguments || typeof body.arguments !== "object" || Array.isArray(body.arguments)) {
+          json(res, 400, { error: "Expected project memory arguments." });
+          return true;
+        }
         const channel = req.headers["x-agent-memory-channel"];
         if (typeof channel !== "string" || !/^[a-f0-9]{64}$/.test(channel)) {
           grants.revoke(grant.token);

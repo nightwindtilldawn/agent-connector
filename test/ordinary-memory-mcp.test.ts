@@ -199,6 +199,11 @@ test("ordinary MCP sessions pair independently, share a finding across providers
   assert.ok(revision && digest === createHash("sha256").update(body).digest("hex"));
   denied(await reader("get", { revision, digest }));
   const read = await allow(reader, true, false);
+  const latest = await reader("search");
+  assert.deepEqual(
+    latest.rows.map((row: { revision: string }) => row.revision),
+    [revision],
+  );
   const handle = { revision, digest };
   const replacement = await connect("codex");
   denied(await replacement("get", handle));

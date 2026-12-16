@@ -57,10 +57,10 @@ export class SessionRecords {
     return this.select(enrollment, before, [], 20);
   }
 
-  search(enrollment: string, query: string, before?: string | null) {
-    check(typeof query === "string" && query.isWellFormed() && query.length <= 200 && !query.includes("\0"));
-    const terms = evidenceTerms(query, "all");
-    check(terms.length && terms.length <= MAX_EVIDENCE_TERMS);
+  search(enrollment: string, query?: string, before?: string | null) {
+    check(query === undefined || (typeof query === "string" && query.isWellFormed() && query.length <= 200 && !query.includes("\0")));
+    const terms = query === undefined ? [] : evidenceTerms(query, "all");
+    check(query === undefined || (terms.length && terms.length <= MAX_EVIDENCE_TERMS));
     const { rows, next } = this.select(enrollment, before, terms, 10);
     return {
       rows: rows.map(({ body, grounds: _grounds, shareId: _share, ...identity }) => {
