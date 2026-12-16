@@ -1,8 +1,8 @@
 // Private local journal for generated practice only. Caller controls the trusted
 // parent directory and its ACLs. Do not publish these files or give them to graders.
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { blindIndex, type TrialPlan, trialDigest } from "./trial.ts";
 
@@ -19,6 +19,22 @@ interface JournalView {
 function check(value: unknown): asserts value {
   if (!value) throw Error("Invalid Codex practice journal");
 }
+// Git cleanliness cannot detect ignored files or an empty output directory. Resolve
+// junctions in the trusted existing parent. A linked checkout has a .git file.
+export function privateStudyDirectory(folder: string) {
+  check(typeof folder === "string" && !!folder.trim());
+  const path = resolve(folder);
+  const parent = realpathSync.native(dirname(path));
+  check(lstatSync(parent).isDirectory() && !!basename(path));
+  const target = join(parent, basename(path));
+  if (lstatSync(target, { throwIfNoEntry: false })) throw Object.assign(Error("Existing study directory"), { code: "EEXIST" });
+  for (let dir = parent; ; dir = dirname(dir)) {
+    if (lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) throw Error("Private study output must be outside Git worktrees");
+    if (dirname(dir) === dir) break;
+  }
+  return target;
+}
+
 function schedule(plan: TrialPlan, retainedPlan: string) {
   const frozen = structuredClone(plan);
   check(frozen.options.client === "codex" && frozen.options.feeMicrosLimit === 0);
@@ -46,7 +62,7 @@ function parse(bytes: Buffer) {
  * Retain the returned seal digest separately from the journal. */
 export function createStudyJournal(path: string, plan: TrialPlan, retainedPlan: string) {
   const slots = schedule(plan, retainedPlan);
-  const dir = resolve(path);
+  const dir = privateStudyDirectory(path);
   mkdirSync(dir, { mode: 0o700 });
   const identity = lstatSync(dir, { bigint: true });
   let previous = initial(retainedPlan);

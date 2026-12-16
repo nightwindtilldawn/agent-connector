@@ -181,12 +181,29 @@ test("acquisition commitments cover every assignment and cannot be swapped, reca
   first.actions[0].atMs--;
   first.calls[0].attempts[0].proofDigest = source.acquisitions[1].calls[0].attempts[0].proofDigest;
   retained.acquisitions[0] = trialDigest(first);
-  assert.throws(release, /reused attempt proof/);
+  assert.throws(release, /reused acquisition proof/);
   first.calls[0].attempts[0].proofDigest = trialDigest("replacement proof");
   assert.throws(release);
   retained.acquisitions[0] = trialDigest(first);
   assert.notEqual(release().handoffDigest, retained.handoffDigest);
   assert.equal(score().verdict, "inconclusive");
+});
+
+test("every fee proof, including zero cost, must be unique across all fees and attempt closures in both orders", () => {
+  const { source, anchors } = sample();
+  const release = () => prepareCodexGrading(source, anchors);
+  const [earlier, middle, later] = source.acquisitions;
+  const original = middle.fee;
+  assert.equal(original.micros, 0);
+  assert.equal(release().packets.length, 36);
+  for (const proofDigest of [earlier.fee.proofDigest!, earlier.calls[0].attempts[0].proofDigest, later.calls[0].attempts[0].proofDigest]) {
+    middle.fee = { micros: 0, proofDigest };
+    anchors.acquisitions[1] = trialDigest(middle);
+    assert.throws(release, /reused acquisition proof/);
+  }
+  middle.fee = original;
+  anchors.acquisitions[1] = trialDigest(middle);
+  assert.equal(release().packets.length, 36);
 });
 
 test("reject changed reviewer IDs, replaced grades, stale handoffs and a valid sheet from a different release", () => {

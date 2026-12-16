@@ -18,7 +18,16 @@ import {
 import { stopTree } from "../../src/knowledge/process-tree.ts";
 import { trialDigest } from "../shared-memory-p0/trial.ts";
 import { ProbeFailure } from "./thread-attribution.ts";
-import { checkStudyStartup, checkStudyTools, studySettingsDigest, studySurface, studyThreadSettings, studyTools, studyToolsDigest } from "./study-tools.ts";
+import {
+  checkStudyStartup,
+  checkStudyTools,
+  studyDeadlineMs,
+  studySettingsDigest,
+  studySurface,
+  studyThreadSettings,
+  studyTools,
+  studyToolsDigest,
+} from "./study-tools.ts";
 import { studyWire } from "./study-wire.ts";
 
 const now = () => Math.floor(performance.now());
@@ -232,7 +241,7 @@ async function drive(assignment, signal, observations) {
   const { version, sha256, lookupDigest, toolLimit } = assignment;
   const observe = (o) => observations.push({ ...o, atMs: now() });
   const failure = new ProbeFailure();
-  const deadlineAtMs = observations[0].atMs + 60_000;
+  const deadlineAtMs = observations[0].atMs + studyDeadlineMs;
   let child;
   const wire = studyWire(assignment, {
     lookupDigest,

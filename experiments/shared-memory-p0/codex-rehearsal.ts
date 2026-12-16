@@ -1,7 +1,7 @@
 // Acceptance for PUBLIC, generated loopback fixtures only. Every answer is a scripted
 // transport receipt. No outcome from this module measures model effectiveness.
 import { CODEX_LOOPBACK_MODEL } from "../../src/knowledge/codex-task-launcher.ts";
-import { studyExpectedAnswer, studySettingsDigest, studyToolsDigest } from "../codex-qualification/study-tools.ts";
+import { studyDeadlineMs, studyExpectedAnswer, studySettingsDigest, studyToolsDigest } from "../codex-qualification/study-tools.ts";
 import { studyWire } from "../codex-qualification/study-wire.ts";
 import { collectCodexTrace, type CodexObservation } from "./codex-collector.ts";
 import { assertDistinctRoutes, dispatchSlot, prepareExecution } from "./codex-execution.ts";
@@ -129,6 +129,7 @@ export function practiceReader(batch: Batch) {
         o.tools <= input.toolLimit &&
         o.tokens <= input.tokenLimit &&
         o.elapsedMs <= plan.capMs &&
+        o.elapsedMs < studyDeadlineMs &&
         points[0].tools === calls &&
         points[0].tokens === o.tokens,
       "resource mismatch",

@@ -34,7 +34,8 @@ export interface GradingAnchors {
   lookups: string;
   audit: string;
   // The independent observer retains trialDigest(acquisition) in schedule order.
-  // Keep attempt proofs specific to each call and assignment, including retries.
+  // Each closure, retry and known fee (including zero) requires a distinct proof.
+  // For a shared statement retain a separate assignment-specific fee record per slot.
   acquisitions: readonly string[];
 }
 
@@ -62,17 +63,17 @@ export function prepareCodexGrading(source: GradingSource, retained: GradingAnch
       retained.acquisitions.length === plan.schedule.length,
     "missing acquisition evidence",
   );
-  const attempts = new Set<string>();
+  const proofs = new Set<string>();
+  const claimProof = (digest: string) => {
+    check(!proofs.has(digest), "reused acquisition proof");
+    proofs.add(digest);
+  };
   for (const [i, row] of audit.receipts.entries()) {
     const evidence = acquisitions[i];
     const replay = verifyCodexAcquisition(plan, retained.plan, i, traces[i], evidence, retained.acquisitions[i]);
     check(trialDigest(row) === trialDigest(replay), "acquisition receipt replay mismatch");
-    for (const call of evidence.calls) {
-      for (const { proofDigest } of call.attempts) {
-        check(!attempts.has(proofDigest), "reused attempt proof");
-        attempts.add(proofDigest);
-      }
-    }
+    if (evidence.fee.proofDigest !== null) claimProof(evidence.fee.proofDigest);
+    for (const call of evidence.calls) for (const attempt of call.attempts) claimProof(attempt.proofDigest);
   }
   reconcile(input, plan, audit);
   assertDistinctRoutes(

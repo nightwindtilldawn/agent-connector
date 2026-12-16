@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { studyExpectedAnswer } from "../experiments/codex-qualification/study-tools.ts";
+import { studyDeadlineMs, studyExpectedAnswer } from "../experiments/codex-qualification/study-tools.ts";
 import { studyWire } from "../experiments/codex-qualification/study-wire.ts";
 import { dispatchSlot } from "../experiments/shared-memory-p0/codex-execution.ts";
 import { practiceReader, preparePractice, replayPractice, type NativeResult } from "../experiments/shared-memory-p0/codex-rehearsal.ts";
@@ -64,6 +64,31 @@ test("complete public rehearsal binds every observed action, including an irrele
   const second = rows[1].result.observations.find((e) => e.type === "launch")!;
   second.route.workspaceDigest = first.route.workspaceDigest;
   assert.throws(() => replayPractice(batch, rows), /reused assignment/);
+});
+
+test("the native deadline excludes its boundary at acquisition and throughout full replay", () => {
+  assert.equal(studyDeadlineMs, 60_000);
+  const { issued, result } = record(0);
+  const terminal = result.observations.at(-1)!;
+  terminal.atMs = 59_999;
+  assert.equal(practiceReader(batch)(0, issued, result).receipt.observation.elapsedMs, 59_999);
+  for (const elapsed of [60_000, 60_001, 900_000]) {
+    terminal.atMs = elapsed;
+    assert.throws(() => practiceReader(batch)(0, issued, result), /resource mismatch/);
+  }
+
+  const rows = batch.plan.schedule.map((_, i) => record(i));
+  const shifted = rows.at(-1)!;
+  // The clock origin is independent of the measured duration. Delay launch and
+  // every subsequent event without changing the receiver's own work interval.
+  const start = 1_000_000;
+  shifted.issued.startedAt = start;
+  const events = shifted.result.observations;
+  const delay = 59_999 - events.at(-1)!.atMs;
+  for (const e of events) e.atMs += start + (e.type === "dispatch" ? 0 : delay);
+  assert.equal(replayPractice(batch, rows).assignments, 36);
+  for (const e of events) if (e.type !== "dispatch") e.atMs++;
+  assert.throws(() => replayPractice(batch, rows), /resource mismatch/);
 });
 
 test("generated acquisition rejects script, clock, answer, identity and projection drift before advancing", () => {

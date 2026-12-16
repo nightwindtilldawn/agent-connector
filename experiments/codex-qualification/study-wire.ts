@@ -6,7 +6,7 @@ import { assemble } from "../shared-memory-p0/packet.ts";
 import type { CodexStudy } from "../shared-memory-p0/codex-trial.ts";
 import { trialDigest, type Arm } from "../shared-memory-p0/trial.ts";
 import { createStudyAccess, type StudyGuard } from "./study-access.ts";
-import { studyExpectedAnswer } from "./study-tools.ts";
+import { studyDeadlineMs, studyExpectedAnswer } from "./study-tools.ts";
 
 type Assignment = Pick<CodexStudy["cases"][number], "sources" | "task" | "taskRevision" | "objective" | "nominations"> & {
   arm: Arm;
@@ -34,7 +34,13 @@ export function studyWire(input: Assignment, host?: StudyGuard) {
   const lookupDigest = trialDigest(sources);
   // Standalone pure oracle tests and receipt replay use no process. Native dispatch
   // always supplies the actual host lifetime and frozen limits.
-  const guard = host ?? { lookupDigest, deadlineAtMs: performance.now() + 60_000, signal: new AbortController().signal, toolLimit: 3, current: () => true };
+  const guard = host ?? {
+    lookupDigest,
+    deadlineAtMs: performance.now() + studyDeadlineMs,
+    signal: new AbortController().signal,
+    toolLimit: 3,
+    current: () => true,
+  };
   const access = createStudyAccess({ ...guard, ...identity, sources });
   requireMatch(
     ["A", "D", "H"].includes(arm) && typeof objective === "string" && objective.isWellFormed() && !objective.includes(PUSHED_CONTEXT_FRAME),
