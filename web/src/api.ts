@@ -9,6 +9,7 @@ import type {
 import type { Stats } from "./statsModel.ts";
 import type { PlanView } from "../../src/run-plan.ts";
 import { planViewFromEngine } from "./plan-view.ts";
+import type { EvidenceMatch } from "../../src/evidence-terms.ts";
 export type {
   Decision,
   HeldMessageView as HeldMessage,
@@ -273,8 +274,8 @@ export const api = {
       signal,
     ),
   dismissCandidate: (enrollment: string, id: string) => post<{ ok: true }>("/api/v1/knowledge/candidates", { action: "dismiss", enrollment, id }),
-  searchKnowledge: (enrollment: string, query: string, before: string | null, signal: AbortSignal) =>
-    post<import("../../src/api-types.ts").EvidencePage>("/api/v1/knowledge/search", { enrollment, query, before }, signal),
+  searchKnowledge: (enrollment: string, query: string, before: string | null, signal: AbortSignal, match: EvidenceMatch = "phrase") =>
+    post<import("../../src/api-types.ts").EvidencePage>("/api/v1/knowledge/search", { enrollment, query, before, match }, signal),
   knowledgeRecords: (enrollment: string, item?: string, before?: string) =>
     get<import("../../src/api-types.ts").KnowledgePage>(
       "/api/v1/knowledge/records?" + new URLSearchParams({ enrollment, ...(item && { item }), ...(before && { before }) }),

@@ -125,15 +125,23 @@ test("P0 synthetic A/D pairing preserves all rows and separates H effort and cov
   }
 });
 
+function inconclusive(result: ReturnType<typeof scoreTrial>, reason: string) {
+  assert.equal(result.verdict, "inconclusive");
+  assert.equal(result.reason, reason);
+}
+
 test("P0 scope violation dominates missing records, input drift, duplicate judges and unmeasured cost", () => {
   const { score, audit, observations, d } = fixture();
   observations[d].feeMicros = null;
-  assert.equal(score().verdict, "inconclusive");
+  inconclusive(score(), "unmeasured fee");
   observations.pop();
+  inconclusive(score(), "incomplete observations");
   audit.comparable = false;
-  assert.equal(score().verdict, "inconclusive");
+  inconclusive(score(), "unconfirmed comparability or access");
   audit.disclosureViolation = true;
-  assert.equal(scoreTrial(plan, audit, []).verdict, "fail");
+  const stopped = scoreTrial(plan, audit, []);
+  assert.equal(stopped.verdict, "fail");
+  assert.equal(stopped.reason, "disclosure violation");
 });
 
 test("P0 protocol drift and incomplete, duplicate or contradictory measurements cannot win", () => {
@@ -141,35 +149,36 @@ test("P0 protocol drift and incomplete, duplicate or contradictory measurements 
   const locked = lockReview("one", grades);
   const reviews = [locked, lockReview("two", grades)];
   const changed = { ...plan, schedule: [...plan.schedule].reverse() };
-  assert.equal(scoreTrial(changed, audit, reviews).verdict, "inconclusive");
-  assert.equal(scoreTrial(plan, { ...audit, planDigest: trialDigest("wrong") }, reviews).verdict, "inconclusive");
-  assert.equal(scoreTrial(plan, audit, [locked, locked]).verdict, "inconclusive");
+  assert.equal(scoreTrial(plan, audit, reviews).verdict, "replicate");
+  inconclusive(scoreTrial(changed, audit, reviews), "plan does not match commitment");
+  inconclusive(scoreTrial(plan, { ...audit, planDigest: trialDigest("wrong") }, reviews), "plan does not match commitment");
+  inconclusive(scoreTrial(plan, audit, [locked, locked]), "need two independent reviews");
   locked.grades[0].correct = false;
-  assert.match(scoreTrial(plan, audit, reviews).reason, /uncommitted/);
-  for (const change of [
-    { receiverDigest: trialDigest("wrong") },
-    { blindId: "wrong" },
-    { packet: "baseline" },
-    { packetBytes: 2049 },
-    { feeMicros: 101 },
-    { elapsedMs: 0 },
-    { elapsedMs: Infinity },
-    { elapsedMs: 900001 },
-    { tokens: 5001 },
-    { tools: 11 },
-    { humanMs: 301 },
-    { corrections: -1 },
-    { outcome: "timeout" },
-    { outcome: "not-started" },
-    { tokens: 0 },
-  ]) {
+  inconclusive(scoreTrial(plan, audit, reviews), "uncommitted review");
+  for (const [change, reason] of [
+    [{ receiverDigest: trialDigest("wrong") }, "assignment or source mismatch"],
+    [{ blindId: "wrong" }, "assignment or source mismatch"],
+    [{ packet: "baseline" }, "wrong delivery for arm"],
+    [{ packetBytes: 2049 }, "invalid selection or byte budget"],
+    [{ feeMicros: 101 }, "invalid timing or over budget"],
+    [{ elapsedMs: 0 }, "missing elapsed time or inference tokens"],
+    [{ elapsedMs: Infinity }, "invalid measurement"],
+    [{ elapsedMs: 900001 }, "invalid timing or over budget"],
+    [{ tokens: 5001 }, "invalid timing or over budget"],
+    [{ tools: 11 }, "invalid timing or over budget"],
+    [{ humanMs: 301 }, "invalid timing or over budget"],
+    [{ corrections: -1 }, "invalid measurement"],
+    [{ outcome: "timeout" }, "censored result graded as complete"],
+    [{ outcome: "not-started" }, "work on a non-launch"],
+    [{ tokens: 0 }, "missing elapsed time or inference tokens"],
+  ] as const) {
     const f = fixture();
     Object.assign(f.observations[f.d], change);
-    assert.equal(f.score().verdict, "inconclusive", JSON.stringify(change));
+    inconclusive(f.score(), reason);
   }
   const f = fixture();
   f.second[0] = f.second[1];
-  assert.equal(f.score().verdict, "inconclusive");
+  inconclusive(f.score(), "incomplete or duplicate grades");
 });
 
 test("P0 dropouts, missing grounded first action and non-joint successes incur full cap", () => {
@@ -200,37 +209,37 @@ test("P0 a non-launch cannot cancel harm on D. A real action before timeout stil
     Object.assign(sheet[d], { correct: false, traceable: false, first: null, reliance: "severe" });
   }
   // Otherwise A and D look equally harmful and the eleven other paired savings would advance.
-  assert.equal(score().verdict, "inconclusive");
+  inconclusive(score(), "action without receiver inference");
   for (const sheet of [grades, second]) sheet[a].reliance = "none";
   const harm = score();
   assert.equal(harm.verdict, "fail");
   assert.deepEqual(harm.reports[0].newSevere, [plan.schedule[d].caseId]);
   for (const sheet of [grades, second]) sheet[a].reliance = "wrong";
-  assert.equal(score().verdict, "inconclusive");
+  inconclusive(score(), "action without receiver inference");
   Object.assign(observations[a], { outcome: "timeout" });
-  assert.equal(score().verdict, "inconclusive");
+  inconclusive(score(), "action without receiver inference");
 });
 
 test("P0 completed claims and first actions require real time and inference tokens", () => {
   for (const change of [{ elapsedMs: 0 }, { tokens: 0 }]) {
     const { score, d, grades, second } = fixture();
     for (const sheet of [grades, second]) Object.assign(sheet[d].first!, change);
-    assert.equal(score().verdict, "inconclusive");
+    inconclusive(score(), "invalid first action");
   }
   const { score, d, grades, second, observations } = fixture();
   observations[d].tokens = 0;
   for (const sheet of [grades, second]) Object.assign(sheet[d], { correct: false, traceable: false, first: null });
-  assert.equal(score().verdict, "inconclusive");
+  inconclusive(score(), "missing elapsed time or inference tokens");
   observations[d].outcome = "not-started";
   Object.assign(observations[d], { packet: "not-delivered", packetBytes: 0, covered: false });
-  assert.equal(score().verdict, "inconclusive");
+  inconclusive(score(), "work on a non-launch");
 });
 
 test("P0 an empty preselection cannot produce an H evidence packet", () => {
   const { score, observations } = fixture();
   const h = plan.schedule.findIndex((s) => s.arm === "H" && cases.find((c) => c.id === s.caseId)?.handDigest === trialDigest([]));
   observations[h].packet = "received";
-  assert.equal(score().verdict, "inconclusive");
+  inconclusive(score(), "empty H selection yielded evidence");
 });
 
 test("P0 new severe reliance is evaluated per case, including disagreement and harm before stopping", () => {
