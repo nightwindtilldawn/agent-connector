@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runSubscriptionSmokeRead } from "./rollout-profile-driver.mjs";
+import { runWorkingSession } from "./working-session-launch.mjs";
 import { createSubscriptionFixtureTaskLauncher } from "../../src/knowledge/claude-task-launcher.ts";
 import { personalPolicy, personalSubscription, pinnedSubscriptionPlugins, subscriptionLimitAllowsTask, subscriptionLimitRefusal, subscriptionOwnerMode, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
 
@@ -67,7 +68,19 @@ test("external transport requires its operator entry point and exact opt-in", ()
   assert.equal(custom.status, 1);
 });
 
-test("preflight with no dedicated profile returns a content-free refusal before calling Claude", async () => {
+test("exact operator flags cannot authorize billing, even before any workspace exists", async () => {
+  const argv = process.argv;
+  try {
+    process.argv = [argv[0], fileURLToPath(new URL("./subscription-smoke.mjs", import.meta.url)), "--run-subscription-smoke"];
+    assert.throws(() => runSubscriptionSmokeRead({}), /Billing cannot be verified before native launch/);
+    for (const flag of ["--run-subscription", "--run-native-subscription"]) {
+      process.argv = [argv[0], fileURLToPath(new URL("./working-session-check.mjs", import.meta.url)), flag];
+      await assert.rejects(runWorkingSession({}), { message: "Synthetic working session failed at billing.", scratchRemovable: true });
+    }
+  } finally { process.argv = argv; }
+});
+
+test("diagnostics still check the profile while owner tasks stop at billing", async () => {
   const temp = await realpath(tmpdir()), root = await mkdtemp(join(temp, "ac-absent-profile-"));
   try {
     const script = fileURLToPath(new URL("./subscription-smoke.mjs", import.meta.url));
@@ -82,9 +95,9 @@ test("preflight with no dedicated profile returns a content-free refusal before 
         const denied = spawnSync(process.execPath, [owner, "--run-subscription-owner-" + mode], { env: { ...process.env, LOCALAPPDATA: root },
           encoding: "utf8", timeout: 15000, windowsHide: true });
         assert.equal(denied.status, 1);
-        assert.match(denied.stderr, /Dedicated native profile missing or redirected\./);
+        assert.match(denied.stderr, /Billing cannot be verified before native launch\./);
         assert.deepEqual(JSON.parse(denied.stderr.split(/\r?\n/)[0]), {
-          fixtureStage: "preflight-refusal", launchStage: "preflight", ownerStatus: 409, peerObserved: false, effectChecks: 0 });
+          fixtureStage: "preflight-refusal", launchStage: "launch", ownerStatus: 409, peerObserved: false, effectChecks: 0 });
         assert.ok(!denied.stdout.includes("selectedQuoteReturned"));
       }
     }

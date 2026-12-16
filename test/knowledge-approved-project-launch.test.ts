@@ -42,7 +42,7 @@ test("one-shot operator pins the enrolled project, task and recipient before sub
   const argv = process.argv,
     local = process.env.LOCALAPPDATA;
   try {
-    // Positive coverage ends at the real missing-profile check, before Claude or any provider can start.
+    // A valid launch must stop before even looking for the dedicated profile.
     process.env.LOCALAPPDATA = join(root, "absent");
     assert.throws(() => createApprovedProjectReadLauncher(host), /unavailable/);
     process.argv = [argv[0], fileURLToPath(new URL("../operators/claude-project-read.mjs", import.meta.url)), "--run-approved-project-read"];
@@ -65,7 +65,7 @@ test("one-shot operator pins the enrolled project, task and recipient before sub
     const launch = createApprovedProjectReadLauncher(host);
     const [first, concurrent] = await Promise.allSettled([launch(task), launch(task)]);
     assert.equal(first.status, "rejected");
-    assert.match(first.reason.message, /Dedicated native profile missing or redirected/);
+    assert.match(first.reason.message, /Billing cannot be verified before native launch/);
     assert.equal(concurrent.status, "rejected");
     assert.match(concurrent.reason.message, /Claude task launch unavailable/);
   } finally {

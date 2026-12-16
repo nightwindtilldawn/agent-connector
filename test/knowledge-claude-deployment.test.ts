@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { Billing } from "../src/billing.ts";
+import { ClaudeChannel } from "../src/claude-channel.ts";
 import { openDb } from "../src/db.ts";
 import { CLAUDE_READ_MARKER, workbenchReadDeployment } from "../src/knowledge/claude-read-deployment.ts";
 import { PILOT_AUDIENCE } from "../src/knowledge/claude-read-pilot.ts";
@@ -19,6 +21,7 @@ import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
 import { createWorkbenchClaudeReads } from "../src/knowledge/workbench-claude-reads.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { claudeIntegration } from "../src/messaging/integrations/claude.ts";
 import { Projects } from "../src/messaging/projects.ts";
 
 test("profiles name the qualified surface, so a registered compatible build keeps existing trust and markers", () => {
@@ -152,11 +155,29 @@ test("desktop and unflagged engine require a matching marker and independent sco
   const epoch = pilot.view(enrollment).epoch;
   assert.ok(epoch);
   assert.equal(reads.billingBlocked, true);
-  await assert.rejects(
-    pilot.run({ enrollment, collection, epoch, prompt: "Generated test." }, new AbortController().signal, () => {}),
-    /Billing cannot be verified/,
-  );
-  assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE action='billing-task' AND outcome='denied'").get()!.n, 1);
+  // An authorized native queue and a funded budget cannot release a memory turn.
+  const billing = new Billing(db);
+  const integrations = [claudeIntegration(new ClaudeChannel(dataDir))];
+  for (const mode of ["subscription", "strict", "monitored", "provider"]) {
+    if (mode !== "subscription") {
+      const rule =
+        mode === "provider"
+          ? { mode, monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] }
+          : { mode, monthlyCents: 100, taskCents: 50, stopPercent: 80, sources: ["credits"] };
+      const acceptance = mode === "provider" ? { acceptProviderBilling: true } : mode === "monitored" ? { acceptOvershoot: true } : {};
+      const revision = billing.view(integrations).revision;
+      assert.equal(billing.change({ kind: "user" }, { revision, provider: "claude", rule, ...acceptance }, integrations), undefined);
+    }
+    assert.equal(billing.providerReady("claude", integrations[0].billing), mode === "provider");
+    await assert.rejects(
+      pilot.run({ enrollment, collection, epoch, prompt: "Generated test." }, new AbortController().signal, () => {}),
+      /Billing cannot be verified/,
+    );
+    assert.deepEqual(pilot.view(enrollment).units, []);
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE action='billing-task' AND outcome='denied'").get()!.n, 4);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM knowledge_read_debits").get()!.n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM billing_tasks").get()!.n, 0);
   unlinkSync(file);
   assert.equal(deployment.current(), false);
   await assert.rejects(

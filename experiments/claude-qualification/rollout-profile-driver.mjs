@@ -9,7 +9,7 @@ import { claudeReadArgs, isolatedClaudeEnvironment, pinnedClaudeExecutable, read
 import { lookUpStartTimesAsync } from "../../src/live.ts";
 import { bindLaunchedClaudeRelay } from "./controlled-launch-reference.mjs";
 import { stopHarness } from "./fixture-harness.mjs";
-import { dedicatedConfigDir, personalSubscriptionInit, requirePersonalSubscription, SmokeRefusal, subscriptionLimitAllowsTask, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
+import { dedicatedConfigDir, personalSubscriptionInit, requireClaudeSubscriptionBilling, requirePersonalSubscription, SmokeRefusal, subscriptionLimitAllowsTask, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
 
 /** onBound and onStopped are synchronous. onBound freezes the OS-observed direct peer before a single fixture prompt.
  * All event recipients are the calling experiment. No conversation output is logged by the driver. */
@@ -23,6 +23,7 @@ export function runSubscriptionSmokeRead({ root, workspace, sessionId, dataDir, 
   if (process.argv.length !== 3 || process.argv[1] !== fileURLToPath(new URL("./subscription-smoke.mjs", import.meta.url)) ||
       process.argv[2] !== "--run-subscription-smoke") throw new SmokeRefusal("Explicit subscription smoke opt-in required.");
   const prompt = "Use memory_search once with query 'disposable fixture'. Pass the returned revision and digest to memory_get_source once. Reply with only its complete quote.";
+  requireClaudeSubscriptionBilling("launch");
   return runReadProfile({ root, workspace, sessionId, dataDir, prompt, onBound, onInit, onEvent, onStopped, subscriptionFlags: true }, true);
 }
 
@@ -79,6 +80,7 @@ async function runReadProfile({ root, workspace, sessionId, dataDir, model, prom
     const reference = await bindLaunchedClaudeRelay({ pid: child.pid }, expected);
     if (!live()) throw Error("Lost fixture child before prompt.");
     onBound({ pid: child.pid, configDir, reference, live });
+    if (genuine) requireClaudeSubscriptionBilling("owner");
     child.stdin.write(JSON.stringify({ type: "user", session_id: sessionId, parent_tool_use_id: null, message: { role: "user", content: prompt } }) + "\n");
     let bytes = 0, pending = "", initialized = false, result;
     child.stdout.setEncoding("utf8");

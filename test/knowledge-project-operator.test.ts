@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { approvedRepository, attemptStatus, finishAttempt, reserveAttempt } from "../operators/project-read-reservation.mjs";
+import { attemptStatus, finishAttempt, reserveAttempt } from "../operators/project-read-reservation.mjs";
 import { ApprovedProjectReads } from "../operators/project-read-store.mjs";
 import { openDb } from "../src/db.ts";
 import { APPROVED_PROJECT_PROFILE as profile, APPROVED_PROJECT_QUERY as query } from "../src/knowledge/claude-task-launcher.ts";
@@ -57,11 +57,10 @@ test("the operator reservation survives a competitor, a restart and incomplete s
   await assert.rejects(claim());
 });
 
-test("the actual operator worker refuses before activation with an uncorroborated profile location", windows, async (t) => {
+test("the operator worker refuses unverifiable billing before selecting a project or consuming an attempt", windows, async (t) => {
   const dir = await scratch(t);
   const command = fileURLToPath(new URL("../operators/claude-project-read.mjs", import.meta.url));
-  // A shallow CI clone or fork lacks the approved local checkout's merge history or origin.
-  const stage = (await approvedRepository(dirname(command)).catch(() => null)) ? "account-location" : "project-selection";
+  const stage = "billing";
   await assert.rejects(
     execute(process.execPath, [command, "--run-approved-project-read"], {
       env: { ...process.env, LOCALAPPDATA: dir },

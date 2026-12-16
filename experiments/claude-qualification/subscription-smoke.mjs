@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isolatedClaudeEnvironment, pinnedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
-import { dedicatedConfigDir, requirePersonalSubscription, SmokeRefusal } from "../../src/knowledge/claude-subscription.ts";
+import { dedicatedConfigDir, requireClaudeSubscriptionBilling, requirePersonalSubscription, SmokeRefusal } from "../../src/knowledge/claude-subscription.ts";
 
 async function preflight() {
   const temp = await realpath(tmpdir());
@@ -27,6 +27,7 @@ if (import.meta.main) {
     if (process.argv.length !== 3) throw new SmokeRefusal("Choose --preflight or --run-subscription-smoke without other arguments.");
     if (process.argv[2] === "--preflight") await preflight();
     else if (process.argv[2] === "--run-subscription-smoke") {
+      requireClaudeSubscriptionBilling("launch");
       const { runGeneratedSubscriptionSmoke } = await import("./rollout-admission-check.mjs");
       const result = await runGeneratedSubscriptionSmoke();
       console.log(JSON.stringify(result));

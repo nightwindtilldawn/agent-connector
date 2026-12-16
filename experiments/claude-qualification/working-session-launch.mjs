@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { claudeReadArgs, isolatedClaudeEnvironment, nativeReadTools, qualifiedClaudeExecutable, readServer } from "../../src/knowledge/claude-read-launch.ts";
-import { dedicatedConfigDir, requirePersonalSubscription, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
+import { dedicatedConfigDir, requireClaudeSubscriptionBilling, requirePersonalSubscription, subscriptionReadSettings } from "../../src/knowledge/claude-subscription.ts";
 import { CLAUDE_READ_BOOTSTRAP, ClaudeTaskProtocolRefusal, ClaudeTaskTurns } from "../../src/knowledge/claude-task-launcher.ts";
 import { lookUpStartTimesAsync } from "../../src/live.ts";
 import { canonicalPath } from "../../src/messaging/projects.ts";
@@ -46,6 +46,9 @@ export async function runWorkingSession(options) {
 async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, onInit, onStopped, onNativeOperation }, status) {
   const native = process.argv[2] === "--run-native-subscription";
   if (process.argv.length !== 3 || process.argv[1] !== operator || (!native && process.argv[2] !== "--run-subscription")) throw refused();
+  status.phase = "billing";
+  requireClaudeSubscriptionBilling("launch");
+  status.phase = "setup";
   const names = native ? suffixes.slice(0, 3) : suffixes;
   const memoryTools = names.map(name => `mcp__${readServer}__${name}`);
   const qualifiedTools = native ? [...memoryTools, ...nativeFileNames] : memoryTools;
@@ -106,8 +109,9 @@ async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, 
   const permissionRequests = new Set();
   const resolved = new Set();
   let completed = false;
-  function send(content) {
+  function send(turn, content) {
     if (!live()) throw refused();
+    requireClaudeSubscriptionBilling(turn);
     child.stdin.write(JSON.stringify({ type: "user", session_id: sessionId, parent_tool_use_id: null, message: { role: "user", content } }) + "\n");
   }
   async function run() {
@@ -117,7 +121,7 @@ async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, 
     if (!live()) throw refused();
     onBound({ pid: child.pid, configDir, reference, live });
     status.phase = "bootstrap";
-    send(CLAUDE_READ_BOOTSTRAP);
+    send("bootstrap", CLAUDE_READ_BOOTSTRAP);
     let pending = "", bytes = 0;
     child.stdout.setEncoding("utf8");
     for await (const chunk of child.stdout) {
@@ -150,7 +154,7 @@ async function launch({ root, workspace, sessionId, prompt, toolNames, onBound, 
         const action = turns.receive(event);
         if (action === "send-owner") {
           status.phase = "coding-task";
-          send(prompt);
+          send("owner", prompt);
         }
         if (action === "register") {
           if (!live()) throw refused();

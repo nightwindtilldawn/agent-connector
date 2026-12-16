@@ -5,8 +5,8 @@
 //
 // Identifies the installed native client by digest. In a disposable copy of this checkout, registers it as a
 // candidate and runs every applicable native check against it. The candidate is never registered in this checkout
-// unless all checks pass and `--record` is given. `--genuine` adds the dedicated first-party subscription arms, which
-// submit generated tasks to the owner's plan. A refused native surface, recipient or permission is reported as a
+// unless all checks pass and `--record` is given. Claude genuine arms and recording are blocked until included-only
+// execution can be enforced. A refused native surface, recipient or permission is reported as a
 // material change for the owner; any other failure needs investigation.
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { codexExecutable } from "../../src/agents/codex-hook-review.ts";
 import { installedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
+import { requireClaudeSubscriptionBilling } from "../../src/knowledge/claude-subscription.ts";
 import { classifyQualificationFailure, fileSha256, parseQualifiedBuilds } from "../../src/knowledge/qualified-builds.ts";
 import { stopTree } from "../../src/knowledge/process-tree.ts";
 
@@ -27,6 +28,7 @@ const codex = flags.has("--codex");
 // Codex serves only the generated loopback recipient so far, so its generated arms are the full qualification.
 // Genuine Codex arms will need the owner's dedicated Codex profile.
 if (codex && flags.has("--genuine")) throw Error("Codex has generated arms only.");
+if (flags.has("--genuine")) requireClaudeSubscriptionBilling("launch");
 const harness = codex ? "codex" : "claude";
 const registryFile = join("src", "knowledge", `${harness}-builds.json`);
 const registryPath = join(repo, registryFile);

@@ -11,7 +11,7 @@ import { ClaudeMemoryAdmission } from "../src/knowledge/claude-admission.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { isolatedClaudeEnvironment, pinnedClaudeExecutable } from "../src/knowledge/claude-read-launch.ts";
 import { ClaudeReadPilot, registerClaudeMemoryReads } from "../src/knowledge/claude-read-pilot.ts";
-import { dedicatedConfigDir, requirePersonalSubscription } from "../src/knowledge/claude-subscription.ts";
+import { dedicatedConfigDir, requireClaudeSubscriptionBilling, requirePersonalSubscription } from "../src/knowledge/claude-subscription.ts";
 import { APPROVED_PROJECT_PROFILE, APPROVED_PROJECT_READ, createApprovedProjectReadLauncher } from "../src/knowledge/claude-task-launcher.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { ensureAgentKey } from "../src/messaging/agent-key.ts";
@@ -38,6 +38,8 @@ async function availablePort() {
 }
 
 export async function runProjectRead(root, dataDir, signal, setStopped, claimed, phase) {
+  phase("billing");
+  requireClaudeSubscriptionBilling("launch");
   phase("project-selection");
   const projectRoot = canonicalPath(await approvedRepository(import.meta.dirname));
   assert.ok(projectRoot);

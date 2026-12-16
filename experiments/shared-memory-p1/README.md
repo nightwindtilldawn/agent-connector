@@ -8,6 +8,8 @@ These checks isolate three questions before considering any extension to automat
 | Can a fixed scan budget reach older evidence? | `node --test test/p1-window.test.ts` | [Gains, losses and crowding](window.md) in the final packet. Only the number of ranked rows is bounded. |
 | Does a scope index preserve the full decision? | `node --test test/p1-projection.test.ts` and optionally `node experiments/shared-memory-p1/projection.ts` | [SQLite comparison](projection.md) against the P0 oracle. Two connections to a disposable database exercise interleavings. |
 
+The [overlapping scope evaluation](scope-index.md) extends the SQLite comparison to duplicate memberships, revocation during assembly, read selectivity and the cost of maintaining the secondary index.
+
 The [P0 scoring protocol](../shared-memory-p0/trial.md) uses a 2,048-byte frame. The 4,096-byte counterfactual is strictly a packing diagnostic. Use `node --test test/p0-trial.test.ts` to exercise input drift, retained measurements and decision rules. Neither coverage nor synthetic timing measures benefit to a human or model.
 
 ## Desktop acceptance
