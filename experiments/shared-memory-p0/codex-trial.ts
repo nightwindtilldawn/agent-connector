@@ -139,7 +139,7 @@ export function maskedCodexIndex(submitted: TrialPlan, retainedPlan: string, rec
   return index.map((row) => ({ ...row, maskedDigest: masked.get(row.blindId)! }));
 }
 
-function reconcile(input: CodexStudy, plan: TrialPlan, audit: CodexAudit) {
+export function reconcile(input: CodexStudy, plan: TrialPlan, audit: CodexAudit) {
   const units = new Set<string>(),
     workspaces = new Set<string>(),
     sessions = new Set<string>();

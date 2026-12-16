@@ -73,6 +73,17 @@ function refuse(): never {
   throw new Error("[codex-task] protocol refusal: responses model-tools");
 }
 
+// Additional generated harnesses may bind a separate dynamic inventory. The reviewed
+// built-in itself remains byte-for-byte pinned, including its description digests.
+export function checkCodexBuiltin(raw: unknown, surface: CodexToolSurface) {
+  if (!Object.hasOwn(builtins, surface) || !isDeepStrictEqual(digestDescriptions(raw), builtins[surface])) refuse();
+}
+
+export function codexBuiltinDigest(surface: CodexToolSurface) {
+  if (!Object.hasOwn(builtins, surface)) refuse();
+  return createHash("sha256").update(JSON.stringify(builtins[surface])).digest("hex");
+}
+
 // Pure comparison also used to replay captures with built-in descriptions already hashed.
 export function checkToolSnapshots(observed: readonly unknown[], mode: Profile, surface: CodexToolSurface) {
   if (
