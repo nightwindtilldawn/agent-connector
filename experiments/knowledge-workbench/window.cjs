@@ -44,24 +44,34 @@ app
         }
         throw Error("No session fixture signal for "+name);
       };
+      const save=button("Save policy");
+      const policy = selector => "document.querySelector('.memory-policy "+selector+"')";
+      const manual=policy("input[value=manual]");
+      const project=policy("input[value=project]");
+      await wait(project+"?.checked");
+      await wait("!Array.from(document.querySelectorAll('.memory-policy input[type=checkbox]')).some(e=>e.checked)");
+      await click(manual);
+      await click(save);
+      await wait("document.querySelector('.session-memory [role=status]')?.textContent==='Policy saved.'");
+      writeFileSync(join(memory,"manual-policy"),"",{flag:"wx"});
       await waitFile("display-code");
       const code = readFileSync(join(memory,"display-code"),"utf8").replaceAll("-","").toUpperCase();
-      const field = ".session-memory input[type=text]";
-      await wait("document.querySelector('.session-memory input[type=text]')?.disabled===false");
+      const field = ".session-code input[type=text]";
+      await wait("document.querySelector('.session-code input[type=text]')?.disabled===false");
       await input(field, "ab", "HTMLInputElement");
       await wait(button("Check session") + ".disabled");
       await input(field, code.slice(0,4)+"-"+code.slice(4,8)+" "+code.slice(8), "HTMLInputElement");
       await click(button("Check session"));
-      await wait("document.querySelector('.session-memory fieldset')?.textContent.includes('synthetic-project')");
-      await wait("document.querySelector('.session-memory fieldset')?.textContent.includes('client routing')");
+      await wait("document.querySelector('.session-pair')?.textContent.includes('synthetic-project')");
+      await wait("document.querySelector('.session-pair')?.textContent.includes('client routing')");
       await wait("document.querySelector('.session-memory').scrollWidth<=document.querySelector('.session-memory').clientWidth+1");
-      const options = "document.querySelectorAll('.session-memory input[type=checkbox]')";
+      const options = "document.querySelectorAll('.session-pair input[type=checkbox]')";
       await wait(options+".length===3 && !Array.from("+options+").some(e=>e.checked)");
       const allow = button("Allow selected access");
       await wait(allow+".disabled");
       await click(options+"[1]");
       await wait(allow+".disabled");
-      await wait("document.querySelector('.session-memory fieldset')?.textContent.includes('Request expires by')");
+      await wait("document.querySelector('.session-pair')?.textContent.includes('Request expires by')");
       // Simulate a transient enrollment outage during consent. A restored
       // enrollment must not reuse a partially confirmed request.
       await run(`const uiFetch = window.fetch.bind(window);
@@ -75,9 +85,9 @@ app
           }
           return answer;
         }; void 0;`);
-      await wait("document.querySelector('.session-memory')?.textContent.includes('project is unavailable') && !document.querySelector('.session-memory fieldset')");
+      await wait("document.querySelector('.session-memory')?.textContent.includes('project is unavailable') && !document.querySelector('.session-pair')");
       await run("window.outage=false;window.fetch=uiFetch;void 0;");
-      await wait("document.querySelector('.session-memory input[type=text]')?.disabled===false");
+      await wait("document.querySelector('.session-code input[type=text]')?.disabled===false");
       await input(field, code, "HTMLInputElement");
       await click(button("Check session"));
       await wait(options+".length===3 && !Array.from("+options+").some(e=>e.checked)");
@@ -101,23 +111,93 @@ app
       await wait("document.querySelector('.session-memory')?.textContent.includes('Expires if idle until')");
       await wait("document.querySelector('.session-memory [role=status]')?.textContent==='Access granted.'");
       await wait("document.querySelector('.session-memory [role=alert]')?.textContent.includes('could not be listed')");
-      await wait("!("+button("Revoke access")+").disabled && !document.querySelector('.session-memory details')");
+      await wait("!("+button("Revoke access")+").disabled && !document.querySelector('.session-memory [aria-labelledby=memory-records] details')");
       await run("window.fetch=uiFetch;void 0;");
       writeFileSync(join(memory,"approved"),"",{flag:"wx"});
-      await wait("document.querySelector('.session-memory summary')?.textContent.includes('Unverified')");
-      await click("document.querySelector('.session-memory summary')");
-      await wait("document.querySelector('.session-memory details')?.textContent.includes('Synthetic test evidence')");
+      await wait("document.querySelector('.session-memory [aria-labelledby=memory-records] summary')?.textContent.includes('Unverified')");
+      await click("document.querySelector('.session-memory [aria-labelledby=memory-records] summary')");
+      await wait("document.querySelector('.session-memory [aria-labelledby=memory-records] details')?.textContent.includes('Synthetic test evidence')");
       writeFileSync(join(memory,"disconnect"),"",{flag:"wx"});
-      await wait("document.querySelector('.session-memory')?.textContent.includes('project is unavailable') && !document.querySelector('.session-memory details,.session-memory form')");
+      await wait("document.querySelector('.session-memory')?.textContent.includes('project is unavailable') && !document.querySelector('.session-memory [aria-labelledby=memory-records] details,.session-code')");
       await click(button("Revoke access"));
       await wait("document.querySelector('.session-memory')?.textContent.includes('No sessions have access')");
       await wait("document.querySelector('.session-memory [role=status]')?.textContent==='Access revoked.'");
       writeFileSync(join(memory,"revoked"),"",{flag:"wx"});
       await waitFile("checked");
-      await click("document.querySelector('.session-memory summary')");
+      await click("document.querySelector('.session-memory [aria-labelledby=memory-records] summary')");
       await click(button("Remove contribution"));
       await click(button("Delete contribution"));
-      await wait("!document.querySelector('.session-memory details')");
+      await wait("!document.querySelector('.session-memory [aria-labelledby=memory-records] details')");
+      await click(button("Edit policy"));
+      await wait(manual+"?.checked");
+      await click(project);
+      const codexRead=policy('input[aria-label="Codex Read"]');
+      const claudeWrite=policy('input[aria-label="Claude Code Contribute"]');
+      const consent=policy('input[type=checkbox]:not([aria-label])');
+      await click(codexRead);
+      await wait(save+".disabled");
+      await wait("document.querySelector('.memory-policy').textContent.includes('future eligible local session')");
+      await click(consent);
+      await click(claudeWrite);
+      await wait("!"+consent+".checked && "+save+".disabled");
+      await click(consent);
+      await wait("document.querySelector('.memory-policy').scrollWidth<=document.querySelector('.memory-policy').clientWidth+1");
+      await click(save);
+      await wait("!document.querySelector('.session-code') && document.querySelector('.session-memory').textContent.includes('Claude Code · Contribute only')");
+      writeFileSync(join(memory,"project-policy"),"",{flag:"wx"});
+      await waitFile("blocked");
+      await click("document.querySelector('.memory-exclusions summary')");
+      await click(button("Remove exclusion"));
+      await click(button("Allow inheritance"));
+      await wait("document.querySelector('.session-memory [role=status]')?.textContent==='Session exclusion removed.'");
+      writeFileSync(join(memory,"restored"),"",{flag:"wx"});
+      await wait("document.querySelector('.session-grant')?.textContent.includes('Read only · Inherited from project')");
+      await click(button("Revoke access"));
+      await wait("document.querySelector('.memory-exclusions summary')?.textContent.includes('(1)') && !document.querySelector('.session-grant')");
+      writeFileSync(join(memory,"excluded"),"",{flag:"wx"});
+      await waitFile("finished");
+      await click("document.querySelector('.memory-history summary')");
+      await wait("['Saved Project Trusted mode','Excluded session','Inherited access','Removed exclusion'].every(event=>document.querySelector('.memory-history').textContent.includes(event))");
+      await click(button("Edit policy"));
+      await click(codexRead);
+      await click(consent);
+      await wait("!"+save+".disabled");
+      await click("document.querySelector('.memory-exclusions summary')");
+      const offline = await run("crypto.randomUUID()");
+      await wait(button("Exclude session")+".disabled");
+      await input(".memory-exclusions select","claude","HTMLSelectElement");
+      await input(".memory-exclusions input",offline,"HTMLInputElement");
+      await click(button("Exclude session"));
+      await wait("document.querySelector('.memory-exclusions summary')?.textContent.includes('(2)') && document.querySelector('.memory-exclusions').textContent.includes("+JSON.stringify(offline)+")");
+      // An exclusion revision invalidates prior unsaved policy consent.
+      await wait("!document.querySelector('.memory-policy') && Array.from(document.querySelectorAll('button')).filter(e=>e.textContent.trim()==='Edit policy').length===1");
+      await click(button("Edit policy"));
+      await wait(codexRead+".checked && "+claudeWrite+".checked && !"+consent+".checked && "+save+".disabled");
+      // A recipient change on a background refresh discards consent. Never
+      // preselect permissions from a different provider profile.
+      await click(claudeWrite);
+      await click(consent);
+      await wait("!"+save+".disabled");
+      await run(`window.fetch = async (url, options) => {
+        const reply = await uiFetch(url,options);
+        if (String(url)!=='/api/v1/knowledge/session-memory' || JSON.parse(options.body).action!=='list') return reply;
+        const page = await reply.json();
+        page.providers.find(p=>p.agent==='codex').profile='codex-fixture-v2';
+        return Response.json(page);
+      };void 0;`);
+      await wait("!document.querySelector('.memory-policy') && document.querySelector('.session-memory').textContent.includes('Unavailable or changed')");
+      await click(button("Edit policy"));
+      await wait("!"+codexRead+".checked && "+claudeWrite+".checked && !"+consent+".checked && "+save+".disabled");
+      await run("window.fetch=uiFetch;void 0;");
+      await wait("!document.querySelector('.memory-policy') && !document.querySelector('.session-memory').textContent.includes('Unavailable or changed')");
+      writeFileSync(join(memory,"policy-outage"),"",{flag:"wx"});
+      await wait("document.querySelector('.session-memory')?.textContent.includes('project is unavailable') && !document.querySelector('.memory-policy')");
+      await click(button("Disable automatic access"));
+      await click(button("Switch to Manual"));
+      await wait("document.querySelector('.session-memory [role=status]')?.textContent==='Policy saved.' && document.querySelector('.session-memory').textContent.includes('No sessions have access')");
+      writeFileSync(join(memory,"disabled"),"",{flag:"wx"});
+      await wait("document.querySelector('.session-code') && document.querySelector('.memory-exclusions summary')?.textContent.includes('(2)')");
+      console.log("Project Trusted passed draft, manual save, provider choices, consent reset, offline exclusion, inheritance, revocation, history and offline switch to Manual.");
     }
     // Inspect the new control in each theme using the product's actual CSS and native color resolution.
     const themed = await run(`(() => {
@@ -171,7 +251,7 @@ app
       "const records=document.querySelector('.owner-records select');records.value=records.options[1].value;records.dispatchEvent(new Event('change',{bubbles:true}));",
     );
     if (memory) {
-      await wait("!document.querySelector('.session-memory details')");
+      await wait("!document.querySelector('.session-memory [aria-labelledby=memory-records] details')");
       await click(button("Share with sessions"));
       await click(button("Cancel"));
       await click(button("Share with sessions"));
@@ -206,10 +286,10 @@ app
     await wait("document.querySelector('.owner-records summary')?.textContent.includes('2 shown')");
     if (memory) {
       await wait("document.querySelector('.session-memory .evidence-quote')?.textContent==="+JSON.stringify(note));
-      await click("document.querySelector('.session-memory summary')");
+      await click("document.querySelector('.session-memory [aria-labelledby=memory-records] summary')");
       await click(button("Stop sharing"));
       await click(button("Remove from Shared Memory"));
-      await wait("!document.querySelector('.session-memory details')");
+      await wait("!document.querySelector('.session-memory [aria-labelledby=memory-records] details')");
       await click(button("Share with sessions"));
       await click(button("Share this revision"));
       await wait("document.querySelector('.session-memory .evidence-quote')?.textContent==='Revised synthetic observation'");

@@ -23,6 +23,7 @@ const toOpen = (state: "open" | "closed" | "unknown") => (state === "unknown" ? 
 import { codexExecutable } from "../../agents/codex-hook-review.ts";
 import type { AgentIntegration, CallContext, Delivery, Eligibility, IdentityResolver, SessionInfo } from "../integration.ts";
 import { trustOf, type IdentityEvidence } from "../principal.ts";
+import { connectionOwnerAsync, processTableAsync, type OwnerLookup, type ProcessInfo } from "../process-tree.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** `_meta` keys that may carry the thread id, in the order they're tried. */
@@ -42,6 +43,9 @@ export function threadFromMeta(meta: Record<string, unknown> | undefined): { thr
 export { logHasClientId, clientIdOf } from "../../agents/codex-send.ts";
 
 export interface CodexDeps {
+  /** Fresh connection and process evidence for automatic project trust. */
+  owner?: (clientPort: number, serverPort: number) => OwnerLookup | Promise<OwnerLookup>;
+  table?: () => Map<number, ProcessInfo> | null | Promise<Map<number, ProcessInfo> | null>;
   /** Whether Codex has the thread loaded; "unknown" when that couldn't be checked now. */
   threadOpen?: (thread: string) => boolean | "unknown";
   canSend?: () => boolean;
@@ -180,6 +184,24 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
   return {
     id: "codex",
     name: "Codex",
+    projectTrust: {
+      profile: "codex-local-thread-v1",
+      recipient:
+        "Current and future local Codex sessions, including their models, hooks and workers. Models can change. Trust Codex to route threads correctly, including workers sharing their connection.",
+      async verify(principal, context) {
+        // Only the installed relay shape qualifies for automatic access. An
+        // arbitrary descendant (e.g. a command run by a thread) is insufficient.
+        // Thread attribution still relies on trusted client routing plus the
+        // explicit metadata and current ledger checks that surround this probe.
+        const socket = context.connection;
+        if (principal.agent !== "codex" || context.integration !== "codex" || socket?.destroyed !== false) return false;
+        const pid = await (deps?.owner ?? connectionOwnerAsync)(socket.clientPort, socket.serverPort);
+        if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
+        const table = await (deps?.table ?? processTableAsync)();
+        const relay = table?.get(pid);
+        return !!relay && relay.name.toLowerCase() === "node.exe" && table?.get(relay.parent)?.name.toLowerCase() === "codex.exe" && socket.destroyed === false;
+      },
+    },
     billing: codexQueueBilling,
     tools: [
       "whoami",

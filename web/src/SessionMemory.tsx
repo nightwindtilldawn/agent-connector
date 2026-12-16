@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { SessionMemoryPair, SessionMemoryView } from "../../src/api-types.ts";
 import { api, ApiWriteError } from "./api.ts";
+import { AccessHistory, permissions, ProjectTrust } from "./ProjectTrust.tsx";
 import { Confirm, Group, providerName } from "./settingsParts.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
@@ -42,7 +43,7 @@ function ReviewRequest({
   const [contribute, setContribute] = useState(false);
   const [trusted, setTrusted] = useState(false);
   return (
-    <fieldset disabled={busy} className="ms-panel ms-revoke">
+    <fieldset disabled={busy} className="ms-panel ms-revoke session-pair">
       <legend>Confirm the requesting session</legend>
       <div>
         <Identity session={pending} root={root} />
@@ -85,6 +86,8 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
   const canPair = available && !!view && !view.recordsUnavailable;
+  const automatic = view?.trust.configured && view.trust.mode === "project";
+  const policyKey = JSON.stringify([view?.trust.revision, view?.providers, canPair]);
   const normalized = code.replace(/[\s-]/g, "").toLowerCase();
   const refresh = () => changes.dispatchEvent(new Event("change"));
   useEffect(() => {
@@ -93,7 +96,7 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
       changes,
       (signal) => api.sessionMemory(enrollment, { action: "list", before }, signal),
       (page) => {
-        if (page.recordsUnavailable) {
+        if (page.recordsUnavailable || (page.trust.configured && page.trust.mode === "project")) {
           setPending(undefined);
           setCode("");
         }
@@ -130,7 +133,8 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
     setBefore(cursor);
   }
   async function change(action: Action) {
-    if (busy || !view || (!canPair && action.action !== "revoke")) return;
+    const disable = automatic && action.action === "policy" && action.mode === "manual" && !action.rules.length && !action.trustedRecipients;
+    if (busy || !view || (!canPair && !disable && action.action !== "revoke" && action.action !== "exclude")) return;
     setBusy(true);
     setMessage("");
     setPending(undefined);
@@ -144,7 +148,14 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
         if (!next.pending) throw Error();
         setPending(next.pending);
       } else {
-        setMessage(action.action === "allow" ? "Access granted." : action.action === "revoke" ? "Access revoked." : "No longer shared.");
+        const feedback: Partial<Record<Action["action"], string>> = {
+          allow: "Access granted.",
+          revoke: "Access revoked.",
+          policy: "Policy saved.",
+          exclude: "Session excluded from automatic access.",
+          restore: "Session exclusion removed.",
+        };
+        setMessage(feedback[action.action] ?? "No longer shared.");
         refresh();
       }
     } catch (e) {
@@ -158,15 +169,20 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
       <Group
         id="memory-sessions"
         title="Shared Memory"
-        help="Each MCP tool call on this connection renews the 10-minute idle window, up to 8 hours from binding. Reissuing the same binding preserves access. Replacing it or restarting the engine ends access."
+        help="Manage who can use the shared records of this enrolled project. Private records stay private unless you share a revision."
       >
+        {view && <ProjectTrust key={policyKey} view={view} editable={canPair} busy={busy} change={change} />}
         <div className="ms-item-row">
-          {available ? (
+          {!available ? (
+            <p className="ms-help">The project is unavailable. You can still revoke individual session grants.</p>
+          ) : automatic ? (
+            <p className="ms-help">
+              Sessions receive project access on their next eligible Memory call. Revoking access excludes the session from automatic grants.
+            </p>
+          ) : (
             <p className="ms-help">
               Ask the agent to call <code>project_memory_request</code> in the intended session. Compare the session ID and enter its code within five minutes.
             </p>
-          ) : (
-            <p className="ms-help">The project is unavailable. You can still revoke individual session grants.</p>
           )}
           <button type="button" className="ms-button" disabled={busy} onClick={refresh}>
             Refresh access
@@ -176,59 +192,74 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
         {available && view?.recordsUnavailable && (
           <p role="alert">Shared records could not be listed. You can still revoke session access. Refresh access to try again.</p>
         )}
-        {pending && canPair ? (
-          <ReviewRequest
-            key={pending.id}
-            pending={pending}
-            root={root}
-            busy={busy}
-            cancel={() => setPending(undefined)}
-            allow={(read, contribute) => change({ action: "allow", id: pending.id, read, contribute, trustedSession: true })}
-          />
-        ) : (
-          available && (
-            <form
-              className="ms-add"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (/^[0-9a-f]{12}$/.test(normalized)) void change({ action: "inspect", code: normalized });
-              }}
-            >
-              <label className="ms-field">
-                Session code
-                <input
-                  className="ms-input"
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  maxLength={32}
-                  placeholder="xxxx-xxxx-xxxx"
-                  value={code}
-                  disabled={busy || !canPair}
-                  onChange={(e) => setCode(e.target.value)}
-                />
-              </label>
-              <button type="submit" className="ms-button" disabled={busy || !canPair || !/^[0-9a-f]{12}$/.test(normalized)}>
-                Check session
-              </button>
-            </form>
-          )
-        )}
+        {!automatic &&
+          (pending && canPair ? (
+            <ReviewRequest
+              key={pending.id}
+              pending={pending}
+              root={root}
+              busy={busy}
+              cancel={() => setPending(undefined)}
+              allow={(read, contribute) => change({ action: "allow", id: pending.id, read, contribute, trustedSession: true })}
+            />
+          ) : (
+            available && (
+              <form
+                className="ms-add session-code"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (/^[0-9a-f]{12}$/.test(normalized)) void change({ action: "inspect", code: normalized });
+                }}
+              >
+                <label className="ms-field">
+                  Session code
+                  <input
+                    className="ms-input"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={32}
+                    placeholder="xxxx-xxxx-xxxx"
+                    value={code}
+                    disabled={busy || !canPair}
+                    onChange={(e) => setCode(e.target.value)}
+                  />
+                </label>
+                <button type="submit" className="ms-button" disabled={busy || !canPair || !/^[0-9a-f]{12}$/.test(normalized)}>
+                  Check session
+                </button>
+              </form>
+            )
+          ))}
         {message && <p role="status">{message}</p>}
-        {view && !view.grants.length && <p className="ms-empty">No sessions have access.</p>}
+        {view && !view.grants.length && <p className="ms-empty">{automatic ? "No active session grants." : "No sessions have access."}</p>}
+        {!!view?.grants.length && (
+          <p className="ms-help">
+            Each MCP tool call renews the 10-minute idle window, up to 8 hours. New connections require a fresh check or manual pairing. Revoked sessions stay
+            excluded from automatic access.
+          </p>
+        )}
         {view?.grants.map((g) => (
-          <div className="ms-item" key={g.id}>
+          <div className="ms-item session-grant" key={g.id}>
             <div className="ms-item-main">
               <div>
                 <Identity session={g} />
               </div>
-              <span className="ms-label">{g.read && g.contribute ? "Read and contribute" : g.read ? "Read only" : "Contribute only"}</span>
+              <span className="ms-label">
+                {permissions(g)} · {g.source === "project" ? "Inherited from project" : "Paired manually"}
+              </span>
             </div>
-            <button className="ms-button danger-quiet" type="button" disabled={busy} onClick={() => change({ action: "revoke", id: g.id })}>
+            <button
+              className="ms-button danger-quiet"
+              type="button"
+              disabled={busy}
+              onClick={() => change(g.source === "project" ? { action: "exclude", agent: g.agent, sessionId: g.sessionId } : { action: "revoke", id: g.id })}
+            >
               Revoke access
             </button>
           </div>
         ))}
+        {view && <AccessHistory key={"history-" + policyKey} view={view} editable={canPair} busy={busy} change={change} />}
       </Group>
       {available && (
         <Group

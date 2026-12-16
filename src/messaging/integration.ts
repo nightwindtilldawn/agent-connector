@@ -146,6 +146,14 @@ export interface AgentIntegration {
   /** The agent as the user knows it ("Codex"), shown to recipients; defaults to the id. */
   name?: string;
   identity?: IdentityResolver;
+  /** Optional, independently reviewed recipient for ordinary project trust.
+   * Change the stable profile whenever the recipient boundary changes. The
+   * verifier runs on each call, after acceptsSessionBinding, before admission. */
+  projectTrust?: {
+    profile: string;
+    recipient: string;
+    verify(principal: AgentSessionPrincipal, context: CallContext, anchor?: Record<string, unknown>): boolean | Promise<boolean>;
+  };
   sessions?: SessionSource;
   delivery?: Delivery;
   replies?: WorkbenchReplies;

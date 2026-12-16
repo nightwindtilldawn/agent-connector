@@ -35,14 +35,14 @@ import { grokQuota } from "./agents/grok-quota.ts";
 import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { workbenchIntegrations } from "./messaging/integrations/index.ts";
-import { isUnavailable } from "./messaging/integration.ts";
+import { isUnavailable, toolAllowed } from "./messaging/integration.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
 import { nativeRoot } from "./native-start.ts";
 import { Projects } from "./messaging/projects.ts";
 import { directoryId } from "./messaging/project-consent.ts";
-import { AgentTools, whoamiTool } from "./messaging/agent-tools.ts";
+import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool } from "./messaging/agent-tools.ts";
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
@@ -190,7 +190,16 @@ projects.onUnregister = (project) => {
 };
 for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool);
 tools.register(guidelinesTool(workGuidelines));
-const sessionMemory = new SessionMemory(db, () => engine.emit("change"));
+const sessionMemory = new SessionMemory(
+  db,
+  () => engine.emit("change"),
+  () =>
+    integrations.all().flatMap((i) => {
+      if (!i.projectTrust || !i.identity?.acceptsSessionBinding || !i.sessions || !PROJECT_MEMORY_TOOLS.every((name) => toolAllowed(i, name))) return [];
+      const { profile, recipient } = i.projectTrust;
+      return [{ agent: i.id, name: i.name ?? i.id, profile, recipient }];
+    }),
+);
 for (const tool of sessionMemory.tools()) tools.register(tool);
 // Workstreams: the owner's organization of tasks and top sessions in the Workbench
 // (docs/workbench-workstreams-and-board-transition.md). A store of its own, for display: no tool is registered for it,

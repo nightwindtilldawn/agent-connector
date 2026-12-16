@@ -4,6 +4,7 @@
 // here, applied once, in order, inside a transaction, and recorded in
 // `PRAGMA user_version`. A database from a newer Agent Connector (a higher
 // version than this list knows) is refused rather than written to.
+import { createHash } from "node:crypto";
 import type { Db } from "./db.ts";
 import { seedUnverifiedNames } from "./initiative-names.ts";
 
@@ -1962,6 +1963,81 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           UPDATE knowledge_enrollments SET display_label=OLD.display_label WHERE id=NEW.id;
         END;
       `);
+    },
+  },
+  {
+    version: 35,
+    description: "Owner-approved ordinary Memory policy and session exclusions per enrollment",
+    up(db) {
+      db.exec(`
+        CREATE TABLE knowledge_trust (
+          enrollment TEXT PRIMARY KEY REFERENCES knowledge_enrollments(id),
+          mode TEXT NOT NULL CHECK(mode IN ('manual','project')),
+          revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
+          configured INTEGER NOT NULL DEFAULT 0 CHECK(configured IN (0,1))
+        ) STRICT;
+        CREATE TABLE knowledge_trust_rules (
+          enrollment TEXT NOT NULL REFERENCES knowledge_trust(enrollment),
+          agent TEXT NOT NULL, profile TEXT NOT NULL CHECK(length(profile)>0),
+          can_read INTEGER NOT NULL CHECK(can_read IN (0,1)),
+          contribute INTEGER NOT NULL CHECK(contribute IN (0,1)),
+          CHECK(can_read OR contribute),
+          PRIMARY KEY(enrollment,agent)
+        ) STRICT;
+        CREATE TABLE knowledge_trust_exclusions (
+          enrollment TEXT NOT NULL REFERENCES knowledge_trust(enrollment),
+          agent TEXT NOT NULL, session_id TEXT NOT NULL,
+          PRIMARY KEY(enrollment,agent,session_id)
+        ) STRICT;
+        CREATE TABLE knowledge_trust_events (
+          id INTEGER PRIMARY KEY, enrollment TEXT NOT NULL REFERENCES knowledge_trust(enrollment),
+          at INTEGER NOT NULL, action TEXT NOT NULL,
+          agent TEXT, session_id TEXT, can_read INTEGER, contribute INTEGER
+        ) STRICT;
+        CREATE INDEX knowledge_trust_recent ON knowledge_trust_events(enrollment,id);
+
+        -- New enrollments start with an unsaved draft. No registration implies consent.
+        INSERT INTO knowledge_trust(enrollment,mode,configured)
+          SELECT id,'manual',1 FROM knowledge_enrollments WHERE withdrawn_at IS NULL;
+        CREATE TRIGGER knowledge_trust_birth AFTER INSERT ON knowledge_enrollments
+          WHEN NEW.withdrawn_at IS NULL BEGIN
+            INSERT INTO knowledge_trust(enrollment,mode) VALUES(NEW.id,'project');
+          END;
+        CREATE TRIGGER knowledge_trust_end AFTER UPDATE OF withdrawn_at ON knowledge_enrollments
+          WHEN NEW.withdrawn_at IS NOT NULL BEGIN
+            DELETE FROM knowledge_trust_events WHERE enrollment=NEW.id;
+            DELETE FROM knowledge_trust_exclusions WHERE enrollment=NEW.id;
+            DELETE FROM knowledge_trust_rules WHERE enrollment=NEW.id;
+            DELETE FROM knowledge_trust WHERE enrollment=NEW.id;
+          END;
+      `);
+
+      // A v34 manual revocation must not silently become a project grant. Only
+      // retained audit chains matching the original permanent scope pin qualify.
+      if (!db.prepare("SELECT 1 FROM knowledge_session_scopes JOIN knowledge_trust USING(enrollment) LIMIT 1").get()) return;
+      const revoked = db.prepare(`
+        SELECT json_extract(r.actor,'$.agent') AS agent, json_extract(r.actor,'$.sessionId') AS session, max(v.at) AS at
+        FROM audit_log r
+        JOIN audit_log a ON a.subject=r.subject AND a.id>r.id AND a.action='project-memory-allow' AND a.outcome='allowed'
+        JOIN audit_log v ON v.subject=r.subject AND v.id>a.id AND v.action='project-memory-revoke' AND v.outcome='revoked'
+        WHERE r.action='project_memory_request' AND r.outcome='requested' AND json_valid(r.actor)
+        GROUP BY 1,2 ORDER BY 3
+      `);
+      const exclude = db.prepare(`
+        INSERT INTO knowledge_trust_exclusions(enrollment,agent,session_id)
+        SELECT enrollment,?,? FROM knowledge_session_scopes JOIN knowledge_trust USING(enrollment) WHERE session_hash=?
+      `);
+      const history = db.prepare(`
+        INSERT INTO knowledge_trust_events(enrollment,at,action,agent,session_id)
+        SELECT enrollment,?,'exclude',?,? FROM knowledge_session_scopes WHERE session_hash=?
+      `);
+      for (const { agent, session, at } of revoked.iterate()) {
+        if (typeof agent !== "string" || typeof session !== "string") continue;
+        const hash = createHash("sha256")
+          .update(JSON.stringify([agent, session]))
+          .digest("hex");
+        if (exclude.run(agent, session, hash).changes) history.run(at, agent, session, hash);
+      }
     },
   },
 ];

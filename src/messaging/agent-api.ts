@@ -356,6 +356,20 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 403, { error: "Project memory requires an unambiguous session binding." });
         return true;
       }
+      // Attach a recipient only to this operation. Missing local evidence
+      // cannot confer automatic access and does not change manual eligibility.
+      const trust = sessionChannel ? integration.projectTrust : undefined;
+      const profile = trust?.profile;
+      let verified = false;
+      if (trust && profile) {
+        try {
+          if (tool.wantsProjectProfile?.(grant.principal) !== false) {
+            verified = (await trust.verify(grant.principal, context, grant.anchor)) === true;
+          }
+        } catch {
+          // An optional process probe may fail. Never reuse an earlier verdict.
+        }
+      }
       // Revoked or no longer eligible: the grant ends, and the refusal isn't "bind" (binding again would fail too).
       // Eligibility that couldn't be checked now leaves the grant alone.
       const admission = await admitted(integration, grant.principal, deps.access);
@@ -408,6 +422,10 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         tool.run({
           sessionBinding,
           sessionChannel,
+          projectProfile:
+            verified && trust && integration.projectTrust === trust && trust.profile === profile && context.connection?.destroyed === false
+              ? profile
+              : undefined,
           peer: context.connection && {
             localPort: context.connection.serverPort,
             remotePort: context.connection.clientPort,

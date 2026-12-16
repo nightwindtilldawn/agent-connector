@@ -51,6 +51,10 @@ const lookupUnavailable: Unavailable = { ok: false, unavailable: true, reason: "
 const untraced: Unavailable = { ok: false, unavailable: true, reason: "The caller's connection couldn't be traced to a process.", retryAfterMs: 2000 };
 const partialRegistry = unavailableSession({ reason: "the session registry could only be read in part", retryAfterMs: 2000 });
 
+// contextOf creates a new object per HTTP call. Hand off the fresh socket
+// observation to the optional verifier without keeping it on a reusable grant.
+const directRelays = new WeakMap<CallContext, { parent: number; session: string }>();
+
 export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver {
   const owner = deps.owner ?? connectionOwnerAsync;
   const table = deps.table ?? processTableAsync;
@@ -58,6 +62,7 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
 
   return {
     async resolve(context: CallContext): Promise<Resolution> {
+      directRelays.delete(context);
       const evidence: IdentityEvidence[] = [];
       // Whether the lookup ran: the connection's process was found and the process table read. When it ran, its
       // answer is final (§7.2, narrowed 2026-12-02): a caller not under Claude Code is refused, whatever it names.
@@ -85,6 +90,15 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
             const u = unchecked.get(p);
             if (u) return unavailableSession(u);
             if (view.unreadablePids?.has(p)) return partialRegistry;
+          }
+          const relay = processes.get(pid);
+          if (
+            found &&
+            relay?.name.toLowerCase() === "node.exe" &&
+            relay.parent === found.pid &&
+            processes.get(found.pid)?.name.toLowerCase() === "claude.exe"
+          ) {
+            directRelays.set(context, { parent: found.pid, session: found.sessionId });
           }
           if (!found && view.incomplete && !view.unreadablePids) return partialRegistry;
         }
@@ -209,6 +223,25 @@ import { claudeStart } from "../../agents/native-start.ts";
 export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentityDeps): AgentIntegration => ({
   id: "claude",
   name: "Claude Code",
+  projectTrust: {
+    profile: "claude-code-process-v1",
+    recipient:
+      "Current and future local Claude Code sessions, including their models, hooks and workers. Models can change. Trust Claude Code to route workers sharing the same session.",
+    verify(principal, context, anchor) {
+      const relay = directRelays.get(context);
+      directRelays.delete(context);
+      return (
+        !!relay &&
+        principal.agent === "claude" &&
+        context.integration === "claude" &&
+        principal.trust === "corroborated" &&
+        relay.session === principal.sessionId &&
+        relay.parent === anchor?.claudePid &&
+        relay.parent > 0 &&
+        context.connection?.destroyed === false
+      );
+    },
+  },
   billing: {
     providerManaged: true,
     note: "Provider Managed covers plugin messages and replies. Stop affects the active session turn. Memory tasks remain blocked.",

@@ -28,7 +28,10 @@ const projects = new Projects(db);
 const registration = projects.register(project);
 if (!registration.ok) throw Error("Fixture project failed to register.");
 const { SessionMemory } = await import("../../src/knowledge/session-memory.ts");
-const sessionMemory = new SessionMemory(db);
+const sessionMemory = new SessionMemory(db, () => engine.emit("change"), () => [
+  { agent: "codex", name: "Codex", profile: "codex-fixture-v1", recipient: "Synthetic Codex thread and local client" },
+  { agent: "claude", name: "Claude Code", profile: "claude-fixture-v1", recipient: "Synthetic Claude Code process and local client" },
+]);
 const sessionPreview = process.argv.includes("--session-memory");
 
 // Stand in for one MCP connection. Only its display code crosses into the owner UI
@@ -50,9 +53,10 @@ async function sessionFixture(child) {
   const sessionBinding = {};
   const grantExpiresAt = Date.now() + 600000;
   const call = (name, args) => sessionMemory.tools().find(t => t.name === "project_memory_" + name).run({
-    principal, integration: principal.agent, sessionWorkspace: root, sessionBinding, sessionChannel:"a".repeat(64), grantExpiresAt, args,
+    principal, integration: principal.agent, sessionWorkspace: root, sessionBinding, sessionChannel:"a".repeat(64), grantExpiresAt, args, projectProfile:"codex-fixture-v1",
     idempotencyKey: randomUUID(), transportCurrent: () => true, sessionExpiresAt: () => grantExpiresAt,
   });
+  await wait(() => existsSync(join(dir,"manual-policy")));
   const { code } = await call("request", {});
   if (!code) throw Error("Expected a project memory request.");
   writeFileSync(join(dir,"display-code"), code, {flag:"wx"});
@@ -69,6 +73,21 @@ async function sessionFixture(child) {
   identity.run(enrollment.directory_identity, enrollment.id);
   if (!(await call("contribute",finding)).error) throw Error("Revoked session could still contribute.");
   writeFileSync(join(dir,"checked"),"",{flag:"wx"});
+  await wait(() => existsSync(join(dir,"project-policy")));
+  if ((await call("status",{})).read) throw Error("Manual revocation was lost on a mode change.");
+  writeFileSync(join(dir,"blocked"),"",{flag:"wx"});
+  await wait(() => existsSync(join(dir,"restored")));
+  const inherited = await call("status",{});
+  if(!inherited.read || inherited.contribute) throw Error("Unexpected inherited rights.");
+  if (!(await call("contribute",finding)).error) throw Error("Inherited read-only grant allowed a write.");
+  await wait(() => existsSync(join(dir,"excluded")));
+  if (!(await call("search",{query:"synthetic"})).error) throw Error("Excluded session could still read.");
+  writeFileSync(join(dir,"finished"),"",{flag:"wx"});
+  await wait(() => existsSync(join(dir,"policy-outage")));
+  identity.run("policy-outage", enrollment.id);
+  await wait(() => existsSync(join(dir,"disabled")));
+  identity.run(enrollment.directory_identity, enrollment.id);
+  if ((await call("status",{})).read) throw Error("Session regained access after disabling project trust.");
 }
 const engine = new Engine(db, []);
 // Isolated UI fixture. The ordinary engine has no qualified launch adapter.

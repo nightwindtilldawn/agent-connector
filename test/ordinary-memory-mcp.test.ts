@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -18,7 +18,7 @@ import { SessionMemory } from "../src/knowledge/session-memory.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { ensureAgentKey } from "../src/messaging/agent-key.ts";
 import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool } from "../src/messaging/agent-tools.ts";
-import { BindLimiter, Grants } from "../src/messaging/grants.ts";
+import { BindLimiter, Grants, GRANT_LIFETIME_MS } from "../src/messaging/grants.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { claudeIntegration } from "../src/messaging/integrations/claude.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
@@ -30,10 +30,8 @@ import { startServer } from "../src/server.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { APP_BEARER, freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
 
-test("ordinary MCP sessions pair independently, share a finding across providers and lose access on revocation", {
-  skip: process.platform !== "win32",
-  timeout: 60_000,
-}, async (t) => {
+const windows = { skip: process.platform !== "win32", timeout: 60_000 };
+async function setup(t: TestContext) {
   const temp = realpathSync.native(tmpdir());
   const root = mkdtempSync(join(temp, "ac-ordinary-mcp-"));
   const workspace = join(root, "project");
@@ -61,18 +59,34 @@ test("ordinary MCP sessions pair independently, share a finding across providers
     { id: "codex", reportsOwnership: true },
     { id: "claude", reportsOwnership: true },
   ]);
-  let traced = true;
-  let pause: { entered: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
-  const integrations = new Integrations({ ownerOf, billing: new Billing(db) }).register(codexIntegration(db, { threadOpen: () => true })).register(
+  const runtime = {
+    traced: true,
+    direct: true,
+    codexProbes: 0,
+    codexParent: "codex.exe",
+    pause: undefined as { entered: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined,
+    fault: undefined as "missing" | "wrong" | undefined,
+    unexpectedHeader: false,
+  };
+  const codex = codexIntegration(db, {
+    threadOpen: () => true,
+    owner: () => 202,
+    table: () => {
+      runtime.codexProbes++;
+      if (!runtime.codexParent) throw Error("process lookup unavailable");
+      return parseProcessTable("202 201 node.exe\n201 1 " + runtime.codexParent);
+    },
+  });
+  const integrations = new Integrations({ ownerOf, billing: new Billing(db) }).register(codex).register(
     claudeIntegration(undefined, {
       owner: async () => {
-        if (pause) {
-          pause.entered.resolve();
-          await pause.resume.promise;
+        if (runtime.pause) {
+          runtime.pause.entered.resolve();
+          await runtime.pause.resume.promise;
         }
-        return traced ? 102 : "unsupported";
+        return runtime.traced ? 102 : "unsupported";
       },
-      table: () => parseProcessTable("102 101 node.exe\n101 1 claude.exe"),
+      table: () => parseProcessTable(runtime.direct ? "102 101 node.exe\n101 1 claude.exe" : "102 103 node.exe\n103 101 shell.exe\n101 1 claude.exe"),
       sessions: () => sessions,
     }),
   );
@@ -80,7 +94,14 @@ test("ordinary MCP sessions pair independently, share a finding across providers
   const access = new AgentAccess(db);
   const grants = new Grants();
   const key = ensureAgentKey(dataDir);
-  const memory = new SessionMemory(db);
+  const providers = () =>
+    integrations.all().map(({ id, name, projectTrust }) => ({
+      agent: id,
+      name: name ?? id,
+      profile: projectTrust!.profile,
+      recipient: projectTrust!.recipient,
+    }));
+  const memory = new SessionMemory(db, () => {}, providers);
   const tools = new AgentTools().register(whoamiTool);
   for (const tool of memory.tools()) tools.register(tool);
   const port = await freePort();
@@ -118,16 +139,14 @@ test("ordinary MCP sessions pair independently, share a finding across providers
   await once(server, "listening");
   // Exercise an obsolete relay and a relay losing its private channel without
   // exposing the real value to MCP or exposing any grant token to the tests.
-  let fault: "missing" | "wrong" | undefined;
-  let unexpectedHeader = false;
   server.prependListener("request", (req) => {
     const header = "x-agent-memory-channel";
     if (!req.url?.startsWith("/api/v1/agent/tools/project_memory_")) {
-      unexpectedHeader ||= header in req.headers;
+      runtime.unexpectedHeader ||= header in req.headers;
       return;
     }
-    if (fault === "missing") delete req.headers[header];
-    if (fault === "wrong") req.headers[header] = "0".repeat(64);
+    if (runtime.fault === "missing") delete req.headers[header];
+    if (runtime.fault === "wrong") req.headers[header] = "0".repeat(64);
   });
 
   const base = "http://127.0.0.1:" + port;
@@ -175,6 +194,14 @@ test("ordinary MCP sessions pair independently, share a finding across providers
     privateNote = "Synthetic violet private note.";
   await post("knowledge/records", { action: "submit", enrollment, item, id: item, predecessor: null, body: privateNote });
   const denied = (reply: unknown) => assert.ok(typeof (reply as { error?: unknown }).error === "string", "expected refusal");
+  return { db, ids, writer, reader, owner, providers, denied, runtime, connect, item, privateNote, grants };
+}
+
+test("ordinary MCP sessions pair independently, share a finding across providers and lose access on revocation", windows, async (t) => {
+  const { db, ids, writer, reader, owner, denied, runtime, connect, item, privateNote, grants } = await setup(t);
+  // Manual mode supports a live, owner-confirmed thread even without automatic trust evidence.
+  runtime.codexParent = "";
+  runtime.direct = false;
   async function allow(call: typeof reader, read: boolean, contribute: boolean) {
     const { code } = await call("request");
     assert.ok(code);
@@ -231,37 +258,37 @@ test("ordinary MCP sessions pair independently, share a finding across providers
   denied(await reader("search", { query: "violet" }));
   // Changing the agent's permission while the relay's ancestry is being checked
   // must take effect before the call writes anything.
-  pause = { entered: Promise.withResolvers(), resume: Promise.withResolvers() };
+  runtime.pause = { entered: Promise.withResolvers(), resume: Promise.withResolvers() };
   const blocked = writer("contribute", { body: "late finding", grounds });
-  await pause.entered.promise;
+  await runtime.pause.entered.promise;
   try {
     await owner({ action: "revoke", id: write });
   } finally {
-    pause.resume.resolve();
-    pause = undefined;
+    runtime.pause.resume.resolve();
+    runtime.pause = undefined;
   }
   denied(await blocked);
   assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_session_records").get()?.n, 1);
 
   // Unsupported attribution denies memory even though a messaging grant remains usable.
-  traced = false;
+  runtime.traced = false;
   denied(await writer("request"));
-  traced = true;
+  runtime.traced = true;
 
   // A shared relay must keep independent tool calls on their own grant. Changing
   // its channel invalidates one previously-approved or pending binding at a time.
   const { code } = await reader("request");
   const { pending } = await owner({ action: "inspect", code });
   assert.ok(pending);
-  fault = "wrong";
+  runtime.fault = "wrong";
   denied(await reader("status"));
-  fault = undefined;
+  runtime.fault = undefined;
   await assert.rejects(owner({ action: "allow", id: pending.id, read: true, contribute: false, trustedSession: true }));
   await allow(reader, true, false);
   assert.equal((await reader("get", handle)).body, body);
-  fault = "missing";
+  runtime.fault = "missing";
   denied(await reader("get", handle));
-  fault = undefined;
+  runtime.fault = undefined;
   denied(await reader("get", handle));
 
   // Explicit transport revocation invalidates the grant and any approval too.
@@ -271,6 +298,91 @@ test("ordinary MCP sessions pair independently, share a finding across providers
   assert.equal((await writer("status")).contribute, false);
   db.prepare("UPDATE sessions SET parent=? WHERE session_id=?").run(ids.codex, ids.other);
   denied(await reader("request", {}, { threadId: ids.other }));
-  assert.equal(unexpectedHeader, false);
+  assert.equal(runtime.unexpectedHeader, false);
+  assert.equal(runtime.codexProbes, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM billing_tasks").get()?.n, 0);
+});
+
+test("ordinary MCP inherits project trust only on verified, currently authorized calls, including after reconnect", windows, async (t) => {
+  const { db, ids, writer, reader, owner, providers, denied, runtime, connect, item, privateNote, grants } = await setup(t);
+  const body = "Synthetic violet: 北京天气接口仅测试环境启用轮询。";
+  const grounds = "Generated evidence.";
+  const view = () => owner({ action: "list" });
+  const rules = providers().map(({ agent, profile }) => ({ agent, profile, read: agent === "codex", contribute: agent === "claude" }));
+  const policy = async (write: boolean) =>
+    owner({
+      action: "policy",
+      mode: "project",
+      revision: (await view()).trust.revision,
+      trustedRecipients: true,
+      rules: write ? rules : rules.filter(({ read }) => read),
+    });
+  denied(await writer("contribute", { body, grounds }));
+  denied(await reader("search", { query: "violet" }));
+  assert.equal(runtime.codexProbes, 0);
+  await policy(true);
+  // An existing connection first uses trust on an ordinary operation without a pairing or status preflight.
+  const handle = await writer("contribute", { body, grounds });
+  assert.equal(handle.digest, createHash("sha256").update(body).digest("hex"));
+  const hit = await reader("get", handle);
+  assert.equal(runtime.codexProbes, 1);
+  assert.equal(hit.author, "claude:" + ids.claude);
+  assert.equal(hit.body, body);
+  assert.equal(hit.verification, "unverified");
+  assert.equal((await reader("search", { query: "violet" })).rows.length, 1);
+  denied(await reader("get", { revision: item, digest: createHash("sha256").update(privateNote).digest("hex") }));
+  denied(await reader("contribute", { body, grounds }));
+  denied(await writer("get", handle));
+  const active = (await view()).grants;
+  assert.equal(active.length, 2);
+  assert.ok(active.every((g: { source: string }) => g.source === "project"));
+  // Never rely on a previously successful process check. Metadata cannot restore it.
+  runtime.codexParent = "other.exe";
+  denied(await reader("get", handle, { threadId: ids.codex, projectProfile: rules[0].profile }));
+  runtime.codexParent = "";
+  denied(await reader("get", handle));
+  runtime.codexParent = "codex.exe";
+  denied(await reader("get", handle, { threadId: ids.codex, thread_id: ids.other }));
+  denied(await reader("get", handle, { sessionId: ids.codex }));
+  const replacement = await connect("codex");
+  assert.equal((await replacement("get", handle)).body, body);
+
+  // The policy can change while the real HTTP request awaits attribution.
+  runtime.pause = { entered: Promise.withResolvers(), resume: Promise.withResolvers() };
+  const blocked = writer("contribute", { body: "late write", grounds });
+  await runtime.pause.entered.promise;
+  try {
+    await policy(false);
+  } finally {
+    runtime.pause.resume.resolve();
+    runtime.pause = undefined;
+  }
+  denied(await blocked);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_session_records").get()?.n, 1);
+  await policy(true);
+  assert.equal((await writer("status")).contribute, true);
+  runtime.traced = false;
+  denied(await writer("contribute", { body: "unverified write", grounds }));
+  runtime.traced = true;
+  runtime.direct = false;
+  denied(await writer("contribute", { body: "indirect descendant", grounds }));
+  runtime.direct = true;
+  assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_session_records").get()?.n, 1);
+
+  // A session exclusion applies across all bindings, not to another eligible thread of that provider.
+  const unit = { agent: "codex", sessionId: ids.codex };
+  await owner({ action: "exclude", ...unit });
+  denied(await reader("get", handle));
+  denied(await replacement("get", handle));
+  assert.ok(grants.sweep(Date.now() + GRANT_LIFETIME_MS + 1) > 0);
+  assert.equal((await writer("status")).contribute, true);
+  const next = await connect("codex");
+  assert.match((await next("get", handle)).error, /Project memory unavailable/);
+  assert.equal((await next("get", handle, { threadId: ids.other })).body, body);
+  await owner({ action: "restore", ...unit, revision: (await view()).trust.revision });
+  assert.equal((await next("get", handle)).body, body);
+  db.prepare("UPDATE sessions SET parent=? WHERE session_id=?").run(ids.codex, ids.other);
+  denied(await next("get", handle, { threadId: ids.other }));
+  assert.equal(runtime.unexpectedHeader, false);
   assert.equal(db.prepare("SELECT count(*) AS n FROM billing_tasks").get()?.n, 0);
 });
