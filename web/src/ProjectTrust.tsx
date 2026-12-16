@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { MemoryRule, SessionMemoryView } from "../../src/api-types.ts";
 import type { api } from "./api.ts";
 import { Confirm, providerName } from "./settingsParts.tsx";
+import { Actions, Button, Disclosure, Notice } from "./ui/index.ts";
 
 type Controls = {
   view: SessionMemoryView;
@@ -40,7 +41,7 @@ function PolicyEditor({ view: { trust, providers }, busy, change, cancel }: Cont
       <legend>Authorization mode</legend>
       <div className="memory-options">
         {(["manual", "project"] as const).map((choice) => (
-          <label key={choice}>
+          <label key={choice} className="ui-checkbox">
             <input
               type="radio"
               name="memory-mode"
@@ -72,7 +73,7 @@ function PolicyEditor({ view: { trust, providers }, busy, change, cancel }: Cont
                 {(["read", "contribute"] as const).map((permission) => {
                   const label = permission === "read" ? "Read" : "Contribute";
                   return (
-                    <label key={permission}>
+                    <label key={permission} className="ui-checkbox">
                       <input aria-label={name + " " + label} type="checkbox" checked={rules[i][permission]} onChange={() => toggle(agent, permission)} />
                       {label}
                     </label>
@@ -86,31 +87,30 @@ function PolicyEditor({ view: { trust, providers }, busy, change, cancel }: Cont
             material out.
           </div>
           {granting ? (
-            <label>
+            <label className="ui-checkbox ui-consent">
               <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> I trust every current and future eligible local
               session of the selected integrations, including client routing, providers, models, transcripts, hooks and shared workers, even when they change.
             </label>
           ) : (
-            <div className="ms-notice tone-warn">Saving with no permissions prevents all session access and turns off pairing.</div>
+            <Notice tone="warning" live={false}>
+              Saving with no permissions prevents all session access and turns off pairing.
+            </Notice>
           )}
         </>
       ) : (
         <div className="ms-help">Pair each session separately using a code. A replacement connection needs a new approval.</div>
       )}
       <div className="ms-help">Saving ends current grants and pending codes. Session exclusions stay in place.</div>
-      <div className="ms-actions">
-        <button type="button" className="ms-button" onClick={cancel}>
-          Cancel edit
-        </button>
-        <button
-          type="button"
-          className="ms-button primary"
+      <Actions align="end">
+        <Button onClick={cancel}>Cancel edit</Button>
+        <Button
+          variant="primary"
           disabled={!dirty || (granting && !confirmed)}
           onClick={() => change({ action: "policy", mode, revision: trust.revision, rules: selected, trustedRecipients: granting && confirmed })}
         >
           Save policy
-        </button>
-      </div>
+        </Button>
+      </Actions>
     </fieldset>
   );
 }
@@ -140,9 +140,9 @@ export function ProjectTrust(props: Controls) {
             })}
         </div>
         {!editing && editable && (
-          <button type="button" className="ms-button" disabled={busy} onClick={() => setEditing(true)}>
+          <Button disabled={busy} onClick={() => setEditing(true)}>
             Edit policy
-          </button>
+          </Button>
         )}
       </div>
       {!editable && project && (
@@ -176,8 +176,7 @@ export function AccessHistory({ view: { trust, providers }, editable, busy, chan
   const [sessionId, setSessionId] = useState("");
   return (
     <>
-      <details className="ms-item ms-item-block memory-exclusions">
-        <summary>Session exclusions ({trust.exclusions.length})</summary>
+      <Disclosure section className="ms-item ms-item-block memory-exclusions" summary={`Session exclusions (${trust.exclusions.length})`}>
         <p className="ms-help">
           Exclusions prevent automatic access after reconnects, restarts and policy changes. You can still approve a session explicitly in Manual mode. To
           exclude a disconnected session, copy its full ID exactly, including case, from the session or its authorization history.
@@ -208,7 +207,7 @@ export function AccessHistory({ view: { trust, providers }, editable, busy, chan
             <label className="ms-field">
               Integration
               <select
-                className="ms-input"
+                className="ui-input"
                 value={agent}
                 disabled={busy}
                 onChange={(event) => {
@@ -227,7 +226,7 @@ export function AccessHistory({ view: { trust, providers }, editable, busy, chan
             <label className="ms-field">
               Full session ID
               <input
-                className="ms-input"
+                className="ui-input"
                 type="text"
                 value={sessionId}
                 maxLength={300}
@@ -236,14 +235,13 @@ export function AccessHistory({ view: { trust, providers }, editable, busy, chan
                 onChange={(event) => setSessionId(event.target.value)}
               />
             </label>
-            <button className="ms-button" type="submit" disabled={busy || !sessionId.trim() || !agent}>
+            <Button type="submit" disabled={busy || !sessionId.trim() || !agent}>
               Exclude session
-            </button>
+            </Button>
           </form>
         )}
-      </details>
-      <details className="ms-item ms-item-block memory-history">
-        <summary>Authorization history</summary>
+      </Disclosure>
+      <Disclosure section className="ms-item ms-item-block memory-history" summary="Authorization history">
         {!trust.history.length && <p className="ms-empty">No authorization changes yet.</p>}
         {trust.history.length > 0 && <p className="ms-help">Most recent first · up to 50 events</p>}
         {trust.history.map((event, index) => (
@@ -261,7 +259,7 @@ export function AccessHistory({ view: { trust, providers }, editable, busy, chan
             </div>
           </div>
         ))}
-      </details>
+      </Disclosure>
     </>
   );
 }

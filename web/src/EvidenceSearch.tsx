@@ -3,6 +3,7 @@ import type { EvidencePage } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { evidenceTerms, foldEvidence, MAX_EVIDENCE_TERMS, type EvidenceMatch } from "../../src/evidence-terms.ts";
+import { Button } from "./ui/index.ts";
 
 // Keep the complete, unchanged quote available below a match-centered preview.
 export function EvidencePreview({ quote, terms }: { quote: string; terms: string[] }) {
@@ -86,8 +87,8 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
     );
   }, [changes, enrollment, request]);
   return (
-    <section className="evidence-search" aria-label="Find project evidence">
-      <h4>Find project evidence</h4>
+    <section className="ui-group evidence-search" aria-label="Find project evidence">
+      <h4 className="ui-group-title">Find project evidence</h4>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -97,6 +98,7 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
         <label>
           Search current excerpts{" "}
           <input
+            className="ui-input"
             type="search"
             maxLength={200}
             value={input}
@@ -109,6 +111,7 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
         <label>
           Match
           <select
+            className="ui-input"
             value={match}
             onChange={(event) => {
               setMatch(event.target.value === "all" ? "all" : "phrase");
@@ -119,9 +122,9 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
             <option value="all">All terms</option>
           </select>
         </label>
-        <button type="submit" disabled={!input.trim() || tooMany}>
+        <Button type="submit" disabled={!input.trim() || tooMany}>
           Search
-        </button>
+        </Button>
       </form>
       {match === "all" && (
         <small role={tooMany ? "alert" : undefined}>
@@ -161,14 +164,14 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
             </details>
           ))}
           {request.before && (
-            <button type="button" onClick={() => search(request.query)}>
+            <Button type="button" onClick={() => search(request.query)}>
               First results
-            </button>
+            </Button>
           )}
           {page.next && (
-            <button type="button" onClick={() => search(request.query, page.next)}>
+            <Button type="button" onClick={() => search(request.query, page.next)}>
               Older results
-            </button>
+            </Button>
           )}
         </>
       )}

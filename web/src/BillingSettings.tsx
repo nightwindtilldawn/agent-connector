@@ -3,6 +3,7 @@ import { accountSignals, paidLabels, threshold, type Rule, type PaidSource, type
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api } from "./api.ts";
 import { Group, SettingRow, Switch } from "./settingsParts.tsx";
+import { Button, Disclosure, FieldMessage, Notice } from "./ui/index.ts";
 
 const names = { subscription: "Subscription Only", strict: "Strict Budget", monitored: "Monitored Budget", provider: "Provider Managed" };
 const dollars = (n: number) => (n / 100).toFixed(2);
@@ -53,6 +54,7 @@ function RuleEditor({ view, provider: p, busy, save }: EditorProps) {
         <SettingRow id={key + "-inherit"} label="Use global defaults" help={names[view.rule.mode]}>
           <Switch
             checked={inherit}
+            state
             labelledBy={key + "-inherit"}
             disabled={disabled}
             onChange={(v) => {
@@ -73,25 +75,23 @@ function RuleEditor({ view, provider: p, busy, save }: EditorProps) {
                 : "Strict Budget is the default when off. Provider Managed requires a separate provider override."
             }
           >
-            <span className="switch-wrap">
-              {only ? "On" : "Off"}
-              <Switch
-                checked={only}
-                disabled={disabled}
-                labelledBy={key + "-mode"}
-                describedBy={key + "-mode-help"}
-                onChange={(v) => {
-                  setMode(v ? "subscription" : "strict");
-                  setRisk(false);
-                  if (v) {
-                    setMonthly("0.00");
-                    setTask("0.00");
-                    setSources([]);
-                    setPercent("80");
-                  }
-                }}
-              />
-            </span>
+            <Switch
+              checked={only}
+              state
+              disabled={disabled}
+              labelledBy={key + "-mode"}
+              describedBy={key + "-mode-help"}
+              onChange={(v) => {
+                setMode(v ? "subscription" : "strict");
+                setRisk(false);
+                if (v) {
+                  setMonthly("0.00");
+                  setTask("0.00");
+                  setSources([]);
+                  setPercent("80");
+                }
+              }}
+            />
           </SettingRow>
           {!only && (
             <>
@@ -107,7 +107,7 @@ function RuleEditor({ view, provider: p, busy, save }: EditorProps) {
                 }
               >
                 <select
-                  className="ms-input"
+                  className="ui-input"
                   aria-labelledby={key + "-enforcement"}
                   value={mode}
                   disabled={disabled}
@@ -126,43 +126,39 @@ function RuleEditor({ view, provider: p, busy, save }: EditorProps) {
                 </select>
               </SettingRow>
               {providerMode ? (
-                <p className="ms-notice tone-warn">
+                <Notice tone="warning" live={false}>
                   Applies to supported queues for all {p?.name} sessions, including agent messages, replies and automatic native fallback for pending pull
                   replies. The account in use at execution may spend credits, incur overage or API charges, or trigger a provider auto-refill. Connector cannot
                   recall submitted work when you change settings.
-                </p>
+                </Notice>
               ) : (
                 <>
                   <div className="billing-fields">
                     <label>
                       Monthly USD
-                      <input className="ms-input" disabled={disabled} inputMode="decimal" value={monthly} onChange={(e) => setMonthly(e.target.value)} />
+                      <input className="ui-input" disabled={disabled} inputMode="decimal" value={monthly} onChange={(e) => setMonthly(e.target.value)} />
                     </label>
                     <label>
                       Per task USD
-                      <input className="ms-input" disabled={disabled} inputMode="decimal" value={task} onChange={(e) => setTask(e.target.value)} />
+                      <input className="ui-input" disabled={disabled} inputMode="decimal" value={task} onChange={(e) => setTask(e.target.value)} />
                     </label>
                     {monitored && (
                       <label>
                         Stop at %
-                        <input className="ms-input" inputMode="numeric" disabled={disabled} value={percent} onChange={(e) => setPercent(e.target.value)} />
+                        <input className="ui-input" inputMode="numeric" disabled={disabled} value={percent} onChange={(e) => setPercent(e.target.value)} />
                       </label>
                     )}
                   </div>
-                  {!valid && (
-                    <p className="ms-help tone-warn" role="alert">
-                      Use USD with up to two decimals. The task amount must fit the month. Stop at 1–99%.
-                    </p>
-                  )}
+                  {!valid && <FieldMessage tone="warning">Use USD with up to two decimals. The task amount must fit the month. Stop at 1–99%.</FieldMessage>}
                   {monitored && valid && (
-                    <p className="ms-help">
+                    <p className="ui-row-help">
                       Request a stop near ${dollars(threshold(rule.taskCents, rule.stopPercent))} per task or $
                       {dollars(threshold(rule.monthlyCents, rule.stopPercent))} this month. A smaller remaining allowance lowers the task threshold.
                     </p>
                   )}
                   <div className="billing-fields">
                     {(Object.keys(paidLabels) as PaidSource[]).map((s) => (
-                      <label key={s}>
+                      <label key={s} className="ui-checkbox">
                         <input
                           type="checkbox"
                           disabled={disabled}
@@ -173,7 +169,7 @@ function RuleEditor({ view, provider: p, busy, save }: EditorProps) {
                       </label>
                     ))}
                   </div>
-                  <p className="ms-help">
+                  <p className="ui-row-help">
                     Selected sources share one monthly budget per provider. Zero or no selected source blocks paid work. Settings also apply to future
                     compatible connections.
                   </p>
@@ -184,19 +180,19 @@ function RuleEditor({ view, provider: p, busy, save }: EditorProps) {
         </>
       )}
       {changed && ack && (
-        <label className="ms-notice tone-warn">
-          <input type="checkbox" checked={risk} disabled={disabled} onChange={(e) => setRisk(e.target.checked)} />{" "}
+        <label className="ui-notice ui-notice--warning ui-checkbox">
+          <input type="checkbox" checked={risk} disabled={disabled} onChange={(e) => setRisk(e.target.checked)} />
           {delegate
             ? "I authorize provider-controlled charges for these queues without a Connector budget, spending limit or automatic stop."
             : "I accept that cancellation can be delayed or fail. Monitored spending can exceed my budgets with no guaranteed maximum."}
         </label>
       )}
       {changed && (
-        <div className="ms-actions start">
-          <button className="ms-button primary" type="submit" disabled={disabled || (!inherit && !valid) || (ack && !risk)}>
+        <div className="billing-save">
+          <Button variant="primary" type="submit" disabled={disabled || (!inherit && !valid) || (ack && !risk)}>
             Save {p ? p.name : "defaults"}
-          </button>
-          <span className="ms-help">Saving requests a stop for affected budgeted tasks only.</span>
+          </Button>
+          <span className="ui-field-help">Saving requests a stop for affected budgeted tasks only.</span>
         </div>
       )}
     </form>
@@ -240,19 +236,21 @@ export function BillingSettings() {
   if (error)
     return (
       <div className="ms-page">
-        <p className="ms-notice tone-danger" role="alert">
+        <Notice
+          tone="danger"
+          actions={
+            <Button disabled={busy} onClick={() => reload()}>
+              Reload billing settings
+            </Button>
+          }
+        >
           {error}
-        </p>
-        <div className="ms-actions start">
-          <button type="button" className="ms-button" disabled={busy} onClick={() => reload()}>
-            Reload billing settings
-          </button>
-        </div>
+        </Notice>
       </div>
     );
   if (!view)
     return (
-      <p className="ms-help" role="status">
+      <p className="ui-footnote" role="status">
         Loading billing settings…
       </p>
     );
@@ -261,12 +259,16 @@ export function BillingSettings() {
     rule.mode === "subscription" || rule.mode === "provider" ? "" : ` · $${dollars(rule.taskCents)} per task · $${dollars(rule.monthlyCents)} monthly`;
   return (
     <div className="ms-page billing-page" aria-busy={busy}>
-      {!view.editable && <p className="ms-notice">Read only. Use the desktop app to change billing settings.</p>}
-      <p className="ms-notice tone-warn">
+      {!view.editable && (
+        <Notice tone="neutral" live={false}>
+          Read only. Use the desktop app to change billing settings.
+        </Notice>
+      )}
+      <Notice tone="warning" live={false}>
         Native messages, replies and queued Codex answers currently require Provider Managed for each eligible recipient. To enable a queue, expand its
         provider, turn off Use global defaults and Subscription Only, then select Provider Managed, acknowledge the risk and save. DeepSeek and Antigravity
         sends, Claude memory tasks and hosted Grok remain blocked in every mode. Reading sessions and collecting pull replies stay available.
-      </p>
+      </Notice>
       <Group
         id="billing-default"
         title="Global defaults"
@@ -274,10 +276,10 @@ export function BillingSettings() {
       >
         <RuleEditor key={view.revision} {...props} />
       </Group>
-      <p className="ms-notice">
+      <Notice tone="info" live={false}>
         Provider Managed requires explicit permission under a supported provider. Its charges are outside the budget totals. External apps control their own
         spending. Experiment restrictions stay in force.
-      </p>
+      </Notice>
       <Group
         id="billing-providers"
         title="Providers"
@@ -286,49 +288,47 @@ export function BillingSettings() {
         {view.providers.map((p) => {
           const r = p.override ?? view.rule;
           return (
-            <details key={p.id} className="billing-provider">
-              <summary>
+            <Disclosure
+              key={p.id}
+              section
+              className="billing-provider"
+              summary={
                 <span className="billing-name">
                   <AgentLogo agent={p.id} size={16} />
                   {p.name}
                 </span>
-                <span>
-                  {p.override ? "Override" : "Default"} · {names[r.mode]}
-                </span>
-              </summary>
-              <div className="ms-help">{p.notes.join(" ")}</div>
-              <div className="ms-help">
+              }
+              meta={`${p.override ? "Override" : "Default"} · ${names[r.mode]}`}
+            >
+              <p className="ui-row-help">{p.notes.join(" ")}</p>
+              <p className="ui-row-help">
                 {p.strict.length ? "Guaranteed ceilings for " + p.strict.map((s) => paidLabels[s]).join(", ") + "." : "No guaranteed paid ceiling."}{" "}
                 {p.monitored.length
                   ? "Monitoring available for " + p.monitored.map((s) => paidLabels[s]).join(", ") + "."
                   : "No task-level budget monitoring or cancellation."}
-              </div>
-              <p className="ms-help">{p.providerManaged ? "Provider Managed is available for supported queues." : "Provider Managed is unavailable."}</p>
+              </p>
+              <p className="ui-row-help">{p.providerManaged ? "Provider Managed is available for supported queues." : "Provider Managed is unavailable."}</p>
               {p.snapshot && (
-                <p className="ms-help">
+                <p className="ui-row-help">
                   Account snapshot from {new Date(p.snapshot.observedAt).toLocaleString()} · {accountSignals[p.snapshot.signal]}. This cannot verify how a
                   particular turn will be billed.
                 </p>
               )}
-              <p className="billing-usage ms-help">
+              <p className="billing-usage ui-row-help">
                 {p.usage.map((w) => w.name + " " + w.usedPercent + "% used · ")}${dollars(p.charged)} budgeted charges · ${dollars(p.reserved)} reserved ·{" "}
                 {p.pending} pending{amount(r)}
               </p>
-              {p.blocked && (
-                <p role="status" className="ms-notice tone-warn">
-                  Paid starts paused pending reliable usage or settlement. A breached guarantee requires review.
-                </p>
-              )}
+              {p.blocked && <Notice tone="warning">Paid starts paused pending reliable usage or settlement. A breached guarantee requires review.</Notice>}
               <RuleEditor key={view.revision} {...props} provider={p} />
-            </details>
+            </Disclosure>
           );
         })}
       </Group>
-      <div className="ms-actions start">
-        <button className="ms-button" type="button" disabled={busy} onClick={() => reload()}>
+      <div className="billing-save">
+        <Button disabled={busy} onClick={() => reload()}>
           Refresh
-        </button>
-        <span className="ms-help">Usage is a snapshot. Agent Connector never buys credits.</span>
+        </Button>
+        <span className="ui-field-help">Usage is a snapshot. Agent Connector never buys credits.</span>
       </div>
     </div>
   );

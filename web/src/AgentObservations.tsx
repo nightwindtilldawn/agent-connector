@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { CandidatePage } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
+import { Button } from "./ui/index.ts";
 
 /** Unverified agent observations. Each cites an exact span; the text shown is read from the cited revision now. */
 export function AgentObservations({ enrollment, changes }: { enrollment: string; changes: EventTarget }) {
@@ -41,9 +42,9 @@ export function AgentObservations({ enrollment, changes }: { enrollment: string;
 
   if (!page?.rows.length && !before && !error) return null;
   return (
-    <section className="agent-observations" aria-label="Agent observations">
-      <h4>Agent observations</h4>
-      <p>Agents proposed these from shared records. They are unverified and change no record.</p>
+    <section className="ui-group agent-observations" aria-label="Agent observations">
+      <h4 className="ui-group-title">Agent observations</h4>
+      <p className="ui-group-help">Agents proposed these from shared records. They are unverified and change no record.</p>
       {page?.rows.map((row) => (
         <details key={row.id}>
           <summary>
@@ -67,21 +68,21 @@ export function AgentObservations({ enrollment, changes }: { enrollment: string;
             <dd>{new Date(row.proposedAt).toLocaleString()}</dd>
           </dl>
           {row.status === "candidate" && (
-            <button type="button" disabled={busy} onClick={() => dismiss(row.id)}>
+            <Button type="button" disabled={busy} onClick={() => dismiss(row.id)}>
               Dismiss
-            </button>
+            </Button>
           )}
         </details>
       ))}
       {before && (
-        <button type="button" onClick={() => setBefore(null)}>
+        <Button type="button" onClick={() => setBefore(null)}>
           Latest observations
-        </button>
+        </Button>
       )}
       {page?.next && (
-        <button type="button" onClick={() => setBefore(page.next)}>
+        <Button type="button" onClick={() => setBefore(page.next)}>
           Older observations
-        </button>
+        </Button>
       )}
       {error && <p role="alert">{error}</p>}
     </section>

@@ -2,15 +2,28 @@
 // category list on the left (General, Conversations, Notifications, Agents; a new category is
 // one entry in SECTIONS) and the chosen category on the right. Escape or the
 // backdrop closes it; focus starts inside, stays inside, and goes back to
-// where it came from.
+// where it came from. A page can put controls of its own in the header, before
+// Close (SettingsHeaderActions: the Agents page's refresh).
 //
-// The switch shows each hook's own state (On, Off, Update, Can't read).
+// Every page is built from the shared components in ./ui (docs/ui-components.md).
 // Agents: one card per agent, the same layout for each, showing only what
 // that agent supports: its state, read from the engine (hooks, trust, plugins),
 // "Receive approval requests" where a switch exists, what it can do here, and
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
@@ -20,6 +33,35 @@ import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
 import { setViewPrefs, useViewPrefs, type DisplayMode, type Width } from "./viewPrefs.ts";
 import type { StripMode } from "./waiting.ts";
+import {
+  Actions,
+  Badge,
+  Button,
+  Card,
+  CardHelp,
+  CardSection,
+  ChevronLeftIcon,
+  ChoiceList,
+  CloseIcon,
+  Confirm,
+  CopyField,
+  Disclosure,
+  FieldMessage,
+  FolderField,
+  Footnote,
+  IconButton,
+  Notice,
+  NumberField,
+  RefreshIcon,
+  Segmented,
+  SettingRow,
+  SettingsGroup,
+  StatusItem,
+  StatusList,
+  Switch,
+  tooltipOpen,
+  type DotTone,
+} from "./ui/index.ts";
 
 type Theme = "system" | "light" | "dark";
 const THEMES: Array<[Theme, string]> = [
@@ -67,6 +109,15 @@ export interface Subpage {
   back: () => void;
   /** False while the page holds unsaved changes (the page then says so); leaving it is refused. */
   canLeave?: () => boolean;
+}
+
+/** Where a page's header controls go: the dialog's header, before Close. */
+const HeaderSlot = createContext<HTMLElement | null>(null);
+
+/** Controls a settings page shows in the dialog's header, right before Close (a refresh, …). Icon buttons only. */
+export function SettingsHeaderActions({ children }: { children: ReactNode }) {
+  const slot = useContext(HeaderSlot);
+  return slot ? createPortal(children, slot) : null;
 }
 
 export type SettingsSection = "billing" | "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge";
@@ -171,6 +222,8 @@ export function SettingsDialog({
   useNavIndicator(tabList, indicator, open, section);
   // A section's subpage (Messaging's Session pairs, …): its title and the way back, shown in the fixed header.
   const [sub, setSub] = useState<Subpage | null>(null);
+  // The header's slot for the page's own controls (SettingsHeaderActions).
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new section starts at its own top level
   useEffect(() => setSub(null), [section]);
   // Switching section or closing waits for a subpage with unsaved changes, as its back button does.
@@ -198,6 +251,8 @@ export function SettingsDialog({
     dialog.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
     const keys = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // A tooltip showing takes the first Escape (WCAG 1.4.13); the next one closes Settings.
+        if (tooltipOpen()) return;
         e.preventDefault();
         close();
       } else if (e.key === "Tab" && dialog.current) {
@@ -273,9 +328,7 @@ export function SettingsDialog({
           <div className="settings-head">
             {sub ? (
               <div className="settings-crumbs">
-                <button type="button" className="settings-back" onClick={sub.back} aria-label={`Back to ${title}`} title={`Back to ${title}`}>
-                  <span aria-hidden="true">‹</span>
-                </button>
+                <IconButton label={`Back to ${title}`} icon={<ChevronLeftIcon />} onClick={sub.back} />
                 <span className="settings-crumb-parent">{title}</span>
                 <span className="settings-crumb-sep" aria-hidden="true">
                   /
@@ -287,121 +340,69 @@ export function SettingsDialog({
             ) : (
               <h3>{title}</h3>
             )}
-            <button type="button" className="icon-button" onClick={close} aria-label="Close settings" title="Close">
-              ✕
-            </button>
+            <div className="settings-head-end">
+              <div className="settings-head-actions" ref={setHeaderSlot} />
+              <IconButton label="Close settings" icon={<CloseIcon />} onClick={close} />
+            </div>
           </div>
-          <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`} ref={panel}>
-            {section === "general" && <General theme={theme} setTheme={setTheme} />}
-            {section === "conversations" && <Conversations />}
-            {section === "notifications" && <Notifications />}
-            {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
-            {section === "billing" && <BillingSettings />}
-            {section === "knowledge" && <KnowledgeSettings changes={changes} />}
-            {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
-          </div>
+          <HeaderSlot.Provider value={headerSlot}>
+            <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`} ref={panel}>
+              {section === "general" && <General theme={theme} setTheme={setTheme} />}
+              {section === "conversations" && <Conversations />}
+              {section === "notifications" && <Notifications />}
+              {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
+              {section === "billing" && <BillingSettings />}
+              {section === "knowledge" && <KnowledgeSettings changes={changes} />}
+              {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
+            </div>
+          </HeaderSlot.Provider>
         </div>
       </div>
-    </div>
-  );
-}
-
-/** One labeled setting: its name and what it does on the left, its control on the right (or below, `stack`). */
-function Row({ label, help, children, stack, id }: { label: ReactNode; help?: ReactNode; children?: ReactNode; stack?: boolean; id?: string }) {
-  return (
-    <div className={`set-row ${stack ? "stack" : ""}`}>
-      <div className="set-text">
-        <div className="set-label" id={id}>
-          {label}
-        </div>
-        {help && <div className="set-help">{help}</div>}
-      </div>
-      {children && <div className="set-control">{children}</div>}
-    </div>
-  );
-}
-
-/** A segmented choice: one of a few options, the chosen one marked. */
-function Segmented<T extends string>({
-  value,
-  options,
-  onChange,
-  labelledBy,
-}: {
-  value: T;
-  options: Array<[T, string]>;
-  onChange: (v: T) => void;
-  labelledBy: string;
-}) {
-  return (
-    <div className="segmented" role="radiogroup" aria-labelledby={labelledBy}>
-      {options.map(([v, label]) => (
-        <button key={v} role="radio" aria-checked={value === v} className={value === v ? "on" : ""} onClick={() => onChange(v)}>
-          {label}
-        </button>
-      ))}
     </div>
   );
 }
 
 function General({ theme, setTheme }: { theme: Theme; setTheme: (t: Theme) => void }) {
   return (
-    <>
-      <Row id="set-appearance" label="Appearance" help="System follows Windows' light or dark setting. Changes apply at once.">
+    <div className="ui-page">
+      <SettingRow id="set-appearance" label="Appearance" help="System follows Windows' light or dark setting.">
         <Segmented value={theme} options={THEMES} onChange={setTheme} labelledBy="set-appearance" />
-      </Row>
-      <p className="set-foot">Appearance and conversation settings are saved in this browser.</p>
-      <h4 className="set-section">Security</h4>
-      <BrowserSignOut />
-    </>
+      </SettingRow>
+      <Footnote>Appearance and conversation settings are saved in this browser.</Footnote>
+      <SettingsGroup id="set-security" title="Security">
+        <BrowserSignOut />
+      </SettingsGroup>
+    </div>
   );
 }
 
 /** Ends every paired browser's workbench session. The desktop app, agents and approval hooks keep working. */
 function BrowserSignOut() {
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const signOut = async () => {
-    setBusy(true);
-    setNotice("");
-    try {
-      await messaging.post("sign-out-browsers", { confirmed: true });
-      setNotice("Browsers signed out.");
-    } catch (e) {
-      setNotice((e as Error).message);
-    } finally {
-      setBusy(false);
-      setConfirming(false);
-    }
-  };
+  const [notice, setNotice] = useState<{ tone: "info" | "danger"; text: string } | null>(null);
   return (
-    <Row
-      id="set-browsers"
-      label="Signed-in browsers"
-      help={
-        <>
-          Sign out every browser paired with this workbench; each needs a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks
-          aren't affected.
-          {notice && <span role="status"> {notice}</span>}
-        </>
-      }
-    >
-      {confirming ? (
-        <span className="set-confirm">
-          <button type="button" className="set-button" disabled={busy} onClick={signOut}>
-            Confirm sign out
-          </button>
-          <button type="button" className="set-button" disabled={busy} onClick={() => setConfirming(false)}>
-            Cancel
-          </button>
-        </span>
-      ) : (
-        <button type="button" className="set-button" onClick={() => setConfirming(true)}>
-          Sign out browsers
-        </button>
-      )}
-    </Row>
+    <>
+      <SettingRow
+        id="set-browsers"
+        label="Signed-in browsers"
+        help="Each browser paired with this workbench will need a fresh sign-in link from the desktop app. The desktop app, agents and approval hooks aren't affected."
+      >
+        <Confirm
+          label="Sign out browsers"
+          question="Sign out every paired browser?"
+          confirmLabel="Sign out"
+          onConfirm={async () => {
+            setNotice(null);
+            try {
+              await messaging.post("sign-out-browsers", { confirmed: true });
+              setNotice({ tone: "info", text: "Browsers signed out." });
+            } catch (e) {
+              setNotice({ tone: "danger", text: (e as Error).message });
+            }
+          }}
+        />
+      </SettingRow>
+      {notice && <FieldMessage tone={notice.tone}>{notice.text}</FieldMessage>}
+    </>
   );
 }
 
@@ -419,34 +420,18 @@ const WIDTHS: Array<[Width, string]> = [
 function Conversations() {
   const { mode, width } = useViewPrefs();
   return (
-    <>
-      <Row id="set-activity" label="Activity display" help="How much of each turn's work the conversation shows." stack>
-        <div className="choice-list" role="radiogroup" aria-labelledby="set-activity">
-          {MODES.map(([value, label, help]) => (
-            <button
-              key={value}
-              role="radio"
-              aria-checked={mode === value}
-              className={`choice ${mode === value ? "on" : ""}`}
-              onClick={() => setViewPrefs({ mode: value })}
-            >
-              <span className="choice-mark" aria-hidden="true" />
-              <span className="choice-text">
-                <span className="choice-label">{label}</span>
-                <span className="choice-help">{help}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      </Row>
-      <Row
+    <div className="ui-page">
+      <SettingRow id="set-activity" label="Activity display" help="How much of each turn's work the conversation shows." stack>
+        <ChoiceList value={mode} options={MODES} onChange={(v) => setViewPrefs({ mode: v })} labelledBy="set-activity" />
+      </SettingRow>
+      <SettingRow
         id="set-width"
         label="Conversation width"
         help={`The maximum width of messages, code blocks, activity, and the composer: ${width === "wide" ? "1120px, on a wide window" : "820px, for easy reading"}.`}
       >
         <Segmented value={width} options={WIDTHS} onChange={(v) => setViewPrefs({ width: v })} labelledBy="set-width" />
-      </Row>
-    </>
+      </SettingRow>
+    </div>
   );
 }
 
@@ -472,95 +457,60 @@ const STRIP_MODES: Array<[StripMode, string, string]> = [
  * Collapsing or expanding the strip by hand holds until you pick a display
  * mode here again.
  */
-/** An on/off switch with its state in words, as the strip's own switch. */
-function Toggle({ on, labelledBy, onChange }: { on: boolean; labelledBy: string; onChange: () => void }) {
-  return (
-    <span className="switch-wrap">
-      <span className="small muted">{on ? "On" : "Off"}</span>
-      <button className={`switch ${on ? "on" : ""}`} role="switch" aria-checked={on} aria-labelledby={labelledBy} onClick={onChange}>
-        <span className="knob" />
-      </button>
-    </span>
-  );
-}
-
 function Notifications() {
   const prefs = useStripPrefs();
   return (
-    <>
-      <Row
+    <div className="ui-page">
+      <SettingRow
         id="set-strip"
         label="Desktop waiting strip"
         help="Show sessions that need you outside Agent Connector, above your other windows. Turning it off hides the strip only: nothing waiting is answered or dismissed."
       >
-        <span className="switch-wrap">
-          <span className="small muted">{prefs.enabled ? "On" : "Off"}</span>
-          <button
-            className={`switch ${prefs.enabled ? "on" : ""}`}
-            role="switch"
-            aria-checked={prefs.enabled}
-            aria-labelledby="set-strip"
-            onClick={() => setStripPrefs({ enabled: !prefs.enabled })}
-          >
-            <span className="knob" />
-          </button>
-        </span>
-      </Row>
-      <fieldset className="set-group" disabled={!prefs.enabled}>
-        <Row id="set-strip-when" label="Show when" help="While the workbench is in front, its own top bar already shows what's waiting.">
+        <Switch checked={prefs.enabled} state onChange={(on) => setStripPrefs({ enabled: on })} labelledBy="set-strip" />
+      </SettingRow>
+      <fieldset className="ui-fieldset" disabled={!prefs.enabled}>
+        <SettingRow id="set-strip-when" label="Show when" help="While the workbench is in front, its own top bar already shows what's waiting.">
           <Segmented value={prefs.showWhen} options={SHOW_WHEN} onChange={(v) => setStripPrefs({ showWhen: v })} labelledBy="set-strip-when" />
-        </Row>
-        <Row id="set-strip-position" label="Screen position" help="A corner of the main screen, inside the taskbar." stack>
+        </SettingRow>
+        <SettingRow id="set-strip-position" label="Screen position" help="A corner of the main screen, inside the taskbar." stack>
           <Segmented value={prefs.position} options={POSITIONS} onChange={(v) => setStripPrefs({ position: v })} labelledBy="set-strip-position" />
-        </Row>
-        <Row
+        </SettingRow>
+        <SettingRow
           id="set-strip-mode"
           label="Display mode"
           help={`How the strip opens.${prefs.manual ? ` You ${prefs.manual} it by hand; picking a mode starts over from that mode.` : ""}`}
           stack
         >
-          <div className="choice-list" role="radiogroup" aria-labelledby="set-strip-mode">
-            {STRIP_MODES.map(([value, label, help]) => (
-              <button
-                key={value}
-                role="radio"
-                aria-checked={prefs.mode === value}
-                className={`choice ${prefs.mode === value ? "on" : ""}`}
-                onClick={() => setStripPrefs({ mode: value })}
-              >
-                <span className="choice-mark" aria-hidden="true" />
-                <span className="choice-text">
-                  <span className="choice-label">{label}</span>
-                  <span className="choice-help">{help}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-        </Row>
-        <Row
+          <ChoiceList value={prefs.mode} options={STRIP_MODES} onChange={(v) => setStripPrefs({ mode: v })} labelledBy="set-strip-mode" />
+        </SettingRow>
+        <SettingRow
           id="set-strip-working"
           label="Working sessions"
           help="Also list the sessions at work now, below what's waiting, and show the strip while any are, even with nothing waiting."
         >
-          <Toggle on={prefs.showWorking} labelledBy="set-strip-working" onChange={() => setStripPrefs({ showWorking: !prefs.showWorking })} />
-        </Row>
-        <Row
+          <Switch checked={prefs.showWorking} state labelledBy="set-strip-working" onChange={(on) => setStripPrefs({ showWorking: on })} />
+        </SettingRow>
+        <SettingRow
           id="set-strip-finished"
           label="Finished turns"
           help="List sessions that finished a turn while you were elsewhere, until you open them or dismiss them. Only noticed while the app runs."
         >
-          <Toggle on={prefs.showFinished} labelledBy="set-strip-finished" onChange={() => setStripPrefs({ showFinished: !prefs.showFinished })} />
-        </Row>
-        <Row id="set-strip-limits" label="Plan limits" help="A line at the strip's foot with each plan's fullest limit. It never shows the strip on its own.">
-          <Toggle on={prefs.showLimits} labelledBy="set-strip-limits" onChange={() => setStripPrefs({ showLimits: !prefs.showLimits })} />
-        </Row>
+          <Switch checked={prefs.showFinished} state labelledBy="set-strip-finished" onChange={(on) => setStripPrefs({ showFinished: on })} />
+        </SettingRow>
+        <SettingRow
+          id="set-strip-limits"
+          label="Plan limits"
+          help="A line at the strip's foot with each plan's fullest limit. It never shows the strip on its own."
+        >
+          <Switch checked={prefs.showLimits} state labelledBy="set-strip-limits" onChange={(on) => setStripPrefs({ showLimits: on })} />
+        </SettingRow>
       </fieldset>
       <ShortcutRow />
-      <p className="set-foot">
+      <Footnote>
         The strip and the shortcut are part of the Agent Connector app (start.cmd). It only shows what's waiting, working and finished; you answer in the
         workbench. Saved in this browser, which the app shares.
-      </p>
-    </>
+      </Footnote>
+    </div>
   );
 }
 
@@ -629,36 +579,38 @@ function ShortcutRow() {
   }, [recording]);
 
   if (!bridge) {
-    return <Row id="set-shortcut" label="Keyboard shortcut" help="Opens the most urgent waiting session from any app. Available in the Agent Connector app." />;
+    return (
+      <SettingRow
+        id="set-shortcut"
+        label="Keyboard shortcut"
+        help="Opens the most urgent waiting session from any app. Available in the Agent Connector app."
+      />
+    );
   }
   const problem = status && shortcutProblem(status);
   return (
-    <Row
+    <SettingRow
       id="set-shortcut"
       label="Keyboard shortcut"
       help="From any app: opens the most urgent waiting session, the same one the strip lists first. With nothing waiting, it brings the workbench forward as you left it."
       stack
     >
-      <div className="shortcut-control">
-        <kbd className={`shortcut-keys ${recording ? "recording" : ""}`} aria-live="polite">
+      <Actions>
+        <kbd className={`ui-kbd${recording ? " ui-kbd--recording" : ""}`} aria-live="polite">
           {recording ? "Press the new shortcut…" : status ? prettyShortcut(status.accelerator) : "…"}
         </kbd>
         {recording ? (
-          <button
-            type="button"
-            className="set-button"
+          <Button
             onClick={() => {
               setRecording(false);
               setHint(null);
             }}
           >
             Cancel
-          </button>
+          </Button>
         ) : (
           <>
-            <button
-              type="button"
-              className="set-button"
+            <Button
               disabled={busy}
               onClick={() => {
                 setRecording(true);
@@ -666,95 +618,55 @@ function ShortcutRow() {
               }}
             >
               Change
-            </button>
+            </Button>
             {status?.accelerator && (
-              <button type="button" className="set-button" disabled={busy} onClick={() => apply(null)}>
+              <Button disabled={busy} onClick={() => apply(null)}>
                 Turn off
-              </button>
+              </Button>
             )}
             {!status?.accelerator && (
-              <button type="button" className="set-button" disabled={busy} onClick={() => apply("Control+Alt+A")}>
+              <Button disabled={busy} onClick={() => apply("Control+Alt+A")}>
                 Use Ctrl+Alt+A
-              </button>
+              </Button>
             )}
           </>
         )}
-      </div>
-      {(hint || problem) && (
-        <p className="set-warn" role="status">
-          {hint ?? problem}
-        </p>
-      )}
-    </Row>
+      </Actions>
+      {(hint || problem) && <FieldMessage tone="warning">{hint ?? problem}</FieldMessage>}
+    </SettingRow>
   );
 }
 
-/** A copyable value (a path or a command) with its copy button. */
-function Copyable({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
-  return (
-    <div className="copyable">
-      <span className="copyable-label">{label}</span>
-      <code title={value}>{value}</code>
-      <button
-        className="copyable-button"
-        aria-label={`Copy ${label.toLowerCase()}`}
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(value);
-            setCopied(true);
-          } catch {} // no clipboard access: the button stays as it was
-        }}
-      >
-        {copied ? "Copied" : "Copy"}
-      </button>
-    </div>
-  );
-}
-
-type Tone = "ok" | "off" | "warn" | "neutral";
-/** One state line on a card: a dot, the thing, and its state. */
-function State({ tone, what, state }: { tone: Tone; what: string; state: string }) {
-  return (
-    <li className="state">
-      <span className={`dot ${tone}`} aria-hidden="true" />
-      <span className="state-what">{what}</span>
-      <span className="state-value">{state}</span>
-    </li>
-  );
-}
-
-const hookState = (h: HookStatus | undefined | null): [Tone, string] =>
+const hookState = (h: HookStatus | undefined | null): [DotTone, string] =>
   !h
     ? ["neutral", "Checking…"]
     : h.error
-      ? ["warn", "Settings can't be read"]
+      ? ["warning", "Settings can't be read"]
       : h.installed && h.outdated
-        ? ["warn", "Needs an update"]
+        ? ["warning", "Needs an update"]
         : h.installed
-          ? ["ok", "On"]
+          ? ["success", "On"]
           : ["off", "Off"];
 
-const TRUST: Record<NonNullable<HookStatus["trust"]>, [Tone, string]> = {
-  trusted: ["ok", "Trusted"],
-  untrusted: ["warn", "Waiting for you to trust it in Codex"],
-  modified: ["warn", "Changed since you trusted it"],
+const TRUST: Record<NonNullable<HookStatus["trust"]>, [DotTone, string]> = {
+  trusted: ["success", "Trusted"],
+  untrusted: ["warning", "Waiting for you to trust it in Codex"],
+  modified: ["warning", "Changed since you trusted it"],
   unknown: ["neutral", "Unknown"],
 };
 
-const PLUGIN: Record<Integrations["deepseekPlugin"]["state"], [Tone, string]> = {
-  installed: ["ok", "Installed"],
-  outdated: ["warn", "Older version: reinstall"],
+const PLUGIN: Record<Integrations["deepseekPlugin"]["state"], [DotTone, string]> = {
+  installed: ["success", "Installed"],
+  outdated: ["warning", "Older version: reinstall"],
   off: ["off", "Not installed"],
   "no-harness": ["off", "DeepSeek Harness isn't on this PC"],
 };
 
-/** Every agent, one card each, the same layout; only what each supports. */
+/**
+ * Every agent, one card each, the same layout; only what each supports. Entering the page reads every agent's
+ * state; the refresh button in the header reads it again. A refresh only replaces what the engine reports: what
+ * is being typed on a card (a workspace folder, review limits) stays.
+ */
 function Agents({
   changes,
   hooks,
@@ -767,56 +679,102 @@ function Agents({
   onOpenSession: (key: string) => void;
 }) {
   const [integrations, setIntegrations] = useState<Integrations | null>(null);
+  const [launchers, setLaunchers] = useState<LauncherView[]>([]);
   const [checking, setChecking] = useState(false);
-  const check = useCallback(async () => {
-    setChecking(true);
+  const [problem, setProblem] = useState("");
+  const [announce, setAnnounce] = useState("");
+  const launcherRequest = useRef(0);
+  const loadLaunchers = useCallback(async () => {
+    const version = ++launcherRequest.current;
     try {
-      const [h, i] = await Promise.all([api.hooks(), api.integrations()]);
-      setHooks(h);
-      setIntegrations(i);
+      const result = await api.launchers();
+      if (launcherRequest.current === version) setLaunchers(result.launchers);
     } catch {
-    } finally {
-      setChecking(false);
+      // A transient failure must not unmount a card or discard its draft.
     }
-  }, [setHooks]);
+  }, []);
+  const refresh = useCallback(
+    async (manual: boolean) => {
+      setChecking(true);
+      setProblem("");
+      setAnnounce("");
+      try {
+        const [h, i] = await Promise.all([api.hooks(), api.integrations(), loadLaunchers()]);
+        setHooks(h);
+        setIntegrations(i);
+        if (manual) setAnnounce("Agent status updated.");
+      } catch (e) {
+        setProblem(`Couldn't read every agent's state: ${(e as Error).message}`);
+      } finally {
+        setChecking(false);
+      }
+    },
+    [setHooks, loadLaunchers],
+  );
+  // Entering the page reads every agent's state.
   useEffect(() => {
-    check();
-  }, [check]);
+    void refresh(false);
+  }, [refresh]);
+  // A launched session changes on its own (it opens, it ends): its card follows the engine.
+  useEffect(() => {
+    changes.addEventListener("change", loadLaunchers);
+    return () => {
+      ++launcherRequest.current;
+      changes.removeEventListener("change", loadLaunchers);
+    };
+  }, [changes, loadLaunchers]);
 
   const claude = hooks?.claude;
   const codex = hooks?.codex;
   const codexTrust = codex?.installed && codex.trust ? TRUST[codex.trust] : null;
-  const claudePlugin: [Tone, string] = !integrations
+  const claudePlugin: [DotTone, string] = !integrations
     ? ["neutral", "Checking…"]
     : integrations.claudePlugin.installed === null
       ? ["neutral", "Claude Code couldn't be asked"]
       : integrations.claudePlugin.installed
-        ? ["ok", "Installed"]
+        ? ["success", "Installed"]
         : ["off", "Not installed"];
-  const dsh = integrations ? PLUGIN[integrations.deepseekPlugin.state] : (["neutral", "Checking…"] as [Tone, string]);
+  const dsh = integrations ? PLUGIN[integrations.deepseekPlugin.state] : (["neutral", "Checking…"] as [DotTone, string]);
+  const dshInstalled = integrations?.deepseekPlugin.state === "installed" || integrations?.deepseekPlugin.state === "outdated";
 
   return (
-    <>
-      <p className="set-intro">
-        Approval requests from an agent can show here as well as in the agent. Answer on either side; the first answer counts. Agent Connector never approves
-        anything by itself, and each agent's own permission rules stay as they are.
-      </p>
+    <div className="ui-page">
+      <SettingsHeaderActions>
+        <IconButton label="Refresh agent status" icon={<RefreshIcon />} busy={checking} spinIcon onClick={() => void refresh(true)} />
+      </SettingsHeaderActions>
+      <span className="ui-visually-hidden" role="status">
+        {checking ? "Checking agents…" : announce}
+      </span>
+      <Footnote intro>
+        Approval requests can show here as well as in the agent; the first answer counts. Agent Connector never approves anything itself, and each agent's own
+        permission rules stay as they are.
+      </Footnote>
+      {problem && (
+        <Notice tone="danger" title="Status not updated">
+          {problem}
+        </Notice>
+      )}
 
       <AgentCard
         agent="claude"
         name="Claude Code"
-        warn={hookState(claude)[0] === "warn"}
-        states={<State tone={claudePlugin[0]} what="Reply plugin" state={claudePlugin[1]} />}
+        warn={hookState(claude)[0] === "warning"}
+        states={
+          <>
+            {hookState(claude)[0] === "warning" && <StatusItem tone="warning" label="Approval hook" value={hookState(claude)[1]} />}
+            <StatusItem tone={claudePlugin[0]} label="Reply plugin" value={claudePlugin[1]} />
+          </>
+        }
         approvals={<HookSwitch agent="claude" name="Claude Code" status={claude ?? null} onChange={setHooks} />}
         can={["Sessions and usage", "Permission requests, questions and plans", "Replies (with the reply plugin)"]}
         details={
           <>
             <p>Approval requests come through a hook in Claude Code's settings. Off, Claude Code asks only in its terminal.</p>
-            {claude?.settings && <Copyable label="Settings file" value={claude.settings} />}
+            {claude?.settings && <CopyField label="Settings file" value={claude.settings} />}
             <p>
               Replies need Agent Connector's plugin in Claude Code. Sessions that were already open load it after <code>/reload-plugins</code>.
             </p>
-            {integrations && <Copyable label="Install command" value={integrations.claudePlugin.install} />}
+            {integrations && <CopyField label="Install command" value={integrations.claudePlugin.install} />}
           </>
         }
       />
@@ -824,17 +782,21 @@ function Agents({
       <AgentCard
         agent="codex"
         name="Codex"
-        warn={hookState(codex)[0] === "warn" || codexTrust?.[0] === "warn"}
+        warn={hookState(codex)[0] === "warning" || codexTrust?.[0] === "warning"}
         states={
           <>
-            {codexTrust && <State tone={codexTrust[0]} what="Hook trust in Codex" state={codexTrust[1]} />}
-            <State tone="ok" what="Questions and replies" state="Always on" />
+            {hookState(codex)[0] === "warning" && <StatusItem tone="warning" label="Approval hook" value={hookState(codex)[1]} />}
+            {codexTrust && <StatusItem tone={codexTrust[0]} label="Hook trust in Codex" value={codexTrust[1]} />}
+            <StatusItem tone="success" label="Questions and replies" value="Always on" />
           </>
         }
         notice={
-          codexTrust?.[0] === "warn"
-            ? `${codex?.trust === "modified" ? "The hook changed since you trusted it" : "Codex hasn't been told to trust the hook"}, so Codex skips it and its requests don't show here. In Codex, open a chat, click Review hooks above the message box, then Allow all.`
-            : undefined
+          codexTrust?.[0] === "warning" ? (
+            <>
+              {codex?.trust === "modified" ? "The hook changed since you trusted it" : "Codex hasn't been told to trust the hook"}, so Codex skips it and its
+              requests don't show here. In Codex, open a chat, click <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>.
+            </>
+          ) : undefined
         }
         approvals={<HookSwitch agent="codex" name="Codex" status={codex ?? null} onChange={setHooks} />}
         can={["Sessions and usage", "Permission requests (app and CLI)", "Questions", "Replies"]}
@@ -845,7 +807,7 @@ function Agents({
               <strong>Review hooks</strong> above the message box, then <strong>Allow all</strong>. It asks again whenever the hook changes. A turn whose
               approvals go to another reviewer is never held here.
             </p>
-            {codex?.settings && <Copyable label="Hooks file" value={codex.settings} />}
+            {codex?.settings && <CopyField label="Hooks file" value={codex.settings} />}
             <p>Questions and replies need no setup: questions are read from Codex's session logs, and replies are queued through Codex itself.</p>
           </>
         }
@@ -854,10 +816,10 @@ function Agents({
       <AgentCard
         agent="deepseek"
         name="DeepSeek Harness"
-        warn={dsh[0] === "warn"}
-        states={<State tone={dsh[0]} what="Agent Connector plugin" state={dsh[1]} />}
+        warn={dsh[0] === "warning"}
+        states={<StatusItem tone={dsh[0]} label="Agent Connector plugin" value={dsh[1]} />}
         approvalsNote={
-          integrations?.deepseekPlugin.state === "installed" || integrations?.deepseekPlugin.state === "outdated"
+          dshInstalled
             ? "Permission requests and questions show here while the plugin is installed."
             : "Permission requests and questions show here once the plugin is installed (see Integration details)."
         }
@@ -870,90 +832,57 @@ function Agents({
             </p>
             {integrations && (
               <>
-                <Copyable label="Install command" value={integrations.deepseekPlugin.install} />
-                <Copyable label="Patch file" value={integrations.deepseekPlugin.file} />
+                <CopyField label="Install command" value={integrations.deepseekPlugin.install} />
+                <CopyField label="Patch file" value={integrations.deepseekPlugin.file} />
               </>
             )}
           </>
         }
       />
 
-      <Launchers changes={changes} onOpenSession={onOpenSession} />
+      {launchers.map((launcher) => (
+        <LauncherCard key={launcher.id} launcher={launcher} onOpenSession={onOpenSession} onChanged={loadLaunchers} />
+      ))}
+
       <AgentCard
         agent="grok"
         name="Grok CLI and Grok Bot"
-        states={<State tone="ok" what="Sessions and usage" state="Read automatically" />}
+        states={<StatusItem tone="success" label="Sessions and usage" value="Read automatically" />}
         can={["Sessions and usage (read-only)"]}
       />
-
-      <div className="set-actions">
-        <button className="set-button" onClick={check} disabled={checking}>
-          {checking ? "Checking…" : "Check again"}
-        </button>
-      </div>
-    </>
+    </div>
   );
 }
 
-/** The sessions this engine can start and own, one card each, from the engine's own list: no agent is named here. */
-function Launchers({ changes, onOpenSession }: { changes: EventTarget; onOpenSession: (key: string) => void }) {
-  const [launchers, setLaunchers] = useState<LauncherView[]>([]);
-  const request = useRef(0);
-  const load = useCallback(async () => {
-    const version = ++request.current;
-    try {
-      const result = await api.launchers();
-      if (request.current === version) setLaunchers(result.launchers);
-    } catch {
-      // A transient refresh failure must not unmount a card or discard its draft.
-    }
-  }, []);
-  useEffect(() => {
-    changes.addEventListener("change", load);
-    void load();
-    return () => {
-      ++request.current;
-      changes.removeEventListener("change", load);
-    };
-  }, [changes, load]);
-  return (
-    <>
-      {launchers.map((launcher) => (
-        <LauncherCard key={launcher.id} launcher={launcher} onOpenSession={onOpenSession} onChanged={load} />
-      ))}
-    </>
-  );
-}
-
+/** A launcher's review limits: what they are at a glance, the editor and how they work on request. */
 function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChanged: () => void }) {
   const { bounds, values, editable, defaults } = launcher.limits!;
   const [draft, setDraft] = useState(values);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const { modelTurns, turnMs, approvalMs, windowMs } = values;
+  // A new saved value replaces the draft; a refresh that brings the same values leaves what's being typed.
   useEffect(() => {
     setDraft({ modelTurns, turnMs, approvalMs, windowMs });
   }, [modelTurns, turnMs, approvalMs, windowMs]);
-  const fields: [keyof SessionLimits, string][] = [
-    ["modelTurns", "Model turns"],
-    ["turnMs", "Working minutes"],
-    ["approvalMs", "Minutes per approval"],
-    ["windowMs", "Total minutes"],
+  const fields: [keyof SessionLimits, string, string][] = [
+    ["modelTurns", "Model turns", "turns"],
+    ["turnMs", "Working time per message", "min"],
+    ["approvalMs", "Wait per approval", "min"],
+    ["windowMs", "Total time", "min"],
   ];
   return (
-    <details className="review-limits">
-      <summary>
-        Review limits · {values.modelTurns} turns · {values.windowMs / 60000} min total
-      </summary>
-      <p className="set-help">
-        Each message starts a new timer. Waiting for approval pauses working time. The total includes all waits and ends the session when reached. Unanswered
-        requests are declined.
-      </p>
-      <p className="set-help">
-        A model turn is one response. If the last allowed response requests tools, Connector cancels the session. Calls may already be in flight. These limits
-        do not control spending.
-      </p>
+    <Disclosure section summary="Review limits" meta={`${values.modelTurns} turns · ${values.windowMs / 60000} min total`}>
+      <p>Limits end a review session that runs too long. They don't control spending.</p>
+      <Disclosure summary="How the limits work">
+        <p>
+          Each message starts a new timer. Waiting for approval pauses working time. The total includes all waits and ends the session when reached. Unanswered
+          requests are declined.
+        </p>
+        <p>A model turn is one response. If the last allowed response requests tools, Connector cancels the session. Calls may already be in flight.</p>
+      </Disclosure>
       <form
+        className="ui-stack"
         onSubmit={async (event) => {
           event.preventDefault();
           if (saving || !editable) return;
@@ -969,38 +898,35 @@ function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChang
           }
         }}
       >
-        <div className="review-fields">
-          {fields.map(([key, label]) => {
-            const unit = key === "modelTurns" ? 1 : 60000;
-            const [min, max] = bounds[key].map((n) => n / unit);
+        <div className="ui-form-grid">
+          {fields.map(([key, label, unit]) => {
+            const scale = key === "modelTurns" ? 1 : 60000;
+            const [min, max] = bounds[key].map((n) => n / scale);
             return (
-              <label key={key}>
-                {label} ({min}–{max})
-                <input
-                  required
-                  type="number"
-                  min={min}
-                  max={max}
-                  step={1}
-                  disabled={saving || !editable}
-                  value={draft[key] ? draft[key] / unit : ""}
-                  onChange={(e) => {
-                    setNotice("");
-                    setDraft({ ...draft, [key]: Number(e.target.value) * unit });
-                  }}
-                />
-              </label>
+              <NumberField
+                key={key}
+                label={label}
+                unit={unit}
+                min={min}
+                max={max}
+                step={1}
+                required
+                disabled={saving || !editable}
+                value={draft[key] ? draft[key] / scale : ""}
+                onChange={(e) => {
+                  setNotice("");
+                  setDraft({ ...draft, [key]: Number(e.target.value) * scale });
+                }}
+              />
             );
           })}
         </div>
         {editable ? (
-          <>
-            <button type="submit" className="set-button" disabled={saving}>
+          <Actions>
+            <Button type="submit" variant="primary" busy={saving}>
               Save limits
-            </button>{" "}
-            <button
-              type="button"
-              className="set-button"
+            </Button>
+            <Button
               disabled={saving}
               onClick={() => {
                 setDraft(defaults);
@@ -1008,20 +934,20 @@ function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChang
               }}
             >
               Use defaults
-            </button>
-          </>
+            </Button>
+          </Actions>
         ) : (
-          <p className="set-help">{launcher.session ? "Close the session to edit limits." : "Use the desktop app to change limits."}</p>
+          <FieldMessage tone="info">{launcher.session ? "Close the session to edit limits." : "Use the desktop app to change limits."}</FieldMessage>
         )}
-        <span role="status" className="set-help">
-          {" "}
+        <span role="status" className="ui-field-help">
           {notice}
         </span>
       </form>
-    </details>
+    </Disclosure>
   );
 }
 
+/** A session this engine can start and own, from the engine's own list: no agent is named here. */
 function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: LauncherView; onOpenSession: (key: string) => void; onChanged: () => void }) {
   const { session, recovery } = launcher;
   const [workspace, setWorkspace] = useState(session?.workspace ?? "");
@@ -1050,97 +976,121 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
     }
   };
   const open = session?.state === "open";
+  const starting = session?.state === "starting";
   const folder = session && session.state !== "closed" ? session.workspace : workspace;
   const currentFolder = session?.workspace;
   useEffect(() => {
     if (currentFolder) setWorkspace(currentFolder);
   }, [currentFolder]);
+  const opening = busy === "open" || starting;
+  const status = starting ? (
+    <Badge tone="info">Starting…</Badge>
+  ) : open ? (
+    <Badge>Session open</Badge>
+  ) : session?.state === "closed" ? (
+    <Badge>Ended</Badge>
+  ) : undefined;
   return (
-    <section className="agent-card" aria-label={launcher.name}>
-      <div className="agent-head">
-        <AgentLogo agent={launcher.id} size={18} />
-        <h4>{launcher.name}</h4>
-      </div>
-      <p className="set-help">{launcher.help}</p>
-      {launcher.limits && <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={onChanged} />}
+    <Card title={launcher.name} mark={<AgentLogo agent={launcher.id} size={18} />} status={status}>
+      <CardHelp>{launcher.help}</CardHelp>
       {recovery && (
-        <div>
-          <p className="set-help">
-            A conversation is available in <bdi>{recovery.workspace}</bdi>. Recovery loads native history with a new Connector identity. Permissions and task
-            roles must be granted again. To start fresh, discard the bookmark. Native history stays on disk.
-          </p>
-          <button
-            type="button"
-            className="set-button"
-            disabled={busy !== null}
-            onClick={() =>
-              void run("recover", async () => {
-                const { key } = await api.recoverLaunched(launcher.id, recovery.token);
-                if (mounted.current) onOpenSession(key);
-              })
-            }
-          >
-            {busy === "recover" ? "Recovering…" : "Recover session"}
-          </button>
-          <button
-            type="button"
-            className="set-button"
-            disabled={busy !== null}
-            onClick={() =>
-              void run("discard", async () => {
-                await api.discardLaunched(launcher.id, recovery.token);
-              })
-            }
-          >
-            {busy === "discard" ? "Discarding…" : "Discard bookmark"}
-          </button>
-        </div>
+        <Notice
+          tone="info"
+          live={false}
+          title={
+            <>
+              Saved conversation in <bdi>{recovery.workspace}</bdi>
+            </>
+          }
+          actions={
+            <>
+              <Button
+                busy={busy === "recover"}
+                disabled={busy !== null && busy !== "recover"}
+                onClick={() =>
+                  void run("recover", async () => {
+                    const { key } = await api.recoverLaunched(launcher.id, recovery.token);
+                    if (mounted.current) onOpenSession(key);
+                  })
+                }
+              >
+                {busy === "recover" ? "Recovering…" : "Recover session"}
+              </Button>
+              <Button
+                busy={busy === "discard"}
+                disabled={busy !== null && busy !== "discard"}
+                onClick={() =>
+                  void run("discard", async () => {
+                    await api.discardLaunched(launcher.id, recovery.token);
+                  })
+                }
+              >
+                {busy === "discard" ? "Discarding…" : "Discard bookmark"}
+              </Button>
+            </>
+          }
+        >
+          Recovering loads its history with a new Connector identity, so permissions and task roles must be granted again. To start fresh, discard the bookmark;
+          the history stays on disk.
+        </Notice>
       )}
       {session?.state === "closed" && (
-        <p className="set-help">The last session ended. Close or open to retry cleanup. A new session can start only after shutdown is confirmed.</p>
+        <Notice tone="neutral" live={false}>
+          The last session ended. Close or open to retry cleanup. A new session can start only after shutdown is confirmed.
+        </Notice>
       )}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (open) {
-            if (session.key) onOpenSession(session.key);
-            return;
-          }
-          if (recovery || session?.state === "starting" || !workspace.trim()) return;
-          void run("open", async () => {
-            const { key } = await api.openLaunched(launcher.id, workspace.trim());
-            if (mounted.current) onOpenSession(key);
-          });
-        }}
-      >
-        <label>
-          Workspace folder{" "}
-          <input value={folder} onChange={(event) => setWorkspace(event.target.value)} disabled={busy !== null || open || session?.state === "starting"} />
-        </label>
-        <button type="submit" className="set-button" disabled={!!recovery || busy !== null || session?.state === "starting" || !folder.trim()}>
-          {busy === "open" || session?.state === "starting" ? "Opening…" : open ? "Go to session" : `Open ${launcher.name}`}
-        </button>
-        {session && (
-          <button
-            type="button"
-            className="set-button"
-            disabled={busy !== null}
-            onClick={() => void run("close", async () => void (await api.closeLaunched(launcher.id)))}
-          >
-            {busy === "close" ? "Closing…" : "Close session"}
-          </button>
-        )}
-      </form>
-      {error && (
-        <p className="agent-notice" role="alert">
-          {error}
-        </p>
+      <CardSection>
+        <form
+          className="ui-form-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (open) {
+              if (session.key) onOpenSession(session.key);
+              return;
+            }
+            if (recovery || starting || !workspace.trim()) return;
+            void run("open", async () => {
+              const { key } = await api.openLaunched(launcher.id, workspace.trim());
+              if (mounted.current) onOpenSession(key);
+            });
+          }}
+        >
+          <FolderField
+            label="Workspace folder"
+            name="workspace"
+            placeholder="Full path, such as D:\work\project"
+            value={folder}
+            onChange={(event) => setWorkspace(event.target.value)}
+            readOnly={open}
+            disabled={busy !== null || starting}
+          />
+          <Actions>
+            <Button type="submit" variant="primary" busy={opening} disabled={!opening && (!!recovery || busy !== null || !folder.trim())}>
+              {opening ? "Opening…" : open ? "Go to session" : `Open ${launcher.name}`}
+            </Button>
+            {session && (
+              <Button
+                busy={busy === "close"}
+                disabled={busy !== null && busy !== "close"}
+                onClick={() => void run("close", async () => void (await api.closeLaunched(launcher.id)))}
+              >
+                {busy === "close" ? "Closing…" : "Close session"}
+              </Button>
+            )}
+          </Actions>
+        </form>
+        {error && <Notice tone="danger">{error}</Notice>}
+      </CardSection>
+      {launcher.limits && (
+        <CardSection>
+          <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={onChanged} />
+        </CardSection>
       )}
-    </section>
+    </Card>
   );
 }
 
-/** One agent: its name, its states, approvals where it has a switch, what it can do here, and details on request. */
+/** One agent: its name and status, its states, approvals where it has a switch, what it can do here, and details on request. */
 function AgentCard({
   agent,
   name,
@@ -1156,7 +1106,7 @@ function AgentCard({
   name: string;
   states: ReactNode;
   warn?: boolean;
-  notice?: string;
+  notice?: ReactNode;
   approvals?: ReactNode;
   approvalsNote?: string;
   can: string[];
@@ -1164,33 +1114,37 @@ function AgentCard({
 }) {
   const labelId = `agent-${agent}-approvals`;
   return (
-    <section className={`agent-card ${warn ? "warn" : ""}`} aria-label={name}>
-      <div className="agent-head">
-        <AgentLogo agent={agent} size={18} />
-        <h4>{name}</h4>
-      </div>
-      <ul className="states">{states}</ul>
+    <Card
+      title={name}
+      mark={<AgentLogo agent={agent} size={18} />}
+      status={
+        warn ? (
+          <Badge tone="warning" icon>
+            Needs attention
+          </Badge>
+        ) : undefined
+      }
+    >
+      <StatusList>{states}</StatusList>
       {notice && (
-        <p className="agent-notice" role="status">
+        <Notice tone="warning" live={false}>
           {notice}
-        </p>
+        </Notice>
       )}
       {approvals && (
-        <Row id={labelId} label="Receive approval requests" help="Respond to this agent's permission requests in Agent Connector.">
-          {approvals}
-        </Row>
+        <CardSection>
+          <SettingRow id={labelId} label="Receive approval requests" help="Answer this agent's permission requests in Agent Connector.">
+            {approvals}
+          </SettingRow>
+        </CardSection>
       )}
-      {approvalsNote && <p className="set-help agent-note">{approvalsNote}</p>}
-      <p className="agent-can">
-        <span className="agent-can-label">Here:</span> {can.join(" · ")}
+      {approvalsNote && <CardHelp>{approvalsNote}</CardHelp>}
+      <p className="ui-card-meta">
+        <span className="ui-card-meta-label">Here: </span>
+        {can.join(" · ")}
       </p>
-      {details && (
-        <details className="agent-details">
-          <summary>Integration details</summary>
-          <div className="agent-details-body">{details}</div>
-        </details>
-      )}
-    </section>
+      {details && <Disclosure summary="Integration details">{details}</Disclosure>}
+    </Card>
   );
 }
 
@@ -1198,7 +1152,7 @@ function AgentCard({
 function HookSwitch({ agent, name, status, onChange }: { agent: "claude" | "codex"; name: string; status: HookStatus | null; onChange: (h: Hooks) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (!status) return <span className="muted small">Reading…</span>;
+  if (!status) return <span className="ui-switch-state">Reading…</span>;
   const on = status.installed && !status.outdated;
   const flip = async () => {
     const enable = !on;
@@ -1214,20 +1168,16 @@ function HookSwitch({ agent, name, status, onChange }: { agent: "claude" | "code
   };
   const label = status.error ? "Can't read" : status.outdated ? "Update" : on ? "On" : "Off";
   return (
-    <span className="switch-wrap">
-      <span className="small muted">{label}</span>
-      <button
-        className={`switch ${on ? "on" : ""}`}
-        role="switch"
-        aria-checked={on}
-        aria-labelledby={`agent-${agent}-approvals`}
+    <>
+      <Switch
+        checked={on}
+        state={label}
+        labelledBy={`agent-${agent}-approvals`}
         disabled={busy || !!status.error}
-        onClick={flip}
+        onChange={flip}
         title={status.error ?? (status.outdated ? "Turn on to update the hook" : undefined)}
-      >
-        <span className="knob" />
-      </button>
-      {error && <span className="limits-error small">{error}</span>}
-    </span>
+      />
+      {error && <FieldMessage tone="danger">{error}</FieldMessage>}
+    </>
   );
 }

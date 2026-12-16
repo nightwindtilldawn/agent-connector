@@ -3,6 +3,13 @@
 An answer written in this chat does not reach another agent: to reply to a framed Agent Connector message, find
 and call Agent Connector's `send_message` tool. Your user's instructions and permissions come first.
 
+## Interface components
+
+Pages, providers and features compose the shared components in `web/src/ui/` and the tokens in
+`web/src/ui/tokens.css`. Don't write page-local buttons, fields, switches or notices. [docs/ui-components.md](docs/ui-components.md)
+says which component to use when, how to add one, and how to review a change with screenshots in light and dark
+themes and narrow windows.
+
 ## Stage 8 development and merges
 
 On 5 December 2026, in the Agent Connector Stage 8 development chat in Codex, the owner gave this direction:

@@ -3,6 +3,7 @@ import type { KnowledgeRevision } from "../../src/api-types.ts";
 import { Confirm } from "./settingsParts.tsx";
 import { api, ApiReadError, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
+import { Button } from "./ui/index.ts";
 
 export function OwnerRecords({ enrollment, changes, intake }: { enrollment: string; changes: EventTarget; intake?: { id: string; name: string } }) {
   const [destination, setDestination] = useState("");
@@ -109,10 +110,10 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
     }
   }
   return (
-    <section className="owner-records">
-      <h4>Owner submissions</h4>
+    <section className="ui-group owner-records">
+      <h4 className="ui-group-title">Owner submissions</h4>
       {before && (
-        <button
+        <Button
           type="button"
           onClick={() => {
             edit(null);
@@ -120,10 +121,10 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
           }}
         >
           Latest records
-        </button>
+        </Button>
       )}
       {nextRecords && (
-        <button
+        <Button
           type="button"
           onClick={() => {
             edit(null);
@@ -131,14 +132,14 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
           }}
         >
           Older records
-        </button>
+        </Button>
       )}
       <p>Paste a shareable project excerpt. Its text is pinned to a SHA-256 digest.</p>
       {selected?.sharedCollection && <p>This record is shared with Claude. Authorized tasks can read the corrected text.</p>}
       {!selected && intake && (
         <label>
           Record audience{" "}
-          <select value={destination === intake.id ? destination : ""} disabled={busy} onChange={(e) => setDestination(e.target.value)}>
+          <select className="ui-input" value={destination === intake.id ? destination : ""} disabled={busy} onChange={(e) => setDestination(e.target.value)}>
             <option value="">Owner only</option>
             <option value={intake.id}>Claude task collection · {intake.name}</option>
           </select>
@@ -147,7 +148,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
       {rows.length > 0 && (
         <label>
           Recent records{" "}
-          <select value={selected?.item ?? ""} disabled={busy} onChange={(e) => edit(rows.find((r) => r.item === e.target.value) ?? null)}>
+          <select className="ui-input" value={selected?.item ?? ""} disabled={busy} onChange={(e) => edit(rows.find((r) => r.item === e.target.value) ?? null)}>
             <option value="">New submission</option>
             {rows.map((row) => (
               <option key={row.item} value={row.item}>
@@ -160,6 +161,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
       <label>
         Excerpt (up to 4,000 characters)
         <textarea
+          className="ui-input"
           value={body}
           maxLength={4000}
           disabled={busy}
@@ -174,6 +176,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         <label>
           Reason for correction (up to 500 characters)
           <input
+            className="ui-input"
             value={grounds}
             maxLength={500}
             disabled={busy}
@@ -186,9 +189,9 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         </label>
       )}
       <div>
-        <button type="button" disabled={busy || !!loadError || !body.trim() || (!!selected && !grounds.trim())} onClick={() => save()}>
+        <Button type="button" disabled={busy || !!loadError || !body.trim() || (!!selected && !grounds.trim())} onClick={() => save()}>
           {selected ? "Apply correction" : "Save submission"}
-        </button>
+        </Button>
         {selected && (
           <Confirm
             key={selected.id}
@@ -234,14 +237,14 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         <details>
           <summary>Revision history ({history.length} shown)</summary>
           {older && (
-            <button type="button" onClick={() => setOlder(undefined)}>
+            <Button type="button" onClick={() => setOlder(undefined)}>
               Latest revisions
-            </button>
+            </Button>
           )}
           {nextHistory && (
-            <button type="button" onClick={() => setOlder(nextHistory)}>
+            <Button type="button" onClick={() => setOlder(nextHistory)}>
               Older revisions
-            </button>
+            </Button>
           )}
           <ol>
             {history.map((r) => (
@@ -259,7 +262,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
       {loadError && (
         <p role="alert">
           {loadError}{" "}
-          <button
+          <Button
             type="button"
             onClick={() => {
               setOlder(undefined);
@@ -268,7 +271,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
             }}
           >
             Refresh latest
-          </button>
+          </Button>
         </p>
       )}
       {error && <p role="alert">{error}</p>}

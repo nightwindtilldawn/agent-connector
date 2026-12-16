@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ClaudeTaskView, KnowledgeRevision } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
+import { Button } from "./ui/index.ts";
 
 export function ClaudeTaskSettings({
   enrollment,
@@ -61,9 +62,9 @@ export function ClaudeTaskSettings({
     return loadError ? (
       <p role="alert">
         Claude task settings could not be loaded.{" "}
-        <button type="button" onClick={() => setVersion((v) => v + 1)}>
+        <Button type="button" onClick={() => setVersion((v) => v + 1)}>
           Refresh
-        </button>
+        </Button>
       </p>
     ) : null;
   const { collection, epoch, profile, launchProfile, active, observations } = state;
@@ -105,8 +106,8 @@ export function ClaudeTaskSettings({
     }
   }
   return (
-    <section className="claude-task">
-      <h4>Claude memory task</h4>
+    <section className="ui-group claude-task">
+      <h4 className="ui-group-title">Claude memory task</h4>
       {state.billingBlocked ? (
         <p>Claude tasks are disabled because the current connection cannot verify billing before starting. See Usage &amp; Billing.</p>
       ) : (
@@ -116,25 +117,25 @@ export function ClaudeTaskSettings({
         </p>
       )}
       {profile !== launchProfile ? (
-        <button type="button" disabled={pending} onClick={() => change({ action: "trust" })}>
+        <Button type="button" disabled={pending} onClick={() => change({ action: "trust" })}>
           Trust this Claude configuration
-        </button>
+        </Button>
       ) : (
-        <button type="button" onClick={() => change({ action: "withdraw-trust" })}>
+        <Button type="button" onClick={() => change({ action: "withdraw-trust" })}>
           Withdraw Claude trust
-        </button>
+        </Button>
       )}
       {active && (
-        <button type="button" onClick={() => change({ action: "stop", unit: active.unit })}>
+        <Button type="button" onClick={() => change({ action: "stop", unit: active.unit })}>
           Stop active task
-        </button>
+        </Button>
       )}
       {profile === launchProfile &&
         enrollment &&
         (!collection ? (
-          <button type="button" disabled={pending} onClick={() => change({ action: "collection", name: "Task evidence", includeNew: true })}>
+          <Button type="button" disabled={pending} onClick={() => change({ action: "collection", name: "Task evidence", includeNew: true })}>
             Create Task evidence collection
-          </button>
+          </Button>
         ) : (
           <>
             <p>
@@ -156,14 +157,14 @@ export function ClaudeTaskSettings({
                     {row.body.slice(0, 75)} · {collection.classified.includes(row.item) ? "Shared" : "Private"}
                   </label>
                 ))}
-                <button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: true })}>
+                <Button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: true })}>
                   Share selected
-                </button>
-                <button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: false })}>
+                </Button>
+                <Button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: false })}>
                   Make selected private
-                </button>
+                </Button>
                 {next && (
-                  <button
+                  <Button
                     type="button"
                     onClick={() => {
                       setBefore(next);
@@ -171,10 +172,10 @@ export function ClaudeTaskSettings({
                     }}
                   >
                     Older records
-                  </button>
+                  </Button>
                 )}
                 {before && (
-                  <button
+                  <Button
                     type="button"
                     onClick={() => {
                       setBefore(undefined);
@@ -182,13 +183,13 @@ export function ClaudeTaskSettings({
                     }}
                   >
                     Latest records
-                  </button>
+                  </Button>
                 )}
               </fieldset>
             )}
             <label>
               Task for Claude
-              <textarea maxLength={4000} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+              <textarea className="ui-input" maxLength={4000} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
             </label>
             {observations && (
               <label>
@@ -197,9 +198,9 @@ export function ClaudeTaskSettings({
                 <small>Claude can cite exact spans of shared records. Observations stay unverified and change no record.</small>
               </label>
             )}
-            <button type="button" disabled={state.billingBlocked || pending || !!active || !prompt.trim() || !epoch} onClick={run}>
+            <Button type="button" disabled={state.billingBlocked || pending || !!active || !prompt.trim() || !epoch} onClick={run}>
               Authorize and run this task
-            </button>
+            </Button>
             {answer && <p aria-label="Claude task result">{answer}</p>}
           </>
         ))}

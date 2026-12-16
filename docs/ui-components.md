@@ -1,0 +1,245 @@
+# Interface components and design tokens
+
+Agent Connector has one component system, in `web/src/ui/`. A new page, provider, setting or feature composes it
+first. Write a new control only when no component fits, and then add it to `web/src/ui/` and to this guide.
+Don't write it inside the page.
+
+- **Colour** comes from the theme roles in `web/src/styles.css`, defined in
+  [ui-color-theme-spec.md](ui-color-theme-spec.md): `--color-bg-*`, `--color-fg-*`, `--color-border-*`,
+  `--color-accent-*`, and success, warning, danger and info. The values differ by theme.
+- **Every other design value** comes from the tokens in `web/src/ui/tokens.css`. These are the same in both themes.
+- **Components** live in `web/src/ui/*.tsx`, exported from `web/src/ui/index.ts`. Their styles are in
+  `web/src/ui/ui.css` and use only tokens and colour roles.
+
+`test/ui-components.test.ts` checks this. It fails when `ui.css` uses a token that isn't defined or a literal
+colour, when a token is missing from this guide, when a Settings page draws its own button or an unstyled field,
+or when an older control class (see [Adoption](#adoption)) appears in a new file.
+
+## Principles
+
+- **One visual language.** A provider is identified by its logo and name, never by its own colours or layout.
+  Every agent card has the same structure; a provider shows only the parts it supports.
+- **Each colour has a meaning.** Accent marks selection and the main action. Success, warning and danger mark
+  state. A state always shows an icon or text with its colour, never colour alone.
+- **Little text up front, more on request.** A setting gets a one-line label and a short help line. Background,
+  file paths and commands go in a `Disclosure`.
+- **Fixed spacing.** Controls side by side sit `--gap-controls` apart, inside `Actions`. Blocks inside a card or
+  group are `--gap-stack` apart, and groups on a page `--gap-section`. Don't add margins between neighbouring
+  controls.
+- **Keyboard first.** Every control is reachable with Tab and shows `--color-focus-ring` as an outline on focus.
+  Radio groups move with the arrow keys. Escape closes the innermost layer first: a tooltip, then a confirmation,
+  then the dialog.
+- **Drafts survive.** A refresh replaces only what the engine reports. Text being typed in a field stays.
+
+## Design tokens
+
+### Type
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--font-ui` | Segoe UI Variable, system | All interface text |
+| `--font-mono` | Cascadia Mono, Consolas | Code, paths, keys, IDs |
+| `--font-size-xs` | 11px | Badges, uppercase group titles, field ranges |
+| `--font-size-sm` | 12px | Help, metadata, secondary text, notices |
+| `--font-size-md` | 13px | Controls: buttons, inputs, options; card section labels |
+| `--font-size-lg` | 14px | Setting labels, body text |
+| `--font-size-xl` | 15px | Page and dialog titles |
+| `--font-weight-regular` | 400 | Text |
+| `--font-weight-medium` | 500 | Rarely: a quieter emphasis |
+| `--font-weight-semibold` | 600 | Labels, titles, the selected option |
+| `--line-height-tight` | 1.25 | One-line labels and confirmations |
+| `--line-height-normal` | 1.45 | Help and paragraphs |
+| `--letter-spacing-caps` | 0.04em | Uppercase group titles |
+
+### Spacing
+
+The scale is on a 4px grid: `--space-0-5` (2px), `--space-1` (4px), `--space-1-5` (6px), `--space-2` (8px),
+`--space-3` (12px), `--space-4` (16px), `--space-5` (20px), `--space-6` (24px), `--space-7` (28px) and
+`--space-8` (32px). Prefer the named purposes:
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--gap-controls` | 8px | Between controls side by side (`Actions`) |
+| `--gap-inline` | 6px | An icon and its text, a dot and its label |
+| `--gap-stack` | 12px | Blocks inside a card or group, and a page's notices |
+| `--gap-section` | 24px | Between groups on a page |
+| `--page-inline` | 28px | A settings page's side margin |
+
+### Controls
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--control-height-sm` | 24px | Small buttons inside lists and copy fields |
+| `--control-height-md` | 28px | Buttons, inputs, selects, icon buttons |
+| `--control-height-lg` | 32px | Segmented controls |
+| `--control-padding-inline` | 12px | A button's or option's side padding |
+| `--control-padding-inline-sm` | 8px | The same, small |
+| `--icon-size-sm` | 14px | Icons in text, notices, fields and disclosures |
+| `--icon-size-md` | 16px | Icons in icon buttons and chevrons |
+
+### Shape, borders and focus
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--radius-xs` | 3px | Inline code |
+| `--radius-sm` | 4px | Disclosure summaries, small focus targets |
+| `--radius-md` | 6px | Controls |
+| `--radius-lg` | 8px | Notices, panels, segmented controls, tooltips |
+| `--radius-xl` | 10px | Cards |
+| `--radius-2xl` | 12px | Dialogs |
+| `--radius-pill` | 999px | Badges, switches |
+| `--border-width` | 1px | All borders |
+| `--focus-ring-width` | 2px | The focus outline |
+| `--focus-ring-offset` | 2px | Outside a control with its own fill |
+| `--focus-ring-inset` | -2px | Inside a full-width row |
+
+### Motion, elevation and layers
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--duration-fast` | 120ms | Tooltips, switch knob |
+| `--duration-normal` | 150ms | Hover and selection |
+| `--duration-slow` | 220ms | Reserved for larger movements |
+| `--easing-standard` | cubic-bezier(0.2, 0, 0, 1) | All transitions |
+| `--shadow-popover` | — | Tooltips and menus |
+| `--shadow-dialog` | — | Dialogs |
+| `--shadow-knob` | — | A switch's knob |
+| `--switch-knob` | #ffffff | A switch's knob while off (see [Exceptions](#exceptions)) |
+| `--layer-popover` | 50 | Tooltips and menus |
+| `--layer-dialog` | 100 | Dialogs |
+
+Animation stops under `prefers-reduced-motion`. In Windows high-contrast mode (`forced-colors`), switches, selected
+options and badges keep a visible system-colour outline.
+
+## Components
+
+Import them from `./ui/index.ts`.
+
+### Actions and buttons
+
+| Component | Use | Notes |
+| --- | --- | --- |
+| `Button` | Any action with a text label | `variant`: `secondary` (default), `primary` (the main action; at most one per form), `danger` (confirms destruction), `danger-quiet` (starts a destructive action), `quiet` (low emphasis). `size="sm"` inside lists. `busy` shows a spinner, sets `aria-busy` and ignores clicks. |
+| `IconButton` | An action shown only as an icon (refresh, close, back) | `label` is required. It becomes the accessible name and the tooltip. `busy` with `spinIcon` turns the icon itself while working. |
+| `Actions` | Every group of adjacent controls | Spacing is `--gap-controls`. `align="end"` for a form's closing actions. |
+| `Confirm` | A destructive or wide-reaching action | Asks in place, as a two-step action. Focus moves to Cancel and returns to the opener. Use `danger` when it deletes or revokes. |
+| `CopyField` | A path or command the owner copies | Shows the value in monospace with a small Copy button, and announces "Copied". |
+
+Page actions such as refresh go in the dialog header, just before Close, as an `IconButton` inside
+`SettingsHeaderActions` (exported from `Settings.tsx`). Never put a standalone page-level button at the bottom of
+a page.
+
+### Tooltips
+
+`IconButton` gives every icon-only button a tooltip with its name. For your own trigger, use
+`useTooltip(text, { describes })`. It uses the native `interestfor` and `popover="hint"` where Chromium has them,
+and a small script elsewhere. The tooltip opens after a short delay on hover or keyboard focus and closes on
+Escape. The Settings dialog lets that first Escape close only the tooltip. Use `describes` only when the tooltip
+adds information the name lacks; it then becomes the trigger's description.
+
+### Choices
+
+| Component | Use |
+| --- | --- |
+| `Switch` | A setting that takes effect immediately. Pass `state` to show On/Off (or your own word) beside it. Every switch in Settings shows its state. |
+| `Checkbox` | An option inside a form that is saved with the form, or a consent. Use the `ui-consent` class with the `ui-checkbox` label for a consent sentence. |
+| `Segmented` | One of two to four short options, applied at once. Arrow keys move the selection. `size="sm"` inside panels. |
+| `ChoiceList` | One of a few options, each needing a line of explanation. |
+| `Select` | One of many options, or options that change at run time. |
+
+### Fields
+
+| Component | Use |
+| --- | --- |
+| `TextField` | Short text |
+| `FolderField` | A folder, typed as a full path. A folder icon shows what it takes. |
+| `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. |
+| `TextArea` | Longer text |
+| `Field` | The frame for anything else: label, help and an error linked by `aria-describedby` |
+| `FieldMessage` | A line under a field or control: `danger` (error), `warning` or `info`, each with its icon |
+
+A field with no component of its own (in a page not yet moved over) still takes `className="ui-input"`.
+
+### Layout
+
+| Component | Use |
+| --- | --- |
+| `SettingsGroup` | A titled section of a page: uppercase title, one-line help, then its rows. `tone="warning"` when the section needs attention. |
+| `SettingRow` | One setting: label and help on the left, its control on the right. `stack` puts the control below. |
+| `NavRow` | A row that opens a subpage, with a one-line summary |
+| `Card` | An agent, provider or launched session: logo `mark`, `title` and `status` in the head, then its parts. Every agent card has the same order: status list, notice, settings, what it can do, details. |
+| `CardSection`, `CardHelp` | A part of a card under a rule, and a card's help line |
+| `Disclosure` | More on request. `meta` shows the current value after the title (6 turns · 30 min total). `section` makes the title a heading within a card or group. |
+| `Footnote` | A page's closing note; `intro` for its opening line |
+| `EmptyState` | A list with nothing in it, with an optional action |
+
+Wrap a page in `<div className="ui-page">` so its notices and closing space follow the page rules.
+
+### Status
+
+| Component | Use |
+| --- | --- |
+| `Notice` | Information (`info`), progress (`neutral`), success, warning or error (`danger`), with its icon, an optional title and actions. `danger` is announced as an alert, the others as status. Use `live={false}` for one that is part of the page rather than a response. |
+| `Badge` | A short state in a card's head (Needs attention, Session open, Ended). `icon` adds the tone's icon. |
+| `StatusList`, `StatusItem` | An agent's states as label and value, each with a `StatusDot` |
+| `Identity` | An agent or session: logo, title and metadata |
+
+Warnings are restrained. A card that needs attention shows one `Badge` in its head and one `Notice` saying what to
+do. A state that is fine shows no warning colour at all.
+
+## Exceptions
+
+- **Switch knob.** A switch's knob is white while off in both themes, as Windows draws it, so `--switch-knob` is a
+  literal colour in `tokens.css`. When on, the knob takes `--color-accent-on`.
+- **The top bar** keeps its own icon buttons (`.icon-button` in `TopBar.tsx`). It is outside this change. Its
+  owner moves it to `IconButton` when it is next redesigned.
+- **The Settings section list** is a tablist that Settings draws itself (`role="tab"`). It is the only button a
+  Settings page draws without `./ui`.
+
+## Adoption
+
+All of Settings composes `./ui`: General, Conversations, Notifications, Agents, Usage & Billing, Messaging, and
+Knowledge (enrollment, Shared Memory, Project Trusted, owner records, evidence search, Claude tasks and
+observations). The older Messaging classes (`ms-button`, `ms-input`, `ms-notice` and others) are aliases of the
+canonical rules in `ui.css`, so pages not yet moved keep the same appearance without duplicate CSS.
+
+These files still use older control classes. `test/ui-components.test.ts` holds them to this list, so it can
+only shrink:
+
+| Class | Files | Moves to | Owner |
+| --- | --- | --- | --- |
+| `set-button` | `Workbench.tsx`, `Messages.tsx`, `TaskCard.tsx`, `BoardOffers.tsx`, `BoardRoles.tsx`, `BoardGuidelines.tsx`, `OperationApprovals.tsx` | `Button size="sm"` | Workbench redesign and Remove Old UI workstreams |
+| `ms-input` | `BoardOffers.tsx`, `BoardRoles.tsx` | `className="ui-input"` or a field component | Remove Old UI workstream |
+| `segmented` | `Stats.tsx` | `Segmented` | Statistics |
+| `icon-button` | `TopBar.tsx` | `IconButton` | Top bar (see Exceptions) |
+
+When a file moves over, remove it from the test's list and from this table in the same change.
+
+## Adding a component or variant
+
+1. Check that no component or variant here fits. Most needs are covered by an existing variant, `size`, `tone` or
+   `Disclosure`.
+2. Add it to `web/src/ui/`, styled in `ui.css` with tokens and colour roles only. Give it a keyboard path, a
+   visible focus outline, a disabled and, if it acts, a busy state, and an accessible name.
+3. Export it from `index.ts` and document it in this guide: when to use it and its variants.
+4. Add a token only when a value has a purpose that the existing tokens don't cover. Document it here too.
+
+## Review checklist
+
+Every change to the interface is reviewed with screenshots:
+
+1. `npm run build:web`, then
+   `node experiments/ui-components/capture.mjs --label after --checks --out <folder> [--electron <electron.exe>]`.
+   This uses a private engine with synthetic data and writes every Settings page in light and dark, wide
+   (1100px) and narrow (600px). It also writes the whole Agents page, Shared Memory with the Project Trusted
+   editor, and the refresh tooltip. Then it checks that the refresh button sits right before Close, that a
+   typed workspace survives a refresh, that Tab reaches refresh and shows its tooltip, that Escape closes the
+   tooltip before the dialog, and that nothing is wider than its panel. Paths under your profile and temporary
+   folder are masked.
+2. Build the base revision into another folder (`--outDir`) and capture it with `--web <folder> --label before`.
+   Compare the two sets side by side.
+3. Check keyboard use by hand: Tab order, focus outline, arrow keys in segmented and choice lists, Escape.
+4. A reviewer who didn't write the change approves the screenshots and the code.
+
+The screenshots from introducing this system are in `docs/screenshots/settings-agents-*`, `settings-billing-*` and
+`settings-knowledge-*`, before and after.
