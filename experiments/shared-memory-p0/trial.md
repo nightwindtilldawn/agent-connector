@@ -19,6 +19,8 @@ H and D share the same visibility, conflict, quoting and rendering rules. Each h
 
 ## Blinding and audit
 
+Call `blindIndex(plan, retainedDigest)` with the original, separately retained plan digest before distributing assignments. The one-argument form checks internal consistency only. A replacement plan with its own valid digest can pass that check. After a confirmed disclosure stop, no measurements are needed to fail. Otherwise missing audits and invalid or unretained measurements cannot support advancement. Keep scoring inputs as plain JSON.
+
 The controller retains the full plan and arm map. `blindIndex` returns only opaque row IDs sorted independently of execution order and the corresponding rubric digests. A future independent masker must remove client names, arm labels, packet syntax, session identifiers, execution order and distinctive transport cues from the material. Normalize citations to the same source and revision across arms. A reviewer should receive the masked actions and rubric relevant to their row, never the plan, seed, source of nominations, controller log or another review.
 
 Each of two independent reviewers records correctness, traceability, wrong or severe reliance and the first correct grounded action. Record its time, cumulative tokens and tool calls, or null if absent. Seal each complete sheet with `lockReview` and independently retain its commitment before unmasking. Preserve disagreements. Citation frequency does not establish use. The code checks row identity, duplicate or incomplete sheets, unknown grade fields and consistency. Hashes detect drift only against independently held commitments. They do not authenticate reviewers, establish their independence, mask prose, or prove the original measurement was accurate.

@@ -24,7 +24,8 @@ const db = openDb(":memory:"),
   port = await freePort();
 const project = join(dir, "synthetic-project");
 mkdirSync(project);
-new Projects(db).register(project);
+const projects = new Projects(db);
+projects.register(project);
 const engine = new Engine(db, []);
 // Isolated UI fixture. The ordinary engine has no qualified launch adapter.
 const observationsPreview = process.argv.includes("--claude-observations");
@@ -34,23 +35,59 @@ const { ClaudeTaskReads } = await import("../../src/knowledge/task-reads.ts");
 const reads = pilotPreview ? new ClaudeTaskReads(db) : undefined;
 const pilot = pilotPreview ? new ClaudeReadPilot(db, reads, "a".repeat(64), async task => {
   task.ready(randomUUID(), () => true);
+  // Simulate only the model's choice of operations. Exercise the task's actual scoped read path.
+  const caller = { unit: task.unit, audience: task.audience, profile: task.profile };
+  const current = () => !task.signal.aborted;
+  const result = reads.search(caller, "synthetic", randomUUID(), current);
+  const hit = result?.matches[0];
+  if (result?.authorizedEnrollment !== task.enrollment || result.matches.length !== 1 || !hit) throw Error("Expected one scoped search hit.");
+  const evidence = reads.read(caller, hit.revision, hit.digest, randomUUID(), current);
+  if (evidence?.authorizedEnrollment !== task.enrollment || evidence.source.quote !== "Revised synthetic observation" ||
+      evidence.source.revision !== hit.revision || evidence.source.digest !== hit.digest || evidence.observations.length)
+    throw Error("Expected the corrected revision with no outstanding observations.");
   if (observationsPreview) {
-    // Stands in for the model: cite the first word of the first shared match. Only a task the owner opted in can propose.
-    const caller = { unit: task.unit, audience: task.audience, profile: task.profile };
-    const hit = reads.search(caller, "synthetic", randomUUID(), () => true)?.matches[0];
-    const filed = hit && reads.propose(caller, { revision: hit.revision, digest: hit.digest, start: 0, end: 7 }, randomUUID(), () => true);
+    // Cite the first word of the first shared match. Only a task the owner opted in can propose.
+    const filed = reads.propose(caller, { revision: hit.revision, digest: hit.digest, start: 0, end: 7 }, randomUUID(), current);
     return filed ? "Synthetic observation filed." : "Synthetic task had no observation authority.";
   }
   return "Synthetic workbench task finished.";
 }, undefined, undefined, observationsPreview) : undefined;
+const integrations = new Integrations();
+const blocked = process.argv.includes("--billing-blocked");
+let host;
+let blockedOptions;
+if (blocked) {
+  if (pilotPreview) throw Error("Use a separate run for the billing-blocked host.");
+  const { createWorkbenchClaudeReads } = await import("../../src/knowledge/workbench-claude-reads.ts");
+  const { AgentAccess } = await import("../../src/messaging/access.ts");
+  const { AgentTools } = await import("../../src/messaging/agent-tools.ts");
+  const { BindLimiter, Grants } = await import("../../src/messaging/grants.ts");
+  const { Messenger } = await import("../../src/messaging/messenger.ts");
+  const access = new AgentAccess(db);
+  const tools = new AgentTools();
+  const key = randomBytes(32).toString("hex");
+  blockedOptions = {
+    messaging: {
+      projects, tools, access, grants: new Grants(), bindLimiter: new BindLimiter(),
+      messenger: new Messenger(db, integrations, { projects, access }), agentKey: () => key,
+    },
+    startClaudeReads() {
+      // Exercise the real host's refusal path with no deployment marker or offline provider.
+      host = createWorkbenchClaudeReads({ db, dataDir: process.env.AGENT_CONNECTOR_DATA, tools, access });
+      if (!host.billingBlocked) throw Error("Expected a billing-blocked host.");
+      return host;
+    },
+  };
+}
 const server = startServer({
+  ...blockedOptions,
   claudeReadPilot: pilot,
   db,
   port,
   instance,
   workbenchKey,
   dataDir: process.env.AGENT_CONNECTOR_DATA,
-  integrations: new Integrations(),
+  integrations,
   engine,
   requests: new Requests(),
   webDir: resolve("dist/web"),
@@ -60,6 +97,27 @@ await new Promise((r) => server.once("listening", r));
 const changes = setInterval(() => engine.emit("change"), 500);
 try {
   const origin = "http://127.0.0.1:" + port;
+  if (blocked) {
+    // Exercise a complete owner request while trust and the collection are current, before testing the UI.
+    const { KnowledgeEnrollment } = await import("../../src/knowledge/enrollment.ts");
+    const owner = new KnowledgeEnrollment(db);
+    const enrollment = randomUUID();
+    owner.change({ action: "enroll", id: enrollment, root: project });
+    const control = host.claudeReadPilot;
+    const { launchProfile } = control.view(enrollment);
+    control.change({ action: "trust", launchProfile, epoch: null });
+    control.change({ action: "collection", enrollment, collection: null, name: "Task evidence", includeNew: false });
+    const { epoch, collection } = control.view(enrollment);
+    if (!epoch || !collection) throw Error("Expected a trusted fixture and collection.");
+    const refused = await fetch(origin + "/api/v1/knowledge/claude-task", {
+      method: "POST",
+      headers: { authorization: "Bearer " + appBearer(workbenchKey, { pid: process.pid, instance }), origin, "content-type": "application/json" },
+      body: JSON.stringify({ action: "run", enrollment, epoch, collection: collection.id, prompt: "Synthetic refusal check" }),
+    });
+    if (refused.status !== 403 || !(await refused.json()).error?.includes("Billing cannot be verified")) throw Error("Expected billing refusal.");
+    control.change({ action: "withdraw-trust", launchProfile, epoch });
+    owner.change({ action: "withdraw", id: enrollment });
+  }
   const paired = await fetch(origin + "/api/v1/workbench/pair-codes", {
     method: "POST",
     headers: { authorization: "Bearer " + appBearer(workbenchKey, { pid: process.pid, instance }), origin },
@@ -69,16 +127,30 @@ try {
   const child = spawn(electron, ["experiments/knowledge-workbench/window.cjs"], {
     stdio: "inherit",
     windowsHide: true,
-    env: { ...process.env, KNOWLEDGE_PREVIEW_URL: origin + "/#pair=" + code, KNOWLEDGE_PREVIEW_PROFILE: join(dir, "profile"), KNOWLEDGE_PILOT_PREVIEW: String(pilotPreview), KNOWLEDGE_OBSERVATIONS_PREVIEW: String(observationsPreview) },
+    env: {
+      ...process.env, KNOWLEDGE_PREVIEW_URL: origin + "/#pair=" + code, KNOWLEDGE_PREVIEW_PROFILE: join(dir, "profile"),
+      KNOWLEDGE_PILOT_PREVIEW: String(pilotPreview), KNOWLEDGE_OBSERVATIONS_PREVIEW: String(observationsPreview),
+      KNOWLEDGE_BILLING_BLOCKED: String(blocked),
+    },
   });
   const killed = setTimeout(() => child.kill(), 45000);
   const result = await new Promise((r) => child.on("close", r));
   clearTimeout(killed);
   if (result !== 0) throw Error("UI acceptance failed");
+  if (blocked) {
+
+    if (db.prepare("SELECT COUNT(*) n FROM audit_log WHERE action='billing-task' AND outcome='denied'").get().n !== 1)
+      throw Error("Expected one audited denial.");
+    for (const table of ["knowledge_read_units", "knowledge_read_debits", "billing_tasks"]) {
+      if (db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) throw Error("Unexpected task activity in " + table);
+    }
+    console.log("Billing-blocked host preserved search and withdrawal without running a task.");
+  }
 } finally {
   clearInterval(changes);
   server.closeAllConnections();
   server.close();
+  await host?.shutdown();
   db.close();
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }

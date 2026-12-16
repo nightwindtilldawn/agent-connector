@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { EvidencePage } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
@@ -27,6 +27,33 @@ export function EvidencePreview({ quote, terms }: { quote: string; terms: string
       {right.slice(0, 48).join("")}
       {right.length > 48 && "…"}
     </>
+  );
+}
+
+// Show where each search term first occurs, including qualifiers outside the preview.
+// Bound the number of marks by the distinct-term limit, even for a very common one-letter search.
+export function EvidenceQuote({ quote, terms }: { quote: string; terms: string[] }) {
+  const folded = foldEvidence(quote);
+  const spans: { start: number; end: number }[] = [];
+  const hits = terms
+    .map((term) => ({ start: folded.indexOf(term), length: term.length }))
+    .filter(({ start, length }) => start >= 0 && length > 0)
+    .sort((a, b) => a.start - b.start);
+  for (const { start, length } of hits) {
+    const previous = spans.at(-1);
+    if (previous && start < previous.end) previous.end = Math.max(previous.end, start + length);
+    else spans.push({ start, end: start + length });
+  }
+  return (
+    <p className="evidence-quote">
+      {spans.map(({ start, end }, i) => (
+        <Fragment key={start}>
+          {quote.slice(i ? spans[i - 1].end : 0, start)}
+          <mark>{quote.slice(start, end)}</mark>
+        </Fragment>
+      ))}
+      {quote.slice(spans.at(-1)?.end ?? 0)}
+    </p>
   );
 }
 
@@ -108,13 +135,13 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
           <p role="status">
             {page.rows.length ? "Results" : "No current excerpts found"} for “{request.query}”
           </p>
-          {!!page.rows.length && <small>Expand a result to check the full excerpt and its source.</small>}
+          {!!page.rows.length && <small>Expand a result to check the full excerpt, the first match for each term and the source.</small>}
           {page.rows.map((row) => (
             <details key={row.revision}>
               <summary>
                 <EvidencePreview quote={row.quote} terms={terms} />
               </summary>
-              <p className="evidence-quote">{row.quote}</p>
+              <EvidenceQuote quote={row.quote} terms={terms} />
               <dl>
                 <dt>Source</dt>
                 <dd>

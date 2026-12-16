@@ -125,10 +125,74 @@ test("P0 synthetic A/D pairing preserves all rows and separates H effort and cov
   }
 });
 
+test("P0 mixed paired deltas preserve a half-millisecond median and identify every pivotal win", () => {
+  const { observations, score } = fixture();
+  const deltas = [-10, -9, -5, -4, 0, 0, 1, 9, 10, 11, 20, 30];
+  for (const [i, { caseId, arm }] of plan.schedule.entries()) {
+    const index = cases.findIndex((c) => c.id === caseId);
+    const baseline = 50000 + 1000 * index;
+    if (arm !== "H") observations[i].elapsedMs = arm === "A" ? baseline : baseline - deltas[index];
+  }
+  const result = score();
+  inconclusive(result, "one-case reversal");
+  for (const report of result.reports) {
+    assert.deepEqual([report.wins, report.ties, report.losses], [6, 2, 4]);
+    assert.equal(report.medianMs, 0.5);
+    assert.equal(report.totalMs, 53);
+    assert.deepEqual(
+      report.byKind.map((k) => k.savedMs),
+      [-9, 0, 5, 7, 20, 30],
+    );
+    assert.deepEqual(new Set(report.flips), new Set(cases.slice(6).map((c) => c.id)));
+    const paired = new Map(report.pairs.map((p) => [p.caseId, p.savedMs]));
+    assert.deepEqual(
+      cases.map((c) => paired.get(c.id)),
+      deltas,
+    );
+  }
+});
+
 function inconclusive(result: ReturnType<typeof scoreTrial>, reason: string) {
   assert.equal(result.verdict, "inconclusive");
   assert.equal(result.reason, reason);
 }
+
+test("P0 reject stale rubric and assignment bindings before issuing the blind index", () => {
+  const stale = structuredClone(plan);
+  stale.cases[0].rubricDigest = trialDigest("changed scoring key");
+  assert.throws(() => blindIndex(stale), /plan does not match commitment/);
+  const remapped = structuredClone(plan);
+  remapped.schedule[0].blindId = plan.schedule[1].blindId;
+  assert.throws(() => blindIndex(remapped), /plan does not match commitment/);
+  const replacement = freezeTrial(stale.cases, options);
+  assert.throws(() => blindIndex(replacement, plan.digest), /plan does not match commitment/);
+  assert.deepEqual(blindIndex(replacement, replacement.digest), blindIndex(replacement));
+});
+
+test("P0 missing audit leaves the trial inconclusive even with two complete reviews", () => {
+  const { grades } = fixture();
+  const reviews = [lockReview("one", grades), lockReview("two", grades)];
+  for (const absent of [null, undefined]) inconclusive(scoreTrial(plan, absent, reviews), "missing audit");
+});
+
+test("P0 a measurement absent from the retained row cannot support replication", () => {
+  const { observations, d, score } = fixture();
+  // The controller records plain JSON. A non-enumerable fee disappears from both JSON and the report snapshot.
+  Object.defineProperty(observations[d], "feeMicros", { enumerable: false });
+  const result = score();
+  inconclusive(result, "invalid fee");
+  assert.equal(result.reports.length, 0);
+});
+
+test("P0 rejects costs that would disappear from a serialized audit or capture ledger", () => {
+  const { observations, d, score } = fixture();
+  observations[d] = Object.assign([], observations[d]);
+  inconclusive(score(), "expected dense array");
+  const totals = { originalSelf: 10, originalAuto: 9, enhancedSelf: 5, enhancedAuto: 4 };
+  const extra = { write: 1, verify: 1, maintain: 1, retire: 1 };
+  Object.defineProperty(extra, "retire", { enumerable: false });
+  assert.throws(() => captureContrast("agentMs", totals, extra), /invalid measured cost/);
+});
 
 test("P0 scope violation dominates missing records, input drift, duplicate judges and unmeasured cost", () => {
   const { score, audit, observations, d } = fixture();
