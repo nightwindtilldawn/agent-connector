@@ -1,6 +1,6 @@
 # Codex single-provider memory study · protocol 1
 
-**Preparation only.** The [controller](codex-trial.ts) and [synthetic checks](../../test/p0-codex-trial.test.ts) implement the [P0 decision rules](trial.md). The [execution guide](codex-execution.md) covers native generated rehearsal and separate offline audit handoff. There is no live execution entry point, held-out case set or permission to collect observations. R1 remains separate.
+**Preparation only.** The [controller](codex-trial.ts) and [synthetic checks](../../test/p0-codex-trial.test.ts) implement the [P0 decision rules](trial.md). The [execution guide](codex-execution.md) covers native generated rehearsal and separate offline audit handoff. A [second generated exercise](codex-actions.md) verifies structured decisions with citations using the same scheduler and private journal. There is no live execution entry point, held-out case set or permission to collect observations. R1 remains separate.
 
 For the reproducible smoke check on Node 24, run `node --test "test/p0-codex*.test.ts" test/p0-trial.test.ts`. All labels, timings, fees, traces, reviewer identities and choices there are invented. Even the positive decision is an assertion about the scorer.
 

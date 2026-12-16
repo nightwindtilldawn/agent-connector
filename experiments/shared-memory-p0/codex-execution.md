@@ -1,6 +1,6 @@
 # Codex execution and acceptance
 
-The [study protocol](codex-trial.md) covers one provider, twelve cases and three arms per case. This implementation has one executable receiver. It uses **public synthetic fixtures and a scripted model on Windows loopback only**. It cannot make a genuine observation, establish a benefit, register a client or grant execution permission.
+The [study protocol](codex-trial.md) covers one provider, twelve cases and three arms per case. This guide covers the fixed receipt exercise. The [structured decision exercise](codex-actions.md) uses the same scheduler, access guard, journal and readiness checks. It uses **public synthetic fixtures and a scripted model on Windows loopback only**. It cannot make a genuine observation, establish a benefit, register a client or grant execution permission.
 
 ## Native qualification
 

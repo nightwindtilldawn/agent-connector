@@ -172,7 +172,7 @@ export function lockReview(reviewer: string, grades: readonly Grade[]): BlindRev
   return { reviewer, grades: structuredClone(grades), digest: trialDigest({ reviewer, grades }) };
 }
 
-function checkAudit(plan: TrialPlan, audit: TrialAudit) {
+export function checkTrialAudit(plan: TrialPlan, audit: TrialAudit) {
   const { options: opt } = plan;
   requireValid(audit.disclosureViolation === false && audit.comparable === true, "unconfirmed comparability or access");
   requireValid(audit.observations.length === plan.schedule.length, "incomplete observations");
@@ -387,7 +387,7 @@ export function scoreTrial(submitted: TrialPlan, record: TrialAudit | null | und
     // Validate and score the same retained values. Inherited or non-enumerable measurements disappear from snapshots.
     const audit = structuredClone(record);
     const plan = checkedPlan(submitted, audit.planDigest);
-    checkAudit(plan, audit);
+    checkTrialAudit(plan, audit);
     // Cloning retains named array properties, but serializing the retained ledger would lose them.
     canonical(audit);
     const reviews = structuredClone(sheets);
