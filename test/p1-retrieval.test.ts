@@ -102,6 +102,36 @@ test("P1 P0 closure still includes unranked visible opponents, or atomically ski
   }
 });
 
+test("P1 matching short codes in an adjudicated pair share the surviving evidence group", () => {
+  const a = typed("a", "E45 stop", "stop");
+  const b = typed("b", "E45 go", "go");
+  const decision = {
+    id: "decision",
+    visible: true,
+    basis: ["r"],
+    left: { revision: "a", claim: "a" },
+    right: { revision: "b", claim: "b" },
+    winner: "a",
+    scope: { environment: "LOCAL", versions: "*", time: "*" },
+  } as const;
+  const basis = row("r", "Test decision");
+  for (const delivery of formats) {
+    const check = (rows: EvidenceRevision[]) => compareRetrieval({ rows, resolutions: [decision] }, task, { ...request, query: "E45", delivery });
+    for (const rows of [
+      [a, b, basis],
+      [b, a, basis],
+    ]) {
+      const result = check(rows);
+      assert.equal(result.state, "selected");
+      assert.deepEqual(
+        result.candidate.packet.entries.map((e) => e.revision),
+        ["a"],
+      );
+      assert.equal(check([...rows, row("c", "E45 independent")]).state, "ambiguous");
+    }
+  }
+});
+
 test("P1 check rendered anchors at original token boundaries and per independent group", () => {
   // A cut after E70 in E700 is not a valid replacement for E70 later in the original.
   const statement = "sensorValve " + "🌡".repeat(64) + " E700 ";

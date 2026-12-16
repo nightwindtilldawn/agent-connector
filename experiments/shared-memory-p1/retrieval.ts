@@ -100,7 +100,13 @@ export function compareRetrieval(manifest: EvidenceManifest, task: EvidenceTask,
   if (!ids.length) return abstain({ state: "abstain", reason: "no-match" });
   if (filter.short && ids.length > 1) {
     const component = new Set(view.group(ids[0]).members.map((m) => m.row.revision));
-    if (ids.some((id) => !component.has(id))) return abstain({ state: "ambiguous", reason: "short-multiple" }, ids);
+    // An adjudicated pair projects to the same singleton for both seeds, including the suppressed one.
+    const sameGroup = (id: string) => {
+      if (component.has(id)) return true;
+      const resolved = view.group(id).members;
+      return component.size === 1 && resolved.length === 1 && component.has(resolved[0].row.revision);
+    };
+    if (!ids.every(sameGroup)) return abstain({ state: "ambiguous", reason: "short-multiple" }, ids);
   }
   const candidate = render(ids);
   if (!candidate.packet.entries.length) return { ...controls, ids, candidate, state: "abstain", reason: "not-packed" };
