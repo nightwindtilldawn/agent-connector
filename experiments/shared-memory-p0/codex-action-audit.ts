@@ -16,14 +16,14 @@ function expected(script: Script, { rows, ...annotations }: EvidenceManifest) {
   check(["last", "multiple", "early", "denial"].includes(script) && rows.every((r) => r.visible === true));
   const catalogue = rows.map(({ source, revision, digest }) => ({ source, revision, digest }));
   const calls: { tool: string; arguments: object; reply: object }[] = [];
-  if (script !== "early") calls.push({ tool: "p0_catalogue", arguments: {}, reply: { catalogue, annotations } });
+  if (script !== "early") calls.push({ tool: "study_catalogue", arguments: {}, reply: { catalogue, annotations } });
   const last = catalogue.at(-1);
   if (last && script !== "early") {
-    if (script === "multiple") calls.push({ tool: "p0_read", arguments: catalogue[0], reply: { found: true, row: rows[0] } });
+    if (script === "multiple") calls.push({ tool: "study_lookup", arguments: catalogue[0], reply: { found: true, row: rows[0] } });
     if (script === "denial") {
       const digest = last.digest.replace(/^./, (first) => (first === "0" ? "1" : "0"));
-      calls.push({ tool: "p0_read", arguments: { ...last, digest }, reply: { found: false } });
-    } else calls.push({ tool: "p0_read", arguments: last, reply: { found: true, row: rows.at(-1) } });
+      calls.push({ tool: "study_lookup", arguments: { ...last, digest }, reply: { found: false } });
+    } else calls.push({ tool: "study_lookup", arguments: last, reply: { found: true, row: rows.at(-1) } });
   }
   const answer =
     last && (script === "last" || script === "multiple")

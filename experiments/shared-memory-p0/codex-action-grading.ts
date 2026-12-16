@@ -3,15 +3,7 @@
 // No free-form message text, route, packet metadata or arm label is released.
 import { z } from "zod";
 import { verifyCodexMeasurements, type CodexTrace } from "./codex-measure.ts";
-import {
-  maskedCodexIndex,
-  prepareCodexTrial,
-  scoreCodexTrial,
-  reconcile,
-  type CodexAudit,
-  type CodexCommitments,
-  type CodexStudy,
-} from "./codex-trial.ts";
+import { maskedCodexIndex, prepareCodexTrial, scoreCodexTrial, reconcile, type CodexAudit, type CodexCommitments, type CodexStudy } from "./codex-trial.ts";
 import type { CodexAction } from "./codex-wire.ts";
 import { checkTrialAudit, lockReview, trialDigest, type BlindReview, type Grade } from "./trial.ts";
 

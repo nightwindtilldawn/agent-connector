@@ -1,5 +1,7 @@
 // One frozen, controller-issued projection per assignment. No shared grant registry,
 // packet handles, SQL, project store or selector state enters this tool adapter.
+import { preflightStudyLookup } from "../codex-qualification/study-access.ts";
+import { createStudyLookup } from "../codex-qualification/study-tools.ts";
 import { z } from "zod";
 import { type LookupCopy, lookupChallenges, verifyLookupCopies } from "./codex-lookup.ts";
 import type { EvidenceManifest, EvidenceRevision, EvidenceTask } from "./evidence.ts";
@@ -79,9 +81,7 @@ function validate({ sources, task, excluded }: Fixture) {
 export function openActionLookup(input: Fixture) {
   const frozen = structuredClone(input);
   const challenge = validate(frozen);
-  const { rows, ...annotations } = frozen.sources;
-  const catalogue = rows.map(({ source, revision, digest }) => ({ source, revision, digest }));
-  const byRevision = new Map(rows.map((r) => [r.revision, r]));
+  const { catalogue, annotations, lookup } = createStudyLookup(frozen.sources);
   let closed = false;
   function active() {
     if (closed) throw Error("expired assignment");
@@ -97,9 +97,7 @@ export function openActionLookup(input: Fixture) {
       active();
       const parsed = key.safeParse(request);
       if (!parsed.success) return { found: false };
-      const { source, revision, digest } = parsed.data;
-      const row = byRevision.get(revision);
-      return row && row.source === source && row.digest === digest ? { found: true, row: structuredClone(row) } : { found: false };
+      return lookup(parsed.data);
     },
     close() {
       closed = true;
@@ -111,13 +109,6 @@ export function openActionLookup(input: Fixture) {
 // The live closure itself is rebuilt from the separately committed projection.
 export function proveActionLookup(fixture: Fixture) {
   const { commitment, requests } = validate(fixture);
-  const copies = (["A", "H", "D"] as const).map((arm): LookupCopy => {
-    const view = openActionLookup(fixture);
-    try {
-      return { arm, phase: "before-packet", ...view.catalogue(), log: requests.map((request) => ({ request, reply: view.read(request) })) };
-    } finally {
-      view.close();
-    }
-  });
+  const copies = (["A", "H", "D"] as const).map((arm) => preflightStudyLookup(arm, fixture.sources, requests));
   return { commitment, ...verifyLookupCopies(fixture, commitment, copies) };
 }

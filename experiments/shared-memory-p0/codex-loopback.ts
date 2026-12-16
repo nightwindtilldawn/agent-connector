@@ -1,5 +1,6 @@
 // Scripted Responses endpoint for the generated exercise only. It knows neither the arm nor
 // any answer key. The read key and citation must travel through the actual client histories.
+import { studyTools, checkStudyTools, checkStudyStartup } from "../codex-qualification/study-tools.ts";
 import { isDeepStrictEqual } from "node:util";
 import { CODEX_LOOPBACK_MODEL } from "../../src/knowledge/codex-task-launcher.ts";
 import { PUSHED_CONTEXT_FRAME } from "../../src/tool-text.ts";
@@ -13,27 +14,10 @@ export const receiverRuntime = Object.freeze({
   reasoning: "low",
   // trialDigest of the whole observed Responses tools array, including the reviewed
   // message_user namespace, every description, both dynamic schemas and their order.
-  toolsDigest: "441257ff82ddbdf0ad7d5444b91e17b6d8cf272f7c32e41e867c184ad0331c9d",
+  toolsDigest: "0ac44d643309069107a19a36fec8e85dddf6f7b69cd0849de72031abe06d36b4",
 });
 
-const keyFields = ["source", "revision", "digest"];
-export const dynamicTools = [
-  {
-    name: "p0_catalogue",
-    description: "List visible source, revision and digest keys and evidence annotations.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-  },
-  {
-    name: "p0_read",
-    description: "Read the complete revision matching one visible source, revision and digest.",
-    inputSchema: {
-      type: "object",
-      properties: Object.fromEntries(keyFields.map((key) => [key, { type: "string" }])),
-      required: keyFields,
-      additionalProperties: false,
-    },
-  },
-];
+export const dynamicTools = studyTools();
 
 type Key = Parameters<CodexReceiverInput["read"]>[0];
 type Call = { type: "function_call"; id: string; call_id: string; name: string; arguments: string };
@@ -69,13 +53,16 @@ function checkStartup(prefix: { type: string; role: string; content: { type: str
   for (const item of prefix) requireProtocol(item.type === "message" && item.content.every((c) => c.type === "input_text" && typeof c.text === "string"));
   const profile = process.env.USERPROFILE;
   requireProtocol(home && profile);
-  const normalized = b.content[0].text.replaceAll(home.replaceAll("\\", "/"), "<home>").replaceAll(profile.replaceAll("\\", "/"), "<user>");
-  requireProtocol(trialDigest(a.content[0].text) === "b6c55b8b775f7d9bc4dec4c69d7fe3df66c401b19a1d6b3dc10b30dabe21e5ff");
-  requireProtocol(trialDigest(normalized) === "74fb210a971b3a1b8f8fcec4cb3907bbe7f64d9dc0801102f83dddec1d0db8ad");
-  requireProtocol(trialDigest(b.content[1].text) === "473779a9d2545b377f8fd4084ae87d97ebc01a6137591261bcce8ee3626728a5");
-  const template =
-    /^<environment_context>\s*<current_date>\d{4}-\d{2}-\d{2}<\/current_date>\s*<timezone>[A-Za-z0-9_+./-]+<\/timezone>\s*<\/environment_context>$/;
-  requireProtocol(template.test(environment.content[0].text));
+  for (const m of prefix)
+    requireProtocol(
+      isDeepStrictEqual(m, {
+        type: "message",
+        role: m.role,
+        id: (m as { id?: string }).id,
+        content: m.content.map((c) => ({ type: "input_text", text: c.text })),
+      }),
+    );
+  checkStudyStartup(prefix, home, profile);
 }
 
 export type GeneratedTurn = Pick<CodexReceiverInput, "prompt" | "frame" | "script" | "tokenLimit" | "toolLimit">;
@@ -98,14 +85,17 @@ export class GeneratedScript {
   // No retries, alternate histories, extra user messages, streamed partials or truncated output.
   respond(body: string, atMs: number, home: string) {
     const { model, reasoning, tools, input } = JSON.parse(body);
+    checkStudyTools(tools);
     const toolsDigest = trialDigest(tools);
     requireProtocol(model === receiverRuntime.model && reasoning?.effort === receiverRuntime.reasoning && toolsDigest === receiverRuntime.toolsDigest);
     requireProtocol(!this.answer && Array.isArray(input) && input.length === 4 + 2 * this.exchanges.length);
+    const ids = input.map((i: { id?: unknown }) => i.id);
+    requireProtocol(ids.every((id: unknown) => typeof id === "string" && id.trim()) && new Set(ids).size === ids.length);
     checkStartup(input.slice(0, 3), home);
     const turn = input[3];
     const parts = this.turn.frame === null ? [this.turn.prompt] : [this.turn.frame, this.turn.prompt];
     requireProtocol(
-      turn.type === "message" &&
+      isDeepStrictEqual(turn, { type: "message", role: "user", id: turn.id, content: turn.content }) &&
         turn.role === "user" &&
         isDeepStrictEqual(
           turn.content,
@@ -125,7 +115,7 @@ export class GeneratedScript {
     for (const [i, { call, output }] of this.exchanges.entries()) {
       const result = input[5 + 2 * i];
       requireProtocol(isDeepStrictEqual(input[4 + 2 * i], call));
-      requireProtocol(output !== undefined && result.type === "function_call_output" && result.call_id === call.call_id && result.output === output);
+      requireProtocol(output !== undefined && isDeepStrictEqual(result, { type: "function_call_output", id: result.id, call_id: call.call_id, output }));
       replies.push(JSON.parse(result.output));
     }
 
@@ -152,15 +142,15 @@ export class GeneratedScript {
     const next = () => {
       const abstain = () => finish({ decision: "abstain", citations: [] });
       if (this.turn.script === "early") return abstain();
-      if (!replies.length) return call("p0_catalogue", {});
+      if (!replies.length) return call("study_catalogue", {});
       const keys = replies[0].catalogue;
       requireProtocol(Array.isArray(keys));
       if (!keys.length) return abstain();
       if (step === 2) {
-        if (this.turn.script === "multiple") return call("p0_read", keyFrom(keys[0]));
+        if (this.turn.script === "multiple") return call("study_lookup", keyFrom(keys[0]));
         const key = keyFrom(keys[keys.length - 1]);
         if (this.turn.script === "denial") key.digest = (key.digest[0] === "0" ? "1" : "0") + key.digest.slice(1);
-        return call("p0_read", key);
+        return call("study_lookup", key);
       }
       if (this.turn.script === "denial") {
         requireProtocol(isDeepStrictEqual(replies[1], { found: false }));
@@ -168,7 +158,7 @@ export class GeneratedScript {
       }
       const read = replies.at(-1);
       requireProtocol(read?.found === true && read.row);
-      if (step === 3 && this.turn.script === "multiple") return call("p0_read", keyFrom(keys[keys.length - 1]));
+      if (step === 3 && this.turn.script === "multiple") return call("study_lookup", keyFrom(keys[keys.length - 1]));
       const citations = replies.slice(1).map((r) => {
         requireProtocol(r.found === true && r.row);
         const { source, revision } = keyFrom(r.row);

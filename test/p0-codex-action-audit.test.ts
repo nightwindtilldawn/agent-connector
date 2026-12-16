@@ -29,9 +29,9 @@ function history(which = 1) {
     emit("item/completed", { item: { ...fields, type: "dynamicToolCall", id, success: true, status: "completed", contentItems } });
   }
   emit("item/completed", { item: { type: "userMessage", content: [{ type: "text", text: prompt, text_elements: [] }] } });
-  operation("call_1", "p0_catalogue", {}, { catalogue, annotations: {} });
+  operation("call_1", "study_catalogue", {}, { catalogue, annotations: {} });
   reading(1);
-  operation("call_2", "p0_read", catalogue[which], { found: true, row });
+  operation("call_2", "study_lookup", catalogue[which], { found: true, row });
   reading(2);
   const answer = { type: "agentMessage", id: "msg_3", text: JSON.stringify({ decision: "recheck", citations: [{ source, revision }] }) };
   emit("item/completed", { item: answer });

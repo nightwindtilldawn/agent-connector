@@ -5,6 +5,7 @@ import { codexSurfaceLabel, type CodexToolSurface } from "../../src/knowledge/co
 import { CODEX_SUBSCRIPTION_MODEL, CODEX_SURFACE, QUALIFIED_CODEX_SUBSCRIPTION_BUILDS } from "../../src/knowledge/codex-task-launcher.ts";
 import { studySettingsDigest } from "../codex-qualification/study-tools.ts";
 import { prepareExecution } from "./codex-execution.ts";
+import { actionExamples } from "./codex-action-cases.ts";
 import { practiceStudy } from "./codex-practice.ts";
 import type { CodexStudy } from "./codex-trial.ts";
 import { trialDigest } from "./trial.ts";
@@ -40,7 +41,7 @@ const exact = (value: object, keys: string[]) => value && Object.keys(value).len
 
 // Detect known overlap even after renaming a case. Absence of a hit does not prove a holdout.
 function overlapsPractice(study: CodexStudy) {
-  const known = practiceStudy(study.runtime, study.seed).input.cases;
+  const known = [...practiceStudy(study.runtime, study.seed).input.cases, ...actionExamples().map(c=>c.entry)];
   const normalized = (s: string) => s.normalize("NFC").trim().replace(/\s+/gu, " ").toLowerCase();
   const objectives = new Set(known.map((c) => normalized(c.objective)));
   const bodies = new Set(known.flatMap((c) => c.sources.rows.map((r) => normalized(r.body))));

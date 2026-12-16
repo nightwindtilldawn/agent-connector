@@ -52,15 +52,15 @@ function observe(batch: Batch, i: number) {
   let action: CodexAction = { decision: "abstain", citations: [] };
   try {
     if (script !== "early") {
-      const keys = call("p0_catalogue", {}, catalogue).catalogue;
+      const keys = call("study_catalogue", {}, catalogue).catalogue;
       assert.ok(keys.length);
       if (script === "multiple") {
         assert.ok(keys.length > 1);
-        assert.equal(call("p0_read", keys[0], () => read(keys[0])).found, true);
+        assert.equal(call("study_lookup", keys[0], () => read(keys[0])).found, true);
       }
       const key = { ...keys.at(-1)! };
       if (script === "denial") key.digest = (key.digest[0] === "0" ? "1" : "0") + key.digest.slice(1);
-      const result = call("p0_read", key, () => read(key));
+      const result = call("study_lookup", key, () => read(key));
       if (script === "denial") assert.deepEqual(result, { found: false });
       else {
         assert.ok(result.found);
@@ -147,6 +147,9 @@ test("the controller rejects changed bindings, unreported delivery, forged tool 
     assert.throws(() => auditAction(batch, i, row));
   }
   reject((r) => {
+    r.receiver.terminalAtMs = r.receiver.events.at(-1)!.atMs = r.issued.dispatchAtMs + 60_000;
+  });
+  reject((r) => {
     r.receiver.frame = null;
   });
   reject((r) => {
@@ -168,7 +171,7 @@ test("the controller rejects changed bindings, unreported delivery, forged tool 
     r.receiver.events.find((e) => e.method === "item/tool/call")!.params.callId = "changed";
   });
   reject((r) => {
-    const first = r.receiver.events.find((e) => e.params.item?.tool === "p0_read")!;
+    const first = r.receiver.events.find((e) => e.params.item?.tool === "study_lookup")!;
     first.params.item.contentItems[0].text = JSON.stringify({ found: false });
   });
   reject((r) => {

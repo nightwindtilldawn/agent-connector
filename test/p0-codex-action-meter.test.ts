@@ -53,7 +53,7 @@ function fixture(arm: Arm = "D", steps: Operation[] = ["catalogue", "read", "ans
       const callId = "call_" + i;
       const fields = {
         namespace: null,
-        tool: step === "catalogue" ? "p0_catalogue" : "p0_read",
+        tool: step === "catalogue" ? "study_catalogue" : "study_lookup",
         arguments: step === "catalogue" ? {} : step === "denied" ? { ...key, source: "other" } : { ...key },
       };
       add("item/tool/call", { callId, ...structuredClone(fields) });

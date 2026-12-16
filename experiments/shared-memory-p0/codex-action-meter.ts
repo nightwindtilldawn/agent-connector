@@ -35,8 +35,8 @@ function investigation(p: Record<string, unknown>) {
   const { tool, arguments: args, namespace, callId } = p;
   check(text(callId) && callId.length <= 200 && namespace === null && object(args), "invalid call");
   check(
-    (tool === "p0_catalogue" && Object.keys(args).length === 0) ||
-      (tool === "p0_read" && Object.keys(args).length === 3 && text(args.source) && text(args.revision) && digest(args.digest)),
+    (tool === "study_catalogue" && Object.keys(args).length === 0) ||
+      (tool === "study_lookup" && Object.keys(args).length === 3 && text(args.source) && text(args.revision) && digest(args.digest)),
     "unexpected operation",
   );
   return { callId, key: trialDigest({ tool, args }) };
@@ -248,7 +248,7 @@ export function verifyCollectedLookup(submitted: CodexCollection, projection: Ev
     const args = item.arguments as Record<string, string>;
     const row = index.get(args.revision);
     const expected =
-      item.tool === "p0_catalogue"
+      item.tool === "study_catalogue"
         ? { catalogue, annotations }
         : row && row.source === args.source && row.digest === args.digest
           ? { found: true, row }

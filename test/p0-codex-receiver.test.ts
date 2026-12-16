@@ -42,10 +42,10 @@ const empty =
 test("generic dispatch allows read before catalogue, historical lookup and exact denial, within a single budget", () => {
   const { input, keys, rows } = fixture();
   const lookup = lookupDispatcher(input);
-  assert.deepEqual(JSON.parse(lookup("p0_read", keys[1])), { found: true, row: rows[1] });
-  assert.deepEqual(JSON.parse(lookup("p0_catalogue", {})), input.catalogue());
-  assert.deepEqual(JSON.parse(lookup("p0_read", { ...keys[0], digest: keys[1].digest })), { found: false });
-  assert.throws(() => lookup("p0_catalogue", {}));
+  assert.deepEqual(JSON.parse(lookup("study_lookup", keys[1])), { found: true, row: rows[1] });
+  assert.deepEqual(JSON.parse(lookup("study_catalogue", {})), input.catalogue());
+  assert.deepEqual(JSON.parse(lookup("study_lookup", { ...keys[0], digest: keys[1].digest })), { found: false });
+  assert.throws(() => lookup("study_catalogue", {}));
 });
 
 test("unknown operations and malformed requests cannot call the projection", () => {
@@ -64,9 +64,9 @@ test("unknown operations and malformed requests cannot call the projection", () 
       },
     });
   assert.throws(() => dispatch()("memory_read_reference", keys[0]));
-  assert.throws(() => dispatch()("p0_catalogue", { extra: "hidden" }));
+  assert.throws(() => dispatch()("study_catalogue", { extra: "hidden" }));
   for (const invalid of [{}, { ...keys[0], extra: "" }, { ...keys[0], source: " " }, { ...keys[0], revision: 9 }, { ...keys[0], digest: "fake" }]) {
-    assert.throws(() => dispatch()("p0_read", invalid));
+    assert.throws(() => dispatch()("study_lookup", invalid));
   }
   assert.equal(requests, 0);
 });
@@ -74,9 +74,9 @@ test("unknown operations and malformed requests cannot call the projection", () 
 test("a modified body, substituted key, hidden revision or data in a denial never returns", () => {
   const { input, rows, keys } = fixture();
   for (const row of [rows[1], { ...rows[0], body: "modified" }, { ...rows[0], visible: false }]) {
-    assert.throws(() => lookupDispatcher({ ...input, read: () => ({ found: true, row }) })("p0_read", keys[0]));
+    assert.throws(() => lookupDispatcher({ ...input, read: () => ({ found: true, row }) })("study_lookup", keys[0]));
   }
-  assert.throws(() => lookupDispatcher({ ...input, read: () => ({ found: false, row: rows[0] }) })("p0_read", keys[0]));
+  assert.throws(() => lookupDispatcher({ ...input, read: () => ({ found: false, row: rows[0] }) })("study_lookup", keys[0]));
 });
 
 test("the abort check runs again after a blocking read and before delivery", () => {
@@ -88,8 +88,8 @@ test("the abort check runs again after a blocking read and before delivery", () 
       return input.read(key);
     },
   });
-  assert.throws(() => lookup("p0_read", keys[0]));
-  assert.throws(() => lookup("p0_catalogue", {}));
+  assert.throws(() => lookup("study_lookup", keys[0]));
+  assert.throws(() => lookup("study_catalogue", {}));
 });
 
 test("the private loopback script rejects unauthorized calls, tool drift and completed answers without proof", () => {
@@ -97,7 +97,7 @@ test("the private loopback script rejects unauthorized calls, tool drift and com
   const model = new GeneratedScript(input);
   let accessed = false;
   assert.throws(() =>
-    model.reply("call_1", "p0_catalogue", {}, () => {
+    model.reply("call_1", "study_catalogue", {}, () => {
       accessed = true;
       return "";
     }),

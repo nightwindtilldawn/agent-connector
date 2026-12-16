@@ -44,12 +44,12 @@ export function lookupDispatcher(host: Lookup) {
   return (name: string, args: Record<string, unknown>): string => {
     requireProtocol(!host.signal.aborted && ++count <= (host.toolLimit ?? 2));
     let text: string;
-    if (name === "p0_catalogue") {
+    if (name === "study_catalogue") {
       requireProtocol(isDeepStrictEqual(args, {}));
       text = JSON.stringify(host.catalogue());
     } else {
       const { source, revision, digest } = args;
-      requireProtocol(name === "p0_read" && isDeepStrictEqual(args, { source, revision, digest }));
+      requireProtocol(name === "study_lookup" && isDeepStrictEqual(args, { source, revision, digest }));
       requireProtocol(typeof source === "string" && source.trim() && typeof revision === "string" && revision.trim());
       requireProtocol(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest));
       const result = host.read({ source, revision, digest });

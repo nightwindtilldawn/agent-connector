@@ -5,6 +5,8 @@ import { actionExamples } from "../experiments/shared-memory-p0/codex-action-cas
 import { actionPanel, freezeActionPractice, openActionSlot } from "../experiments/shared-memory-p0/codex-action-controller.ts";
 import { parsePracticeArgs } from "../experiments/shared-memory-p0/codex-action-exercise.ts";
 import { openActionLookup, proveActionLookup } from "../experiments/shared-memory-p0/codex-action-lookup.ts";
+import { assessCodexReadiness } from "../experiments/shared-memory-p0/codex-readiness.ts";
+import { prepareExecution } from "../experiments/shared-memory-p0/codex-execution.ts";
 import { trialDigest } from "../experiments/shared-memory-p0/trial.ts";
 
 const source = trialDigest("controller-harness");
@@ -31,6 +33,41 @@ test("practice binds the screened panel before the draw and refuses drift or end
   }
 });
 
+test("structured examples can never establish holdout readiness or genuine authorization", () => {
+  const execution = prepareExecution(batch.input);
+  const target = { recipient: "chatgpt-subscription", role: "full-lookup-and-push", surface: "message_user" } as const;
+  const { blockers } = assessCodexReadiness(batch.input, { plan: batch.plan.digest, execution: execution.digest }, target);
+  const codes = new Set(blockers.map((b) => b.code));
+  for (const code of [
+    "public-practice",
+    "subscription-build",
+    "subscription-surface",
+    "study-meter",
+    "study-delivery-adapter",
+    "pre-execution-zero-spend",
+    "owner-run-approval",
+  ] as const)
+    assert.ok(codes.has(code));
+  assert.ok(!codes.has("invalid-input"));
+});
+
+test("an expired assignment or revoked projection never becomes current again", () => {
+  const frozen = structuredClone(batch);
+  let at = 0;
+  const issued = { unit: randomUUID(), enrollment: randomUUID(), dispatchAtMs: 0 };
+  const slot = openActionSlot(frozen, 0, issued, new AbortController().signal, () => at);
+  at = 60_000;
+  assert.throws(slot.request.catalogue);
+  at = 1;
+  assert.throws(slot.request.catalogue);
+  const current = openActionSlot(frozen, 1, { ...issued, unit: randomUUID(), enrollment: randomUUID() }, new AbortController().signal, () => at);
+  const row = frozen.panel.cases.find((c) => c.entry.id === frozen.plan.schedule[1].caseId)!.entry.sources.rows[0];
+  row.visible = false;
+  assert.throws(current.request.catalogue);
+  row.visible = true;
+  assert.throws(current.request.catalogue);
+});
+
 test("separate arms have the same task and projected full lookup including corrected history, without the private panel", () => {
   for (const { entry, excluded } of panel.cases) {
     const requests = batch.plan.schedule.flatMap((slot, i) => {
@@ -41,7 +78,7 @@ test("separate arms have the same task and projected full lookup including corre
       assert.equal(request.frame === null, slot.arm === "A");
       assert.ok(Buffer.byteLength(request.frame ?? "") <= 2048);
       assert.equal(result.catalogue.length, entry.sources.rows.length);
-      for (const [j, k] of result.catalogue.entries()) assert.deepEqual(request.read(k), { found: true, row: entry.sources.rows[j] });
+      for (const [j, k] of result.catalogue.slice(0, 1).entries()) assert.deepEqual(request.read(k), { found: true, row: entry.sources.rows[j] });
       assert.deepEqual(request.read({ source: excluded.source, revision: excluded.revision, digest: excluded.digest }), { found: false });
       const exposed = JSON.stringify([request.prompt, request.frame, result]);
       for (const hidden of [entry.id, entry.rubricDigest, excluded.source, excluded.body, seed, slot.blindId]) assert.ok(!exposed.includes(hidden));

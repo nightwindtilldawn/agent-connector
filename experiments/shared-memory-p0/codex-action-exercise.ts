@@ -1,7 +1,10 @@
 // Generated only. No alternate provider, credentials, input path for cases, or resume.
 // Retain original records in a new controller-owned directory outside the checkout.
 import { execFileSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { prepareExecution, runSchedule } from "./codex-execution.ts";
+import { readStudyJournal } from "./codex-journal.ts";
+import { assessCodexReadiness } from "./codex-readiness.ts";
+import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { actionPanel, type ActionRecord, auditAction, freezeActionPractice, openActionSlot, replayActions } from "./codex-action-controller.ts";
@@ -20,7 +23,6 @@ function tree() {
   return git("rev-parse", "HEAD^{tree}");
 }
 
-const name = (index: number) => String(index + 1).padStart(2, "0");
 function write(dir: string, key: string, value: unknown) {
   trialDigest(value);
   writeFileSync(join(dir, key + ".json"), JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600, flush: true });
@@ -53,45 +55,53 @@ async function generate(folder: string, signal: AbortSignal) {
   const seed = randomBytes(32).toString("hex");
   const batch = freezeActionPractice(code, panel, seed);
   const plan = batch.plan.digest;
-  write(folder, "allocation", { seed, plan });
+  const execution = prepareExecution(batch.input).digest;
+  write(folder, "allocation", { seed, plan, execution });
   const seen = new Set<string>();
   const evidence: string[] = [];
-  for (const [i, slot] of batch.plan.schedule.entries()) {
-    const key = name(i);
-    write(folder, key + "-start", { plan, blindId: slot.blindId });
-    const issued = { unit: randomUUID(), enrollment: randomUUID(), dispatchAtMs: now() };
-    let captured: ActionRecord | null = null;
-    try {
-      signal.throwIfAborted();
-      const stop = AbortSignal.any([signal, AbortSignal.timeout(batch.plan.capMs)]);
-      const view = openActionSlot(batch, i, issued, stop, now);
-      const backgroundMs = now() - issued.dispatchAtMs;
+  const journal = await runSchedule<ActionRecord>(batch.input, { plan, execution }, join(folder, "journal"), signal, {
+    async receive(request) {
+      const { unit, enrollment, startedAt: dispatchAtMs, signal: stop } = request;
+      const issued = { unit, enrollment, dispatchAtMs };
+      const view = openActionSlot(batch, evidence.length, issued, stop, now);
       try {
-        const receiver = await runCodexReceiver(view.request);
-        captured = { issued, receiver, backgroundMs };
+        check(
+          request.frame === view.request.frame &&
+            request.sha256 === receiverRuntime.executableDigest &&
+            request.version === receiverRuntime.version &&
+            request.toolLimit === view.request.toolLimit,
+        );
+        const backgroundMs = now() - dispatchAtMs;
+        const left = 60_000 - (now() - dispatchAtMs);
+        check(left > 0);
+        const receiver = await runCodexReceiver({ ...view.request, signal: AbortSignal.any([stop, AbortSignal.timeout(left)]) });
+        return { issued, receiver, backgroundMs };
       } finally {
         view.close();
       }
-      stop.throwIfAborted();
-      distinct(seen, captured);
-      const { evidenceDigest } = auditAction(batch, i, captured);
-      write(folder, key + "-record", captured);
-      evidence.push(evidenceDigest);
-    } catch (err) {
-      write(folder, "stopped", {
-        index: i,
-        issued,
-        captured,
-        remaining: batch.plan.schedule.slice(i).map(({ blindId }) => blindId),
-        reason: err instanceof CodexReceiverFailure ? err.phase : signal.aborted ? "cancelled" : "unverified",
-        partial: err instanceof CodexReceiverFailure ? err.partial : null,
-      });
-      throw err;
-    }
-  }
+    },
+    validate(i, issued, record) {
+      check(
+        i === evidence.length &&
+          issued.unit === record.issued.unit &&
+          issued.enrollment === record.issued.enrollment &&
+          issued.startedAt === record.issued.dispatchAtMs,
+      );
+      distinct(seen, record);
+      evidence.push(auditAction(batch, i, record).evidenceDigest);
+      return record;
+    },
+    failure(error, record) {
+      return {
+        captured: record ?? null,
+        reason: error instanceof CodexReceiverFailure ? error.phase : "unverified",
+        partial: error instanceof CodexReceiverFailure ? error.partial : null,
+      };
+    },
+  });
   signal.throwIfAborted();
   check(tree() === sourceTree);
-  const seal = { sourceTree, panel, seed, plan, evidence };
+  const seal = { sourceTree, panel, seed, plan, execution, journal, evidence };
   write(folder, "seal", seal);
   return trialDigest(seal);
 }
@@ -100,23 +110,28 @@ function replay(folder: string, root: string) {
   check(hex.test(root) && lstatSync(folder).isDirectory());
   const seal = read(folder, "seal");
   check(trialDigest(seal) === root);
-  const { sourceTree, panel, seed, plan, evidence } = seal;
+  const { sourceTree, panel, seed, plan, execution, journal, evidence } = seal;
   check(
     sourceTree === tree() &&
       trialDigest({ sourceTree, panel }) === trialDigest(read(folder, "panel")) &&
-      trialDigest({ seed, plan }) === trialDigest(read(folder, "allocation")),
+      trialDigest({ seed, plan, execution }) === trialDigest(read(folder, "allocation")),
   );
   const batch = freezeActionPractice(trialDigest(sourceTree), panel, seed);
-  check(plan === batch.plan.digest && readdirSync(folder).length === 3 + 2 * batch.plan.schedule.length);
+  check(plan === batch.plan.digest && execution === prepareExecution(batch.input).digest && readdirSync(folder).length === 4);
+  const view = readStudyJournal(join(folder, "journal"), batch.plan, plan, journal);
+  check(view.state === "complete");
+  const records = view.finished as ActionRecord[];
   const seen = new Set<string>();
-  const records = batch.plan.schedule.map(({ blindId }, i) => {
-    check(trialDigest(read(folder, name(i) + "-start")) === trialDigest({ plan, blindId }));
-    const record: ActionRecord = read(folder, name(i) + "-record");
-    distinct(seen, record);
-    return record;
-  });
+  for (const r of records) distinct(seen, r);
+  const readiness = assessCodexReadiness(
+    batch.input,
+    { plan, execution },
+    { recipient: "chatgpt-subscription", role: "full-lookup-and-push", surface: "message_user" },
+  );
+  const blockers = readiness.blockers.map((b) => b.code);
+  check(blockers.includes("public-practice") && blockers.includes("subscription-build") && blockers.includes("pre-execution-zero-spend"));
   const report = replayActions(batch, records, evidence);
-  return { mode: "generated-actions/1", sourceTree, root, ...receiverRuntime, ...report, formalRun: false };
+  return { mode: "generated-actions/1", sourceTree, root, ...receiverRuntime, ...report, blockers, formalRun: false };
 }
 
 export function parsePracticeArgs(args: string[]) {
