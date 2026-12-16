@@ -1,3 +1,5 @@
+> [ADR 0006](adr/0006-project-trusted-memory.md) adds explicit project-wide authorization for eligible integrations. The per-session pairing requirement below applies in Manual mode.
+
 # Stage 8 design · Identity, permissions and the first shared handoff
 
 > **16 December 2026.** [ADR 0005](adr/0005-ordinary-mcp-memory.md) supersedes the owner-only gate and the launcher, identity, audience and contribution rules below for ordinary trusted-local MCP sessions. Each session needs a separate explicit owner decision. Existing private records stay private unless individually published. The task pilot and formal experiments keep their own rules.

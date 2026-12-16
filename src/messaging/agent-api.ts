@@ -90,11 +90,12 @@ async function admitted(
   integration: AgentIntegration,
   principal: AgentSessionPrincipal,
   access: AgentAccess,
+  anchor?: Readonly<Record<string, unknown>>,
 ): Promise<{ ok: true; session: SessionInfo } | Refusal | Unavailable> {
   const allowed = access.check(principal, integration.id);
   if (!allowed.ok) return allowed;
   if (!integration.sessions) return { ok: false, reason: `${integration.id} sessions can't take part in messaging.` };
-  const eligible = await integration.sessions.eligibility(principal.sessionId);
+  const eligible = await integration.sessions.eligibility(principal.sessionId, anchor);
   return eligible.ok ? { ok: true, session: eligible.session } : eligible;
 }
 
@@ -166,7 +167,7 @@ async function bindOnce(
   if (isUnavailable(resolved)) return unavailableAnswer(resolved);
   // metaKeys helps find where a client puts its session id (milestone 1); never values.
   if (!resolved.ok) return { status: 403, body: { error: resolved.reason, metaKeys: Object.keys(context.meta ?? {}) } };
-  const admission = await admitted(integration, resolved.principal, deps.access);
+  const admission = await admitted(integration, resolved.principal, deps.access, freshPlacement ? resolved.anchor : undefined);
   if (isUnavailable(admission)) return unavailableAnswer(admission);
   if (!admission.ok) return { status: 403, body: { error: admission.reason } };
   // The workspace canonical and its project, here for every integration alike (§7.3).
@@ -343,6 +344,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
       }
       // Three outcomes kept apart: a mismatch revokes; "couldn't tell now" refuses this call only; a match goes on.
       const match = await identity.stillMatches(grant.principal, grant.anchor, context);
+      if (sessionBinding && match !== true) tool.unverifiedBinding?.(sessionBinding);
       if (isUnavailable(match)) {
         unavailable(res, json, match);
         return true;
@@ -352,13 +354,30 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 401, { error: "bind", reason: "This call doesn't belong to the session its grant was issued for." });
         return true;
       }
-      if (sessionChannel && !(await identity.acceptsSessionBinding?.(grant.principal, context, grant.anchor))) {
+      if (sessionBinding && !(await identity.acceptsSessionBinding?.(grant.principal, context, grant.anchor))) {
+        tool.unverifiedBinding?.(sessionBinding);
         json(res, 403, { error: "Project memory requires an unambiguous session binding." });
         return true;
       }
+      // Attach a recipient only to this operation. Missing local evidence
+      // cannot confer automatic access and does not change manual eligibility.
+      const trust = sessionChannel ? integration.projectTrust : undefined;
+      const profile = trust?.profile;
+      let verified = false;
+      if (trust && profile) {
+        try {
+          if (tool.wantsProjectProfile?.(grant.principal) !== false) {
+            verified = (await trust.verify(grant.principal, context, grant.anchor)) === true;
+          }
+        } catch {
+          // An optional process probe may fail. Never reuse an earlier verdict.
+        }
+      }
       // Revoked or no longer eligible: the grant ends, and the refusal isn't "bind" (binding again would fail too).
       // Eligibility that couldn't be checked now leaves the grant alone.
-      const admission = await admitted(integration, grant.principal, deps.access);
+      // The registry may change between socket attribution and the last eligibility read.
+      const admission = await admitted(integration, grant.principal, deps.access, sessionChannel ? grant.anchor : undefined);
+      if (sessionBinding && !admission.ok) tool.unverifiedBinding?.(sessionBinding);
       if (isUnavailable(admission)) {
         unavailable(res, json, admission);
         return true;
@@ -388,6 +407,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
           !grants.active(grant) ||
           !deps.access.check(grant.principal, grant.integration).ok
         ) {
+          if (sessionBinding) tool.unverifiedBinding?.(sessionBinding);
           tool.refused?.({ principal: grant.principal, integration: grant.integration, idempotencyKey, args }, "identity");
           json(res, 403, { error: "Project memory requires an eligible, unambiguous session binding." });
           return true;
@@ -408,6 +428,10 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         tool.run({
           sessionBinding,
           sessionChannel,
+          projectProfile:
+            verified && trust && integration.projectTrust === trust && trust.profile === profile && context.connection?.destroyed === false
+              ? profile
+              : undefined,
           peer: context.connection && {
             localPort: context.connection.serverPort,
             remotePort: context.connection.clientPort,

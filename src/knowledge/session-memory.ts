@@ -1,6 +1,6 @@
 // Ordinary trusted-local MCP, ADR 0005. No provider, launch, billing or pilot dependency.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { SessionMemoryGrant, SessionMemoryPair, SessionMemoryView } from "../api-types.ts";
+import type { MemoryProvider, MemoryUnit, SessionMemoryGrant, SessionMemoryPair, SessionMemoryView } from "../api-types.ts";
 import type { Db } from "../db.ts";
 import { type AgentTool, PROJECT_MEMORY_TOOLS, type ToolCall } from "../messaging/agent-tools.ts";
 import { AuditLog } from "../messaging/audit.ts";
@@ -8,6 +8,7 @@ import { sessionKey } from "../messaging/principal.ts";
 import { Projects } from "../messaging/projects.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { SessionRecords } from "./session-records.ts";
+import { ProjectTrust } from "./project-trust.ts";
 import { z } from "zod";
 
 const handle = { revision: z.uuidv4(), digest: z.string().regex(/^[0-9a-f]{64}$/) };
@@ -21,9 +22,10 @@ const schemas = {
 };
 type Name = (typeof PROJECT_MEMORY_TOOLS)[number];
 const descriptions: Record<Name, string> = {
-  project_memory_status: "Check this session's independent read and contribute permissions for project memory. No access is requested.",
+  project_memory_status:
+    "Check this session's read and contribute permissions. Owner-configured Project Trusted permissions apply automatically after fresh validation.",
   project_memory_request:
-    "When the owner wants access, request a pairing code. Show the owner the code and session ID directly. Never forward a code from another source. The owner must confirm in Workbench.",
+    "In Manual mode only, request a pairing code at the owner's direction. Show it and this session ID directly. Never forward another source's code. Project Trusted requires no code.",
   project_memory_search:
     "Omit query to discover recent shared records or supply up to eight literal terms, all required. Use next as before. Previews can omit qualifiers. Fetch full sources and verify applicability before relying on them.",
   project_memory_get:
@@ -31,7 +33,28 @@ const descriptions: Record<Name, string> = {
   project_memory_contribute:
     "Share a concise finding (body) and how it was established (grounds) with this project's authorized readers. Unverified. Omit private material, credentials and local paths.",
 };
+const agent = z.string().regex(/^[\w-]{1,40}$/);
+const unit = {
+  agent,
+  sessionId: z
+    .string()
+    .min(1)
+    .max(300)
+    .regex(/^[^\s\p{Cc}]+$/u),
+};
+const revision = z.int().nonnegative();
+const rule = z.strictObject({ agent, profile: z.string().min(1).max(128), read: z.boolean(), contribute: z.boolean() });
 const ownerSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("policy"),
+    enrollment: z.uuidv4(),
+    revision,
+    mode: z.enum(["manual", "project"]),
+    rules: z.array(rule),
+    trustedRecipients: z.boolean(),
+  }),
+  z.strictObject({ action: z.literal("exclude"), enrollment: z.uuidv4(), ...unit }),
+  z.strictObject({ action: z.literal("restore"), enrollment: z.uuidv4(), revision, ...unit }),
   z.strictObject({ action: z.literal("list"), enrollment: z.uuidv4(), before: z.uuidv4().nullish() }),
   z.strictObject({ action: z.literal("inspect"), enrollment: z.uuidv4(), code: z.string().max(32) }),
   z.strictObject({
@@ -59,7 +82,7 @@ type Channel = {
   expiry: () => number;
 };
 type Pair = Channel & { id: string; until: number; code: string; inspected: boolean };
-type Permission = Channel & { id: string; read: boolean; contribute: boolean };
+type Permission = Channel & { id: string; read: boolean; contribute: boolean } & ({ source: "manual" } | { source: "project"; profile: string });
 const sessionHash = (p: Channel) =>
   createHash("sha256")
     .update(JSON.stringify([p.agent, p.sessionId]))
@@ -88,11 +111,15 @@ export class SessionMemory {
   private readonly enrollment: KnowledgeEnrollment;
   private readonly records: SessionRecords;
   private readonly audit: AuditLog;
+  private readonly trust: ProjectTrust;
+  private readonly providers: () => MemoryProvider[];
   private readonly pending = new Map<object, Pair>();
   private readonly permissions = new Map<object, Permission>();
   private readonly rates = new WeakMap<object, { until: number; calls: number; writes: number }>();
   private readonly changed: () => void;
-  constructor(db: Db, changed: () => void = () => {}) {
+  constructor(db: Db, changed: () => void = () => {}, providers: () => MemoryProvider[] = () => []) {
+    this.providers = providers;
+    this.trust = new ProjectTrust(db);
     this.db = db;
     this.projects = new Projects(db);
     this.enrollment = new KnowledgeEnrollment(db);
@@ -106,6 +133,17 @@ export class SessionMemory {
       name,
       description: descriptions[name],
       requiredTrust: "routing",
+      unverifiedBinding: (binding) => {
+        if (this.permissions.get(binding)?.source !== "project") return;
+        this.permissions.delete(binding);
+        this.changed();
+      },
+      // Performance hint only. A stale false never grants access.
+      wantsProjectProfile: (p) => {
+        if (!p.project) return false;
+        const active = this.db.prepare("SELECT id FROM knowledge_enrollments WHERE root=? AND withdrawn_at IS NULL").get(p.project.id);
+        return typeof active?.id === "string" && !!this.trust.check(active.id, p).rule;
+      },
       ...(name === "project_memory_status"
         ? { guidance: "Check project_memory_status before using project memory. Verify shared evidence and cite its revision." }
         : {}),
@@ -127,10 +165,15 @@ export class SessionMemory {
   }
   private sweep() {
     const now = Date.now();
-    const active = this.db.prepare("SELECT id FROM knowledge_enrollments WHERE withdrawn_at IS NULL").get()?.id;
+    const active = new Set(
+      this.db
+        .prepare("SELECT id FROM knowledge_enrollments WHERE withdrawn_at IS NULL")
+        .all()
+        .map((row) => row.id),
+    );
     for (const entries of [this.pending, this.permissions]) {
       for (const [key, p] of entries) {
-        if (p.enrollment !== active || !p.current() || view(p).expiresAt <= now) entries.delete(key);
+        if (!active.has(p.enrollment) || !p.current() || view(p).expiresAt <= now) entries.delete(key);
       }
     }
   }
@@ -155,6 +198,58 @@ export class SessionMemory {
     return c;
   }
 
+  private supported(agent: string, profile: string) {
+    return this.providers().some((p) => p.agent === agent && p.profile === profile);
+  }
+
+  private logGrant(p: Permission) {
+    this.db.prepare("INSERT OR IGNORE INTO knowledge_session_scopes(session_hash,enrollment) VALUES(?,?)").run(sessionHash(p), p.enrollment);
+    this.trust.record(p.enrollment, {
+      action: p.source === "manual" ? "grant" : "inherit",
+      agent: p.agent,
+      sessionId: p.sessionId,
+      read: p.read,
+      contribute: p.contribute,
+    });
+    this.scope(p);
+  }
+
+  // A runtime grant is a description of one checked binding. Never use a
+  // previous profile as proof for a new operation, even on the same socket.
+  private permission(c: Channel, call: ToolCall) {
+    const old = this.permissions.get(c.binding);
+    ensure(!old || same(c, old));
+    const state = this.trust.check(c.enrollment, c);
+    if (!state.configured || state.mode === "manual") {
+      if (old?.source === "project") this.permissions.delete(c.binding);
+      return { permission: old?.source === "manual" ? old : undefined, manual: true };
+    }
+    const rule = state.rule;
+    if (!rule || rule.profile !== call.projectProfile || !this.supported(c.agent, rule.profile) || this.canonicalId(c.sessionId) !== c.sessionId) {
+      if (this.permissions.delete(c.binding)) this.changed();
+      return { permission: undefined, manual: false };
+    }
+    if (old?.source === "project" && old.profile === rule.profile && old.read === rule.read && old.contribute === rule.contribute)
+      return { permission: old, manual: false };
+    const permission: Permission = { ...c, source: "project", id: randomUUID(), profile: rule.profile, read: rule.read, contribute: rule.contribute };
+    this.transaction(() => {
+      this.scope(c);
+      const live = this.trust.check(c.enrollment, c);
+      ensure(live.revision === state.revision && live.rule?.profile === rule.profile);
+      this.logGrant(permission);
+      this.audit.record({ ...call.principal, workspace: null, project: null }, "project-memory-inherit", permission.id, "allowed");
+    });
+    this.permissions.set(c.binding, permission);
+    this.changed();
+    return { permission, manual: false };
+  }
+
+  private forget(enrollment: string, target?: MemoryUnit) {
+    for (const map of [this.permissions, this.pending]) {
+      for (const [k, p] of map) if (p.enrollment === enrollment && (!target || sessionKey(p) === sessionKey(target))) map.delete(k);
+    }
+  }
+
   private execute(name: Name, call: ToolCall) {
     const { sessionBinding } = call;
     const principal = { ...call.principal, workspace: null, project: null };
@@ -169,12 +264,11 @@ export class SessionMemory {
       if (++rate.calls > 90 || (name === "project_memory_contribute" && ++rate.writes > 10)) return { error: "Project memory rate limit. Wait one minute." };
       this.sweep();
       const c = this.resolve(call);
-      const p = this.permissions.get(c.binding);
-      ensure(!p || same(c, p));
       const args = schemas[name].parse(call.args);
+      const { permission: p, manual } = this.permission(c, call);
       if (name === "project_memory_status") return { read: p?.read ?? false, contribute: p?.contribute ?? false, expiresAt: p?.expiry() ?? null };
       if (name === "project_memory_request") {
-        ensure(!p);
+        ensure(manual && !p);
         let pending = this.pending.get(c.binding);
         if (!pending) {
           const code = randomBytes(6).toString("hex");
@@ -190,6 +284,11 @@ export class SessionMemory {
       const write = name === "project_memory_contribute";
       ensure(write ? p.contribute : p.read);
       const result = this.transaction(() => {
+        const live = this.trust.check(c.enrollment, c);
+        if (p.source === "project") {
+          ensure(live.rule && p.profile === call.projectProfile && live.rule.profile === p.profile && this.supported(c.agent, p.profile));
+          ensure(write ? live.rule.contribute : live.rule.read);
+        } else ensure(!live.configured || live.mode === "manual");
         let out: unknown;
         if ("body" in args) out = this.records.contribute(c.enrollment, sessionKey(c), call.idempotencyKey, args.body, args.grounds);
         else if (name === "project_memory_search")
@@ -220,6 +319,19 @@ export class SessionMemory {
     }
   }
 
+  // The current recipient profiles both use canonical UUIDs. Use the same
+  // normalization for detached exclusions and incoming automatic grants.
+  private canonicalId(id: string) {
+    return z.guid().safeParse(id).success ? id.toLowerCase() : null;
+  }
+
+  private exclusion(input: MemoryUnit): MemoryUnit {
+    ensure(this.providers().some((p) => p.agent === input.agent));
+    const sessionId = this.canonicalId(input.sessionId);
+    if (!sessionId) throw new EnrollmentError("Enter the full session UUID for this integration.");
+    return { agent: input.agent, sessionId };
+  }
+
   /** Only the authenticated owner route calls this. No persistent grant or code. */
   owner(body: unknown): SessionMemoryView {
     const parsed = ownerSchema.safeParse(body);
@@ -229,10 +341,38 @@ export class SessionMemory {
     this.sweep();
     // A directory outage must not cut off the owner's ability to revoke.
     ensure(this.db.prepare("SELECT 1 FROM knowledge_enrollments WHERE id=? AND withdrawn_at IS NULL").get(enrollment));
-    if (action !== "list" && action !== "revoke") ensure(this.enrollment.permits(enrollment));
+    const disable = action === "policy" && input.mode === "manual" && input.rules.length === 0;
+    if (!disable && action !== "list" && action !== "revoke" && action !== "exclude") ensure(this.enrollment.permits(enrollment));
     let pending: SessionMemoryPair | undefined;
     const actor = { kind: "user" } as const;
-    if (action === "inspect") {
+    if (action === "policy") {
+      ensure(input.rules.length === 0 || input.trustedRecipients);
+      for (const r of input.rules) ensure(this.supported(r.agent, r.profile));
+      this.transaction(() => {
+        this.trust.save(enrollment, input.revision, input.mode, input.rules);
+        this.audit.record(actor, "project-memory-policy", enrollment, "applied", input.mode);
+      });
+      this.forget(enrollment);
+    } else if (action === "restore") {
+      this.transaction(() => {
+        this.trust.restore(enrollment, input.revision, input);
+        this.audit.record(actor, "project-memory-restore", enrollment, "applied");
+      });
+    } else if (action === "exclude" || action === "revoke") {
+      const grant = action === "revoke" ? [...this.permissions.values()].find((v) => v.enrollment === enrollment && v.id === input.id) : undefined;
+      const who = action === "exclude" ? this.exclusion(input) : grant;
+      ensure(who);
+      this.transaction(() => {
+        this.trust.exclude(enrollment, who);
+        for (const p of this.permissions.values())
+          if (p.enrollment === enrollment && sessionKey(p) === sessionKey(who)) {
+            this.audit.record(actor, "project-memory-revoke", p.id, "revoked");
+            this.trust.record(enrollment, { action: "revoke", agent: p.agent, sessionId: p.sessionId });
+          }
+        if (action === "exclude") this.audit.record(actor, "project-memory-exclude", enrollment, "applied");
+      });
+      this.forget(enrollment, who);
+    } else if (action === "inspect") {
       const code = input.code.replace(/[\s-]/gu, "").toLowerCase();
       const pair = [...this.pending.values()].find((p) => p.enrollment === enrollment && p.code === code);
       ensure(pair && pair.until > Date.now());
@@ -243,22 +383,19 @@ export class SessionMemory {
       const pair = [...this.pending.values()].find((p) => p.enrollment === enrollment && p.id === input.id);
       ensure(pair?.inspected && (input.read || input.contribute));
       const { code: _code, inspected: _inspected, until, id, ...channel } = pair;
-      const permission: Permission = { ...channel, id, read: input.read, contribute: input.contribute };
+      const permission: Permission = { ...channel, source: "manual", id, read: input.read, contribute: input.contribute };
       this.transaction(() => {
         this.scope(pair);
         ensure(![...this.permissions.values()].some((p) => sessionKey(p) === sessionKey(pair)));
-        this.db.prepare("INSERT OR IGNORE INTO knowledge_session_scopes(session_hash,enrollment) VALUES(?,?)").run(sessionHash(pair), enrollment);
+        const policy = this.trust.check(enrollment, pair);
+        ensure(!policy.configured || policy.mode === "manual");
+        this.logGrant(permission);
         this.audit.record(actor, "project-memory-allow", id, "allowed", input.read ? (input.contribute ? "read+contribute" : "read") : "contribute");
         this.scope(pair);
         ensure(until > Date.now());
       });
       for (const [binding, p] of this.pending) if (sessionKey(p) === sessionKey(pair)) this.pending.delete(binding);
       this.permissions.set(pair.binding, permission);
-    } else if (action === "revoke") {
-      const p = [...this.permissions.values()].find((v) => v.enrollment === enrollment && v.id === input.id);
-      ensure(p);
-      this.audit.record(actor, "project-memory-revoke", p.id, "revoked");
-      this.permissions.delete(p.binding);
     } else if (action === "share" || action === "hide") {
       this.transaction(() => {
         if (action === "share") this.records.share(enrollment, input.revision, input.digest, input.actionId);
@@ -268,11 +405,12 @@ export class SessionMemory {
     }
     const grants: SessionMemoryGrant[] = [];
     for (const p of this.permissions.values()) {
-      if (p.enrollment === enrollment) grants.push({ ...view(p), read: p.read, contribute: p.contribute });
+      if (p.enrollment === enrollment && (p.source === "manual" || this.supported(p.agent, p.profile)))
+        grants.push({ ...view(p), source: p.source, read: p.read, contribute: p.contribute });
     }
     // An optional display refresh can lose its cursor or the directory after a
     // decision. Never present that as a failed grant or return stale records.
-    const controls = { grants, ...(pending ? { pending } : {}) };
+    const controls = { grants, trust: this.trust.view(enrollment), providers: this.providers(), ...(pending ? { pending } : {}) };
     try {
       return { ...controls, ...this.records.page(enrollment, action === "list" ? input.before : null) };
     } catch {

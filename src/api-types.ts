@@ -1248,11 +1248,47 @@ export interface SessionMemoryPair {
   workspace: string;
   expiresAt: number;
 }
+export type MemoryMode = "manual" | "project";
+export interface MemoryProvider {
+  agent: string;
+  name: string;
+  profile: string;
+  recipient: string;
+}
+export interface MemoryRule {
+  agent: string;
+  profile: string;
+  read: boolean;
+  contribute: boolean;
+}
+export interface MemoryUnit {
+  agent: string;
+  sessionId: string;
+}
+export interface MemoryEvent {
+  at: number;
+  action: string;
+  agent?: string;
+  sessionId?: string;
+  read?: boolean;
+  contribute?: boolean;
+}
+export interface MemoryTrust {
+  mode: MemoryMode;
+  revision: number;
+  configured: boolean;
+  rules: MemoryRule[];
+  exclusions: MemoryUnit[];
+  history: MemoryEvent[];
+}
 export interface SessionMemoryGrant extends SessionMemoryPair {
+  source: "manual" | "project";
   read: boolean;
   contribute: boolean;
 }
 export interface SessionMemoryView {
+  trust: MemoryTrust;
+  providers: MemoryProvider[];
   recordsUnavailable?: boolean;
   grants: SessionMemoryGrant[];
   pending?: SessionMemoryPair;

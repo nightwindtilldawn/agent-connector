@@ -1,3 +1,5 @@
+> [ADR 0006](0006-project-trusted-memory.md) adds explicit project-wide authorization for eligible integrations. The per-session pairing requirement below applies in Manual mode.
+
 # ADR 0005 · Shared Memory in an existing MCP session
 
 **Accepted direction, 16 December 2026.** The owner approved an independent opt-in product capability for ordinary sessions. Enabling any particular unit and publishing any private source still require owner action. [Operating guide](../ordinary-mcp-memory.md).

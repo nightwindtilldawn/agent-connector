@@ -17,6 +17,8 @@ export interface ToolCall {
   sessionBinding?: object;
   /** Digest of the current relay process's private memory channel, never its raw value. */
   sessionChannel?: string;
+  /** Integration's verified recipient profile for this operation only. Never from tool arguments or relay metadata. */
+  projectProfile?: string;
   /** Current idle/absolute expiry of the paired grant, without renewing it. */
   sessionExpiresAt?: () => number;
   /** Engine-observed HTTP peer. The socket stays private; a closed connection cannot establish continuity. */
@@ -53,6 +55,10 @@ export interface AgentTool {
   guidance?: string;
   /** The least trust a caller needs (§7.1). */
   requiredTrust: TrustLevel;
+  /** Optional cost hint only. A skipped probe never establishes automatic access. */
+  wantsProjectProfile?(principal: AgentSessionPrincipal): boolean;
+  /** Clear last observed inherited access when a binding fails verification before dispatch. */
+  unverifiedBinding?(binding: object): void;
   run(call: ToolCall): Promise<unknown>;
   /**
    * Told when an identified caller was refused before `run`: because its access or eligibility no longer holds, or,

@@ -30,7 +30,8 @@ function setup(t: TestContext) {
   const id = randomUUID();
   const root = reg.root;
   enrollment.change({ action: "enroll", id, root });
-  const memory = new SessionMemory(db);
+  const providers = [{ agent: "synthetic", name: "Local", profile: "local-v1", recipient: "Local client and its model" }];
+  const memory = new SessionMemory(db, undefined, () => providers);
   const owner = (action: string, fields = {}) => memory.owner({ enrollment: id, action, ...fields });
   const expires = Date.now() + 600_000;
   function session(workspace = root): ToolCall {
@@ -72,7 +73,7 @@ function setup(t: TestContext) {
     owner("allow", { id, read, contribute, trustedSession: true });
     return id;
   }
-  return { db, memory, owner, run, session, approve, pending, enrollment, projects, root, nested, id };
+  return { db, providers, memory, owner, run, session, approve, pending, enrollment, projects, root, nested, id };
 }
 const finding = { body: "Synthetic bluebird fact", grounds: "observed in an isolated test" };
 
@@ -258,4 +259,148 @@ test("writes are bounded and a caller cannot supply its own source, trust label 
   for (let i = 0; i < 7; i++) assert.ok((await run({ ...a, idempotencyKey: randomUUID() }, "contribute", finding)).revision);
   assert.ok((await run({ ...a, idempotencyKey: randomUUID() }, "contribute", finding)).error);
   assert.equal(owner("list").rows.length, 7);
+});
+
+function configured(t: TestContext) {
+  const h = setup(t);
+  const rule = { agent: "synthetic", profile: "local-v1", read: true, contribute: false };
+  const save = (rules = [rule], trustedRecipients = true, revision = h.owner("list").trust.revision) =>
+    h.owner("policy", { mode: "project", rules, trustedRecipients, revision });
+  const fresh = () => ({ ...h.session(), projectProfile: rule.profile });
+  return { ...h, save, rule, fresh };
+}
+
+test("automatic trust is unconfigured until owner consent and never takes proof from arguments", windows, async (t) => {
+  const { owner, save, fresh, run, rule, pending, providers } = configured(t);
+  const a = fresh();
+  const view = owner("list");
+  assert.equal(view.trust.mode, "project");
+  assert.equal(view.trust.configured, false);
+  assert.equal((await run(a, "status")).read, false);
+  const request = await pending(a);
+  assert.throws(() => save([rule], false), EnrollmentError);
+  assert.throws(() => save([{ ...rule, agent: "unsupported" }]), EnrollmentError);
+  assert.throws(() => save([{ ...rule, profile: "v0" }]), EnrollmentError);
+  assert.throws(() => save([rule, rule]), EnrollmentError);
+  save();
+  assert.throws(() => save([], true, view.trust.revision), EnrollmentError);
+  assert.throws(() => owner("allow", { id: request.id, trustedSession: true, read: true, contribute: true }), EnrollmentError);
+  assert.ok((await run(a, "request")).error);
+  assert.equal((await run(a, "status")).read, true);
+  assert.equal(owner("list").grants[0].source, "project");
+  assert.equal(owner("list").trust.history.filter((e) => e.action === "inherit").length, 1);
+  assert.ok((await run({ ...a, projectProfile: undefined }, "search", { projectProfile: "local-v1" })).error);
+  assert.equal((await run({ ...a, projectProfile: undefined }, "status")).read, false);
+  assert.deepEqual(owner("list").grants, []);
+  assert.equal((await run(a, "status")).read, true);
+  providers[0].profile = "local-v2";
+  assert.equal((await run(a, "status")).read, false);
+  assert.equal((await run({ ...a, projectProfile: "local-v2" }, "status")).read, false);
+  providers.pop();
+  assert.ok((await run(a, "search")).error);
+});
+
+test("runtime loss and a clean engine restart preserve only the policy, including exclusions", windows, async (t) => {
+  const { owner, save, fresh, run, db, id, providers } = configured(t);
+  const a = fresh(),
+    b = fresh();
+  save();
+  assert.ok(Array.isArray((await run(a, "search")).rows));
+  const first = owner("list").grants[0];
+  const second = { ...a, sessionBinding: {}, sessionChannel: "b".repeat(64) };
+  assert.equal((await run(second, "status")).read, true);
+  owner("revoke", { id: first.id });
+  assert.equal((await run(second, "status")).read, false);
+  const other = new SessionMemory(db, undefined, () => providers);
+  const reconnect = { ...a, sessionBinding: {} };
+  assert.equal((await run(reconnect, "status", {}, other)).read, false);
+  assert.equal((await run(b, "status", {}, other)).read, true);
+  const revoked = owner("list").trust;
+  const unit = revoked.exclusions[0];
+  save([]);
+  assert.equal((await run(b, "status", {}, other)).read, false);
+  save();
+  assert.throws(() => owner("restore", { ...unit, revision: revoked.revision }), EnrollmentError);
+  assert.equal((await run(reconnect, "status", {}, other)).read, false);
+  owner("restore", { ...unit, revision: owner("list").trust.revision });
+  assert.equal((await run(reconnect, "status", {}, other)).read, true);
+  assert.equal(other.owner({ enrollment: id, action: "list" }).trust.exclusions.length, 0);
+});
+
+test("revocation during directory outage and regrant never override a named exclusion", windows, async (t) => {
+  const { owner, save, run, fresh, rule, root } = configured(t);
+  const a = fresh(),
+    b = fresh();
+  save();
+  assert.equal((await run(a, "status")).read, true);
+  const unit = { agent: a.integration, sessionId: a.principal.sessionId };
+  const pause = t.mock.method(KnowledgeEnrollment.prototype, "permits", () => false);
+  assert.equal(owner("list").recordsUnavailable, true);
+  owner("exclude", { ...unit, sessionId: unit.sessionId.toUpperCase() });
+  assert.throws(() => owner("exclude", { ...unit, sessionId: "12ab34cd56ef" }), EnrollmentError);
+  const revision = owner("list").trust.revision;
+  assert.throws(() => owner("restore", { ...unit, revision }), EnrollmentError);
+  assert.throws(() => save(), EnrollmentError);
+  owner("policy", { mode: "manual", rules: [], trustedRecipients: false, revision });
+  pause.mock.restore();
+  assert.equal((await run(b, "status")).read, false);
+  save([{ ...rule, read: false, contribute: true }]);
+  assert.ok((await run(a, "contribute", finding)).error);
+  assert.ok((await run(b, "contribute", finding)).revision);
+  assert.ok((await run(b, "search")).error);
+  const expiry = b.sessionExpiresAt;
+  b.sessionExpiresAt = () => Date.now() - 1;
+  assert.ok((await run(b, "contribute", finding)).error);
+  assert.ok((await run({ ...b, sessionBinding: {}, sessionExpiresAt: expiry }, "contribute", finding)).revision);
+  assert.ok((await run({ ...b, sessionBinding: {}, sessionExpiresAt: expiry, sessionWorkspace: root + "-other" }, "contribute", finding)).error);
+});
+
+test("a manual grant never survives a mode change and a revoked unit cannot silently inherit", windows, async (t) => {
+  const { owner, save, fresh, run, approve, rule } = configured(t);
+  const a = fresh();
+  const id = await approve(a, true, true);
+  owner("revoke", { id });
+  await approve(a, true, true);
+  save([{ ...rule, contribute: true }]);
+  assert.equal((await run(a, "status")).read, false);
+  const b = fresh();
+  assert.equal((await run(b, "status")).contribute, true);
+  const revision = owner("list").trust.revision;
+  owner("policy", { revision, mode: "manual", rules: [], trustedRecipients: false });
+  assert.equal((await run(b, "status")).read, false);
+  assert.ok((await run(b, "request")).code);
+});
+
+test("revoking a manual reapproval invalidates a restore from the first revocation", windows, async (t) => {
+  const { owner, save, fresh, run, approve } = configured(t);
+  const a = fresh();
+  owner("policy", { revision: 0, mode: "manual", rules: [], trustedRecipients: false });
+  const first = owner("revoke", { id: await approve(a) }).trust;
+  const unit = first.exclusions[0];
+  const id = await approve(a);
+  assert.equal((await run(a, "status")).read, true);
+  const second = owner("revoke", { id }).trust;
+  assert.throws(() => owner("restore", { ...unit, revision: first.revision }), EnrollmentError);
+  assert.deepEqual(second.exclusions, [unit]);
+  assert.equal(second.history.filter((e) => e.action === "revoke").length, 2);
+  const current = save().trust;
+  assert.equal((await run(a, "status")).read, false);
+  owner("restore", { ...unit, revision: current.revision });
+  assert.equal((await run(a, "status")).read, true);
+});
+
+test("project access cannot follow a thread to a new enrollment, even after erasure", windows, async (t) => {
+  const { save, run, fresh, root, enrollment, id, memory } = configured(t);
+  const a = fresh();
+  save();
+  assert.equal((await run(a, "status")).read, true);
+  enrollment.change({ action: "withdraw", id });
+  enrollment.change({ action: "erase", id });
+  const next = randomUUID();
+  enrollment.change({ action: "enroll", id: next, root });
+  const trust = memory.owner({ action: "list", enrollment: next }).trust;
+  assert.equal(trust.configured, false);
+  assert.deepEqual(trust.rules, []);
+  assert.ok((await run({ ...a, sessionBinding: {} }, "status")).error);
+  assert.equal((await run(fresh(), "status")).read, false);
 });

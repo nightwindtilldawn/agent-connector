@@ -97,12 +97,12 @@ export const SUBORDINATE_REFUSAL = "That session is a subordinate agent working 
 export function guardSessions(agent: string, source: SessionSource, ownerOf: OwnerLookup): SessionSource {
   const place = (id: string) => participation(ownerOf, agent, id);
   const guarded: SessionSource = {
-    eligibility(sessionId): Eligibility | Promise<Eligibility> {
+    eligibility(sessionId, anchor): Eligibility | Promise<Eligibility> {
       const before = place(sessionId);
       // A confirmed subordinate is refused without asking the source. One not classified is still asked: the
       // source's refusal (no such session, not visible) is the answer then, never a "try again" for ever.
       if (!before.ok && !("unavailable" in before && before.unavailable)) return before;
-      const verdict = source.eligibility(sessionId);
+      const verdict = source.eligibility(sessionId, anchor);
       // Asked again once the source answers: a session classified meanwhile is held to it; one still not
       // classified is Unavailable.
       const after = (v: Eligibility): Eligibility => {

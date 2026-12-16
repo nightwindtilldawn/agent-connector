@@ -252,6 +252,9 @@ const WORKSTREAMS = "/api/v1/workbench/workstreams";
 const TASKS = "/api/v1/working-state/tasks";
 
 type SessionMemoryAction =
+  | { action: "policy"; revision: number; mode: "manual" | "project"; rules: import("../../src/api-types.ts").MemoryRule[]; trustedRecipients: boolean }
+  | { action: "exclude"; agent: string; sessionId: string }
+  | { action: "restore"; revision: number; agent: string; sessionId: string }
   | { action: "list"; before?: string | null }
   | { action: "inspect"; code: string }
   | { action: "allow"; id: string; read: boolean; contribute: boolean; trustedSession: true }

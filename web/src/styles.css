@@ -1743,6 +1743,16 @@ select.ms-input { padding-right: 4px; cursor: pointer; }
 .ms-revoke .segmented { align-self: flex-start; }
 .ms-revoke .ms-field { flex: none; }
 .ms-add.ms-panel .ms-actions, .ms-revoke .ms-actions { margin-left: auto; }
+.session-memory .memory-policy, .session-memory .session-pair { min-width: 0; margin-inline: 0; }
+.session-memory summary { cursor: pointer; }
+.session-memory .memory-provider { flex-wrap: wrap; gap: 6px 12px; }
+.session-memory .memory-provider .ms-item-main { flex: 1 1 180px; }
+.session-memory .memory-options { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.session-memory .memory-options label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.session-memory .memory-options input { margin: 0; accent-color: var(--color-accent-fill); }
+.session-memory .ms-item-row { margin-top: 10px; }
+.session-memory .memory-exclusions .ms-item { flex-wrap: wrap; }
+.session-memory .memory-exclusions .ms-item-main { flex: 1 1 200px; }
 @container (max-width: 540px) {
   .ms-pair { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .ms-pair .ms-arrow { display: none; }
