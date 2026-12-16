@@ -60,6 +60,8 @@ The model is then offered the memory tools and `request_user_input`. Outside Pla
 
 The original client offered the question function directly. The [generated qualification procedure](../experiments/codex-qualification/README.md) also supports an explicitly selected `message_user` namespace. Generated profiles are distinct across the two interfaces, including push. Legacy hashes stay unchanged. Passing this procedure cannot grant subscription use or register a namespaced candidate.
 
+The [0.177.4 report](../experiments/codex-qualification/compatibility/0.177.4.json) covers 13 arms on the generated loopback, including reference push, both question spellings and stop after local refusal. The separate owner-approved registry entry binds the exact executable digest to `message_user` for generated reads and observations. The report records `registered: false` because it predates registration. To use the registered build, the host must explicitly select `toolSurface: "message_user"` and its matching generated profile. Omitting the surface still selects legacy. A mismatch stops before app-server launch. The generated reference-push fixture uses its own matching profile. Subscription registration, the genuine pilot and R1 are unchanged.
+
 ## Genuine recipient
 
 `createCodexTaskLauncher({ subscription: true })` runs the task on the owner's ChatGPT plan. It has its own profile, `CODEX_SUBSCRIPTION_READ_PROFILE`, which pins model `gpt-6.2-sol`.

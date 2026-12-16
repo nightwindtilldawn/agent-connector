@@ -5,5 +5,13 @@
     "qualified": "2026-12-10",
     "evidence": "experiments/codex-qualification/compatibility/0.174.0-alpha.17.json",
     "profiles": ["read", "observe"]
+  },
+  {
+    "version": "0.177.4",
+    "sha256": "1b282960b16ec4295ca060ea1dd3f7db6825f6d4c5f030c8e63fb78ab717c418",
+    "qualified": "2026-12-16",
+    "evidence": "experiments/codex-qualification/compatibility/0.177.4.json",
+    "profiles": ["read", "observe"],
+    "toolSurface": "message_user"
   }
 ]

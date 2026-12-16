@@ -5,7 +5,9 @@ Run from a clean checkout on Windows with Node 24, the locked dependencies and t
 | Reviewed surface | Command | Expected checks |
 | --- | --- | --- |
 | Flat question function | `node experiments/claude-qualification/compat-qualify.mjs --codex --recheck` | 11 arms, including the original legacy call |
-| Question under message_user | `node experiments/claude-qualification/compat-qualify.mjs --codex --surface=message_user` | 13 arms, including both spellings and stop after the local question refusal |
+| Question under message_user | `node experiments/claude-qualification/compat-qualify.mjs --codex --surface=message_user --recheck` | 13 arms, including both spellings and stop after the local question refusal |
+
+The [0.177.4 evidence](compatibility/0.177.4.json) was collected before registration. The generated registry now pins that exact digest to `message_user`. Without `--recheck`, a matching registered client returns its registry status without running any arm. Selecting a different surface for a registered digest stops qualification before the arms begin.
 
 Use a fresh temporary Codex home, workspace and profile directories under the current Windows identity. Each arm has a scripted local Responses endpoint and generated data. Only the attribution control reuses its own temporary home on restart. No remote inference, private ledger or existing desktop session is needed. A version check runs with an isolated environment before launch. The candidate copy is for generated qualification only. The namespaced option rejects `--record` and `--genuine`. A successful run cannot enable real data, billing, client registration, a formal effectiveness experiment or a release.
 

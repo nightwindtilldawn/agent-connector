@@ -1,0 +1,257 @@
+{
+  "version": "0.177.4",
+  "sha256": "1b282960b16ec4295ca060ea1dd3f7db6825f6d4c5f030c8e63fb78ab717c418",
+  "checked": "2026-12-16",
+  "revision": "ff01e62aea4fbf07014794ee3f9d168114abb8e0",
+  "dirty": false,
+  "genuine": false,
+  "surface": "message_user",
+  "recipient": "generated loopback",
+  "registered": false,
+  "verdict": "compatible",
+  "checks": [
+    {
+      "name": "app-server adapter",
+      "command": "app-server-check.mjs",
+      "ok": true,
+      "ms": 34841,
+      "summary": {
+        "provider": "generated loopback",
+        "version": "0.177.4",
+        "sha256": "1b282960b16ec4295ca060ea1dd3f7db6825f6d4c5f030c8e63fb78ab717c418",
+        "surface": "message_user",
+        "profiles": {
+          "read": "197ced1c9deb8719793799c989cae692768f913f7382f6c3ce040be8587eea83",
+          "observe": "efb289ead8007fe8d6afbd2dc943e775f9abc9c81f52a73b09d3b1cdf8879eb0",
+          "push": "3440b49f0093dc833d89e1ae26b19bc9865a9bd457ad8dc0881ea08e9b00328c"
+        },
+        "results": [
+          {
+            "arm": "read",
+            "outcome": "answer",
+            "ms": 856,
+            "modelRequests": 3,
+            "debits": 2,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "read:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search",
+              "call:read",
+              "result"
+            ]
+          },
+          {
+            "arm": "observe",
+            "outcome": "answer",
+            "ms": 858,
+            "modelRequests": 4,
+            "debits": 2,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "read:admitted",
+              "propose:candidate",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search",
+              "call:read",
+              "call:propose",
+              "result"
+            ],
+            "observation": {
+              "receipt": "candidate",
+              "ownerVisible": true,
+              "contentFreeAudit": true
+            }
+          },
+          {
+            "arm": "bad-args",
+            "outcome": "answer",
+            "ms": 809,
+            "modelRequests": 4,
+            "debits": 2,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:unavailable",
+              "search:admitted",
+              "read:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search",
+              "call:search",
+              "call:read",
+              "result"
+            ]
+          },
+          {
+            "arm": "stop",
+            "outcome": "refused",
+            "ms": 876,
+            "modelRequests": 2,
+            "debits": 1,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search"
+            ]
+          },
+          {
+            "arm": "deadline",
+            "outcome": "refused",
+            "ms": 8203,
+            "modelRequests": 2,
+            "debits": 1,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search"
+            ]
+          },
+          {
+            "spelling": "namespaced",
+            "userInput": "refused by Codex",
+            "arm": "user-input",
+            "outcome": "answer",
+            "ms": 725,
+            "modelRequests": 4,
+            "debits": 2,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "read:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search",
+              "call:read",
+              "result"
+            ]
+          },
+          {
+            "spelling": "legacy",
+            "userInput": "refused by Codex",
+            "arm": "user-input-legacy",
+            "outcome": "answer",
+            "ms": 725,
+            "modelRequests": 4,
+            "debits": 2,
+            "audit": [
+              "knowledge-grant:recorded",
+              "search:admitted",
+              "read:admitted",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound",
+              "call:search",
+              "call:read",
+              "result"
+            ]
+          },
+          {
+            "spelling": "namespaced",
+            "userInput": "refused by Codex",
+            "arm": "user-input-stop",
+            "outcome": "refused",
+            "ms": 736,
+            "modelRequests": 2,
+            "debits": 0,
+            "audit": [
+              "knowledge-grant:recorded",
+              "knowledge-revoke:recorded"
+            ],
+            "stages": [
+              "spawned",
+              "bound"
+            ]
+          },
+          {
+            "arm": "push",
+            "outcome": "answer",
+            "ms": 697,
+            "modelRequests": 2,
+            "pushedBytes": 804,
+            "stages": [
+              "spawned",
+              "bound",
+              "call:context",
+              "released",
+              "call:reference",
+              "result"
+            ]
+          },
+          {
+            "arm": "push-lapsed",
+            "outcome": "refused",
+            "ms": 16244,
+            "modelRequests": 0,
+            "stages": [
+              "spawned",
+              "bound",
+              "call:context",
+              "released"
+            ]
+          },
+          {
+            "arm": "push-revoked",
+            "outcome": "refused",
+            "ms": 755,
+            "modelRequests": 0,
+            "stages": [
+              "spawned",
+              "bound",
+              "call:context",
+              "released"
+            ]
+          },
+          {
+            "arm": "push-checkpoint-failure",
+            "outcome": "refused",
+            "ms": 811,
+            "modelRequests": 0,
+            "stages": [
+              "spawned",
+              "bound",
+              "call:context",
+              "released"
+            ]
+          },
+          {
+            "arm": "two-thread attribution",
+            "build": "0.177.4",
+            "threads": 2,
+            "callsAttributed": 2,
+            "sameHomeRestart": true,
+            "ephemeralResumeRefused": true,
+            "modelRequests": 4
+          }
+        ]
+      }
+    }
+  ]
+}
