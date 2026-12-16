@@ -194,7 +194,8 @@ async function setup(t: TestContext) {
     privateNote = "Synthetic violet private note.";
   await post("knowledge/records", { action: "submit", enrollment, item, id: item, predecessor: null, body: privateNote });
   const denied = (reply: unknown) => assert.ok(typeof (reply as { error?: unknown }).error === "string", "expected refusal");
-  return { db, ids, writer, reader, owner, providers, denied, runtime, connect, item, privateNote, grants };
+  const claude = integrations.get("claude")!.sessions!;
+  return { db, ids, writer, reader, owner, providers, denied, runtime, connect, item, privateNote, grants, claude, sessions, live };
 }
 
 test("ordinary MCP sessions pair independently, share a finding across providers and lose access on revocation", windows, async (t) => {
@@ -363,6 +364,7 @@ test("ordinary MCP inherits project trust only on verified, currently authorized
   assert.equal((await writer("status")).contribute, true);
   runtime.traced = false;
   denied(await writer("contribute", { body: "unverified write", grounds }));
+  assert.ok(!(await view()).grants.some((g: { agent: string }) => g.agent === "claude"));
   runtime.traced = true;
   runtime.direct = false;
   denied(await writer("contribute", { body: "indirect descendant", grounds }));
@@ -386,3 +388,42 @@ test("ordinary MCP inherits project trust only on verified, currently authorized
   assert.equal(runtime.unexpectedHeader, false);
   assert.equal(db.prepare("SELECT count(*) AS n FROM billing_tasks").get()?.n, 0);
 });
+
+for (const operation of ["search", "contribute"]) {
+  for (const existing of [false, true]) {
+    test(`Claude PID replacement at final eligibility blocks ${operation} with ${existing ? "existing" : "first"} project permission`, windows, async (t) => {
+      const { db, writer, owner, providers, denied, claude, sessions, live } = await setup(t);
+      // Finish the post-registration rebind before enabling project trust.
+      assert.equal((await writer("status")).read, false);
+      const view = () => owner({ action: "list" });
+      const { agent, profile } = providers().find((p) => p.agent === "claude")!;
+      await owner({
+        action: "policy",
+        mode: "project",
+        revision: (await view()).trust.revision,
+        trustedRecipients: true,
+        rules: [{ agent, profile, read: true, contribute: true }],
+      });
+      const call = (body: string) => (operation === "search" ? writer("search") : writer("contribute", { body, grounds: "Synthetic evidence" }));
+      if (existing) {
+        const control = await call("Unchanged process");
+        if (operation === "search") assert.deepEqual(control.rows, []);
+        else assert.ok(control.revision);
+      }
+      assert.equal((await view()).grants.length, existing ? 1 : 0);
+
+      // Both stillMatches and this socket's ancestry see PID 101. The same
+      // UUID and workspace move to another PID only at final admission.
+      const eligibility = claude.eligibility.bind(claude);
+      claude.eligibility = (...args) => {
+        sessions.set(live.sessionId, { ...live, pid: 303 });
+        return eligibility(...args);
+      };
+      const result = await call("Replaced process");
+      assert.equal(sessions.get(live.sessionId)?.pid, 303);
+      denied(result);
+      assert.deepEqual((await view()).grants, []);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM knowledge_session_records").get()?.n, existing && operation === "contribute" ? 1 : 0);
+    });
+  }
+}

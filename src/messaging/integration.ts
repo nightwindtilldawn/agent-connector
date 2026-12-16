@@ -87,8 +87,9 @@ export interface SessionSource {
    * Whether the session exists, is visible and is live now: checked when a relay binds and again on every call.
    * A Refusal revokes the grant; Unavailable (the evidence couldn't be had now) refuses only this operation.
    * Presence (the session list) doesn't depend on it. Evidence may be cached by the source, decisions never.
+   * For a bound caller, compare any process identity in the anchor with this same eligibility observation.
    */
-  eligibility(sessionId: string): Eligibility | Promise<Eligibility>;
+  eligibility(sessionId: string, anchor?: Readonly<Record<string, unknown>>): Eligibility | Promise<Eligibility>;
   /** The sessions eligible now (visible and live), for the session view; an agent without it lists none. */
   list?(): SessionInfo[] | Promise<SessionInfo[]>;
 }

@@ -173,9 +173,10 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
 /** Claude Code's sessions: every session is visible; a live one is in Claude Code's registry with its process running. */
 export function claudeSessions(sessions: ClaudeSessionsSource = () => claudeSessionsVerified()): SessionSource {
   return {
-    async eligibility(sessionId) {
+    async eligibility(sessionId, anchor) {
       const view = await viewOf(sessions);
       const p = view.live.get(sessionId);
+      if (p && anchor && p.pid !== anchor.claudePid) return { ok: false, reason: "The Claude Code session process changed." };
       if (p) return { ok: true, session: { agent: "claude", sessionId, title: p.name ?? null, workspace: p.cwd ?? null } };
       const u = view.unavailable.get(sessionId);
       if (u) return unavailableSession(u);

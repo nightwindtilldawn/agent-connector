@@ -133,6 +133,11 @@ export class SessionMemory {
       name,
       description: descriptions[name],
       requiredTrust: "routing",
+      unverifiedBinding: (binding) => {
+        if (this.permissions.get(binding)?.source !== "project") return;
+        this.permissions.delete(binding);
+        this.changed();
+      },
       // Performance hint only. A stale false never grants access.
       wantsProjectProfile: (p) => {
         if (!p.project) return false;

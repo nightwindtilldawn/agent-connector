@@ -371,6 +371,24 @@ test("a manual grant never survives a mode change and a revoked unit cannot sile
   assert.ok((await run(b, "request")).code);
 });
 
+test("revoking a manual reapproval invalidates a restore from the first revocation", windows, async (t) => {
+  const { owner, save, fresh, run, approve } = configured(t);
+  const a = fresh();
+  owner("policy", { revision: 0, mode: "manual", rules: [], trustedRecipients: false });
+  const first = owner("revoke", { id: await approve(a) }).trust;
+  const unit = first.exclusions[0];
+  const id = await approve(a);
+  assert.equal((await run(a, "status")).read, true);
+  const second = owner("revoke", { id }).trust;
+  assert.throws(() => owner("restore", { ...unit, revision: first.revision }), EnrollmentError);
+  assert.deepEqual(second.exclusions, [unit]);
+  assert.equal(second.history.filter((e) => e.action === "revoke").length, 2);
+  const current = save().trust;
+  assert.equal((await run(a, "status")).read, false);
+  owner("restore", { ...unit, revision: current.revision });
+  assert.equal((await run(a, "status")).read, true);
+});
+
 test("project access cannot follow a thread to a new enrollment, even after erasure", windows, async (t) => {
   const { save, run, fresh, root, enrollment, id, memory } = configured(t);
   const a = fresh();

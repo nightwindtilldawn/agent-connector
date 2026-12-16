@@ -83,9 +83,10 @@ export class ProjectTrust {
     requireCurrent(this.db.isTransaction);
     this.policy(enrollment);
     const insert = this.db.prepare("INSERT INTO knowledge_trust_exclusions(enrollment,agent,session_id) VALUES(?,?,?) ON CONFLICT DO NOTHING");
-    if (!insert.run(enrollment, unit.agent, unit.sessionId).changes) return;
+    const added = insert.run(enrollment, unit.agent, unit.sessionId).changes;
+    // A renewed revocation supersedes any pending Restore even if the exclusion already exists.
     this.db.prepare("UPDATE knowledge_trust SET revision=revision+1 WHERE enrollment=?").run(enrollment);
-    this.record(enrollment, { action: "exclude", agent: unit.agent, sessionId: unit.sessionId });
+    if (added) this.record(enrollment, { action: "exclude", agent: unit.agent, sessionId: unit.sessionId });
   }
 
   /** A stale Restore must not clear a later exclusion of the same unit. */

@@ -235,8 +235,8 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
         {view && !view.grants.length && <p className="ms-empty">{automatic ? "No active session grants." : "No sessions have access."}</p>}
         {!!view?.grants.length && (
           <p className="ms-help">
-            Each MCP tool call renews the 10-minute idle window, up to 8 hours. New connections require a fresh check or manual pairing. Revoked sessions stay
-            excluded from automatic access.
+            These grants reflect the last access check. Each Memory call checks eligibility again. MCP activity renews the 10-minute idle window, up to 8 hours.
+            New connections require a fresh check or manual pairing. Revoked sessions stay excluded from automatic access.
           </p>
         )}
         {view?.grants.map((g) => (

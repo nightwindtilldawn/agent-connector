@@ -57,6 +57,8 @@ export interface AgentTool {
   requiredTrust: TrustLevel;
   /** Optional cost hint only. A skipped probe never establishes automatic access. */
   wantsProjectProfile?(principal: AgentSessionPrincipal): boolean;
+  /** Clear last observed inherited access when a binding fails verification before dispatch. */
+  unverifiedBinding?(binding: object): void;
   run(call: ToolCall): Promise<unknown>;
   /**
    * Told when an identified caller was refused before `run`: because its access or eligibility no longer holds, or,

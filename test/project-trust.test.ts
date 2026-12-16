@@ -132,6 +132,19 @@ test("new enrollment drafts do not authorize; independent provider rights and ex
   assert.equal(trust.check(id, a).excluded, true);
 });
 
+test("renewing an exclusion invalidates a pending restore without duplicating the exclusion", (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const trust = new ProjectTrust(db),
+    id = enroll(db),
+    a = unit();
+  commit(db, () => trust.exclude(id, a));
+  const first = trust.view(id);
+  commit(db, () => trust.exclude(id, a));
+  assert.throws(() => commit(db, () => trust.restore(id, first.revision, a)), EnrollmentError);
+  assert.deepEqual(trust.view(id), { ...first, revision: first.revision + 1 });
+});
+
 test("authorization history is scoped, ordered and bounded; audit failure aborts a permission change", (t) => {
   const db = openDb(":memory:");
   t.after(() => db.close());
