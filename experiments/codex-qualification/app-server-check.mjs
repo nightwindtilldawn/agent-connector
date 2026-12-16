@@ -2,39 +2,50 @@
 //
 //   node experiments/codex-qualification/app-server-check.mjs
 //
-// Runs the registered Codex build against a scripted Responses endpoint on 127.0.0.1 with generated records. Submits
-// nothing to any provider. Arms: read, observation, refused argument shape, owner stop, deadline, an unexpected
-// server request, the engine-pushed context packet with a read by reference, and a raw two-thread attribution and
-// ephemeral-resume probe outside the adapter.
+// Generated loopback only. Check the reviewed tool contract before responding to each request, including
+// continuations and the separate attribution probe. No question is forwarded to a person.
 import assert from "node:assert/strict";
+import { checkQuestionHistory, questionCall } from "./message-fixture.ts";
 import { checkModelTools } from "./model-tools.ts";
+import { capturePushDelivery, checkPushHistory, ownerPrompt } from "./push-delivery.ts";
+import { checkEphemeralResume, ProbeFailure, ThreadAttribution } from "./thread-attribution.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { openDb } from "../../src/db.ts";
 import { CasePacket } from "../../src/knowledge/case-packet.ts";
-import { ClaudeReadPilot } from "../../src/knowledge/claude-read-pilot.ts";
+import { ClaudeReadPilot, ClaudeTaskDeadline, ClaudeTaskTeardownError } from "../../src/knowledge/claude-read-pilot.ts";
 import {
   CODEX_DISABLED_BUILTINS,
   CODEX_LOOPBACK_MODEL,
-  CODEX_LOOPBACK_OBSERVE_PROFILE,
-  CODEX_LOOPBACK_READ_PROFILE,
+  CodexTaskProtocolRefusal,
+  CodexTaskThread,
+  codexLoopbackProfile,
   codexPilotProfile,
   createCodexTaskLauncher,
   qualifiedCodexExecutable,
 } from "../../src/knowledge/codex-task-launcher.ts";
 import { OwnerCuration } from "../../src/knowledge/curation.ts";
 import { KnowledgeEnrollment } from "../../src/knowledge/enrollment.ts";
+import { memorySearch } from "../../src/knowledge/memory-operations.ts";
+import { stopTree } from "../../src/knowledge/process-tree.ts";
 import { ClaudeTaskReads } from "../../src/knowledge/task-reads.ts";
 import { AuditLog } from "../../src/messaging/audit.ts";
 import { Projects } from "../../src/messaging/projects.ts";
-import { PUSHED_CONTEXT_FRAME } from "../../src/tool-text.ts";
 
-if (process.platform !== "win32") throw Error("Run on Windows.");
+
+if (process.platform !== "win32" || process.argv.length !== 2) throw Error("Run on Windows with no arguments.");
+const { build } = await qualifiedCodexExecutable();
+const surface = build.toolSurface ?? "legacy";
+const profiles = {
+  read: codexLoopbackProfile(false, surface),
+  observe: codexLoopbackProfile(true, surface),
+  push: codexPilotProfile("reference", false, surface),
+};
 const temp = realpathSync.native(tmpdir());
 const query = "generated codex fixture";
 const visible = `${query} records a forty second limit for synthetic tasks.`;
@@ -42,8 +53,9 @@ const hidden = `${query} is an owner only note about a private calendar.`;
 const usage = { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 5, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 15 };
 
 // The scripted model chains real handles from the tool outputs it receives.
-function startModel() {
-  const state = { mode: "read", requests: 0, toolSets: [], hold: null, failure: undefined };
+function startModel(mode) {
+  const state = { mode, arrivals: 0, requests: 0, failure: undefined };
+  const profile = ["push", "observe", "probe"].includes(mode) ? mode : "read";
   const sse = (res, item) => {
     res.writeHead(200, { "content-type": "text/event-stream" });
     const id = `resp_${state.requests}`;
@@ -57,62 +69,49 @@ function startModel() {
   };
   const call = (name, args) => ({ type: "function_call", id: `fc_${state.requests}`, call_id: `call_${state.requests}`, name, arguments: JSON.stringify(args) });
   const say = (text) => ({ type: "message", role: "assistant", id: `msg_${state.requests}`, content: [{ type: "output_text", text }] });
-  const server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", async () => {
-      if (req.method !== "POST" || req.url !== "/v1/responses") {
-        state.failure ??= `unexpected ${req.method} ${req.url}`;
-        return res.writeHead(404).end();
+  const server = createServer(async (req, res) => {
+    state.arrivals++;
+    try {
+      if (req.method !== "POST" || req.url !== "/v1/responses" || req.headers.authorization !== "Bearer generated") throw Error();
+      req.setEncoding("utf8");
+      let body = "";
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 4_000_000) throw Error();
       }
       state.requests++;
       const request = JSON.parse(body);
-      state.toolSets.push((request.tools ?? []).map((t) => t.name ?? t.type).sort());
-      const outputs = (request.input ?? []).filter((i) => i.type === "function_call_output").map((i) => i.output);
+      checkModelTools([request.tools], profile, surface);
+      const results = request.input.filter((i) => i.type === "function_call_output");
+      if (state.spelling) checkQuestionHistory(state.requests, results);
+      const outputs = results.map((i) => i.output);
       let last;
       try {
         last = outputs.length ? JSON.parse(outputs.at(-1)) : undefined;
       } catch {
         last = outputs.at(-1);
       }
-      if (state.mode === "user-input" && outputs.length === 1) state.userInput = outputs[0];
       if (state.hold && outputs.length === state.hold.after) {
-        state.hold.reached.resolve();
-        await state.hold.release;
-        if (res.destroyed) return;
+        state.hold.arrived = true;
+        state.hold.onReady();
+        return; // Leave the continuation open for owner stop or expiry.
       }
-      if (state.mode === "probe") return sse(res, outputs.length ? say("DONE") : call("memory_search", { query }));
+      if (state.mode === "probe") {
+        const next = state.attribution.respond(request.input);
+        return sse(res, next.answer ? say(next.answer) : { ...call(memorySearch.name, { query: next.query }), call_id: next.callId });
+      }
       if (state.mode === "push") {
-        // The first request must carry the framed packet as its own user text, apart from the owner's prompt.
-        if (!outputs.length) {
-          const messages = (request.input ?? [])
-            .filter((i) => i.type === "message" && i.role === "user")
-            .map((i) => (Array.isArray(i.content) ? i.content : []).map((c) => c.text));
-          const texts = messages.flat();
-          const framed = texts.filter((t) => typeof t === "string" && t.startsWith(PUSHED_CONTEXT_FRAME));
-          state.pushed = framed[0];
-          // Exactly one framed packet, then exactly one owner prompt, as the next item of the same user message.
-          const turn = messages.find((m) => m.includes(state.pushed));
-          state.prompted =
-            framed.length === 1 &&
-            texts.filter((t) => t === "Find the generated fixture.").length === 1 &&
-            turn?.[turn.indexOf(state.pushed) + 1] === "Find the generated fixture.";
-          const packet = state.pushed ? JSON.parse(state.pushed.slice(PUSHED_CONTEXT_FRAME.length + 2)) : undefined;
-          if (!packet?.entries?.[0]?.ref) state.failure ??= "no pushed packet";
-          return sse(res, call("memory_read_reference", { ref: packet?.entries?.[0]?.ref }));
+        const { frame, ref } = checkPushHistory(state.requests, request.input, state.delivery);
+        if (state.requests === 1) {
+          state.pushed = frame;
+          return sse(res, call("memory_read_reference", { ref }));
         }
-        state.referenceText = outputs.at(-1);
+        state.referenceText = outputs[0];
         return sse(res, say(last?.source?.quote ?? "missing"));
       }
-      if (state.mode === "user-input" && !outputs.length)
-        return sse(
-          res,
-          call("request_user_input", {
-            questions: [{ id: "q1", header: "Check", question: "Continue?", options: [{ label: "Yes", description: "Continue." }, { label: "No", description: "Stop." }] }],
-          }),
-        );
+      if (state.spelling && !outputs.length) return sse(res, questionCall(state.spelling, "fc_1", "call_1"));
       if (state.mode === "bad-args" && !outputs.length) return sse(res, call("memory_search", { query: 5 }));
-      const offset = state.mode === "bad-args" || state.mode === "user-input" ? 1 : 0;
+      const offset = state.mode === "bad-args" || state.spelling ? 1 : 0;
       if (outputs.length === offset) return sse(res, call("memory_search", { query }));
       const handle = outputs.length - offset;
       if (handle === 1) {
@@ -129,13 +128,40 @@ function startModel() {
       if (handle === 2) return sse(res, say(last?.source?.quote ?? "missing"));
       state.receipt = last;
       return sse(res, say(state.read?.quote ?? "missing"));
-    });
+    } catch (e) {
+      state.failure ??= e instanceof CodexTaskProtocolRefusal ? e :
+        e instanceof Error && e.message.startsWith("[codex-task] protocol refusal: responses ") ? e.message : "Invalid generated request.";
+      res.writeHead(400).end();
+    }
   });
   return new Promise((resolve) =>
     server.listen(0, "127.0.0.1", () =>
-      resolve({ state, url: `http://127.0.0.1:${server.address().port}/v1`, close: () => new Promise((r) => (server.closeAllConnections(), server.close(r))) }),
+      resolve({ state, url: `http://127.0.0.1:${server.address().port}/v1`, close: () => new Promise((r) => (server.close(r), server.closeAllConnections())) }),
     ),
   );
+}
+
+// A separate endpoint per arm keeps late requests attributable until the server drains.
+async function run(mode, exercise) {
+  progress = { arm: mode, phase: "endpoint" };
+  const model = await startModel(mode);
+  let result, failure;
+  try {
+    progress.phase = "setup";
+    result = await exercise(model);
+  } catch (error) {
+    failure = error;
+  } finally {
+    await model.close();
+  }
+  // A failed teardown takes precedence. A validator's rejection precedes the client's resulting HTTP error.
+  if (failure instanceof ClaudeTaskTeardownError) throw failure;
+  if (model.state.failure instanceof CodexTaskProtocolRefusal) throw model.state.failure;
+  if (model.state.failure) throw Error(model.state.failure);
+  if (failure) throw failure;
+  if (model.state.arrivals !== model.state.requests || result.modelRequests !== model.state.requests)
+    throw Error("[codex-task] protocol refusal: responses request-count");
+  return result;
 }
 
 function fixture(root, profile, launcher, taskMs, observations, operations) {
@@ -157,36 +183,40 @@ function fixture(root, profile, launcher, taskMs, observations, operations) {
   const first = pilot.view(enrollment);
   pilot.change({ action: "classify", enrollment, collection: first.collection.id, items: [shared], share: true });
   const view = pilot.view(enrollment);
-  return { db, pilot, store, curation, enrollment, shared, request: { enrollment, collection: view.collection.id, epoch: view.epoch, prompt: "Find the generated fixture." } };
+  return { db, pilot, store, curation, enrollment, shared, request: { enrollment, collection: view.collection.id, epoch: view.epoch, prompt: ownerPrompt } };
 }
 
 const scratch = () => readdirSync(temp).filter((n) => n.startsWith("ac-codex-task-"));
 
-async function arm(model, name, { observations = false, mode = name, taskMs = 60000, hold, expect = "answer" } = {}) {
+async function arm(model, name, { observations = false, spelling, taskMs = 60000, expect = "answer" } = {}) {
   const root = mkdtempSync(join(temp, "ac-codex-check-"));
-  const profile = observations ? CODEX_LOOPBACK_OBSERVE_PROFILE : CODEX_LOOPBACK_READ_PROFILE;
+  const profile = observations ? profiles.observe : profiles.read;
   const stages = [];
+  const refusals = [];
   const f = fixture(
     root,
     profile,
-    (store) => createCodexTaskLauncher({ store, profile, modelUrl: model.url, observations, checkpoint: (s) => stages.push(s) }),
+    (store) => createCodexTaskLauncher({ store, profile, toolSurface: surface, modelUrl: model.url, observations, checkpoint: (s) => stages.push(s), onProtocolRefusal: error => refusals.push(error) }),
     taskMs,
     observations,
   );
-  Object.assign(model.state, { mode, requests: 0, toolSets: [], hold: undefined, read: undefined, receipt: undefined, userInput: undefined, failure: undefined });
+  model.state.spelling = spelling;
   const before = scratch();
   const started = Date.now();
   try {
-    if (hold) {
-      model.state.hold = { after: hold, reached: Promise.withResolvers(), release: new Promise(() => {}) };
-      model.state.hold.reached.promise.then(() => {
-        if (expect === "stop") f.pilot.change({ action: "stop", unit: f.pilot.view(f.enrollment).active.unit });
-      });
+    if (expect !== "answer") {
+      model.state.hold = {
+        after: 1,
+        onReady() {
+          if (expect === "stop") f.pilot.change({ action: "stop", unit: f.pilot.view(f.enrollment).active.unit });
+        },
+      };
     }
+    progress.phase = "launch";
     const run = f.pilot.run({ ...f.request, ...(observations && { observe: true }) }, new AbortController().signal, () => {});
     const outcome = await run.then(
       (r) => ({ answer: r.answer }),
-      (e) => ({ error: e.message }),
+      (e) => ({ error: e }),
     );
     const unit = f.db.prepare("SELECT unit FROM knowledge_read_units").get()?.unit;
     const debits = unit ? f.db.prepare("SELECT count(*) AS n FROM knowledge_read_debits WHERE unit=?").get(unit).n : 0;
@@ -195,17 +225,40 @@ async function arm(model, name, { observations = false, mode = name, taskMs = 60
       .reverse()
       .filter((r) => r.subject === unit && r.action !== "grant")
       .map((r) => `${r.action}:${r.outcome}`);
-    if (process.env.CODEX_CHECK_DEBUG) console.error(name, JSON.stringify({ outcome, stages, requests: model.state.requests, toolSets: model.state.toolSets, audit }));
-    checkModelTools(model.state.toolSets, observations ? "observe" : "read");
-    assert.equal(model.state.failure, undefined, model.state.failure);
-    if (expect === "answer") assert.equal(outcome.answer, visible);
-    else assert.match(outcome.error ?? "", /unavailable/i);
+    if (outcome.error instanceof ClaudeTaskTeardownError) throw outcome.error;
+    if (refusals.length) throw refusals[0];
+    progress.phase = "outcome";
+    const answer = expect === "answer";
+    if (answer) assert.ok(outcome.answer === visible, "expected complete fixture answer");
+    else {
+      assert.ok(model.state.hold.arrived, "held the expected continuation");
+      assert.equal(outcome.error instanceof ClaudeTaskDeadline, expect === "deadline");
+      assert.match(outcome.error?.message ?? "", /unavailable/i);
+    }
+    progress.phase = "revocation-and-removal";
     assert.deepEqual(f.pilot.view(f.enrollment).units, []);
-    if (unit) assert.equal(f.db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(unit).revoked, 1);
+    assert.ok(unit);
+    assert.equal(f.db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(unit).revoked, 1);
     assert.deepEqual(scratch(), before, "Codex scratch removed");
 
-    const result = { ...(mode === "user-input" && { userInput: model.state.userInput }), arm: name, outcome: expect === "answer" ? "answer" : "refused", ms: Date.now() - started, modelRequests: model.state.requests, debits, audit, stages };
+    progress.phase = "request-and-debit-counts";
+    const bad = name === "bad-args";
+    // A client-side question refusal is neither a memory operation nor a debit.
+    const expectedDebits = answer ? 2 : spelling ? 0 : 1;
+    assert.equal(model.state.requests, 1 + expectedDebits + Number(bad || !!spelling) + Number(observations));
+    assert.equal(debits, expectedDebits);
+    progress.phase = "audit";
+    assert.deepEqual(audit, [
+      "knowledge-grant:recorded",
+      ...(bad ? ["search:unavailable"] : []),
+      ...(expectedDebits ? ["search:admitted"] : []),
+      ...(answer ? ["read:admitted"] : []),
+      ...(observations ? ["propose:candidate"] : []),
+      "knowledge-revoke:recorded",
+    ]);
+    const result = { ...(spelling && { spelling, userInput: "refused by Codex" }), arm: name, outcome: answer ? "answer" : "refused", ms: Date.now() - started, modelRequests: model.state.requests, debits, audit, stages };
     if (observations) {
+      progress.phase = "candidate-evidence";
       const page = f.curation.candidates(f.enrollment);
       assert.deepEqual(model.state.receipt?.candidate?.status, "candidate");
       assert.deepEqual(
@@ -230,8 +283,10 @@ async function arm(model, name, { observations = false, mode = name, taskMs = 60
 // `revoke` revoking the unit's grant in the store, `fail` with a throwing checkpoint. Each must send nothing.
 async function pushArm(model, { lapse = false, revoke = false, fail = false } = {}) {
   const root = mkdtempSync(join(temp, "ac-codex-check-"));
-  const profile = codexPilotProfile("reference", false);
+  const profile = profiles.push;
+  progress.arm = lapse ? "push-lapsed" : revoke ? "push-revoked" : fail ? "push-checkpoint-failure" : "push";
   const stages = [];
+  const refusals = [];
   const taskMs = lapse ? 15000 : 60000;
   let started = Date.now();
   const checkpoint = (s) => {
@@ -245,12 +300,15 @@ async function pushArm(model, { lapse = false, revoke = false, fail = false } = 
   const f = fixture(
     root,
     profile,
-    (store) => createCodexTaskLauncher({ store, profile, modelUrl: model.url, pilot, checkpoint }),
+    (store) => {
+      model.state.delivery = capturePushDelivery(store);
+      return createCodexTaskLauncher({ store, profile, toolSurface: surface, modelUrl: model.url, pilot, checkpoint, onProtocolRefusal: error => refusals.push(error) });
+    },
     taskMs,
     false,
     ["context", "reference"],
   );
-  Object.assign(model.state, { mode: "push", requests: 0, toolSets: [], hold: undefined, pushed: undefined, prompted: undefined, referenceText: undefined, failure: undefined });
+  progress.phase = "launch";
   const before = scratch();
   started = Date.now();
   try {
@@ -258,12 +316,20 @@ async function pushArm(model, { lapse = false, revoke = false, fail = false } = 
       .run({ ...f.request, context: { query, budget: 2048, delivery: "push" } }, new AbortController().signal, () => {})
       .then(
         (r) => ({ answer: r.answer }),
-        (e) => ({ error: e.message }),
+        (e) => ({ error: e }),
       );
     const unit = f.db.prepare("SELECT unit FROM knowledge_read_units").get()?.unit;
-    if (process.env.CODEX_CHECK_DEBUG) console.error("push", JSON.stringify({ outcome, stages, requests: model.state.requests, toolSets: model.state.toolSets }));
-    checkModelTools(model.state.toolSets, "push");
+    if (outcome.error instanceof ClaudeTaskTeardownError) throw outcome.error;
+    progress.phase = "push-refusal";
+    const expectLapse = lapse || revoke;
+    for (const error of refusals) if (!expectLapse || error.phase !== "push" || error.reason !== "lapsed") throw error;
+    assert.equal(refusals.length, Number(expectLapse));
+    progress.phase = "revocation";
+    assert.ok(unit);
+    assert.deepEqual(f.pilot.view(f.enrollment).units, []);
+    assert.equal(f.db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(unit).revoked, 1);
     if (lapse || revoke || fail) {
+      progress.phase = "withdrawn-before-turn";
       // Released, never sent: no turn reached the model, and the delivery is unknown.
       assert.ok(outcome.error, "the lapsed task is refused");
       assert.equal(model.state.requests, 0, "nothing reached the model");
@@ -274,17 +340,18 @@ async function pushArm(model, { lapse = false, revoke = false, fail = false } = 
         [["released", "adapter", "unknown"]],
       );
       assert.deepEqual(scratch(), before, "Codex scratch removed");
-      const arm = lapse ? "push-lapsed" : revoke ? "push-revoked" : "push-checkpoint-failure";
-      return { arm, outcome: "refused", ms: Date.now() - started, modelRequests: 0, stages };
+      return { arm: progress.arm, outcome: "refused", ms: Date.now() - started, modelRequests: 0, stages };
     }
-    assert.equal(model.state.failure, undefined, model.state.failure);
-    assert.equal(outcome.answer, visible);
-    assert.equal(model.state.prompted, true, "one framed packet, then one owner prompt, in the same user turn");
+    progress.phase = "push-delivery";
+    assert.equal(model.state.requests, 2);
+    assert.ok(outcome.answer === visible, "expected complete fixture answer");
+
     const records = f.store.contextRecords(unit);
     assert.equal(records.offered, true);
     assert.equal(records.slot.transport, "handed");
     assert.equal(records.slot.bytes, Buffer.byteLength(model.state.pushed, "utf8"), "the model received exactly the measured text");
     assert.deepEqual(records.slot.entries, [f.shared]);
+    progress.phase = "reference-accounting";
     // The read by reference is charged exactly what the model received.
     const debits = f.db.prepare("SELECT bytes FROM knowledge_read_debits WHERE unit=? ORDER BY at, rowid").all(unit).map((d) => Number(d.bytes));
     assert.deepEqual(debits, [records.slot.bytes, Buffer.byteLength(model.state.referenceText, "utf8")]);
@@ -306,9 +373,17 @@ async function pushArm(model, { lapse = false, revoke = false, fail = false } = 
 // Outside the adapter: one app-server, two threads. Each call must carry the thread and turn that made it,
 // and an ephemeral thread cannot be resumed by a new server.
 async function attribution(model) {
-  const { exe, build } = await qualifiedCodexExecutable();
   const dir = mkdtempSync(join(temp, "ac-codex-probe-"));
-  const start = (home) => {
+  const attribution = new ThreadAttribution();
+  model.state.attribution = attribution;
+  const home = join(dir, "home");
+  const workspace = join(dir, "workspace");
+  for (const folder of [home, workspace, join(home, "local"), join(home, "roaming"), join(home, "temp")]) mkdirSync(folder);
+  let removable = true;
+  async function start() {
+    const { exe, build: current } = await qualifiedCodexExecutable();
+    assert.equal(current.sha256, build.sha256);
+    assert.equal(current.version, build.version);
     const child = spawn(
       exe,
       [
@@ -324,91 +399,154 @@ async function attribution(model) {
         ].flatMap((c) => ["-c", c]),
       ],
       {
-        cwd: dir,
+        cwd: workspace,
         windowsHide: true,
         stdio: ["pipe", "pipe", "ignore"],
-        env: { SystemRoot: process.env.SystemRoot, PATH: `${process.env.SystemRoot}\\System32`, CODEX_HOME: home, USERPROFILE: dir, PROBE_KEY: "generated" },
+        env: {
+          SystemRoot: process.env.SystemRoot, PATH: join(process.env.SystemRoot, "System32"),
+          CODEX_HOME: home, USERPROFILE: home, HOME: home, PROBE_KEY: "generated",
+          LOCALAPPDATA: join(home, "local"), APPDATA: join(home, "roaming"), TEMP: join(home, "temp"), TMP: join(home, "temp"),
+        },
       },
     );
+    const closed = new Promise((resolve) => child.once("close", resolve));
+    const failure = new ProbeFailure();
+    const fail = failure.fail;
+    const deadline = setTimeout(fail, 60000);
+    child.once("error", fail);
+    child.once("close", fail);
+    child.stdin.on("error", fail);
     const pending = new Map();
-    const calls = [];
-    const completed = [];
+    const threads = new Map();
+    const calls = new Map();
+    const completed = Promise.withResolvers();
     let id = 0;
-    createInterface({ input: child.stdout }).on("line", (line) => {
-      const m = JSON.parse(line);
-      if (m.id !== undefined && !m.method) return pending.get(m.id)?.(m);
-      if (m.method === "item/tool/call") {
-        calls.push({ threadId: m.params.threadId, turnId: m.params.turnId });
-        child.stdin.write(`${JSON.stringify({ id: m.id, result: { contentItems: [{ type: "inputText", text: '{"matches":[]}' }], success: true } })}\n`);
-      } else if (m.method === "turn/completed") completed.push(m.params.turn.id);
+    const write = (msg) => child.stdin.write(JSON.stringify(msg) + "\n");
+    const lines = createInterface({ input: child.stdout });
+    lines.on("line", (line) => {
+      try {
+        const m = JSON.parse(line);
+        if (m.id !== undefined && !m.method) {
+          const receive = pending.get(m.id);
+          pending.delete(m.id);
+          return receive(m);
+        }
+        const thread = threads.get(m.params?.threadId);
+        if (m.id !== undefined) {
+          if (m.method !== "item/tool/call" || !thread) throw new CodexTaskProtocolRefusal("request", "request-method");
+          assert.equal(thread.toolCall(m.params), memorySearch.name);
+          const text = attribution.reply(m.params.threadId, m.params.callId, m.params.arguments);
+          if (calls.has(m.id)) throw new CodexTaskProtocolRefusal("probe", "duplicate-request");
+          calls.set(m.id, text);
+          // Both calls must be simultaneously outstanding. Release distinct responses only once both bindings pass.
+          if (calls.size === 2) for (const [id, text] of calls) write({ id, result: { contentItems: [{ type: "inputText", text }], success: true } });
+        } else if (!thread && (m.method === "error" || m.method === "turn/completed" || m.method === "turn/started" || m.method === "item/started" || m.method === "item/completed")) {
+          throw new CodexTaskProtocolRefusal("probe", "foreign-effect");
+        } else if (thread?.notification(m.method, m.params)) {
+          attribution.completed(thread.threadId, thread.answer);
+          if (threads.size === 2 && [...threads.values()].every(t => t.completed)) completed.resolve();
+        }
+      } catch (error) {
+        fail(error);
+      }
     });
-    const request = (method, params) =>
-      new Promise((resolve) => {
-        const i = ++id;
-        pending.set(i, resolve);
-        child.stdin.write(`${JSON.stringify({ id: i, method, params })}\n`);
-      });
-    return { child, request, calls, completed };
-  };
-  const homeA = join(dir, "a");
-  const homeB = join(dir, "b");
-  const { mkdirSync } = await import("node:fs");
-  mkdirSync(homeA);
-  mkdirSync(homeB);
-  Object.assign(model.state, { mode: "probe", requests: 0, toolSets: [], hold: undefined, failure: undefined });
-  const a = start(homeA);
+    const wait = (promise) => failure.wait(promise);
+    const request = (method, params) => {
+      const reply = Promise.withResolvers();
+      pending.set(++id, reply.resolve);
+      write({ id, method, params });
+      return wait(reply.promise);
+    };
+    const stop = async () => {
+      clearTimeout(deadline);
+      lines.close();
+      child.off("close", fail);
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null || !(await stopTree(child.pid, closed))) {
+        removable = false;
+        throw new ClaudeTaskTeardownError();
+      }
+      failure.check();
+    };
+    return { threads, request, write, stop, workspace, home, finished: () => wait(completed.promise) };
+  }
+  async function initialize(server) {
+    const init = await server.request("initialize", { clientInfo: { name: "agent-connector-probe", version: "0.0.1" }, capabilities: { experimentalApi: true } });
+    server.write({ method: "initialized" });
+    return init.result;
+  }
+  let a;
   try {
-    await a.request("initialize", { clientInfo: { name: "agent-connector-probe", version: "0.0.1" }, capabilities: { experimentalApi: true } });
-    a.child.stdin.write('{"method":"initialized"}\n');
-    const tools = [{ name: "memory_search", description: "Search.", inputSchema: { type: "object", properties: { query: { type: "string" } } } }];
-    const threads = [];
+    a = await start();
+    progress.phase = "initialize";
+    const init = await initialize(a);
+    const { name, description, inputSchema } = memorySearch;
+    const dynamicTools = [{ name, description, inputSchema }];
+    const thread = (server) => new CodexTaskThread({ home: server.home, workspace: server.workspace, version: build.version, model: CODEX_LOOPBACK_MODEL, provider: "probe", tools: [name] });
+    progress.phase = "two-threads";
     for (let n = 0; n < 2; n++) {
-      const t = await a.request("thread/start", { cwd: dir, ephemeral: true, sandbox: "read-only", approvalPolicy: "never", environments: [], dynamicTools: tools });
-      threads.push(t.result.thread.id);
+      const t = thread(a);
+      t.initialized(init);
+      const start = await a.request("thread/start", { cwd: a.workspace, ephemeral: true, sandbox: "read-only", approvalPolicy: "never", environments: [], dynamicTools });
+      const id = t.threadStarted(start.result);
+      assert.ok(!a.threads.has(id));
+      a.threads.set(id, t);
     }
-    const turns = [];
-    for (const threadId of threads) turns.push((await a.request("turn/start", { threadId, input: [{ type: "text", text: "Probe.", text_elements: [] }] })).result.turn.id);
-    const until = Date.now() + 60000;
-    while (a.completed.length < 2 && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
-    assert.equal(a.completed.length, 2);
-    assert.equal(a.calls.length, 2);
-    for (const c of a.calls) assert.equal(turns[threads.indexOf(c.threadId)], c.turnId, "each call names the thread and turn that made it");
-    assert.notEqual(a.calls[0].threadId, a.calls[1].threadId);
-    const b = start(homeB);
+    progress.phase = "turn-attribution";
+    const prompts = new Map([...a.threads.keys()].map(id => [id, attribution.bind(id)]));
+    for (const [threadId, t] of a.threads)
+      t.turnStarted((await a.request("turn/start", { threadId, input: [{ type: "text", text: prompts.get(threadId), text_elements: [] }] })).result);
+    await a.finished();
+    progress.phase = "ephemeral-resume";
+    const ids = [...a.threads.keys()];
+    const first = a;
+    a = undefined;
+    await first.stop();
+    const b = await start();
     try {
-      await b.request("initialize", { clientInfo: { name: "agent-connector-probe", version: "0.0.1" }, capabilities: { experimentalApi: true } });
-      b.child.stdin.write('{"method":"initialized"}\n');
-      const resumed = await b.request("thread/resume", { threadId: threads[0] });
-      assert.ok(resumed.error, "an ephemeral thread is not resumable by another server");
+      thread(b).initialized(await initialize(b));
+      for (const threadId of ids) {
+        const resumed = await b.request("thread/resume", { threadId });
+        checkEphemeralResume(resumed, threadId);
+      }
     } finally {
-      b.child.kill();
+      await b.stop();
     }
-    return { arm: "two-thread attribution", build: build.version, threads: 2, callsAttributed: 2, ephemeralResumeRefused: true };
+    progress.phase = "attribution-counts";
+    assert.equal(model.state.requests, 4);
+    return { arm: "two-thread attribution", build: build.version, threads: 2, callsAttributed: 2, sameHomeRestart: true, ephemeralResumeRefused: true, modelRequests: model.state.requests };
   } finally {
-    a.child.kill();
-    await new Promise((r) => setTimeout(r, 500));
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      await a?.stop();
+    } finally {
+      if (removable) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
   }
 }
 
-const model = await startModel();
+// Only harness-owned labels and protocol predicates may appear in failure output.
+let progress;
+const results = [];
+const check = async (name, options) => results.push(await run(name, (model) => arm(model, name, options)));
 try {
-  const results = [];
-  results.push(await arm(model, "read"));
-  results.push(await arm(model, "observe", { observations: true }));
-  results.push(await arm(model, "bad-args"));
-  results.push(await arm(model, "stop", { mode: "read", hold: 1, expect: "stop" }));
-  results.push(await arm(model, "deadline", { mode: "read", hold: 1, taskMs: 8000, expect: "deadline" }));
-  const asked = await arm(model, "user-input");
-  // Codex answers request_user_input itself outside Plan mode. No request reaches the engine.
-  assert.match(String(asked.userInput), /unavailable in Default mode/);
-  results.push({ ...asked, userInput: "refused by Codex" });
-  results.push(await pushArm(model));
-  results.push(await pushArm(model, { lapse: true }));
-  results.push(await pushArm(model, { revoke: true }));
-  results.push(await pushArm(model, { fail: true }));
-  results.push(await attribution(model));
-  console.log(JSON.stringify({ provider: "generated loopback", results }, null, 2));
-} finally {
-  await model.close();
+  await check("read");
+  await check("observe", { observations: true });
+  await check("bad-args");
+  await check("stop", { expect: "stop" });
+  await check("deadline", { taskMs: 8000, expect: "deadline" });
+  await check("user-input", { spelling: surface === "message_user" ? "namespaced" : "legacy" });
+  if (surface === "message_user") {
+    await check("user-input-legacy", { spelling: "legacy" });
+    await check("user-input-stop", { spelling: "namespaced", expect: "stop" });
+  }
+  for (const options of [{}, { lapse: true }, { revoke: true }, { fail: true }])
+    results.push(await run("push", (model) => pushArm(model, options)));
+  results.push(await run("probe", attribution));
+  console.log(JSON.stringify({ provider: "generated loopback", version: build.version, sha256: build.sha256, surface, profiles, results }, null, 2));
+} catch (error) {
+  const predicate = error instanceof CodexTaskProtocolRefusal ? `${error.phase} ${error.reason}` :
+    /^\[codex-task\] protocol refusal: (responses [a-z-]+)$/.exec(error.message)?.[1];
+  const phase = error instanceof ClaudeTaskTeardownError ? "teardown" : progress.phase;
+  console.error(`Generated Codex check failed at ${progress.arm}/${phase}.`);
+  if (predicate) console.error(`[codex-task] protocol refusal: ${predicate}`);
+  process.exitCode = 1;
 }

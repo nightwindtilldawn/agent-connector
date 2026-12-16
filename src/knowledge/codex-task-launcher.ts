@@ -17,13 +17,14 @@ import { canonicalPath } from "../messaging/projects.ts";
 import { type ClaudeReadTask, ClaudeTaskTeardownError } from "./claude-read-pilot.ts";
 import { CASE_OPERATIONS, type CaseOperation, type CasePacket, genuineDeliveryRunner, pilotQualifying } from "./case-packet.ts";
 import { MEMORY_OBSERVE_OPERATIONS, MEMORY_PUSHED_REFERENCE_OPERATIONS, MEMORY_READ_OPERATIONS, type MemoryOperation } from "./memory-operations.ts";
+import { CODEX_BUILD_VERSION, type CodexBuild, codexSurfaceLabel, type CodexToolSurface, loadCodexLoopbackBuilds } from "./codex-surface.ts";
 import { stopTree } from "./process-tree.ts";
-import { fileSha256, loadQualifiedBuilds, type QualifiedBuild } from "./qualified-builds.ts";
+import { fileSha256, loadQualifiedBuilds } from "./qualified-builds.ts";
 import type { ClaudeTaskReads } from "./task-reads.ts";
 import { contextText, toolResultText } from "../tool-text.ts";
 
 /** The native surface the Codex profiles name. A registered build must reproduce it exactly. */
-export const CODEX_SURFACE = "0.174.0-alpha.17";
+export const CODEX_SURFACE = codexSurfaceLabel("legacy");
 export const CODEX_LOOPBACK_MODEL = "ac-generated-loopback";
 const LOOPBACK_PROVIDER = "ac-generated";
 const LOOPBACK_KEY = "AC_GENERATED_MODEL_KEY";
@@ -38,17 +39,16 @@ export function codexSubscriptionHome() {
   return join(local, "AgentConnectorQualification", "CodexSubscription");
 }
 
-const BUILD_VERSION = /^\d+\.\d+\.\d+(?:-[0-9a-z.]+)?$/;
-/** Windows builds of the Codex CLI that passed the generated app-server qualification, for the loopback recipient. */
-export const QUALIFIED_CODEX_BUILDS = loadQualifiedBuilds(new URL("./codex-builds.json", import.meta.url), BUILD_VERSION);
+/** Windows builds that passed generated app-server qualification for the loopback recipient. */
+export const QUALIFIED_CODEX_BUILDS = loadCodexLoopbackBuilds(new URL("./codex-builds.json", import.meta.url));
 /**
  * Builds qualified with a genuine task on the owner's ChatGPT plan, for the subscription recipient. Each is added
  * only with genuine evidence, separately from the generated registry, and lists only the capabilities that
  * evidence exercised.
  */
-export const QUALIFIED_CODEX_SUBSCRIPTION_BUILDS = loadQualifiedBuilds(new URL("./codex-subscription-builds.json", import.meta.url), BUILD_VERSION);
+export const QUALIFIED_CODEX_SUBSCRIPTION_BUILDS = loadQualifiedBuilds(new URL("./codex-subscription-builds.json", import.meta.url), CODEX_BUILD_VERSION);
 
-export async function qualifiedCodexExecutable(registry: readonly QualifiedBuild[] = QUALIFIED_CODEX_BUILDS): Promise<{ exe: string; build: QualifiedBuild }> {
+export async function qualifiedCodexExecutable(registry: readonly CodexBuild[] = QUALIFIED_CODEX_BUILDS): Promise<{ exe: string; build: CodexBuild }> {
   if (process.platform !== "win32") throw Error("The Codex memory adapter requires Windows qualification.");
   const found = codexExecutable();
   if (!found) throw Error("Codex is not installed.");
@@ -60,8 +60,8 @@ export async function qualifiedCodexExecutable(registry: readonly QualifiedBuild
 }
 
 /**
- * Builtins this profile turns off. With them off, the generated arm observes that the model is offered only the
- * memory tools and `request_user_input`, which can only send a request to the engine, which refuses it.
+ * Builtins disabled for the qualified profiles. The generated check also inspects the question function
+ * on each model request. In Default mode Codex refuses it locally. Unexpected host requests end the task.
  */
 export const CODEX_DISABLED_BUILTINS: readonly string[] = Object.freeze([
   "features.shell_tool=false",
@@ -97,9 +97,9 @@ function loopbackConfig(modelUrl: string) {
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const operations = (observations: boolean) => (observations ? MEMORY_OBSERVE_OPERATIONS : MEMORY_READ_OPERATIONS);
-export const codexLoopbackProfile = (observations: boolean) =>
+export const codexLoopbackProfile = (observations: boolean, surface: CodexToolSurface = "legacy") =>
   sha(
-    `agent-connector/codex-memory/v1/${CODEX_SURFACE}/${CODEX_LOOPBACK_MODEL}/${operations(observations)
+    `agent-connector/codex-memory/v1/${codexSurfaceLabel(surface)}/${CODEX_LOOPBACK_MODEL}/${operations(observations)
       .map((o) => o.name)
       .join(",")}/generated-loopback`,
   );
@@ -122,15 +122,17 @@ export type PilotMemory = "none" | "read" | "observe" | "reference";
 const pilotMemory = (memory: PilotMemory) =>
   memory === "none" ? [] : memory === "reference" ? MEMORY_PUSHED_REFERENCE_OPERATIONS : operations(memory === "observe");
 /** Frozen acceptance pilot profiles, in the pilot runner's private engine only. They name the recipient and every tool. */
-export const codexPilotProfile = (memory: PilotMemory, subscription: boolean) =>
-  sha(
-    `agent-connector/codex-pilot/v1/${CODEX_SURFACE}/${subscription ? CODEX_SUBSCRIPTION_MODEL : CODEX_LOOPBACK_MODEL}/${[
+export const codexPilotProfile = (memory: PilotMemory, subscription: boolean, surface: CodexToolSurface = "legacy") => {
+  if (surface !== "legacy" && (subscription || memory !== "reference")) throw refused();
+  return sha(
+    `agent-connector/codex-pilot/v1/${codexSurfaceLabel(surface)}/${subscription ? CODEX_SUBSCRIPTION_MODEL : CODEX_LOOPBACK_MODEL}/${[
       ...CASE_OPERATIONS,
       ...pilotMemory(memory),
     ]
       .map((o) => o.name)
       .join(",")}${memory === "reference" ? "+context-push" : ""}/${subscription ? "chatgpt-subscription" : "generated-loopback"}`,
   );
+};
 
 /**
  * The subscription preflight, before any thread exists: a ChatGPT sign-in, and ordinary included usage allowed.
@@ -330,6 +332,8 @@ export function codexCallKey(binding: string, turn: string, call: string) {
 }
 
 export interface CodexTaskHost {
+  /** Generated loopback only. No automatic upgrade from a trusted legacy profile. */
+  toolSurface?: CodexToolSurface;
   store: ClaudeTaskReads;
   profile: string;
   /** Generated-data harness: the loopback Responses endpoint, `http://127.0.0.1:<port>/v1`. */
@@ -342,6 +346,8 @@ export interface CodexTaskHost {
   /** Pilot runner only: this task's frozen case packet, and the memory tools its role adds. */
   pilot?: { packet: CasePacket; memory: PilotMemory };
   checkpoint?(stage: string): void;
+  /** The generated qualification harness correlates expected refusals with their own negative controls. */
+  onProtocolRefusal?(error: CodexTaskProtocolRefusal): void;
   /**
    * Pilot subscription tasks: the purchased-credit balance at preflight and after the answer. Returning false at
    * preflight refuses the task before any turn starts.
@@ -366,7 +372,13 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
   if (pushes && host.credits === true) throw refused();
   // Outside the pilot, genuine evidence covers subscription reads only. Pilot capabilities come from the registry.
   if (!pilot && subscription && observe) throw refused();
-  const expected = pilot ? codexPilotProfile(pilot.memory, subscription) : subscription ? codexSubscriptionProfile(observe) : codexLoopbackProfile(observe);
+  const surface = host.toolSurface === undefined ? "legacy" : host.toolSurface;
+  if (subscription && surface !== "legacy") throw refused();
+  const expected = pilot
+    ? codexPilotProfile(pilot.memory, subscription, surface)
+    : subscription
+      ? codexSubscriptionProfile(observe)
+      : codexLoopbackProfile(observe, surface);
   if (host.profile !== expected) throw refused();
   const model = subscription ? CODEX_SUBSCRIPTION_MODEL : CODEX_LOOPBACK_MODEL;
   const recipient = subscription
@@ -378,8 +390,10 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
   const declared = [...caseOps, ...ops];
 
   return async (task: ClaudeReadTask): Promise<string> => {
-    if (task.profile !== host.profile || task.signal.aborted || Date.now() >= task.expiresAt || typeof task.prompt !== "string") throw refused();
+    if (task.profile !== expected || host.profile !== expected || task.signal.aborted || Date.now() >= task.expiresAt || typeof task.prompt !== "string")
+      throw refused();
     const { exe, build } = await qualifiedCodexExecutable(subscription ? QUALIFIED_CODEX_SUBSCRIPTION_BUILDS : QUALIFIED_CODEX_BUILDS);
+    if ((build.toolSurface ?? "legacy") !== surface) throw refused();
     // The genuine pilot smoke qualifies the pilot capabilities, including subscription observations, for this build.
     const qualifying = pilot && subscription && pilotQualifying();
     if (!qualifying && (!build.profiles.includes(observe ? "observe" : "read") || (pilot && subscription && !build.profiles.includes("pilot"))))
@@ -430,7 +444,7 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     child.once("error", () => fail(refused()));
     const binding = randomUUID();
-    const caller = { unit: task.unit, audience: task.audience, profile: task.profile };
+    const caller = { unit: task.unit, audience: task.audience, profile: expected };
     let bound = false;
     let finished = false;
     let failure: Error | undefined;
@@ -597,9 +611,11 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       // Before any cleanup: when the failure was seen decides whether the deadline caused it.
       task.failing?.();
       if (error instanceof ClaudeTaskTeardownError) throw error;
-      if (error instanceof CodexTaskProtocolRefusal) console.log(`[codex-task] protocol refusal: ${error.phase} ${error.reason}`);
-      // A teardown failure takes precedence: the pilot then refuses further tasks.
+      const capture = subscription ? undefined : host.onProtocolRefusal;
+      if (!capture && error instanceof CodexTaskProtocolRefusal) console.log(`[codex-task] protocol refusal: ${error.phase} ${error.reason}`);
+      // A teardown failure takes precedence. No diagnostic callback can interrupt cleanup.
       await teardown();
+      if (error instanceof CodexTaskProtocolRefusal) capture?.(error);
       throw refused();
     }
 

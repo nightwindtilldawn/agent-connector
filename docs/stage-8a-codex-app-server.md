@@ -58,9 +58,7 @@ The model is then offered the memory tools and `request_user_input`. Outside Pla
 | `request_user_input` | Answered by Codex as unavailable, no request reached the engine |
 | Two threads, one server | Each call named the thread and turn that made it; a new server could not resume an ephemeral thread |
 
-Every model request offered exactly the memory tools and `request_user_input`.
-
-Codex updates follow the same [compatibility qualification](claude-compatibility.md) as Claude: `node experiments/claude-qualification/compat-qualify.mjs --codex --record`.
+The original client offered the question function directly. The [generated qualification procedure](../experiments/codex-qualification/README.md) also supports an explicitly selected `message_user` namespace. Generated profiles are distinct across the two interfaces, including push. Legacy hashes stay unchanged. Passing this procedure cannot grant subscription use or register a namespaced candidate.
 
 ## Genuine recipient
 

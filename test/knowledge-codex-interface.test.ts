@@ -37,7 +37,7 @@ test("diagnostic distinguishes nested operations and schema changes, without rel
   const renamed = structuredClone(tools);
   renamed[2].tools[0].parameters.required = [];
   assert.notDeepEqual(inventory(renamed).tools, summary.tools);
-  for (const offered of [tools, changed, renamed]) assert.throws(() => checkModelTools([offered.map((t) => t.name)], "read"), /model-tools/);
+  for (const offered of [tools, changed, renamed]) assert.throws(() => checkModelTools([offered], "read", "legacy"), /model-tools/);
 });
 
 const fixture = (arm: string) => ({ arm, modelRequests: 0, expected: inventory(tools).sha256 });
