@@ -12,6 +12,10 @@ export interface CodexReceiverInput {
   frame: string | null;
   catalogue: () => Pick<LookupCopy, "catalogue" | "annotations">;
   read: (key: LookupCopy["catalogue"][number]) => LookupCopy["log"][number]["reply"];
+  // Script choice is private to the loopback fixture. Never expose it to the client.
+  script?: "last" | "multiple" | "denial" | "early";
+  tokenLimit?: number;
+  toolLimit?: number;
   signal: AbortSignal;
   now: () => number;
 }
