@@ -65,7 +65,10 @@ function observe(batch: Batch, i: number) {
       else {
         assert.ok(result.found);
         const { source, revision } = result.row;
-        action = { decision: "recheck", citations: [{ source, revision }] };
+        action = {
+          decision: "recheck",
+          citations: [...(script === "multiple" ? [{ source: keys[0].source, revision: keys[0].revision }] : []), { source, revision }],
+        };
       }
     }
   } finally {
@@ -111,6 +114,7 @@ test("36 generated assignments reach private replay, masked grades and paired re
   assert.equal(result.calls, 84);
   assert.equal(result.scriptedTokens, 1800);
   assert.equal(result.practiceSheets, 2);
+  assert.equal(result.groundedWithCitations, 6);
   assert.equal(result.commitments.plan, batch.plan.digest);
   assert.notEqual(result.commitments.reviews[0], result.commitments.reviews[1]);
   assert.equal(result.counts.length, 3);
@@ -185,6 +189,10 @@ test("the controller preserves the freeze, assignment order, original evidence a
   assert.throws(() => replayActions(batch, records.slice(1), retained.slice(1)));
   assert.throws(() => replayActions(batch, records, retained.toReversed()));
   assert.throws(() => replayActions(batch, records.toReversed(), retained.toReversed()));
+  const overlap = structuredClone(records);
+  overlap[1].issued.dispatchAtMs = 0;
+  const fresh = retained.with(1, auditAction(batch, 1, overlap[1]).evidenceDigest);
+  assert.throws(() => replayActions(batch, overlap, fresh));
   const altered = structuredClone(records);
   altered[0].backgroundMs++;
   assert.throws(() => replayActions(batch, altered, retained));

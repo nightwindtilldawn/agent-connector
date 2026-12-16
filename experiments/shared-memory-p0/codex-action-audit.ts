@@ -27,7 +27,7 @@ function expected(script: Script, { rows, ...annotations }: EvidenceManifest) {
   }
   const answer =
     last && (script === "last" || script === "multiple")
-      ? { decision: "recheck", citations: [{ source: last.source, revision: last.revision }] }
+      ? { decision: "recheck", citations: (script === "multiple" ? [catalogue[0], last] : [last]).map(({ source, revision }) => ({ source, revision })) }
       : { decision: "abstain", citations: [] };
   return { calls, text: JSON.stringify(answer) };
 }

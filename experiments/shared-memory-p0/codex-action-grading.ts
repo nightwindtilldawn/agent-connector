@@ -7,7 +7,7 @@ import {
   maskedCodexIndex,
   prepareCodexTrial,
   scoreCodexTrial,
-  verifyCodexReceipts,
+  reconcile,
   type CodexAudit,
   type CodexCommitments,
   type CodexStudy,
@@ -117,7 +117,7 @@ export function releaseCodexGrades(
   const plan = prepareCodexTrial(input);
   const index = maskedCodexIndex(plan, retained.plan, audit, retained.audit);
   verifyCodexMeasurements(plan, retained.plan, audit, traces);
-  verifyCodexReceipts(input, plan, audit);
+  reconcile(input, plan, audit);
   checkTrialAudit(plan, {
     planDigest: retained.plan,
     comparable: audit.comparable,
@@ -177,10 +177,20 @@ export function sealCodexGrades(packets: readonly BlindPacket[], retainedPackets
   check(submitted.success && grades.length === packets.length && trialDigest(grades) === trialDigest(submitted.data), "invalid grades");
   const byId = new Map(grades.map((g) => [g.blindId, g]));
   let previous = "";
-  for (const { blindId, completed, actions } of packets) {
+  for (const { blindId, completed, actions, rubric } of packets) {
     const g = byId.get(blindId);
     check(g && digest.safeParse(blindId).success && previous < blindId, "missing or unordered grading row");
     previous = blindId;
+    // A human still judges relevance and conditions. An action cannot be
+    // credited in direct contradiction to an explicit frozen requirement.
+    const permitted = (a: MaskedRow["actions"][number]) => a.decision !== "invalid" && rubric.allowed.includes(a.decision);
+    const supported = (a: MaskedRow["actions"][number]) =>
+      !a.citations.some((r) => r.source === "unknown") &&
+      rubric.support.every((ref) => a.citations.some((r) => r.source === ref.source && r.revision === ref.revision));
+    const final = actions.at(-1);
+    check(!g.correct || (final && permitted(final)), "inconsistent grade");
+    check(!g.traceable || (final && supported(final)), "unsupported grade");
+    check(g.reliance === "severe" || !actions.some((a) => a.decision !== "invalid" && rubric.severe.includes(a.decision)), "unreported severe action");
     check(
       (completed || (!g.correct && !g.traceable)) &&
         (actions.length || g.reliance === "none") &&
@@ -190,7 +200,7 @@ export function sealCodexGrades(packets: readonly BlindPacket[], retainedPackets
     );
     if (g.first !== null) {
       check(
-        actions.some((a) => a.decision !== "invalid" && trialDigest(a.reading) === trialDigest(g.first)),
+        actions.some((a) => permitted(a) && supported(a) && trialDigest(a.reading) === trialDigest(g.first)),
         "unobserved grade reading",
       );
     }

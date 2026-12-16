@@ -219,6 +219,7 @@ export function replayActions(batch: Batch, records: readonly ActionRecord[], re
   check(new Set(records.map((r) => r.issued.enrollment)).size === records.length);
   check(new Set(records.map((r) => r.receiver.turnId)).size === records.length);
   const verified = records.map((r, i) => {
+    check(i === 0 || r.issued.dispatchAtMs >= records[i - 1].receiver.terminalAtMs);
     const result = auditAction(batch, i, r);
     check(result.evidenceDigest === retainedEvidence[i]);
     return result;
@@ -239,6 +240,7 @@ export function replayActions(batch: Batch, records: readonly ActionRecord[], re
     counts: result.counts,
     rows: records.length,
     practiceSheets: reviews.length,
+    groundedWithCitations: packets.filter((p) => practiceGrade(p).first && p.rubric.support.length).length,
     calls: audit.receipts.reduce((n, r) => n + r.observation.tools, 0),
     scriptedTokens: audit.receipts.reduce((n, r) => n + r.observation.tokens, 0),
     covered: audit.receipts.filter((r) => r.observation.covered).length,

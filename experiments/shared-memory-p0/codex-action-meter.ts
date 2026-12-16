@@ -75,6 +75,7 @@ function collectEvents(c: CodexCapture, record: CodexCollection, events: Event[]
     previous = atMs;
     check(object(p) && p.threadId === threadId, "foreign thread");
     if (method === "turn/completed") {
+      check(atMs === terminalAtMs, "terminal clock drift");
       const turn = p.turn;
       check(object(turn) && turn.id === turnId && turn.status === "completed" && turn.error === null && !pending, "invalid completion");
       check(turn.itemsView === "summary" && actions.length && isDeepStrictEqual(turn.items, [lastAction]), "unconfirmed transcript");

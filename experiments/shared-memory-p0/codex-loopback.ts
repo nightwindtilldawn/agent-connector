@@ -169,8 +169,12 @@ export class GeneratedScript {
       const read = replies.at(-1);
       requireProtocol(read?.found === true && read.row);
       if (step === 3 && this.turn.script === "multiple") return call("p0_read", keyFrom(keys[keys.length - 1]));
-      const { source, revision } = keyFrom(read.row);
-      return finish({ decision: "recheck", citations: [{ source, revision }] });
+      const citations = replies.slice(1).map((r) => {
+        requireProtocol(r.found === true && r.row);
+        const { source, revision } = keyFrom(r.row);
+        return { source, revision };
+      });
+      return finish({ decision: "recheck", citations });
     };
     const item = next();
     const id = "resp_" + step;

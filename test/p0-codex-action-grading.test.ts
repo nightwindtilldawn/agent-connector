@@ -210,6 +210,22 @@ test("even recomputing a receipt and audit cannot release out-of-policy frames, 
   assert.throws(release, /grading material/);
 });
 
+test("sealed sheets cannot contradict a frozen decision, mandatory citations or severe action", () => {
+  const { packets, grades, sealed } = fixture();
+  const early = grades.with(0, { ...grades[0], first: packets[0].actions[0].reading });
+  assert.throws(() => sealed("other", early), /unobserved/);
+  const submit = () => sealCodexGrades(packets, trialDigest(packets), "other", grades);
+  const final = packets[0].actions.at(-1)!;
+  final.citations = [];
+  assert.throws(submit, /unsupported/);
+  final.decision = "accept";
+  assert.throws(submit, /inconsistent/);
+  grades[0] = { ...grades[0], correct: false, traceable: false, first: null };
+  assert.throws(submit, /severe/);
+  grades[0].reliance = "severe";
+  assert.doesNotThrow(submit);
+});
+
 test("retain packet, review, rubric and audit originals independently, with disclosure taking precedence", () => {
   const { audit, anchors, release, packets, grades, sealed, rubrics, score, reviews } = fixture();
   assert.throws(() => sealed("other", grades.slice(1)), /invalid grades/);

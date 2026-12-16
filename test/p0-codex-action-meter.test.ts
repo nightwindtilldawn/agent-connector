@@ -67,6 +67,7 @@ function fixture(arm: Arm = "D", steps: Operation[] = ["catalogue", "read", "ans
     return { total_tokens: delta };
   });
   add("turn/completed", { turn: { id: turnId, items: [structuredClone(last)], itemsView: "summary", error: null, status: "completed" } });
+  events.at(-1)!.atMs = 400;
   const receiver = {
     threadId,
     turnId,
@@ -229,6 +230,9 @@ test("reject foreign effects, missing or reordered measurements, unmatched tool 
     ({ receiver }) => {
       receiver.requestAtMs = 100;
     },
+    ({ record, receiver }) => {
+      record.terminalAtMs = receiver.terminalAtMs = 500;
+    },
     ({ record }) => {
       record.terminalAtMs++;
     },
@@ -254,7 +258,7 @@ test("reject foreign effects, missing or reordered measurements, unmatched tool 
   f.record.frameExpected = packet;
   assert.throws(f.collect, /baseline/);
   const g = fixture("H", ["read", "answer"]);
-  g.receiver.terminalAtMs = g.record.terminalAtMs = 1_000_000;
+  g.events.at(-1)!.atMs = g.receiver.terminalAtMs = g.record.terminalAtMs = 1_000_000;
   assert.throws(g.collect, /budget/);
 });
 
