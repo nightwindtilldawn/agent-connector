@@ -139,7 +139,7 @@ export function maskedCodexIndex(submitted: TrialPlan, retainedPlan: string, rec
   return index.map((row) => ({ ...row, maskedDigest: masked.get(row.blindId)! }));
 }
 
-function reconcile(input: CodexStudy, plan: TrialPlan, audit: CodexAudit) {
+export function verifyCodexReceipts(input: CodexStudy, plan: TrialPlan, audit: CodexAudit) {
   const units = new Set<string>(),
     workspaces = new Set<string>(),
     sessions = new Set<string>();
@@ -215,7 +215,7 @@ export function scoreCodexTrial(
     const plan = prepareCodexTrial(input);
     maskedCodexIndex(plan, retained.plan, audit, retained.audit);
     check(reviews.length === 2 && retained.reviews.length === 2 && reviews.every((r, i) => r.digest === retained.reviews[i]), "unretained grades");
-    reconcile(input, plan, audit);
+    verifyCodexReceipts(input, plan, audit);
     // Run in the private controller after the two sheets are sealed. Graders may disagree
     // on which action is grounded, but every reading must belong to the same observed event.
     verifyCodexMeasurements(plan, retained.plan, audit, traces);
