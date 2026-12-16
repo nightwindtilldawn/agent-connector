@@ -1,5 +1,7 @@
 # Stage 8 design · Identity, permissions and the first shared handoff
 
+> **16 December 2026.** [ADR 0005](adr/0005-ordinary-mcp-memory.md) supersedes the owner-only gate and the launcher, identity, audience and contribution rules below for ordinary trusted-local MCP sessions. Each session needs a separate explicit owner decision. Existing private records stay private unless individually published. The task pilot and formal experiments keep their own rules.
+
 **Owner-approved design.** [ADR 0004](adr/0004-task-scoped-project-knowledge.md) defines project grants for the lifetime of a task session. [ADR 0003](adr/0003-trusted-local-agent-profile.md) revises the deployment threat profile for personal local development through Stages 8 and 9. [ADR 0002](adr/0002-ordinary-knowledge-session-unit.md) defines the ordinary memory authorization unit. The owner workbench is available. Project knowledge stays owner-only until the applicable gates in §§2 and 6 pass and the owner explicitly approves agent access.
 
 ## 1. Baseline and purpose

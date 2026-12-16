@@ -1,6 +1,6 @@
 import electron from "electron";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -25,7 +25,45 @@ const db = openDb(":memory:"),
 const project = join(dir, "synthetic-project");
 mkdirSync(project);
 const projects = new Projects(db);
-projects.register(project);
+const registration = projects.register(project);
+if (!registration.ok) throw Error("Fixture project failed to register.");
+const { SessionMemory } = await import("../../src/knowledge/session-memory.ts");
+const sessionMemory = new SessionMemory(db);
+const sessionPreview = process.argv.includes("--session-memory");
+
+// Stand in for one MCP connection. Only its display code crosses into the owner UI
+// fixture. No provider is involved.
+async function sessionFixture(child) {
+  const sleep = () => new Promise((resolve) => setTimeout(resolve, 60));
+  async function wait(ready) {
+    while (!ready()) {
+      if (child.exitCode !== null || child.signalCode !== null) throw Error("Window closed before session checks finished.");
+      await sleep();
+    }
+  }
+  await wait(() => db.prepare("SELECT id FROM knowledge_enrollments WHERE withdrawn_at IS NULL").get());
+  const root = registration.root;
+  const principal = {
+    kind: "agent-session", agent: "codex", sessionId: randomUUID(), workspace: root,
+    project: {kind: "folder", id: root}, trust: "routing", evidence: [],
+  };
+  const sessionBinding = {};
+  const grantExpiresAt = Date.now() + 600000;
+  const call = (name, args) => sessionMemory.tools().find(t => t.name === "project_memory_" + name).run({
+    principal, integration: principal.agent, sessionWorkspace: root, sessionBinding, sessionChannel:"a".repeat(64), grantExpiresAt, args,
+    idempotencyKey: randomUUID(), transportCurrent: () => true, sessionExpiresAt: () => grantExpiresAt,
+  });
+  const { code } = await call("request", {});
+  if (!code) throw Error("Expected a project memory request.");
+  writeFileSync(join(dir,"display-code"), code, {flag:"wx"});
+  await wait(() => existsSync(join(dir,"approved")));
+  if (!(await call("search",{query:"synthetic"})).error) throw Error("Write-only grant allowed a read.");
+  const finding = {body:"Synthetic contribution",grounds:"Synthetic test evidence"};
+  if (!(await call("contribute",finding)).revision) throw Error("Missing synthetic contribution.");
+  await wait(() => existsSync(join(dir,"revoked")));
+  if (!(await call("contribute",finding)).error) throw Error("Revoked session could still contribute.");
+  writeFileSync(join(dir,"checked"),"",{flag:"wx"});
+}
 const engine = new Engine(db, []);
 // Isolated UI fixture. The ordinary engine has no qualified launch adapter.
 const observationsPreview = process.argv.includes("--claude-observations");
@@ -80,6 +118,7 @@ if (blocked) {
   };
 }
 const server = startServer({
+  sessionMemory,
   ...blockedOptions,
   claudeReadPilot: pilot,
   db,
@@ -131,11 +170,21 @@ try {
       ...process.env, KNOWLEDGE_PREVIEW_URL: origin + "/#pair=" + code, KNOWLEDGE_PREVIEW_PROFILE: join(dir, "profile"),
       KNOWLEDGE_PILOT_PREVIEW: String(pilotPreview), KNOWLEDGE_OBSERVATIONS_PREVIEW: String(observationsPreview),
       KNOWLEDGE_BILLING_BLOCKED: String(blocked),
+      KNOWLEDGE_SESSION_PREVIEW: sessionPreview ? dir : "",
     },
   });
   const killed = setTimeout(() => child.kill(), 45000);
-  const result = await new Promise((r) => child.on("close", r));
-  clearTimeout(killed);
+  const closed = new Promise((r) => child.on("close", r));
+  const result = await (async () => {
+    try {
+      if (sessionPreview) await sessionFixture(child);
+      return await closed;
+    } finally {
+      clearTimeout(killed);
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await closed;
+    }
+  })();
   if (result !== 0) throw Error("UI acceptance failed");
   if (blocked) {
 

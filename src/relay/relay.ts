@@ -2,8 +2,8 @@
 // server each client starts. It finds the running engine, binds to it for the
 // caller's session, lists the tools the engine offers and forwards calls with
 // their context. It knows no agents, rules or messages: the engine decides
-// everything. It never holds the workbench token, only the agent key (to bind)
-// and its grants (in memory).
+// everything. It never holds the workbench token. Grants and the relay's
+// memory channel live only inside this process.
 //
 //   node src/relay/relay.ts --client <integration> [--session-env <VARIABLE>]
 //
@@ -14,7 +14,7 @@
 //
 // The MCP SDK is used here only; the engine doesn't depend on it.
 import { toolResultText } from "../tool-text.ts";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -23,6 +23,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { dataDirOf, readServerFile } from "../../app/engine.mjs";
 import { validIntegrationId } from "../agents/types.ts";
 import { MAX_PRESENTED_GRANTS } from "../messaging/grants.ts";
+import { PROJECT_MEMORY_TOOLS } from "../messaging/agent-tools.ts";
 
 export interface RelayOptions {
   client: string;
@@ -63,6 +64,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Talks to the engine for one relay. Exported for tests (an engine on any address, any environment). */
 export class RelayClient {
   readonly relayId = `relay-${randomUUID()}`;
+  // Continuity only. Distinct sessions on this relay still need separate approvals.
+  readonly #memoryChannel = randomBytes(32).toString("hex");
   private readonly options: RelayOptions;
   private readonly env: NodeJS.ProcessEnv;
   /** One grant per call context (the engine names the context in its answer), oldest first. */
@@ -97,7 +100,7 @@ export class RelayClient {
 
   private async request(
     path: string,
-    init: { method: string; body?: unknown; grants?: boolean; timeoutMs?: number },
+    init: { method: string; body?: unknown; grants?: boolean; timeoutMs?: number; memory?: boolean },
     retried = false,
   ): Promise<{ status: number; body: any }> {
     let engine: Engine;
@@ -109,10 +112,12 @@ export class RelayClient {
     try {
       const res = await fetch(engine.base + path, {
         method: init.method,
+        redirect: "error",
         headers: {
           "content-type": "application/json",
           "x-agent-key": engine.key,
           "x-agent-integration": this.options.client,
+          ...(init.memory ? { "x-agent-memory-channel": this.#memoryChannel } : {}),
           ...(init.grants ? { "x-agent-grants": [...this.grants.values()].reverse().join(",") } : {}),
         },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
@@ -155,10 +160,13 @@ export class RelayClient {
    * all (after an engine restart many sessions rebind at once); anything else is reported. A 503 (a check that
    * couldn't be made now) is reported at once.
    */
-  private async bind(meta: Record<string, unknown> | undefined): Promise<string | null> {
+  private async bind(meta: Record<string, unknown> | undefined, memory: boolean): Promise<string | null> {
     const deadline = Date.now() + (this.options.bindWaitMs ?? BIND_WAIT_MS);
     for (;;) {
-      const r = await this.request("/api/v1/agent/bind", { method: "POST", body: this.context(meta) });
+      const r = await this.request("/api/v1/agent/bind", {
+        method: "POST",
+        body: { ...this.context(meta), ...(memory && { freshPlacement: true }) },
+      });
       if (r.status === 200 && typeof r.body?.grant === "string") {
         const key = typeof r.body.contextKey === "string" ? r.body.contextKey : r.body.grant;
         this.grants.delete(key); // re-inserted last: the newest
@@ -183,11 +191,17 @@ export class RelayClient {
   async call(name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined): Promise<{ ok: boolean; result: unknown }> {
     const idempotencyKey = randomUUID();
     const body = { ...this.context(meta), arguments: args, idempotencyKey };
+    const memory = PROJECT_MEMORY_TOOLS.some((tool) => tool === name);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await this.request(`/api/v1/agent/tools/${encodeURIComponent(name)}`, { method: "POST", body, grants: true });
+      const r = await this.request(`/api/v1/agent/tools/${encodeURIComponent(name)}`, {
+        method: "POST",
+        body,
+        grants: true,
+        memory,
+      });
       if (r.status === 200) return { ok: true, result: r.body?.result };
       if (r.status === 401 && r.body?.error === "bind" && attempt === 0) {
-        const refused = await this.bind(meta);
+        const refused = await this.bind(meta, memory);
         if (refused) return { ok: false, result: refused };
         continue;
       }

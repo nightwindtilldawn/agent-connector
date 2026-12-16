@@ -1,5 +1,7 @@
 # ADR 0004 · One project grant for the lifetime of a task session
 
+> **16 December 2026.** [ADR 0005](0005-ordinary-mcp-memory.md) supersedes the owner-only gate and the launcher, identity, audience and contribution rules below for ordinary trusted-local MCP sessions. Each session needs a separate explicit owner decision. Existing private records stay private unless individually published. The task pilot and formal experiments keep their own rules.
+
 **Approved for synthetic implementation.** On 5 December 2026 the owner approved the [reviewed decision at `fc63253`](https://github.com/nightwindtilldawn/agent-connector/blob/fc63253/docs/adr/0004-task-scoped-project-knowledge.md) and explicitly accepted continued use of A-scoped knowledge while working in B. Project knowledge remains owner-only pending qualification and separate approval for real-data access.
 
 ## Decision

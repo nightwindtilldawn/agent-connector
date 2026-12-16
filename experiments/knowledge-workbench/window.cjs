@@ -1,4 +1,6 @@
 const { app, BrowserWindow } = require("electron");
+const { existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
 
 app.setPath("userData", process.env.KNOWLEDGE_PREVIEW_PROFILE);
 app
@@ -33,6 +35,47 @@ app
     );
     await click(button("Enroll project"));
     await wait("!!document.querySelector('.owner-records textarea')");
+    const memory = process.env.KNOWLEDGE_SESSION_PREVIEW;
+    if (memory) {
+      const waitFile = async name => {
+        for (let i = 0; i < 60; i++) {
+          if (existsSync(join(memory,name))) return;
+          await new Promise(r => setTimeout(r,80));
+        }
+        throw Error("No session fixture signal for "+name);
+      };
+      await waitFile("display-code");
+      const code = readFileSync(join(memory,"display-code"),"utf8").replaceAll("-","").toUpperCase();
+      const field = ".session-memory input[type=text]";
+      await wait("document.querySelector('.session-memory input[type=text]')?.disabled===false");
+      await input(field, "ab", "HTMLInputElement");
+      await wait(button("Check session") + ".disabled");
+      await input(field, code.slice(0,4)+"-"+code.slice(4,8)+" "+code.slice(8), "HTMLInputElement");
+      await click(button("Check session"));
+      await wait("document.querySelector('.session-memory fieldset')?.textContent.includes('synthetic-project')");
+      await wait("document.querySelector('.session-memory fieldset')?.textContent.includes('client routing')");
+      await wait("document.querySelector('.session-memory').scrollWidth<=document.querySelector('.session-memory').clientWidth+1");
+      const options = "document.querySelectorAll('.session-memory input[type=checkbox]')";
+      await wait(options+".length===3 && !Array.from("+options+").some(e=>e.checked)");
+      const allow = button("Allow selected access");
+      await wait(allow+".disabled");
+      await click(options+"[1]");
+      await wait(allow+".disabled");
+      await click(options+"[2]");
+      await click(allow);
+      await wait("document.querySelector('.session-memory')?.textContent.includes('Contribute only')");
+      writeFileSync(join(memory,"approved"),"",{flag:"wx"});
+      await wait("document.querySelector('.session-memory summary')?.textContent.includes('Unverified')");
+      await click("document.querySelector('.session-memory summary')");
+      await wait("document.querySelector('.session-memory details')?.textContent.includes('Synthetic test evidence')");
+      await click(button("Revoke access"));
+      await wait("document.querySelector('.session-memory')?.textContent.includes('No sessions have access')");
+      writeFileSync(join(memory,"revoked"),"",{flag:"wx"});
+      await waitFile("checked");
+      await click(button("Remove contribution"));
+      await click(button("Delete contribution"));
+      await wait("!document.querySelector('.session-memory details')");
+    }
     // Inspect the new control in each theme using the product's actual CSS and native color resolution.
     const themed = await run(`(() => {
       const root = document.documentElement, original = root.getAttribute('data-theme');
@@ -84,6 +127,15 @@ app
     await run(
       "const records=document.querySelector('.owner-records select');records.value=records.options[1].value;records.dispatchEvent(new Event('change',{bubbles:true}));",
     );
+    if (memory) {
+      await wait("!document.querySelector('.session-memory details')");
+      await click(button("Share with sessions"));
+      await click(button("Cancel"));
+      await click(button("Share with sessions"));
+      await click(button("Share this revision"));
+      await wait("document.querySelector('.session-memory .evidence-quote')?.textContent==="+JSON.stringify(note));
+      await wait("document.querySelector('.owner-records')?.textContent.includes('Authorized sessions can read this saved revision')");
+    }
     await input(".owner-records textarea", "Revised synthetic observation");
     await input(".owner-records input", "Synthetic criterion changed", "HTMLInputElement");
     await run(`const realFetch = window.fetch.bind(window);
@@ -109,6 +161,18 @@ app
     await wait("document.querySelector('.owner-records select')?.options[1]?.text==='Revised synthetic observation'");
     await run("const refreshedRecords=document.querySelector('.owner-records select');refreshedRecords.value=refreshedRecords.options[1].value;refreshedRecords.dispatchEvent(new Event('change',{bubbles:true}));");
     await wait("document.querySelector('.owner-records summary')?.textContent.includes('2 shown')");
+    if (memory) {
+      await wait("document.querySelector('.session-memory .evidence-quote')?.textContent==="+JSON.stringify(note));
+      await click("document.querySelector('.session-memory summary')");
+      await click(button("Stop sharing"));
+      await click(button("Remove from Shared Memory"));
+      await wait("!document.querySelector('.session-memory details')");
+      await click(button("Share with sessions"));
+      await click(button("Share this revision"));
+      await wait("document.querySelector('.session-memory .evidence-quote')?.textContent==='Revised synthetic observation'");
+      if (await run("document.querySelector('.session-memory').textContent.includes('Synthetic criterion changed')")) throw Error("Private correction reason appeared in shared records.");
+      console.log("Paired Workbench passed session code, consent, contribute-only access, revocation, contribution deletion, exact share and private correction checks.");
+    }
     if (process.env.KNOWLEDGE_BILLING_BLOCKED === "true") {
       await wait("document.querySelector('.claude-task')?.textContent.includes('cannot verify billing')");
       await click(button("Trust this Claude configuration"));
@@ -166,6 +230,7 @@ app
     await click(button("Withdraw enrollment"));
     await click(button("Withdraw access"));
     await wait("!document.querySelector('.owner-records')");
+    await wait("!document.querySelector('.session-memory')");
     await wait("!document.querySelector('.evidence-search')");
     await wait("!document.querySelector('.agent-observations')");
     await click(button("Delete retained revisions"));

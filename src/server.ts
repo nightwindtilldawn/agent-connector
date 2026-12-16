@@ -45,6 +45,7 @@ import { audienceOf, ensureWorkbenchKey, WorkbenchAuth } from "./workbench-auth.
 import { keyMatches } from "./secret-file.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts";
 import { OwnerCuration } from "./knowledge/curation.ts";
+import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
@@ -152,6 +153,7 @@ export interface ServerOptions {
   externalShutdown?: boolean;
   /** A prebuilt controller for isolated hosts with their own ledger. */
   claudeReadPilot?: ClaudeReadPilot;
+  sessionMemory?: SessionMemory;
   /** The sessions the owner can open from Settings, by integration (src/session-launcher.ts). */
   launchers?: SessionLauncher[];
   /** The persistent read store takes ownership of its grants only after this engine binds its port. */
@@ -193,6 +195,7 @@ export function startServer({
   boundServer,
   externalShutdown = false,
   claudeReadPilot,
+  sessionMemory,
   startClaudeReads,
   launchers = [],
   db,
@@ -469,6 +472,17 @@ export function startServer({
             }
           }
           // Agent access, projects, directions and pairs: the workbench's only (milestone 2).
+          if (path === "/api/v1/knowledge/session-memory" && method === "POST" && sessionMemory) {
+            try {
+              const body = await readBody(req);
+              const view = sessionMemory.owner(body);
+              if (body.action !== "list" && body.action !== "inspect") notify();
+              return json(res, 200, view);
+            } catch (error) {
+              if (error instanceof EnrollmentError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
           if (path === "/api/v1/knowledge/enrollment") {
             if (method === "GET") return json(res, 200, knowledge.view());
             if (method === "POST") {

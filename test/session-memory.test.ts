@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { openDb } from "../src/db.ts";
+import { EnrollmentError, KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
+import { SessionMemory } from "../src/knowledge/session-memory.ts";
+import type { ToolCall } from "../src/messaging/agent-tools.ts";
+import { AuditLog } from "../src/messaging/audit.ts";
+import { Projects } from "../src/messaging/projects.ts";
+
+const windows = { skip: process.platform !== "win32" };
+function setup(t: TestContext) {
+  const folder = mkdtempSync(join(tmpdir(), "ac-ordinary-"));
+  const nested = mkdtempSync(join(folder, "nested-"));
+  const db = openDb(":memory:");
+  t.after(() => {
+    db.close();
+    rmdirSync(nested);
+    rmdirSync(folder);
+  });
+  const projects = new Projects(db);
+  const reg = projects.register(folder);
+  assert.ok(reg.ok);
+  const enrollment = new KnowledgeEnrollment(db);
+  const id = randomUUID();
+  const root = reg.root;
+  enrollment.change({ action: "enroll", id, root });
+  const memory = new SessionMemory(db);
+  const owner = (action: string, fields = {}) => memory.owner({ enrollment: id, action, ...fields });
+  const expires = Date.now() + 600_000;
+  function session(workspace = root): ToolCall {
+    return {
+      principal: {
+        kind: "agent-session",
+        agent: "synthetic",
+        sessionId: randomUUID(),
+        trust: "routing",
+        evidence: [],
+        workspace,
+        project: { kind: "folder", id: root },
+      },
+      sessionWorkspace: workspace,
+      integration: "synthetic",
+      sessionBinding: {},
+      sessionChannel: "d".repeat(64),
+      transportCurrent: () => true,
+      sessionExpiresAt: () => expires,
+      grantExpiresAt: expires,
+      meta: undefined,
+      args: {},
+      idempotencyKey: randomUUID(),
+    };
+  }
+  const run = async (call: ToolCall, op: string, args: Record<string, unknown> = {}, host = memory) => {
+    const tool = host.tools().find((t) => t.name === "project_memory_" + op)!;
+    return (await tool.run({ ...call, args })) as Record<string, unknown>;
+  };
+  async function pending(call: ToolCall) {
+    const { code } = await run(call, "request");
+    assert.equal(typeof code, "string");
+    const inspect = owner("inspect", { code });
+    assert.ok(inspect.pending);
+    return { code, id: inspect.pending.id };
+  }
+  async function approve(call: ToolCall, read = true, contribute = true) {
+    const { id } = await pending(call);
+    owner("allow", { id, read, contribute, trustedSession: true });
+    return id;
+  }
+  return { db, memory, owner, run, session, approve, pending, enrollment, projects, root, nested, id };
+}
+const finding = { body: "Synthetic bluebird fact", grounds: "observed in an isolated test" };
+test("the owner inspects one live request and explicitly trusts a scoped audience, never a session label", windows, async (t) => {
+  const { db, session, owner, pending, run } = setup(t);
+  const a = session();
+  const { code, id } = await pending(a);
+  const rights = { id, read: true, contribute: false };
+  assert.throws(() => owner("allow", rights), EnrollmentError);
+  assert.throws(() => owner("allow", { ...rights, read: false, trustedSession: true }), EnrollmentError);
+  assert.throws(() => owner("allow", { ...rights, trustedSession: true, project: "another" }), EnrollmentError);
+  assert.deepEqual(owner("list").grants, []);
+  const view = owner("allow", { ...rights, trustedSession: true });
+  assert.equal(view.grants[0].contribute, false);
+  assert.equal(view.grants[0].sessionId, a.principal.sessionId);
+  assert.ok(!JSON.stringify(view).includes(String(code)));
+  assert.throws(() => owner("inspect", { code }), EnrollmentError);
+  assert.throws(() => owner("allow", { ...rights, trustedSession: true }), EnrollmentError);
+  assert.ok((await run(a, "contribute", finding)).error);
+  assert.equal((await run(a, "status")).read, true);
+  for (const other of [
+    { ...a, sessionBinding: {} },
+    { ...a, sessionBinding: undefined },
+    { ...a, sessionChannel: undefined },
+    { ...a, integration: "other" },
+  ]) {
+    assert.ok((await run(other, "search", { query: "bluebird" })).error);
+  }
+  assert.equal((await run(a, "status")).read, false);
+  const audit = JSON.stringify(new AuditLog(db).recent());
+  for (const privateField of [String(code), a.sessionChannel!, finding.body, "bluebird", a.principal.workspace!.split("\\").at(-1)!])
+    assert.ok(!audit.includes(privateField));
+});
+
+test("inactive transport, expired challenges, and a second grant never gain standing from the first", windows, async (t) => {
+  const { session, run, pending, owner, approve } = setup(t);
+  const a = session();
+  let active = true;
+  a.transportCurrent = () => active;
+  const { id } = await pending(a);
+  active = false;
+  assert.throws(() => owner("allow", { id, read: true, contribute: false, trustedSession: true }), EnrollmentError);
+  active = true;
+  assert.equal((await run(a, "status")).read, false);
+  const first = await approve(a);
+  const b = { ...a, sessionBinding: {} };
+  assert.equal((await run(b, "status")).read, false);
+  const proposal = await pending(b);
+  assert.throws(() => owner("allow", { id: proposal.id, read: true, contribute: true, trustedSession: true }), EnrollmentError);
+  owner("revoke", { id: first });
+  assert.equal((await run(a, "status")).read, false);
+  assert.ok((await run(a, "get", { revision: randomUUID(), digest: "0".repeat(64) })).error);
+  const old = Date.now();
+  t.mock.method(Date, "now", () => old + 300_001);
+  assert.throws(() => owner("inspect", { code: proposal.code }), EnrollmentError);
+  assert.throws(() => owner("allow", { id: proposal.id, read: true, contribute: true, trustedSession: true }), EnrollmentError);
+});
+
+test("the same conversation cannot retarget to a fresh enrollment even after withdrawal, erasure and engine restart", windows, async (t) => {
+  const { db, session, approve, enrollment, id, root, run } = setup(t);
+  const a = session();
+  await approve(a);
+  assert.ok((await run(a, "contribute", finding)).revision);
+  enrollment.change({ action: "withdraw", id });
+  assert.ok((await run(a, "contribute", finding)).error);
+  enrollment.change({ action: "erase", id });
+  const next = randomUUID();
+  enrollment.change({ action: "enroll", id: next, root });
+  const restarted = new SessionMemory(db);
+  assert.ok((await run({ ...a, sessionBinding: {} }, "request", {}, restarted)).error);
+  assert.ok((await run(session(), "request", {}, restarted)).code);
+});
+
+test("a newly nested project blocks a previously paired subfolder, even with cached placement", windows, async (t) => {
+  const { session, approve, run, projects, nested } = setup(t);
+  const workspace = projects.place(nested)!.workspace;
+  const a = session(workspace);
+  await approve(a);
+  assert.equal((await run(a, "status")).read, true);
+  assert.ok(projects.register(nested).ok);
+  assert.ok((await run(a, "search", { query: "bluebird" })).error);
+  assert.ok((await run(a, "contribute", finding)).error);
+});
+test("a late loss of transport rolls back the contribution and its acknowledgement", windows, async (t) => {
+  const { session, approve, run, owner } = setup(t);
+  const a = session();
+  await approve(a);
+  let checks = 0;
+  const result = await run({ ...a, transportCurrent: () => ++checks < 3 }, "contribute", finding);
+  assert.ok(result.error);
+  assert.ok(checks >= 3);
+  assert.deepEqual(owner("list").rows, []);
+});
+test("writes are bounded and a caller cannot supply its own source, trust label or destination", windows, async (t) => {
+  const { session, approve, run, owner } = setup(t);
+  const a = session();
+  await approve(a, false, true);
+  for (const field of ["author", "verified", "enrollment"]) assert.ok((await run(a, "contribute", { ...finding, [field]: "x" })).error);
+  for (let i = 0; i < 7; i++) assert.ok((await run({ ...a, idempotencyKey: randomUUID() }, "contribute", finding)).revision);
+  assert.ok((await run({ ...a, idempotencyKey: randomUUID() }, "contribute", finding)).error);
+  assert.equal(owner("list").rows.length, 7);
+});

@@ -1,5 +1,7 @@
 # ADR 0003 · Trusted Local Agent deployment profile
 
+> **16 December 2026.** [ADR 0005](0005-ordinary-mcp-memory.md) supersedes the owner-only gate and the launcher, identity, audience and contribution rules below for ordinary trusted-local MCP sessions. Each session needs a separate explicit owner decision. Existing private records stay private unless individually published. The task pilot and formal experiments keep their own rules.
+
 **Accepted by the owner.** On 4 December 2026 in the Agent Connector project chat, the owner approved the [exact proposal at `b600710`](https://github.com/nightwindtilldawn/agent-connector/blob/b600710/docs/adr/0003-trusted-local-agent-profile.md) for personal local development through Stages 8 and 9 and accepted the documented same-account risks. This revises D1. Project knowledge stays owner-only until the applicable gates pass and the owner separately approves enabling access.
 
 ## Decision

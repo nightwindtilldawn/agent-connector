@@ -10,9 +10,11 @@ const uuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}
 const unavailable = () => new EnrollmentError("This project or revision is unavailable. Refresh the view.");
 const sharedCollection = `SELECT c.id FROM knowledge_read_items i JOIN knowledge_read_collections c ON c.enrollment=i.enrollment`;
 const columns = `r.id, r.item, predecessor, digest, body, grounds, observed_at AS observedAt,
+  EXISTS(SELECT 1 FROM knowledge_session_records s WHERE s.enrollment=r.enrollment AND s.revision=r.id
+    AND s.owner_action IS NOT NULL AND s.digest=r.digest AND s.hidden=0) AS sharedWithSessions,
   (${sharedCollection} WHERE i.enrollment=r.enrollment AND i.item=r.item) AS sharedCollection`;
 
-function approvedText(value: unknown, max: number): string {
+export function approvedText(value: unknown, max: number): string {
   if (typeof value !== "string" || !value.trim() || value.length > max || /\p{Cc}/u.test(value.replace(/[\r\n\t]/g, "")))
     throw new EnrollmentError("Enter a nonempty excerpt within the displayed length limit.");
   // A best-effort warning for owner-selected text. Source selection and authorization enforce the boundary.
@@ -26,7 +28,7 @@ function approvedText(value: unknown, max: number): string {
   return value.trim();
 }
 
-/** All entry points are under authenticated workbench routes. No integration registers knowledge tools. */
+/** Owner-only curation. Ordinary session tools use the separate, explicitly shared projection. */
 export class OwnerCuration {
   private readonly db: Db;
   private readonly enrollment: KnowledgeEnrollment;
@@ -78,7 +80,8 @@ export class OwnerCuration {
       }
       const rows = this.db
         .prepare(`SELECT ${columns} ${visible} AND (? IS NULL OR r.rowid < ?) ORDER BY r.rowid DESC LIMIT 51`)
-        .all(...args, position, position) as unknown as KnowledgeRevision[];
+        .all(...args, position, position)
+        .map((row) => ({ ...row, sharedWithSessions: !!row.sharedWithSessions })) as unknown as KnowledgeRevision[];
       const more = rows.length > 50;
       if (more) rows.pop();
       this.db.exec("COMMIT");

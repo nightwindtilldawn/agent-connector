@@ -3,7 +3,22 @@
 // later stages add tools (Stage 8's memory_*) without changing the relay.
 import type { AgentSessionPrincipal, TrustLevel } from "./principal.ts";
 
+/** Catalog opt-in only. Every operation still needs the live session's binding. */
+export const PROJECT_MEMORY_TOOLS = [
+  "project_memory_status",
+  "project_memory_request",
+  "project_memory_search",
+  "project_memory_get",
+  "project_memory_contribute",
+] as const;
+
 export interface ToolCall {
+  /** Opaque identity of this live grant, held inside the engine. Never a relay token or a caller argument. */
+  sessionBinding?: object;
+  /** Digest of the current relay process's private memory channel, never its raw value. */
+  sessionChannel?: string;
+  /** Current idle/absolute expiry of the paired grant, without renewing it. */
+  sessionExpiresAt?: () => number;
   /** Engine-observed HTTP peer. The socket stays private; a closed connection cannot establish continuity. */
   peer?: { readonly localPort: number; readonly remotePort: number; readonly destroyed: boolean };
   /** For operations that re-check transport revocation and expiry immediately before their effect. */

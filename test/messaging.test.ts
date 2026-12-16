@@ -1073,8 +1073,9 @@ test("shipped declarations keep tool permissions independent of reply channels",
     // publish_plan (src/plan-reports.ts), the task tools (src/working-claims-tools.ts) and get_guidelines
     // (src/working-guidelines-tools.ts) need an identity, as messaging does; none is a reply channel.
     const work = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "get_guidelines"];
-    assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...work]);
-    assert.deepEqual(codexIntegration(db).tools, [...messaging, "publish_plan", ...work]);
+    const memory = ["project_memory_status", "project_memory_request", "project_memory_search", "project_memory_get", "project_memory_contribute"];
+    assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...work, ...memory]);
+    assert.deepEqual(codexIntegration(db).tools, [...messaging, "publish_plan", ...work, ...memory]);
     assert.deepEqual(grokIntegration(() => undefined).tools, ["whoami", "list_sessions", "send_message", "publish_plan", ...work]);
     const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
     const { toolAllowed } = await import("../src/messaging/integration.ts");
@@ -1085,7 +1086,7 @@ test("shipped declarations keep tool permissions independent of reply channels",
       assert.ok(integration.delivery && integration.replies);
       assert.equal(integration.identity, undefined);
       assert.equal(integration.sessions, undefined);
-      for (const tool of [...messaging, "publish_plan", ...work]) assert.equal(toolAllowed(integration, tool), false);
+      for (const tool of [...messaging, "publish_plan", ...work, ...memory]) assert.equal(toolAllowed(integration, tool), false);
     }
   } finally {
     db.close();
