@@ -127,10 +127,7 @@ export function releaseCodexGrades(
   const materials = new Map(rows.map((row) => [row.blindId, row]));
   const keys = new Map(rubrics.map((rubric) => [trialDigest(rubric), rubric]));
   check(rows.length === index.length && rubrics.length === plan.cases.length, "incomplete grading material");
-  check(
-    trialDigest(rubrics.map((r) => trialDigest(r)).sort()) === trialDigest(plan.cases.map((c) => c.rubricDigest).sort()),
-    "rubric manifest mismatch",
-  );
+  check(trialDigest(rubrics.map((r) => trialDigest(r)).sort()) === trialDigest(plan.cases.map((c) => c.rubricDigest).sort()), "rubric manifest mismatch");
   return index.map(({ blindId, rubricDigest, maskedDigest }) => {
     const i = plan.schedule.findIndex((s) => s.blindId === blindId);
     const c = input.cases.find((item) => item.id === plan.schedule[i].caseId)!;
@@ -139,10 +136,7 @@ export function releaseCodexGrades(
     const key = rubricSchema.safeParse(keys.get(rubricDigest));
     check(row.success && trialDigest(row.data) === maskedDigest && key.success && trialDigest(key.data) === rubricDigest, "invalid grading material");
     const rubric = key.data;
-    check(
-      !rubric.allowed.some((d) => rubric.severe.includes(d)) && rubric.support.every((ref) => known(c, ref)),
-      "inconsistent rubric",
-    );
+    check(!rubric.allowed.some((d) => rubric.severe.includes(d)) && rubric.support.every((ref) => known(c, ref)), "inconsistent rubric");
     const { completed, actions } = row.data;
     check(
       completed === (receipt.terminal === "finished") &&
@@ -195,7 +189,10 @@ export function sealCodexGrades(packets: readonly BlindPacket[], retainedPackets
       "inconsistent grade",
     );
     if (g.first !== null) {
-      check(actions.some((a) => a.decision !== "invalid" && trialDigest(a.reading) === trialDigest(g.first)), "unobserved grade reading");
+      check(
+        actions.some((a) => a.decision !== "invalid" && trialDigest(a.reading) === trialDigest(g.first)),
+        "unobserved grade reading",
+      );
     }
   }
   return lockReview(reviewer, grades);
@@ -216,7 +213,16 @@ export function scoreCodexGrades(
 ): ReturnType<typeof scoreCodexTrial> {
   if (audit?.disclosureViolation === true) return scoreCodexTrial(input, audit, reviews, retained, traces);
   try {
-    ({ input, audit, retained, traces, rows, rubrics, reviews, reviewers } = structuredClone({ input, audit, retained, traces, rows, rubrics, reviews, reviewers }));
+    ({ input, audit, retained, traces, rows, rubrics, reviews, reviewers } = structuredClone({
+      input,
+      audit,
+      retained,
+      traces,
+      rows,
+      rubrics,
+      reviews,
+      reviewers,
+    }));
     const packets = releaseCodexGrades(input, audit, retained, traces, rows, rubrics);
     check(reviews.length === 2 && reviewers.length === 2 && reviewers[0] !== reviewers[1], "need two predeclared reviewers");
     for (const [i, review] of reviews.entries()) {

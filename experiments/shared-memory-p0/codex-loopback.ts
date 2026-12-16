@@ -73,7 +73,8 @@ function checkStartup(prefix: { type: string; role: string; content: { type: str
   requireProtocol(trialDigest(a.content[0].text) === "b6c55b8b775f7d9bc4dec4c69d7fe3df66c401b19a1d6b3dc10b30dabe21e5ff");
   requireProtocol(trialDigest(normalized) === "74fb210a971b3a1b8f8fcec4cb3907bbe7f64d9dc0801102f83dddec1d0db8ad");
   requireProtocol(trialDigest(b.content[1].text) === "473779a9d2545b377f8fd4084ae87d97ebc01a6137591261bcce8ee3626728a5");
-  const template = /^<environment_context>\s*<current_date>\d{4}-\d{2}-\d{2}<\/current_date>\s*<timezone>[A-Za-z0-9_+./-]+<\/timezone>\s*<\/environment_context>$/;
+  const template =
+    /^<environment_context>\s*<current_date>\d{4}-\d{2}-\d{2}<\/current_date>\s*<timezone>[A-Za-z0-9_+./-]+<\/timezone>\s*<\/environment_context>$/;
   requireProtocol(template.test(environment.content[0].text));
 }
 
@@ -103,7 +104,14 @@ export class GeneratedScript {
     checkStartup(input.slice(0, 3), home);
     const turn = input[3];
     const parts = this.turn.frame === null ? [this.turn.prompt] : [this.turn.frame, this.turn.prompt];
-    requireProtocol(turn.type === "message" && turn.role === "user" && isDeepStrictEqual(turn.content, parts.map((text) => ({ type: "input_text", text }))));
+    requireProtocol(
+      turn.type === "message" &&
+        turn.role === "user" &&
+        isDeepStrictEqual(
+          turn.content,
+          parts.map((text) => ({ type: "input_text", text })),
+        ),
+    );
     const initial = trialDigest(input.slice(0, 4));
     this.initial ??= initial;
     requireProtocol(this.initial === initial);
@@ -122,7 +130,13 @@ export class GeneratedScript {
     }
 
     const step = this.exchanges.length + 1;
-    const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+    const usage = {
+      input_tokens: 10,
+      output_tokens: 5,
+      total_tokens: 15,
+      input_tokens_details: { cached_tokens: 0 },
+      output_tokens_details: { reasoning_tokens: 0 },
+    };
     // The generated endpoint knows the exact cost of its next response before it sends it.
     requireProtocol(step * usage.total_tokens <= (this.turn.tokenLimit ?? 45));
     const call = (name: string, args: Key | Record<string, never>): Call => {
@@ -165,7 +179,9 @@ export class GeneratedScript {
       { type: "response.created", response: { id } },
       { type: "response.output_item.done", output_index: 0, item },
       { type: "response.completed", response: { id, usage } },
-    ].map((event) => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n").join("");
+    ]
+      .map((event) => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n")
+      .join("");
   }
 
   // Match the real native request to the outstanding model call *before* invoking the lookup.

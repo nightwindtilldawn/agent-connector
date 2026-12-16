@@ -79,7 +79,12 @@ type Session = {
 async function nativeTurn(child: ChildProcessByStdio<Writable, Readable, null>, session: Session) {
   const { input, home, workspace, failure, events, check, partial } = session;
   const thread = new CodexTaskThread({
-    home, workspace, provider: "probe", version: receiverRuntime.version, model: receiverRuntime.model, tools: dynamicTools.map((t) => t.name),
+    home,
+    workspace,
+    provider: "probe",
+    version: receiverRuntime.version,
+    model: receiverRuntime.model,
+    tools: dynamicTools.map((t) => t.name),
   });
   const lookup = lookupDispatcher(input);
   const pending = new Map<number, (result: unknown) => void>();
@@ -138,15 +143,27 @@ async function nativeTurn(child: ChildProcessByStdio<Writable, Readable, null>, 
       failure.fail();
     }
   });
-  await request("initialize", { clientInfo: { name: "agent-connector-p0", version: "0.0.1" }, capabilities: { experimentalApi: true } }, (r) => thread.initialized(r));
+  await request("initialize", { clientInfo: { name: "agent-connector-p0", version: "0.0.1" }, capabilities: { experimentalApi: true } }, (r) =>
+    thread.initialized(r),
+  );
   write({ method: "initialized" });
-  const threadId = await request("thread/start", {
-    cwd: workspace, ephemeral: true, sandbox: "read-only", approvalPolicy: "never", environments: [], model: receiverRuntime.model, dynamicTools,
-  }, (r) => {
-    const id = thread.threadStarted(r);
-    requireProtocol((r as { reasoningEffort: unknown }).reasoningEffort === receiverRuntime.reasoning);
-    return id;
-  });
+  const threadId = await request(
+    "thread/start",
+    {
+      cwd: workspace,
+      ephemeral: true,
+      sandbox: "read-only",
+      approvalPolicy: "never",
+      environments: [],
+      model: receiverRuntime.model,
+      dynamicTools,
+    },
+    (r) => {
+      const id = thread.threadStarted(r);
+      requireProtocol((r as { reasoningEffort: unknown }).reasoningEffort === receiverRuntime.reasoning);
+      return id;
+    },
+  );
   const snapshot = await readdir(workspace);
   requireProtocol(!snapshot.length);
   const workspaceSnapshotDigest = trialDigest(snapshot);
@@ -241,19 +258,32 @@ export async function runCodexReceiver(submitted: CodexReceiverInput): Promise<C
       const address = server.address();
       requireProtocol(address && typeof address === "object" && address.address === "127.0.0.1");
       const config = [
-        'model_provider="probe"', 'model_providers.probe.name="probe"',
+        'model_provider="probe"',
+        'model_providers.probe.name="probe"',
         'model_providers.probe.base_url="http://127.0.0.1:' + address.port + '/v1"',
-        'model_providers.probe.wire_api="responses"', 'model_providers.probe.env_key="PROBE_KEY"',
-        'model="' + receiverRuntime.model + '"', 'model_reasoning_effort="' + receiverRuntime.reasoning + '"',
+        'model_providers.probe.wire_api="responses"',
+        'model_providers.probe.env_key="PROBE_KEY"',
+        'model="' + receiverRuntime.model + '"',
+        'model_reasoning_effort="' + receiverRuntime.reasoning + '"',
         ...CODEX_DISABLED_BUILTINS,
       ];
       const system = process.env.SystemRoot ?? "C:\\Windows";
       check();
       const child = spawn(exe, ["app-server", ...config.flatMap((c) => ["-c", c])], {
-        cwd: workspace, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+        cwd: workspace,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "ignore"],
         env: {
-          SystemRoot: system, PATH: join(system, "System32"), CODEX_HOME: home, USERPROFILE: dir, HOME: dir, PROBE_KEY: key,
-          LOCALAPPDATA: join(dir, "local"), APPDATA: join(dir, "roaming"), TEMP: join(dir, "temp"), TMP: join(dir, "temp"),
+          SystemRoot: system,
+          PATH: join(system, "System32"),
+          CODEX_HOME: home,
+          USERPROFILE: dir,
+          HOME: dir,
+          PROBE_KEY: key,
+          LOCALAPPDATA: join(dir, "local"),
+          APPDATA: join(dir, "roaming"),
+          TEMP: join(dir, "temp"),
+          TMP: join(dir, "temp"),
         },
       });
       launched = true;
@@ -298,7 +328,7 @@ export async function runCodexReceiver(submitted: CodexReceiverInput): Promise<C
       check();
       requireProtocol(!busy);
       if (partial.terminalAtMs !== undefined && launched && phase === "protocol") {
-        requireProtocol(await registered() === exe);
+        requireProtocol((await registered()) === exe);
         check();
       }
     }
