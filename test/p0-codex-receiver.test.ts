@@ -136,6 +136,32 @@ test("prelaunch checks reject overrides, invalid frames, invalid budgets and can
 
 // Explicit local generated qualification only. CI and ordinary unit tests never start a client.
 if (process.env.AC_P0_GENERATED_RECEIVER === "1") {
+  test("every continuation preserves earlier result IDs, including the final native request", async (t) => {
+    const respond = GeneratedScript.prototype.respond;
+    let changeAt = 5;
+    let changed = 0;
+    t.mock.method(GeneratedScript.prototype, "respond", function (this: GeneratedScript, body: string, atMs: number, home: string) {
+      const request = JSON.parse(body);
+      if (request.input.length === 10) {
+        const previous = request.input[changeAt];
+        assert.equal(previous.type, "function_call_output");
+        previous.id += "_changed";
+        changed++;
+        body = JSON.stringify(request);
+      }
+      return respond.call(this, body, atMs, home);
+    });
+    for (changeAt of [5, 7]) {
+      const { input } = fixture();
+      await assert.rejects(runCodexReceiver({ ...input, script: "multiple" }), (error) => {
+        assert.ok(error instanceof CodexReceiverFailure && error.phase === "protocol");
+        assert.equal(error.partial.usage?.length, 3);
+        return true;
+      });
+    }
+    assert.equal(changed, 2);
+  });
+
   test("native generated receiver binds isolated baseline, empty pushes, denials, multiple reads, early answer and abort", async () => {
     const sessions = new Set(),
       workspaces = new Set();

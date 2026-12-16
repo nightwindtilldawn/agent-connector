@@ -147,6 +147,9 @@ function collectEvents(c: CodexCapture, record: CodexCollection, events: Event[]
     }
     check(outputs <= usage.length, "output without response");
   }
+  // Usage establishes consumption, never closure. Leave incomplete raw observations
+  // in the interruption journal and do not issue a scorable trace for an open call.
+  check(!pending, "unclosed tool call");
   check(input || (c.frame === null && !completed), "unconfirmed delivery");
   check(completed === (record.terminal === "finished"), "terminal mismatch");
   check(observed === usage.length && (outputs === observed || (!completed && outputs + 1 === observed)), "incomplete metering");

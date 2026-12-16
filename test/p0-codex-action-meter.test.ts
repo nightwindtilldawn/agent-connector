@@ -177,6 +177,25 @@ test("preserve dispatch, misses, unknown fees and all actions measured before in
   assert.equal(replay().receipt.observation.packet, "not-requested");
 });
 
+test("all interruptions require closure even when every call has a matching cumulative usage reading", () => {
+  for (const terminal of ["deadline", "transport", "cancelled", "refusal"] as const) {
+    for (const operation of ["catalogue", "read", "denied"] as const) {
+      const { record, receiver, events, replay, collect } = fixture("A", [operation]);
+      events.pop();
+      record.terminal = terminal;
+      if (terminal === "deadline") record.terminalAtMs = receiver.terminalAtMs = record.dispatchAtMs + plan.capMs;
+      const closed = replay().receipt;
+      assert.equal(closed.terminal, terminal);
+      assert.equal(closed.observation.tools, 1);
+      assert.equal(closed.observation.tokens, 10);
+      events.splice(2, 1); // Leave the request and the usage snapshot, remove only the closure.
+      const original = structuredClone(record);
+      assert.throws(collect, /unclosed tool call/);
+      assert.deepEqual(record, original);
+    }
+  }
+});
+
 test("reject foreign effects, missing or reordered measurements, unmatched tool replies and drift in bindings or budget", () => {
   const corruptions: ((input: ReturnType<typeof fixture>) => void)[] = [
     ({ events }) => {

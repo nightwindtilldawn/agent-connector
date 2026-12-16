@@ -70,7 +70,7 @@ export type GeneratedTurn = Pick<CodexReceiverInput, "prompt" | "frame" | "scrip
 export class GeneratedScript {
   private readonly exchanges: Exchange[] = [];
   private readonly turn: GeneratedTurn;
-  private initial?: string;
+  private previousInput: unknown[] = [];
   observed?: { frame: string | null; prompt: string; toolsDigest: string; requestAtMs: number };
   readonly usage: { total_tokens: number }[] = [];
   private answer?: string;
@@ -89,6 +89,9 @@ export class GeneratedScript {
     const toolsDigest = trialDigest(tools);
     requireProtocol(model === receiverRuntime.model && reasoning?.effort === receiverRuntime.reasoning && toolsDigest === receiverRuntime.toolsDigest);
     requireProtocol(!this.answer && Array.isArray(input) && input.length === 4 + 2 * this.exchanges.length);
+    // The client assigns each result ID when it first appears. All later requests
+    // must repeat every previous message, call and result with its original ID.
+    requireProtocol(isDeepStrictEqual(input.slice(0, this.previousInput.length), this.previousInput));
     const ids = input.map((i: { id?: unknown }) => i.id);
     requireProtocol(ids.every((id: unknown) => typeof id === "string" && id.trim()) && new Set(ids).size === ids.length);
     checkStartup(input.slice(0, 3), home);
@@ -102,9 +105,6 @@ export class GeneratedScript {
           parts.map((text) => ({ type: "input_text", text })),
         ),
     );
-    const initial = trialDigest(input.slice(0, 4));
-    this.initial ??= initial;
-    requireProtocol(this.initial === initial);
     this.observed ??= {
       frame: turn.content.length === 2 ? turn.content[0].text : null,
       prompt: turn.content.at(-1).text,
@@ -113,9 +113,9 @@ export class GeneratedScript {
     };
     const replies: { catalogue?: Key[]; found?: boolean; row?: Key }[] = [];
     for (const [i, { call, output }] of this.exchanges.entries()) {
-      const result = input[5 + 2 * i];
+      const { id: _id, ...result } = input[5 + 2 * i];
       requireProtocol(isDeepStrictEqual(input[4 + 2 * i], call));
-      requireProtocol(output !== undefined && isDeepStrictEqual(result, { type: "function_call_output", id: result.id, call_id: call.call_id, output }));
+      requireProtocol(output !== undefined && isDeepStrictEqual(result, { type: "function_call_output", call_id: call.call_id, output }));
       replies.push(JSON.parse(result.output));
     }
 
@@ -167,6 +167,7 @@ export class GeneratedScript {
       return finish({ decision: "recheck", citations });
     };
     const item = next();
+    this.previousInput = input;
     const id = "resp_" + step;
     this.usage.push({ total_tokens: usage.total_tokens });
     return [
