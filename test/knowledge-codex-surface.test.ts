@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { completeCodexEvidence, requestedSurface } from "../experiments/codex-qualification/generated-evidence.ts";
 import { type CodexToolSurface, codexSurfaceLabel, parseCodexLoopbackBuilds } from "../src/knowledge/codex-surface.ts";
@@ -10,12 +12,41 @@ import {
   codexPilotProfile,
   createCodexTaskLauncher,
   QUALIFIED_CODEX_BUILDS,
+  QUALIFIED_CODEX_SUBSCRIPTION_BUILDS,
 } from "../src/knowledge/codex-task-launcher.ts";
 import { parseQualifiedBuilds } from "../src/knowledge/qualified-builds.ts";
 import type { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
 
 const old = QUALIFIED_CODEX_BUILDS[0];
 const candidate = { ...old, version: "1.0.0", sha256: "1".repeat(64), toolSurface: "message_user" as const };
+
+test("0.177.4 is bound to the reviewed generated report and has no subscription or genuine pilot authority", () => {
+  const build = QUALIFIED_CODEX_BUILDS.find((b) => b.version === "0.177.4");
+  assert.ok(build);
+  assert.equal(build.sha256, "1b282960b16ec4295ca060ea1dd3f7db6825f6d4c5f030c8e63fb78ab717c418");
+  assert.equal(build.toolSurface, "message_user");
+  assert.deepEqual(build.profiles, ["read", "observe"]);
+  assert.equal(build.pilotEvidence, undefined);
+  assert.ok(!QUALIFIED_CODEX_SUBSCRIPTION_BUILDS.some((b) => b.version === build.version || b.sha256 === build.sha256));
+
+  assert.equal(build.evidence, "experiments/codex-qualification/compatibility/0.177.4.json");
+  const raw = readFileSync(new URL(`../${build.evidence}`, import.meta.url));
+  assert.equal(createHash("sha256").update(raw).digest("hex"), "727c95064bccca4a4b195939320e457789b8c2724ae0b8e3fda8a7989350081d");
+  const report = JSON.parse(raw.toString("utf8"));
+  assert.equal(report.revision, "ff01e62aea4fbf07014794ee3f9d168114abb8e0");
+  assert.equal(report.checked, build.qualified);
+  assert.equal(report.version, build.version);
+  assert.equal(report.sha256, build.sha256);
+  assert.equal(report.surface, build.toolSurface);
+  assert.equal(report.recipient, "generated loopback");
+  assert.equal(report.dirty, false);
+  assert.equal(report.genuine, false);
+  assert.equal(report.verdict, "compatible");
+  assert.equal(report.checks.length, 1);
+  assert.equal(report.checks[0].ok, true);
+  assert.ok(completeCodexEvidence(report.checks[0].summary, build));
+  assert.ok(!completeCodexEvidence(report.checks[0].summary, { ...build, toolSurface: "legacy" }));
+});
 
 test("generated registry is strict across both contracts and never extends ordinary subscription parsing", () => {
   const table = parseCodexLoopbackBuilds([old, candidate]);

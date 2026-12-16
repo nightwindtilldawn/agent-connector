@@ -214,8 +214,11 @@ test("call keys are stable per binding, turn and call, in the store's UUID form"
 
 test("profiles pin the Codex surface and tools, and the launcher accepts only its generated loopback profile", () => {
   assert.deepEqual(
-    QUALIFIED_CODEX_BUILDS.map((b) => b.version),
-    [version],
+    QUALIFIED_CODEX_BUILDS.map((b) => [b.version, b.toolSurface]),
+    [
+      [version, undefined],
+      ["0.177.4", "message_user"],
+    ],
   );
   assert.notEqual(CODEX_LOOPBACK_READ_PROFILE, CODEX_LOOPBACK_OBSERVE_PROFILE);
   const store = {} as ClaudeTaskReads;
