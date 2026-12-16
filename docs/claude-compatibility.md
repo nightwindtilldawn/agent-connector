@@ -72,6 +72,8 @@ The launcher logs a refused task as `[claude-task] protocol refusal: <phase> <pr
 
 ## Codex
 
+The [generated Codex procedure](../experiments/codex-qualification/README.md) now qualifies the legacy and namespaced question interfaces separately. Select the reviewed contract explicitly. The new interface has no recording mode.
+
 The [Codex app-server adapter](stage-8a-codex-app-server.md) has its own [registry](../src/knowledge/codex-builds.json) and surface label `CODEX_SURFACE`. A refused executable, home, build, model, workspace, instruction source, environment, permission, item type or tool is a material change. See the [0.177.4 generated interface diagnostic](../experiments/codex-qualification/message-interface.md) for a way to inspect the changed surface without candidate registration.
 
 ## Qualified builds

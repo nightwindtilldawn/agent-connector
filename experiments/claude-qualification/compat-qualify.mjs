@@ -2,6 +2,7 @@
 //
 //   node experiments/claude-qualification/compat-qualify.mjs [--genuine] [--recheck] [--record]
 //   node experiments/claude-qualification/compat-qualify.mjs --codex [--recheck] [--record]
+//   node experiments/claude-qualification/compat-qualify.mjs --codex --surface=message_user [--recheck]
 //
 // Identifies the installed native client by digest. In a disposable copy of this checkout, registers it as a
 // candidate and runs every applicable native check against it. The candidate is never registered in this checkout
@@ -17,14 +18,17 @@ import { codexExecutable } from "../../src/agents/codex-hook-review.ts";
 import { installedClaudeExecutable } from "../../src/knowledge/claude-read-launch.ts";
 import { requireClaudeSubscriptionBilling } from "../../src/knowledge/claude-subscription.ts";
 import { classifyQualificationFailure, fileSha256, parseQualifiedBuilds } from "../../src/knowledge/qualified-builds.ts";
+import { CODEX_BUILD_VERSION, parseCodexLoopbackBuilds } from "../../src/knowledge/codex-surface.ts";
 import { stopTree } from "../../src/knowledge/process-tree.ts";
+import { completeCodexEvidence, requestedSurface } from "../codex-qualification/generated-evidence.ts";
 
 const flags = new Set(process.argv.slice(2));
-const known = ["--genuine", "--recheck", "--record", "--codex"];
+const known = ["--genuine", "--recheck", "--record", "--codex", "--surface=message_user"];
 if (process.platform !== "win32" || [...flags].some((f) => !known.includes(f)) || flags.size !== process.argv.length - 2)
   throw Error("Run on Windows with any of " + known.join(", ") + ".");
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const codex = flags.has("--codex");
+const surface = requestedSurface(codex, flags);
 // Codex serves only the generated loopback recipient so far, so its generated arms are the full qualification.
 // Genuine Codex arms will need the owner's dedicated Codex profile.
 if (codex && flags.has("--genuine")) throw Error("Codex has generated arms only.");
@@ -34,7 +38,7 @@ const registryFile = join("src", "knowledge", `${harness}-builds.json`);
 const registryPath = join(repo, registryFile);
 const scripts = join("experiments", `${harness}-qualification`);
 const evidenceDir = `experiments/${harness}-qualification/compatibility/`;
-const versionPattern = codex ? /^\d+\.\d+\.\d+(?:-[0-9a-z.]+)?$/ : undefined;
+const versionPattern = codex ? CODEX_BUILD_VERSION : undefined;
 
 const claudeGenerated = [
   ["workbench read", "workbench-read-check.mjs"],
@@ -66,10 +70,27 @@ function git(...args) {
 }
 
 function installedVersion(exe) {
-  const out = spawnSync(exe, ["--version"], { encoding: "utf8", timeout: 30000, windowsHide: true, env: { ...process.env, DISABLE_AUTOUPDATER: "1" } });
+  const options = { encoding: "utf8", timeout: 30000, windowsHide: true };
+  const out = codex ? generatedCodexVersion(exe, options) :
+    spawnSync(exe, ["--version"], { ...options, env: { ...process.env, DISABLE_AUTOUPDATER: "1" } });
+  if (out.status !== 0) throw Error("Client version check failed.");
   const match = (codex ? /^codex-cli (\S+)\s*$/ : /^(\d+\.\d+\.\d+) /).exec(out.stdout ?? "");
   if (!match || (versionPattern && !versionPattern.test(match[1]))) throw Error(`Could not read the installed ${harness} version.`);
   return match[1];
+}
+
+function generatedCodexVersion(exe, options) {
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-codex-version-"));
+  try {
+    for (const folder of ["home","local","roaming","temp","workspace"]) mkdirSync(join(dir, folder));
+    const system = process.env.SystemRoot ?? "C:\\Windows";
+    return spawnSync(exe, ["--version"], { ...options, cwd: join(dir, "workspace"), env: {
+      SystemRoot: system, PATH: join(system, "System32"), USERPROFILE: dir, HOME: dir, CODEX_HOME: join(dir, "home"),
+      TEMP: join(dir,"temp"), TMP: join(dir,"temp"), LOCALAPPDATA: join(dir,"local"), APPDATA: join(dir,"roaming"),
+    }});
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 }
 
 async function installed() {
@@ -118,7 +139,7 @@ function run(cwd, script, args) {
           break;
         } catch {}
       }
-      const ok = code === 0;
+      const ok = code === 0 && !(codex && output.includes("[codex-task] protocol refusal:"));
       const failure = ok ? null : classifyQualificationFailure(output);
       resolve({ ok, ms: Date.now() - started, summary: ok ? summary : undefined, reason: failure?.reason ?? null, material: failure?.material ?? false });
     });
@@ -127,8 +148,11 @@ function run(cwd, script, args) {
 
 const { exe, sha256 } = await installed();
 const version = installedVersion(exe);
-const registry = parseQualifiedBuilds(JSON.parse(readFileSync(registryPath, "utf8")), versionPattern);
+const raw = JSON.parse(readFileSync(registryPath, "utf8"));
+const registry = codex ? parseCodexLoopbackBuilds(raw) : parseQualifiedBuilds(raw, versionPattern);
+if (!registry.length) throw Error("Missing or malformed client registry.");
 const registered = registry.find((b) => b.sha256 === sha256);
+if (codex && registered && (registered.toolSurface ?? "legacy") !== surface) throw Error("The requested surface differs from the registered build.");
 if (registered && registered.version !== version) throw Error("The registry names this digest with a different version.");
 if (!registered && registry.some((b) => b.version === version)) throw Error(`Version ${version} is registered with a different digest. Escalate to the owner.`);
 if (registered && !flags.has("--recheck")) {
@@ -139,7 +163,7 @@ if (registered && !flags.has("--recheck")) {
 const today = new Date().toISOString().slice(0, 10);
 const evidence = `${evidenceDir}${version}.json`;
 // A full run covers the read and observe arms on every recipient the harness serves.
-const entry = { version, sha256, qualified: today, evidence, profiles: ["read", "observe"] };
+const entry = { version, sha256, qualified: today, evidence, profiles: ["read", "observe"], ...(surface !== "legacy" && { toolSurface: surface }) };
 const revision = git("rev-parse", "HEAD").trim();
 // Untracked files are copied too, so they count. The evidence being written doesn't.
 const dirty = git("status", "--porcelain").split("\n").some((l) => l.trim() && !l.slice(3).startsWith(evidenceDir));
@@ -162,7 +186,9 @@ try {
   writeFileSync(join(copy, registryFile), JSON.stringify([entry], null, 2) + "\n");
   for (const [name, script, ...args] of [...generated, ...(flags.has("--genuine") ? genuine : [])]) {
     process.stderr.write(`${name}... `);
-    const result = await run(copy, script, args);
+    let result = await run(copy, script, args);
+    if (codex && result.ok && !completeCodexEvidence(result.summary, entry))
+      result = { ok: false, ms: result.ms, reason: "incomplete generated evidence", material: false };
     process.stderr.write(result.ok ? "passed\n" : `failed (${result.reason})\n`);
     results.push({ name, command: [script, ...args].join(" "), ...result });
   }
@@ -180,6 +206,7 @@ const report = {
   revision,
   dirty,
   genuine: flags.has("--genuine"),
+  ...(codex && { surface, recipient: "generated loopback", registered: Boolean(registered) }),
   verdict,
   checks: results.map(({ name, command, ok, ms, summary, reason }) => ({ name, command, ok, ms, ...(ok ? { summary } : { reason }) })),
 };
