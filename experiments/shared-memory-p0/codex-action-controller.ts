@@ -1,9 +1,11 @@
 // Controller for the generated structured-action exercise. No transport choice,
 // real account, project input, assisted grading or formal run switch.
+import { verifyPracticeScript } from "./codex-action-audit.ts";
 import { type ActionCase, actionExamples } from "./codex-action-cases.ts";
 import { maskCodexRow, releaseCodexGrades, scoreCodexGrades, sealCodexGrades, type BlindPacket } from "./codex-action-grading.ts";
 import { openActionLookup, proveActionLookup } from "./codex-action-lookup.ts";
 import { type CodexCollection, collectCodexAssignment, replayCodexAssignment, verifyCollectedLookup } from "./codex-action-meter.ts";
+import { practiceSelection } from "./codex-action-selection.ts";
 import { receiverRuntime } from "./codex-loopback.ts";
 import { type CodexAudit, type CodexStudy, prepareCodexTrial } from "./codex-trial.ts";
 import type { CodexCapture, CodexReceiverInput } from "./codex-wire.ts";
@@ -44,7 +46,7 @@ function scriptFor(index: number): Script {
 }
 
 export function actionPanel(codeDigest: string) {
-  const cases = actionExamples();
+  const { selected: cases, retained } = practiceSelection(actionExamples());
   const bindings = cases.map((c, i) => ({
     id: c.entry.id,
     prompt: trialDigest(prompt(c)),
@@ -55,6 +57,7 @@ export function actionPanel(codeDigest: string) {
     version: "generated-actions/1",
     limits,
     roles,
+    retained,
     bindings,
     instruction,
     surface: "message_user",
@@ -141,6 +144,7 @@ export function auditAction(batch: Batch, index: number, evidence: ActionRecord)
   const { plan, panel } = batch;
   const { issued, receiver, backgroundMs } = structuredClone(evidence);
   const { item, binding, packet } = select(batch, index, issued);
+  check(trialDigest(evidence) === trialDigest({ issued, receiver, backgroundMs }) && backgroundMs <= receiver.boundAtMs - issued.dispatchAtMs);
   const { entry: c, rubric } = item;
   const { task, taskRevision, objective, sources } = c;
   check(
@@ -179,9 +183,10 @@ export function auditAction(batch: Batch, index: number, evidence: ActionRecord)
     falseConflict: !!packet?.packet.unresolved.length && c.kind !== "dispute",
     humanMs: 0,
     corrections: 0,
-    selectionMs: 0,
+    selectionMs: plan.schedule[index].arm === "H" ? item.selectionMs : 0,
     feeMicros: 0,
   };
+  verifyPracticeScript(binding.script, receiver, sources);
   verifyCollectedLookup(record, sources);
   const collected = collectCodexAssignment(plan, plan.digest, index, record);
   check(collected.actions.length === 1 && collected.trace.events.filter((e) => e.type === "call").length === expected - 1);
@@ -212,6 +217,7 @@ export function replayActions(batch: Batch, records: readonly ActionRecord[], re
   const { plan, input, panel } = batch;
   check(records.length === plan.schedule.length && retainedEvidence.length === records.length);
   check(new Set(records.map((r) => r.issued.enrollment)).size === records.length);
+  check(new Set(records.map((r) => r.receiver.turnId)).size === records.length);
   const verified = records.map((r, i) => {
     const result = auditAction(batch, i, r);
     check(result.evidenceDigest === retainedEvidence[i]);
