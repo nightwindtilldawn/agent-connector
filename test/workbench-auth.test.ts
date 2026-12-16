@@ -422,11 +422,19 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       };
       assert.equal(page.rows[0].id, item);
       assert.equal(page.next, null);
-      const search = () => post("/api/v1/knowledge/search", { enrollment, query: "CITATION" });
+      const searchPath = "/api/v1/knowledge/search";
+      const search = () => post(searchPath, { enrollment, query: "CITATION" });
       const found = await search();
       assert.equal(found.status, 200);
       assert.equal(found.headers.get("cache-control"), "no-store");
       assert.equal((await found.json()).rows[0].revision, item);
+      const terms = { enrollment, query: "spec CITATION", match: "all" };
+      assert.equal((await raw(port, "POST", searchPath, { "x-agent-key": agentKey, ...origin }, JSON.stringify(terms))).status, 401);
+      const matched = await post(searchPath, terms);
+      assert.equal(matched.status, 200);
+      assert.equal(matched.headers.get("cache-control"), "no-store");
+      assert.equal((await matched.json()).rows[0].revision, item);
+      assert.equal((await post(searchPath, { ...terms, match: "unknown" })).status, 409);
       const candidatesPath = "/api/v1/knowledge/candidates";
       const candidates = await fetch(base + candidatesPath + "?enrollment=" + enrollment, { headers: key });
       assert.equal(candidates.status, 200);
@@ -435,6 +443,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       assert.equal((await post(candidatesPath, { action: "accept", enrollment, id: crypto.randomUUID() })).status, 400);
       assert.equal((await post(enrollPath, { action: "withdraw", id: enrollment })).status, 200);
       assert.equal((await search()).status, 409);
+      assert.equal((await post(searchPath, terms)).status, 409);
       assert.equal((await fetch(base + candidatesPath + "?enrollment=" + enrollment, { headers: key })).status, 409);
       assert.equal((await fetch(base + recordsPath + "?enrollment=" + enrollment, { headers: key })).status, 409);
       assert.equal((await post(enrollPath, { action: "erase", id: enrollment })).status, 200);

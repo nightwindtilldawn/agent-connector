@@ -92,6 +92,33 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
     }
   });
   registerClaudeMemoryReads(tools, admission, store);
+  const nativeOpens: { project: string; name: string; session: string }[] = [];
+  let sends = 0;
+  integrations.register({
+    id: "synthetic",
+    billing: { providerManaged: true },
+    replies: {
+      send() {
+        sends++;
+        throw Error("Blank sessions cannot send prompts.");
+      },
+      status: () => undefined,
+    },
+    workbench: {
+      nativeStart: {
+        note: "Blank session",
+        unavailable: () => undefined,
+        async open(...args) {
+          assert.equal(args.length, 3);
+          const [project, name, recheck] = args;
+          recheck();
+          const session = randomUUID();
+          nativeOpens.push({ project, name, session });
+          return session;
+        },
+      },
+    },
+  });
   const key = randomBytes(24).toString("hex"),
     port = await freePort();
   const options = {
@@ -204,6 +231,46 @@ test("Claude pilot over HTTP separates owner setup, live scoped reads and withdr
   await post(control, { action: "classify", enrollment, collection: (await state()).collection.id, items: [item], share: true });
   const configured = await state();
   const command = { action: "run", enrollment, collection: configured.collection.id, epoch: configured.epoch, prompt: "Read the synthetic measurement." };
+  await t.test("a blank native session in the enrolled project gets no memory access, even with task hints", async () => {
+    const path = "/api/v1/workbench/native-sessions";
+    const billing = await post("/api/v1/billing", {
+      revision: 0,
+      provider: "synthetic",
+      rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+      acceptProviderBilling: true,
+    });
+    const hints = { ...command, memory: true, task: randomUUID(), workstream: randomUUID(), item };
+    for (const extra of [{}, hints]) {
+      const index = nativeOpens.length;
+      const name = "Blank " + index;
+      const preview = await post(path, { ...extra, action: "preview", project: workspace });
+      assert.equal(nativeOpens.length, index);
+      assert.deepEqual(preview, { token: preview.token, project: workspace, options: [{ id: "synthetic", name: "synthetic", note: "Blank session" }] });
+      const opened = await post(path, { ...extra, action: "create", token: preview.token, id: "synthetic", name });
+      assert.equal(nativeOpens.length, index + 1);
+      const { project, name: title, session } = nativeOpens[index];
+      assert.deepEqual([project, title], [workspace, name]);
+      assert.deepEqual(opened, { key: "synthetic:" + session, project: workspace });
+      assert.equal(sends, 0);
+      assert.equal(launchCount, 0);
+      assert.deepEqual(await state(), configured);
+      assert.equal((await bind()).status, 403);
+      assert.equal(options.messaging.grants.size, 0);
+      for (const table of [
+        "knowledge_read_units",
+        "knowledge_read_debits",
+        "knowledge_context_offers",
+        "knowledge_context_attempts",
+        "knowledge_context_slots",
+        "billing_tasks",
+      ])
+        assert.equal(db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(), undefined, table);
+    }
+    const after = await http("/api/v1/billing", owner);
+    assert.equal(after.status, 200);
+    assert.equal(after.json.revision, billing.revision);
+    assert.deepEqual(after.json.providers, billing.providers);
+  });
   assert.equal((await http(control, { ...agent, origin: base }, command)).status, 401);
   assert.equal(launchCount, 0);
   const run = http(control, owner, command);

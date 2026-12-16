@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CandidatePage, EvidencePage, KnowledgeCandidate, KnowledgeRevision, KnowledgePage } from "../api-types.ts";
 import type { Db } from "../db.ts";
+import { evidenceTerms, MAX_EVIDENCE_TERMS } from "../evidence-terms.ts";
 import { AuditLog } from "../messaging/audit.ts";
 import { EnrollmentError, type KnowledgeEnrollment } from "./enrollment.ts";
 import { projectEvidence } from "./pinned-source.ts";
@@ -43,25 +44,30 @@ export class OwnerCuration {
 
   search(request: unknown): EvidencePage {
     if (!request || typeof request !== "object") throw unavailable();
-    const { enrollment, query, before } = request as Record<string, unknown>;
+    const { enrollment, query, before, match = "phrase" } = request as Record<string, unknown>;
     if (!uuid(enrollment) || (before != null && !uuid(before))) throw unavailable();
     if (typeof query !== "string" || !query.trim() || query.length > 200 || query.includes("\0"))
       throw new EnrollmentError("Enter 1 to 200 characters to search.");
-    const page = this.page(enrollment, null, before, query.trim());
+    if (match !== "phrase" && match !== "all") throw new EnrollmentError("Choose a supported search mode.");
+    const terms = evidenceTerms(query, match);
+    if (terms.length > MAX_EVIDENCE_TERMS) throw new EnrollmentError(`Search for at most ${MAX_EVIDENCE_TERMS} distinct terms.`);
+    const page = this.page(enrollment, null, before, terms);
     return {
       rows: page.rows.map((r) => projectEvidence({ source: r.item, revision: r.id, digest: r.digest, observedAt: r.observedAt, quote: r.body })),
       next: page.next,
     };
   }
 
-  private page(enrollment: string, item?: string | null, before?: string | null, query?: string): KnowledgePage {
+  private page(enrollment: string, item?: string | null, before?: string | null, terms: readonly string[] = []): KnowledgePage {
     if (!uuid(enrollment) || (item != null && !uuid(item)) || (before != null && !uuid(before)) || !this.enrollment.permits(enrollment)) throw unavailable();
     const scope = item ? "r.item = ?" : "NOT EXISTS (SELECT 1 FROM knowledge_revisions s WHERE s.enrollment=r.enrollment AND s.predecessor=r.id)";
     const args = item ? [enrollment, item] : [enrollment];
-    if (query) args.push(query);
+    args.push(...terms);
+    // Terms are already ASCII-folded. Skip a full lower() pass for literal Han, digits and punctuation.
+    const filters = terms.map((term) => (/[a-z]/.test(term) ? "AND instr(lower(r.body), ?) > 0" : "AND instr(r.body, ?) > 0"));
     const visible = `FROM knowledge_revisions r WHERE r.enrollment=? AND r.body IS NOT NULL AND ${scope}
       AND EXISTS (SELECT 1 FROM knowledge_enrollments e WHERE e.id=r.enrollment AND e.withdrawn_at IS NULL)
-      ${query ? "AND instr(lower(r.body), lower(?)) > 0" : ""}`;
+      ${filters.join(" ")}`;
     this.db.exec("BEGIN");
     try {
       let position: number | null = null;

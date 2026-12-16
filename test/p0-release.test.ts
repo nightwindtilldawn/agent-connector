@@ -10,7 +10,7 @@ import { openDb } from "../src/db.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { OwnerCuration } from "../src/knowledge/curation.ts";
-import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
+import { ClaudeTaskReads, type ReadUnitGrant } from "../src/knowledge/task-reads.ts";
 import { createReadMeter, DEFAULT_READ_LIMITS, TASK_LIFETIME_MS } from "../src/knowledge/read-budget.ts";
 import { assemble } from "../experiments/shared-memory-p0/packet.ts";
 import type { EvidenceManifest, EvidenceRevision } from "../experiments/shared-memory-p0/evidence.ts";
@@ -84,13 +84,20 @@ function setup(t: TestContext, variant: Variant, allowance = 10000, items = DEFA
   }
   const id = add("Local polling is enabled.", "on");
   let method = "automated fixture";
-  function select() {
-    const visible = db
+  // Current membership is keyed by enrollment and item. intake_collection records
+  // history, so a rotation with the same audience must not lose classified items.
+  function projectRows(binding: Pick<ReadUnitGrant, "enrollment" | "collection" | "audience">) {
+    return db
       .prepare(`SELECT r.id,r.digest FROM knowledge_revisions r JOIN knowledge_read_items i
- ON r.item=i.item AND r.enrollment=i.enrollment WHERE r.enrollment=? AND r.body IS NOT NULL
+ ON r.item=i.item AND r.enrollment=i.enrollment
+ JOIN knowledge_read_collections c ON c.enrollment=i.enrollment
+ WHERE r.enrollment=? AND c.id=? AND c.audience=? AND r.body IS NOT NULL AND r.digest IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM knowledge_revisions n WHERE n.enrollment=r.enrollment AND n.predecessor=r.id)
  ORDER BY r.rowid DESC`)
-      .all(enrollment);
+      .all(binding.enrollment, binding.collection, binding.audience);
+  }
+  function select() {
+    const visible = projectRows(scope);
     const manifest: EvidenceManifest = {
       rows: visible.map((r) => {
         const row = rows.get(String(r.id));
@@ -115,6 +122,7 @@ function setup(t: TestContext, variant: Variant, allowance = 10000, items = DEFA
   }
   const live = () => store.unitLive(scope.unit);
   const key = randomUUID();
+  const rechecks: ("grant-lost" | "proof-changed" | "confirmed")[] = [];
   function release(between?: () => void, requestId: string = key) {
     if (!live()) return null;
     const before = select();
@@ -127,7 +135,13 @@ function setup(t: TestContext, variant: Variant, allowance = 10000, items = DEFA
       before.packet,
       () => {
         assert.ok(db.isTransaction);
-        return live() && select().proof === before.proof;
+        if (!live()) {
+          rechecks.push("grant-lost");
+          return false;
+        }
+        const same = select().proof === before.proof;
+        rechecks.push(same ? "confirmed" : "proof-changed");
+        return same;
       },
       { position: null, initiator: context.delivery === "tool" ? "agent" : "adapter", text: before.text, grantLive: live, refused: () => {} },
     );
@@ -141,6 +155,8 @@ function setup(t: TestContext, variant: Variant, allowance = 10000, items = DEFA
     store,
     db,
     scope,
+    projectRows,
+    rechecks,
     grant,
     release,
     receipt,
@@ -178,11 +194,40 @@ function setup(t: TestContext, variant: Variant, allowance = 10000, items = DEFA
 function exercise(variant: Variant) {
   const { selector, delivery, budget } = variant;
   const label = [selector, delivery, budget].join(" ");
+  test("P0 A02 " + label + " projection and grant require the current collection and audience", windows, (t) => {
+    const { store, scope, projectRows, release } = setup(t, variant);
+    const visible = projectRows(scope);
+    assert.equal(visible.length, 1);
+    for (const field of ["enrollment", "collection", "audience"] as const) {
+      const mismatch = { ...scope, unit: randomUUID(), [field]: randomUUID() };
+      assert.deepEqual(projectRows(mismatch), [], field);
+      assert.throws(() => store.grant(mismatch), /Task read access is unavailable/, field);
+      assert.equal(store.unitLive(mismatch.unit), false);
+    }
+    const renamed = store.configure(scope.enrollment, { name: "Renamed", audience: scope.audience, includeNew: true }, scope.collection).collection!;
+    assert.notEqual(renamed.id, scope.collection);
+    assert.deepEqual(projectRows(scope), []);
+    assert.equal(release(), null);
+    const current = { ...scope, unit: randomUUID(), collection: renamed.id };
+    assert.deepEqual(projectRows(current), visible);
+    store.grant(current);
+    const packet = store.context(current, randomUUID(), () => true, delivery === "tool" ? "agent" : "adapter");
+    assert.deepEqual(
+      packet?.entries.map((e) => e.revision),
+      visible.map((r) => r.id),
+    );
+    const replaced = store.configure(scope.enrollment, { name: "Renamed", audience: randomUUID(), includeNew: true }, renamed.id).collection!;
+    assert.equal(store.unitLive(current.unit), false);
+    assert.deepEqual(projectRows({ ...current, collection: replaced.id, audience: replaced.audience }), []);
+  });
   for (const change of ["changeBasis", "addDispute", "withdraw", "expire", "erase", "revoke"] as const)
     test("P0 A03-A04 " + label + " rollback after " + change, windows, (t) => {
       const f = setup(t, variant);
       const first = f.select();
       assert.equal(f.release(f[change]), null);
+      const evidenceChanged = change === "changeBasis" || change === "addDispute" || change === "erase";
+      assert.equal(f.store.unitLive(f.scope.unit), evidenceChanged);
+      assert.deepEqual(f.rechecks, [evidenceChanged ? "proof-changed" : "grant-lost"]);
       assert.equal(f.debits(), 0);
       assert.equal(f.records().slot, undefined);
       if (change === "changeBasis") {
@@ -195,6 +240,7 @@ function exercise(variant: Variant) {
     const f = setup(t, variant);
     const first = f.release();
     assert.ok(first);
+    assert.deepEqual(f.rechecks, ["confirmed"]);
     assert.ok(first.bytes <= budget);
     assert.equal(f.records().attempts[0].initiator, delivery === "tool" ? "agent" : "adapter");
     const ref = first.packet.entries[0].ref;
