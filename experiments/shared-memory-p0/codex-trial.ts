@@ -1,6 +1,7 @@
 // Controller only. No model transport, grants, account, filesystem or execution mode.
 import { createHash } from "node:crypto";
 import { contextTerms, CONTEXT_LIMITS } from "../../src/knowledge/task-reads.ts";
+import { type CodexTrace, verifyCodexMeasurements } from "./codex-measure.ts";
 import { prepareEvidence, type EvidenceManifest, type EvidenceTask } from "./evidence.ts";
 import { assemble } from "./packet.ts";
 import {
@@ -94,6 +95,7 @@ export function prepareCodexTrial(submitted: CodexStudy) {
 
 export interface CodexReceipt {
   observation: Observation;
+  actionPoints: Pick<Observation, "elapsedMs" | "tokens" | "tools">[];
   // A timeout and a stopped run are both censored for P0 scoring. Keep their actual causes.
   terminal: "finished" | "deadline" | "refusal" | "transport" | "cancelled" | "non-launch";
   configDigest: string;
@@ -203,16 +205,30 @@ export function scoreCodexTrial(
   audit: CodexAudit,
   reviews: readonly BlindReview[],
   retained: CodexCommitments,
+  traces: readonly CodexTrace[],
 ): TrialResult & { counts: ReturnType<typeof counts> } {
   const empty = { reports: [], disputedSevere: [], counts: [] };
   if (audit?.disclosureViolation === true) return { ...empty, verdict: "fail", reason: "disclosure violation" };
   try {
     // Evaluate only values present in the retained snapshots, including controller-side metadata.
-    ({ input, audit, reviews, retained } = structuredClone({ input, audit, reviews, retained }));
+    ({ input, audit, reviews, retained, traces } = structuredClone({ input, audit, reviews, retained, traces }));
     const plan = prepareCodexTrial(input);
     maskedCodexIndex(plan, retained.plan, audit, retained.audit);
     check(reviews.length === 2 && retained.reviews.length === 2 && reviews.every((r, i) => r.digest === retained.reviews[i]), "unretained grades");
     reconcile(input, plan, audit);
+    // Run in the private controller after the two sheets are sealed. Graders may disagree
+    // on which action is grounded, but every reading must belong to the same observed event.
+    verifyCodexMeasurements(plan, retained.plan, audit, traces);
+    const actions = new Map(audit.receipts.map((r) => [r.observation.blindId, r.actionPoints]));
+    for (const review of reviews) {
+      for (const { blindId, first } of review.grades) {
+        if (first === null) continue;
+        check(
+          actions.get(blindId)?.some((p) => p.elapsedMs === first.elapsedMs && p.tokens === first.tokens && p.tools === first.tools),
+          "unobserved first action",
+        );
+      }
+    }
     const result = scoreTrial(
       plan,
       {

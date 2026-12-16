@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { checkQuestionHistory, questionCall } from "./message-fixture.ts";
 import { checkModelTools } from "./model-tools.ts";
+import { capturePushDelivery, checkPushHistory, ownerPrompt } from "./push-delivery.ts";
 import { checkEphemeralResume, ProbeFailure, ThreadAttribution } from "./thread-attribution.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -35,7 +36,7 @@ import { stopTree } from "../../src/knowledge/process-tree.ts";
 import { ClaudeTaskReads } from "../../src/knowledge/task-reads.ts";
 import { AuditLog } from "../../src/messaging/audit.ts";
 import { Projects } from "../../src/messaging/projects.ts";
-import { PUSHED_CONTEXT_FRAME } from "../../src/tool-text.ts";
+
 
 if (process.platform !== "win32" || process.argv.length !== 2) throw Error("Run on Windows with no arguments.");
 const { build } = await qualifiedCodexExecutable();
@@ -100,25 +101,12 @@ function startModel(mode) {
         return sse(res, next.answer ? say(next.answer) : { ...call(memorySearch.name, { query: next.query }), call_id: next.callId });
       }
       if (state.mode === "push") {
-        // The first request must carry the framed packet as its own user text, apart from the owner's prompt.
-        if (!outputs.length) {
-          const messages = (request.input ?? [])
-            .filter((i) => i.type === "message" && i.role === "user")
-            .map((i) => (Array.isArray(i.content) ? i.content : []).map((c) => c.text));
-          const texts = messages.flat();
-          const framed = texts.filter((t) => typeof t === "string" && t.startsWith(PUSHED_CONTEXT_FRAME));
-          state.pushed = framed[0];
-          // Exactly one framed packet, then exactly one owner prompt, as the next item of the same user message.
-          const turn = messages.find((m) => m.includes(state.pushed));
-          state.prompted =
-            framed.length === 1 &&
-            texts.filter((t) => t === "Find the generated fixture.").length === 1 &&
-            turn?.[turn.indexOf(state.pushed) + 1] === "Find the generated fixture.";
-          const packet = state.pushed ? JSON.parse(state.pushed.slice(PUSHED_CONTEXT_FRAME.length + 2)) : undefined;
-          if (!packet?.entries?.[0]?.ref) state.failure ??= "no pushed packet";
-          return sse(res, call("memory_read_reference", { ref: packet?.entries?.[0]?.ref }));
+        const { frame, ref } = checkPushHistory(state.requests, request.input, state.delivery);
+        if (state.requests === 1) {
+          state.pushed = frame;
+          return sse(res, call("memory_read_reference", { ref }));
         }
-        state.referenceText = outputs.at(-1);
+        state.referenceText = outputs[0];
         return sse(res, say(last?.source?.quote ?? "missing"));
       }
       if (state.spelling && !outputs.length) return sse(res, questionCall(state.spelling, "fc_1", "call_1"));
@@ -195,7 +183,7 @@ function fixture(root, profile, launcher, taskMs, observations, operations) {
   const first = pilot.view(enrollment);
   pilot.change({ action: "classify", enrollment, collection: first.collection.id, items: [shared], share: true });
   const view = pilot.view(enrollment);
-  return { db, pilot, store, curation, enrollment, shared, request: { enrollment, collection: view.collection.id, epoch: view.epoch, prompt: "Find the generated fixture." } };
+  return { db, pilot, store, curation, enrollment, shared, request: { enrollment, collection: view.collection.id, epoch: view.epoch, prompt: ownerPrompt } };
 }
 
 const scratch = () => readdirSync(temp).filter((n) => n.startsWith("ac-codex-task-"));
@@ -312,7 +300,10 @@ async function pushArm(model, { lapse = false, revoke = false, fail = false } = 
   const f = fixture(
     root,
     profile,
-    (store) => createCodexTaskLauncher({ store, profile, toolSurface: surface, modelUrl: model.url, pilot, checkpoint, onProtocolRefusal: error => refusals.push(error) }),
+    (store) => {
+      model.state.delivery = capturePushDelivery(store);
+      return createCodexTaskLauncher({ store, profile, toolSurface: surface, modelUrl: model.url, pilot, checkpoint, onProtocolRefusal: error => refusals.push(error) });
+    },
     taskMs,
     false,
     ["context", "reference"],
@@ -354,7 +345,7 @@ async function pushArm(model, { lapse = false, revoke = false, fail = false } = 
     progress.phase = "push-delivery";
     assert.equal(model.state.requests, 2);
     assert.ok(outcome.answer === visible, "expected complete fixture answer");
-    assert.equal(model.state.prompted, true, "one framed packet, then one owner prompt, in the same user turn");
+
     const records = f.store.contextRecords(unit);
     assert.equal(records.offered, true);
     assert.equal(records.slot.transport, "handed");

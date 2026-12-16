@@ -12,6 +12,7 @@ type Event = { atMs: number } & (
   | { type: "miss"; status: "not-requested" | "not-delivered" | "refused" }
   | { type: "received"; frame: string }
   | { type: "usage"; totalTokens: number }
+  | { type: "action"; totalTokens: number }
   | { type: "call"; callId: string; investigationDigest: string; purpose: "new" | "verify" | "repeat" }
   | { type: "retry"; callId: string }
   | { type: "terminal"; cause: CodexReceipt["terminal"]; totalTokens: number }
@@ -99,6 +100,7 @@ export function measureCodexAssignment(submitted: TrialPlan, retainedPlan: strin
   }
   const elapsedMs = end.atMs - events[0].atMs;
   const terminal = end.cause;
+  const actionPoints: { elapsedMs: number; tokens: number; tools: number }[] = [];
   let route: Route | null = null;
   let packet: Observation["packet"] | undefined = arm === "A" ? "baseline" : undefined;
   let frameDigest: string | null = null;
@@ -130,9 +132,16 @@ export function measureCodexAssignment(submitted: TrialPlan, retainedPlan: strin
         frameDigest = createHash("sha256").update(e.frame, "utf8").digest("hex");
         break;
       case "usage":
+      case "action":
         fields("totalTokens");
         requireTrace(route && packet && count(e.totalTokens) && e.totalTokens >= tokens, "invalid token reading");
         tokens = e.totalTokens;
+        if (e.type === "action") {
+          // Graders decide which observed action was correct. A usage sample alone cannot establish an action.
+          const elapsed = e.atMs - events[0].atMs;
+          requireTrace(elapsed > 0 && tokens > 0, "missing action measurement");
+          actionPoints.push({ elapsedMs: elapsed, tokens, tools: calls.size });
+        }
         break;
       case "call": {
         fields("callId", "investigationDigest", "purpose");
@@ -158,9 +167,11 @@ export function measureCodexAssignment(submitted: TrialPlan, retainedPlan: strin
   const allowed = route ? ["finished", "deadline", "transport", "cancelled", "refusal"] : ["non-launch", "transport", "cancelled", "refusal"];
   requireTrace(allowed.includes(terminal) && (terminal !== "deadline" || elapsedMs === plan.capMs), "inconsistent terminal");
   requireTrace(count(end.totalTokens) && end.totalTokens >= tokens && (route || end.totalTokens === 0), "invalid terminal reading");
+  requireTrace(terminal !== "finished" || actionPoints.length > 0, "missing action event");
   requireTrace((terminal !== "finished" && calls.size === 0) || (elapsedMs > 0 && end.totalTokens > 0), "missing work measurement");
   return {
     terminal,
+    actionPoints,
     route,
     frameDigest,
     configDigest,

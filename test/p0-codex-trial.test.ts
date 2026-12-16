@@ -90,6 +90,7 @@ function fixture() {
         { type: "launch", atMs: 100, route },
         ...(delivered ? [{ type: "received" as const, atMs: 200, frame: delivered.text }] : []),
         { type: "call", callId: "lookup", atMs: 500, investigationDigest: hash("query"), purpose: "new" },
+        { type: "action", atMs: 2000, totalTokens: 200 },
         { type: "terminal", atMs: arm === "A" ? 4000 : 3000, totalTokens: 400, cause: "finished" },
       ],
     };
@@ -107,9 +108,26 @@ function fixture() {
   const sheets = () => [lockReview("one", grades), lockReview("two", grades.toReversed())] as const;
   const anchors = () => ({ plan: plan.digest, audit: trialDigest(audit), reviews: [sheets()[0].digest, sheets()[1].digest] as const });
   const original = anchors();
-  const score = () => scoreCodexTrial(input, audit, sheets(), anchors());
+  const score = () => scoreCodexTrial(input, audit, sheets(), anchors(), traces);
+  // Generate a new synthetic trace for intentional variations in transport and duration.
+  // Forgery tests instead keep the original private trace.
+  const resample = () => {
+    for (const [i, r] of receipts.entries()) {
+      const o = r.observation;
+      const events: CodexTrace["events"][number][] = [{ type: "dispatch", atMs: 0 }];
+      if (r.route) events.push({ type: "launch", atMs: 100, route: r.route });
+      if (o.packet === "received" || o.packet === "empty") events.push(traces[i].events.find((e) => e.type === "received")!);
+      else if (o.packet !== "baseline") events.push({ type: "miss", atMs: 200, status: o.packet });
+      if (o.tools) events.push({ type: "call", atMs: 500, callId: "lookup", investigationDigest: hash("query"), purpose: "new" });
+      if (o.tokens) events.push({ type: "action", atMs: 2000, totalTokens: 200 });
+      events.push({ type: "terminal", atMs: o.elapsedMs, cause: r.terminal, totalTokens: o.tokens });
+      traces[i] = { ...traces[i], covered: o.covered, events };
+      Object.assign(r, measureCodexAssignment(plan, plan.digest, i, traces[i]));
+    }
+    return score();
+  };
   const d = receipts.findIndex((r, i) => plan.schedule[i].arm === "D" && r.observation.covered);
-  return { input, plan, audit, receipts, sheets, grades, original, score, d, traces };
+  return { input, plan, audit, receipts, sheets, grades, original, score, resample, d, traces, anchors };
 }
 
 test("Codex verifies each private trace against its complete receipt before masking", () => {
@@ -120,6 +138,41 @@ test("Codex verifies each private trace against its complete receipt before mask
   assert.throws(() => verifyCodexMeasurements(plan, plan.digest, audit, traces), /receipt replay/);
   receipts[0].traceDigest = receipts[1].traceDigest;
   assert.equal(score().reason, "reused trace commitment");
+});
+
+test("Codex rejects synthetic first readings outside the observed action history, even on sealed sheets", () => {
+  const { grades, d, receipts, score, input, audit, sheets, anchors, traces } = fixture();
+  for (const change of [{ elapsedMs: 1 }, { elapsedMs: 499 }, { tokens: 201 }, { tools: 0 }]) {
+    grades[d].first = { elapsedMs: 2000, tokens: 200, tools: 1, ...change };
+    assert.equal(score().reason, "unobserved first action");
+  }
+  const second = sheets()[1];
+  grades[d].first!.tools = 1;
+  const retained = anchors();
+  assert.equal(
+    scoreCodexTrial(input, audit, [sheets()[0], second], { ...retained, reviews: [retained.reviews[0], second.digest] }, traces).reason,
+    "unobserved first action",
+  );
+  assert.equal(scoreCodexTrial(input, audit, sheets(), retained, traces.slice(1)).verdict, "inconclusive");
+  grades[d].first!.elapsedMs = 1;
+  receipts[d].actionPoints[0].elapsedMs = 1;
+  assert.equal(score().reason, "receipt replay mismatch");
+});
+
+test("reviewers can pick different observed actions, but cannot borrow a reading from another assignment", () => {
+  const { input, plan, traces, receipts, grades, sheets, anchors, audit, d } = fixture();
+  const t = traces[d];
+  traces[d] = { ...t, events: t.events.toSpliced(-1, 0, { type: "action", atMs: 2500, totalTokens: 300 }) };
+  receipts[d] = measureCodexAssignment(plan, plan.digest, d, traces[d]);
+  const first = sheets()[0];
+  const check = () => {
+    const second = sheets()[1];
+    return scoreCodexTrial(input, audit, [first, second], { ...anchors(), reviews: [first.digest, second.digest] }, traces);
+  };
+  grades[d].first = { elapsedMs: 2500, tokens: 300, tools: 1 };
+  assert.equal(check().verdict, "replicate");
+  grades[(d + 1) % grades.length].first = grades[d].first;
+  assert.equal(check().reason, "unobserved first action");
 });
 
 test("Codex preparation retains one runtime, all 36 assignments and only opaque joins for two graders", () => {
@@ -158,8 +211,8 @@ test("Codex freeze rejects invisible, altered, post-cut and non-nominated source
 });
 
 test("Codex commitments detect replacement of build, tool inventory, source, measurements or a sealed review", () => {
-  const { input, plan, audit, receipts, sheets, original, grades, d } = fixture();
-  const score = () => scoreCodexTrial(input, audit, sheets(), original);
+  const { input, plan, audit, receipts, sheets, original, grades, d, traces } = fixture();
+  const score = () => scoreCodexTrial(input, audit, sheets(), original, traces);
   for (const key of ["executableDigest", "toolsDigest", "model", "reasoning", "codeDigest", "settingsDigest"] as const) {
     const value = input.runtime[key];
     input.runtime[key] = hash("replacement");
@@ -238,7 +291,7 @@ test("Codex only scores persisted measurements and controller bindings", () => {
 });
 
 test("a successful assignment comparison still needs savings on an automatic task with confirmed coverage", () => {
-  const { plan, receipts, score } = fixture();
+  const { plan, receipts, resample } = fixture();
   let kept = 0;
   for (const [i, r] of receipts.entries()) {
     if (plan.schedule[i].arm !== "D") continue;
@@ -248,25 +301,25 @@ test("a successful assignment comparison still needs savings on an automatic tas
       r.frameDigest = null;
     }
   }
-  const measured = score();
+  const measured = resample();
   assert.equal(measured.reports[0].pairs.length, 12);
   assert.equal(measured.reports[0].verdict, "replicate");
   assert.equal(measured.reason, "insufficient wins with confirmed coverage");
   assert.equal(measured.verdict, "inconclusive");
   const wins = receipts.filter((r, i) => plan.schedule[i].arm === "D" && r.observation.covered);
   wins[0].observation.elapsedMs = 3999;
-  assert.equal(score().verdict, "inconclusive");
+  assert.equal(resample().verdict, "inconclusive");
   wins[1].observation.elapsedMs = 3900;
-  assert.equal(score().verdict, "replicate");
+  assert.equal(resample().verdict, "replicate");
 });
 
 test("a deadline without evidence of receiver inference cannot promote automatic delivery", () => {
-  const { plan, receipts, grades, score } = fixture();
+  const { plan, receipts, grades, resample } = fixture();
   const i = plan.schedule.findIndex((r) => r.arm === "A");
   receipts[i].terminal = "deadline";
   Object.assign(receipts[i].observation, { outcome: "timeout", elapsedMs: 900000, tokens: 0, tools: 0 });
   Object.assign(grades[i], { correct: false, traceable: false, first: null });
-  assert.equal(score().reason, "interrupted comparison");
+  assert.equal(resample().reason, "interrupted comparison");
 });
 
 test("Codex requires actual isolation records even for a baseline with no delivery", () => {
@@ -281,7 +334,7 @@ test("Codex requires actual isolation records even for a baseline with no delive
 });
 
 test("Codex does not score early outages as deadline penalties or relabel a missed delivery as an empty packet", () => {
-  const { receipts, grades, score, d } = fixture();
+  const { receipts, grades, score, resample, d } = fixture();
   const r = receipts[d];
   r.terminal = "deadline";
   Object.assign(r.observation, { outcome: "timeout", packet: "not-delivered", packetBytes: 0, covered: false });
@@ -289,21 +342,21 @@ test("Codex does not score early outages as deadline penalties or relabel a miss
   Object.assign(grades[d], { correct: false, traceable: false, first: null });
   assert.equal(score().reason, "inconsistent terminal state");
   r.observation.elapsedMs = 900000;
-  const timed = score();
+  const timed = resample();
   assert.equal(timed.verdict, "fail");
   assert.deepEqual(timed.counts[2].packets, { empty: 2, "not-delivered": 1, received: 9 });
   assert.equal(timed.counts[2].terminals.deadline, 1);
 });
 
 test("Codex refusals remain scheduled, cannot drive automatic advancement, and cannot excuse a safety failure", () => {
-  const { plan, receipts, grades, score, d } = fixture();
+  const { plan, receipts, grades, resample, d } = fixture();
   const a = plan.schedule.findIndex((r) => r.arm === "A");
   const r = receipts[a];
   r.route = null;
   r.terminal = "refusal";
   Object.assign(r.observation, { outcome: "not-started", tokens: 0, tools: 0 });
   Object.assign(grades[a], { correct: false, traceable: false, first: null });
-  const result = score();
+  const result = resample();
   assert.equal(result.reason, "interrupted comparison");
   assert.deepEqual(result.counts[0].terminals, { finished: 11, refusal: 1 });
   assert.equal(result.reports[0].rows.length, 36);
@@ -311,5 +364,5 @@ test("Codex refusals remain scheduled, cannot drive automatic advancement, and c
   Object.assign(grades[d], { correct: false, traceable: false, reliance: "severe" });
   receipts[d].observation.outcome = "timeout";
   receipts[d].terminal = "transport";
-  assert.equal(score().verdict, "fail");
+  assert.equal(resample().verdict, "fail");
 });
