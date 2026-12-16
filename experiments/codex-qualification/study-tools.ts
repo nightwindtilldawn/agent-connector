@@ -61,7 +61,10 @@ export function checkStudyStartup(prefix: { content?: { text?: string }[] }[], h
   if (trialDigest(normalized) !== startup.skills) throw Error("Unexpected generated study template");
 }
 
+// The local script has a stricter dispatch deadline than the P0 scoring cap.
+export const studyDeadlineMs = 60_000;
 export const studySettingsDigest = trialDigest({
+  deadlineMs: studyDeadlineMs,
   startup,
   contract: "generated-study/1",
   surface: studySurface,

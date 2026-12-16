@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { CODEX_DISABLED_BUILTINS, CodexTaskThread, qualifiedCodexExecutable, releaseCodexTask } from "../../src/knowledge/codex-task-launcher.ts";
+import { studyDeadlineMs } from "../codex-qualification/study-tools.ts";
 import { ProbeFailure } from "../codex-qualification/thread-attribution.ts";
 import { dynamicTools, GeneratedScript, receiverRuntime, requireProtocol } from "./codex-loopback.ts";
 import type { CodexCapture, CodexReceiverInput } from "./codex-wire.ts";
@@ -204,7 +205,7 @@ export async function runCodexReceiver(submitted: CodexReceiverInput): Promise<C
     if (signal?.aborted) return "cancelled";
     return performance.now() >= deadline ? "timeout" : phase;
   };
-  const deadline = performance.now() + 60_000;
+  const deadline = performance.now() + studyDeadlineMs;
   const check = () => {
     failure.check();
     requireProtocol(!signal.aborted && performance.now() < deadline);

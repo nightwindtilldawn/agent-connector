@@ -41,7 +41,7 @@ const exact = (value: object, keys: string[]) => value && Object.keys(value).len
 
 // Detect known overlap even after renaming a case. Absence of a hit does not prove a holdout.
 function overlapsPractice(study: CodexStudy) {
-  const known = [...practiceStudy(study.runtime, study.seed).input.cases, ...actionExamples().map(c=>c.entry)];
+  const known = [...practiceStudy(study.runtime, study.seed).input.cases, ...actionExamples().map((c) => c.entry)];
   const normalized = (s: string) => s.normalize("NFC").trim().replace(/\s+/gu, " ").toLowerCase();
   const objectives = new Set(known.map((c) => normalized(c.objective)));
   const bodies = new Set(known.flatMap((c) => c.sources.rows.map((r) => normalized(r.body))));

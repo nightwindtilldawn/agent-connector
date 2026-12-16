@@ -2,7 +2,8 @@
 // Retain original records in a new controller-owned directory outside the checkout.
 import { execFileSync } from "node:child_process";
 import { prepareExecution, runSchedule } from "./codex-execution.ts";
-import { readStudyJournal } from "./codex-journal.ts";
+import { studyDeadlineMs } from "../codex-qualification/study-tools.ts";
+import { privateStudyDirectory, readStudyJournal } from "./codex-journal.ts";
 import { assessCodexReadiness } from "./codex-readiness.ts";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -72,7 +73,7 @@ async function generate(folder: string, signal: AbortSignal) {
             request.toolLimit === view.request.toolLimit,
         );
         const backgroundMs = now() - dispatchAtMs;
-        const left = 60_000 - (now() - dispatchAtMs);
+        const left = studyDeadlineMs - (now() - dispatchAtMs);
         check(left > 0);
         const receiver = await runCodexReceiver({ ...view.request, signal: AbortSignal.any([stop, AbortSignal.timeout(left)]) });
         return { issued, receiver, backgroundMs };
@@ -144,7 +145,8 @@ if (import.meta.main) {
   const stop = new AbortController();
   process.once("SIGINT", () => stop.abort());
   try {
-    const { mode, folder, root } = parsePracticeArgs(process.argv.slice(2));
+    const { mode, folder: requested, root } = parsePracticeArgs(process.argv.slice(2));
+    const folder = mode === "--generated" ? privateStudyDirectory(requested) : requested;
     const retained = mode === "--generated" ? await generate(folder, stop.signal) : root;
     console.log(JSON.stringify(replay(folder, retained), null, 2));
   } catch (error) {

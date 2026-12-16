@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { createStudyJournal, readStudyJournal } from "../experiments/shared-memory-p0/codex-journal.ts";
+import { createStudyJournal, privateStudyDirectory, readStudyJournal } from "../experiments/shared-memory-p0/codex-journal.ts";
 import { freezeTrial, trialDigest } from "../experiments/shared-memory-p0/trial.ts";
 
 const kinds = ["easy", "buried", "missing", "failure", "dispute", "distractor"] as const;
@@ -19,6 +19,30 @@ const plan = freezeTrial(
   })),
   { seed: "private-seed", client: "codex", configDigest: trialDigest("runtime"), tokenLimit: 100, toolLimit: 3, humanMsLimit: 100, feeMicrosLimit: 0 },
 );
+test("reject repository output before creating files, including ignored children and junction aliases", (t) => {
+  const parent = mkdtempSync(join(tmpdir(), "ac-output-test-"));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  for (const kind of ["linked", "main"]) {
+    const repo = join(parent, kind);
+    const ignored = join(repo, "ignored");
+    mkdirSync(ignored, { recursive: true });
+    if (kind === "main") mkdirSync(join(repo, ".git"));
+    else writeFileSync(join(repo, ".git"), "gitdir: ../other");
+    writeFileSync(join(repo, ".gitignore"), "ignored/");
+    const alias = join(parent, kind + "-alias");
+    symlinkSync(ignored, alias, process.platform === "win32" ? "junction" : "dir");
+    for (const base of [repo, ignored, alias]) {
+      const target = join(base, "out");
+      assert.throws(() => privateStudyDirectory(target), /outside Git/);
+      assert.throws(() => createStudyJournal(target, plan, plan.digest), /outside Git/);
+      assert.equal(existsSync(target), false);
+    }
+  }
+  const folder = join(parent, "new");
+  assert.doesNotThrow(() => privateStudyDirectory(folder));
+  assert.equal(existsSync(folder), false);
+});
+
 function fixture(t: TestContext) {
   const parent = mkdtempSync(join(tmpdir(), "ac-study-test-"));
   t.after(() => rmSync(parent, { recursive: true, force: true }));

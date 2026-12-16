@@ -7,7 +7,7 @@ import { qualifiedCodexExecutable } from "../../src/knowledge/codex-task-launche
 import { runStudyReceiver, studyFailureSnapshot } from "../codex-qualification/study-receiver.mjs";
 import { studySurface } from "../codex-qualification/study-tools.ts";
 import { runSchedule } from "./codex-execution.ts";
-import { readStudyJournal } from "./codex-journal.ts";
+import { privateStudyDirectory, readStudyJournal } from "./codex-journal.ts";
 import { practiceReader, preparePractice, replayPractice } from "./codex-rehearsal.ts";
 import { trialDigest } from "./trial.ts";
 
@@ -19,7 +19,7 @@ if (
   !((mode === "--generated" && root === undefined) || (mode === "--replay" && /^[0-9a-f]{64}$/.test(root ?? "")))
 )
   throw Error("Expected --generated NEW_PRIVATE_DIRECTORY or --replay PRIVATE_DIRECTORY RETAINED_ROOT");
-const out = resolve(folder),
+const out = mode === "--generated" ? privateStudyDirectory(folder) : resolve(folder),
   path = join(out, "journal");
 const source = new URL("../../", import.meta.url);
 const git = (...args) => execFileSync("git", args, { cwd: source, encoding: "utf8", windowsHide: true }).trim();

@@ -3,6 +3,7 @@
 import { verifyPracticeScript } from "./codex-action-audit.ts";
 import { type ActionCase, actionExamples } from "./codex-action-cases.ts";
 import { maskCodexRow, releaseCodexGrades, scoreCodexGrades, sealCodexGrades, type BlindPacket } from "./codex-action-grading.ts";
+import { studyDeadlineMs } from "../codex-qualification/study-tools.ts";
 import { createStudyAccess } from "../codex-qualification/study-access.ts";
 import { proveActionLookup } from "./codex-action-lookup.ts";
 import { type CodexCollection, collectCodexAssignment, replayCodexAssignment, verifyCollectedLookup } from "./codex-action-meter.ts";
@@ -67,7 +68,7 @@ export function actionPanel(codeDigest: string) {
     retries: 0,
     workspace: "fresh-empty",
     capMs: 900000,
-    practiceDeadlineMs: 60_000,
+    practiceDeadlineMs: studyDeadlineMs,
   });
   const runtime = { ...receiverRuntime, settingsDigest, codeDigest };
   return { cases, runtime, bindings, digest: trialDigest({ cases, runtime, bindings }) };
@@ -118,9 +119,9 @@ export function openActionSlot(batch: Batch, index: number, issued: IssuedAction
     sources: item.entry.sources,
     lookupDigest: binding.parity.lookupDigest,
     signal,
-    deadlineAtMs: issued.dispatchAtMs + 60_000,
+    deadlineAtMs: issued.dispatchAtMs + studyDeadlineMs,
     toolLimit: batch.plan.options.toolLimit,
-    current: () => trialDigest(item.entry.sources) === binding.parity.lookupDigest && now() < issued.dispatchAtMs + 60_000,
+    current: () => trialDigest(item.entry.sources) === binding.parity.lookupDigest && now() < issued.dispatchAtMs + studyDeadlineMs,
   });
   let calls = 0;
   const run = (name: string, args: unknown) => JSON.parse(access.call(identity, "call_" + ++calls, name, args));
@@ -158,7 +159,7 @@ export function auditAction(batch: Batch, index: number, evidence: ActionRecord)
   const { plan, panel } = batch;
   const { issued, receiver, backgroundMs } = structuredClone(evidence);
   const { item, binding, packet } = select(batch, index, issued);
-  check(receiver.terminalAtMs - issued.dispatchAtMs < 60_000);
+  check(receiver.terminalAtMs - issued.dispatchAtMs < studyDeadlineMs);
   check(trialDigest(evidence) === trialDigest({ issued, receiver, backgroundMs }) && backgroundMs <= receiver.boundAtMs - issued.dispatchAtMs);
   const { entry: c, rubric } = item;
   const { task, taskRevision, objective, sources } = c;

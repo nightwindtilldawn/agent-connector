@@ -4,7 +4,7 @@ This is a generated acceptance exercise for [protocol 1](codex-trial.md). It tes
 
 ## Run and independently replay the generated exercise
 
-Use a clean Windows checkout with Node 24, the locked dependencies and the [registered build](../codex-qualification/compatibility/0.177.4.json) on PATH. Use a new private directory outside the checkout. Keep it out of source control. Windows directory permissions come from its parent.
+Use a clean Windows checkout with Node 24, the locked dependencies and the [registered build](../codex-qualification/compatibility/0.177.4.json) on PATH. Use a trusted private parent directory outside every Git worktree, including ignored subdirectories. Choose a new directory for each exercise. Windows directory permissions come from its parent.
 
 ```powershell
 $driver = "experiments/shared-memory-p0/codex-action-exercise.ts"
@@ -21,9 +21,10 @@ The default offline tests include all 36 rows and intentional substitutions. The
 
 ```powershell
 node --test "test/p0-codex*.test.ts" test/p0-trial.test.ts
+$previous = $env:AC_P0_GENERATED_RECEIVER
 $env:AC_P0_GENERATED_RECEIVER = "1"
 try { node --test test/p0-codex-receiver.test.ts }
-finally { Remove-Item Env:AC_P0_GENERATED_RECEIVER }
+finally { $env:AC_P0_GENERATED_RECEIVER = $previous }
 ```
 
 ## What the checks establish

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { lookupChallenges, LookupCopy } from "../shared-memory-p0/codex-lookup.ts";
 import type { EvidenceManifest } from "../shared-memory-p0/evidence.ts";
 import { type Arm, trialDigest } from "../shared-memory-p0/trial.ts";
-import { createStudyLookup } from "./study-tools.ts";
+import { createStudyLookup, studyDeadlineMs } from "./study-tools.ts";
 
 interface Identity {
   unit: string;
@@ -110,7 +110,7 @@ export function preflightStudyLookup(arm: Arm, sources: EvidenceManifest, reques
     ...identity,
     sources,
     lookupDigest: trialDigest(sources),
-    deadlineAtMs: performance.now() + 60_000,
+    deadlineAtMs: performance.now() + studyDeadlineMs,
     signal: new AbortController().signal,
     toolLimit: requests.length + 1,
     current: () => true,
