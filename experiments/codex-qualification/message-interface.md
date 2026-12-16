@@ -14,7 +14,7 @@ node experiments/codex-qualification/message-interface.mjs
 node experiments/codex-qualification/message-interface.mjs --interactions
 ```
 
-The [runner](message-interface.mjs) uses a fresh Windows profile, workspace and ephemeral thread per arm. It reuses the launcher's handshake checks, disabled builtins, read-only sandbox, never-approve policy and teardown. Only a scripted loopback Responses endpoint receives the generated turn. No build registration, live tool handlers, owner interaction, authenticated model service, knowledge store, payment or permission change is involved. The first command tests fixtures only. The second inventories read tools. The last adds two inventories and four read-profile interactions.
+The [runner](message-interface.mjs) uses a fresh temporary Codex home, profile directories, workspace and ephemeral thread for each arm under the current Windows account. It reuses the launcher's handshake checks, disabled builtins, read-only sandbox, never-approve policy and teardown. Only a scripted loopback Responses endpoint receives the generated turn. No build registration, live tool handlers, owner interaction, authenticated model service, knowledge store, payment or permission change is involved. The first command tests fixtures only. The second inventories read tools. The last adds two inventories and four read-profile interactions.
 
 Two complete runs of the final probe produced identical reports. In every profile `message_user` offered one operation, `request_user_input`. Its required questions array contains objects with an ID, header, question and labeled options with descriptions. No async variant appeared. These inventories concern declared tools. No proposal, actual push or memory read was executed.
 
