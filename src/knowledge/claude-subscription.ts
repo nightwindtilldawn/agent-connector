@@ -6,6 +6,19 @@ import { builtinReadPlugins, restrictedReadSettings } from "./claude-read-launch
 
 export class SmokeRefusal extends Error {}
 
+const billingStages = { launch: "native launch", bootstrap: "bootstrap", owner: "the owner turn" } as const;
+
+/**
+ * The dedicated client has no enforceable included-only route for either turn.
+ * Account diagnostics describe a login. Stream events arrive after submission.
+ * Neither can establish billing for this execution, even on a qualified build.
+ */
+export function requireClaudeSubscriptionBilling(stage: keyof typeof billingStages): void {
+  throw new SmokeRefusal(
+    `Billing cannot be verified before ${billingStages[stage]}. The Claude launcher cannot confirm included usage and exclude paid fallback for this task.`,
+  );
+}
+
 export function subscriptionOwnerMode(args: readonly string[]): "healthy" | "stop" | "expiry" | null {
   if (args.length !== 1) return null;
   switch (args[0]) {

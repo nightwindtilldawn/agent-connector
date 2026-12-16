@@ -11,6 +11,7 @@ import {
   createLoopbackWorkbenchClaudeTaskLauncher,
   createWorkbenchClaudeTaskLauncher,
   LOOPBACK_WORKBENCH_READ_PROFILE,
+  WORKBENCH_CLAUDE_OBSERVE_PROFILE,
   WORKBENCH_CLAUDE_READ_PROFILE,
 } from "../src/knowledge/claude-task-launcher.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
@@ -44,8 +45,10 @@ test("workbench task preflight requires its own live enrollment, owner audience 
   try {
     process.env.LOCALAPPDATA = join(fixture, "missing");
     for (const prompt of [task.prompt, "A second owner task using this collection."]) {
-      await assert.rejects(run({ ...task, prompt }), /Dedicated native profile missing or redirected/);
+      await assert.rejects(run({ ...task, prompt }), /Billing cannot be verified before native launch/);
     }
+    const observe = createWorkbenchClaudeTaskLauncher({ ...host, observations: true });
+    await assert.rejects(observe({ ...task, profile: WORKBENCH_CLAUDE_OBSERVE_PROFILE }), /Billing cannot be verified before native launch/);
     const shuttingDown = new AbortController();
     const duringLookup = createWorkbenchClaudeTaskLauncher({
       ...host,

@@ -33,6 +33,7 @@ import { type ClaudeReadTask, ClaudeTaskTeardownError, PILOT_AUDIENCE } from "./
 import {
   dedicatedConfigDir,
   personalSubscriptionInit,
+  requireClaudeSubscriptionBilling,
   requirePersonalSubscription,
   subscriptionLimitRefusal,
   subscriptionOwnerMode,
@@ -457,6 +458,8 @@ function createTaskLauncher(
     )
       throw refused();
     if (shutdownSignal?.aborted) throw refused();
+    // Also covers direct launchers outside the workbench. Refuse before profile access, diagnostics or scratch creation.
+    if (recipient === "subscription") requireClaudeSubscriptionBilling("launch");
     checkpoint?.("preflight");
     const subscriptionDir = recipient === "subscription" ? await dedicatedConfigDir() : undefined;
     const qualified = await qualifiedClaudeExecutable();
@@ -560,10 +563,13 @@ function createTaskLauncher(
         await delay(Math.max(0, cutoff - performance.now() - 48000), undefined, { signal: task.signal });
         if (invalid || !live()) throw refused();
       }
-      const send = (text: string) =>
+      const send = (turn: "bootstrap" | "owner") => {
+        if (recipient === "subscription") requireClaudeSubscriptionBilling(turn);
+        checkpoint?.(turn === "bootstrap" ? "bootstrap-stream" : "owner-stream");
+        const text = turn === "bootstrap" ? CLAUDE_READ_BOOTSTRAP : task.prompt;
         proc.stdin.write(JSON.stringify({ type: "user", session_id: sessionId, parent_tool_use_id: null, message: { role: "user", content: text } }) + "\n");
-      checkpoint?.("bootstrap-stream");
-      send(CLAUDE_READ_BOOTSTRAP);
+      };
+      send("bootstrap");
       proc.stdout.setEncoding("utf8");
       let bytes = 0,
         pending = "";
@@ -582,8 +588,7 @@ function createTaskLauncher(
           const action = turns.receive(event);
           if (action === "send-owner") {
             if (!live() || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent() || shutdownSignal?.aborted) throw refused();
-            checkpoint?.("owner-stream");
-            send(task.prompt);
+            send("owner");
           } else if (action === "register") {
             if (!projectCurrent() || shutdownSignal?.aborted) throw refused();
             checkpoint?.("register");

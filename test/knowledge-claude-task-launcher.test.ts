@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readdir, realpath, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { PILOT_AUDIENCE } from "../src/knowledge/claude-read-pilot.ts";
+import { requireClaudeSubscriptionBilling, SmokeRefusal } from "../src/knowledge/claude-subscription.ts";
 import {
   CLAUDE_READ_MODEL,
   nativeObserveTools,
@@ -18,7 +22,10 @@ import {
   ClaudeTaskProtocolRefusal,
   ClaudeTaskTurns,
   claudePilotProfile,
+  createLoopbackClaudeTaskLauncher,
   createPilotClaudeTaskLauncher,
+  createSubscriptionFixtureTaskLauncher,
+  GENERATED_OWNER_READ,
   protocolRefusalLine,
 } from "../src/knowledge/claude-task-launcher.ts";
 import { classifyQualificationFailure } from "../src/knowledge/qualified-builds.ts";
@@ -56,6 +63,68 @@ function events() {
 }
 
 const windows = { skip: process.platform !== "win32" };
+
+test("the dedicated subscription cannot guarantee billing at launch or either turn", () => {
+  for (const stage of ["launch", "bootstrap", "owner"] as const) {
+    assert.throws(
+      () => requireClaudeSubscriptionBilling(stage),
+      (err) => err instanceof SmokeRefusal && err.message.includes(stage) && err.message.includes("paid fallback"),
+    );
+  }
+});
+
+test("a generated subscription task stops before native preflight while valid loopback reaches it", windows, async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "ac-pilot-native-"));
+  const dataDir = join(root, "engine");
+  const workspace = join(root, "project");
+  const server = join(dataDir, "server.json");
+  await mkdir(dataDir);
+  await mkdir(workspace);
+  await writeFile(server, JSON.stringify({ pid: process.pid, port: 1 }), { flag: "wx" });
+  const stages: string[] = [];
+  const host = {
+    root,
+    dataDir,
+    profile: "a".repeat(64),
+    admission: {} as never,
+    checkpoint(stage: string) {
+      stages.push(stage);
+      if (stage !== "launch") throw Error("Stop before any native probes.");
+    },
+  };
+  const task = {
+    unit: randomUUID(),
+    enrollment: randomUUID(),
+    workspace,
+    profile: host.profile,
+    audience: PILOT_AUDIENCE,
+    prompt: GENERATED_OWNER_READ,
+    expiresAt: Date.now() + 90_000,
+    signal: new AbortController().signal,
+    ready: () => assert.fail("Unexpected grant."),
+    // Even a caller asserting a free route cannot enable the subscription adapter.
+    proof: { source: "subscription", paidFallback: false },
+  };
+  const argv = process.argv;
+  try {
+    const operator = fileURLToPath(new URL("../experiments/claude-qualification/native-owner-task-check.mjs", import.meta.url));
+    process.argv = [process.execPath, operator, "--run-subscription-owner-task"];
+    await assert.rejects(createSubscriptionFixtureTaskLauncher(host)(task), /Billing cannot be verified before native launch/);
+    assert.deepEqual(stages, ["launch"]);
+    assert.deepEqual((await readdir(root)).sort(), ["engine", "project"]);
+    stages.length = 0;
+    const loopback = createLoopbackClaudeTaskLauncher({ ...host, modelUrl: "http://127.0.0.1:1", modelToken: randomUUID() });
+    await assert.rejects(loopback(task), /Stop before any native probes/);
+    assert.deepEqual(stages, ["launch", "preflight"]);
+  } finally {
+    process.argv = argv;
+    await unlink(server);
+    await rmdir(workspace);
+    await rmdir(dataDir);
+    await rmdir(root);
+  }
+});
+
 test("native coding permission mode is pinned for both turns and the deployed profile still requires dontAsk", windows, () => {
   const { session, cwd, init, result } = events();
   const native = { ...init, permissionMode: "default", tools: [...nativeReadTools, "Read", "Edit"] };

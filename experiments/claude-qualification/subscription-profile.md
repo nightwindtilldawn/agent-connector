@@ -1,5 +1,7 @@
 # Claude subscription qualification
 
+> **Historical evidence.** The [current launch policy](../../docs/claude-compatibility.md) blocks the genuine procedures below, including bootstrap. A successful account diagnostic cannot authorize a prompt. The client can consume paid usage after a plan limit.
+
 **Disposition, 5 December 2026.** Prefer the owner's native Claude subscription for the first authenticated synthetic trial. The current engine grants no agent access to real project knowledge. The bare launch and its negative qualification remain historical evidence.
 
 ## Native sign-in
