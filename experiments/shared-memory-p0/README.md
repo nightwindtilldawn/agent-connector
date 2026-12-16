@@ -1,8 +1,8 @@
-# Shared memory · P0 offline experiment
+# Shared memory · P0 experiments
 
-**Design baseline** [3360d78](https://github.com/nightwindtilldawn/agent-connector/commit/3360d782929209a8a1959269ea01020b2d7cfa88). This directory exercises the proposed policy on synthetic data. Nothing imports it from the product. It adds no source to Shared Knowledge, grants no access, changes no default and never launches a client. Keep project knowledge owner-only. [ADR 0004](../../docs/adr/0004-task-scoped-project-knowledge.md), [the delivery contract](../../docs/retrieval-and-citations.md) and [R1 v3](../../docs/delivery-experiment-protocol-v3.md) govern their existing paths. This experiment leaves all three intact.
+**Design baseline** [3360d78](https://github.com/nightwindtilldawn/agent-connector/commit/3360d782929209a8a1959269ea01020b2d7cfa88). This directory exercises the proposed policy on synthetic data. Nothing imports it from the product. It adds no source to Shared Knowledge, grants no access, and changes no default. Native qualification explicitly launches the registered Codex client with a scripted local endpoint. Keep project knowledge owner-only. [ADR 0004](../../docs/adr/0004-task-scoped-project-knowledge.md), [the delivery contract](../../docs/retrieval-and-citations.md) and [R1 v3](../../docs/delivery-experiment-protocol-v3.md) govern their existing paths. This experiment leaves all three intact.
 
-The [single-provider Codex protocol](codex-trial.md) adds measurement replay and lookup parity checks for a future no-preparer study. Run the same offline tests below. No client is invoked.
+The [single-provider Codex protocol](codex-trial.md) adds measurement replay and lookup parity checks for a future no-preparer study. The offline tests below invoke no client. See the [execution guide](codex-execution.md) for separate native generated rehearsal, custody, independent grading and remaining live prerequisites.
 
 ## Reproduction
 
