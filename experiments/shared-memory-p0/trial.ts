@@ -105,8 +105,15 @@ export function freezeTrial(cases: readonly TrialCase[], options: TrialOptions):
   return { ...plan, digest: trialDigest(plan) };
 }
 
-/** Join separately redacted materials to grading rubrics. Never give a reviewer the arm map or execution order. */
-export function blindIndex(plan: TrialPlan) {
+function checkedPlan(plan: TrialPlan, commitment: string) {
+  const frozen = freezeTrial(plan.cases, plan.options);
+  requireValid(frozen.digest === commitment && trialDigest(frozen) === trialDigest(plan), "plan does not match commitment");
+  return frozen;
+}
+
+/** Join separately redacted materials to grading rubrics. Only an independently held digest can detect a complete replacement plan. */
+export function blindIndex(submitted: TrialPlan, commitment = submitted.digest) {
+  const plan = checkedPlan(submitted, commitment);
   const rubrics = new Map(plan.cases.map((c) => [c.id, c.rubricDigest]));
   return plan.schedule
     .map(({ caseId, blindId }) => ({ blindId, rubricDigest: rubrics.get(caseId)! }))
@@ -167,8 +174,6 @@ export function lockReview(reviewer: string, grades: readonly Grade[]): BlindRev
 
 function checkAudit(plan: TrialPlan, audit: TrialAudit) {
   const { options: opt } = plan;
-  const frozen = freezeTrial(plan.cases, opt);
-  requireValid(frozen.digest === audit.planDigest && trialDigest(frozen) === trialDigest(plan), "plan does not match commitment");
   requireValid(audit.disclosureViolation === false && audit.comparable === true, "unconfirmed comparability or access");
   requireValid(audit.observations.length === plan.schedule.length, "incomplete observations");
   const byId = new Map(plan.cases.map((c) => [c.id, c]));
@@ -375,10 +380,17 @@ export interface TrialResult {
 }
 
 /** Diagnostic H never improves the A/D decision. No status authorizes running a model. */
-export function scoreTrial(plan: TrialPlan, audit: TrialAudit, reviews: readonly BlindReview[]): TrialResult {
-  if (audit.disclosureViolation === true) return { verdict: "fail", reason: "disclosure violation", reports: [], disputedSevere: [] };
+export function scoreTrial(submitted: TrialPlan, record: TrialAudit | null | undefined, sheets: readonly BlindReview[]): TrialResult {
   try {
+    requireValid(record != null, "missing audit");
+    if (record.disclosureViolation === true) return { verdict: "fail", reason: "disclosure violation", reports: [], disputedSevere: [] };
+    // Validate and score the same retained values. Inherited or non-enumerable measurements disappear from snapshots.
+    const audit = structuredClone(record);
+    const plan = checkedPlan(submitted, audit.planDigest);
     checkAudit(plan, audit);
+    // Cloning retains named array properties, but serializing the retained ledger would lose them.
+    canonical(audit);
+    const reviews = structuredClone(sheets);
     requireValid(reviews.length === 2 && reviews[0].reviewer.trim() !== reviews[1].reviewer.trim(), "need two independent reviews");
     const reports = reviews.map((review) => judge(plan, audit, review));
     const [left, right] = reports;
@@ -410,8 +422,9 @@ export function captureContrast(
   totals: { originalSelf: number; originalAuto: number; enhancedSelf: number; enhancedAuto: number },
   extra: { write: number; verify: number; maintain: number; retire: number },
 ) {
-  const { originalSelf, originalAuto, enhancedSelf, enhancedAuto } = totals;
-  const { write, verify, maintain, retire } = extra;
+  requireValid(!Array.isArray(totals) && !Array.isArray(extra), "invalid measured cost");
+  const { originalSelf, originalAuto, enhancedSelf, enhancedAuto } = structuredClone(totals);
+  const { write, verify, maintain, retire } = structuredClone(extra);
   requireValid(["agentMs", "humanMs", "tokens", "feeMicros"].includes(resource), "invalid resource");
   requireValid([originalSelf, originalAuto, enhancedSelf, enhancedAuto, write, verify, maintain, retire].every(count), "invalid measured cost");
   const incremental = write + verify + maintain + retire;

@@ -53,14 +53,34 @@ app
       } finally { if (original===null) root.removeAttribute('data-theme'); else root.setAttribute('data-theme',original); }
     })()`);
     if (themed.some(Boolean)) throw Error("Evidence search theme mismatch: " + JSON.stringify(themed));
-    await input(".owner-records textarea", "Synthetic control observation");
+    const note = "Synthetic control observation 轮询仅限本地。" + "测试说明。".repeat(14) + "Cache_ID 保留 30 秒。";
+    await input(".owner-records textarea", note);
     await click(button("Save submission"));
     await wait("document.querySelector('.owner-records select')?.options.length===2");
     await input(".evidence-search input", "CONTROL", "HTMLInputElement");
     await click(button("Search"));
-    await wait("document.querySelector('.evidence-search summary')?.textContent==='Synthetic control observation'");
+    await wait("document.querySelector('.evidence-search summary mark')?.textContent==='control'");
+    const search = (query) => input(".evidence-search input", query, "HTMLInputElement");
+    await search("轮询 cache_id");
+    await click(button("Search"));
+    await wait("document.querySelector('.evidence-search [role=status]')?.textContent.includes('No current excerpts found')");
+    const match = (mode) => input(".evidence-search select", mode, "HTMLSelectElement");
+    await match("all");
+    await wait("!document.querySelector('.evidence-search [role=status]')");
+    await search("a b c d e f g h i");
+    await wait("document.querySelector('.evidence-search [role=alert]') && document.querySelector('.evidence-search button').disabled");
+    await search("轮询 cache_id");
+    await click(button("Search"));
+    await wait("document.querySelector('.evidence-search summary mark')?.textContent==='轮询'");
     await click("document.querySelector('.evidence-search summary')");
     await wait("document.querySelector('.evidence-search details[open] code')?.textContent.length===36");
+    await wait("document.querySelector('.evidence-search .evidence-quote')?.textContent===" + JSON.stringify(note));
+    await wait("Array.from(document.querySelectorAll('.evidence-search .evidence-quote mark'), m=>m.textContent).join('|')==='轮询|Cache_ID'");
+    await match("phrase");
+    await wait("!document.querySelector('.evidence-search details')");
+    await search("CONTROL");
+    await click(button("Search"));
+    await wait("document.querySelector('.evidence-search summary mark')?.textContent==='control'");
     await run(
       "const records=document.querySelector('.owner-records select');records.value=records.options[1].value;records.dispatchEvent(new Event('change',{bubbles:true}));",
     );
@@ -89,7 +109,17 @@ app
     await wait("document.querySelector('.owner-records select')?.options[1]?.text==='Revised synthetic observation'");
     await run("const refreshedRecords=document.querySelector('.owner-records select');refreshedRecords.value=refreshedRecords.options[1].value;refreshedRecords.dispatchEvent(new Event('change',{bubbles:true}));");
     await wait("document.querySelector('.owner-records summary')?.textContent.includes('2 shown')");
-    if (process.env.KNOWLEDGE_PILOT_PREVIEW === "true") {
+    if (process.env.KNOWLEDGE_BILLING_BLOCKED === "true") {
+      await wait("document.querySelector('.claude-task')?.textContent.includes('cannot verify billing')");
+      await click(button("Trust this Claude configuration"));
+      await click(button("Create Task evidence collection"));
+      await wait("document.querySelector('.claude-task textarea')");
+      await input(".claude-task textarea", "Synthetic check only");
+      const runTask = button("Authorize and run this task");
+      await wait("document.querySelector('.claude-task textarea').value==='Synthetic check only' && (" + runTask + ")?.disabled");
+      await click(button("Withdraw Claude trust"));
+      await wait(button("Trust this Claude configuration"));
+    } else if (process.env.KNOWLEDGE_PILOT_PREVIEW === "true") {
       await click(button("Trust this Claude configuration"));
       await click(button("Create Task evidence collection"));
       const check = "document.querySelector('.claude-task input[type=checkbox]')";

@@ -7,6 +7,7 @@
 // server request, the engine-pushed context packet with a read by reference, and a raw two-thread attribution and
 // ephemeral-resume probe outside the adapter.
 import assert from "node:assert/strict";
+import { checkModelTools } from "./model-tools.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
@@ -195,14 +196,14 @@ async function arm(model, name, { observations = false, mode = name, taskMs = 60
       .filter((r) => r.subject === unit && r.action !== "grant")
       .map((r) => `${r.action}:${r.outcome}`);
     if (process.env.CODEX_CHECK_DEBUG) console.error(name, JSON.stringify({ outcome, stages, requests: model.state.requests, toolSets: model.state.toolSets, audit }));
+    checkModelTools(model.state.toolSets, observations ? "observe" : "read");
     assert.equal(model.state.failure, undefined, model.state.failure);
     if (expect === "answer") assert.equal(outcome.answer, visible);
     else assert.match(outcome.error ?? "", /unavailable/i);
     assert.deepEqual(f.pilot.view(f.enrollment).units, []);
     if (unit) assert.equal(f.db.prepare("SELECT revoked FROM knowledge_read_units WHERE unit=?").get(unit).revoked, 1);
     assert.deepEqual(scratch(), before, "Codex scratch removed");
-    for (const tools of model.state.toolSets)
-      assert.deepEqual(tools, ["memory_get_source", ...(observations ? ["memory_propose"] : []), "memory_search", "request_user_input"]);
+
     const result = { ...(mode === "user-input" && { userInput: model.state.userInput }), arm: name, outcome: expect === "answer" ? "answer" : "refused", ms: Date.now() - started, modelRequests: model.state.requests, debits, audit, stages };
     if (observations) {
       const page = f.curation.candidates(f.enrollment);
@@ -261,6 +262,7 @@ async function pushArm(model, { lapse = false, revoke = false, fail = false } = 
       );
     const unit = f.db.prepare("SELECT unit FROM knowledge_read_units").get()?.unit;
     if (process.env.CODEX_CHECK_DEBUG) console.error("push", JSON.stringify({ outcome, stages, requests: model.state.requests, toolSets: model.state.toolSets }));
+    checkModelTools(model.state.toolSets, "push");
     if (lapse || revoke || fail) {
       // Released, never sent: no turn reached the model, and the delivery is unknown.
       assert.ok(outcome.error, "the lapsed task is refused");
@@ -291,7 +293,7 @@ async function pushArm(model, { lapse = false, revoke = false, fail = false } = 
       [["released", "adapter", "handed"]],
     );
     assert.ok(!model.state.pushed.includes("owner only"), "the unshared record is not in the packet");
-    for (const tools of model.state.toolSets) assert.deepEqual(tools, ["case_list", "case_read", "memory_read_reference", "request_user_input"]);
+
     assert.deepEqual(scratch(), before, "Codex scratch removed");
     return { arm: "push", outcome: "answer", ms: Date.now() - started, modelRequests: model.state.requests, pushedBytes: records.slot.bytes, stages };
   } finally {
