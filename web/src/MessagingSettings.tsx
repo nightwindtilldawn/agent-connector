@@ -8,7 +8,8 @@ import type { MessagingPolicy, ContactPreview, ProjectConsent } from "../../src/
 import { api, messaging, type Session } from "./api.ts";
 import { AccessPage, type Act, type PermissionData, PairsPage, ProjectsPage } from "./MessagingPermissions.tsx";
 import type { Subpage } from "./Settings.tsx";
-import { Confirm, Group, NavRow, SettingRow, Switch, type Tone } from "./settingsParts.tsx";
+import { Confirm, Group, NavRow, SettingRow, Switch, type Tone, uiTone } from "./settingsParts.tsx";
+import { Actions, Button, FieldMessage, FolderField, Notice } from "./ui/index.ts";
 
 type PolicyKey = Exclude<keyof MessagingPolicy, "schema" | "enabled" | "firstContactApproval">;
 type Controls = { policy: MessagingPolicy; bounds: Record<PolicyKey, { min: number; max: number }> };
@@ -165,22 +166,23 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
   if (!data)
     return (
       <div className="ms-page">
-        <p role="status" className={notice ? "ms-notice tone-danger" : "ms-help"}>
-          {notice?.text ?? "Loading messaging settings…"}{" "}
-          {notice && (
-            <button type="button" className="ms-button" onClick={() => load().catch((e) => setNotice({ tone: "danger", text: e.message }))}>
-              Retry
-            </button>
-          )}
-        </p>
+        {notice ? (
+          <Notice tone="danger" actions={<Button onClick={() => load().catch((e) => setNotice({ tone: "danger", text: e.message }))}>Retry</Button>}>
+            {notice.text}
+          </Notice>
+        ) : (
+          <p role="status" className="ui-footnote">
+            Loading messaging settings…
+          </p>
+        )}
       </div>
     );
 
   const p = data.policy;
   const status = notice && (
-    <p className={`ms-notice tone-${notice.tone}`} role={notice.tone === "danger" ? "alert" : "status"}>
-      {notice.text}
-    </p>
+    <div className="ms-status">
+      <Notice tone={uiTone(notice.tone)}>{notice.text}</Notice>
+    </div>
   );
   const policyPage = (groups: Array<{ id: string; title: string; help: string; keys: PolicyKey[] }>) => (
     <PolicyForm
@@ -256,9 +258,9 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
           >
             {data.pending > 0 && (
               <div className="ms-actions start">
-                <button type="button" className="ms-button" disabled={busy} onClick={() => act("cleanup", {}, "Cleanup retried.")}>
+                <Button type="button" disabled={busy} onClick={() => act("cleanup", {}, "Cleanup retried.")}>
                   Retry cleanup
-                </button>
+                </Button>
               </div>
             )}
           </Group>
@@ -270,7 +272,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
   return (
     <div className="ms-page">
       {status}
-      <div className="ms-rows">
+      <div className="ui-rows">
         <SettingRow
           id="ms-enabled"
           label="Agent messaging"
@@ -278,6 +280,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
         >
           <Switch
             checked={p.enabled}
+            state
             labelledBy="ms-enabled"
             describedBy="ms-enabled-help"
             disabled={busy}
@@ -291,6 +294,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
         >
           <Switch
             checked={p.firstContactApproval}
+            state
             labelledBy="ms-first-contact"
             describedBy="ms-first-contact-help"
             disabled={busy}
@@ -320,7 +324,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
           id="ms-open-access"
           label="Agent access"
           summary={data.revocations.length ? `${num(data.revocations.length)} revoked` : "No sessions or agents revoked"}
-          tone={data.revocations.length ? "warn" : undefined}
+          tone={data.revocations.length ? "warning" : undefined}
           onOpen={() => open("access")}
         />
       </Group>
@@ -339,7 +343,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
           summary={`Text kept ${plural(p.contentRetentionDays, "day")} · records ${plural(p.metadataRetentionDays, "day")}${
             data.pending > 0 ? ` · ${plural(data.pending, "cleanup")} pending` : ""
           }`}
-          tone={data.pending > 0 ? "warn" : undefined}
+          tone={data.pending > 0 ? "warning" : undefined}
           onOpen={() => open("data")}
         />
       </Group>
@@ -447,24 +451,24 @@ function PolicyForm({
             const id = `ms-field-${k}`;
             const issue = problem(k);
             return (
-              <div key={k} className={`ms-row ms-number ${issue ? "invalid" : ""}`}>
-                <div className="ms-row-text">
-                  <label className="ms-label" htmlFor={id}>
+              <div key={k} className="ui-row">
+                <div className="ui-row-text">
+                  <label className="ui-row-label" htmlFor={id}>
                     {f.label}
                   </label>
-                  <div className="ms-help" id={`${id}-help`}>
+                  <span className="ui-row-help" id={`${id}-help`}>
                     {f.help}
-                  </div>
+                  </span>
                   {issue && (
-                    <div className="ms-field-error" id={`${id}-error`}>
+                    <FieldMessage id={`${id}-error`} tone="danger">
                       {issue}
-                    </div>
+                    </FieldMessage>
                   )}
                 </div>
-                <div className="ms-row-control ms-unit-input">
+                <div className="ui-row-control ui-number">
                   <input
                     id={id}
-                    className="ms-input ms-num"
+                    className="ui-input"
                     inputMode={f.whole ? "numeric" : "decimal"}
                     value={draft[k]}
                     aria-invalid={!!issue}
@@ -475,8 +479,8 @@ function PolicyForm({
                       if (state !== "saving") setState("idle");
                     }}
                   />
-                  <span className="ms-unit">{f.unit}</span>
-                  <span className="ms-range" id={`${id}-range`}>
+                  <span className="ui-number-unit">{f.unit}</span>
+                  <span className="ui-number-range" id={`${id}-range`}>
                     {num(bounds[k].min / f.scale)}–{num(bounds[k].max / f.scale)}
                   </span>
                 </div>
@@ -502,9 +506,8 @@ function PolicyForm({
           </span>
           {dirty && (
             <span className="ms-actions">
-              <button
+              <Button
                 type="button"
-                className="ms-button"
                 disabled={state === "saving"}
                 onClick={() => {
                   setDraft(fresh());
@@ -512,10 +515,10 @@ function PolicyForm({
                 }}
               >
                 Discard
-              </button>
-              <button type="submit" className="ms-button primary" disabled={state === "saving" || invalid}>
+              </Button>
+              <Button type="submit" variant="primary" disabled={state === "saving" || invalid}>
                 {state === "saving" ? "Saving…" : "Save changes"}
-              </button>
+              </Button>
             </span>
           )}
         </div>
@@ -570,14 +573,17 @@ function ContactSettings({ enabled, selections, busy, act }: { enabled: boolean;
             }
           }}
         >
-          <label htmlFor="ms-contact-path">Git or registered folder path</label>
-          <input id="ms-contact-path" className="ms-input" value={path} disabled={!enabled || busy || checking} onChange={(e) => setPath(e.target.value)} />
-          {error && <p role="alert">{error}</p>}
-          <div className="ms-actions">
-            <button className="ms-button" type="submit" disabled={!enabled || busy || checking || !path.trim()}>
-              Review project
-            </button>
-          </div>
+          <FolderField
+            label="Git or registered folder path"
+            className="ms-field grow"
+            value={path}
+            disabled={!enabled || busy || checking}
+            error={error || undefined}
+            onChange={(e) => setPath(e.target.value)}
+          />
+          <Button type="submit" busy={checking} disabled={!checking && (!enabled || busy || !path.trim())}>
+            Review project
+          </Button>
         </form>
       ) : (
         <div className="ms-panel" style={{ overflowWrap: "anywhere" }}>
@@ -597,12 +603,12 @@ function ContactSettings({ enabled, selections, busy, act }: { enabled: boolean;
             Replacing the project root or shared Git metadata requires new consent. Temporary identity check failures suspend automatic consent until
             verification succeeds. {preview.kind === "folder" && "Unregistering this folder ends consent. Registering it again requires new confirmation."}
           </p>
-          <div className="ms-actions">
-            <button className="ms-button" disabled={busy} onClick={() => setPreview(null)}>
+          <Actions align="end">
+            <Button disabled={busy} onClick={() => setPreview(null)}>
               Cancel
-            </button>
-            <button
-              className="ms-button primary"
+            </Button>
+            <Button
+              variant="primary"
               disabled={busy || !enabled}
               onClick={async () => {
                 if (await act("contact", { action: "add", confirmed: true, confirmation: preview.confirmation }, "Project consent added.")) setPath("");
@@ -610,8 +616,8 @@ function ContactSettings({ enabled, selections, busy, act }: { enabled: boolean;
               }}
             >
               Allow first contact
-            </button>
-          </div>
+            </Button>
+          </Actions>
         </div>
       )}
     </Group>

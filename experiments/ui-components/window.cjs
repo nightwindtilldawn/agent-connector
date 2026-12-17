@@ -1,0 +1,354 @@
+// The preview window for capture.mjs: opens Settings on every page in light and dark, wide and narrow, and saves
+// what it shows, and checks that nothing is wider than its panel. With UI_PREVIEW_CHECKS it also checks the page
+// refreshes (Agents, Usage & Billing): their place in the header, a draft kept through a refresh and through a
+// failed one, keyboard focus with the tooltip, and Escape.
+const { app, BrowserWindow, session } = require("electron");
+const { writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+
+const OUT = process.env.UI_PREVIEW_OUT;
+const LABEL = process.env.UI_PREVIEW_LABEL;
+const PAGES = ["general", "conversations", "notifications", "agents", "billing", "messaging", "knowledge"];
+const SIZES = { wide: [1100, 860], narrow: [600, 860] };
+
+app.setPath("userData", process.env.UI_PREVIEW_PROFILE);
+app.disableHardwareAcceleration();
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+app
+  .whenReady()
+  .then(async () => {
+    // Signed in as the desktop app is: its requests to this engine carry the run's bearer (app/main.mjs).
+    // `failing`: requests to this path fail, as an engine that can't answer would, to check a failed refresh.
+    let failing = "";
+    const ours = (url) => url.startsWith(process.env.UI_PREVIEW_ORIGIN + "/");
+    session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      if (ours(details.url)) details.requestHeaders.Authorization = `Bearer ${process.env.UI_PREVIEW_BEARER}`;
+      callback({ requestHeaders: details.requestHeaders });
+    });
+    // `overlap` (from 1): every read of the launched sessions fails, and the first is held while the engine
+    // announces a change, so a background read starts, and fails, while the page's own read is still out
+    // (found by Codex's re-review of bcafaa4).
+    let overlap = 0;
+    session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+      if (overlap && ours(details.url) && new URL(details.url).pathname === "/api/v1/workbench/launchers") {
+        if (overlap++ === 1) {
+          process.send?.("change");
+          setTimeout(() => callback({ cancel: true }), 1600);
+        } else callback({ cancel: true });
+        return;
+      }
+      callback({ cancel: !!failing && ours(details.url) && new URL(details.url).pathname === failing });
+    });
+    const w = new BrowserWindow({ show: false, width: 1100, height: 860, webPreferences: { offscreen: true, backgroundThrottling: false } });
+    w.webContents.setFrameRate(30);
+    const run = (code) =>
+      w.webContents.executeJavaScript(code).catch((e) => {
+        throw Error(`${e.message}\n  in: ${code.slice(0, 160)}`);
+      });
+    const wait = async (code, what = code) => {
+      for (let i = 0; i < 100; i++) {
+        if (await run(`Boolean(${code})`)) return;
+        await sleep(80);
+      }
+      const panel = await run("document.querySelector('#settings-panel')?.innerText.slice(0, 400) ?? ''");
+      throw Error(`Timed out: ${what}. The panel shows: ${panel}`);
+    };
+    // Paths under the user's profile or the preview's temporary folder never reach a picture.
+    const mask = () =>
+      run(`(() => {
+        const swap = (s) => s.split(${JSON.stringify(process.env.UI_PREVIEW_TEMP)}).join("%TEMP%\\\\ac-ui-preview").split(${JSON.stringify(process.env.UI_PREVIEW_HOME)}).join("%USERPROFILE%");
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.nodeValue.includes(":\\\\")) n.nodeValue = swap(n.nodeValue);
+        for (const el of document.querySelectorAll("input, select option, [title]")) {
+          if (el.value?.includes?.(":\\\\")) el.value = swap(el.value);
+          if (el.title?.includes(":\\\\")) el.title = swap(el.title);
+        }
+      })()`);
+    const shot = async (name) => {
+      await mask();
+      await sleep(250);
+      const image = await w.webContents.capturePage();
+      writeFileSync(join(OUT, `${name}.png`), image.toPNG());
+    };
+
+    await w.loadURL(process.env.UI_PREVIEW_URL);
+    await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
+    const failures = [];
+
+    for (const theme of process.env.UI_PREVIEW_SHOTS ? ["light", "dark"] : []) {
+      for (const [size, [width, height]] of Object.entries(SIZES)) {
+        w.setSize(width, height);
+        await run(`localStorage.setItem("theme", ${JSON.stringify(theme)}); location.reload(); void 0`);
+        await sleep(400);
+        await wait("document.querySelector('[aria-label=Settings]')", "the workbench after reload");
+        await run("document.querySelector('[aria-label=Settings]').click()");
+        await wait("document.querySelector('.modal.settings')", "Settings");
+        for (const page of PAGES) {
+          await run(`document.querySelector('#settings-tab-${page}').click()`);
+          await sleep(page === "agents" ? 1500 : 700);
+          await shot(`${LABEL}-${theme}-${size}-${page}`);
+          if (page === "agents") {
+            // The whole page, every disclosure open, as one picture.
+            await run(`(() => {
+              for (const d of document.querySelectorAll('#settings-panel details')) d.open = true;
+              const s = document.createElement('style'); s.id = 'preview-full';
+              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
+              document.head.append(s);
+            })()`);
+            await sleep(300);
+            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
+            w.setSize(width, Math.max(height, full));
+            await sleep(500);
+            await shot(`${LABEL}-${theme}-${size}-agents-full`);
+            w.setSize(width, height);
+            await run("document.querySelector('#preview-full')?.remove(); for (const d of document.querySelectorAll('#settings-panel details')) d.open = false; void 0");
+            await sleep(300);
+          }
+          if (page === "knowledge") {
+            // The project is enrolled by capture.mjs: show Shared Memory with Project Trusted's editor open.
+            await wait("document.querySelector('.memory-policy input[value=project]')", "the policy editor");
+            await run("document.querySelector('.memory-policy input[value=project]').click()");
+            await sleep(400);
+            await run(`(() => {
+              const s = document.createElement('style'); s.id = 'preview-full';
+              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
+              document.head.append(s);
+            })()`);
+            await sleep(300);
+            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
+            w.setSize(width, Math.max(height, full));
+            await sleep(500);
+            await shot(`${LABEL}-${theme}-${size}-knowledge-memory`);
+            w.setSize(width, height);
+            await run("document.querySelector('#preview-full')?.remove(); void 0");
+            await sleep(300);
+          }
+          // Nothing on a page may be wider than its panel (narrow-window acceptance).
+          const overflow = await run(`(() => {
+            const panel = document.querySelector('#settings-panel');
+            const edge = panel.getBoundingClientRect().right + 1;
+            return [...panel.querySelectorAll('*')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > edge && getComputedStyle(el).position !== 'fixed')
+              .slice(0, 3).map((el) => el.tagName.toLowerCase() + '.' + [...el.classList].join('.'));
+          })()`);
+          if (overflow.length) failures.push(`${theme} ${size} ${page}: wider than the panel: ${overflow.join(", ")}`);
+        }
+      }
+    }
+
+    if (process.env.UI_PREVIEW_CHECKS) {
+      // Each page refresh (docs/ui-components.md, "Page refresh"): in the header, right before Close, named, with a
+      // tooltip, turning while it reads, and no other refresh button on the page.
+      const REFRESH = { agents: "Refresh agent status", billing: "Refresh usage and billing" };
+      w.setSize(1100, 860);
+      const key = (keyCode) => {
+        w.webContents.sendInputEvent({ type: "keyDown", keyCode });
+        w.webContents.sendInputEvent({ type: "keyUp", keyCode });
+      };
+      // An off-screen window never has the system's focus: emulate it, so keyboard focus is focus-visible as in the app.
+      w.webContents.debugger.attach("1.3");
+      await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+      const native = await run("'interestForElement' in HTMLButtonElement.prototype");
+      // Every check in each theme, so the pictures of the tooltip and the failure notice show both.
+      for (const theme of ["light", "dark"]) {
+        await run(`localStorage.setItem("theme", ${JSON.stringify(theme)}); location.reload(); void 0`);
+        await sleep(400);
+        await wait("document.querySelector('[aria-label=Settings]')", "the workbench after reload");
+        await run("document.querySelector('[aria-label=Settings]').click()");
+        await wait("document.querySelector('.modal.settings')", "Settings");
+        const button = (label) => `document.querySelector('.settings-head [aria-label="${label}"]')`;
+        const open = async (page) => {
+          await run(`document.querySelector('#settings-tab-${page}').click(); void 0`);
+          await wait(button(REFRESH[page]), `the ${page} refresh button`);
+          await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} page to load`);
+        };
+        const refresh = async (page) => {
+          await run(`${button(REFRESH[page])}.click(); void 0`);
+          await sleep(100);
+          await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} refresh to finish`);
+          await sleep(400);
+        };
+        const notice = (title) => run(`[...document.querySelectorAll('#settings-panel .ui-notice-title')].some((t) => t.textContent === ${JSON.stringify(title)})`);
+        for (const page of Object.keys(REFRESH)) {
+          await open(page);
+          const order = await run("[...document.querySelector('.settings-head').querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))");
+          if (order.at(-1) !== "Close settings" || order.at(-2) !== REFRESH[page]) failures.push(`${theme} ${page} header buttons: ${order.join(", ")}`);
+          const extra = await run("[...document.querySelectorAll('#settings-panel button')].map((b) => b.textContent.trim()).filter((t) => /^(check again|refresh)$/i.test(t))");
+          if (extra.length) failures.push(`${theme} ${page} still has its own ${extra.join(", ")} button`);
+        }
+
+        // Agents, when only the launched sessions can't be read: the first read, a retry and the recovery each tell
+        // the truth. No "updated" while anything failed; the Grok Build card comes back once the read works.
+        const announced = () => run("document.querySelector('.settings-head .ui-visually-hidden[role=status]')?.textContent ?? ''");
+        const grok = "!!document.querySelector('#settings-panel input[name=workspace]')";
+        await run(`document.querySelector('#settings-tab-general').click(); void 0`);
+        failing = "/api/v1/workbench/launchers";
+        await open("agents");
+        if (!(await notice("Status not updated"))) failures.push(`${theme} agents: a first read without the launched sessions said nothing`);
+        await refresh("agents");
+        if (!(await notice("Status not updated"))) failures.push(`${theme} agents: a failed retry said nothing`);
+        if ((await announced()) === "Agent status updated.") failures.push(`${theme} agents: a failed retry was announced as updated`);
+        failing = "";
+        await refresh("agents");
+        if (await notice("Status not updated")) failures.push(`${theme} agents: the failure notice stayed after the recovery`);
+        if (!(await run(grok))) failures.push(`${theme} agents: the recovery didn't bring the Grok Build card back`);
+        if ((await announced()) !== "Agent status updated.") failures.push(`${theme} agents: the recovery wasn't announced: ${await announced()}`);
+
+        // The same when a background read of the launched sessions starts while the page's own read is out, and
+        // both fail: a newer read that failed too answers for nothing.
+        await run(`document.querySelector('#settings-tab-general').click(); void 0`);
+        overlap = 1;
+        await open("agents");
+        const entry = { notice: await notice("Status not updated"), reads: overlap - 1 };
+        if (!entry.notice || entry.reads < 2) failures.push(`${theme} agents: overlapping failed reads on entry: ${JSON.stringify(entry)}`);
+        overlap = 1;
+        await refresh("agents");
+        const retry = { notice: await notice("Status not updated"), announced: await announced(), reads: overlap - 1 };
+        if (!retry.notice || retry.announced === "Agent status updated." || retry.reads < 2)
+          failures.push(`${theme} agents: overlapping failed reads on a retry: ${JSON.stringify(retry)}`);
+        overlap = 0;
+        await refresh("agents");
+        if ((await notice("Status not updated")) || !(await run(grok))) failures.push(`${theme} agents: no recovery after overlapping failed reads`);
+
+        // Agents: a draft in the workspace field survives a refresh, and a failed one.
+        await open("agents");
+        await wait("document.querySelector('#settings-panel input[name=workspace]')", "the workspace field");
+        await run(`(() => {
+          const field = document.querySelector('#settings-panel input[name=workspace]');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'D:\\\\work\\\\draft');
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        const workspace = () => run("document.querySelector('#settings-panel input[name=workspace]')?.value");
+        await refresh("agents");
+        if ((await workspace()) !== "D:\\work\\draft") failures.push(`${theme} agents: the workspace draft was lost on refresh: ${await workspace()}`);
+        failing = "/api/hooks";
+        await refresh("agents");
+        failing = "";
+        if (!(await notice("Status not updated"))) failures.push(`${theme} agents: a failed refresh said nothing`);
+        if ((await workspace()) !== "D:\\work\\draft") failures.push(`${theme} agents: the workspace draft was lost on a failed refresh: ${await workspace()}`);
+        await shot(`${LABEL}-${theme}-wide-agents-refresh-failed`);
+        await refresh("agents");
+        if (await notice("Status not updated")) failures.push(`${theme} agents: the failure notice stayed after a refresh that worked`);
+        // With the card shown and a draft in it, a refresh that can't read the launched sessions keeps both, and says so.
+        failing = "/api/v1/workbench/launchers";
+        await refresh("agents");
+        failing = "";
+        if (!(await notice("Status not updated"))) failures.push(`${theme} agents: a refresh with stale launched sessions said nothing`);
+        if ((await announced()) === "Agent status updated.") failures.push(`${theme} agents: a refresh with stale launched sessions was announced as updated`);
+        if ((await workspace()) !== "D:\\work\\draft" || !(await run(grok))) failures.push(`${theme} agents: a refresh with stale launched sessions lost the card or its draft`);
+        overlap = 1;
+        await refresh("agents");
+        const shown = { notice: await notice("Status not updated"), announced: await announced(), reads: overlap - 1, draft: await workspace(), card: await run(grok) };
+        overlap = 0;
+        if (!shown.notice || shown.announced === "Agent status updated." || shown.reads < 2 || shown.draft !== "D:\\work\\draft" || !shown.card)
+          failures.push(`${theme} agents: overlapping failed reads with the card shown: ${JSON.stringify(shown)}`);
+        await refresh("agents");
+
+        // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
+        await open("billing");
+        const only = "document.querySelector('.billing-page .billing-editor [role=switch]')";
+        await wait(only, "the Subscription Only switch");
+        if (await run(`${only}.disabled`)) failures.push(`${theme} billing: the editor is read-only; the window isn't signed in as the app`);
+        await run(`${only}.click(); void 0`);
+        await sleep(200);
+        const draft = () => run(`({ on: ${only}?.getAttribute('aria-checked'), save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
+        const before = await draft();
+        if (before.on !== "false" || !before.save) failures.push(`${theme} billing: the draft didn't start: ${JSON.stringify(before)}`);
+        await refresh("billing");
+        const kept = await draft();
+        if (kept.on !== "false" || !kept.save) failures.push(`${theme} billing: the draft was lost on refresh: ${JSON.stringify(kept)}`);
+        failing = "/api/v1/billing";
+        await refresh("billing");
+        failing = "";
+        if (!(await notice("Usage and billing not updated"))) failures.push(`${theme} billing: a failed refresh said nothing`);
+        const after = await draft();
+        if (after.on !== "false" || !after.save) failures.push(`${theme} billing: the draft was lost on a failed refresh: ${JSON.stringify(after)}`);
+        await shot(`${LABEL}-${theme}-wide-billing-refresh-failed`);
+        await refresh("billing");
+        if (await notice("Usage and billing not updated")) failures.push(`${theme} billing: the failure notice stayed after a refresh that worked`);
+        // The acknowledgement a monitored budget asks for: a consent Checkbox in a warning Notice (never saved).
+        await run(`(() => {
+          const mode = document.querySelector('.billing-page .billing-editor select');
+          mode.value = 'monitored';
+          mode.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        // (Before 131d3e0 the acknowledgement was itself a notice-styled label.)
+        const ack = "document.querySelector('.billing-page :is(.ui-notice--warning .ui-checkbox, .ui-notice--warning.ui-checkbox)')";
+        await wait(ack, "the risk acknowledgement");
+        await run(`${ack}.scrollIntoView({ block: 'center' }); void 0`);
+        await shot(`${LABEL}-${theme}-wide-billing-acknowledgement`);
+
+        // Escape inside an inline confirmation cancels it and gives the focus back to its button. Settings stays open
+        // until the next Escape. Nothing is withdrawn.
+        await run(`document.querySelector('#settings-tab-knowledge').click(); void 0`);
+        const withdraw = "[...document.querySelectorAll('#settings-panel button')].find((b) => b.textContent.trim() === 'Withdraw enrollment')";
+        await wait(withdraw, "Withdraw enrollment");
+        await run(`${withdraw}.click(); void 0`);
+        await wait("document.querySelector('#settings-panel .ui-confirm') && document.activeElement?.textContent.trim() === 'Cancel'", "the confirmation");
+        key("Escape");
+        await sleep(400);
+        const asked = await run(
+          "({ confirm: !!document.querySelector('#settings-panel .ui-confirm'), open: !!document.querySelector('.modal.settings'), focus: document.activeElement?.textContent.trim() })",
+        );
+        if (asked.confirm || !asked.open || asked.focus !== "Withdraw enrollment") failures.push(`${theme} Escape in a confirmation: ${JSON.stringify(asked)}`);
+        key("Escape");
+        await sleep(400);
+        if (await run("!!document.querySelector('.modal.settings')")) failures.push(`${theme} the Escape after a cancelled confirmation did not close Settings`);
+        await run("document.querySelector('[aria-label=Settings]').click()");
+        await wait("document.querySelector('.modal.settings')", "Settings again");
+
+        // Keyboard: Tab from the selected section reaches its page's refresh, which shows its tooltip.
+        for (const page of Object.keys(REFRESH)) {
+          await open(page);
+          await run(`document.querySelector('#settings-tab-${page}').focus(); void 0`);
+          key("Tab");
+          await sleep(1200);
+          const focused = await run("document.activeElement?.getAttribute('aria-label')");
+          if (focused !== REFRESH[page]) failures.push(`${theme} ${page}: Tab from the section list reached: ${focused}`);
+          const tip = await run("(() => { const t = document.querySelector('.settings-head .ui-tooltip:popover-open'); return t ? t.textContent : null })()");
+          if (tip !== REFRESH[page]) {
+            const why = await run(`(() => {
+              const b = document.activeElement;
+              return JSON.stringify({ focusVisible: b?.matches(':focus-visible'), hasFocus: document.hasFocus(), target: b?.interestForElement?.id ?? null });
+            })()`);
+            failures.push(`${theme} ${page}: tooltip on keyboard focus (${native ? "interestfor" : "script fallback"}): ${tip} ${why}`);
+          }
+          await shot(`${LABEL}-${theme}-wide-${page}-tooltip`);
+        }
+        // Escape closes the tooltip first, and only the next Escape closes Settings.
+        key("Escape");
+        await sleep(400);
+        const state = await run("({ tip: !!document.querySelector('.ui-tooltip:popover-open'), open: !!document.querySelector('.modal.settings') })");
+        if (state.tip || !state.open) failures.push(`${theme} first Escape: tooltip open ${state.tip}, settings open ${state.open}`);
+        key("Escape");
+        await sleep(400);
+        if (await run("!!document.querySelector('.modal.settings')")) failures.push(`${theme} the second Escape did not close Settings`);
+      }
+      // Reduced motion: nothing turns, and a busy icon stays visibly busy.
+      await w.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      const still = await run(`(() => {
+        const icon = document.createElement('span'); icon.className = 'ui-spin';
+        const spinner = document.createElement('span'); spinner.className = 'ui-spinner';
+        document.body.append(icon, spinner);
+        const seen = [getComputedStyle(icon).animationName, getComputedStyle(spinner).animationName, getComputedStyle(icon).opacity];
+        icon.remove(); spinner.remove();
+        return seen;
+      })()`);
+      if (still[0] !== "none" || still[1] !== "none" || Number(still[2]) >= 1) failures.push(`reduced motion: ${still.join(", ")}`);
+      await w.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [] });
+      console.log(`Checks ran with the ${native ? "native interestfor" : "script fallback"} tooltip.`);
+    }
+
+    if (failures.length) {
+      console.error(failures.join("\n"));
+      app.exit(1);
+    } else {
+      console.log(`Saved ${LABEL} screenshots to ${OUT}`);
+      app.exit(0);
+    }
+  })
+  .catch((e) => {
+    console.error(e);
+    app.exit(1);
+  });

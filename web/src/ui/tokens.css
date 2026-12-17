@@ -1,0 +1,84 @@
+/* Agent Connector's design tokens, apart from colour: type, spacing, control heights, radius, borders, focus,
+   motion and elevation. Colour roles are defined once per theme in ../styles.css (docs/ui-color-theme-spec.md);
+   everything here is the same in both themes. Components in ./ui.css use only these and the colour roles.
+   How to use them: docs/ui-components.md. A new token is added here, documented there, and checked by
+   test/ui-components.test.ts. */
+:root {
+  /* Type. One family for the interface, one for code, paths and keys. */
+  --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --font-size-xs: 11px; /* badges, technical labels */
+  --font-size-sm: 12px; /* help, metadata, secondary text */
+  --font-size-md: 13px; /* controls: buttons, inputs, options, tabs */
+  --font-size-lg: 14px; /* setting and card titles, body text */
+  --font-size-xl: 15px; /* page and dialog titles */
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --line-height-tight: 1.25;
+  --line-height-normal: 1.45;
+  --letter-spacing-caps: 0.04em; /* uppercase section titles */
+
+  /* Spacing, on a 4px grid. */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  /* What the spacing is for. Adjacent controls always sit this far apart (Actions). */
+  --gap-controls: var(--space-2);
+  --gap-inline: var(--space-1-5); /* an icon and its text, a dot and its label */
+  --gap-stack: var(--space-3); /* blocks inside a card or a group */
+  --gap-section: var(--space-6); /* between groups on a page */
+  --page-inline: var(--space-7); /* a settings page's side margin */
+
+  /* Control heights: every button, input, select and segmented control in a row lines up. */
+  --control-height-sm: 24px;
+  --control-height-md: 28px;
+  --control-height-lg: 32px;
+  --control-padding-inline: 12px;
+  --control-padding-inline-sm: 8px;
+  --icon-size-sm: 14px;
+  --icon-size-md: 16px;
+
+  /* Shape. */
+  --radius-xs: 3px; /* inline code */
+  --radius-sm: 4px; /* disclosure summaries, small focus targets */
+  --radius-md: 6px; /* controls */
+  --radius-lg: 8px; /* notices, panels, menus */
+  --radius-xl: 10px; /* cards */
+  --radius-2xl: 12px; /* dialogs */
+  --radius-pill: 999px; /* badges, switches */
+  --border-width: 1px;
+
+  /* Keyboard focus: always an outline in --color-focus-ring, never only a background. */
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px; /* outside a control with its own fill */
+  --focus-ring-inset: -2px; /* inside a full-width row */
+
+  /* Motion. Everything that moves stops under prefers-reduced-motion. */
+  --duration-fast: 120ms;
+  --duration-normal: 150ms;
+  --duration-slow: 220ms;
+  --duration-spin: 800ms;
+  --easing-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Elevation, for surfaces above the page. */
+  --shadow-popover: 0 8px 24px #00000030;
+  --shadow-dialog: 0 20px 60px #00000055;
+  --shadow-knob: 0 1px 2px #00000044;
+
+  /* Component constants: the one colour that isn't a theme role. A switch's knob is white while off in both
+     themes, as on Windows; on, it takes --color-accent-on (docs/ui-components.md, "Exceptions"). */
+  --switch-knob: #ffffff;
+
+  /* Layers. */
+  --layer-popover: 50;
+  --layer-dialog: 100;
+}

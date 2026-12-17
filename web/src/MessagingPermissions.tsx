@@ -20,6 +20,7 @@ import {
   shortDate,
   TechnicalDetails,
 } from "./settingsParts.tsx";
+import { Button, Checkbox, FolderField, Segmented } from "./ui/index.ts";
 
 /** Runs a change through a messaging route; resolves true when it was accepted. */
 export type Act = (route: string, body: unknown, success: string) => Promise<boolean>;
@@ -83,20 +84,17 @@ export function ProjectsPage({ data, act, busy }: { data: PermissionData; act: A
             if (await act("projects", { action: "register", path }, "Project added.")) setPath("");
           }}
         >
-          <label className="ms-field grow" htmlFor="ms-project-path">
-            <span>Add a project folder</span>
-            <input
-              id="ms-project-path"
-              className="ms-input"
-              required
-              value={path}
-              onChange={(e) => setPath(e.target.value)}
-              placeholder="C:\\path\\to\\project"
-            />
-          </label>
-          <button type="submit" className="ms-button" disabled={busy || !path.trim()}>
+          <FolderField
+            label="Add a project folder"
+            className="ms-field grow"
+            required
+            value={path}
+            onChange={(e) => setPath(e.target.value)}
+            placeholder="Full path, such as D:\work\project"
+          />
+          <Button type="submit" disabled={busy || !path.trim()}>
             Add project
-          </button>
+          </Button>
         </form>
       </Group>
 
@@ -142,7 +140,7 @@ export function ProjectsPage({ data, act, busy }: { data: PermissionData; act: A
           >
             <label className="ms-field" htmlFor="ms-dir-from">
               <span>From</span>
-              <select id="ms-dir-from" className="ms-input" required value={from} onChange={(e) => setFrom(e.target.value)}>
+              <select id="ms-dir-from" className="ui-input" required value={from} onChange={(e) => setFrom(e.target.value)}>
                 <option value="">Choose a project</option>
                 {data.registered.map((p) => (
                   <option key={p.root} value={p.root}>
@@ -153,7 +151,7 @@ export function ProjectsPage({ data, act, busy }: { data: PermissionData; act: A
             </label>
             <label className="ms-field" htmlFor="ms-dir-to">
               <span>To</span>
-              <select id="ms-dir-to" className="ms-input" required value={to} onChange={(e) => setTo(e.target.value)}>
+              <select id="ms-dir-to" className="ui-input" required value={to} onChange={(e) => setTo(e.target.value)}>
                 <option value="">Choose a project</option>
                 {data.registered
                   .filter((p) => p.root !== from)
@@ -164,12 +162,10 @@ export function ProjectsPage({ data, act, busy }: { data: PermissionData; act: A
                   ))}
               </select>
             </label>
-            <label className="ms-check">
-              <input type="checkbox" checked={replies} onChange={(e) => setReplies(e.target.checked)} /> Allow replies
-            </label>
-            <button type="submit" className="ms-button" disabled={busy || !from || !to || from === to}>
+            <Checkbox label="Allow replies" checked={replies} onChange={(e) => setReplies(e.target.checked)} />
+            <Button type="submit" disabled={busy || !from || !to || from === to}>
               Add direction
-            </button>
+            </Button>
           </form>
         ) : (
           <p className="ms-help">Register two projects to add a direction between them.</p>
@@ -246,9 +242,9 @@ export function PairsPage({ data, sessions, act, busy }: { data: PermissionData;
         </ul>
         {!adding ? (
           <div className="ms-actions start">
-            <button type="button" className="ms-button" onClick={() => setAdding(true)} disabled={busy}>
+            <Button type="button" onClick={() => setAdding(true)} disabled={busy}>
               Manage a pair…
-            </button>
+            </Button>
           </div>
         ) : (
           <form
@@ -265,12 +261,11 @@ export function PairsPage({ data, sessions, act, busy }: { data: PermissionData;
             <SessionPicker id="ms-pair-a" label="First session" value={a} onChange={setA} sessions={sessions} />
             <SessionPicker id="ms-pair-b" label="Second session" value={b} onChange={setB} sessions={sessions} />
             <span className="ms-actions">
-              <button type="button" className="ms-button" onClick={() => setAdding(false)}>
+              <Button type="button" onClick={() => setAdding(false)}>
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="ms-button"
                 disabled={busy || invalid}
                 onClick={async () => {
                   if (await act("pairs", { action: "revoke", a, b }, "Pair set to ask again.")) {
@@ -281,10 +276,10 @@ export function PairsPage({ data, sessions, act, busy }: { data: PermissionData;
                 }}
               >
                 Ask again for this pair
-              </button>
-              <button type="submit" className="ms-button primary" disabled={busy || invalid}>
+              </Button>
+              <Button type="submit" variant="primary" disabled={busy || invalid}>
                 Approve pair
-              </button>
+              </Button>
             </span>
           </form>
         )}
@@ -388,9 +383,9 @@ export function AccessPage({ data, sessions, act, busy }: { data: PermissionData
         </ul>
         {!revoking ? (
           <div className="ms-actions start">
-            <button type="button" className="ms-button" onClick={() => setRevoking(true)} disabled={busy}>
+            <Button type="button" onClick={() => setRevoking(true)} disabled={busy}>
               Revoke access…
-            </button>
+            </Button>
           </div>
         ) : (
           <form
@@ -405,32 +400,22 @@ export function AccessPage({ data, sessions, act, busy }: { data: PermissionData
               if (await act("access", body, "Access revoked.")) close();
             }}
           >
-            <div className="segmented small" role="radiogroup" aria-label="Revoke access for">
-              {(
-                [
-                  ["session", "One session"],
-                  ["integration", "Every session of an agent"],
-                ] as const
-              ).map(([value, label]) => (
-                // biome-ignore lint/a11y/useSemanticElements: the app's segmented control, as in General
-                <button
-                  key={value}
-                  type="button"
-                  role="radio"
-                  aria-checked={scope === value}
-                  className={scope === value ? "on" : ""}
-                  onClick={() => setScope(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              size="sm"
+              label="Revoke access for"
+              value={scope}
+              onChange={setScope}
+              options={[
+                ["session", "One session"],
+                ["integration", "Every session of an agent"],
+              ]}
+            />
             {scope === "session" ? (
               <SessionPicker id="ms-revoke-session" label="Session" value={session} onChange={setSession} sessions={sessions} />
             ) : (
               <label className="ms-field" htmlFor="ms-revoke-agent">
                 <span>Agent</span>
-                <select id="ms-revoke-agent" className="ms-input" value={agent} onChange={(e) => setAgent(e.target.value)}>
+                <select id="ms-revoke-agent" className="ui-input" value={agent} onChange={(e) => setAgent(e.target.value)}>
                   <option value="">Choose an agent</option>
                   {agents.map((x) => (
                     <option key={x} value={x}>
@@ -442,20 +427,20 @@ export function AccessPage({ data, sessions, act, busy }: { data: PermissionData
             )}
             <label className="ms-field" htmlFor="ms-revoke-reason">
               <span>Reason (optional, only you see it)</span>
-              <input id="ms-revoke-reason" className="ms-input" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
+              <input id="ms-revoke-reason" className="ui-input" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
             </label>
             {ready && (
-              <p className="ms-confirm-text tone-danger" role="status">
+              <p className="ui-field-message" role="status">
                 Revoke access for {targetName || target}? Its connections end now, and it stays refused until you restore it here.
               </p>
             )}
             <span className="ms-actions">
-              <button type="button" className="ms-button" onClick={close}>
+              <Button type="button" onClick={close}>
                 Cancel
-              </button>
-              <button type="submit" className="ms-button danger" disabled={busy || !ready}>
+              </Button>
+              <Button type="submit" variant="danger" disabled={busy || !ready}>
                 Revoke access
-              </button>
+              </Button>
             </span>
           </form>
         )}

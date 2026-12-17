@@ -482,8 +482,8 @@ app
         return key.defaultPrevented && document.activeElement !== tab && !!document.activeElement.closest(".settings");
       }), "Shift+Tab wraps from the active Settings category");
       await page.click("#ms-open-limits");
-      await page.wait(() => !!document.querySelector(".ms-num"), "limits available on synthetic engine");
-      await page.choose(".ms-num", "");
+      await page.wait(() => !!document.querySelector(".ms-num, .ui-number input"), "limits available on synthetic engine");
+      await page.choose(".ms-num, .ui-number input", "");
       await page.click('[aria-label="Close settings"]');
       await page.wait(() => !!document.querySelector(".ms-footer.held") && location.search.includes("view=workspace"), "unsaved changes prevent leaving Settings");
       await page.click(".ms-actions button", "Discard");

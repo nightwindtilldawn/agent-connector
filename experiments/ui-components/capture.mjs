@@ -1,0 +1,157 @@
+// Screenshots of every Settings page for visual review (docs/ui-components.md, "Review checklist").
+//
+// A private engine on synthetic data: an in-memory ledger, empty agent folders in a temporary directory, one
+// session launcher that is never started, two synthetic integrations that connect nothing, no exchange-rate fetch
+// and no model call. The window signs in as the desktop app does (that run's bearer), so it shows what the owner
+// sees there: Usage & Billing can be edited, though nothing is ever saved. The page is the build in
+// --web (default dist/web), so the same script photographs any revision: build it, then point --web at it.
+//
+//   node experiments/ui-components/capture.mjs --label after --out <folder> [--web <dist>] [--electron <electron.exe>]
+//
+// It writes <label>-<theme>-<width>-<page>.png for light and dark, at a wide and a narrow window, and runs the
+// keyboard and layout checks in window.cjs. Paths under the user's profile are shown as %USERPROFILE%.
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
+import { parseArgs } from "node:util";
+
+const { values: args } = parseArgs({
+  options: {
+    label: { type: "string", default: "after" },
+    out: { type: "string" },
+    web: { type: "string", default: "dist/web" },
+    electron: { type: "string" },
+    checks: { type: "boolean", default: false },
+    "checks-only": { type: "boolean", default: false },
+  },
+});
+if (!args.out) throw Error("--out <folder> is required");
+mkdirSync(args.out, { recursive: true });
+
+const dir = mkdtempSync(join(tmpdir(), "ac-ui-preview-"));
+for (const variable of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGENT_CONNECTOR_DATA", "GROK_HOME", "DSH_HOME", "GROK_BOT_DIR"]) {
+  process.env[variable] = join(dir, variable);
+  mkdirSync(process.env[variable]);
+}
+process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1";
+
+const { openDb } = await import("../../src/db.ts");
+const { Engine } = await import("../../src/engine.ts");
+const { Requests } = await import("../../src/requests.ts");
+const { Integrations } = await import("../../src/messaging/integration.ts");
+const { Projects } = await import("../../src/messaging/projects.ts");
+const { AgentAccess } = await import("../../src/messaging/access.ts");
+const { AgentTools } = await import("../../src/messaging/agent-tools.ts");
+const { BindLimiter, Grants } = await import("../../src/messaging/grants.ts");
+const { Messenger } = await import("../../src/messaging/messenger.ts");
+const { PolicyStore } = await import("../../src/messaging/policy.ts");
+const { SessionMemory } = await import("../../src/knowledge/session-memory.ts");
+const { SessionLauncher } = await import("../../src/session-launcher.ts");
+const { LimitStore } = await import("../../src/session-limits.ts");
+const { GROK_LAUNCH } = await import("../../src/grok-managed.ts");
+const { FxRates } = await import("../../src/fx.ts");
+const { startServer } = await import("../../src/server.ts");
+const { appBearer } = await import("../../app/engine.mjs");
+const { freePort } = await import("../../test/workbench-client.ts");
+const electron = args.electron ?? (await import("electron")).default;
+
+const db = openDb(":memory:");
+const instance = randomBytes(16).toString("hex");
+const workbenchKey = randomBytes(32).toString("hex");
+const project = join(dir, "example-project");
+mkdirSync(project);
+const projects = new Projects(db);
+if (!projects.register(project).ok) throw Error("The example project did not register.");
+// Two providers for Usage & Billing to list. Neither has sessions, delivery or replies: nothing connects as either.
+const integrations = new Integrations().register({ id: "codex", name: "Codex" }).register({ id: "claude", name: "Claude Code" });
+const access = new AgentAccess(db);
+const tools = new AgentTools();
+const agentKey = randomBytes(32).toString("hex");
+// The launcher is listed and its limits can be edited; opening it is refused, so no agent ever starts.
+const launcher = new SessionLauncher(
+  GROK_LAUNCH,
+  () => {
+    throw Error("This preview never starts a session.");
+  },
+  new LimitStore(join(dir, "session-limits.json")),
+);
+const engine = new Engine(db, []);
+const port = await freePort();
+const policy = new PolicyStore(process.env.AGENT_CONNECTOR_DATA);
+// Enrolled for Knowledge, so its page shows Shared Memory and Project Trusted (no session is ever paired).
+const { KnowledgeEnrollment } = await import("../../src/knowledge/enrollment.ts");
+new KnowledgeEnrollment(db).change({ action: "enroll", id: randomUUID(), root: project });
+const server = startServer({
+  db,
+  port,
+  instance,
+  workbenchKey,
+  dataDir: process.env.AGENT_CONNECTOR_DATA,
+  integrations,
+  engine,
+  requests: new Requests(),
+  webDir: resolve(args.web),
+  launchers: [launcher],
+  // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
+  sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
+    { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },
+    { agent: "claude", name: "Claude Code", profile: "claude-preview", recipient: "Synthetic Claude Code process and local client" },
+  ]),
+  fx: new FxRates(dir, async () => {
+    throw Error("offline preview");
+  }),
+  messaging: {
+    projects,
+    tools,
+    access,
+    grants: new Grants(),
+    bindLimiter: new BindLimiter(),
+    policy,
+    messenger: new Messenger(db, integrations, { projects, access, policy: () => policy.get() }),
+    agentKey: () => agentKey,
+  },
+});
+await new Promise((r) => server.once("listening", r));
+const origin = `http://127.0.0.1:${port}`;
+let code = 0;
+try {
+  const paired = await fetch(`${origin}/api/v1/workbench/pair-codes`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${appBearer(workbenchKey, { pid: process.pid, instance })}`, origin },
+  });
+  if (!paired.ok) throw Error("Isolated pairing failed");
+  const pair = (await paired.json()).code;
+  const child = spawn(electron, [resolve(import.meta.dirname, "window.cjs")], {
+    // The window asks for an engine change event (as a launched session opening would send) over IPC.
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
+    windowsHide: true,
+    env: {
+      ...process.env,
+      UI_PREVIEW_URL: `${origin}/#pair=${pair}`,
+      UI_PREVIEW_ORIGIN: origin,
+      UI_PREVIEW_BEARER: appBearer(workbenchKey, { pid: process.pid, instance }),
+      UI_PREVIEW_PROFILE: join(dir, "profile"),
+      UI_PREVIEW_OUT: resolve(args.out),
+      UI_PREVIEW_LABEL: args.label,
+      UI_PREVIEW_HOME: homedir(),
+      UI_PREVIEW_TEMP: dir,
+      UI_PREVIEW_CHECKS: args.checks || args["checks-only"] ? "1" : "",
+      UI_PREVIEW_SHOTS: args["checks-only"] ? "" : "1",
+    },
+  });
+  child.on("message", (message) => {
+    if (message === "change") engine.emit("change");
+  });
+  const killed = setTimeout(() => child.kill(), 240_000);
+  code = await new Promise((r) => child.on("close", r));
+  clearTimeout(killed);
+  if (code !== 0) throw Error(`The preview window failed (${code}).`);
+} finally {
+  server.closeAllConnections?.();
+  server.close();
+  db.close();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+}
+process.exit(code ? 1 : 0);
