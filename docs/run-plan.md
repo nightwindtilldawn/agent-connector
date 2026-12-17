@@ -91,8 +91,23 @@ examples include just the fields the preview reads.
 Use one ordered stream per invocation. [ACP checklists](https://agentclientprotocol.com/protocol/v1/agent-plan)
 and [Muse todo lists](https://meta-models.github.io/muse-code-sdk/1.4/generated/msp/notifications/session-todolistchanged/)
 replace the entire list. Empty lists clear it. Supply Muse events in cursor order, even when the revision falls.
-An unsupported status such as Muse's `cancelled` stops the preview so the output cannot suggest completion.
 The preview assumes a gap-free stream. It cannot verify live delivery or attribute a plan to a particular turn.
+Each invocation starts with a fresh reader. Use a separate stream per provider and select one exact session ID.
+Replaying the same Muse cursor with the same checklist has no effect. A conflicting replay is rejected.
+
+The command reports malformed JSON lines, invalid replacements and unsupported statuses (including Muse's
+`cancelled`) on stderr. Its JSON output shows the last accepted checklist, which may be older than the last
+event. A rejected update changes no steps and consumes no cursor. The next valid full snapshot recovers
+without a restart. Replaying the ordered stream rebuilds the view in memory.
+
+### Adding a checklist format
+
+For another JSON-RPC provider with session IDs and full checklists, add an entry to `formats` with the
+notification method, a selector for the rows and optional cursor, the step text field and the active status.
+The shared [PlanAdapter](../src/run-plan.ts) handles the session view through `PlanReader.snapshot`.
+Offline reports have no clickable transcript source. The [contract tests](../test/provider-plans.test.ts)
+pass a third example through the same reader and Workbench view conversion. Delta-only streams or verified
+turn boundaries would need their own adapter. No live integration is registered by this experiment.
 
 ## Known limits
 

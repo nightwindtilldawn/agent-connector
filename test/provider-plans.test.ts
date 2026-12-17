@@ -1,66 +1,130 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { previewPlan } from "../experiments/provider-plans.ts";
+import { previewPlan, sessionPlans } from "../experiments/provider-plans.ts";
+import { hasTranscriptSource, type PlanAdapter } from "../src/run-plan.ts";
+import { planViewFromEngine } from "../web/src/plan-view.ts";
 
-function acp(entries: unknown[], sessionId = "root") {
+function acp(entries: unknown, sessionId = "root") {
   return { jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "plan", entries } } };
 }
 
-// Only fields consumed by the projection are included.
-function muse(viewCursor: string, revision: number, items: unknown[], sessionId = "root") {
+function muse(viewCursor: string, revision: number, items: unknown, sessionId = "root") {
   return { jsonrpc: "2.0", method: "session/todoListChanged", params: { sessionId, viewCursor, revision, items } };
 }
 
-test("Antigravity ACP shows a plain checklist without Grok metadata and replaces it in full", () => {
-  const start = acp([
-    { content: " Read ", status: "in_progress" },
-    { content: "Write", status: "pending" },
-  ]);
-  const finish = acp([{ content: "Read", status: "completed" }]);
-  const { plan, run } = previewPlan("antigravity-acp", "root", [start, start, finish]);
-  assert.equal(run, null);
-  assert.equal(plan?.scope, "session");
-  assert.equal(plan.revisions.length, 2);
-  assert.deepEqual(
-    plan.revisions[0].steps.map((s) => s.text),
-    ["Read", "Write"],
-  );
-  const [step] = plan.revisions[1].steps;
-  assert.equal(plan.revisions[1].steps.length, 1);
-  assert.equal(step.id, plan.revisions[0].steps[0].id);
-  assert.equal(step.status, "completed");
-  assert.equal(step.source, "antigravity-acp:2");
-  assert.deepEqual(previewPlan("antigravity-acp", "root", [finish, acp([])]).plan?.revisions.at(-1)?.steps, []);
-});
+for (const provider of ["antigravity-acp", "muse"] as const) {
+  const snapshot = (rows: unknown, key: string, session = "root") => (provider === "muse" ? muse(key, 1, rows, session) : acp(rows, session));
+  const step = (text: string, status: string) => (provider === "muse" ? { text, status } : { content: text, status });
+  const start = snapshot([step(" Read ", provider === "muse" ? "inProgress" : "in_progress"), step("Write", "pending")], "a");
+  const finish = snapshot([step("Read", "completed")], "b");
+  const clear = snapshot([], "c");
 
-test("Muse respects stream order across revision resets, clears and replay", () => {
-  const first = muse("z", 4, [{ text: "Read", status: "inProgress" }]);
-  const same = muse("x", 5, [{ text: "Read", status: "inProgress" }]);
+  test(provider + " applies whole snapshots, clears and restarts in the session Plan view", () => {
+    const frames = [start, start, finish, clear, snapshot([step("Next", "pending")], "d")];
+    const view = previewPlan(provider, "root", frames);
+    assert.deepEqual(planViewFromEngine(JSON.parse(JSON.stringify(view))), view);
+    assert.equal(view.run, null);
+    assert.equal(view.previous, null);
+    assert.equal(view.plan?.scope, "session");
+    const revisions = view.plan.revisions;
+    assert.deepEqual(
+      revisions.map((r) => r.steps.map((s) => [s.text, s.status])),
+      [
+        [
+          ["Read", "in_progress"],
+          ["Write", "pending"],
+        ],
+        [["Read", "completed"]],
+        [],
+        [["Next", "pending"]],
+      ],
+    );
+    assert.equal(revisions[0].steps[0].id, revisions[1].steps[0].id);
+    assert.equal(revisions[1].steps[0].source, revisions[1].source);
+    assert.ok(revisions.every((r) => !hasTranscriptSource(r.source) && r.via === start.method));
+    assert.deepEqual(previewPlan(provider, "root", frames), view);
+  });
+
+  test(provider + " isolates the selected session, provider and notification kind", () => {
+    const child = snapshot([step("Child", "completed")], "a", "child");
+    const frames = [
+      child,
+      { ...start, id: 1 },
+      { ...start, result: {} },
+      { ...start, error: {} },
+      { ...start, jsonrpc: "1.0" },
+      { ...start, method: "other" },
+      null,
+      7,
+      provider === "muse" ? acp([]) : muse("a", 1, []),
+    ];
+    assert.equal(previewPlan(provider, "root", frames).plan, null);
+    assert.equal(previewPlan(provider, "child", [...frames, start]).plan?.revisions[0].steps[0].text, "Child");
+    assert.equal(previewPlan(provider, "root", [...frames, start]).plan?.revisions[0].steps[0].text, "Read");
+    assert.throws(() => previewPlan(provider, " ", frames), /session/);
+  });
+
+  test(provider + " rejects partial and malformed replacements atomically and accepts the next valid one", () => {
+    const good = step("Keep", "pending");
+    const invalid = [
+      null,
+      {},
+      [null],
+      [good, step("Bad", "cancelled")],
+      [step("X", provider === "muse" ? "in_progress" : "inProgress")],
+      [step(" ", "pending")],
+      [step("a\nb", "pending")],
+      [step("a".repeat(201), "pending")],
+      Array(31).fill(good),
+    ];
+    const rejected: number[] = [];
+    const frames = [start, ...invalid.map((rows) => snapshot(rows, "b"))];
+    assert.deepEqual(
+      previewPlan(provider, "root", frames, (i) => rejected.push(i)),
+      previewPlan(provider, "root", [start]),
+    );
+    assert.deepEqual(
+      rejected,
+      invalid.map((_, i) => i + 1),
+    );
+    const view = previewPlan(provider, "root", [...frames, finish]);
+    assert.equal(view.plan?.revisions.length, 2);
+    assert.equal(view.plan.revisions[1].steps[0].status, "completed");
+  });
+
+  test(provider + " command skips broken JSON and unsupported steps without printing rejected content", () => {
+    const input = [JSON.stringify(start), "{PRIVATE", JSON.stringify(snapshot([step("PRIVATE", "unknown")], "b")), JSON.stringify(finish)].join("\r\n");
+    const result = spawnSync(process.execPath, ["experiments/provider-plans.ts", provider, "root"], { input, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE/);
+    assert.match(result.stderr, /line 2: Invalid JSON/);
+    assert.match(result.stderr, /line 3: Unsupported status/);
+    assert.equal(JSON.parse(result.stdout).plan.revisions[1].steps[0].status, "completed");
+  });
+}
+
+test("Muse keeps cursor order across revision resets and rejects conflicting replays without consuming later updates", () => {
+  const items = [{ text: "Read", status: "inProgress" }];
+  const first = muse("z", 4, items);
+  const same = muse("x", 5, items);
   const clear = muse("a", 1, []);
-  const { plan } = previewPlan("muse", "root", [first, same, clear, first, same]);
-  assert.equal(plan?.scope, "session");
+  const rejected: number[] = [];
+  const frames = [first, same, clear, first, same, muse("z", 6, []), muse("", 7, items), muse("b", 8, items)];
+  const { plan } = previewPlan("muse", "root", frames, (i) => rejected.push(i));
+  assert.deepEqual(rejected, [5, 6]);
   assert.deepEqual(
-    plan.revisions.map((r) => r.source),
-    ["muse:z", "muse:a"],
+    plan?.revisions.map((r) => r.steps.length),
+    [1, 0, 1],
   );
-  assert.equal(plan.revisions[0].steps[0].status, "in_progress");
-  assert.deepEqual(plan.revisions[1].steps, []);
-  assert.throws(() => previewPlan("muse", "root", [first, muse("z", 6, [])]), /Conflicting/);
 });
 
-test("provider, session and notification boundaries exclude unrelated plans", () => {
-  const a = acp([]);
-  const m = muse("cursor", 1, []);
-  const foreign = [acp([], "child"), muse("other", 1, [], "child"), { ...a, id: 1 }, { ...m, id: 2 }];
-  assert.equal(previewPlan("antigravity-acp", "root", [...foreign, m, { ...a, method: "other" }]).plan, null);
-  assert.equal(previewPlan("muse", "root", [...foreign, a]).plan, null);
-});
-
-test("unsupported statuses, partial lists and missing cursors fail visibly", () => {
-  const valid = { text: "Read", status: "pending" };
-  assert.throws(() => previewPlan("muse", "root", [muse("c", 1, [valid, { ...valid, status: "cancelled" }])]), /Unsupported/);
-  assert.throws(() => previewPlan("muse", "root", [muse("", 1, [])]), /cursor/);
-  assert.throws(() => previewPlan("antigravity-acp", "root", [acp([{ content: "Read", status: "inProgress" }])]), /Unsupported/);
-  assert.throws(() => previewPlan("antigravity-acp", "root", [acp([{ content: "a\nb", status: "pending" }])]), /one line/);
-  assert.throws(() => previewPlan("muse", "root", [muse("a", 1, Array(31).fill(valid))]), /Invalid checklist/);
+test("a third checklist format uses the same PlanAdapter and unchanged Plan view", () => {
+  const reader: PlanAdapter = sessionPlans({ method: "example/list", select: (p) => ({ rows: p.tasks }), text: "label", active: "working" }, "example", () =>
+    assert.fail("valid fixture"),
+  );
+  reader.read({ jsonrpc: "2.0", method: "example/list", params: { sessionId: "example", tasks: [{ label: "Test", status: "working" }] } }, 0);
+  const view = planViewFromEngine(reader.plan.view());
+  assert.equal(view.plan?.revisions[0].steps[0].status, "in_progress");
+  assert.equal(view.plan.revisions[0].via, "example/list");
 });
