@@ -54,9 +54,10 @@ or when an older control class (see [Adoption](#adoption)) appears in a new file
 
 ### Spacing
 
-The scale is on a 4px grid: `--space-0-5` (2px), `--space-1` (4px), `--space-1-5` (6px), `--space-2` (8px),
-`--space-3` (12px), `--space-4` (16px), `--space-5` (20px), `--space-6` (24px), `--space-7` (28px) and
-`--space-8` (32px). Prefer the named purposes:
+The scale is on a 4px grid with half steps below 12px: `--space-0-5` (2px), `--space-1` (4px), `--space-1-5`
+(6px), `--space-2` (8px), `--space-2-5` (10px, the inside of a card and a row), `--space-3` (12px), `--space-4`
+(16px), `--space-5` (20px), `--space-6` (24px), `--space-7` (28px) and `--space-8` (32px). Margins, paddings and
+gaps in `ui.css` use only these tokens; `test/ui-components.test.ts` checks it. Prefer the named purposes:
 
 | Token | Value | Use |
 | --- | --- | --- |
@@ -101,6 +102,7 @@ The scale is on a 4px grid: `--space-0-5` (2px), `--space-1` (4px), `--space-1-5
 | `--duration-fast` | 120ms | Tooltips, switch knob |
 | `--duration-normal` | 150ms | Hover and selection |
 | `--duration-slow` | 220ms | Reserved for larger movements |
+| `--duration-spin` | 800ms | One turn of a spinner or a busy icon |
 | `--easing-standard` | cubic-bezier(0.2, 0, 0, 1) | All transitions |
 | `--shadow-popover` | — | Tooltips and menus |
 | `--shadow-dialog` | — | Dialogs |
@@ -173,7 +175,7 @@ adds information the name lacks; it then becomes the trigger's description.
 | Component | Use |
 | --- | --- |
 | `Switch` | A setting that takes effect immediately. Pass `state` to show On/Off (or your own word) beside it. Every switch in Settings shows its state. |
-| `Checkbox` | An option inside a form that is saved with the form, or a consent. Use the `ui-consent` class with the `ui-checkbox` label for a consent sentence. |
+| `Checkbox` | An option inside a form that is saved with the form, or a consent. `consent` for a sentence or two the person confirms; `help` for a line under the label. Other attributes (`aria-label`, `value`) reach the native input. |
 | `Segmented` | One of two to four short options, applied at once. Arrow keys move the selection. `size="sm"` inside panels. |
 | `ChoiceList` | One of a few options, each needing a line of explanation. |
 | `Select` | One of many options, or options that change at run time. |
@@ -187,7 +189,7 @@ adds information the name lacks; it then becomes the trigger's description.
 | `NumberField` | A number with `unit`, `min` and `max`. The unit and range are shown and announced. |
 | `TextArea` | Longer text |
 | `Field` | The frame for anything else: label, help and an error linked by `aria-describedby` |
-| `FieldMessage` | A line under a field or control: `danger` (error), `warning` or `info`, each with its icon |
+| `FieldMessage` | A line under a field or control: `danger` (error), `warning` or `info`, each with its icon. Errors and warnings are announced politely; `urgent` announces at once, for input that blocks the next step. |
 
 A field with no component of its own (in a page not yet moved over) still takes `className="ui-input"`.
 
@@ -204,7 +206,17 @@ A field with no component of its own (in a page not yet moved over) still takes 
 | `Footnote` | A page's closing note; `intro` for its opening line |
 | `EmptyState` | A list with nothing in it, with an optional action |
 
-Wrap a page in `<div className="ui-page">` so its notices and closing space follow the page rules.
+Wrap a page in `<div className="ui-page">` so its notices and closing space follow the page rules. Layout classes
+for what has no component of its own:
+
+| Class | Use |
+| --- | --- |
+| `ui-stack` | Blocks one under another, `--space-3` apart |
+| `ui-form-row` | Fields side by side that wrap on a narrow window, the action aligned with their inputs |
+| `ui-form-grid` | Several short fields (numbers) in as many columns as fit |
+| `ui-field` | A `<label>` around a native field, when no field component fits: the label text above the field |
+| `ui-fieldset`, `ui-legend` | A group of related controls under a small heading |
+| `ui-group-help` | A section's explanatory line, also for a paragraph inside a section |
 
 ### Status
 
@@ -226,13 +238,19 @@ do. A state that is fine shows no warning colour at all.
   owner moves it to `IconButton` when it is next redesigned.
 - **The Settings section list** is a tablist that Settings draws itself (`role="tab"`). It is the only button a
   Settings page draws without `./ui`.
+- **Native radio buttons.** Project Trusted's Manual and Project Trusted choice is a native radio group inside a
+  `ui-checkbox` label, so the form and its keyboard behaviour stay the browser's. Use `ChoiceList` for new choices.
+- **Component dimensions.** A control's own size stays in its rule: the switch track (38×22) and knob (16), the
+  badge height (18) and icon (12), the status dot (7), a number field's width (88), a copy field's label (96) and
+  the tooltip's widest line (280). Spacing, type, radius, borders, colour and timing always come from tokens.
 
 ## Adoption
 
 All of Settings composes `./ui`: General, Conversations, Notifications, Agents, Usage & Billing, Messaging, and
 Knowledge (enrollment, Shared Memory, Project Trusted, owner records, evidence search, Claude tasks and
-observations). The older Messaging classes (`ms-button`, `ms-input`, `ms-notice` and others) are aliases of the
-canonical rules in `ui.css`, so pages not yet moved keep the same appearance without duplicate CSS.
+observations). A few older Messaging and Knowledge class names that markup still uses (`ms-field`, `ms-help`,
+`ms-id`, `ms-empty`, `ms-actions`, `ms-page`, `ms-input`) are written in the same selector as their `ui-*` rule
+in `ui.css`, so no style is written twice. Aliases that no file uses any more were removed.
 
 These files still use older control classes. `test/ui-components.test.ts` holds them to this list, so it can
 only shrink:

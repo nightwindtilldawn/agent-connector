@@ -3,7 +3,7 @@ import type { EvidencePage } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
 import { evidenceTerms, foldEvidence, MAX_EVIDENCE_TERMS, type EvidenceMatch } from "../../src/evidence-terms.ts";
-import { Button } from "./ui/index.ts";
+import { Actions, Button, Disclosure, FieldMessage, Notice } from "./ui/index.ts";
 
 // Keep the complete, unchanged quote available below a match-centered preview.
 export function EvidencePreview({ quote, terms }: { quote: string; terms: string[] }) {
@@ -90,13 +90,14 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
     <section className="ui-group evidence-search" aria-label="Find project evidence">
       <h4 className="ui-group-title">Find project evidence</h4>
       <form
+        className="ui-form-row evidence-form"
         onSubmit={(event) => {
           event.preventDefault();
           if (!tooMany) search(input.trim());
         }}
       >
-        <label>
-          Search current excerpts{" "}
+        <label className="ui-field evidence-query">
+          Search current excerpts
           <input
             className="ui-input"
             type="search"
@@ -108,7 +109,7 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
             }}
           />
         </label>
-        <label>
+        <label className="ui-field">
           Match
           <select
             className="ui-input"
@@ -126,24 +127,26 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
           Search
         </Button>
       </form>
-      {match === "all" && (
-        <small role={tooMany ? "alert" : undefined}>
-          {tooMany ? `Use at most ${MAX_EVIDENCE_TERMS} distinct terms.` : "Separate terms with spaces. Each must appear somewhere in the same excerpt."}
-        </small>
+      {match === "all" &&
+        (tooMany ? (
+          <FieldMessage urgent>Use at most {MAX_EVIDENCE_TERMS} distinct terms.</FieldMessage>
+        ) : (
+          <p className="ui-field-help">Separate terms with spaces. Each must appear somewhere in the same excerpt.</p>
+        ))}
+      {request && !page && !error && (
+        <p className="ui-field-help" role="status">
+          Searching…
+        </p>
       )}
-      {request && !page && !error && <p role="status">Searching…</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && <Notice tone="danger">{error}</Notice>}
       {page && request && (
         <>
-          <p role="status">
+          <p className="ui-group-help" role="status">
             {page.rows.length ? "Results" : "No current excerpts found"} for “{request.query}”
           </p>
-          {!!page.rows.length && <small>Expand a result to check the full excerpt, the first match for each term and the source.</small>}
+          {!!page.rows.length && <p className="ui-field-help">Expand a result to check the full excerpt, the first match for each term and the source.</p>}
           {page.rows.map((row) => (
-            <details key={row.revision}>
-              <summary>
-                <EvidencePreview quote={row.quote} terms={terms} />
-              </summary>
+            <Disclosure key={row.revision} summary={<EvidencePreview quote={row.quote} terms={terms} />}>
               <EvidenceQuote quote={row.quote} terms={terms} />
               <dl>
                 <dt>Source</dt>
@@ -161,17 +164,21 @@ export function EvidenceSearch({ enrollment, changes }: { enrollment: string; ch
                 <dt>Owner submission observed</dt>
                 <dd>{new Date(row.observedAt).toLocaleString()}</dd>
               </dl>
-            </details>
+            </Disclosure>
           ))}
-          {request.before && (
-            <Button type="button" onClick={() => search(request.query)}>
-              First results
-            </Button>
-          )}
-          {page.next && (
-            <Button type="button" onClick={() => search(request.query, page.next)}>
-              Older results
-            </Button>
+          {(request.before || page.next) && (
+            <Actions>
+              {request.before && (
+                <Button type="button" onClick={() => search(request.query)}>
+                  First results
+                </Button>
+              )}
+              {page.next && (
+                <Button type="button" onClick={() => search(request.query, page.next)}>
+                  Older results
+                </Button>
+              )}
+            </Actions>
           )}
         </>
       )}

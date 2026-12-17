@@ -29,6 +29,21 @@ test("the component stylesheet draws colour only from the colour roles", () => {
   assert.deepEqual(body.match(/\brgba?\(|\bhsla?\(/gi) ?? [], [], "a literal colour in ui.css");
 });
 
+// Spacing and timing come from the scale. A control's own size (a switch track, a badge's height) may stay in its
+// rule; see "Component dimensions" in the guide.
+test("the component stylesheet spaces and times only with tokens", () => {
+  const literal = [];
+  for (const [, property, value] of comments(ui).matchAll(/([\w-]+)\s*:\s*([^;{}]+)/g)) {
+    if (!/^(margin|padding|gap|row-gap|column-gap|animation|transition)(-[\w-]+)?$/.test(property)) continue;
+    const found = value
+      .replace(/\bvar\([^)]*\)/g, "")
+      .match(/-?\d*\.?\d+(px|ms|s)\b/g)
+      ?.filter((n) => !/^-?[01]px$/.test(n));
+    if (found?.length) literal.push(`${property}: ${value.trim()}`);
+  }
+  assert.deepEqual(literal, [], "a literal length or duration in ui.css: use a --space-*, --duration-* or other token");
+});
+
 test("every design token is documented in the guide", () => {
   const undocumented = [...defined(tokens)].filter((name) => !guide.includes(`\`${name}\``));
   assert.deepEqual(undocumented, []);
@@ -72,7 +87,7 @@ function tags(text: string, name: string): string[] {
   return found;
 }
 
-test("Settings pages use the shared button, and fields take the shared input style", () => {
+test("Settings pages use the shared button, checkbox and disclosure, and fields take the shared input style", () => {
   for (const file of SETTINGS) {
     const text = source[file];
     assert.ok(text, `${file} is missing`);
@@ -83,6 +98,12 @@ test("Settings pages use the shared button, and fields take the shared input sty
       (tag) => !/type="(checkbox|radio)"/.test(tag) && !tag.includes("ui-input"),
     );
     assert.deepEqual(fields, [], `${file} has a field without the shared style: use a field component or className="ui-input"`);
+    const checks = tags(text, "input").filter((tag) => /type="checkbox"/.test(tag));
+    assert.deepEqual(checks, [], `${file} draws its own checkbox: use <Checkbox>`);
+    // Project Trusted's mode is a native radio group (docs/ui-components.md, "Exceptions").
+    const radios = tags(text, "input").filter((tag) => /type="radio"/.test(tag));
+    if (file !== "ProjectTrust.tsx") assert.deepEqual(radios, [], `${file} draws its own radio button: use <ChoiceList> or <Segmented>`);
+    assert.deepEqual(tags(text, "details"), [], `${file} draws its own disclosure: use <Disclosure>`);
   }
 });
 

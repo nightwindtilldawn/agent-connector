@@ -464,8 +464,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Settings looks and works the same on every page.** General, Conversations, Notifications, Agents, Usage &
   Billing, Messaging and Knowledge, including Shared Memory and Project Trusted, now use the shared components
-  above. The old `set-*` controls and duplicated `ms-*` styles are gone. Behaviour, wording and the main sidebar and
-  top bar are unchanged.
+  above. Settings no longer uses the old `set-*` controls. The older `ms-*` class names that markup still uses share
+  their rules with the `ui-*` ones, and unused ones were removed. Behaviour, wording, the main sidebar and the top
+  bar are unchanged.
+  - **Knowledge:** owner records, evidence search, Claude tasks and observations now use the shared checkboxes,
+    disclosures, field labels, notices and action spacing, like Shared Memory and Project Trusted. Every Knowledge
+    form, check and live message works as before.
   - **Agents:** the **Check again** button at the bottom is gone. A refresh button in the page header, just before
     Close, re-reads every agent's state, with a tooltip and a spinner while it works. Entering the page still
     refreshes it automatically. A refresh keeps whatever you were typing, such as a workspace folder or review
@@ -484,6 +488,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     choice lists, the arrow keys move the selection and Tab leaves the group.
   - Every switch shows its state (On or Off), and a disabled switch keeps a visible outline in the dark theme.
     Number fields announce their unit and allowed range.
+  - Spacing and timing in the shared stylesheet come only from the design tokens, and a test checks it. Two tokens
+    were added: `--space-2-5` (10px) and `--duration-spin`.
 
 - **Workbench sidebar: sessions grouped by project.** A session with no workstream is listed under its project, in
   a **General sessions** group, and **Unassigned** holds only sessions no project is known for (or that you placed

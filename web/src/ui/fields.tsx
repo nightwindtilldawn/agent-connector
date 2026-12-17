@@ -6,11 +6,18 @@ import { FolderIcon, InfoIcon, WarningIcon, ErrorIcon } from "./icons.tsx";
 
 export type MessageTone = "danger" | "warning" | "info";
 
-/** A line under a field or a control: an error, a warning or a hint, with its icon. */
-export function FieldMessage({ tone = "danger", id, children }: { tone?: MessageTone; id?: string; children: ReactNode }) {
+/**
+ * A line under a field or a control: an error, a warning or a hint, with its icon. An error or a warning is
+ * announced politely; `urgent` announces it at once (role="alert"), for input that blocks the next step.
+ */
+export function FieldMessage({ tone = "danger", id, urgent, children }: { tone?: MessageTone; id?: string; urgent?: boolean; children: ReactNode }) {
   const Icon = tone === "danger" ? ErrorIcon : tone === "warning" ? WarningIcon : InfoIcon;
   return (
-    <p id={id} className={`ui-field-message${tone === "danger" ? "" : ` ui-field-message--${tone}`}`} role={tone === "info" ? undefined : "status"}>
+    <p
+      id={id}
+      className={`ui-field-message${tone === "danger" ? "" : ` ui-field-message--${tone}`}`}
+      role={urgent ? "alert" : tone === "info" ? undefined : "status"}
+    >
       <Icon />
       <span>{children}</span>
     </p>
@@ -150,11 +157,24 @@ export function TextArea({ label, help, error, className, ...area }: FieldFrame 
   );
 }
 
-export function Checkbox({ label, ...input }: { label: ReactNode } & Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
+/**
+ * A checkbox and its label. `help` adds a line under the label. `consent` is for a sentence or two the person
+ * confirms: smaller text, with the box beside its first line. Every other attribute (`checked`, `aria-label`,
+ * `value`, `disabled`) goes to the native input.
+ */
+export function Checkbox({
+  label,
+  help,
+  consent,
+  ...input
+}: { label: ReactNode; help?: ReactNode; consent?: boolean } & Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
   return (
-    <label className="ui-checkbox">
+    <label className={consent || help ? "ui-checkbox ui-checkbox--long" : "ui-checkbox"}>
       <input type="checkbox" {...input} />
-      <span>{label}</span>
+      <span className={consent ? "ui-checkbox-consent" : undefined}>
+        {label}
+        {help && <span className="ui-checkbox-help">{help}</span>}
+      </span>
     </label>
   );
 }

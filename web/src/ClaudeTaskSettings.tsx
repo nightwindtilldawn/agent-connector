@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ClaudeTaskView, KnowledgeRevision } from "../../src/api-types.ts";
 import { api } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
-import { Button } from "./ui/index.ts";
+import { Actions, Button, Checkbox, Notice } from "./ui/index.ts";
 
 export function ClaudeTaskSettings({
   enrollment,
@@ -60,12 +60,16 @@ export function ClaudeTaskSettings({
   }, [enrollment, changes, version, before, setIntake]);
   if (!state?.available)
     return loadError ? (
-      <p role="alert">
-        Claude task settings could not be loaded.{" "}
-        <Button type="button" onClick={() => setVersion((v) => v + 1)}>
-          Refresh
-        </Button>
-      </p>
+      <Notice
+        tone="danger"
+        actions={
+          <Button type="button" onClick={() => setVersion((v) => v + 1)}>
+            Refresh
+          </Button>
+        }
+      >
+        Claude task settings could not be loaded.
+      </Notice>
     ) : null;
   const { collection, epoch, profile, launchProfile, active, observations } = state;
   async function change(request: Record<string, unknown>) {
@@ -109,102 +113,111 @@ export function ClaudeTaskSettings({
     <section className="ui-group claude-task">
       <h4 className="ui-group-title">Claude memory task</h4>
       {state.billingBlocked ? (
-        <p>Claude tasks are disabled because the current connection cannot verify billing before starting. See Usage &amp; Billing.</p>
+        <p className="ui-group-help">
+          Claude tasks are disabled because the current connection cannot verify billing before starting. See Usage &amp; Billing.
+        </p>
       ) : (
-        <p>
+        <p className="ui-group-help">
           One fresh Claude session can search and read the selected collection for up to {state.taskMs / 1000} seconds. The task prompt and retrieved records
           can reach Anthropic. Revocation stops subsequent reads. Same-account processes can access local data.
         </p>
       )}
-      {profile !== launchProfile ? (
-        <Button type="button" disabled={pending} onClick={() => change({ action: "trust" })}>
-          Trust this Claude configuration
-        </Button>
-      ) : (
-        <Button type="button" onClick={() => change({ action: "withdraw-trust" })}>
-          Withdraw Claude trust
-        </Button>
-      )}
-      {active && (
-        <Button type="button" onClick={() => change({ action: "stop", unit: active.unit })}>
-          Stop active task
-        </Button>
-      )}
+      <Actions>
+        {profile !== launchProfile ? (
+          <Button type="button" disabled={pending} onClick={() => change({ action: "trust" })}>
+            Trust this Claude configuration
+          </Button>
+        ) : (
+          <Button type="button" onClick={() => change({ action: "withdraw-trust" })}>
+            Withdraw Claude trust
+          </Button>
+        )}
+        {active && (
+          <Button type="button" onClick={() => change({ action: "stop", unit: active.unit })}>
+            Stop active task
+          </Button>
+        )}
+      </Actions>
       {profile === launchProfile &&
         enrollment &&
         (!collection ? (
-          <Button type="button" disabled={pending} onClick={() => change({ action: "collection", name: "Task evidence", includeNew: true })}>
-            Create Task evidence collection
-          </Button>
+          <Actions>
+            <Button type="button" disabled={pending} onClick={() => change({ action: "collection", name: "Task evidence", includeNew: true })}>
+              Create Task evidence collection
+            </Button>
+          </Actions>
         ) : (
           <>
-            <p>
+            <p className="ui-group-help">
               <strong>{collection.name}</strong> · Existing owner records are private until shared. New records use the audience chosen at submission.
             </p>
             {records.length > 0 && (
-              <fieldset>
-                <legend>Record access</legend>
+              <fieldset className="ui-fieldset ui-stack">
+                <legend className="ui-legend">Record access</legend>
                 {records.map((row) => (
-                  <label key={row.item}>
-                    <input
-                      type="checkbox"
-                      checked={selected.includes(row.item)}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setSelected((ids) => (checked ? [...ids, row.item] : ids.filter((id) => id !== row.item)));
-                      }}
-                    />{" "}
-                    {row.body.slice(0, 75)} · {collection.classified.includes(row.item) ? "Shared" : "Private"}
-                  </label>
+                  <Checkbox
+                    key={row.item}
+                    checked={selected.includes(row.item)}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setSelected((ids) => (checked ? [...ids, row.item] : ids.filter((id) => id !== row.item)));
+                    }}
+                    label={`${row.body.slice(0, 75)} · ${collection.classified.includes(row.item) ? "Shared" : "Private"}`}
+                  />
                 ))}
-                <Button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: true })}>
-                  Share selected
-                </Button>
-                <Button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: false })}>
-                  Make selected private
-                </Button>
-                {next && (
-                  <Button
-                    type="button"
-                    onClick={() => {
-                      setBefore(next);
-                      setSelected([]);
-                    }}
-                  >
-                    Older records
+                <Actions>
+                  <Button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: true })}>
+                    Share selected
                   </Button>
-                )}
-                {before && (
-                  <Button
-                    type="button"
-                    onClick={() => {
-                      setBefore(undefined);
-                      setSelected([]);
-                    }}
-                  >
-                    Latest records
+                  <Button type="button" disabled={!selected.length || pending} onClick={() => change({ action: "classify", items: selected, share: false })}>
+                    Make selected private
                   </Button>
-                )}
+                  {next && (
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        setBefore(next);
+                        setSelected([]);
+                      }}
+                    >
+                      Older records
+                    </Button>
+                  )}
+                  {before && (
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        setBefore(undefined);
+                        setSelected([]);
+                      }}
+                    >
+                      Latest records
+                    </Button>
+                  )}
+                </Actions>
               </fieldset>
             )}
-            <label>
+            <label className="ui-field">
               Task for Claude
               <textarea className="ui-input" maxLength={4000} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
             </label>
             {observations && (
-              <label>
-                <input type="checkbox" checked={observe} onChange={(e) => setObserve(e.target.checked)} /> Allow unverified observations for this task
-                <br />
-                <small>Claude can cite exact spans of shared records. Observations stay unverified and change no record.</small>
-              </label>
+              <Checkbox
+                checked={observe}
+                onChange={(e) => setObserve(e.target.checked)}
+                label="Allow unverified observations for this task"
+                help="Claude can cite exact spans of shared records. Observations stay unverified and change no record."
+              />
             )}
-            <Button type="button" disabled={state.billingBlocked || pending || !!active || !prompt.trim() || !epoch} onClick={run}>
-              Authorize and run this task
-            </Button>
+            <Actions>
+              <Button type="button" disabled={state.billingBlocked || pending || !!active || !prompt.trim() || !epoch} onClick={run}>
+                Authorize and run this task
+              </Button>
+            </Actions>
             {answer && <p aria-label="Claude task result">{answer}</p>}
           </>
         ))}
-      {error && <p role="alert">{error}</p>}
+      {error && <Notice tone="danger">{error}</Notice>}
     </section>
   );
 }

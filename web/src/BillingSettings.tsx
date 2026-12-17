@@ -3,7 +3,7 @@ import { accountSignals, paidLabels, threshold, type Rule, type PaidSource, type
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api } from "./api.ts";
 import { Group, PageRefresh, SettingRow, Switch } from "./settingsParts.tsx";
-import { Button, Disclosure, FieldMessage, Footnote, Notice } from "./ui/index.ts";
+import { Button, Checkbox, Disclosure, FieldMessage, Footnote, Notice } from "./ui/index.ts";
 
 const names = { subscription: "Subscription Only", strict: "Strict Budget", monitored: "Monitored Budget", provider: "Provider Managed" };
 const dollars = (n: number) => (n / 100).toFixed(2);
@@ -159,15 +159,13 @@ function RuleEditor({ view, provider: p, busy, save, error }: EditorProps) {
                   )}
                   <div className="billing-fields">
                     {(Object.keys(paidLabels) as PaidSource[]).map((s) => (
-                      <label key={s} className="ui-checkbox">
-                        <input
-                          type="checkbox"
-                          disabled={disabled}
-                          checked={sources.includes(s)}
-                          onChange={(e) => setSources(e.target.checked ? [...sources, s] : sources.filter((x) => x !== s))}
-                        />
-                        {paidLabels[s]}
-                      </label>
+                      <Checkbox
+                        key={s}
+                        disabled={disabled}
+                        checked={sources.includes(s)}
+                        onChange={(e) => setSources(e.target.checked ? [...sources, s] : sources.filter((x) => x !== s))}
+                        label={paidLabels[s]}
+                      />
                     ))}
                   </div>
                   <p className="ui-row-help">
@@ -181,12 +179,19 @@ function RuleEditor({ view, provider: p, busy, save, error }: EditorProps) {
         </>
       )}
       {changed && ack && (
-        <label className="ui-notice ui-notice--warning ui-checkbox">
-          <input type="checkbox" checked={risk} disabled={disabled} onChange={(e) => setRisk(e.target.checked)} />
-          {delegate
-            ? "I authorize provider-controlled charges for these queues without a Connector budget, spending limit or automatic stop."
-            : "I accept that cancellation can be delayed or fail. Monitored spending can exceed my budgets with no guaranteed maximum."}
-        </label>
+        <Notice tone="warning" live={false}>
+          <Checkbox
+            consent
+            checked={risk}
+            disabled={disabled}
+            onChange={(e) => setRisk(e.target.checked)}
+            label={
+              delegate
+                ? "I authorize provider-controlled charges for these queues without a Connector budget, spending limit or automatic stop."
+                : "I accept that cancellation can be delayed or fail. Monitored spending can exceed my budgets with no guaranteed maximum."
+            }
+          />
+        </Notice>
       )}
       {error && (
         <Notice tone="danger" title="Not saved">

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { MemoryRule, SessionMemoryView } from "../../src/api-types.ts";
 import type { api } from "./api.ts";
 import { Confirm, providerName } from "./settingsParts.tsx";
-import { Actions, Button, Disclosure, Notice } from "./ui/index.ts";
+import { Actions, Button, Checkbox, Disclosure, Notice } from "./ui/index.ts";
 
 type Controls = {
   view: SessionMemoryView;
@@ -73,10 +73,13 @@ function PolicyEditor({ view: { trust, providers }, busy, change, cancel }: Cont
                 {(["read", "contribute"] as const).map((permission) => {
                   const label = permission === "read" ? "Read" : "Contribute";
                   return (
-                    <label key={permission} className="ui-checkbox">
-                      <input aria-label={name + " " + label} type="checkbox" checked={rules[i][permission]} onChange={() => toggle(agent, permission)} />
-                      {label}
-                    </label>
+                    <Checkbox
+                      key={permission}
+                      aria-label={name + " " + label}
+                      checked={rules[i][permission]}
+                      onChange={() => toggle(agent, permission)}
+                      label={label}
+                    />
                   );
                 })}
               </div>
@@ -87,10 +90,12 @@ function PolicyEditor({ view: { trust, providers }, busy, change, cancel }: Cont
             material out.
           </div>
           {granting ? (
-            <label className="ui-checkbox ui-consent">
-              <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> I trust every current and future eligible local
-              session of the selected integrations, including client routing, providers, models, transcripts, hooks and shared workers, even when they change.
-            </label>
+            <Checkbox
+              consent
+              checked={confirmed}
+              onChange={(e) => setConfirmed(e.target.checked)}
+              label="I trust every current and future eligible local session of the selected integrations, including client routing, providers, models, transcripts, hooks and shared workers, even when they change."
+            />
           ) : (
             <Notice tone="warning" live={false}>
               Saving with no permissions prevents all session access and turns off pairing.

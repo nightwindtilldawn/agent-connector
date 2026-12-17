@@ -3,7 +3,7 @@ import type { SessionMemoryPair, SessionMemoryView } from "../../src/api-types.t
 import { api, ApiWriteError } from "./api.ts";
 import { AccessHistory, permissions, ProjectTrust } from "./ProjectTrust.tsx";
 import { Confirm, Group, providerName } from "./settingsParts.tsx";
-import { Actions, Button, Disclosure, Notice } from "./ui/index.ts";
+import { Actions, Button, Checkbox, Disclosure, Notice } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
 
 function Identity({ session, root }: { session: SessionMemoryPair; root?: string }) {
@@ -49,22 +49,24 @@ function ReviewRequest({
       <div>
         <Identity session={pending} root={root} />
       </div>
-      <label className="ui-checkbox ui-consent">
-        <input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} /> Read shared excerpts and unverified free text from other agents.
-      </label>
-      <label className="ui-checkbox ui-consent">
-        <input type="checkbox" checked={contribute} onChange={(e) => setContribute(e.target.checked)} /> Contribute unverified findings. Free text, including
-        pasted material, becomes visible to this project's readers.
-      </label>
+      <Checkbox consent checked={read} onChange={(e) => setRead(e.target.checked)} label="Read shared excerpts and unverified free text from other agents." />
+      <Checkbox
+        consent
+        checked={contribute}
+        onChange={(e) => setContribute(e.target.checked)}
+        label="Contribute unverified findings. Free text, including pasted material, becomes visible to this project's readers."
+      />
       <div className="ms-help">
         Access stays with this project when the shell changes folders. Each session needs approval. Keep private material out. A shared relay relies on client
         routing. It cannot identify individual workers. Forwarding or misrouting can expose records or misattribute findings. Decline forwarded codes and
         channels open to unrelated callers.
       </div>
-      <label className="ui-checkbox ui-consent">
-        <input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} /> I confirmed the code in this local session and trust its
-        client routing, provider, transcript, hooks and all workers using this channel with project data.
-      </label>
+      <Checkbox
+        consent
+        checked={trusted}
+        onChange={(e) => setTrusted(e.target.checked)}
+        label="I confirmed the code in this local session and trust its client routing, provider, transcript, hooks and all workers using this channel with project data."
+      />
       <Actions align="end">
         <Button onClick={cancel}>Cancel</Button>
         <Button variant="primary" disabled={!trusted || (!read && !contribute)} onClick={() => allow(read, contribute)}>

@@ -131,76 +131,6 @@ app
       // tooltip, turning while it reads, and no other refresh button on the page.
       const REFRESH = { agents: "Refresh agent status", billing: "Refresh usage and billing" };
       w.setSize(1100, 860);
-      await run(`localStorage.setItem("theme", "light"); void 0`);
-      if (!(await run("!!document.querySelector('.modal.settings')"))) {
-        await run("document.querySelector('[aria-label=Settings]').click()");
-        await wait("document.querySelector('.modal.settings')", "Settings");
-      }
-      const button = (label) => `document.querySelector('.settings-head [aria-label="${label}"]')`;
-      const open = async (page) => {
-        await run(`document.querySelector('#settings-tab-${page}').click(); void 0`);
-        await wait(button(REFRESH[page]), `the ${page} refresh button`);
-        await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} page to load`);
-      };
-      const refresh = async (page) => {
-        await run(`${button(REFRESH[page])}.click(); void 0`);
-        await sleep(100);
-        await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} refresh to finish`);
-        await sleep(400);
-      };
-      const notice = (title) => run(`[...document.querySelectorAll('#settings-panel .ui-notice-title')].some((t) => t.textContent === ${JSON.stringify(title)})`);
-      for (const page of Object.keys(REFRESH)) {
-        await open(page);
-        const order = await run("[...document.querySelector('.settings-head').querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))");
-        if (order.at(-1) !== "Close settings" || order.at(-2) !== REFRESH[page]) failures.push(`${page} header buttons: ${order.join(", ")}`);
-        const extra = await run("[...document.querySelectorAll('#settings-panel button')].map((b) => b.textContent.trim()).filter((t) => /^(check again|refresh)$/i.test(t))");
-        if (extra.length) failures.push(`${page} still has its own ${extra.join(", ")} button`);
-      }
-
-      // Agents: a draft in the workspace field survives a refresh, and a failed one.
-      await open("agents");
-      await wait("document.querySelector('#settings-panel input[name=workspace]')", "the workspace field");
-      await run(`(() => {
-        const field = document.querySelector('#settings-panel input[name=workspace]');
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'D:\\\\work\\\\draft');
-        field.dispatchEvent(new Event('input', { bubbles: true }));
-      })()`);
-      const workspace = () => run("document.querySelector('#settings-panel input[name=workspace]')?.value");
-      await refresh("agents");
-      if ((await workspace()) !== "D:\\work\\draft") failures.push(`agents: the workspace draft was lost on refresh: ${await workspace()}`);
-      failing = "/api/hooks";
-      await refresh("agents");
-      failing = "";
-      if (!(await notice("Status not updated"))) failures.push("agents: a failed refresh said nothing");
-      if ((await workspace()) !== "D:\\work\\draft") failures.push(`agents: the workspace draft was lost on a failed refresh: ${await workspace()}`);
-      await shot(`${LABEL}-light-wide-agents-refresh-failed`);
-      await refresh("agents");
-      if (await notice("Status not updated")) failures.push("agents: the failure notice stayed after a refresh that worked");
-
-      // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
-      await open("billing");
-      const only = "document.querySelector('.billing-page .billing-editor [role=switch]')";
-      await wait(only, "the Subscription Only switch");
-      if (await run(`${only}.disabled`)) failures.push("billing: the editor is read-only; the window isn't signed in as the app");
-      await run(`${only}.click(); void 0`);
-      await sleep(200);
-      const draft = () => run(`({ on: ${only}?.getAttribute('aria-checked'), save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
-      const before = await draft();
-      if (before.on !== "false" || !before.save) failures.push(`billing: the draft didn't start: ${JSON.stringify(before)}`);
-      await refresh("billing");
-      const kept = await draft();
-      if (kept.on !== "false" || !kept.save) failures.push(`billing: the draft was lost on refresh: ${JSON.stringify(kept)}`);
-      failing = "/api/v1/billing";
-      await refresh("billing");
-      failing = "";
-      if (!(await notice("Usage and billing not updated"))) failures.push("billing: a failed refresh said nothing");
-      const after = await draft();
-      if (after.on !== "false" || !after.save) failures.push(`billing: the draft was lost on a failed refresh: ${JSON.stringify(after)}`);
-      await shot(`${LABEL}-light-wide-billing-refresh-failed`);
-      await refresh("billing");
-      if (await notice("Usage and billing not updated")) failures.push("billing: the failure notice stayed after a refresh that worked");
-
-      // Keyboard: Tab from the selected section reaches its page's refresh, which shows its tooltip.
       const key = (keyCode) => {
         w.webContents.sendInputEvent({ type: "keyDown", keyCode });
         w.webContents.sendInputEvent({ type: "keyUp", keyCode });
@@ -209,31 +139,113 @@ app
       w.webContents.debugger.attach("1.3");
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
       const native = await run("'interestForElement' in HTMLButtonElement.prototype");
-      for (const page of Object.keys(REFRESH)) {
-        await open(page);
-        await run(`document.querySelector('#settings-tab-${page}').focus(); void 0`);
-        key("Tab");
-        await sleep(1200);
-        const focused = await run("document.activeElement?.getAttribute('aria-label')");
-        if (focused !== REFRESH[page]) failures.push(`${page}: Tab from the section list reached: ${focused}`);
-        const tip = await run("(() => { const t = document.querySelector('.settings-head .ui-tooltip:popover-open'); return t ? t.textContent : null })()");
-        if (tip !== REFRESH[page]) {
-          const why = await run(`(() => {
-            const b = document.activeElement;
-            return JSON.stringify({ focusVisible: b?.matches(':focus-visible'), hasFocus: document.hasFocus(), target: b?.interestForElement?.id ?? null });
-          })()`);
-          failures.push(`${page}: tooltip on keyboard focus (${native ? "interestfor" : "script fallback"}): ${tip} ${why}`);
+      // Every check in each theme, so the pictures of the tooltip and the failure notice show both.
+      for (const theme of ["light", "dark"]) {
+        await run(`localStorage.setItem("theme", ${JSON.stringify(theme)}); location.reload(); void 0`);
+        await sleep(400);
+        await wait("document.querySelector('[aria-label=Settings]')", "the workbench after reload");
+        await run("document.querySelector('[aria-label=Settings]').click()");
+        await wait("document.querySelector('.modal.settings')", "Settings");
+        const button = (label) => `document.querySelector('.settings-head [aria-label="${label}"]')`;
+        const open = async (page) => {
+          await run(`document.querySelector('#settings-tab-${page}').click(); void 0`);
+          await wait(button(REFRESH[page]), `the ${page} refresh button`);
+          await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} page to load`);
+        };
+        const refresh = async (page) => {
+          await run(`${button(REFRESH[page])}.click(); void 0`);
+          await sleep(100);
+          await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} refresh to finish`);
+          await sleep(400);
+        };
+        const notice = (title) => run(`[...document.querySelectorAll('#settings-panel .ui-notice-title')].some((t) => t.textContent === ${JSON.stringify(title)})`);
+        for (const page of Object.keys(REFRESH)) {
+          await open(page);
+          const order = await run("[...document.querySelector('.settings-head').querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))");
+          if (order.at(-1) !== "Close settings" || order.at(-2) !== REFRESH[page]) failures.push(`${theme} ${page} header buttons: ${order.join(", ")}`);
+          const extra = await run("[...document.querySelectorAll('#settings-panel button')].map((b) => b.textContent.trim()).filter((t) => /^(check again|refresh)$/i.test(t))");
+          if (extra.length) failures.push(`${theme} ${page} still has its own ${extra.join(", ")} button`);
         }
-        await shot(`${LABEL}-light-wide-${page}-tooltip`);
+
+        // Agents: a draft in the workspace field survives a refresh, and a failed one.
+        await open("agents");
+        await wait("document.querySelector('#settings-panel input[name=workspace]')", "the workspace field");
+        await run(`(() => {
+          const field = document.querySelector('#settings-panel input[name=workspace]');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'D:\\\\work\\\\draft');
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        const workspace = () => run("document.querySelector('#settings-panel input[name=workspace]')?.value");
+        await refresh("agents");
+        if ((await workspace()) !== "D:\\work\\draft") failures.push(`${theme} agents: the workspace draft was lost on refresh: ${await workspace()}`);
+        failing = "/api/hooks";
+        await refresh("agents");
+        failing = "";
+        if (!(await notice("Status not updated"))) failures.push(`${theme} agents: a failed refresh said nothing`);
+        if ((await workspace()) !== "D:\\work\\draft") failures.push(`${theme} agents: the workspace draft was lost on a failed refresh: ${await workspace()}`);
+        await shot(`${LABEL}-${theme}-wide-agents-refresh-failed`);
+        await refresh("agents");
+        if (await notice("Status not updated")) failures.push(`${theme} agents: the failure notice stayed after a refresh that worked`);
+
+        // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
+        await open("billing");
+        const only = "document.querySelector('.billing-page .billing-editor [role=switch]')";
+        await wait(only, "the Subscription Only switch");
+        if (await run(`${only}.disabled`)) failures.push(`${theme} billing: the editor is read-only; the window isn't signed in as the app`);
+        await run(`${only}.click(); void 0`);
+        await sleep(200);
+        const draft = () => run(`({ on: ${only}?.getAttribute('aria-checked'), save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
+        const before = await draft();
+        if (before.on !== "false" || !before.save) failures.push(`${theme} billing: the draft didn't start: ${JSON.stringify(before)}`);
+        await refresh("billing");
+        const kept = await draft();
+        if (kept.on !== "false" || !kept.save) failures.push(`${theme} billing: the draft was lost on refresh: ${JSON.stringify(kept)}`);
+        failing = "/api/v1/billing";
+        await refresh("billing");
+        failing = "";
+        if (!(await notice("Usage and billing not updated"))) failures.push(`${theme} billing: a failed refresh said nothing`);
+        const after = await draft();
+        if (after.on !== "false" || !after.save) failures.push(`${theme} billing: the draft was lost on a failed refresh: ${JSON.stringify(after)}`);
+        await shot(`${LABEL}-${theme}-wide-billing-refresh-failed`);
+        await refresh("billing");
+        if (await notice("Usage and billing not updated")) failures.push(`${theme} billing: the failure notice stayed after a refresh that worked`);
+        // The acknowledgement a monitored budget asks for: a consent Checkbox in a warning Notice (never saved).
+        await run(`(() => {
+          const mode = document.querySelector('.billing-page .billing-editor select');
+          mode.value = 'monitored';
+          mode.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await wait("document.querySelector('.billing-page .ui-notice--warning .ui-checkbox')", "the risk acknowledgement");
+        await run("document.querySelector('.billing-page .ui-notice--warning .ui-checkbox').scrollIntoView({ block: 'center' }); void 0");
+        await shot(`${LABEL}-${theme}-wide-billing-acknowledgement`);
+
+        // Keyboard: Tab from the selected section reaches its page's refresh, which shows its tooltip.
+        for (const page of Object.keys(REFRESH)) {
+          await open(page);
+          await run(`document.querySelector('#settings-tab-${page}').focus(); void 0`);
+          key("Tab");
+          await sleep(1200);
+          const focused = await run("document.activeElement?.getAttribute('aria-label')");
+          if (focused !== REFRESH[page]) failures.push(`${theme} ${page}: Tab from the section list reached: ${focused}`);
+          const tip = await run("(() => { const t = document.querySelector('.settings-head .ui-tooltip:popover-open'); return t ? t.textContent : null })()");
+          if (tip !== REFRESH[page]) {
+            const why = await run(`(() => {
+              const b = document.activeElement;
+              return JSON.stringify({ focusVisible: b?.matches(':focus-visible'), hasFocus: document.hasFocus(), target: b?.interestForElement?.id ?? null });
+            })()`);
+            failures.push(`${theme} ${page}: tooltip on keyboard focus (${native ? "interestfor" : "script fallback"}): ${tip} ${why}`);
+          }
+          await shot(`${LABEL}-${theme}-wide-${page}-tooltip`);
+        }
+        // Escape closes the tooltip first, and only the next Escape closes Settings.
+        key("Escape");
+        await sleep(400);
+        const state = await run("({ tip: !!document.querySelector('.ui-tooltip:popover-open'), open: !!document.querySelector('.modal.settings') })");
+        if (state.tip || !state.open) failures.push(`${theme} first Escape: tooltip open ${state.tip}, settings open ${state.open}`);
+        key("Escape");
+        await sleep(400);
+        if (await run("!!document.querySelector('.modal.settings')")) failures.push(`${theme} the second Escape did not close Settings`);
       }
-      // Escape closes the tooltip first, and only the next Escape closes Settings.
-      key("Escape");
-      await sleep(400);
-      const state = await run("({ tip: !!document.querySelector('.ui-tooltip:popover-open'), open: !!document.querySelector('.modal.settings') })");
-      if (state.tip || !state.open) failures.push(`first Escape: tooltip open ${state.tip}, settings open ${state.open}`);
-      key("Escape");
-      await sleep(400);
-      if (await run("!!document.querySelector('.modal.settings')")) failures.push("the second Escape did not close Settings");
       console.log(`Checks ran with the ${native ? "native interestfor" : "script fallback"} tooltip.`);
     }
 
