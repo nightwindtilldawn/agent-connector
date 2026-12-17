@@ -77,6 +77,23 @@ idempotent and limited, and published through the same tool registry and relay. 
 owners, dependencies and acceptance evidence as `plan/2` without changing how a session publishes. Making
 published plans visible to other agents would be a separate decision.
 
+## Offline preview for Antigravity ACP and Muse
+
+The [preview](../experiments/provider-plans.ts) reads synthetic server notifications from standard input
+and prints a session plan. It starts no provider and writes nothing to the Workbench. These PowerShell
+examples include just the fields the preview reads.
+
+```powershell
+'{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"demo","update":{"sessionUpdate":"plan","entries":[{"content":"Review changes","status":"pending","priority":"medium"}]}}}' | node experiments/provider-plans.ts antigravity-acp demo
+'{"jsonrpc":"2.0","method":"session/todoListChanged","params":{"sessionId":"demo","viewCursor":"v1","items":[{"text":"Review changes","status":"inProgress"}]}}' | node experiments/provider-plans.ts muse demo
+```
+
+Use one ordered stream per invocation. [ACP checklists](https://agentclientprotocol.com/protocol/v1/agent-plan)
+and [Muse todo lists](https://meta-models.github.io/muse-code-sdk/1.4/generated/msp/notifications/session-todolistchanged/)
+replace the entire list. Empty lists clear it. Supply Muse events in cursor order, even when the revision falls.
+An unsupported status such as Muse's `cancelled` stops the preview so the output cannot suggest completion.
+The preview assumes a gap-free stream. It cannot verify live delivery or attribute a plan to a particular turn.
+
 ## Known limits
 
 - Agents publish only if they take up the instruction. Whether ordinary sessions do is checked live after an
