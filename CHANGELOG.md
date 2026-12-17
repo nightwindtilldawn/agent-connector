@@ -26,7 +26,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   and `test/ui-components.test.ts` keeps new code from adding parallel controls.
   `experiments/ui-components/capture.mjs` photographs every Settings page in light and dark, wide and narrow, for
   review. It uses synthetic data, signs in as the desktop app does and never saves anything. It also runs the
-  keyboard and layout checks, and checks every page refresh, including one that fails.
+  keyboard and layout checks, and checks every page refresh, including one that fails. Merged in PR #196,
+  2026-12-17.
 
 - Added [local Grok recovery qualification](experiments/grok-acp/README.md#recovery-and-capabilities) across engine restarts with scripted messages, task offers and review checks. A recovered conversation gets a fresh address and remains ineligible to review its earlier work. Hosted turns and recovery remain disabled.
 
@@ -466,7 +467,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   Billing, Messaging and Knowledge, including Shared Memory and Project Trusted, now use the shared components
   above. Settings no longer uses the old `set-*` controls. The older `ms-*` class names that markup still uses share
   their rules with the `ui-*` ones, and unused ones were removed. Behaviour, wording, the main sidebar and the top
-  bar are unchanged.
+  bar are unchanged. Merged in PR #196, 2026-12-17.
   - **Knowledge:** owner records, evidence search, Claude tasks and observations now use the shared checkboxes,
     disclosures, field labels, notices and action spacing, like Shared Memory and Project Trusted. Every Knowledge
     form, check and live message works as before.
@@ -486,8 +487,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     spacing as every other action. Review limits fold into one line (6 turns · 30 min total), with how they work
     on request, and the four limits are in two columns.
   - **Keyboard:** the first Escape closes a tooltip or cancels an open confirmation, returning focus to its button,
-    and only the next closes Settings. In segmented controls and
-    choice lists, the arrow keys move the selection and Tab leaves the group.
+    and only the next closes Settings. In segmented controls and choice lists, the arrow keys move the selection
+    and Tab leaves the group.
   - Every switch shows its state (On or Off), and a disabled switch keeps a visible outline in the dark theme.
     Number fields announce their unit and allowed range. With reduced motion, nothing spins: a busy icon dims
     instead.
