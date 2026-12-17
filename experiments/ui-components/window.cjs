@@ -27,7 +27,18 @@ app
       if (ours(details.url)) details.requestHeaders.Authorization = `Bearer ${process.env.UI_PREVIEW_BEARER}`;
       callback({ requestHeaders: details.requestHeaders });
     });
+    // `overlap` (from 1): every read of the launched sessions fails, and the first is held while the engine
+    // announces a change, so a background read starts, and fails, while the page's own read is still out
+    // (found by Codex's re-review of bcafaa4).
+    let overlap = 0;
     session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+      if (overlap && ours(details.url) && new URL(details.url).pathname === "/api/v1/workbench/launchers") {
+        if (overlap++ === 1) {
+          process.send?.("change");
+          setTimeout(() => callback({ cancel: true }), 1600);
+        } else callback({ cancel: true });
+        return;
+      }
       callback({ cancel: !!failing && ours(details.url) && new URL(details.url).pathname === failing });
     });
     const w = new BrowserWindow({ show: false, width: 1100, height: 860, webPreferences: { offscreen: true, backgroundThrottling: false } });
@@ -184,6 +195,22 @@ app
         if (!(await run(grok))) failures.push(`${theme} agents: the recovery didn't bring the Grok Build card back`);
         if ((await announced()) !== "Agent status updated.") failures.push(`${theme} agents: the recovery wasn't announced: ${await announced()}`);
 
+        // The same when a background read of the launched sessions starts while the page's own read is out, and
+        // both fail: a newer read that failed too answers for nothing.
+        await run(`document.querySelector('#settings-tab-general').click(); void 0`);
+        overlap = 1;
+        await open("agents");
+        const entry = { notice: await notice("Status not updated"), reads: overlap - 1 };
+        if (!entry.notice || entry.reads < 2) failures.push(`${theme} agents: overlapping failed reads on entry: ${JSON.stringify(entry)}`);
+        overlap = 1;
+        await refresh("agents");
+        const retry = { notice: await notice("Status not updated"), announced: await announced(), reads: overlap - 1 };
+        if (!retry.notice || retry.announced === "Agent status updated." || retry.reads < 2)
+          failures.push(`${theme} agents: overlapping failed reads on a retry: ${JSON.stringify(retry)}`);
+        overlap = 0;
+        await refresh("agents");
+        if ((await notice("Status not updated")) || !(await run(grok))) failures.push(`${theme} agents: no recovery after overlapping failed reads`);
+
         // Agents: a draft in the workspace field survives a refresh, and a failed one.
         await open("agents");
         await wait("document.querySelector('#settings-panel input[name=workspace]')", "the workspace field");
@@ -210,6 +237,12 @@ app
         if (!(await notice("Status not updated"))) failures.push(`${theme} agents: a refresh with stale launched sessions said nothing`);
         if ((await announced()) === "Agent status updated.") failures.push(`${theme} agents: a refresh with stale launched sessions was announced as updated`);
         if ((await workspace()) !== "D:\\work\\draft" || !(await run(grok))) failures.push(`${theme} agents: a refresh with stale launched sessions lost the card or its draft`);
+        overlap = 1;
+        await refresh("agents");
+        const shown = { notice: await notice("Status not updated"), announced: await announced(), reads: overlap - 1, draft: await workspace(), card: await run(grok) };
+        overlap = 0;
+        if (!shown.notice || shown.announced === "Agent status updated." || shown.reads < 2 || shown.draft !== "D:\\work\\draft" || !shown.card)
+          failures.push(`${theme} agents: overlapping failed reads with the card shown: ${JSON.stringify(shown)}`);
         await refresh("agents");
 
         // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.

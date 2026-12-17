@@ -156,7 +156,9 @@ from `settingsParts.tsx`. Agents and Usage & Billing use it.
   revision, not by the read.
 - **Failure.** `refresh` resolves `false` when any of its reads fails, even if others worked. The page shows what
   it could read, keeps the rest as it was, drafts included, and shows a danger `Notice` at the top titled "<what>
-  not updated". A read in the background (an engine event) stays quiet and keeps the last good state. The next refresh that succeeds removes the notice. A
+  not updated". A read in the background (an engine event) stays quiet and keeps the last good state. Reads that
+  overlap are numbered: an older answer never replaces a newer one, and a failed read is excused only when a newer
+  read has succeeded and is shown, never merely because a newer one started. The next refresh that succeeds removes the notice. A
   failed first read shows the same notice, and the header refresh retries.
 - **Not now.** Pass `disabled` while another operation, such as a save, would race the read.
 

@@ -662,16 +662,24 @@ function Agents({
   const [launchers, setLaunchers] = useState<LauncherView[]>([]);
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState("");
+  // Each read of the launched sessions is numbered. `launcherShown` is the newest one whose answer is on the page:
+  // an older answer never replaces a newer one.
   const launcherRequest = useRef(0);
+  const launcherShown = useRef(0);
   // A failure never unmounts a card or discards its draft: the last good list stays. A read someone is waiting for
-  // (`strict`: entering the page, the refresh) reports it; an update in the background doesn't.
+  // (`strict`: entering the page, the refresh) reports its failure, unless a newer read has already succeeded and
+  // is shown. A newer read that only started, or failed too, answers for nothing. An update in the background
+  // stays quiet.
   const loadLaunchers = useCallback(async (strict: boolean) => {
     const version = ++launcherRequest.current;
     try {
       const result = await api.launchers();
-      if (launcherRequest.current === version) setLaunchers(result.launchers);
+      if (version > launcherShown.current) {
+        launcherShown.current = version;
+        setLaunchers(result.launchers);
+      }
     } catch (e) {
-      if (strict && launcherRequest.current === version) throw e;
+      if (strict && launcherShown.current < version) throw e;
     }
   }, []);
   // Each read that succeeds is shown, even when another fails; any failure is reported, never "updated".
@@ -701,7 +709,8 @@ function Agents({
     const follow = () => void loadLaunchers(false);
     changes.addEventListener("change", follow);
     return () => {
-      ++launcherRequest.current;
+      // No answer still on its way is shown once the page has gone.
+      launcherShown.current = launcherRequest.current;
       changes.removeEventListener("change", follow);
     };
   }, [changes, loadLaunchers]);

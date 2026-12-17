@@ -124,7 +124,8 @@ try {
   if (!paired.ok) throw Error("Isolated pairing failed");
   const pair = (await paired.json()).code;
   const child = spawn(electron, [resolve(import.meta.dirname, "window.cjs")], {
-    stdio: "inherit",
+    // The window asks for an engine change event (as a launched session opening would send) over IPC.
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
     windowsHide: true,
     env: {
       ...process.env,
@@ -139,6 +140,9 @@ try {
       UI_PREVIEW_CHECKS: args.checks || args["checks-only"] ? "1" : "",
       UI_PREVIEW_SHOTS: args["checks-only"] ? "" : "1",
     },
+  });
+  child.on("message", (message) => {
+    if (message === "change") engine.emit("change");
   });
   const killed = setTimeout(() => child.kill(), 240_000);
   code = await new Promise((r) => child.on("close", r));
